@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-compat"
+name = "rhetsim-qemu-adapter"
 version = "0.1.0"
 edition = "2021"
 

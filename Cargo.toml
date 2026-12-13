@@ -13,7 +13,7 @@ members = [
     "simulator/rhetsim-dtb",
     "simulator/rhetsim-runtime",
     "foundation/rhetsim-tcg",
-    "crates/rhetsim-compat",
+    "simulator/rhetsim-qemu-adapter",
     "components/accel/rhetsim-perf-kpu",
     "components/accel/rhetsim-perf-ai2d",
     "components/cpu/rhetsim-cpu-arm",

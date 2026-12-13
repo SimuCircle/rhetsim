@@ -704,18 +704,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-compat"
-version = "0.1.0"
-dependencies = [
- "rhetsim-core",
- "rhetsim-manifest",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "rhetsim-component"
 version = "0.1.0"
 dependencies = [
@@ -1037,6 +1025,18 @@ dependencies = [
  "rhetsim-core",
  "serde",
  "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-qemu-adapter"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "rhetsim-manifest",
+ "serde",
+ "serde_json",
+ "tokio",
  "tracing",
 ]
 
