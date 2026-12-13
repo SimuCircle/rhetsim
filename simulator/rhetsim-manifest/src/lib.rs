@@ -1,20 +1,16 @@
 mod data;
+mod plans;
 
-pub mod boot_plan;
-mod boundary_plan;
 pub mod compat;
 pub mod composite;
-pub mod dtb;
 pub mod expander;
-pub mod fidelity;
 pub mod loader;
-mod power_plan;
 pub mod power_runtime;
 pub mod realizer;
-pub mod scope_plan;
 pub mod validator;
 
 pub use data::{expanded, layers, manifest, profile, view};
+pub use plans::{boot_plan, dtb, fidelity, scope_plan};
 
 pub use boot_plan::{
     domain_dram, plan_boot_assets, BootAssetPlan, BootDescSource, BootDomainRole, DomainBootAsset,
