@@ -64,6 +64,7 @@ rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
+rhetsim-control  = { path = "simulator/rhetsim-control" }
 rhetsim-io-i2c-dw = { path = "components/io/rhetsim-io-i2c-dw" }
 rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
 rhetsim-mem-dram = { path = "components/memory/rhetsim-mem-dram" }

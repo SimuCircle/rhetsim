@@ -6,22 +6,13 @@
 //! user supplies one with `-dtb`.
 
 use crate::cli::args::ParsedArgs;
-use rhetsim_cpu_riscv::RiscvCpuType;
 use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::dtb::count_cpu_nodes;
-use rhetsim_manifest::manifest::{BootDesc, BusDesc, Manifest, MemTargetDesc, UnitDesc};
-use serde_json::json;
+use rhetsim_manifest::manifest::{BusDesc, Manifest};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DRAM_BASE: u64 = 0x8000_0000;
-const CLINT_BASE: u64 = 0x0200_0000;
-const PLIC_BASE: u64 = 0x0c00_0000;
-const UART_BASE: u64 = 0x1000_0000;
-const CLINT_SIZE: u64 = 0x1_0000;
-const PLIC_SIZE: u64 = 0x400_0000;
-const UART_SIZE: u64 = 0x100;
 const DEFAULT_BOOTARGS: &str = "earlycon=sbi console=ttyS0 printk.time=1";
 
 #[derive(Debug, Clone)]
@@ -92,46 +83,25 @@ impl Default for QuickConfig {
 
 impl QuickConfig {
     pub fn machine_name(&self) -> Result<&'static str, String> {
-        match self.machine.as_str() {
-            "virt" | "riscv-virt" => Ok("riscv-virt"),
-            "advanced" => Ok("riscv-virt-advanced"),
-            "k230" => Ok("k230"),
-            "visionfive2" => Ok("visionfive2"),
-            other => Err(format!(
-                "unknown machine '{other}' (expected virt, advanced, k230 or visionfive2)"
-            )),
-        }
+        rhetsim_control::providers::canonical_name(&self.machine)
     }
 
-    pub fn cpu_profile(&self) -> Result<String, String> {
-        let requested = match &self.cpu {
-            Some(cpu) => cpu.as_str(),
-            None => match self.machine.as_str() {
-                "virt" | "riscv-virt" => "rhetsim-rv64imac",
-                "advanced" => "rhetsim-rv64-advanced",
-                "k230" => "thead-c908",
-                "visionfive2" => "sifive-u74",
-                other => {
-                    return Err(format!(
-                        "unknown machine '{other}' (expected virt, advanced, k230 or visionfive2)"
-                    ))
-                }
-            },
-        };
-        let alias = match requested {
-            "rv64imac" | "imac" => "rhetsim-rv64imac",
-            "rv64-advanced" | "advanced" => "rhetsim-rv64-advanced",
-            "u74" => "sifive-u74",
-            "c908" => "thead-c908",
-            "c908-full" => "thead-c908-full",
-            "c908-v" => "thead-c908-v",
-            other => other,
-        };
-        let cpu = RiscvCpuType::parse(alias)
-            .map_err(|error| format!("unknown CPU profile '{requested}': {error}"))?;
-        cpu.ensure_implemented()
-            .map_err(|error| format!("CPU profile '{requested}': {error}"))?;
-        Ok(cpu.name().to_string())
+    fn to_overrides(&self) -> rhetsim_control::Overrides {
+        rhetsim_control::Overrides {
+            cpu: self.cpu.clone(),
+            memory: Some(self.memory),
+            smp: Some(self.smp),
+            sockets: self.sockets,
+            firmware: self.firmware.as_ref().map(PathBuf::from),
+            kernel: self.kernel.as_ref().map(PathBuf::from),
+            initrd: self.initrd.as_ref().map(PathBuf::from),
+            dtb: self.dtb.as_ref().map(PathBuf::from),
+            append: self.append.clone(),
+            virtio_blk: self.virtio_blk.iter().map(PathBuf::from).collect(),
+            backend: None,
+            fidelity: None,
+            machine: Default::default(),
+        }
     }
 }
 
@@ -289,124 +259,7 @@ pub(crate) fn parse_size(value: &str) -> Result<u64, String> {
 }
 
 pub fn build_manifest(config: &QuickConfig) -> Result<Manifest, String> {
-    let profile = config.cpu_profile()?;
-    let machine = config.machine_name()?;
-    let plic_contexts = config
-        .smp
-        .checked_mul(2)
-        .ok_or_else(|| "-smp is too large".to_string())?;
-
-    let mut units = vec![
-        unit(
-            "dram0",
-            "rhetsim-mem-dram",
-            json!({ "size": config.memory, "base": DRAM_BASE }),
-        ),
-        unit(
-            "clint0",
-            "rhetsim-intc-clint",
-            json!({ "num_harts": config.smp, "base": CLINT_BASE }),
-        ),
-        unit(
-            "plic0",
-            "rhetsim-intc-plic",
-            json!({
-                "num_sources": 64,
-                "num_contexts": plic_contexts,
-                "base": PLIC_BASE,
-            }),
-        ),
-        unit("uart0", "rhetsim-io-uart", json!({})),
-    ];
-
-    let mut initiators = Vec::with_capacity(config.smp);
-    let cores_per_socket = match config.sockets {
-        Some(sockets) if sockets > 0 && config.smp.is_multiple_of(sockets) => {
-            Some(config.smp / sockets)
-        }
-        Some(_) => {
-            return Err("-smp sockets must be non-zero and divide the hart count".to_string())
-        }
-        None => None,
-    };
-    for index in 0..config.smp {
-        let id = format!("rv-core{index}");
-        let mut cpu_config = json!({ "mem_base": DRAM_BASE, "cpu_type": profile });
-        if let Some(cores_per_socket) = cores_per_socket {
-            cpu_config["socket"] = json!(index / cores_per_socket);
-        }
-        units.push(unit(&id, "rhetsim-cpu-riscv", cpu_config));
-        initiators.push(id);
-    }
-
-    let mut targets = vec![
-        target("dram0", DRAM_BASE, config.memory),
-        target("clint0", CLINT_BASE, CLINT_SIZE),
-        target("plic0", PLIC_BASE, PLIC_SIZE),
-        target("uart0", UART_BASE, UART_SIZE),
-    ];
-    for (index, disk) in config.virtio_blk.iter().enumerate() {
-        let id = format!("virtio-blk{index}");
-        let base = crate::VIRTIO_MMIO_FIRST_BASE + index as u64 * rhetsim_virtio::VIRTIO_MMIO_SIZE;
-        units.push(unit(
-            &id,
-            "rhetsim-io-virtio-blk",
-            json!({
-                "disk": disk,
-                "base": base,
-                "irq": crate::VIRTIO_MMIO_FIRST_IRQ + index as u32,
-            }),
-        ));
-        targets.push(target(&id, base, rhetsim_virtio::VIRTIO_MMIO_SIZE));
-    }
-
-    let buses = vec![BusDesc::Mem {
-        id: "sys-bus".to_string(),
-        overlap: false,
-        initiators,
-        targets,
-    }];
-
-    Ok(Manifest {
-        name: machine.to_string(),
-        templates: Vec::new(),
-        units,
-        buses,
-        boot: BootDesc {
-            firmware: config.firmware.clone(),
-            kernel: config.kernel.clone(),
-            initrd: config.initrd.clone(),
-            dtb: None,
-            append: config.append.clone(),
-            ..BootDesc::default()
-        },
-        profile: None,
-    })
-}
-
-fn unit(id: &str, kind: &str, config: serde_json::Value) -> UnitDesc {
-    UnitDesc {
-        id: id.to_string(),
-        kind: kind.to_string(),
-        template: None,
-        backend: Default::default(),
-        timing: Default::default(),
-        fidelity: None,
-        config,
-        sub_units: Vec::new(),
-        count: None,
-        execution: None,
-        depends_on: Vec::new(),
-    }
-}
-
-fn target(unit: &str, base: u64, size: u64) -> MemTargetDesc {
-    MemTargetDesc {
-        unit: unit.to_string(),
-        base,
-        size: Some(size),
-        visible_to: None,
-    }
+    rhetsim_control::providers::build_manifest(&config.machine, &config.to_overrides())
 }
 
 fn validate_external_dtb(
@@ -730,7 +583,14 @@ mod tests {
         assert_eq!(config.firmware.as_deref(), Some("fw_jump.bin"));
         assert!(config.nographic);
         assert_eq!(config.dtb_out.as_deref(), Some("out.dtb"));
-        assert_eq!(config.cpu_profile().unwrap(), "rhetsim-rv64-advanced");
+        assert_eq!(
+            rhetsim_control::providers::default_cpu_profile(
+                &config.machine,
+                config.cpu.as_deref()
+            )
+            .unwrap(),
+            "rhetsim-rv64-advanced"
+        );
     }
 
     #[test]
@@ -960,7 +820,14 @@ mod tests {
                 cpu: Some(alias.to_string()),
                 ..QuickConfig::default()
             };
-            assert_eq!(config.cpu_profile().unwrap(), expected);
+            assert_eq!(
+                rhetsim_control::providers::default_cpu_profile(
+                    &config.machine,
+                    config.cpu.as_deref()
+                )
+                .unwrap(),
+                expected
+            );
         }
     }
 

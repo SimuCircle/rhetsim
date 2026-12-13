@@ -13,6 +13,11 @@ pub trait MachineProvider: Send + Sync {
     /// Stable provider name used by [`MachineRef`].
     fn name(&self) -> &'static str;
 
+    /// Alternative names accepted by the registry.
+    fn aliases(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Build the author manifest. This is pure data production; realization
     /// and execution happen in `execute`.
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
@@ -22,6 +27,7 @@ pub trait MachineProvider: Send + Sync {
 #[derive(Default)]
 pub struct MachineRegistry {
     providers: BTreeMap<String, Arc<dyn MachineProvider>>,
+    aliases: BTreeMap<String, String>,
 }
 
 impl MachineRegistry {
@@ -30,21 +36,35 @@ impl MachineRegistry {
         Self::default()
     }
 
-    /// Register a provider. Duplicate names are rejected.
+    /// Register a provider. Duplicate names or aliases are rejected.
     pub fn register(&mut self, provider: Arc<dyn MachineProvider>) -> OmniResult<()> {
         let name = provider.name().to_string();
-        if self.providers.contains_key(&name) {
+        if self.providers.contains_key(&name) || self.aliases.contains_key(&name) {
             return Err(OmniError::InvalidConfig(format!(
                 "machine provider '{name}' is already registered"
             )));
+        }
+        for alias in provider.aliases() {
+            if self.providers.contains_key(*alias) || self.aliases.contains_key(*alias) {
+                return Err(OmniError::InvalidConfig(format!(
+                    "machine provider alias '{alias}' is already registered"
+                )));
+            }
+        }
+        for alias in provider.aliases() {
+            self.aliases.insert((*alias).to_string(), name.clone());
         }
         self.providers.insert(name, provider);
         Ok(())
     }
 
-    /// Look up a provider by name.
+    /// Look up a provider by canonical name or alias.
     pub fn get(&self, name: &str) -> Option<Arc<dyn MachineProvider>> {
-        self.providers.get(name).cloned()
+        if let Some(provider) = self.providers.get(name) {
+            return Some(provider.clone());
+        }
+        let canonical = self.aliases.get(name)?;
+        self.providers.get(canonical).cloned()
     }
 
     /// Resolve a [`MachineRef`], reporting the registered names on failure.
@@ -79,6 +99,10 @@ mod tests {
             "dummy"
         }
 
+        fn aliases(&self) -> &'static [&'static str] {
+            &["dummy-alias"]
+        }
+
         fn build(&self, _overrides: &Overrides) -> OmniResult<Manifest> {
             Err(OmniError::InvalidConfig("dummy provider".to_string()))
         }
@@ -90,6 +114,14 @@ mod tests {
         registry.register(Arc::new(DummyProvider)).unwrap();
         assert_eq!(registry.names(), vec!["dummy"]);
         let provider = registry.resolve(&MachineRef::new("dummy")).unwrap();
+        assert_eq!(provider.name(), "dummy");
+    }
+
+    #[test]
+    fn registry_resolves_an_alias() {
+        let mut registry = MachineRegistry::new();
+        registry.register(Arc::new(DummyProvider)).unwrap();
+        let provider = registry.resolve(&MachineRef::new("dummy-alias")).unwrap();
         assert_eq!(provider.name(), "dummy");
     }
 

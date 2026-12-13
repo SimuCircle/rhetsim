@@ -685,6 +685,7 @@ dependencies = [
  "rhetsim-builtin",
  "rhetsim-bus-pci",
  "rhetsim-component",
+ "rhetsim-control",
  "rhetsim-core",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-mock",
@@ -757,6 +758,7 @@ name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
+ "rhetsim-cpu-profile",
  "rhetsim-manifest",
  "serde_json",
 ]

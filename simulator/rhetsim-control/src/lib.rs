@@ -4,6 +4,7 @@
 //! wiring and machine providers land in 5A.2.
 
 pub mod provider;
+pub mod providers;
 pub mod request;
 
 pub use provider::{MachineProvider, MachineRegistry};
