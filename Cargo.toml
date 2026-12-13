@@ -19,7 +19,7 @@ members = [
     "components/cpu/rhetsim-cpu-arm",
     "components/cpu/rhetsim-cpu-riscv",
     "components/cpu/rhetsim-cpu-x86",
-    "components/cpu/rhetsim-cpu-mock",
+    "tests/fixtures/mock_cpu",
     "components/intc/rhetsim-intc-gicv3",
     "components/intc/rhetsim-intc-plic",
     "components/intc/rhetsim-intc-clint",

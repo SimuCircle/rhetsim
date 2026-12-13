@@ -15,7 +15,7 @@ tracing-subscriber = "0.3"
 
 [dev-dependencies]
 rhetsim-manifest = { workspace = true }
-rhetsim-cpu-mock   = { path = "../../components/cpu/rhetsim-cpu-mock" }
+rhetsim-cpu-mock   = { path = "../../tests/fixtures/mock_cpu" }
 rhetsim-cpu-riscv  = { path = "../../components/cpu/rhetsim-cpu-riscv" }
 rhetsim-mem-dram   = { path = "../../components/memory/rhetsim-mem-dram" }
 rhetsim-mem-sram   = { path = "../../components/memory/rhetsim-mem-sram" }
