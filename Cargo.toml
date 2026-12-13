@@ -9,9 +9,9 @@ members = [
     "crates/rhetsim-components",
     "foundation/rhetsim-fdt",
     "foundation/rhetsim-cpu-profile",
-    "crates/rhetsim-manifest",
-    "crates/rhetsim-dtb",
-    "crates/rhetsim-runtime",
+    "simulator/rhetsim-manifest",
+    "simulator/rhetsim-dtb",
+    "simulator/rhetsim-runtime",
     "foundation/rhetsim-tcg",
     "crates/rhetsim-compat",
     "components/accel/rhetsim-perf-kpu",
@@ -62,7 +62,7 @@ rhetsim-component-test = { path = "crates/rhetsim-component-test" }
 rhetsim-components = { path = "crates/rhetsim-components" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
-rhetsim-manifest = { path = "crates/rhetsim-manifest" }
+rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
 rhetsim-io-i2c-dw = { path = "components/io/rhetsim-io-i2c-dw" }
 rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
 rhetsim-mem-dram = { path = "components/memory/rhetsim-mem-dram" }
@@ -71,8 +71,8 @@ rhetsim-io-k230-media = { path = "components/io/rhetsim-io-k230-media" }
 rhetsim-misc-k230 = { path = "components/misc/rhetsim-misc-k230" }
 rhetsim-misc-composite-npu = { path = "components/misc/rhetsim-misc-composite-npu" }
 rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
-rhetsim-dtb      = { path = "crates/rhetsim-dtb" }
-rhetsim-runtime  = { path = "crates/rhetsim-runtime" }
+rhetsim-dtb      = { path = "simulator/rhetsim-dtb" }
+rhetsim-runtime  = { path = "simulator/rhetsim-runtime" }
 rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
 rhetsim-perf-kpu = { path = "components/accel/rhetsim-perf-kpu" }
 rhetsim-perf-ai2d = { path = "components/accel/rhetsim-perf-ai2d" }
