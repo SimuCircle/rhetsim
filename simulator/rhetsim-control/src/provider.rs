@@ -6,6 +6,15 @@ use rhetsim_manifest::Manifest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// How the entry should run a provider's manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineKind {
+    /// RISC-V quick machines boot through the firmware/kernel path.
+    RiscvQuick,
+    /// x86 KVM machines run through the manifest/execute path.
+    X86Kvm,
+}
+
 /// Produces an author manifest from a machine's defaults plus overrides.
 ///
 /// A provider does not instantiate or execute anything.
@@ -17,6 +26,9 @@ pub trait MachineProvider: Send + Sync {
     fn aliases(&self) -> &'static [&'static str] {
         &[]
     }
+
+    /// Execution route selected by the entry.
+    fn kind(&self) -> MachineKind;
 
     /// Build the author manifest. This is pure data production; realization
     /// and execution happen in `execute`.
@@ -101,6 +113,10 @@ mod tests {
 
         fn aliases(&self) -> &'static [&'static str] {
             &["dummy-alias"]
+        }
+
+        fn kind(&self) -> MachineKind {
+            MachineKind::RiscvQuick
         }
 
         fn build(&self, _overrides: &Overrides) -> OmniResult<Manifest> {

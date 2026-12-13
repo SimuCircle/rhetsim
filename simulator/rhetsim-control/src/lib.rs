@@ -8,5 +8,7 @@ pub mod provider;
 pub mod providers;
 pub mod request;
 
-pub use provider::{MachineProvider, MachineRegistry};
-pub use request::{InspectAction, MachineRef, ManifestSource, Overrides, Request};
+pub use provider::{MachineKind, MachineProvider, MachineRegistry};
+pub use request::{
+    InspectAction, MachineRef, ManifestSource, Overrides, Request, X86Overrides,
+};

@@ -3,7 +3,7 @@
 //! The presets mirror the historical `quick.rs` manifest builder so the
 //! control-flow extraction stays behavior-preserving.
 
-use crate::provider::{MachineProvider, MachineRegistry};
+use crate::provider::{MachineKind, MachineProvider, MachineRegistry};
 use crate::request::Overrides;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_cpu_profile::RiscvCpuType;
@@ -22,6 +22,7 @@ const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
 const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 const DEFAULT_MEMORY: u64 = 64 * 1024 * 1024;
+const DEFAULT_X86_MEMORY: u64 = 64 * 1024 * 1024;
 const DEFAULT_SMP: usize = 2;
 
 /// One of the built-in RISC-V quick machines.
@@ -68,12 +69,37 @@ impl MachineProvider for RiscvQuickProvider {
         self.aliases
     }
 
+    fn kind(&self) -> MachineKind {
+        MachineKind::RiscvQuick
+    }
+
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
         build_manifest(self.name, overrides).map_err(OmniError::InvalidConfig)
     }
 }
 
-/// Registry with all built-in RISC-V quick providers.
+/// x86 KVM quick-mode provider.
+pub struct X86QuickProvider;
+
+impl MachineProvider for X86QuickProvider {
+    fn name(&self) -> &'static str {
+        "x86-kvm"
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["x86"]
+    }
+
+    fn kind(&self) -> MachineKind {
+        MachineKind::X86Kvm
+    }
+
+    fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
+        build_x86_manifest(overrides).map_err(OmniError::InvalidConfig)
+    }
+}
+
+/// Registry with all built-in quick providers.
 pub fn default_registry() -> MachineRegistry {
     let mut registry = MachineRegistry::new();
     for provider in RISCV_PROVIDERS {
@@ -81,6 +107,9 @@ pub fn default_registry() -> MachineRegistry {
             .register(Arc::new(*provider))
             .expect("built-in machine providers must be unique");
     }
+    registry
+        .register(Arc::new(X86QuickProvider))
+        .expect("built-in machine providers must be unique");
     registry
 }
 
@@ -225,6 +254,130 @@ pub fn build_manifest(machine: &str, overrides: &Overrides) -> Result<Manifest, 
     })
 }
 
+fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
+    let x86 = overrides
+        .x86
+        .as_ref()
+        .ok_or_else(|| "x86-kvm requires x86 overrides".to_string())?;
+    let firmware = x86.firmware.as_ref().or(overrides.firmware.as_ref());
+    let payload = x86.payload.as_ref().or(overrides.kernel.as_ref());
+    if firmware.is_none() && payload.is_none() {
+        return Err("x86-kvm requires -kernel <flat payload|bzImage>".to_string());
+    }
+
+    let memory = x86
+        .memory_size
+        .or(overrides.memory)
+        .unwrap_or(DEFAULT_X86_MEMORY);
+    let mut config = json!({
+        "memory_size": memory,
+        "vcpus": x86.vcpus.unwrap_or(1),
+    });
+    if let Some(console) = x86.console {
+        config["console"] = json!(console);
+    }
+    if let Some(acpi) = x86.acpi {
+        config["acpi"] = json!(acpi);
+    }
+    if let Some(firmware) = firmware {
+        config["firmware"] = json!(path_text(firmware));
+    }
+    if let Some(payload) = payload {
+        config["payload"] = json!(path_text(payload));
+    }
+    if let Some(mode) = &x86.mode {
+        config["mode"] = json!(mode);
+    }
+    if let Some(load_addr) = x86.load_addr {
+        config["load_addr"] = json!(load_addr);
+    }
+    if let Some(entry) = x86.entry {
+        config["entry"] = json!(entry);
+    }
+    if let Some(stack) = x86.stack {
+        config["stack"] = json!(stack);
+    }
+    if let Some(cmdline) = x86.cmdline.as_ref().or(overrides.append.as_ref()) {
+        config["cmdline"] = json!(cmdline);
+    }
+    if let Some(initrd) = x86.initrd.as_ref().or(overrides.initrd.as_ref()) {
+        config["initrd"] = json!(path_text(initrd));
+    }
+    let disks = if x86.virtio_blk.is_empty() {
+        &overrides.virtio_blk
+    } else {
+        &x86.virtio_blk
+    };
+    if !disks.is_empty() {
+        config["virtio_blk"] = json!(disks.iter().map(|path| path_text(path)).collect::<Vec<_>>());
+    }
+    if x86.virtio_console {
+        config["virtio_console"] = json!(true);
+    }
+    if x86.virtio_rng {
+        config["virtio_rng"] = json!(true);
+    }
+    if x86.virtio_net {
+        config["virtio_net"] = json!(true);
+    }
+    if let Some(net_backend) = &x86.net_backend {
+        config["net_backend"] = json!(net_backend);
+    }
+    if x86.virtio_iommu {
+        config["virtio_iommu"] = json!(true);
+    }
+
+    let inner = x86.riscv_soc
+        || x86.riscv_soc_inner_os.is_some()
+        || x86.riscv_soc_inner_uart_log.is_some()
+        || x86.riscv_soc_inner_uart_input.is_some()
+        || x86.riscv_soc_firmware.is_some()
+        || x86.riscv_soc_virtio_blk
+        || x86.riscv_soc_virtio_inner
+        || x86.riscv_soc_iommu
+        || x86.riscv_soc_vdpa;
+    if inner {
+        config["riscv_soc"] = json!(true);
+    }
+    if let Some(path) = &x86.riscv_soc_inner_os {
+        config["riscv_soc_inner_os"] = json!(path_text(path));
+    }
+    if let Some(path) = &x86.riscv_soc_inner_uart_log {
+        config["riscv_soc_inner_uart_log"] = json!(path_text(path));
+    }
+    if let Some(path) = &x86.riscv_soc_inner_uart_input {
+        config["riscv_soc_inner_uart_input"] = json!(path_text(path));
+    }
+    if let Some(path) = &x86.riscv_soc_firmware {
+        config["riscv_soc_firmware"] = json!(path_text(path));
+    }
+    if x86.riscv_soc_virtio_blk {
+        config["riscv_soc_virtio_blk"] = json!(true);
+    }
+    if x86.riscv_soc_virtio_inner {
+        config["riscv_soc_virtio_inner"] = json!(true);
+    }
+    if x86.riscv_soc_iommu {
+        config["riscv_soc_iommu"] = json!(true);
+    }
+    if x86.riscv_soc_vdpa {
+        config["riscv_soc_vdpa"] = json!(true);
+    }
+
+    Ok(Manifest {
+        name: "x86-kvm".to_string(),
+        templates: Vec::new(),
+        units: vec![unit("cpu0", "rhetsim-cpu-x86", config)],
+        buses: Vec::new(),
+        boot: BootDesc::default(),
+        profile: None,
+    })
+}
+
 fn unit(id: &str, kind: &str, config: serde_json::Value) -> UnitDesc {
     UnitDesc {
         id: id.to_string(),
@@ -253,6 +406,7 @@ fn target(unit: &str, base: u64, size: u64) -> MemTargetDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::request::{MachineRef, X86Overrides};
 
     #[test]
     fn aliases_resolve_to_canonical_names() {
@@ -303,9 +457,50 @@ mod tests {
             .iter()
             .find(|unit| unit.id == "dram0")
             .expect("DRAM unit");
+        assert_eq!(dram.config["size"].as_u64(), Some(128 * 1024 * 1024));
+    }
+
+    #[test]
+    fn x86_provider_is_registered() {
+        let registry = default_registry();
+        let provider = registry.resolve(&MachineRef::new("x86")).unwrap();
+        assert_eq!(provider.name(), "x86-kvm");
+        assert_eq!(provider.kind(), MachineKind::X86Kvm);
+    }
+
+    #[test]
+    fn x86_manifest_maps_flat_payload() {
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                memory_size: Some(32 * 1024 * 1024),
+                vcpus: Some(1),
+                mode: Some("protected32".to_string()),
+                console: Some(true),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides).unwrap();
+        assert_eq!(manifest.name, "x86-kvm");
+        assert_eq!(manifest.units.len(), 1);
+        let unit = &manifest.units[0];
+        assert_eq!(unit.kind, "rhetsim-cpu-x86");
+        assert_eq!(unit.config["payload"].as_str(), Some("/tmp/hello.bin"));
+        assert_eq!(unit.config["mode"].as_str(), Some("protected32"));
         assert_eq!(
-            dram.config["size"].as_u64(),
-            Some(128 * 1024 * 1024)
+            unit.config["memory_size"].as_u64(),
+            Some(32 * 1024 * 1024)
         );
+        assert_eq!(unit.config["console"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn x86_manifest_requires_an_image() {
+        let overrides = Overrides {
+            x86: Some(X86Overrides::default()),
+            ..Overrides::default()
+        };
+        assert!(build_x86_manifest(&overrides).is_err());
     }
 }

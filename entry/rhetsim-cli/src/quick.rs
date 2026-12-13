@@ -101,6 +101,7 @@ impl QuickConfig {
             backend: None,
             fidelity: None,
             machine: Default::default(),
+            x86: None,
         }
     }
 }
