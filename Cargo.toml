@@ -12,6 +12,7 @@ members = [
     "simulator/rhetsim-manifest",
     "simulator/rhetsim-dtb",
     "simulator/rhetsim-runtime",
+    "simulator/rhetsim-control",
     "foundation/rhetsim-tcg",
     "simulator/rhetsim-qemu-adapter",
     "components/accel/rhetsim-perf-kpu",

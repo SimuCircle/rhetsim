@@ -753,6 +753,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-control"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "rhetsim-manifest",
+ "serde_json",
+]
+
+[[package]]
 name = "rhetsim-core"
 version = "0.1.0"
 dependencies = [

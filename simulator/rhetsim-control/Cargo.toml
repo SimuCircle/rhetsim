@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-control"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-core = { workspace = true }
+rhetsim-manifest = { workspace = true }
+serde_json = { workspace = true }
