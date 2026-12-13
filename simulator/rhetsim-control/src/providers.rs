@@ -5,6 +5,7 @@
 
 use crate::provider::{MachineKind, MachineProvider, MachineRegistry};
 use crate::request::Overrides;
+use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_cpu_profile::RiscvCpuType;
 use rhetsim_manifest::manifest::{BootDesc, BusDesc, Manifest, MemTargetDesc, UnitDesc};
@@ -368,10 +369,12 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         config["riscv_soc_vdpa"] = json!(true);
     }
 
+    let mut cpu = unit("cpu0", "rhetsim-cpu-x86", config);
+    cpu.backend = BackendKind::Kvm;
     Ok(Manifest {
         name: "x86-kvm".to_string(),
         templates: Vec::new(),
-        units: vec![unit("cpu0", "rhetsim-cpu-x86", config)],
+        units: vec![cpu],
         buses: Vec::new(),
         boot: BootDesc::default(),
         profile: None,

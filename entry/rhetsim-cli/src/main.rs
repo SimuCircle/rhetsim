@@ -19,7 +19,6 @@ mod profiles;
 mod quick;
 mod report;
 #[cfg(target_arch = "x86_64")]
-mod x86;
 
 use cli::args::ParsedArgs;
 use rhetsim_bus_pci::PciHost;
@@ -693,8 +692,18 @@ fn main() {
         return;
     }
 
-    info!(target: "platform", "Platform: {}", loaded.document.name());
-    match &loaded.document {
+    run_document(&loaded.document, manifest_dir, &parsed, &diag, checker_mode);
+}
+
+pub(crate) fn run_document(
+    document: &ManifestDocument,
+    manifest_dir: &Path,
+    parsed: &crate::cli::args::ParsedArgs,
+    diag: &crate::cli::logging::Options,
+    checker_mode: CheckerMode,
+) {
+    info!(target: "platform", "Platform: {}", document.name());
+    match document {
         ManifestDocument::Author(manifest) => {
             info!(target: "platform", "Units:    {}", manifest.units.len());
             info!(target: "platform", "Buses:    {}", manifest.buses.len());
@@ -721,7 +730,7 @@ fn main() {
     // The EM-1 adapter folds the K230 soc/little/big description into the
     // single dual-core machine `boot_riscv_linux` boots. Preflight listings
     // above keep showing the authored document.
-    let (document, em1) = match composition::adapters::em1::fold(manifest_dir, &loaded.document) {
+    let (document, em1) = match composition::adapters::em1::fold(manifest_dir, document) {
         Ok(result) => result,
         Err(error) => {
             error!(target: "cli", "EM-1 adapter: {error}");
@@ -755,10 +764,10 @@ fn main() {
         boot_riscv_linux(
             &mut plan,
             manifest_dir,
-            &parsed,
+            parsed,
             max_steps,
             interactive,
-            &diag,
+            diag,
             timeline_output.as_ref(),
             em1.as_ref(),
         );

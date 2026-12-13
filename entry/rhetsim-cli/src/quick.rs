@@ -380,6 +380,96 @@ fn cells_to_u64(cells: &[u32]) -> Result<u64, String> {
     }
 }
 
+fn x86_overrides(
+    config: &QuickConfig,
+    parsed: &ParsedArgs,
+) -> Result<rhetsim_control::X86Overrides, String> {
+    let payload = config.kernel.as_ref().map(PathBuf::from);
+    let firmware = config.firmware.as_ref().map(PathBuf::from);
+    let bzimage = match &payload {
+        Some(path) => {
+            let bytes = std::fs::read(path)
+                .map_err(|error| format!("read x86 payload '{}': {error}", path.display()))?;
+            rhetsim_cpu_x86::bzimage::BzImage::is_bzimage(&bytes)
+        }
+        None => false,
+    };
+    let vcpus = if bzimage {
+        if parsed.flag("-smp") {
+            config.smp
+        } else {
+            1
+        }
+    } else {
+        1
+    };
+    let memory = if bzimage && !parsed.flag("-m") {
+        rhetsim_cpu_x86::DEFAULT_BZIMAGE_MEMORY
+    } else {
+        config.memory
+    };
+    let (mode, load_addr, entry, stack) = if bzimage {
+        (None, None, None, None)
+    } else {
+        let mode = parsed
+            .str("--mode")
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "real16".to_string());
+        let load_addr = parse_addr(parsed, "--load-addr", 0x1000)?;
+        let entry = parse_addr(parsed, "--entry", load_addr)?;
+        let stack = parse_addr(parsed, "--stack", 0x8000)?;
+        (Some(mode), Some(load_addr), Some(entry), Some(stack))
+    };
+    let virtio_blk = parsed
+        .str_all("--virtio-blk")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    Ok(rhetsim_control::X86Overrides {
+        payload,
+        firmware,
+        mode,
+        load_addr,
+        entry,
+        stack,
+        vcpus: Some(vcpus),
+        memory_size: Some(memory),
+        cmdline: config.append.clone(),
+        initrd: config.initrd.as_ref().map(PathBuf::from),
+        virtio_blk,
+        virtio_console: parsed.flag("--virtio-console"),
+        virtio_rng: parsed.flag("--virtio-rng"),
+        virtio_net: parsed.flag("--virtio-net"),
+        net_backend: parsed.str("--net-backend").map(|value| value.to_string()),
+        console: Some(true),
+        acpi: Some(true),
+        virtio_iommu: false,
+        riscv_soc: parsed.flag("--riscv-soc"),
+        riscv_soc_inner_os: config.inner_os.as_ref().map(PathBuf::from),
+        riscv_soc_inner_uart_log: config.inner_uart_log.as_ref().map(PathBuf::from),
+        riscv_soc_inner_uart_input: config.inner_uart_input.as_ref().map(PathBuf::from),
+        riscv_soc_firmware: parsed.str("--riscv-soc-firmware").map(PathBuf::from),
+        riscv_soc_virtio_blk: config.riscv_soc_virtio_blk,
+        riscv_soc_virtio_inner: config.riscv_soc_virtio_inner,
+        riscv_soc_iommu: config.riscv_soc_iommu,
+        riscv_soc_vdpa: config.riscv_soc_vdpa,
+    })
+}
+
+fn parse_addr(parsed: &ParsedArgs, flag: &str, default: u64) -> Result<u64, String> {
+    let Some(value) = parsed.str(flag) else {
+        return Ok(default);
+    };
+    let parsed = match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => value.parse::<u64>(),
+    };
+    parsed.map_err(|_| format!("{flag}: invalid address '{value}'"))
+}
+
 pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) {
     if let Err(error) = try_run(parsed, diag) {
         eprintln!("rhetsim-cli: {error}");
@@ -389,11 +479,28 @@ pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) {
 
 fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), String> {
     let config = parse_parsed(parsed)?;
-    #[cfg(target_arch = "x86_64")]
-    {
-        if config.machine == "x86-kvm" {
-            return crate::x86::run(&config, parsed);
+    let registry = rhetsim_control::providers::default_registry();
+    let machine = rhetsim_control::MachineRef::new(config.machine.clone());
+    let provider = registry.resolve(&machine).map_err(|error| error.to_string())?;
+    match provider.kind() {
+        rhetsim_control::MachineKind::X86Kvm => {
+            let overrides = rhetsim_control::Overrides {
+                x86: Some(x86_overrides(&config, parsed)?),
+                ..Default::default()
+            };
+            let manifest = provider
+                .build(&overrides)
+                .map_err(|error| error.to_string())?;
+            crate::run_document(
+                &rhetsim_manifest::ManifestDocument::Author(manifest),
+                Path::new("."),
+                parsed,
+                diag,
+                rhetsim_core::checker::CheckerMode::Off,
+            );
+            return Ok(());
         }
+        rhetsim_control::MachineKind::RiscvQuick => {}
     }
     let model = config.machine_name()?;
     let mut manifest = build_manifest(&config)?;
