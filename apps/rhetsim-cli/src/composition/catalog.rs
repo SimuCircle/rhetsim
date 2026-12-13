@@ -53,7 +53,7 @@ fn component_registry() -> ComponentRegistry {
 pub(crate) fn catalog_and_registry(
 ) -> Result<(rhetsim_component::ComponentCatalog, Arc<ComponentRegistry>), String> {
     let registry = Arc::new(component_registry());
-    let mut catalog = rhetsim_components::builtin_catalog().map_err(|error| error.to_string())?;
+    let mut catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     rhetsim_manifest::extend_catalog_from_registry(&mut catalog, Arc::clone(&registry))
         .map_err(|error| error.to_string())?;
     Ok((catalog, registry))

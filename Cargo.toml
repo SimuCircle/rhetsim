@@ -6,7 +6,7 @@ members = [
     "foundation/rhetsim-component",
     "foundation/rhetsim-component-macros",
     "crates/rhetsim-component-test",
-    "crates/rhetsim-components",
+    "entry/rhetsim-builtin",
     "foundation/rhetsim-fdt",
     "foundation/rhetsim-cpu-profile",
     "simulator/rhetsim-manifest",
@@ -59,7 +59,7 @@ rhetsim-core     = { path = "foundation/rhetsim-core" }
 rhetsim-component = { path = "foundation/rhetsim-component" }
 rhetsim-component-macros = { path = "foundation/rhetsim-component-macros" }
 rhetsim-component-test = { path = "crates/rhetsim-component-test" }
-rhetsim-components = { path = "crates/rhetsim-components" }
+rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "simulator/rhetsim-manifest" }

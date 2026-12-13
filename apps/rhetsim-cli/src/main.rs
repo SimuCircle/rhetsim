@@ -1806,7 +1806,7 @@ fn boot_fidelity(
 
 /// Resolve a boot unit's fidelity using the built-in catalog.
 fn boot_unit_fidelity(desc: &ExpandedUnit) -> Result<FidelityLevel, String> {
-    let catalog = rhetsim_components::builtin_catalog().map_err(|error| error.to_string())?;
+    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     let class = catalog
         .get(&desc.kind)
         .ok_or_else(|| format!("component kind '{}' is not registered", desc.kind))?;
@@ -1821,7 +1821,7 @@ fn build_boot_uart(
     domain: &rhetsim_component::DomainPath,
     manifest_dir: &Path,
 ) -> Result<BootUart, String> {
-    let catalog = rhetsim_components::builtin_catalog().map_err(|error| error.to_string())?;
+    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     let class = catalog
         .get("rhetsim-io-uart")
         .ok_or_else(|| "UART class is not registered".to_string())?;
@@ -1875,7 +1875,7 @@ fn build_boot_npu(
     }
     desc.config["base"] = serde_json::json!(base);
 
-    let catalog = rhetsim_components::builtin_catalog().map_err(|error| error.to_string())?;
+    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     let class = catalog
         .get("rhetsim-accel-npu")
         .ok_or_else(|| "NPU class is not registered".to_string())?;
@@ -1921,7 +1921,7 @@ fn build_boot_dram(
     desc.config["size"] = serde_json::json!(size as u64);
     desc.config["base"] = serde_json::json!(base);
 
-    let catalog = rhetsim_components::builtin_catalog().map_err(|error| error.to_string())?;
+    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     let class = catalog
         .get("rhetsim-mem-dram")
         .ok_or_else(|| "DRAM class is not registered".to_string())?;
