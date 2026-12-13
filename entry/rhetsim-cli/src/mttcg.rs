@@ -10,13 +10,14 @@ use crate::{
     TIMEBASE_HZ,
 };
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::wake::WakeHook;
 use rhetsim_cpu_riscv::{csr, AtomicMonitor, RiscvCpu};
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
-use rhetsim_runtime::mttcg::{run_mttcg_boot as run_engine, MttcgHart, MttcgPlatform, MttcgTuning};
+use rhetsim_runtime::mttcg::{run_mttcg_boot as run_engine, MttcgTuning};
 use std::env;
 use std::io::Write as IoWrite;
 use std::sync::atomic::{AtomicBool, AtomicU64};
