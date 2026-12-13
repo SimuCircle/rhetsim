@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-riscv-isa"
+name = "rhetsim-cpu-profile"
 version = "0.1.0"
 edition = "2021"
 

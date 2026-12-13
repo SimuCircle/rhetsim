@@ -7,7 +7,7 @@
 
 use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_manifest::manifest::{BusDesc, Manifest, UnitDesc};
-use rhetsim_riscv_isa::RiscvCpuType;
+use rhetsim_cpu_profile::RiscvCpuType;
 use std::path::Path;
 use thiserror::Error;
 

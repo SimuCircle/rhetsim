@@ -22,7 +22,7 @@ use rhetsim_component::{
 };
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::{BootStep, UnitCaps};
-use rhetsim_riscv_isa::RiscvCpuType;
+use rhetsim_cpu_profile::RiscvCpuType;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 

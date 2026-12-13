@@ -792,6 +792,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-cpu-profile"
+version = "0.1.0"
+
+[[package]]
 name = "rhetsim-cpu-riscv"
 version = "0.1.0"
 dependencies = [
@@ -842,9 +846,9 @@ dependencies = [
 name = "rhetsim-dtb"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-cpu-profile",
  "rhetsim-fdt",
  "rhetsim-manifest",
- "rhetsim-riscv-isa",
  "serde_json",
  "thiserror",
 ]
@@ -946,13 +950,13 @@ dependencies = [
  "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-mock",
+ "rhetsim-cpu-profile",
  "rhetsim-fdt",
  "rhetsim-intc-plic",
  "rhetsim-io-uart",
  "rhetsim-mem-dram",
  "rhetsim-mem-sram",
  "rhetsim-misc-composite-npu",
- "rhetsim-riscv-isa",
  "serde",
  "serde_json",
  "thiserror",
@@ -1037,10 +1041,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-riscv-isa"
-version = "0.1.0"
-
-[[package]]
 name = "rhetsim-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1079,7 +1079,7 @@ dependencies = [
  "cranelift-frontend",
  "cranelift-jit",
  "cranelift-module",
- "rhetsim-riscv-isa",
+ "rhetsim-cpu-profile",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ members = [
     "crates/rhetsim-component-test",
     "crates/rhetsim-components",
     "foundation/rhetsim-fdt",
-    "crates/rhetsim-riscv-isa",
+    "foundation/rhetsim-cpu-profile",
     "crates/rhetsim-manifest",
     "crates/rhetsim-dtb",
     "crates/rhetsim-runtime",
@@ -61,7 +61,7 @@ rhetsim-component-macros = { path = "foundation/rhetsim-component-macros" }
 rhetsim-component-test = { path = "crates/rhetsim-component-test" }
 rhetsim-components = { path = "crates/rhetsim-components" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
-rhetsim-riscv-isa = { path = "crates/rhetsim-riscv-isa" }
+rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "crates/rhetsim-manifest" }
 rhetsim-io-i2c-dw = { path = "components/io/rhetsim-io-i2c-dw" }
 rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
