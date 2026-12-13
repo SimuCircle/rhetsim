@@ -12,7 +12,7 @@ kvm = []
 [dev-dependencies]
 rhetsim-core = { path = "../foundation/rhetsim-core" }
 rhetsim-component = { path = "../foundation/rhetsim-component" }
-rhetsim-component-test = { path = "../crates/rhetsim-component-test" }
+rhetsim-component-test = { path = "fixtures/conformance" }
 rhetsim-manifest = { path = "../simulator/rhetsim-manifest" }
 rhetsim-runtime = { path = "../simulator/rhetsim-runtime" }
 rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }
