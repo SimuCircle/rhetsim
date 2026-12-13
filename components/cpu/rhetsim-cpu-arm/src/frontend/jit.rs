@@ -11,11 +11,11 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
 use super::sysreg::{SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1};
-use crate::engine::TcgEngine;
-use crate::frontend::TcgFrontend;
-use crate::host_backend::{HelperSymbol, TcgHostBackend};
-use crate::host_backends::x86_64::CraneliftJitBackend;
-use crate::ir::{CompiledBlock, TcgBlock};
+use rhetsim_tcg::engine::TcgEngine;
+use rhetsim_tcg::frontend::TcgFrontend;
+use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
+use rhetsim_tcg::host_backends::x86_64::CraneliftJitBackend;
+use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 
 pub const EXIT_BLOCK_END: u64 = 1;
 pub const EXIT_SVC: u64 = 2;

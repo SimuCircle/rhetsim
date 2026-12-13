@@ -7,11 +7,11 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_intc_gicv3::Gicv3;
-use rhetsim_tcg::frontends::arm::sysreg::{
+use crate::frontend::sysreg::{
     SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1,
     SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
 };
-use rhetsim_tcg::frontends::arm::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
+use crate::frontend::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
 use std::sync::Arc;
 
 enum MemBackend {

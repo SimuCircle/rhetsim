@@ -7,6 +7,8 @@ edition = "2021"
 rhetsim-core = { workspace = true }
 rhetsim-tcg = { workspace = true }
 rhetsim-intc-gicv3 = { path = "../../intc/rhetsim-intc-gicv3" }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
 
 [dev-dependencies]
 rhetsim-core = { workspace = true }
