@@ -7,10 +7,15 @@
 use crate::command::{
     Audience, CommandClass, CommandEntry, CommandError, CommandRegistry, RequestId, TypedCommand,
 };
+use crate::run_dir::{EvidenceCommand as EvidenceCommandRecord, EvidenceInput, RunDir};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Most recent commands retained for evidence.
+const RECENT_COMMANDS: usize = 64;
 
 /// Session lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +74,43 @@ pub struct SessionEvent {
     pub kind: &'static str,
 }
 
+/// Realized domain reported by a runtime.
+#[derive(Clone, Debug, Serialize)]
+pub struct DomainSummary {
+    /// Domain path.
+    pub path: String,
+    /// Units directly owned by the domain.
+    pub units: usize,
+}
+
+/// Execution scope reported by a runtime.
+#[derive(Clone, Debug, Serialize)]
+pub struct ScopeSummary {
+    /// Scope id.
+    pub id: u32,
+    /// Execution mode.
+    pub mode: String,
+    /// Units in the scope.
+    pub units: usize,
+    /// Executable units in the scope.
+    pub exec_units: usize,
+}
+
+/// Snapshot of the attached runtime for `list`/`status`.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RuntimeSummary {
+    /// Realized domains.
+    pub domains: Vec<DomainSummary>,
+    /// Total units across domains.
+    pub units: usize,
+    /// Executable units.
+    pub executable_units: usize,
+    /// Execution scopes.
+    pub scopes: Vec<ScopeSummary>,
+    /// Boundary count.
+    pub boundaries: usize,
+}
+
 /// Runtime attached to a Session.
 ///
 /// The real implementation wraps the realized platform and scheduler; tests
@@ -84,6 +126,16 @@ pub trait SessionRuntime {
     fn now_ns(&self) -> u64;
     /// Whether a guest reset was requested.
     fn reset_requested(&self) -> bool;
+    /// Describe the realized platform for control queries.
+    fn summary(&self) -> Option<RuntimeSummary> {
+        None
+    }
+}
+
+struct AppliedCommand {
+    request_id: RequestId,
+    name: &'static str,
+    ok: bool,
 }
 
 /// Session owning the command queue and lifecycle state.
@@ -96,6 +148,14 @@ pub struct Session {
     events: Vec<SessionEvent>,
     event_seq: u64,
     runtime: Option<Box<dyn SessionRuntime>>,
+    label: String,
+    run_dir: Option<RunDir>,
+    channel: Audience,
+    command_count: u64,
+    command_log: VecDeque<AppliedCommand>,
+    evidence_written: bool,
+    evidence_error: Option<String>,
+    last_sim_ns: Option<u64>,
 }
 
 impl Session {
@@ -110,6 +170,14 @@ impl Session {
             events: Vec::new(),
             event_seq: 0,
             runtime: None,
+            label: "session".to_string(),
+            run_dir: None,
+            channel: Audience::User,
+            command_count: 0,
+            command_log: VecDeque::new(),
+            evidence_written: false,
+            evidence_error: None,
+            last_sim_ns: None,
         }
     }
 
@@ -123,7 +191,98 @@ impl Session {
         self.runtime.as_ref().map(|runtime| runtime.now_ns())
     }
 
-    /// Create a session with the built-in lifecycle/status commands.
+    /// Latest simulated time observed, including before shutdown dropped the
+    /// runtime.
+    pub fn last_sim_ns(&self) -> Option<u64> {
+        self.last_sim_ns
+    }
+
+    /// Set the manifest/session label used by run-dir evidence.
+    pub fn set_label(&mut self, label: impl Into<String>) {
+        self.label = label.into();
+    }
+
+    /// Session label.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Attach and create the session's run directory.
+    pub fn set_run_dir(&mut self, run_dir: RunDir) -> std::io::Result<()> {
+        run_dir.ensure()?;
+        self.run_dir = Some(run_dir);
+        self.evidence_written = false;
+        self.evidence_error = None;
+        Ok(())
+    }
+
+    /// Attached run directory.
+    pub fn run_dir(&self) -> Option<&RunDir> {
+        self.run_dir.as_ref()
+    }
+
+    /// Final evidence path, if a run directory is attached.
+    pub fn evidence_path(&self) -> Option<PathBuf> {
+        self.run_dir.as_ref().map(RunDir::evidence_path)
+    }
+
+    /// Whether evidence has been finalized in this session.
+    pub fn evidence_written(&self) -> bool {
+        self.evidence_written
+    }
+
+    /// Finalize `evidence.json` once. Returns `None` without a run directory.
+    pub fn finalize_evidence(&mut self) -> Result<Option<PathBuf>, String> {
+        if self.evidence_written {
+            return Ok(self.evidence_path());
+        }
+        let Some(run_dir) = self.run_dir.as_ref() else {
+            return Ok(None);
+        };
+        let commands = self
+            .command_log
+            .iter()
+            .map(|command| EvidenceCommandRecord {
+                request_id: command.request_id.0,
+                name: command.name,
+                ok: command.ok,
+            })
+            .collect();
+        let input = EvidenceInput {
+            label: &self.label,
+            state: state_name(self.state),
+            steps: self.step,
+            simulated_ns: self.last_sim_ns,
+            command_count: self.command_count,
+            event_count: self.event_seq,
+            commands,
+            artifacts: Vec::new(),
+        };
+        match run_dir.write_evidence(&input) {
+            Ok(path) => {
+                self.evidence_written = true;
+                self.evidence_error = None;
+                Ok(Some(path))
+            }
+            Err(error) => {
+                let message = format!("write evidence: {error}");
+                self.evidence_error = Some(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    /// Take the last evidence write error, if any.
+    pub fn take_evidence_error(&mut self) -> Option<String> {
+        self.evidence_error.take()
+    }
+
+    /// Audience of the command currently being applied.
+    pub fn channel(&self) -> Audience {
+        self.channel
+    }
+
+    /// Create a session with the built-in lifecycle/query commands.
     pub fn with_builtins() -> Self {
         let mut registry = CommandRegistry::new();
         registry
@@ -138,6 +297,18 @@ impl Session {
         registry
             .register(StatusCommand)
             .expect("built-in status command must register");
+        registry
+            .register(HelpCommand)
+            .expect("built-in help command must register");
+        registry
+            .register(ListCommand)
+            .expect("built-in list command must register");
+        registry
+            .register(LogsCommand)
+            .expect("built-in logs command must register");
+        registry
+            .register(EvidenceCommand)
+            .expect("built-in evidence command must register");
         Self::new(registry)
     }
 
@@ -202,16 +373,23 @@ impl Session {
         if self.state == SessionState::Running {
             if let Some(runtime) = &mut self.runtime {
                 runtime.step(budget_ns)?;
+                self.last_sim_ns = Some(runtime.now_ns());
             }
         }
         Ok(outcomes)
     }
 
-    /// Apply all queued commands in order.
+    /// Apply all queued commands in order, then finalize evidence once the
+    /// session has been destroyed.
     pub fn drain_commands(&mut self) -> Vec<CommandOutcome> {
         let mut outcomes = Vec::new();
         while let Some(pending) = self.queue.pop_front() {
             outcomes.push(self.apply(pending));
+        }
+        if self.state == SessionState::Destroyed {
+            if let Err(error) = self.finalize_evidence() {
+                tracing::warn!(target: "control", "{error}");
+            }
         }
         outcomes
     }
@@ -249,6 +427,7 @@ impl Session {
     /// Shut the session down (skeleton: transitions straight to Destroyed).
     pub fn shutdown(&mut self) {
         if self.state != SessionState::Destroyed {
+            self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
             if let Some(runtime) = &mut self.runtime {
                 let _ = runtime.stop();
             }
@@ -260,7 +439,17 @@ impl Session {
 
     fn apply(&mut self, pending: PendingCommand) -> CommandOutcome {
         let result = self.execute_pending(&pending);
-        let kind = if result.is_ok() {
+        let ok = result.is_ok();
+        self.command_count += 1;
+        self.command_log.push_back(AppliedCommand {
+            request_id: pending.id,
+            name: pending.name,
+            ok,
+        });
+        while self.command_log.len() > RECENT_COMMANDS {
+            self.command_log.pop_front();
+        }
+        let kind = if ok {
             "command.completed"
         } else {
             "command.failed"
@@ -291,7 +480,10 @@ impl Session {
             return Err(CommandError::Aborted { name: entry.name() });
         }
         self.admit(entry.as_ref())?;
-        entry.execute(self, pending.args.clone())
+        self.channel = pending.channel;
+        let result = entry.execute(self, pending.args.clone());
+        self.channel = Audience::User;
+        result
     }
 
     fn admit(&self, entry: &dyn CommandEntry) -> Result<(), CommandError> {
@@ -412,6 +604,9 @@ struct Status {
     state: &'static str,
     step: u64,
     queued: usize,
+    now_ns: Option<u64>,
+    label: String,
+    run_dir: Option<String>,
 }
 
 struct StatusCommand;
@@ -437,6 +632,210 @@ impl TypedCommand for StatusCommand {
             state: state_name(session.state()),
             step: session.step(),
             queued: session.queued_commands(),
+            now_ns: session.now_ns().or(session.last_sim_ns()),
+            label: session.label().to_string(),
+            run_dir: session
+                .run_dir()
+                .map(|run_dir| run_dir.root().display().to_string()),
+        })
+    }
+}
+
+fn audience_name(audience: Audience) -> &'static str {
+    match audience {
+        Audience::User => "user",
+        Audience::Dev => "dev",
+    }
+}
+
+fn class_name(class: CommandClass) -> &'static str {
+    match class {
+        CommandClass::Query => "query",
+        CommandClass::Lifecycle => "lifecycle",
+        CommandClass::Mutating => "mutating",
+        CommandClass::Console => "console",
+    }
+}
+
+#[derive(Serialize)]
+struct HelpEntry {
+    name: &'static str,
+    audience: &'static str,
+    class: &'static str,
+}
+
+#[derive(Serialize)]
+struct Help {
+    commands: Vec<HelpEntry>,
+}
+
+struct HelpCommand;
+
+impl TypedCommand for HelpCommand {
+    type Args = ();
+    type Output = Help;
+
+    fn name(&self) -> &'static str {
+        "help"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        let channel = session.channel();
+        let commands = session
+            .registry
+            .names()
+            .into_iter()
+            .filter_map(|name| {
+                let entry = session.registry.get(name)?;
+                channel.allows(entry.audience()).then_some(HelpEntry {
+                    name: entry.name(),
+                    audience: audience_name(entry.audience()),
+                    class: class_name(entry.class()),
+                })
+            })
+            .collect();
+        Ok(Help { commands })
+    }
+}
+
+#[derive(Serialize)]
+struct ListOutput {
+    attached: bool,
+    #[serde(flatten)]
+    summary: RuntimeSummary,
+}
+
+struct ListCommand;
+
+impl TypedCommand for ListCommand {
+    type Args = ();
+    type Output = ListOutput;
+
+    fn name(&self) -> &'static str {
+        "list"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        match session
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.summary())
+        {
+            Some(summary) => Ok(ListOutput {
+                attached: true,
+                summary,
+            }),
+            None => Ok(ListOutput {
+                attached: false,
+                summary: RuntimeSummary::default(),
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct LogsOutput {
+    run_dir: String,
+    logs: Vec<String>,
+}
+
+struct LogsCommand;
+
+impl TypedCommand for LogsCommand {
+    type Args = ();
+    type Output = LogsOutput;
+
+    fn name(&self) -> &'static str {
+        "logs"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        let Some(run_dir) = session.run_dir() else {
+            return Err(CommandError::Handler(
+                "no run directory configured".to_string(),
+            ));
+        };
+        let mut logs = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(run_dir.logs_dir()) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_type()
+                    .map(|kind| kind.is_file())
+                    .unwrap_or(false)
+                {
+                    if let Ok(name) = entry.file_name().into_string() {
+                        logs.push(name);
+                    }
+                }
+            }
+        }
+        logs.sort();
+        Ok(LogsOutput {
+            run_dir: run_dir.root().display().to_string(),
+            logs,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct EvidenceOutput {
+    run_dir: String,
+    evidence: String,
+    complete: bool,
+}
+
+struct EvidenceCommand;
+
+impl TypedCommand for EvidenceCommand {
+    type Args = ();
+    type Output = EvidenceOutput;
+
+    fn name(&self) -> &'static str {
+        "evidence"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        let Some(run_dir) = session.run_dir() else {
+            return Err(CommandError::Handler(
+                "no run directory configured".to_string(),
+            ));
+        };
+        Ok(EvidenceOutput {
+            run_dir: run_dir.root().display().to_string(),
+            evidence: run_dir.evidence_path().display().to_string(),
+            complete: session.evidence_written(),
         })
     }
 }
@@ -660,6 +1059,24 @@ mod tests {
         fn reset_requested(&self) -> bool {
             false
         }
+
+        fn summary(&self) -> Option<RuntimeSummary> {
+            Some(RuntimeSummary {
+                domains: vec![DomainSummary {
+                    path: "/".to_string(),
+                    units: 1,
+                }],
+                units: 1,
+                executable_units: 1,
+                scopes: vec![ScopeSummary {
+                    id: 0,
+                    mode: "single".to_string(),
+                    units: 1,
+                    exec_units: 1,
+                }],
+                boundaries: 1,
+            })
+        }
     }
 
     #[test]
@@ -705,5 +1122,169 @@ mod tests {
         session.tick(10).unwrap();
         assert_eq!(session.state(), SessionState::Destroyed);
         assert_eq!(session.now_ns(), None);
+    }
+
+    struct TempPath(std::path::PathBuf);
+
+    impl TempPath {
+        fn new(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "rhetsim-control-test-{}-{tag}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn help_names(outcome: &CommandOutcome) -> Vec<String> {
+        outcome.result.as_ref().unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn shutdown_writes_minimal_evidence() {
+        let temp = TempPath::new("evidence");
+        let mut session = Session::with_builtins();
+        session.set_label("demo manifest");
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        std::fs::write(run_dir.logs_dir().join("guest.log"), b"hello").unwrap();
+
+        session.attach_runtime(Box::new(MockRuntime {
+            steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            now: 0,
+            started: false,
+        }));
+        session.run();
+        session.tick(10).unwrap();
+
+        session
+            .submit(Audience::User, "status", Value::Null)
+            .unwrap();
+        let outcomes = session.tick(10).unwrap();
+        let status = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(status["now_ns"], json!(10));
+        assert_eq!(
+            status["run_dir"],
+            json!(run_dir.root().display().to_string())
+        );
+
+        session.submit(Audience::User, "logs", Value::Null).unwrap();
+        let outcomes = session.tick(10).unwrap();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap()["logs"][0],
+            json!("guest.log")
+        );
+
+        session
+            .submit(Audience::User, "evidence", Value::Null)
+            .unwrap();
+        let outcomes = session.tick(10).unwrap();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap()["complete"],
+            json!(false)
+        );
+
+        session
+            .submit(Audience::User, "shutdown", Value::Null)
+            .unwrap();
+        session.tick(10).unwrap();
+        assert_eq!(session.state(), SessionState::Destroyed);
+
+        let evidence_path = run_dir.evidence_path();
+        let text = std::fs::read_to_string(&evidence_path).unwrap();
+        let evidence: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(evidence["schema_version"], json!(1));
+        assert_eq!(evidence["manifest"]["name"], json!("demo manifest"));
+        assert_eq!(evidence["session"]["state"], json!("destroyed"));
+        assert_eq!(evidence["session"]["steps"], json!(5));
+        assert_eq!(evidence["session"]["simulated_ns"], json!(40));
+        assert_eq!(evidence["session"]["command_count"], json!(4));
+        assert!(evidence["digest"].as_str().unwrap().starts_with("fnv1a64:"));
+        assert!(!run_dir.evidence_dir().join("evidence.json.tmp").exists());
+
+        session.finalize_evidence().unwrap();
+        assert_eq!(std::fs::read_to_string(&evidence_path).unwrap(), text);
+
+        session
+            .submit(Audience::User, "evidence", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap()["complete"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn help_filters_commands_by_channel() {
+        let mut session = session_with(|registry| {
+            registry.register(HelpCommand).unwrap();
+            registry.register(StatusCommand).unwrap();
+            registry.register(DevQuery).unwrap();
+        });
+        session.submit(Audience::User, "help", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        let user = help_names(&outcomes[0]);
+        assert!(user.contains(&"status".to_string()));
+        assert!(user.contains(&"help".to_string()));
+        assert!(!user.contains(&"dev-query".to_string()));
+
+        session.submit(Audience::Dev, "help", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        assert!(help_names(&outcomes[0]).contains(&"dev-query".to_string()));
+    }
+
+    #[test]
+    fn list_reports_attached_runtime() {
+        let mut session = Session::with_builtins();
+        session.submit(Audience::User, "list", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap()["attached"],
+            json!(false)
+        );
+
+        session.attach_runtime(Box::new(MockRuntime {
+            steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            now: 0,
+            started: false,
+        }));
+        session.submit(Audience::User, "list", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        let list = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(list["attached"], json!(true));
+        assert_eq!(list["domains"][0]["path"], json!("/"));
+        assert_eq!(list["scopes"][0]["id"], json!(0));
+        assert_eq!(list["boundaries"], json!(1));
+    }
+
+    #[test]
+    fn logs_and_evidence_need_a_run_dir() {
+        let mut session = Session::with_builtins();
+        for name in ["logs", "evidence"] {
+            session.submit(Audience::User, name, Value::Null).unwrap();
+            let outcomes = session.drain_commands();
+            assert!(matches!(outcomes[0].result, Err(CommandError::Handler(_))));
+        }
     }
 }

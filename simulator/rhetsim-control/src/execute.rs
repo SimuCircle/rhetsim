@@ -6,7 +6,7 @@
 //! [`SessionRuntime`] used by incremental session execution.
 
 use crate::request::ManifestSource;
-use crate::session::SessionRuntime;
+use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
@@ -344,6 +344,44 @@ impl SessionRuntime for SchedulerRuntime {
             unit.lock()
                 .map(|unit| unit.reset_requested())
                 .unwrap_or(false)
+        })
+    }
+
+    fn summary(&self) -> Option<RuntimeSummary> {
+        let domains = self
+            .built
+            .platform
+            .domains
+            .iter()
+            .map(|domain| DomainSummary {
+                path: domain.path.as_str().to_string(),
+                units: domain.units.inner().all_units().len(),
+            })
+            .collect();
+        let units = self
+            .built
+            .platform
+            .domains
+            .iter()
+            .map(|domain| domain.units.inner().all_units().len())
+            .sum();
+        let scopes = self
+            .built
+            .scopes
+            .iter()
+            .map(|scope| ScopeSummary {
+                id: scope.id,
+                mode: scope.mode.name().to_string(),
+                units: scope.units.len(),
+                exec_units: scope.exec_units,
+            })
+            .collect();
+        Some(RuntimeSummary {
+            domains,
+            units,
+            executable_units: self.built.exec_units.len(),
+            scopes,
+            boundaries: self.built.platform.boundaries().len(),
         })
     }
 }
