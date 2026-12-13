@@ -5,6 +5,8 @@ edition = "2021"
 
 [dependencies]
 rhetsim-core = { workspace = true }
+rhetsim-component = { workspace = true }
 rhetsim-cpu-profile = { workspace = true }
 rhetsim-manifest = { workspace = true }
 serde_json = { workspace = true }
+tracing = { workspace = true }

@@ -757,10 +757,12 @@ dependencies = [
 name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-profile",
  "rhetsim-manifest",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 //! 5A.1 is the skeleton: the request/provider types live here, while the CLI
 //! wiring and machine providers land in 5A.2.
 
+pub mod execute;
 pub mod provider;
 pub mod providers;
 pub mod request;

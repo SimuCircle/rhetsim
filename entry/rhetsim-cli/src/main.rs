@@ -2385,8 +2385,6 @@ fn dump_guest_memory_bin(dram: &dyn HostMemory, base: u64, ranges: &[(u64, usize
     }
 }
 
-pub(crate) type UnitArc = Arc<Mutex<Box<dyn Unit>>>;
-
 fn flat_manifest(document: &ManifestDocument) -> Option<Manifest> {
     match document {
         ManifestDocument::Author(manifest) => Some(manifest.clone()),
