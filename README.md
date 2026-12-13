@@ -276,16 +276,20 @@ Full documentation is maintained in [`docs/`](./docs/INDEX.md). Each document is
 
 ```
 rhetsim/
-├── crates/                  # Framework core (strictly layered)
-│   ├── rhetsim-core/        # L1+L2: traits and abstractions, zero business deps
-│   ├── rhetsim-manifest/    # L3: declarative platform description and realizer
-│   ├── rhetsim-runtime/     # Scheduler, UnitThread, SimClock, BootSequencer
-│   ├── rhetsim-dtb/         # DTB builder from platform manifests
+├── foundation/              # Stable contracts and reusable mechanisms
+│   ├── rhetsim-core/        # traits and abstractions, zero business deps
+│   ├── rhetsim-component/   # component model, boundaries, scope, power
+│   ├── rhetsim-component-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
-│   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache, Cranelift RISC-V/ARM frontends
-│   └── rhetsim-compat/      # L4: QEMU CLI parser and QMP server
+│   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
+│   └── rhetsim-cpu-profile/ # RISC-V CPU profiles
+├── simulator/               # Simulator product mechanisms
+│   ├── rhetsim-manifest/    # declarative platform description, expander, validator
+│   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
+│   ├── rhetsim-dtb/         # DTB builder from platform manifests
+│   └── rhetsim-qemu-adapter/ # QEMU CLI parser and QMP server
 ├── components/              # Hardware component library
-│   ├── cpu/                 # ARM, RISC-V, x86 KVM, Mock
+│   ├── cpu/                 # ARM, RISC-V, x86 KVM
 │   ├── intc/                # GICv3, PLIC, CLINT
 │   ├── memory/              # DRAM, SRAM, GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
@@ -294,8 +298,12 @@ rhetsim/
 │   ├── char/ net/ storage/  # virtio-console/rng, virtio-net/blk, disk images
 │   ├── cache/ misc/         # cache model, SiFive test finisher
 │   └── accel/               # GPGPU, heterogeneous RISC-V SoC
+├── entry/                   # Product entry points
+│   ├── rhetsim-cli/         # CLI entry
+│   └── rhetsim-builtin/     # built-in component registry
+├── tests/                   # Integration tests and fixtures
 ├── platforms/                # Reference machines (embedded/server/hetero)
-├── tools/                   # product entry points: rhetsim-cli, rhetsim-dbg (GDB stub)
+├── tools/                   # Maintainer/debug tools: rhetsim-dbg (GDB stub)
 └── docs/                    # Technical documentation
 ```
 

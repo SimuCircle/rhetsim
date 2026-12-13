@@ -5,6 +5,9 @@
 # RhetSim — 接口规范
 
 > **文档编号**：DOC-02 &nbsp;&nbsp; **版本**：v1.0 &nbsp;&nbsp; **日期**：2026-Q1 &nbsp;&nbsp; **作者**：OpenFunTech
+>
+> **布局说明（2026-12-14）**：本文中的目录/路径描述是迁移前的布局；当前布局见
+> `docs/layering.md` 和仓库 README。
 
 ---
 

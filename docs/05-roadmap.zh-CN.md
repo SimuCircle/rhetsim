@@ -127,7 +127,7 @@ TLP/BAR/ECAM 通路，不含完整协议栈或设备枚举。
 
 **交付件：**
 - `rhetsim-cli`：功能化 CLI（加载 manifest → 实例化平台 → 运行）✓
-- `rhetsim-compat` QMP 服务器：最小 VM 生命周期子集（query-status、quit、stop、cont）✓
+- `rhetsim-qemu-adapter` QMP 服务器：最小 VM 生命周期子集（query-status、quit、stop、cont）✓
 - `rhetsim-io-virtio`：VirtIO 控制台设备（UART 的标准化替代）✓
 - `rhetsim-dbg`：基础调试器（单步、寄存器/内存 dump、断点）✓
 

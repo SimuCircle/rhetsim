@@ -131,7 +131,7 @@ device enumeration.
 
 **Deliverables:**
 - `rhetsim-cli`: functional CLI (load manifest → instantiate platform → run) ✓
-- `rhetsim-compat` QMP server: minimal VM lifecycle subset (query-status, quit, stop, cont) ✓
+- `rhetsim-qemu-adapter` QMP server: minimal VM lifecycle subset (query-status, quit, stop, cont) ✓
 - `rhetsim-io-virtio`: VirtIO console device (standardized alternative to bare UART) ✓
 - `rhetsim-dbg`: basic debugger (single-step, register/memory dump, breakpoints) ✓
 

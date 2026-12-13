@@ -69,7 +69,7 @@ name    = "rhetsim-io-uart"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
-rhetsim-core = { path = "../../crates/rhetsim-core" }
+rhetsim-core = { path = "../../foundation/rhetsim-core" }
 # 只允许依赖 rhetsim-core，不允许依赖其他组件
 ```
 
@@ -511,7 +511,7 @@ assert_eq!(buf, [0x00, 0x00, 0x00, 0x00]);
 ### 7.3  Manifest 集成测试
 
 ```rust
-// crates/rhetsim-<component>/tests/uart_irq.rs
+// components/<category>/rhetsim-<component>/tests/uart_irq.rs
 #[test]
 fn test_uart_triggers_irq_to_gic() {
 let manifest = Manifest::from_toml(r#"

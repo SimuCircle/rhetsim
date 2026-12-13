@@ -240,9 +240,9 @@ riscv_soc_vdpa = true                   # 隐含 inner + iommu
 
 ## 实现位置
 
-- `crates/rhetsim-fdt` — 通用 FDT 树、解析、序列化、DTS 打印和 `/chosen`
+- `foundation/rhetsim-fdt` — 通用 FDT 树、解析、序列化、DTS 打印和 `/chosen`
   patch。
-- `crates/rhetsim-dtb/src/builder.rs` — `DtbBuilder` 把 `Manifest` 映射成
+- `simulator/rhetsim-dtb/src/builder.rs` — `DtbBuilder` 把 `Manifest` 映射成
   FDT 树。
-- `apps/rhetsim-cli/src/quick.rs` — 参数解析、预设、DTB 来源选择和外部 DTB
+- `entry/rhetsim-cli/src/quick.rs` — 参数解析、预设、DTB 来源选择和外部 DTB
   校验。

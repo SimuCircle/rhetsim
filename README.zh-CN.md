@@ -268,16 +268,20 @@ ELF 和 raw binary 格式自动检测。ELF 文件按 PT_LOAD 段加载，入口
 
 ```
 rhetsim/
-├── crates/                  # 框架核心（严格分层）
-│   ├── rhetsim-core/        # L1+L2：trait 与抽象，零业务依赖
-│   ├── rhetsim-manifest/    # L3：声明式平台描述与 Realizer
+├── foundation/              # 稳定契约与可复用机制
+│   ├── rhetsim-core/        # trait 与抽象，零业务依赖
+│   ├── rhetsim-component/   # 组件模型、boundary、scope、power
+│   ├── rhetsim-component-macros/
+│   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
+│   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
+│   └── rhetsim-cpu-profile/ # RISC-V CPU profile
+├── simulator/               # 模拟器产品机制
+│   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
 │   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
 │   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
-│   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
-│   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache、Cranelift RISC-V/ARM 前端
-│   └── rhetsim-compat/      # L4：QEMU CLI 解析器与 QMP Server
+│   └── rhetsim-qemu-adapter/ # QEMU CLI 解析器与 QMP Server
 ├── components/              # 硬件组件库
-│   ├── cpu/                 # ARM、RISC-V、x86 KVM、Mock
+│   ├── cpu/                 # ARM、RISC-V、x86 KVM
 │   ├── intc/                # GICv3、PLIC、CLINT
 │   ├── memory/              # DRAM、SRAM、GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
@@ -286,8 +290,12 @@ rhetsim/
 │   ├── char/ net/ storage/  # virtio-console/rng、virtio-net/blk、磁盘镜像
 │   ├── cache/ misc/         # 缓存模型、SiFive test finisher
 │   └── accel/               # GPGPU、异构 RISC-V SoC
+├── entry/                   # 产品入口
+│   ├── rhetsim-cli/         # CLI 入口
+│   └── rhetsim-builtin/     # 内置组件注册表
+├── tests/                   # 集成测试与 fixtures
 ├── platforms/                # 参考机器（embedded/server/hetero）
-├── tools/                   # 产品入口：rhetsim-cli、rhetsim-dbg（GDB stub）
+├── tools/                   # 维护/调试工具：rhetsim-dbg（GDB stub）
 └── docs/                    # 技术文档
 ```
 

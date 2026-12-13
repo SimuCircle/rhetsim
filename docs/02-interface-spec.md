@@ -5,6 +5,10 @@
 # RhetSim — Interface Specification
 
 > **Document ID**: DOC-02 &nbsp;&nbsp; **Version**: v1.0 &nbsp;&nbsp; **Date**: 2026-Q1 &nbsp;&nbsp; **Author**: OpenFunTech
+>
+> **Layout note (2026-12-14)**: the directory and path references in this
+> document describe the pre-migration layout. The current layout is in
+> `docs/layering.md` and the repository README.
 
 ---
 
