@@ -1,0 +1,84 @@
+//! CLI monitor/session tests.
+
+#![cfg(target_arch = "x86_64")]
+
+#[path = "../support/mod.rs"]
+mod support;
+use rhetsim_cpu_x86::KvmCpu;
+use serde_json::Value;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// 16-bit real-mode code: `mov dx, 0x3f8; mov al, <byte>; out dx, al` per byte,
+/// then `hlt`.
+fn com1_payload(message: &[u8]) -> Vec<u8> {
+    let mut code = Vec::new();
+    for &byte in message {
+        code.extend_from_slice(&[0xba, 0xf8, 0x03]);
+        code.extend_from_slice(&[0xb0, byte]);
+        code.push(0xee);
+    }
+    code.push(0xf4);
+    code
+}
+
+#[test]
+fn monitor_applies_commands_and_writes_evidence() {
+    if !KvmCpu::available() {
+        eprintln!("skipping monitor CLI test: /dev/kvm is unavailable");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rhetsim-cli-monitor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let payload = dir.join("hello.bin");
+    std::fs::write(&payload, com1_payload(b"RHETSIM_MONITOR_OK\n")).expect("write payload");
+    let run_dir = dir.join("run");
+
+    let mut child = Command::new(support::cli_bin())
+        .arg("-machine")
+        .arg("x86-kvm")
+        .arg("-kernel")
+        .arg(&payload)
+        .arg("--monitor")
+        .arg("stdio")
+        .arg("--monitor-json")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim-cli");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(b"status\nshutdown\n")
+        .expect("write monitor commands");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+
+    assert!(
+        output.status.success(),
+        "rhetsim-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"name\":\"status\""), "stdout: {stdout}");
+    assert!(stdout.contains("\"state\":\"running\""), "stdout: {stdout}");
+
+    let evidence_path = run_dir.join("evidence/evidence.json");
+    let evidence: Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence_path).expect("read evidence.json"))
+            .expect("parse evidence.json");
+    assert_eq!(evidence["schema_version"], 1);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["command_count"], 2);
+    assert!(evidence["digest"].as_str().unwrap().starts_with("fnv1a64:"));
+    assert!(run_dir.join("logs/console.log").is_file());
+    assert!(run_dir.join("timeline").is_dir());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

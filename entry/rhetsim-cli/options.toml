@@ -179,6 +179,23 @@ help = "Non-interactive mode (UART output goes to stdout)"
 help_section = "Manifest options"
 
 [[option]]
+name = "--monitor"
+arg = "stdio"
+help = "Enable the interactive control monitor on stdin/stdout (Ctrl-A c toggles the guest console)"
+help_section = "Manifest options"
+
+[[option]]
+name = "--monitor-json"
+help = "Render monitor responses and events as JSON lines"
+help_section = "Manifest options"
+
+[[option]]
+name = "--run-dir"
+arg = "<path>"
+help = "Session run directory for logs, timeline and evidence (default: ./rhetsim-runs/<name>-<pid>)"
+help_section = "Manifest options"
+
+[[option]]
 name = "--no-init-early-stop"
 help = "Do not stop batch boot when the root initramfs reaches RHETSIM_INIT_OK (needed when another console must keep running)"
 help_section = "Manifest options"

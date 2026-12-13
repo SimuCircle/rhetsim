@@ -12,6 +12,7 @@ pub(crate) use composition::catalog::catalog_and_registry;
 pub(crate) use report::listing::{
     print_boot_plan, print_boundaries, print_domains, print_power, print_scopes,
 };
+mod monitor;
 mod mttcg;
 mod options_generated {
     include!(concat!(env!("OUT_DIR"), "/options_generated.rs"));
@@ -242,6 +243,26 @@ pub(crate) fn run_document(
     }
 
     let timeline_output = report::timeline::from_args(parsed);
+    let monitor = match parsed.str("--monitor") {
+        Some(mode) if mode == "stdio" => true,
+        Some(mode) => {
+            error!(target: "cli", "unknown --monitor mode '{mode}' (expected stdio)");
+            std::process::exit(2);
+        }
+        None => false,
+    };
+    if monitor && parsed.flag("--batch") {
+        error!(target: "cli", "--monitor cannot be combined with --batch");
+        std::process::exit(2);
+    }
+    if parsed.flag("--run-dir") && !monitor {
+        error!(target: "cli", "--run-dir requires --monitor stdio");
+        std::process::exit(2);
+    }
+    if parsed.flag("--monitor-json") && !monitor {
+        error!(target: "cli", "--monitor-json requires --monitor stdio");
+        std::process::exit(2);
+    }
 
     // The EM-1 adapter folds the K230 soc/little/big description into the
     // single dual-core machine `boot_riscv_linux` boots. Preflight listings
@@ -259,6 +280,13 @@ pub(crate) fn run_document(
         &document,
         parsed.str("--firmware").is_some(),
     );
+    if monitor && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+        error!(
+            target: "cli",
+            "--monitor stdio is not available on the firmware boot path yet"
+        );
+        std::process::exit(2);
+    }
 
     // A bzImage boot needs seconds of guest time, unlike flat payloads.
     #[cfg(target_arch = "x86_64")]
@@ -297,6 +325,25 @@ pub(crate) fn run_document(
             .as_ref()
             .map(|output| Arc::clone(&output.handle)),
     };
+    if monitor {
+        match monitor::run(&document, manifest_dir, parsed, checker_mode, &options) {
+            Ok(executed) => {
+                if executed {
+                    if let Some(output) = &timeline_output {
+                        report::timeline::finish(output);
+                    }
+                }
+            }
+            Err(error) => {
+                error!(target: "monitor", "{error}");
+                if let Some(output) = &timeline_output {
+                    report::timeline::finish(output);
+                }
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
     let build =
         |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline);

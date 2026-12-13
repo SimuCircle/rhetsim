@@ -191,6 +191,13 @@ impl Session {
         self.runtime.as_ref().map(|runtime| runtime.now_ns())
     }
 
+    /// Whether the guest requested a reset.
+    pub fn reset_requested(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.reset_requested())
+    }
+
     /// Latest simulated time observed, including before shutdown dropped the
     /// runtime.
     pub fn last_sim_ns(&self) -> Option<u64> {

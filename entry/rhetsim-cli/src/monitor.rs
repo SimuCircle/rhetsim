@@ -1,0 +1,511 @@
+//! Interactive stdio control monitor for generic manifest sessions.
+//!
+//! The guest UART and the control monitor share stdin. Guest output is drained
+//! from the UART each tick; `Ctrl-A c` switches the input between the guest
+//! console and the monitor, and `Ctrl-A x` shuts the session down. Commands are
+//! queued by the reader thread and applied by [`Session::tick`] at a step
+//! boundary.
+
+use crate::cli::args::ParsedArgs;
+use rhetsim_control::{
+    Audience, CommandOutcome, RunDir, RunOptions, SchedulerRuntime, Session, SessionState,
+};
+use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::host::ConsoleIo;
+use rhetsim_manifest::{ManifestDocument, Platform};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tracing::{error, info, warn};
+
+/// Longest scheduler budget between two input polls.
+const MONITOR_QUANTUM_NS: u64 = 1_000_000;
+/// Idle poll interval when the session is stopped or has no executable units.
+const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(2);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InputMode {
+    Console,
+    Monitor,
+}
+
+struct InputState {
+    mode: InputMode,
+    line: String,
+    lines: VecDeque<String>,
+    quit: bool,
+    eof: bool,
+}
+
+type SharedInput = Arc<Mutex<InputState>>;
+
+/// Run a manifest document as an interactive Session.
+///
+/// Returns whether the platform had executable units.
+pub(crate) fn run(
+    document: &ManifestDocument,
+    manifest_dir: &Path,
+    parsed: &ParsedArgs,
+    checker_mode: CheckerMode,
+    options: &RunOptions,
+) -> Result<bool, String> {
+    let built = crate::build_platform(
+        document,
+        manifest_dir,
+        checker_mode,
+        options.timeline.clone(),
+    )?;
+    let executed = !built.exec_units.is_empty();
+    let checker = built.checker.clone();
+    let console = find_console(&built.platform);
+
+    let session_id = format!("{}-{}", document.name(), std::process::id());
+    let run_dir = match parsed.str("--run-dir") {
+        Some(path) => RunDir::new(path),
+        None => RunDir::for_session(&session_id),
+    };
+    let mut session = Session::with_builtins();
+    session.set_label(document.name());
+    session.set_run_dir(run_dir.clone()).map_err(|error| {
+        format!(
+            "create run directory '{}': {error}",
+            run_dir.root().display()
+        )
+    })?;
+    info!(
+        target: "monitor",
+        "Run directory: {}",
+        run_dir.root().display()
+    );
+
+    let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            warn!(target: "console", "failed to create console log: {error}");
+            None
+        }
+    };
+    if let Some(console) = &console {
+        // The monitor drains UART output itself so guest bytes can be logged
+        // and cannot interleave with command responses inside the UART write.
+        console.set_console(false);
+    } else {
+        info!(target: "monitor", "No console found; the monitor owns stdin.");
+    }
+
+    let shared = Arc::new(Mutex::new(InputState {
+        mode: if console.is_some() {
+            InputMode::Console
+        } else {
+            InputMode::Monitor
+        },
+        line: String::new(),
+        lines: VecDeque::new(),
+        quit: false,
+        eof: false,
+    }));
+    spawn_stdin(Arc::clone(&shared), console.clone());
+
+    session.attach_runtime(Box::new(SchedulerRuntime::new(built, options, 0)));
+    session.run();
+
+    let budget = options.quantum_ns.clamp(1, MONITOR_QUANTUM_NS);
+    let time_limit = parsed.flag("--time").then_some(options.run_time_ns);
+    let json = parsed.flag("--monitor-json");
+    let mut last_mode = current_mode(&shared);
+    let mut prompt_due = last_mode == InputMode::Monitor;
+
+    let mut failure: Option<String> = None;
+    loop {
+        let (lines, terminating) = take_input(&shared);
+        for line in &lines {
+            submit_line(&mut session, line, json);
+        }
+
+        let outcomes = match session.tick(budget) {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                failure = Some(format!("simulation failed: {error}"));
+                session.shutdown();
+                break;
+            }
+        };
+        drain_console(console.as_ref(), &mut console_log);
+        for outcome in &outcomes {
+            print_outcome(outcome, json);
+        }
+        let events = session.take_events();
+        if json {
+            for event in &events {
+                print_event(event);
+            }
+        }
+
+        if session.state() == SessionState::Destroyed {
+            break;
+        }
+        if terminating {
+            session.shutdown();
+            break;
+        }
+        if let Some(limit) = time_limit {
+            if session.last_sim_ns().unwrap_or(0) >= limit {
+                session.shutdown();
+                break;
+            }
+        }
+        if session.reset_requested() {
+            warn!(
+                target: "monitor",
+                "guest reset requested; interactive reboots are not supported, shutting down"
+            );
+            session.shutdown();
+            break;
+        }
+
+        let mode = current_mode(&shared);
+        if prompt_due {
+            if mode == InputMode::Monitor && !json {
+                print_prompt();
+            }
+            prompt_due = false;
+            last_mode = mode;
+        } else if mode != last_mode {
+            if !json {
+                println!();
+                if mode == InputMode::Monitor {
+                    print_prompt();
+                }
+            }
+            last_mode = mode;
+        } else if mode == InputMode::Monitor && !lines.is_empty() && !json {
+            print_prompt();
+        }
+
+        if session.state() == SessionState::Stopped || !executed {
+            std::thread::sleep(IDLE_POLL);
+        }
+    }
+
+    drain_console(console.as_ref(), &mut console_log);
+    session.shutdown();
+    match session.finalize_evidence() {
+        Ok(Some(path)) => {
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "event": "session.evidence",
+                        "path": path.display().to_string(),
+                    })
+                );
+            } else {
+                println!("evidence: {}", path.display());
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            error!(target: "monitor", "{error}");
+            if failure.is_none() {
+                failure = Some(error);
+            }
+        }
+    }
+    crate::report_checker(checker.as_ref());
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(executed),
+    }
+}
+
+fn current_mode(shared: &SharedInput) -> InputMode {
+    shared
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .mode
+}
+
+fn take_input(shared: &SharedInput) -> (Vec<String>, bool) {
+    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+    let lines = state.lines.drain(..).collect();
+    (lines, state.quit || state.eof)
+}
+
+fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>) {
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 128];
+        let mut ctrl_a = false;
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) => {
+                    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                    state.eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    for &byte in &buf[..n] {
+                        if ctrl_a {
+                            ctrl_a = false;
+                            match byte {
+                                b'c' | b'C' => {
+                                    if console.is_some() {
+                                        let mut state = shared
+                                            .lock()
+                                            .unwrap_or_else(|error| error.into_inner());
+                                        state.mode = match state.mode {
+                                            InputMode::Console => InputMode::Monitor,
+                                            InputMode::Monitor => InputMode::Console,
+                                        };
+                                    }
+                                }
+                                b'x' | b'X' => {
+                                    let mut state =
+                                        shared.lock().unwrap_or_else(|error| error.into_inner());
+                                    state.quit = true;
+                                    return;
+                                }
+                                _ => {
+                                    if let Some(console) = &console {
+                                        console.push_input(&[0x01, byte]);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if byte == 0x01 {
+                            ctrl_a = true;
+                            continue;
+                        }
+                        let monitor = shared
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .mode
+                            == InputMode::Monitor;
+                        if monitor {
+                            let mut state =
+                                shared.lock().unwrap_or_else(|error| error.into_inner());
+                            match byte {
+                                b'\r' | b'\n' => {
+                                    let line = std::mem::take(&mut state.line);
+                                    if !line.trim().is_empty() {
+                                        state.lines.push_back(line);
+                                    }
+                                }
+                                0x7f | 0x08 => {
+                                    state.line.pop();
+                                }
+                                0x03 => state.line.clear(),
+                                0x04 => {
+                                    state.quit = true;
+                                    return;
+                                }
+                                byte if (0x20..0x7f).contains(&byte) => {
+                                    state.line.push(byte as char);
+                                }
+                                _ => {}
+                            }
+                        } else if let Some(console) = &console {
+                            console.push_input(&[byte]);
+                        }
+                    }
+                }
+                Err(_) => {
+                    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                    state.eof = true;
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
+    let mut first = None;
+    let mut uart0 = None;
+    for domain in &platform.domains {
+        for unit in domain.units.inner().all_units() {
+            let Ok(guard) = unit.lock() else {
+                continue;
+            };
+            let Some(console) = guard.console_io() else {
+                continue;
+            };
+            if guard.id().as_str() == "uart0" || guard.id().as_str().ends_with(".uart0") {
+                uart0 = Some(console);
+            } else if first.is_none() {
+                first = Some(console);
+            }
+        }
+    }
+    uart0.or(first)
+}
+
+fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs::File>) {
+    let Some(console) = console else {
+        return;
+    };
+    let bytes = console.take_output();
+    if bytes.is_empty() {
+        return;
+    }
+    if let Some(log) = log.as_mut() {
+        let _ = log.write_all(&bytes);
+        let _ = log.flush();
+    }
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(&bytes);
+    let _ = stdout.flush();
+}
+
+fn submit_line(session: &mut Session, line: &str, json: bool) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    let mut parts = line.split_whitespace();
+    let Some(name) = parts.next() else {
+        return;
+    };
+    let rest: Vec<Value> = parts.map(|arg| json!(arg)).collect();
+    let args = if rest.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(rest)
+    };
+    if let Err(error) = session.submit(Audience::User, name, args) {
+        if json {
+            println!("{}", json!({ "error": error.to_string() }));
+        } else {
+            println!("error: {error}");
+        }
+    }
+}
+
+fn print_prompt() {
+    print!("(rhetsim) ");
+    let _ = std::io::stdout().flush();
+}
+
+fn print_event(event: &rhetsim_control::SessionEvent) {
+    println!(
+        "{}",
+        json!({
+            "event": event.kind,
+            "seq": event.seq,
+            "step": event.step,
+            "request_id": event.request_id.map(|id| id.0),
+        })
+    );
+}
+
+fn print_outcome(outcome: &CommandOutcome, json: bool) {
+    if json {
+        let response = match &outcome.result {
+            Ok(value) => json!({
+                "request_id": outcome.request_id.0,
+                "name": outcome.name,
+                "result": value,
+            }),
+            Err(error) => json!({
+                "request_id": outcome.request_id.0,
+                "name": outcome.name,
+                "error": error.to_string(),
+            }),
+        };
+        println!("{response}");
+        return;
+    }
+    match &outcome.result {
+        Ok(value) => print_value(value),
+        Err(error) => println!("error: {error}"),
+    }
+}
+
+fn print_value(value: &Value) {
+    if let Some(text) = value.as_str() {
+        println!("{text}");
+        return;
+    }
+    if let Some(commands) = value.get("commands").and_then(Value::as_array) {
+        for command in commands {
+            println!(
+                "  {:<10} [{}]",
+                command["name"].as_str().unwrap_or(""),
+                command["audience"].as_str().unwrap_or("")
+            );
+        }
+        return;
+    }
+    if value.get("attached").is_some() {
+        print_list(value);
+        return;
+    }
+    if value.get("evidence").is_some() {
+        println!(
+            "evidence: {} ({})",
+            value["evidence"].as_str().unwrap_or(""),
+            if value["complete"].as_bool().unwrap_or(false) {
+                "complete"
+            } else {
+                "pending"
+            }
+        );
+        return;
+    }
+    if value.get("logs").is_some() {
+        println!("run_dir: {}", value["run_dir"].as_str().unwrap_or(""));
+        for file in value["logs"].as_array().into_iter().flatten() {
+            println!("  {}", file.as_str().unwrap_or(""));
+        }
+        return;
+    }
+    if value.get("state").is_some() {
+        println!(
+            "state={} step={} queued={} now_ns={} label={} run_dir={}",
+            value["state"].as_str().unwrap_or(""),
+            value["step"],
+            value["queued"],
+            value["now_ns"],
+            value["label"].as_str().unwrap_or(""),
+            value["run_dir"].as_str().unwrap_or("-")
+        );
+        return;
+    }
+    match serde_json::to_string_pretty(value) {
+        Ok(text) => println!("{text}"),
+        Err(error) => println!("error: {error}"),
+    }
+}
+
+fn print_list(value: &Value) {
+    if !value["attached"].as_bool().unwrap_or(false) {
+        println!("no runtime attached");
+        return;
+    }
+    println!("domains:");
+    for domain in value["domains"].as_array().into_iter().flatten() {
+        println!(
+            "  {:<16} {} units",
+            domain["path"].as_str().unwrap_or(""),
+            domain["units"]
+        );
+    }
+    println!("scopes:");
+    for scope in value["scopes"].as_array().into_iter().flatten() {
+        println!(
+            "  {:<4} {:<10} {} units ({} exec)",
+            scope["id"],
+            scope["mode"].as_str().unwrap_or(""),
+            scope["units"],
+            scope["exec_units"]
+        );
+    }
+    println!(
+        "units={} executable={} boundaries={}",
+        value["units"], value["executable_units"], value["boundaries"]
+    );
+}

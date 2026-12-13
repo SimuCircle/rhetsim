@@ -57,6 +57,10 @@ name = "cli-x86_kvm"
 path = "cli/x86_kvm.rs"
 
 [[test]]
+name = "cli-monitor"
+path = "cli/monitor.rs"
+
+[[test]]
 name = "components-accel-ai2d-functional"
 path = "components/accel-ai2d/functional.rs"
 
