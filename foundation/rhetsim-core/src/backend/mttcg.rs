@@ -9,13 +9,21 @@ use std::sync::Arc;
 
 /// One guest hart driven by the MTTCG engine.
 pub trait MttcgHart: Send {
+    /// Execute up to `slice` instructions; returns the retired count.
     fn exec(&mut self, slice: u64) -> Result<u64, String>;
+    /// Whether the hart has halted.
     fn is_halted(&self) -> bool;
+    /// Whether the hart is parked in WFI.
     fn is_waiting_for_interrupt(&self) -> bool;
+    /// Refresh the hart's pending-interrupt view.
     fn sync_interrupts(&mut self);
+    /// Wake a WFI-parked hart; returns whether it was woken.
     fn wake_from_wfi(&mut self) -> bool;
+    /// Leave the WFI state after a wake.
     fn resume_from_wfi(&mut self);
+    /// Retired-instruction count.
     fn insn_count(&self) -> u64;
+    /// Current guest PC.
     fn pc(&self) -> u64;
     /// Earliest enabled timer deadline, or `u64::MAX` when no timer is armed
     /// within `horizon` ticks from now.
@@ -26,13 +34,18 @@ pub trait MttcgHart: Send {
 
 /// Shared timer, interrupt controller and console hooks used by the engine.
 pub trait MttcgPlatform: Send + Sync {
+    /// Number of guest harts.
     fn num_harts(&self) -> usize;
+    /// Shared virtual clock.
     fn shared_clock(&self) -> Arc<AtomicU64>;
+    /// Current timer value in ticks.
     fn mtime(&self) -> u64;
+    /// Advance the shared timer by `steps`.
     fn tick(&self, steps: u64);
     /// Install (or clear) the wake hook on every device that can wake a hart.
     fn set_wake_hook(&self, hook: Option<WakeHook>);
     /// Enable/disable shared interrupt claims while harts run concurrently.
     fn set_smp_claim(&self, enabled: bool);
+    /// Take buffered console output.
     fn take_uart_output(&self) -> Vec<u8>;
 }

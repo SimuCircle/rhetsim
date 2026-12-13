@@ -1049,31 +1049,8 @@ dependencies = [
 name = "rhetsim-runtime"
 version = "0.1.0"
 dependencies = [
- "log",
- "rhetsim-accel-ai2d",
- "rhetsim-accel-dpu",
- "rhetsim-accel-gpgpu",
- "rhetsim-accel-kpu",
- "rhetsim-accel-npu",
- "rhetsim-bus-pci",
  "rhetsim-core",
- "rhetsim-cpu-arm",
- "rhetsim-cpu-mock",
- "rhetsim-cpu-riscv",
- "rhetsim-intc-clint",
- "rhetsim-intc-gicv3",
- "rhetsim-intc-plic",
- "rhetsim-io-dma",
- "rhetsim-io-uart",
- "rhetsim-manifest",
- "rhetsim-mem-dram",
- "rhetsim-mem-gddr",
- "rhetsim-mem-sram",
- "rhetsim-virtio",
- "rhetsim-virtio-console",
- "rhetsim-virtio-net",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
