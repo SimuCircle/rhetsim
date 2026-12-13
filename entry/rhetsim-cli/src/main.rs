@@ -47,7 +47,6 @@ use rhetsim_manifest::{
     FidelityRequest, ManifestDocument,
 };
 use rhetsim_misc_sifive_test::{ResetRequest, SiFiveTest, SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
-use rhetsim_runtime::scheduler::Scheduler;
 use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioMmio, VirtioPci, VIRTIO_MMIO_SIZE};
 use rhetsim_virtio_blk::VirtioBlk;
 use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
@@ -794,167 +793,42 @@ fn main() {
     );
 
     let max_reboots = parsed.num("--max-reboots", 0);
-    let mut reboots = 0u64;
-    let mut sim_now = 0u64;
-    loop {
-        let mut built = match build_platform(
-            &document,
-            manifest_dir,
-            checker_mode,
-            timeline_output
-                .as_ref()
-                .map(|output| Arc::clone(&output.handle)),
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                error!(target: "cli", "Error building platform: {e}");
-                std::process::exit(1);
-            }
-        };
-
-        let always_on = built
-            .platform
-            .domains
-            .iter()
-            .filter(|domain| built.platform.is_always_on(&domain.path))
-            .count();
-        info!(
-            target: "sched",
-            "Power: {} domains, {} always_on, {} grants",
-            built.platform.domains.len(),
-            always_on,
-            built.platform.power_grants().len()
-        );
-
-        if built.exec_units.is_empty() {
-            info!(target: "sched", "No executable units found. Nothing to simulate.");
-            return;
-        }
-
-        let mut scheduler = Scheduler::new(quantum);
-        if let Some(output) = &timeline_output {
-            scheduler.attach_timeline(Arc::clone(&output.handle));
-        }
-        for scope in &mut built.scopes {
-            scheduler.add_scope(scope.id);
-            for unit in &scope.units {
-                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
-            }
-            for bus in std::mem::take(&mut scope.sync_buses) {
-                scheduler.attach_sync_bus_in_scope(scope.id, bus);
-            }
-        }
-        scheduler.set_now_ns(sim_now);
-
-        let scope_ids: Vec<ScopeId> = built.scopes.iter().map(|scope| scope.id).collect();
-        info!(target: "sched", "Execution scopes: {}", built.scopes.len());
-        info!(
-            target: "sched",
-            "Boundaries: {}",
-            built.platform.boundaries().len()
-        );
-        for scope in &built.scopes {
-            info!(
-                target: "sched",
-                "  [scope {}] mode={} units={} buses={}",
-                scope.id,
-                scope.mode.name(),
-                scope.exec_units,
-                scope.sync_buses.len()
-            );
-        }
-        for id in &scope_ids {
-            if let Err(error) = built.platform.start_scope(*id) {
-                error!(target: "sched", "{error}");
-                std::process::exit(1);
-            }
-            if let Err(error) = scheduler.start_scope(*id) {
-                error!(target: "sched", "{error}");
-                std::process::exit(1);
-            }
-        }
-        for (id, kind, _) in &built.exec_units {
-            info!(target: "sched", "  [exec] {id} ({kind})");
-        }
-
-        info!(
-            target: "sched",
-            "Running simulation for {} ns (quantum={}ns, {} executable units)",
-            run_time,
-            quantum,
-            built.exec_units.len()
-        );
-
-        let host_bridge = timeline_output
-            .as_ref()
-            .map(|_| rhetsim_core::time::HostTimeBridge::new(scheduler.now_ns()));
-
-        match scheduler.run_default(run_time) {
-            Ok(stats) => {
-                info!(target: "sched", "Simulation complete:");
-                info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
-                info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
-                if let (Some(output), Some(bridge)) = (&timeline_output, &host_bridge) {
-                    let (host_ns, sim_ns) = bridge.observe();
-                    if let Ok(mut timeline) = output.handle.lock() {
-                        let _ = timeline.record_observed_domain_sample(
-                            sim_ns,
-                            rhetsim_core::time::ClockDomain::KvmHost,
-                            sim_ns,
-                            "kvm.host_sample",
-                            format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
-                        );
-                    }
-                }
-                report_checker(built.checker.as_ref());
-            }
-            Err(e) => {
-                report_checker(built.checker.as_ref());
-                error!(target: "sched", "Simulation error: {e}");
+    let options = rhetsim_control::execute::RunOptions {
+        run_time_ns: run_time,
+        quantum_ns: quantum,
+        max_reboots,
+        checker_mode,
+        timeline: timeline_output.as_ref().map(|output| Arc::clone(&output.handle)),
+    };
+    let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
+    let result = rhetsim_control::execute::execute(
+        &options,
+        |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline),
+        &mut on_checker,
+    );
+    match result {
+        Ok(run_report) => {
+            if run_report.executed {
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
                 }
-                std::process::exit(1);
             }
         }
-
-        for id in &scope_ids {
-            let _ = built.platform.stop_scope(*id);
-            let _ = scheduler.stop_scope(*id);
+        Err(rhetsim_control::execute::ExecuteError::Build(error)) => {
+            error!(target: "cli", "Error building platform: {error}");
+            std::process::exit(1);
         }
-        let reset = built.exec_units.iter().any(|(_, _, unit)| {
-            unit.lock()
-                .map(|unit| unit.reset_requested())
-                .unwrap_or(false)
-        });
-        sim_now = scheduler.now_ns();
-        if !reset {
-            break;
+        Err(rhetsim_control::execute::ExecuteError::StartScope(error)) => {
+            error!(target: "sched", "{error}");
+            std::process::exit(1);
         }
-        if reboots >= max_reboots {
-            warn!(
-                target: "sched",
-                "guest reset requested but --max-reboots ({max_reboots}) is exhausted"
-            );
-            break;
+        Err(rhetsim_control::execute::ExecuteError::Run(error)) => {
+            error!(target: "sched", "Simulation error: {error}");
+            if let Some(output) = &timeline_output {
+                report::timeline::finish(output);
+            }
+            std::process::exit(1);
         }
-        reboots += 1;
-        info!(
-            target: "sched",
-            "guest reset: rebooting ({reboots}/{max_reboots})"
-        );
-        report::timeline::record(
-            timeline_output.as_ref(),
-            scheduler.now_ns(),
-            rhetsim_core::time::ClockDomain::Sim,
-            "sched.reboot",
-            format!("reboot={reboots}/{max_reboots}"),
-        );
-        drop(scheduler);
-    }
-
-    if let Some(output) = &timeline_output {
-        report::timeline::finish(output);
     }
 }
 

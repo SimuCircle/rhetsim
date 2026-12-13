@@ -6,7 +6,8 @@
 use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
-use rhetsim_core::time::TimelineHandle;
+use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
+use rhetsim_runtime::Scheduler;
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_manifest::{
     ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer,
@@ -190,4 +191,231 @@ pub fn build_platform(
         scopes,
         checker,
     })
+}
+
+/// Options for the scheduler/run loop.
+#[derive(Clone)]
+pub struct RunOptions {
+    /// Simulated time to run, in ns.
+    pub run_time_ns: u64,
+    /// Scheduler quantum, in ns.
+    pub quantum_ns: u64,
+    /// Maximum guest reboot count.
+    pub max_reboots: u64,
+    /// Checker mode used by the platform builder.
+    pub checker_mode: CheckerMode,
+    /// Optional timeline sink.
+    pub timeline: Option<TimelineHandle>,
+}
+
+/// Result of a completed run.
+pub struct ExecuteReport {
+    /// Last realized platform.
+    pub built: BuiltPlatform,
+    /// Guest reboots performed.
+    pub reboots: u64,
+    /// Final simulated time.
+    pub simulated_ns: u64,
+    /// Whether the platform had executable units and ran.
+    pub executed: bool,
+}
+
+/// Failure while realizing or running a platform.
+#[derive(Debug)]
+pub enum ExecuteError {
+    /// Platform realization failed.
+    Build(String),
+    /// Starting an execution scope failed.
+    StartScope(String),
+    /// The scheduler run failed.
+    Run(String),
+}
+
+impl std::fmt::Display for ExecuteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecuteError::Build(error) => write!(formatter, "platform build failed: {error}"),
+            ExecuteError::StartScope(error) => write!(formatter, "scope start failed: {error}"),
+            ExecuteError::Run(error) => write!(formatter, "simulation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ExecuteError {}
+
+/// Realize and run a document, including scheduler setup and guest reboots.
+///
+/// `build` is called on every reboot and must return a fresh platform; the
+/// entry crate keeps the DC-1 adapter behind it. `on_checker` runs after every
+/// completed scheduler iteration so the entry can report checker state.
+pub fn execute<F>(
+    options: &RunOptions,
+    mut build: F,
+    on_checker: &mut dyn FnMut(Option<&Arc<MemChecker>>),
+) -> Result<ExecuteReport, ExecuteError>
+where
+    F: FnMut(CheckerMode, Option<TimelineHandle>) -> Result<BuiltPlatform, String>,
+{
+    let mut reboots = 0u64;
+    let mut sim_now = 0u64;
+    loop {
+        let mut built = build(options.checker_mode, options.timeline.clone())
+            .map_err(ExecuteError::Build)?;
+
+        let always_on = built
+            .platform
+            .domains
+            .iter()
+            .filter(|domain| built.platform.is_always_on(&domain.path))
+            .count();
+        info!(
+            target: "sched",
+            "Power: {} domains, {} always_on, {} grants",
+            built.platform.domains.len(),
+            always_on,
+            built.platform.power_grants().len()
+        );
+
+        if built.exec_units.is_empty() {
+            info!(target: "sched", "No executable units found. Nothing to simulate.");
+            return Ok(ExecuteReport {
+                built,
+                reboots,
+                simulated_ns: sim_now,
+                executed: false,
+            });
+        }
+
+        let mut scheduler = Scheduler::new(options.quantum_ns);
+        if let Some(timeline) = &options.timeline {
+            scheduler.attach_timeline(Arc::clone(timeline));
+        }
+        for scope in &mut built.scopes {
+            scheduler.add_scope(scope.id);
+            for unit in &scope.units {
+                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
+            }
+            for bus in std::mem::take(&mut scope.sync_buses) {
+                scheduler.attach_sync_bus_in_scope(scope.id, bus);
+            }
+        }
+        scheduler.set_now_ns(sim_now);
+
+        let scope_ids: Vec<ScopeId> = built.scopes.iter().map(|scope| scope.id).collect();
+        info!(target: "sched", "Execution scopes: {}", built.scopes.len());
+        info!(
+            target: "sched",
+            "Boundaries: {}",
+            built.platform.boundaries().len()
+        );
+        for scope in &built.scopes {
+            info!(
+                target: "sched",
+                "  [scope {}] mode={} units={} buses={}",
+                scope.id,
+                scope.mode.name(),
+                scope.exec_units,
+                scope.sync_buses.len()
+            );
+        }
+        for id in &scope_ids {
+            built
+                .platform
+                .start_scope(*id)
+                .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+            scheduler
+                .start_scope(*id)
+                .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+        }
+        for (id, kind, _) in &built.exec_units {
+            info!(target: "sched", "  [exec] {id} ({kind})");
+        }
+
+        info!(
+            target: "sched",
+            "Running simulation for {} ns (quantum={}ns, {} executable units)",
+            options.run_time_ns,
+            options.quantum_ns,
+            built.exec_units.len()
+        );
+
+        let host_bridge = options
+            .timeline
+            .as_ref()
+            .map(|_| HostTimeBridge::new(scheduler.now_ns()));
+
+        match scheduler.run_default(options.run_time_ns) {
+            Ok(stats) => {
+                info!(target: "sched", "Simulation complete:");
+                info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
+                info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
+                if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
+                    let (host_ns, sim_ns) = bridge.observe();
+                    if let Ok(mut timeline) = timeline.lock() {
+                        let _ = timeline.record_observed_domain_sample(
+                            sim_ns,
+                            ClockDomain::KvmHost,
+                            sim_ns,
+                            "kvm.host_sample",
+                            format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                on_checker(built.checker.as_ref());
+                return Err(ExecuteError::Run(error.to_string()));
+            }
+        }
+        on_checker(built.checker.as_ref());
+
+        for id in &scope_ids {
+            let _ = built.platform.stop_scope(*id);
+            let _ = scheduler.stop_scope(*id);
+        }
+        let reset = built.exec_units.iter().any(|(_, _, unit)| {
+            unit.lock()
+                .map(|unit| unit.reset_requested())
+                .unwrap_or(false)
+        });
+        sim_now = scheduler.now_ns();
+        if !reset {
+            return Ok(ExecuteReport {
+                built,
+                reboots,
+                simulated_ns: sim_now,
+                executed: true,
+            });
+        }
+        if reboots >= options.max_reboots {
+            warn!(
+                target: "sched",
+                "guest reset requested but --max-reboots ({}) is exhausted",
+                options.max_reboots
+            );
+            return Ok(ExecuteReport {
+                built,
+                reboots,
+                simulated_ns: sim_now,
+                executed: true,
+            });
+        }
+        reboots += 1;
+        info!(
+            target: "sched",
+            "guest reset: rebooting ({reboots}/{})",
+            options.max_reboots
+        );
+        if let Some(timeline) = &options.timeline {
+            if let Ok(mut timeline) = timeline.lock() {
+                timeline.record(
+                    scheduler.now_ns(),
+                    ClockDomain::Sim,
+                    "sched.reboot",
+                    format!("reboot={reboots}/{}", options.max_reboots),
+                );
+            }
+        }
+        drop(scheduler);
+    }
 }
