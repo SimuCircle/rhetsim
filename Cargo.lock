@@ -774,6 +774,7 @@ dependencies = [
  "rhetsim-cpu-profile",
  "rhetsim-manifest",
  "rhetsim-runtime",
+ "serde",
  "serde_json",
  "tracing",
 ]
