@@ -2,17 +2,17 @@
 resolver = "2"
 exclude = ["templates/component-timer"]
 members = [
-    "crates/rhetsim-core",
-    "crates/rhetsim-component",
-    "crates/rhetsim-component-macros",
+    "foundation/rhetsim-core",
+    "foundation/rhetsim-component",
+    "foundation/rhetsim-component-macros",
     "crates/rhetsim-component-test",
     "crates/rhetsim-components",
-    "crates/rhetsim-fdt",
+    "foundation/rhetsim-fdt",
     "crates/rhetsim-riscv-isa",
     "crates/rhetsim-manifest",
     "crates/rhetsim-dtb",
     "crates/rhetsim-runtime",
-    "crates/rhetsim-tcg",
+    "foundation/rhetsim-tcg",
     "crates/rhetsim-compat",
     "components/accel/rhetsim-perf-kpu",
     "components/accel/rhetsim-perf-ai2d",
@@ -55,12 +55,12 @@ members = [
 ]
 
 [workspace.dependencies]
-rhetsim-core     = { path = "crates/rhetsim-core" }
-rhetsim-component = { path = "crates/rhetsim-component" }
-rhetsim-component-macros = { path = "crates/rhetsim-component-macros" }
+rhetsim-core     = { path = "foundation/rhetsim-core" }
+rhetsim-component = { path = "foundation/rhetsim-component" }
+rhetsim-component-macros = { path = "foundation/rhetsim-component-macros" }
 rhetsim-component-test = { path = "crates/rhetsim-component-test" }
 rhetsim-components = { path = "crates/rhetsim-components" }
-rhetsim-fdt      = { path = "crates/rhetsim-fdt" }
+rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-riscv-isa = { path = "crates/rhetsim-riscv-isa" }
 rhetsim-manifest = { path = "crates/rhetsim-manifest" }
 rhetsim-io-i2c-dw = { path = "components/io/rhetsim-io-i2c-dw" }
@@ -73,7 +73,7 @@ rhetsim-misc-composite-npu = { path = "components/misc/rhetsim-misc-composite-np
 rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
 rhetsim-dtb      = { path = "crates/rhetsim-dtb" }
 rhetsim-runtime  = { path = "crates/rhetsim-runtime" }
-rhetsim-tcg      = { path = "crates/rhetsim-tcg" }
+rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
 rhetsim-perf-kpu = { path = "components/accel/rhetsim-perf-kpu" }
 rhetsim-perf-ai2d = { path = "components/accel/rhetsim-perf-ai2d" }
 serde            = { version = "1", features = ["derive"] }

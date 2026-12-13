@@ -9,7 +9,7 @@ description = "External-author Component Kit template: a memory-mapped timer"
 [workspace]
 
 [dependencies]
-rhetsim-component = { path = "../../crates/rhetsim-component" }
+rhetsim-component = { path = "../../foundation/rhetsim-component" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

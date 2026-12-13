@@ -10,12 +10,12 @@ default = ["kvm"]
 kvm = []
 
 [dev-dependencies]
-rhetsim-core = { path = "../crates/rhetsim-core" }
-rhetsim-component = { path = "../crates/rhetsim-component" }
+rhetsim-core = { path = "../foundation/rhetsim-core" }
+rhetsim-component = { path = "../foundation/rhetsim-component" }
 rhetsim-component-test = { path = "../crates/rhetsim-component-test" }
 rhetsim-manifest = { path = "../crates/rhetsim-manifest" }
 rhetsim-runtime = { path = "../crates/rhetsim-runtime" }
-rhetsim-fdt = { path = "../crates/rhetsim-fdt" }
+rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }
 rhetsim-cpu-mock = { path = "../components/cpu/rhetsim-cpu-mock" }
 rhetsim-cpu-riscv = { path = "../components/cpu/rhetsim-cpu-riscv" }
 rhetsim-cpu-arm = { path = "../components/cpu/rhetsim-cpu-arm" }
