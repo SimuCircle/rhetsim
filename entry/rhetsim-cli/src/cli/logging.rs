@@ -29,6 +29,8 @@ const LOG_TARGETS: &[&str] = &[
     "loader",
     "console",
     "sched",
+    "monitor",
+    "control",
     "rhetsim",
     "rhetsim_io_k230_media",
 ];

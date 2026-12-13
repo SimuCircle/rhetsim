@@ -3,6 +3,7 @@
 mod boot;
 mod cli;
 mod composition;
+mod dev_monitor;
 mod frontend;
 mod inspect;
 
@@ -243,7 +244,7 @@ pub(crate) fn run_document(
     }
 
     let timeline_output = report::timeline::from_args(parsed);
-    let monitor = match parsed.str("--monitor") {
+    let stdio_monitor = match parsed.str("--monitor") {
         Some(mode) if mode == "stdio" => true,
         Some(mode) => {
             error!(target: "cli", "unknown --monitor mode '{mode}' (expected stdio)");
@@ -251,15 +252,23 @@ pub(crate) fn run_document(
         }
         None => false,
     };
-    if monitor && parsed.flag("--batch") {
-        error!(target: "cli", "--monitor cannot be combined with --batch");
+    let dev_monitor = parsed.str("--dev-monitor");
+    let session_mode = stdio_monitor || dev_monitor.is_some();
+    if session_mode && parsed.flag("--batch") {
+        error!(
+            target: "cli",
+            "--monitor/--dev-monitor cannot be combined with --batch"
+        );
         std::process::exit(2);
     }
-    if parsed.flag("--run-dir") && !monitor {
-        error!(target: "cli", "--run-dir requires --monitor stdio");
+    if parsed.flag("--run-dir") && !session_mode {
+        error!(
+            target: "cli",
+            "--run-dir requires --monitor stdio or --dev-monitor"
+        );
         std::process::exit(2);
     }
-    if parsed.flag("--monitor-json") && !monitor {
+    if parsed.flag("--monitor-json") && !stdio_monitor {
         error!(target: "cli", "--monitor-json requires --monitor stdio");
         std::process::exit(2);
     }
@@ -280,10 +289,10 @@ pub(crate) fn run_document(
         &document,
         parsed.str("--firmware").is_some(),
     );
-    if monitor && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+    if session_mode && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
         error!(
             target: "cli",
-            "--monitor stdio is not available on the firmware boot path yet"
+            "--monitor/--dev-monitor are not available on the firmware boot path yet"
         );
         std::process::exit(2);
     }
@@ -325,8 +334,16 @@ pub(crate) fn run_document(
             .as_ref()
             .map(|output| Arc::clone(&output.handle)),
     };
-    if monitor {
-        match monitor::run(&document, manifest_dir, parsed, checker_mode, &options) {
+    if session_mode {
+        match monitor::run(
+            &document,
+            manifest_dir,
+            parsed,
+            checker_mode,
+            &options,
+            stdio_monitor,
+            dev_monitor.as_deref(),
+        ) {
             Ok(executed) => {
                 if executed {
                     if let Some(output) = &timeline_output {

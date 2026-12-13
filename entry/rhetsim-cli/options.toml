@@ -190,6 +190,12 @@ help = "Render monitor responses and events as JSON lines"
 help_section = "Manifest options"
 
 [[option]]
+name = "--dev-monitor"
+arg = "<unix:path>"
+help = "Expose the developer monitor on a local unix socket (JSON lines, 0600)"
+help_section = "Manifest options"
+
+[[option]]
 name = "--run-dir"
 arg = "<path>"
 help = "Session run directory for logs, timeline and evidence (default: ./rhetsim-runs/<name>-<pid>)"

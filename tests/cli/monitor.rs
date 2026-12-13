@@ -5,9 +5,13 @@
 #[path = "../support/mod.rs"]
 mod support;
 use rhetsim_cpu_x86::KvmCpu;
-use serde_json::Value;
-use std::io::Write;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// 16-bit real-mode code: `mov dx, 0x3f8; mov al, <byte>; out dx, al` per byte,
 /// then `hlt`.
@@ -79,6 +83,116 @@ fn monitor_applies_commands_and_writes_evidence() {
     assert!(evidence["digest"].as_str().unwrap().starts_with("fnv1a64:"));
     assert!(run_dir.join("logs/console.log").is_file());
     assert!(run_dir.join("timeline").is_dir());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn wait_for_socket(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("dev monitor socket {} was not created", path.display());
+}
+
+fn call(
+    reader: &mut BufReader<UnixStream>,
+    writer: &mut UnixStream,
+    id: u64,
+    command: &str,
+) -> Value {
+    writeln!(writer, "{}", json!({ "id": id, "command": command })).expect("write dev request");
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read dev response");
+        assert!(!line.is_empty(), "dev monitor closed the connection");
+        let value: Value = serde_json::from_str(line.trim()).expect("parse dev response");
+        if value.get("id") == Some(&json!(id))
+            && (value.get("result").is_some() || value.get("error").is_some())
+        {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn dev_monitor_accepts_unix_json_commands() {
+    if !KvmCpu::available() {
+        eprintln!("skipping dev monitor CLI test: /dev/kvm is unavailable");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rhetsim-cli-dev-monitor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let payload = dir.join("hello.bin");
+    std::fs::write(&payload, com1_payload(b"RHETSIM_DEV_OK\n")).expect("write payload");
+    let run_dir = dir.join("run");
+    let socket = dir.join("dev.sock");
+
+    let child = Command::new(support::cli_bin())
+        .arg("-machine")
+        .arg("x86-kvm")
+        .arg("-kernel")
+        .arg(&payload)
+        .arg("--dev-monitor")
+        .arg(format!("unix:{}", socket.display()))
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim-cli");
+    wait_for_socket(&socket);
+
+    let mode = std::fs::metadata(&socket)
+        .expect("stat dev socket")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "dev monitor socket must be owner-only");
+
+    let stream = UnixStream::connect(&socket).expect("connect dev monitor");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone dev stream"));
+    let mut writer = stream;
+
+    let status = call(&mut reader, &mut writer, 1, "status");
+    assert_eq!(status["result"]["state"], "running");
+    assert_eq!(
+        status["result"]["run_dir"].as_str(),
+        Some(run_dir.to_str().expect("utf-8 run dir"))
+    );
+
+    let shutdown = call(&mut reader, &mut writer, 2, "shutdown");
+    assert_eq!(shutdown["result"], "destroyed");
+
+    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    assert!(
+        output.status.success(),
+        "rhetsim-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!socket.exists(), "dev monitor socket was not removed");
+
+    let evidence: Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence/evidence.json"))
+            .expect("read evidence.json"),
+    )
+    .expect("parse evidence.json");
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["command_count"], 2);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

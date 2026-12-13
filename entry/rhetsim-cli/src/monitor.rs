@@ -7,6 +7,7 @@
 //! boundary.
 
 use crate::cli::args::ParsedArgs;
+use crate::dev_monitor::DevMonitor;
 use rhetsim_control::{
     Audience, CommandOutcome, RunDir, RunOptions, SchedulerRuntime, Session, SessionState,
 };
@@ -14,7 +15,7 @@ use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_manifest::{ManifestDocument, Platform};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -43,14 +44,29 @@ type SharedInput = Arc<Mutex<InputState>>;
 
 /// Run a manifest document as an interactive Session.
 ///
-/// Returns whether the platform had executable units.
+/// `stdio` enables the stdio user monitor; `dev_monitor` is an optional
+/// `unix:<path>` developer socket. Returns whether the platform had executable
+/// units.
 pub(crate) fn run(
     document: &ManifestDocument,
     manifest_dir: &Path,
     parsed: &ParsedArgs,
     checker_mode: CheckerMode,
     options: &RunOptions,
+    stdio: bool,
+    dev_monitor: Option<&str>,
 ) -> Result<bool, String> {
+    let dev = match dev_monitor {
+        Some(spec) => Some(DevMonitor::bind(spec)?),
+        None => None,
+    };
+    if let Some(dev) = &dev {
+        info!(
+            target: "monitor",
+            "Dev monitor: {}",
+            dev.path().display()
+        );
+    }
     let built = crate::build_platform(
         document,
         manifest_dir,
@@ -91,7 +107,7 @@ pub(crate) fn run(
         // The monitor drains UART output itself so guest bytes can be logged
         // and cannot interleave with command responses inside the UART write.
         console.set_console(false);
-    } else {
+    } else if stdio {
         info!(target: "monitor", "No console found; the monitor owns stdin.");
     }
 
@@ -106,7 +122,9 @@ pub(crate) fn run(
         quit: false,
         eof: false,
     }));
-    spawn_stdin(Arc::clone(&shared), console.clone());
+    if stdio || console.is_some() {
+        spawn_stdin(Arc::clone(&shared), console.clone(), stdio);
+    }
 
     session.attach_runtime(Box::new(SchedulerRuntime::new(built, options, 0)));
     session.run();
@@ -115,18 +133,54 @@ pub(crate) fn run(
     let time_limit = parsed.flag("--time").then_some(options.run_time_ns);
     let json = parsed.flag("--monitor-json");
     let mut last_mode = current_mode(&shared);
-    let mut prompt_due = last_mode == InputMode::Monitor;
+    let mut prompt_due = stdio && last_mode == InputMode::Monitor;
 
     let mut failure: Option<String> = None;
+    let mut dev_pending: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
     loop {
         let (lines, terminating) = take_input(&shared);
         for line in &lines {
             submit_line(&mut session, line, json);
         }
+        for request in dev
+            .as_ref()
+            .map(|dev| dev.take_requests())
+            .unwrap_or_default()
+        {
+            match session.submit(Audience::Dev, &request.command, request.args) {
+                Ok(id) => {
+                    dev_pending.insert(id.0, (request.client, request.id));
+                }
+                Err(error) => {
+                    if let Some(dev) = &dev {
+                        dev.respond(
+                            request.client,
+                            json!({
+                                "id": request.id,
+                                "command": request.command,
+                                "error": error.to_string(),
+                            }),
+                        );
+                    }
+                }
+            }
+        }
 
         let outcomes = match session.tick(budget) {
             Ok(outcomes) => outcomes,
             Err(error) => {
+                if let Some(dev) = &dev {
+                    for (request_id, (client, client_id)) in std::mem::take(&mut dev_pending) {
+                        dev.respond(
+                            client,
+                            json!({
+                                "id": client_id,
+                                "request_id": request_id,
+                                "error": format!("simulation failed: {error}"),
+                            }),
+                        );
+                    }
+                }
                 failure = Some(format!("simulation failed: {error}"));
                 session.shutdown();
                 break;
@@ -134,10 +188,41 @@ pub(crate) fn run(
         };
         drain_console(console.as_ref(), &mut console_log);
         for outcome in &outcomes {
-            print_outcome(outcome, json);
+            if stdio {
+                print_outcome(outcome, json);
+            }
+            if let Some(dev) = &dev {
+                if let Some((client, client_id)) = dev_pending.remove(&outcome.request_id.0) {
+                    let response = match &outcome.result {
+                        Ok(value) => json!({
+                            "id": client_id,
+                            "request_id": outcome.request_id.0,
+                            "command": outcome.name,
+                            "result": value,
+                        }),
+                        Err(error) => json!({
+                            "id": client_id,
+                            "request_id": outcome.request_id.0,
+                            "command": outcome.name,
+                            "error": error.to_string(),
+                        }),
+                    };
+                    dev.respond(client, response);
+                }
+            }
         }
         let events = session.take_events();
-        if json {
+        if let Some(dev) = &dev {
+            for event in &events {
+                dev.broadcast(json!({
+                    "event": event.kind,
+                    "seq": event.seq,
+                    "step": event.step,
+                    "request_id": event.request_id.map(|id| id.0),
+                }));
+            }
+        }
+        if stdio && json {
             for event in &events {
                 print_event(event);
             }
@@ -167,20 +252,20 @@ pub(crate) fn run(
 
         let mode = current_mode(&shared);
         if prompt_due {
-            if mode == InputMode::Monitor && !json {
+            if stdio && mode == InputMode::Monitor && !json {
                 print_prompt();
             }
             prompt_due = false;
             last_mode = mode;
         } else if mode != last_mode {
-            if !json {
+            if stdio && !json {
                 println!();
                 if mode == InputMode::Monitor {
                     print_prompt();
                 }
             }
             last_mode = mode;
-        } else if mode == InputMode::Monitor && !lines.is_empty() && !json {
+        } else if stdio && mode == InputMode::Monitor && !lines.is_empty() && !json {
             print_prompt();
         }
 
@@ -193,16 +278,18 @@ pub(crate) fn run(
     session.shutdown();
     match session.finalize_evidence() {
         Ok(Some(path)) => {
-            if json {
-                println!(
-                    "{}",
-                    json!({
-                        "event": "session.evidence",
-                        "path": path.display().to_string(),
-                    })
-                );
-            } else {
-                println!("evidence: {}", path.display());
+            if stdio {
+                if json {
+                    println!(
+                        "{}",
+                        json!({
+                            "event": "session.evidence",
+                            "path": path.display().to_string(),
+                        })
+                    );
+                } else {
+                    println!("evidence: {}", path.display());
+                }
             }
         }
         Ok(None) => {}
@@ -211,6 +298,14 @@ pub(crate) fn run(
             if failure.is_none() {
                 failure = Some(error);
             }
+        }
+    }
+    if let Some(dev) = &dev {
+        if let Some(path) = session.evidence_path() {
+            dev.broadcast(json!({
+                "event": "session.evidence",
+                "path": path.display().to_string(),
+            }));
         }
     }
     crate::report_checker(checker.as_ref());
@@ -234,7 +329,7 @@ fn take_input(shared: &SharedInput) -> (Vec<String>, bool) {
     (lines, state.quit || state.eof)
 }
 
-fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>) {
+fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: bool) {
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         let mut buf = [0u8; 128];
@@ -247,6 +342,12 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>) {
                     break;
                 }
                 Ok(n) => {
+                    if !stdio {
+                        if let Some(console) = &console {
+                            console.push_input(&buf[..n]);
+                        }
+                        continue;
+                    }
                     for &byte in &buf[..n] {
                         if ctrl_a {
                             ctrl_a = false;
