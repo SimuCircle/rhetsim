@@ -12,11 +12,11 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use super::decode::{decode, decode_compressed, Instruction};
 use super::fp;
 use super::profile::RiscvCpuType;
-use crate::engine::TcgEngine;
-use crate::frontend::TcgFrontend;
-use crate::host_backend::{HelperSymbol, TcgHostBackend};
-use crate::host_backends::x86_64::CraneliftJitBackend;
-use crate::ir::{CompiledBlock, TcgBlock};
+use rhetsim_tcg::engine::TcgEngine;
+use rhetsim_tcg::frontend::TcgFrontend;
+use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
+use rhetsim_tcg::host_backends::x86_64::CraneliftJitBackend;
+use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 
 const EXIT_ECALL: u64 = 1;
 const EXIT_TRAP: u64 = 2;
