@@ -89,7 +89,10 @@ impl fmt::Display for CommandError {
                 write!(formatter, "command requires {required:?} audience")
             }
             CommandError::AdmissionDenied { state, class } => {
-                write!(formatter, "command ({class:?}) is not admitted in state {state:?}")
+                write!(
+                    formatter,
+                    "command ({class:?}) is not admitted in state {state:?}"
+                )
             }
             CommandError::Aborted { name } => {
                 write!(formatter, "command '{name}' was aborted by shutdown")
@@ -116,19 +119,14 @@ pub trait TypedCommand: Send + Sync {
     /// Admission class.
     fn class(&self) -> CommandClass;
     /// Execute against the Session.
-    fn run(&self, session: &mut Session, args: Self::Args)
-        -> Result<Self::Output, CommandError>;
+    fn run(&self, session: &mut Session, args: Self::Args) -> Result<Self::Output, CommandError>;
 }
 
 pub(crate) trait CommandEntry: Send + Sync {
     fn name(&self) -> &'static str;
     fn audience(&self) -> Audience;
     fn class(&self) -> CommandClass;
-    fn execute(
-        &self,
-        session: &mut Session,
-        args: Value,
-    ) -> Result<Value, CommandError>;
+    fn execute(&self, session: &mut Session, args: Value) -> Result<Value, CommandError>;
 }
 
 struct TypedEntry<C: TypedCommand>(C);
@@ -214,11 +212,7 @@ mod tests {
             CommandClass::Query
         }
 
-        fn run(
-            &self,
-            _session: &mut Session,
-            _args: (),
-        ) -> Result<Self::Output, CommandError> {
+        fn run(&self, _session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
             Ok("ok")
         }
     }

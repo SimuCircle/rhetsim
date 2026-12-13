@@ -1,7 +1,8 @@
 //! Session state, command queue and events.
 //!
-//! 5B.1 is the control-plane skeleton: commands queue and are admitted at a
-//! step boundary, but no platform/scheduler is attached yet.
+//! Commands queue and are admitted at a step boundary. A [`SessionRuntime`]
+//! may be attached; each [`Session::tick`] then applies pending commands and
+//! advances the runtime by one budget while the session is running.
 
 use crate::command::{
     Audience, CommandClass, CommandEntry, CommandError, CommandRegistry, RequestId, TypedCommand,
@@ -68,6 +69,23 @@ pub struct SessionEvent {
     pub kind: &'static str,
 }
 
+/// Runtime attached to a Session.
+///
+/// The real implementation wraps the realized platform and scheduler; tests
+/// use a mock. The entry crate creates and attaches it.
+pub trait SessionRuntime {
+    /// Start/resume execution scopes.
+    fn start(&mut self) -> Result<(), String>;
+    /// Stop/pause execution scopes.
+    fn stop(&mut self) -> Result<(), String>;
+    /// Execute one budget and return the elapsed simulated time.
+    fn step(&mut self, budget_ns: u64) -> Result<u64, String>;
+    /// Current simulated time.
+    fn now_ns(&self) -> u64;
+    /// Whether a guest reset was requested.
+    fn reset_requested(&self) -> bool;
+}
+
 /// Session owning the command queue and lifecycle state.
 pub struct Session {
     state: SessionState,
@@ -77,6 +95,7 @@ pub struct Session {
     queue: VecDeque<PendingCommand>,
     events: Vec<SessionEvent>,
     event_seq: u64,
+    runtime: Option<Box<dyn SessionRuntime>>,
 }
 
 impl Session {
@@ -90,7 +109,18 @@ impl Session {
             queue: VecDeque::new(),
             events: Vec::new(),
             event_seq: 0,
+            runtime: None,
         }
+    }
+
+    /// Attach a realized runtime.
+    pub fn attach_runtime(&mut self, runtime: Box<dyn SessionRuntime>) {
+        self.runtime = Some(runtime);
+    }
+
+    /// Current simulated time, if a runtime is attached.
+    pub fn now_ns(&self) -> Option<u64> {
+        self.runtime.as_ref().map(|runtime| runtime.now_ns())
     }
 
     /// Create a session with the built-in lifecycle/status commands.
@@ -164,6 +194,19 @@ impl Session {
         self.drain_commands()
     }
 
+    /// One Session tick: apply queued commands at the step boundary, then run
+    /// one runtime budget if the session is still running.
+    pub fn tick(&mut self, budget_ns: u64) -> Result<Vec<CommandOutcome>, String> {
+        self.step += 1;
+        let outcomes = self.drain_commands();
+        if self.state == SessionState::Running {
+            if let Some(runtime) = &mut self.runtime {
+                runtime.step(budget_ns)?;
+            }
+        }
+        Ok(outcomes)
+    }
+
     /// Apply all queued commands in order.
     pub fn drain_commands(&mut self) -> Vec<CommandOutcome> {
         let mut outcomes = Vec::new();
@@ -186,6 +229,9 @@ impl Session {
     /// Stop a running session (idempotent).
     pub fn stop(&mut self) {
         if self.state == SessionState::Running {
+            if let Some(runtime) = &mut self.runtime {
+                let _ = runtime.stop();
+            }
             self.state = SessionState::Stopped;
         }
     }
@@ -193,6 +239,9 @@ impl Session {
     /// Resume a created/stopped session.
     pub fn run(&mut self) {
         if matches!(self.state, SessionState::Created | SessionState::Stopped) {
+            if let Some(runtime) = &mut self.runtime {
+                let _ = runtime.start();
+            }
             self.state = SessionState::Running;
         }
     }
@@ -200,6 +249,10 @@ impl Session {
     /// Shut the session down (skeleton: transitions straight to Destroyed).
     pub fn shutdown(&mut self) {
         if self.state != SessionState::Destroyed {
+            if let Some(runtime) = &mut self.runtime {
+                let _ = runtime.stop();
+            }
+            self.runtime = None;
             self.state = SessionState::ShuttingDown;
             self.state = SessionState::Destroyed;
         }
@@ -235,9 +288,7 @@ impl Session {
             SessionState::ShuttingDown | SessionState::Destroyed
         ) && entry.class() == CommandClass::Mutating
         {
-            return Err(CommandError::Aborted {
-                name: entry.name(),
-            });
+            return Err(CommandError::Aborted { name: entry.name() });
         }
         self.admit(entry.as_ref())?;
         entry.execute(self, pending.args.clone())
@@ -248,7 +299,9 @@ impl Session {
         let name = entry.name();
         let allowed = match self.state {
             SessionState::Running => true,
-            SessionState::Stopped => !matches!(class, CommandClass::Mutating | CommandClass::Console),
+            SessionState::Stopped => {
+                !matches!(class, CommandClass::Mutating | CommandClass::Console)
+            }
             SessionState::ShuttingDown => {
                 class == CommandClass::Query
                     || (class == CommandClass::Lifecycle && matches!(name, "stop" | "shutdown"))
@@ -265,7 +318,12 @@ impl Session {
         }
     }
 
-    fn push_event(&mut self, kind: &'static str, audience: Audience, request_id: Option<RequestId>) {
+    fn push_event(
+        &mut self,
+        kind: &'static str,
+        audience: Audience,
+        request_id: Option<RequestId>,
+    ) {
         self.event_seq += 1;
         self.events.push(SessionEvent {
             seq: self.event_seq,
@@ -482,8 +540,12 @@ mod tests {
             registry.register(Mutate).unwrap();
             registry.register(Query).unwrap();
         });
-        let first = session.submit(Audience::Dev, "mutate", Value::Null).unwrap();
-        let second = session.submit(Audience::User, "query", Value::Null).unwrap();
+        let first = session
+            .submit(Audience::Dev, "mutate", Value::Null)
+            .unwrap();
+        let second = session
+            .submit(Audience::User, "query", Value::Null)
+            .unwrap();
         let outcomes = session.drain_commands();
         assert_eq!(outcomes.len(), 2);
         assert_eq!(outcomes[0].request_id, first);
@@ -499,7 +561,9 @@ mod tests {
     fn mutating_is_admitted_when_running() {
         let mut session = session_with(|registry| registry.register(Mutate).unwrap());
         session.run();
-        session.submit(Audience::Dev, "mutate", Value::Null).unwrap();
+        session
+            .submit(Audience::Dev, "mutate", Value::Null)
+            .unwrap();
         let outcomes = session.drain_commands();
         assert!(outcomes[0].result.is_ok());
     }
@@ -508,7 +572,9 @@ mod tests {
     fn mutating_is_aborted_after_shutdown() {
         let mut session = session_with(|registry| registry.register(Mutate).unwrap());
         session.run();
-        session.submit(Audience::Dev, "mutate", Value::Null).unwrap();
+        session
+            .submit(Audience::Dev, "mutate", Value::Null)
+            .unwrap();
         session.shutdown();
         let outcomes = session.drain_commands();
         assert!(matches!(
@@ -538,9 +604,14 @@ mod tests {
             .submit(Audience::User, "status", Value::Null)
             .map(|_| session.drain_commands())
             .unwrap();
-        assert_eq!(outcome[0].result.as_ref().unwrap()["state"], json!("stopped"));
+        assert_eq!(
+            outcome[0].result.as_ref().unwrap()["state"],
+            json!("stopped")
+        );
 
-        session.submit(Audience::User, "shutdown", Value::Null).unwrap();
+        session
+            .submit(Audience::User, "shutdown", Value::Null)
+            .unwrap();
         session.drain_commands();
         assert_eq!(session.state(), SessionState::Destroyed);
     }
@@ -548,13 +619,91 @@ mod tests {
     #[test]
     fn events_are_recorded_at_the_current_step() {
         let mut session = Session::with_builtins();
-        session
-            .submit(Audience::User, "run", Value::Null)
-            .unwrap();
+        session.submit(Audience::User, "run", Value::Null).unwrap();
         session.advance_step();
         assert!(session.events().iter().all(|event| event.step == 1));
         let events = session.take_events();
         assert!(!events.is_empty());
         assert!(events[0].seq <= events.last().unwrap().seq);
+    }
+
+    struct MockRuntime {
+        steps: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        now: u64,
+        started: bool,
+    }
+
+    impl SessionRuntime for MockRuntime {
+        fn start(&mut self) -> Result<(), String> {
+            self.started = true;
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), String> {
+            self.started = false;
+            Ok(())
+        }
+
+        fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+            if !self.started {
+                return Err("runtime is not started".to_string());
+            }
+            self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.now += budget_ns;
+            Ok(budget_ns)
+        }
+
+        fn now_ns(&self) -> u64 {
+            self.now
+        }
+
+        fn reset_requested(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn tick_runs_only_while_running() {
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut session = Session::with_builtins();
+        session.attach_runtime(Box::new(MockRuntime {
+            steps: std::sync::Arc::clone(&steps),
+            now: 0,
+            started: false,
+        }));
+        session.run();
+        session.tick(10).unwrap();
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        session.submit(Audience::User, "stop", Value::Null).unwrap();
+        session.tick(10).unwrap();
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(session.state(), SessionState::Stopped);
+
+        session.tick(10).unwrap();
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        session.submit(Audience::User, "run", Value::Null).unwrap();
+        session.tick(10).unwrap();
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(session.now_ns(), Some(20));
+    }
+
+    #[test]
+    fn shutdown_drops_the_runtime() {
+        let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut session = Session::with_builtins();
+        session.attach_runtime(Box::new(MockRuntime {
+            steps,
+            now: 0,
+            started: false,
+        }));
+        session.run();
+        session
+            .submit(Audience::User, "shutdown", Value::Null)
+            .unwrap();
+        session.tick(10).unwrap();
+        assert_eq!(session.state(), SessionState::Destroyed);
+        assert_eq!(session.now_ns(), None);
     }
 }

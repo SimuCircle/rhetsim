@@ -1,10 +1,12 @@
 //! Generic manifest realization and execution.
 //!
 //! This module owns the realizer call, checker wiring, executable-unit scan,
-//! scope grouping, the scheduler run loop, and the document route dispatcher
-//! shared by quick and manifest sources.
+//! scope grouping, the scheduler run loop, the document route dispatcher
+//! shared by quick and manifest sources, and the scheduler-backed
+//! [`SessionRuntime`] used by incremental session execution.
 
 use crate::request::ManifestSource;
+use crate::session::SessionRuntime;
 use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
@@ -218,6 +220,132 @@ pub struct ExecuteReport {
     pub simulated_ns: u64,
     /// Whether the platform had executable units and ran.
     pub executed: bool,
+}
+
+/// Scheduler-backed [`SessionRuntime`].
+///
+/// The entry crate builds a [`BuiltPlatform`], wraps it here and attaches it to
+/// the [`crate::Session`]. The session then drives the simulator step by step
+/// instead of one blocking run.
+pub struct SchedulerRuntime {
+    built: BuiltPlatform,
+    scheduler: Scheduler,
+    scope_ids: Vec<ScopeId>,
+    started: bool,
+    paused: bool,
+}
+
+impl SchedulerRuntime {
+    /// Set up the scheduler for `built`, starting from `sim_now`.
+    pub fn new(mut built: BuiltPlatform, options: &RunOptions, sim_now: u64) -> Self {
+        let mut scheduler = Scheduler::new(options.quantum_ns);
+        if let Some(timeline) = &options.timeline {
+            scheduler.attach_timeline(Arc::clone(timeline));
+        }
+        for scope in &mut built.scopes {
+            scheduler.add_scope(scope.id);
+            for unit in &scope.units {
+                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
+            }
+            for bus in std::mem::take(&mut scope.sync_buses) {
+                scheduler.attach_sync_bus_in_scope(scope.id, bus);
+            }
+        }
+        scheduler.set_now_ns(sim_now);
+        let scope_ids = built.scopes.iter().map(|scope| scope.id).collect();
+        Self {
+            built,
+            scheduler,
+            scope_ids,
+            started: false,
+            paused: false,
+        }
+    }
+
+    /// The realized platform.
+    pub fn built(&self) -> &BuiltPlatform {
+        &self.built
+    }
+
+    /// Mutable access to the realized platform.
+    pub fn built_mut(&mut self) -> &mut BuiltPlatform {
+        &mut self.built
+    }
+
+    /// The scheduler driving the platform.
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    /// Consume the runtime, returning the realized platform.
+    pub fn into_built(self) -> BuiltPlatform {
+        self.built
+    }
+}
+
+impl SessionRuntime for SchedulerRuntime {
+    fn start(&mut self) -> Result<(), String> {
+        if !self.started {
+            for id in &self.scope_ids {
+                self.built
+                    .platform
+                    .start_scope(*id)
+                    .map_err(|error| format!("start scope {id}: {error}"))?;
+                self.scheduler
+                    .start_scope(*id)
+                    .map_err(|error| format!("start scope {id}: {error}"))?;
+            }
+            self.started = true;
+        } else if self.paused {
+            for id in &self.scope_ids {
+                self.built
+                    .platform
+                    .resume_scope(*id)
+                    .map_err(|error| format!("resume scope {id}: {error}"))?;
+                self.scheduler
+                    .resume_scope(*id)
+                    .map_err(|error| format!("resume scope {id}: {error}"))?;
+            }
+            self.paused = false;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if self.started && !self.paused {
+            for id in &self.scope_ids {
+                self.built
+                    .platform
+                    .pause_scope(*id)
+                    .map_err(|error| format!("pause scope {id}: {error}"))?;
+                self.scheduler
+                    .pause_scope(*id)
+                    .map_err(|error| format!("pause scope {id}: {error}"))?;
+            }
+            self.paused = true;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+        let before = self.scheduler.now_ns();
+        self.scheduler
+            .run_default(budget_ns)
+            .map_err(|error| error.to_string())?;
+        Ok(self.scheduler.now_ns().saturating_sub(before))
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.scheduler.now_ns()
+    }
+
+    fn reset_requested(&self) -> bool {
+        self.built.exec_units.iter().any(|(_, _, unit)| {
+            unit.lock()
+                .map(|unit| unit.reset_requested())
+                .unwrap_or(false)
+        })
+    }
 }
 
 /// Failure while realizing or running a platform.
