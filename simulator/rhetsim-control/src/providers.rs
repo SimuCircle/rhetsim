@@ -3,8 +3,8 @@
 //! The presets mirror the historical `quick.rs` manifest builder so the
 //! control-flow extraction stays behavior-preserving.
 
-use crate::provider::{MachineKind, MachineProvider, MachineRegistry};
-use crate::request::Overrides;
+use crate::provider::{MachineProvider, MachineRegistry};
+use crate::request::{MachineRef, Overrides};
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_cpu_profile::RiscvCpuType;
@@ -70,12 +70,8 @@ impl MachineProvider for RiscvQuickProvider {
         self.aliases
     }
 
-    fn kind(&self) -> MachineKind {
-        MachineKind::RiscvQuick
-    }
-
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
-        build_manifest(self.name, overrides).map_err(OmniError::InvalidConfig)
+        build_riscv_manifest(self.name, overrides).map_err(OmniError::InvalidConfig)
     }
 }
 
@@ -89,10 +85,6 @@ impl MachineProvider for X86QuickProvider {
 
     fn aliases(&self) -> &'static [&'static str] {
         &["x86"]
-    }
-
-    fn kind(&self) -> MachineKind {
-        MachineKind::X86Kvm
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
@@ -117,12 +109,15 @@ pub fn default_registry() -> MachineRegistry {
 fn provider_for(machine: &str) -> Result<&'static RiscvQuickProvider, String> {
     RISCV_PROVIDERS
         .iter()
-        .find(|provider| {
-            provider.name == machine || provider.aliases.iter().any(|alias| *alias == machine)
-        })
+        .find(|provider| provider.name == machine || provider.aliases.contains(&machine))
         .ok_or_else(|| {
             format!("unknown machine '{machine}' (expected virt, advanced, k230 or visionfive2)")
         })
+}
+
+/// Default quick machine reference when no `-machine` is given.
+pub fn default_machine() -> MachineRef {
+    MachineRef::new("virt")
 }
 
 /// Canonical provider name for a quick machine alias.
@@ -151,7 +146,7 @@ pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<Str
 }
 
 /// Build the flat author manifest for a RISC-V quick machine.
-pub fn build_manifest(machine: &str, overrides: &Overrides) -> Result<Manifest, String> {
+fn build_riscv_manifest(machine: &str, overrides: &Overrides) -> Result<Manifest, String> {
     let name = canonical_name(machine)?;
     let profile = default_cpu_profile(machine, overrides.cpu.as_deref())?;
     let memory = overrides.memory.unwrap_or(DEFAULT_MEMORY);
@@ -434,7 +429,7 @@ mod tests {
 
     #[test]
     fn quick_manifest_matches_the_preset_shape() {
-        let manifest = build_manifest("virt", &Overrides::default()).unwrap();
+        let manifest = build_riscv_manifest("virt", &Overrides::default()).unwrap();
         assert_eq!(manifest.name, "riscv-virt");
         assert_eq!(manifest.units.len(), 4 + DEFAULT_SMP);
         let cpu = manifest
@@ -453,7 +448,7 @@ mod tests {
             smp: Some(4),
             ..Overrides::default()
         };
-        let manifest = build_manifest("k230", &overrides).unwrap();
+        let manifest = build_riscv_manifest("k230", &overrides).unwrap();
         assert_eq!(manifest.units.len(), 4 + 4);
         let dram = manifest
             .units
@@ -468,7 +463,6 @@ mod tests {
         let registry = default_registry();
         let provider = registry.resolve(&MachineRef::new("x86")).unwrap();
         assert_eq!(provider.name(), "x86-kvm");
-        assert_eq!(provider.kind(), MachineKind::X86Kvm);
     }
 
     #[test]
@@ -491,10 +485,7 @@ mod tests {
         assert_eq!(unit.kind, "rhetsim-cpu-x86");
         assert_eq!(unit.config["payload"].as_str(), Some("/tmp/hello.bin"));
         assert_eq!(unit.config["mode"].as_str(), Some("protected32"));
-        assert_eq!(
-            unit.config["memory_size"].as_u64(),
-            Some(32 * 1024 * 1024)
-        );
+        assert_eq!(unit.config["memory_size"].as_u64(), Some(32 * 1024 * 1024));
         assert_eq!(unit.config["console"].as_bool(), Some(true));
     }
 
@@ -505,5 +496,104 @@ mod tests {
             ..Overrides::default()
         };
         assert!(build_x86_manifest(&overrides).is_err());
+    }
+    #[test]
+    fn quick_topology_matches_reference_machines() {
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("platforms/reference");
+        let cases = [
+            ("virt", "embedded/riscv-virt/machine.toml", None),
+            ("advanced", "server/riscv-virt-advanced/machine.toml", None),
+            ("k230", "embedded/c908-full/machine.toml", Some("c908-full")),
+            ("visionfive2", "embedded/visionfive2/machine.toml", None),
+        ];
+        let registry = default_registry();
+        for (machine, path, cpu) in cases {
+            let overrides = Overrides {
+                cpu: cpu.map(str::to_string),
+                ..Overrides::default()
+            };
+            let provider = registry
+                .resolve(&MachineRef::new(machine))
+                .expect("provider");
+            let quick = provider.build(&overrides).expect("quick manifest");
+            let reference = rhetsim_manifest::load_from_file(&root.join(path))
+                .unwrap_or_else(|error| panic!("{machine}: reference: {error}"));
+            let reference_units: BTreeMap<&str, &str> = reference
+                .units
+                .iter()
+                .map(|unit| (unit.id.as_str(), unit.kind.as_str()))
+                .collect();
+            for unit in &quick.units {
+                assert_eq!(
+                    reference_units.get(unit.id.as_str()).copied(),
+                    Some(unit.kind.as_str()),
+                    "{machine}: unit '{}' does not match the reference topology",
+                    unit.id
+                );
+            }
+            let quick_cpu = quick
+                .units
+                .iter()
+                .find(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .expect("quick CPU");
+            let reference_cpu = reference
+                .units
+                .iter()
+                .find(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .expect("reference CPU");
+            assert_eq!(
+                quick_cpu.config["cpu_type"], reference_cpu.config["cpu_type"],
+                "{machine}: cpu_type"
+            );
+            assert_eq!(
+                quick_cpu.config["mem_base"], reference_cpu.config["mem_base"],
+                "{machine}: mem_base"
+            );
+            let quick_cpus = quick
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .count();
+            let reference_cpus = reference
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .count();
+            assert_eq!(quick_cpus, reference_cpus, "{machine}: CPU count");
+
+            let ranges = |manifest: &Manifest| -> BTreeMap<String, (u64, u64)> {
+                manifest
+                    .buses
+                    .iter()
+                    .find_map(|bus| match bus {
+                        BusDesc::Mem { targets, .. } => Some(
+                            targets
+                                .iter()
+                                .filter_map(|target| {
+                                    target
+                                        .size
+                                        .map(|size| (target.unit.clone(), (target.base, size)))
+                                })
+                                .collect(),
+                        ),
+                        _ => None,
+                    })
+                    .expect("memory bus")
+            };
+            let quick_ranges = ranges(&quick);
+            let reference_ranges = ranges(&reference);
+            for (unit, range) in &quick_ranges {
+                assert_eq!(
+                    reference_ranges.get(unit),
+                    Some(range),
+                    "{machine}: memory target '{unit}'"
+                );
+            }
+        }
     }
 }

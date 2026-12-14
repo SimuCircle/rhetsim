@@ -58,7 +58,9 @@ pub(crate) fn build_platform(
                 binding.boundary_id
             ));
         }
-        built.platform.bind_domain_run_gate(binding.dpu.clone(), gate);
+        built
+            .platform
+            .bind_domain_run_gate(binding.dpu.clone(), gate);
         info!(
             target: "platform",
             "DC-1 adapter: domain '{}' bound to boundary '{}'",

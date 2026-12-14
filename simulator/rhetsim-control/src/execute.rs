@@ -1,17 +1,17 @@
-//! Generic manifest realization: document to runtime platform.
+//! Generic manifest realization and execution.
 //!
-//! The scheduler/run loop stays in the entry crate for now; this module owns
-//! the realizer call, checker wiring, executable-unit scan and scope grouping.
+//! This module owns the realizer call, checker wiring, executable-unit scan,
+//! scope grouping, the scheduler run loop, and the document route dispatcher
+//! shared by quick and manifest sources.
 
+use crate::request::ManifestSource;
 use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
-use rhetsim_runtime::Scheduler;
 use rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_manifest::{
-    ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer,
-};
+use rhetsim_manifest::{ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer};
+use rhetsim_runtime::Scheduler;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -259,8 +259,8 @@ where
     let mut reboots = 0u64;
     let mut sim_now = 0u64;
     loop {
-        let mut built = build(options.checker_mode, options.timeline.clone())
-            .map_err(ExecuteError::Build)?;
+        let mut built =
+            build(options.checker_mode, options.timeline.clone()).map_err(ExecuteError::Build)?;
 
         let always_on = built
             .platform
@@ -417,5 +417,210 @@ where
             }
         }
         drop(scheduler);
+    }
+}
+
+/// Top-level execution route for a manifest source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentRoute {
+    /// Realize the manifest into a platform and drive it with the scheduler.
+    Platform,
+    /// Boot firmware/kernel assets through the frontend's firmware runner.
+    FirmwareBoot,
+}
+
+/// Decide how a manifest source runs from its declarations, not its machine
+/// name.
+pub fn document_route(
+    source: &ManifestSource,
+    document: &ManifestDocument,
+    firmware_override: bool,
+) -> DocumentRoute {
+    match source {
+        ManifestSource::Quick { .. } => {
+            if document_has_kind(document, "rhetsim-cpu-riscv") {
+                DocumentRoute::FirmwareBoot
+            } else {
+                DocumentRoute::Platform
+            }
+        }
+        ManifestSource::File(_) => {
+            let has_firmware =
+                firmware_override || document.boot().is_some_and(|boot| boot.firmware.is_some());
+            if has_firmware {
+                DocumentRoute::FirmwareBoot
+            } else {
+                DocumentRoute::Platform
+            }
+        }
+    }
+}
+
+fn document_has_kind(document: &ManifestDocument, kind: &str) -> bool {
+    match document {
+        ManifestDocument::Author(manifest) => manifest.units.iter().any(|unit| unit.kind == kind),
+        ManifestDocument::Expanded(expanded) => expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| unit.kind == kind),
+    }
+}
+
+/// Result of executing a document through its selected route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentReport {
+    /// Whether executable work ran.
+    pub executed: bool,
+}
+
+/// Single entry point for running a manifest document.
+///
+/// Platform documents use the realized platform and scheduler loop;
+/// firmware-boot documents delegate to the frontend-supplied boot runner.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_document<F, B>(
+    route: DocumentRoute,
+    document: &ManifestDocument,
+    manifest_dir: &Path,
+    options: &RunOptions,
+    build: F,
+    mut boot: B,
+    on_checker: &mut dyn FnMut(Option<&Arc<MemChecker>>),
+) -> Result<DocumentReport, ExecuteError>
+where
+    F: FnMut(CheckerMode, Option<TimelineHandle>) -> Result<BuiltPlatform, String>,
+    B: FnMut(&ManifestDocument, &Path, &RunOptions) -> Result<bool, ExecuteError>,
+{
+    match route {
+        DocumentRoute::Platform => {
+            execute(options, build, on_checker).map(|report| DocumentReport {
+                executed: report.executed,
+            })
+        }
+        DocumentRoute::FirmwareBoot => {
+            boot(document, manifest_dir, options).map(|executed| DocumentReport { executed })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers;
+    use crate::request::{MachineRef, Overrides, X86Overrides};
+    use rhetsim_manifest::manifest::{BootDesc, Manifest};
+
+    fn document_with_firmware(firmware: Option<&str>) -> ManifestDocument {
+        ManifestDocument::Author(Manifest {
+            name: "route-test".to_string(),
+            templates: Vec::new(),
+            units: Vec::new(),
+            buses: Vec::new(),
+            boot: BootDesc {
+                firmware: firmware.map(str::to_string),
+                ..BootDesc::default()
+            },
+            profile: None,
+        })
+    }
+
+    fn options() -> RunOptions {
+        RunOptions {
+            run_time_ns: 0,
+            quantum_ns: 1,
+            max_reboots: 0,
+            checker_mode: CheckerMode::Off,
+            timeline: None,
+        }
+    }
+
+    #[test]
+    fn quick_route_follows_declared_cpu_class() {
+        let registry = providers::default_registry();
+        let riscv_overrides = Overrides::default();
+        let riscv = registry
+            .resolve(&MachineRef::new("virt"))
+            .unwrap()
+            .build(&riscv_overrides)
+            .unwrap();
+        let riscv_source = ManifestSource::Quick {
+            machine: MachineRef::new("virt"),
+            overrides: Box::new(riscv_overrides),
+        };
+        assert_eq!(
+            document_route(&riscv_source, &ManifestDocument::Author(riscv), false),
+            DocumentRoute::FirmwareBoot
+        );
+
+        let x86_overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/x86-payload.bin".into()),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let x86 = registry
+            .resolve(&MachineRef::new("x86-kvm"))
+            .unwrap()
+            .build(&x86_overrides)
+            .unwrap();
+        let x86_source = ManifestSource::Quick {
+            machine: MachineRef::new("x86-kvm"),
+            overrides: Box::new(x86_overrides),
+        };
+        assert_eq!(
+            document_route(&x86_source, &ManifestDocument::Author(x86), false),
+            DocumentRoute::Platform
+        );
+    }
+
+    #[test]
+    fn file_route_follows_firmware_declaration() {
+        let file = ManifestSource::File("manifest.toml".into());
+        assert_eq!(
+            document_route(&file, &document_with_firmware(None), false),
+            DocumentRoute::Platform
+        );
+        assert_eq!(
+            document_route(&file, &document_with_firmware(None), true),
+            DocumentRoute::FirmwareBoot
+        );
+        assert_eq!(
+            document_route(&file, &document_with_firmware(Some("fw.bin")), false),
+            DocumentRoute::FirmwareBoot
+        );
+    }
+
+    #[test]
+    fn execute_document_dispatches_each_route() {
+        let mut on_checker = |_checker: Option<&Arc<MemChecker>>| {};
+        let booted = std::cell::Cell::new(false);
+        let report = execute_document(
+            DocumentRoute::FirmwareBoot,
+            &document_with_firmware(Some("fw.bin")),
+            Path::new("."),
+            &options(),
+            |_, _| Err("platform route must not run".to_string()),
+            |_, _, _| {
+                booted.set(true);
+                Ok(true)
+            },
+            &mut on_checker,
+        )
+        .unwrap();
+        assert!(booted.get());
+        assert!(report.executed);
+
+        let result = execute_document(
+            DocumentRoute::Platform,
+            &document_with_firmware(None),
+            Path::new("."),
+            &options(),
+            |_, _| Err("intentional build failure".to_string()),
+            |_, _, _| panic!("firmware route must not run"),
+            &mut on_checker,
+        );
+        assert!(matches!(result, Err(ExecuteError::Build(_))));
     }
 }

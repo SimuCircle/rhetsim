@@ -3,6 +3,8 @@
 mod boot;
 mod cli;
 mod composition;
+mod frontend;
+mod inspect;
 
 pub(crate) use boot::plan::{boot_plan, BootPlan};
 pub(crate) use boot::root::boot_riscv_linux;
@@ -19,7 +21,6 @@ mod profiles;
 mod quick;
 mod report;
 #[cfg(target_arch = "x86_64")]
-
 use cli::args::ParsedArgs;
 use rhetsim_bus_pci::PciHost;
 use rhetsim_component::{Clock, ExecutionBinding, ScopeId};
@@ -187,133 +188,11 @@ fn main() {
     };
 
     if parsed.flag("--list-units") {
-        let (catalog, registry) = match catalog_and_registry() {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("rhetsim-cli: {error}");
-                std::process::exit(1);
-            }
-        };
-        if parsed.flag("--json") {
-            let include_schema = parsed.flag("--schema");
-            let mut descriptors = catalog.descriptors();
-            if !include_schema {
-                for descriptor in &mut descriptors {
-                    descriptor.schema = None;
-                }
-            }
-            match serde_json::to_string_pretty(&descriptors) {
-                Ok(json) => println!("{json}"),
-                Err(error) => {
-                    eprintln!("rhetsim-cli: serialize descriptors: {error}");
-                    std::process::exit(1);
-                }
-            }
-            return;
-        }
-        let mut kinds = std::collections::BTreeMap::new();
-        for kind in catalog.known_kinds() {
-            let detail = catalog
-                .get(kind)
-                .map(|class| {
-                    let levels = class
-                        .fidelities
-                        .iter()
-                        .map(|level| level.name())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let models = class
-                        .models
-                        .iter()
-                        .map(|model| format!("{}@{}", model.name, model.fidelity.name()))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    if models.is_empty() {
-                        format!("[{levels}]")
-                    } else {
-                        format!("[{levels}]  models=[{models}]")
-                    }
-                })
-                .unwrap_or_default();
-            kinds.insert(kind.to_string(), detail);
-        }
-        for kind in registry.known_kinds() {
-            kinds.entry(kind.to_string()).or_insert_with(|| {
-                let levels = registry
-                    .describe(kind)
-                    .map(|desc| {
-                        desc.fidelity
-                            .iter()
-                            .map(|level| level.name())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .unwrap_or_default();
-                format!("[{levels}]")
-            });
-        }
-        println!("Available unit kinds:");
-        for (kind, detail) in kinds {
-            println!("  {kind}  {detail}");
-        }
+        frontend::list_units(&parsed);
         return;
     }
-
     if parsed.flag("--print-models") {
-        let (catalog, _registry) = match catalog_and_registry() {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("rhetsim-cli: {error}");
-                std::process::exit(1);
-            }
-        };
-        if parsed.flag("--json") {
-            let families: Vec<_> = catalog
-                .known_kinds()
-                .into_iter()
-                .filter_map(|kind| catalog.get(kind))
-                .map(|class| {
-                    serde_json::json!({
-                        "kind": &class.kind,
-                        "category": &class.category,
-                        "fidelities": &class.fidelities,
-                        "models": &class.models,
-                    })
-                })
-                .collect();
-            match serde_json::to_string_pretty(&families) {
-                Ok(json) => println!("{json}"),
-                Err(error) => {
-                    eprintln!("rhetsim-cli: serialize models: {error}");
-                    std::process::exit(1);
-                }
-            }
-            return;
-        }
-        for kind in catalog.known_kinds() {
-            let Some(class) = catalog.get(kind) else {
-                continue;
-            };
-            if class.models.is_empty() {
-                continue;
-            }
-            println!("{kind}:");
-            for model in &class.models {
-                let metrics = model
-                    .metrics
-                    .iter()
-                    .map(|metric| metric.name)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                println!(
-                    "  {}@{}  guarantees={}  metrics={}",
-                    model.name,
-                    model.fidelity.name(),
-                    model_guarantees_text(&model.guarantees),
-                    metrics
-                );
-            }
-        }
+        frontend::print_models(&parsed);
         return;
     }
 
@@ -329,375 +208,13 @@ fn main() {
         _ => {}
     }
 
-    let Some(manifest_path) = parsed.positionals().first() else {
-        eprintln!("rhetsim-cli: missing manifest path");
-        print_usage();
-        std::process::exit(1);
-    };
-    let manifest_path = Path::new(manifest_path);
-    let manifest_dir = manifest_path.parent().unwrap_or(Path::new("."));
-
-    let mut loaded = match rhetsim_manifest::loader::load_document_from_file(manifest_path) {
-        Ok(document) => document,
-        Err(e) => {
-            error!(target: "cli", "Error loading manifest: {e}");
-            std::process::exit(1);
-        }
-    };
-    let checker_mode = match parsed.str("--checker") {
-        Some(raw) => match parse_checker(&raw) {
-            Some(mode) => mode,
-            None => {
-                error!(
-                    target: "cli",
-                    "unknown checker mode '{raw}' (expected off, warn or fail)"
-                );
-                std::process::exit(2);
-            }
-        },
-        None => CheckerMode::Off,
-    };
-
-    if let Some(raw) = parsed.str("--fidelity") {
-        let Some(request) = parse_fidelity(&raw) else {
-            error!(
-                target: "cli",
-                "unknown fidelity '{raw}' (expected fast, balanced, accurate or a level name)"
-            );
-            std::process::exit(2);
-        };
-        apply_fidelity_override(&mut loaded.document, request);
-    }
-
-    if let Some(raw) = parsed.str("--fidelity-for") {
-        let Some(pairs) = parse_fidelity_for(&raw) else {
-            error!(
-                target: "cli",
-                "invalid --fidelity-for '{raw}' (expected kind=level[,kind=level])"
-            );
-            std::process::exit(2);
-        };
-        apply_fidelity_for(&mut loaded.document, &pairs);
-    }
-
-    let mut fidelity_warnings = Vec::new();
-
-    // The KPU has two implementations behind the same MMIO contract. A build
-    // or instance can pin one in the manifest; the flag is the deprecated
-    // test/experiment override and maps onto a per-kind fidelity.
-    if let Some(model) = parsed.str("--k230-kpu-model") {
-        if model != "functional" && model != "performance" {
-            error!(
-                target: "cli",
-                "unknown --k230-kpu-model '{model}' (expected functional or performance)"
-            );
-            std::process::exit(2);
-        }
-        apply_kind_model_override(
-            &mut loaded.document,
-            "rhetsim-accel-kpu",
-            &model,
-            &mut fidelity_warnings,
-        );
-    }
-
-    // The AI2D has the same two-implementation contract as the KPU.
-    if let Some(model) = parsed.str("--k230-ai2d-model") {
-        if model != "functional" && model != "performance" {
-            error!(
-                target: "cli",
-                "unknown --k230-ai2d-model '{model}' (expected functional or performance)"
-            );
-            std::process::exit(2);
-        }
-        apply_kind_model_override(
-            &mut loaded.document,
-            "rhetsim-accel-ai2d",
-            &model,
-            &mut fidelity_warnings,
-        );
-    }
-
-    if let Err(error) = rhetsim_manifest::fidelity::normalize_legacy_fidelity(
-        &mut loaded.document,
-        &mut fidelity_warnings,
-    ) {
-        error!(target: "cli", "Error normalizing fidelity: {error}");
-        std::process::exit(1);
-    }
-    for warning in fidelity_warnings {
-        warn!(target: "fidelity", "{}", warning);
-    }
-
-    if parsed.flag("--list-domains") {
-        if parsed.flag("--list-scopes")
-            || parsed.flag("--list-boundaries")
-            || parsed.flag("--list-power")
-            || parsed.flag("--flatten")
-            || parsed.flag("--manifest-out")
-            || parsed.flag("--print-expanded")
-            || parsed.flag("--print-boot-plan")
-        {
-            eprintln!(
-                "rhetsim-cli: --list-domains cannot be combined with \
-                 --list-scopes/--list-boundaries/--list-power/--print-expanded/--print-boot-plan/--flatten/--manifest-out"
-            );
-            std::process::exit(2);
-        }
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let plans = match expanded.domain_plan() {
-            Ok(plans) => plans,
-            Err(error) => {
-                error!(target: "cli", "Invalid domain tree: {error}");
-                std::process::exit(1);
-            }
-        };
-        let (catalog, _) = match catalog_and_registry() {
-            Ok(value) => value,
-            Err(error) => {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
-            }
-        };
-        let scope_plan = match rhetsim_manifest::plan_scopes(&expanded, &catalog) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "Invalid execution scopes: {error}");
-                std::process::exit(1);
-            }
-        };
-        print_domains(&expanded, &plans, &scope_plan);
-        return;
-    }
-
-    if parsed.flag("--list-scopes") {
-        if parsed.flag("--list-domains")
-            || parsed.flag("--list-boundaries")
-            || parsed.flag("--list-power")
-            || parsed.flag("--flatten")
-            || parsed.flag("--manifest-out")
-            || parsed.flag("--print-expanded")
-            || parsed.flag("--print-boot-plan")
-        {
-            eprintln!(
-                "rhetsim-cli: --list-scopes cannot be combined with \
-                 --list-domains/--list-boundaries/--list-power/--print-expanded/--print-boot-plan/--flatten/--manifest-out"
-            );
-            std::process::exit(2);
-        }
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let plans = match expanded.domain_plan() {
-            Ok(plans) => plans,
-            Err(error) => {
-                error!(target: "cli", "Invalid domain tree: {error}");
-                std::process::exit(1);
-            }
-        };
-        let (catalog, _) = match catalog_and_registry() {
-            Ok(value) => value,
-            Err(error) => {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
-            }
-        };
-        let scope_plan = match rhetsim_manifest::plan_scopes(&expanded, &catalog) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "Invalid execution scopes: {error}");
-                std::process::exit(1);
-            }
-        };
-        print_scopes(&expanded, &plans, &scope_plan);
-        return;
-    }
-
-    if parsed.flag("--list-boundaries") {
-        if parsed.flag("--list-domains")
-            || parsed.flag("--list-scopes")
-            || parsed.flag("--list-power")
-            || parsed.flag("--flatten")
-            || parsed.flag("--manifest-out")
-            || parsed.flag("--print-expanded")
-            || parsed.flag("--print-boot-plan")
-        {
-            eprintln!(
-                "rhetsim-cli: --list-boundaries cannot be combined with \
-                 --list-domains/--list-scopes/--list-power/--print-expanded/--print-boot-plan/--flatten/--manifest-out"
-            );
-            std::process::exit(2);
-        }
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let plans = match expanded.domain_plan() {
-            Ok(plans) => plans,
-            Err(error) => {
-                error!(target: "cli", "Invalid domain tree: {error}");
-                std::process::exit(1);
-            }
-        };
-        print_boundaries(&expanded, &plans);
-        return;
-    }
-
-    if parsed.flag("--list-power") {
-        if parsed.flag("--list-domains")
-            || parsed.flag("--list-scopes")
-            || parsed.flag("--list-boundaries")
-            || parsed.flag("--flatten")
-            || parsed.flag("--manifest-out")
-            || parsed.flag("--print-expanded")
-            || parsed.flag("--print-boot-plan")
-        {
-            eprintln!(
-                "rhetsim-cli: --list-power cannot be combined with \
-                 --list-domains/--list-scopes/--list-boundaries/--print-expanded/--print-boot-plan/--flatten/--manifest-out"
-            );
-            std::process::exit(2);
-        }
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let plans = match expanded.domain_plan() {
-            Ok(plans) => plans,
-            Err(error) => {
-                error!(target: "cli", "Invalid domain tree: {error}");
-                std::process::exit(1);
-            }
-        };
-        let (catalog, _) = match catalog_and_registry() {
-            Ok(value) => value,
-            Err(error) => {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
-            }
-        };
-        let scope_plan = match rhetsim_manifest::plan_scopes(&expanded, &catalog) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "Invalid execution scopes: {error}");
-                std::process::exit(1);
-            }
-        };
-        print_power(&expanded, &plans, &scope_plan);
-        return;
-    }
-
-    if parsed.flag("--print-boot-plan") {
-        if parsed.flag("--list-domains")
-            || parsed.flag("--list-scopes")
-            || parsed.flag("--list-boundaries")
-            || parsed.flag("--list-power")
-            || parsed.flag("--flatten")
-            || parsed.flag("--manifest-out")
-            || parsed.flag("--print-expanded")
-        {
-            eprintln!(
-                "rhetsim-cli: --print-boot-plan cannot be combined with \
-                 --list-domains/--list-scopes/--list-boundaries/--list-power/--print-expanded/--flatten/--manifest-out"
-            );
-            std::process::exit(2);
-        }
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let plan = match rhetsim_manifest::plan_boot_assets(&expanded, manifest_dir) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "Error planning boot assets: {error}");
-                std::process::exit(1);
-            }
-        };
-        let steps = expanded
-            .root_boot()
-            .map(|boot| boot.sequence.as_slice())
-            .unwrap_or(&[]);
-        print_boot_plan(&plan, &expanded.name, steps);
-        return;
-    }
-
-    // A layered machine resolves to the flat manifest the rest of the
-    // simulator consumes. `--flatten` exposes that result for tooling and
-    // for instances that stage a single flat file.
-    if parsed.flag("--flatten") || parsed.flag("--manifest-out") {
-        let Some(manifest) = flat_manifest(&loaded.document) else {
-            std::process::exit(1);
-        };
-        let text = match rhetsim_manifest::loader::to_toml(&manifest) {
-            Ok(text) => text,
-            Err(e) => {
-                error!(target: "cli", "Error flattening manifest: {e}");
-                std::process::exit(1);
-            }
-        };
-        match parsed.str_all("--manifest-out").into_iter().next() {
-            Some(path) => {
-                if let Err(e) = std::fs::write(&path, text) {
-                    error!(target: "cli", "Error writing {path}: {e}");
-                    std::process::exit(1);
-                }
-            }
-            None => print!("{text}"),
-        }
-        return;
-    }
-
-    if parsed.flag("--print-expanded") {
-        let expanded = match expand_document(&loaded.document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let expanded = match expanded.canonicalized() {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Invalid domain tree: {error}");
-                std::process::exit(1);
-            }
-        };
-        let text = match expanded.to_toml() {
-            Ok(text) => text,
-            Err(error) => {
-                error!(target: "cli", "Error serializing expanded manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        print!("{text}");
-        return;
-    }
-
-    run_document(&loaded.document, manifest_dir, &parsed, &diag, checker_mode);
+    frontend::run_manifest_mode(&parsed, &diag);
 }
 
 pub(crate) fn run_document(
     document: &ManifestDocument,
     manifest_dir: &Path,
+    source: &rhetsim_control::ManifestSource,
     parsed: &crate::cli::args::ParsedArgs,
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
@@ -725,7 +242,7 @@ pub(crate) fn run_document(
         }
     }
 
-    let timeline_output = report::timeline::from_args(&parsed);
+    let timeline_output = report::timeline::from_args(parsed);
 
     // The EM-1 adapter folds the K230 soc/little/big description into the
     // single dual-core machine `boot_riscv_linux` boots. Preflight listings
@@ -738,41 +255,11 @@ pub(crate) fn run_document(
         }
     };
 
-    let has_boot = document.boot().is_some_and(|boot| boot.firmware.is_some())
-        || parsed.str("--firmware").is_some();
-    if has_boot {
-        let expanded = match expand_document(&document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let mut plan = match boot_plan(&expanded, manifest_dir) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
-            }
-        };
-        let interactive = !parsed.flag("--batch");
-        let max_steps = if interactive {
-            u64::MAX
-        } else {
-            parsed.num("--steps", 100_000_000u64)
-        };
-        boot_riscv_linux(
-            &mut plan,
-            manifest_dir,
-            parsed,
-            max_steps,
-            interactive,
-            diag,
-            timeline_output.as_ref(),
-            em1.as_ref(),
-        );
-        return;
-    }
+    let route = rhetsim_control::execute::document_route(
+        source,
+        &document,
+        parsed.str("--firmware").is_some(),
+    );
 
     // A bzImage boot needs seconds of guest time, unlike flat payloads.
     #[cfg(target_arch = "x86_64")]
@@ -807,17 +294,61 @@ pub(crate) fn run_document(
         quantum_ns: quantum,
         max_reboots,
         checker_mode,
-        timeline: timeline_output.as_ref().map(|output| Arc::clone(&output.handle)),
+        timeline: timeline_output
+            .as_ref()
+            .map(|output| Arc::clone(&output.handle)),
     };
     let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
-    let result = rhetsim_control::execute::execute(
+    let build =
+        |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline);
+    let boot = |document: &ManifestDocument,
+                manifest_dir: &Path,
+                _options: &rhetsim_control::execute::RunOptions|
+     -> Result<bool, rhetsim_control::execute::ExecuteError> {
+        let expanded = match expand_document(document) {
+            Ok(expanded) => expanded,
+            Err(error) => {
+                error!(target: "cli", "Error expanding manifest: {error}");
+                std::process::exit(1);
+            }
+        };
+        let mut plan = match boot_plan(&expanded, manifest_dir) {
+            Ok(plan) => plan,
+            Err(error) => {
+                error!(target: "cli", "{error}");
+                std::process::exit(1);
+            }
+        };
+        let interactive = !parsed.flag("--batch") && !parsed.flag("-nographic");
+        let max_steps = if interactive {
+            u64::MAX
+        } else {
+            parsed.num("--steps", 100_000_000u64)
+        };
+        boot_riscv_linux(
+            &mut plan,
+            manifest_dir,
+            parsed,
+            max_steps,
+            interactive,
+            diag,
+            timeline_output.as_ref(),
+            em1.as_ref(),
+        );
+        Ok(true)
+    };
+    let result = rhetsim_control::execute::execute_document(
+        route,
+        &document,
+        manifest_dir,
         &options,
-        |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline),
+        build,
+        boot,
         &mut on_checker,
     );
     match result {
-        Ok(run_report) => {
-            if run_report.executed {
+        Ok(report) => {
+            if report.executed && route == rhetsim_control::execute::DocumentRoute::Platform {
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
                 }

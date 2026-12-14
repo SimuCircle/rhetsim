@@ -10,6 +10,7 @@ use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::dtb::count_cpu_nodes;
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
+use rhetsim_manifest::ManifestDocument;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -55,7 +56,9 @@ pub struct QuickConfig {
 impl Default for QuickConfig {
     fn default() -> Self {
         Self {
-            machine: "virt".to_string(),
+            machine: rhetsim_control::providers::default_machine()
+                .as_str()
+                .to_string(),
             cpu: None,
             memory: 64 * 1024 * 1024,
             smp: 2,
@@ -82,10 +85,6 @@ impl Default for QuickConfig {
 }
 
 impl QuickConfig {
-    pub fn machine_name(&self) -> Result<&'static str, String> {
-        rhetsim_control::providers::canonical_name(&self.machine)
-    }
-
     fn to_overrides(&self) -> rhetsim_control::Overrides {
         rhetsim_control::Overrides {
             cpu: self.cpu.clone(),
@@ -257,10 +256,6 @@ pub(crate) fn parse_size(value: &str) -> Result<u64, String> {
         .checked_mul(multiplier)
         .filter(|size| *size > 0)
         .ok_or_else(|| format!("invalid memory size '{value}'"))
-}
-
-pub fn build_manifest(config: &QuickConfig) -> Result<Manifest, String> {
-    rhetsim_control::providers::build_manifest(&config.machine, &config.to_overrides())
 }
 
 fn validate_external_dtb(
@@ -477,33 +472,95 @@ pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) {
     }
 }
 
+fn quick_overrides(
+    config: &QuickConfig,
+    parsed: &ParsedArgs,
+) -> Result<rhetsim_control::Overrides, String> {
+    Ok(rhetsim_control::Overrides {
+        x86: Some(x86_overrides(config, parsed)?),
+        ..config.to_overrides()
+    })
+}
+
 fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), String> {
     let config = parse_parsed(parsed)?;
-    let registry = rhetsim_control::providers::default_registry();
+    let overrides = quick_overrides(&config, parsed)?;
     let machine = rhetsim_control::MachineRef::new(config.machine.clone());
-    let provider = registry.resolve(&machine).map_err(|error| error.to_string())?;
-    match provider.kind() {
-        rhetsim_control::MachineKind::X86Kvm => {
-            let overrides = rhetsim_control::Overrides {
-                x86: Some(x86_overrides(&config, parsed)?),
-                ..Default::default()
-            };
-            let manifest = provider
-                .build(&overrides)
-                .map_err(|error| error.to_string())?;
-            crate::run_document(
-                &rhetsim_manifest::ManifestDocument::Author(manifest),
-                Path::new("."),
-                parsed,
-                diag,
-                rhetsim_core::checker::CheckerMode::Off,
-            );
-            return Ok(());
-        }
-        rhetsim_control::MachineKind::RiscvQuick => {}
+    let source = rhetsim_control::ManifestSource::Quick {
+        machine: machine.clone(),
+        overrides: Box::new(overrides.clone()),
+    };
+    let request = rhetsim_control::Request::Quick {
+        machine,
+        overrides: Box::new(overrides),
+    };
+    let registry = rhetsim_control::providers::default_registry();
+    let mut resolved = request
+        .resolve(&registry)
+        .map_err(|error| error.to_string())?;
+    let route = rhetsim_control::execute::document_route(&source, &resolved.document, false);
+    let manifest_dir = resolved.manifest_dir.clone();
+    let mut temp_dtb: Option<TempDtb> = None;
+    let mut runtime_dtb = false;
+
+    if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+        let ManifestDocument::Author(manifest) = &mut resolved.document else {
+            return Err("quick manifest must be an author manifest".to_string());
+        };
+        let model = manifest.name.clone();
+        let (temp, runtime) = prepare_dtb(manifest, &config, &model)?;
+        temp_dtb = temp;
+        runtime_dtb = runtime;
     }
-    let model = config.machine_name()?;
-    let mut manifest = build_manifest(&config)?;
+
+    if config.print_manifest || config.print_dtb {
+        if config.print_manifest {
+            if config.dtb_out.is_none() && runtime_dtb {
+                eprintln!("# note: boot.dtb is materialized at runtime; use --dtb-out to write it");
+            }
+            crate::inspect::run(
+                &rhetsim_control::InspectAction::PrintManifest,
+                &resolved.document,
+                &manifest_dir,
+            )?;
+        }
+        drop(temp_dtb);
+        return Ok(());
+    }
+
+    if let Some(action) = crate::inspect::action(parsed)? {
+        crate::inspect::run(&action, &resolved.document, &manifest_dir)?;
+        drop(temp_dtb);
+        return Ok(());
+    }
+
+    if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+        let boot = resolved.document.boot();
+        if boot.and_then(|boot| boot.firmware.as_deref()).is_none() {
+            return Err("quick mode requires -bios/-firmware".to_string());
+        }
+        if boot.and_then(|boot| boot.kernel.as_deref()).is_none() {
+            return Err("quick mode requires -kernel".to_string());
+        }
+    }
+
+    crate::run_document(
+        &resolved.document,
+        &manifest_dir,
+        &source,
+        parsed,
+        diag,
+        rhetsim_core::checker::CheckerMode::Off,
+    );
+    drop(temp_dtb);
+    Ok(())
+}
+
+fn prepare_dtb(
+    manifest: &mut Manifest,
+    config: &QuickConfig,
+    model: &str,
+) -> Result<(Option<TempDtb>, bool), String> {
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
 
@@ -527,7 +584,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
             print!("{}", fdt.to_dts());
         }
         if !config.print_manifest && !config.print_dtb {
-            validate_external_dtb(&manifest, &fdt, &config)?;
+            validate_external_dtb(manifest, &fdt, config)?;
         }
         if let Some(out) = &config.dtb_out {
             std::fs::write(out, &bytes).map_err(|error| format!("write DTB '{out}': {error}"))?;
@@ -554,7 +611,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
             initrd: None,
             ..DtbOptions::default()
         };
-        let builder = DtbBuilder::new(&manifest, &RiscvProfileSource)
+        let builder = DtbBuilder::new(manifest, &RiscvProfileSource)
             .map_err(|error| format!("build DTB: {error}"))?
             .options(options);
         let tree = builder
@@ -578,50 +635,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
             manifest.boot.dtb = Some("<generated>".to_string());
         }
     }
-
-    if config.print_manifest {
-        if config.dtb_out.is_none() && runtime_dtb {
-            eprintln!("# note: boot.dtb is materialized at runtime; use --dtb-out to write it");
-        }
-        let toml = rhetsim_manifest::loader::to_toml(&manifest)
-            .map_err(|error| format!("serialize manifest: {error}"))?;
-        print!("{toml}");
-    }
-    if config.print_manifest || config.print_dtb {
-        drop(temp_dtb);
-        return Ok(());
-    }
-
-    if manifest.boot.firmware.is_none() {
-        return Err("quick mode requires -bios/-firmware".to_string());
-    }
-    if manifest.boot.kernel.is_none() {
-        return Err("quick mode requires -kernel".to_string());
-    }
-
-    let interactive = !config.nographic && !parsed.flag("--batch");
-    let max_steps = if interactive {
-        u64::MAX
-    } else {
-        parsed.num("--steps", 100_000_000)
-    };
-    let timeline_output = crate::report::timeline::from_args(parsed);
-    let expanded = rhetsim_manifest::Expander::new()
-        .expand(&manifest)
-        .map_err(|error| format!("expand quick manifest: {error}"))?;
-    let mut plan = crate::boot_plan(&expanded, Path::new("."))?;
-    crate::boot_riscv_linux(
-        &mut plan,
-        Path::new("."),
-        parsed,
-        max_steps,
-        interactive,
-        diag,
-        timeline_output.as_ref(),
-        None,
-    );
-    drop(temp_dtb);
-    Ok(())
+    Ok((temp_dtb, runtime_dtb))
 }
 
 struct TempDtb {
@@ -655,6 +669,17 @@ impl Drop for TempDtb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manifest_for(config: &QuickConfig) -> Result<Manifest, String> {
+        let registry = rhetsim_control::providers::default_registry();
+        let machine = rhetsim_control::MachineRef::new(config.machine.clone());
+        let provider = registry
+            .resolve(&machine)
+            .map_err(|error| error.to_string())?;
+        provider
+            .build(&config.to_overrides())
+            .map_err(|error| error.to_string())
+    }
 
     #[test]
     fn parses_sizes() {
@@ -692,11 +717,8 @@ mod tests {
         assert!(config.nographic);
         assert_eq!(config.dtb_out.as_deref(), Some("out.dtb"));
         assert_eq!(
-            rhetsim_control::providers::default_cpu_profile(
-                &config.machine,
-                config.cpu.as_deref()
-            )
-            .unwrap(),
+            rhetsim_control::providers::default_cpu_profile(&config.machine, config.cpu.as_deref())
+                .unwrap(),
             "rhetsim-rv64-advanced"
         );
     }
@@ -741,7 +763,7 @@ mod tests {
             memory: 512 * 1024 * 1024,
             ..QuickConfig::default()
         };
-        let manifest = build_manifest(&config).expect("manifest");
+        let manifest = manifest_for(&config).expect("manifest");
         let unit = manifest
             .units
             .iter()
@@ -853,7 +875,7 @@ mod tests {
     #[test]
     fn builds_default_manifest() {
         let config = QuickConfig::default();
-        let manifest = build_manifest(&config).expect("build");
+        let manifest = manifest_for(&config).expect("build");
         assert_eq!(manifest.name, "riscv-virt");
         assert_eq!(
             manifest
@@ -878,7 +900,7 @@ mod tests {
     #[test]
     fn validates_external_dtb_against_overrides() {
         let config = QuickConfig::default();
-        let manifest = build_manifest(&config).expect("build");
+        let manifest = manifest_for(&config).expect("build");
         let tree = DtbBuilder::new(&manifest, &RiscvProfileSource)
             .expect("builder")
             .options(DtbOptions {
@@ -896,7 +918,7 @@ mod tests {
             ..QuickConfig::default()
         };
         assert!(validate_external_dtb(
-            &build_manifest(&bad_memory).expect("manifest"),
+            &manifest_for(&bad_memory).expect("manifest"),
             &tree,
             &bad_memory
         )
@@ -906,12 +928,10 @@ mod tests {
             smp: 4,
             ..QuickConfig::default()
         };
-        assert!(validate_external_dtb(
-            &build_manifest(&bad_smp).expect("manifest"),
-            &tree,
-            &bad_smp
-        )
-        .is_err());
+        assert!(
+            validate_external_dtb(&manifest_for(&bad_smp).expect("manifest"), &tree, &bad_smp)
+                .is_err()
+        );
     }
 
     #[test]
@@ -963,7 +983,7 @@ mod tests {
         ])
         .expect("parse");
         assert_eq!(config.sockets, Some(2));
-        let manifest = build_manifest(&config).expect("build");
+        let manifest = manifest_for(&config).expect("build");
         let cpu_sockets: Vec<u64> = manifest
             .units
             .iter()
@@ -975,7 +995,7 @@ mod tests {
 
     #[test]
     fn default_manifest_has_no_socket_config() {
-        let manifest = build_manifest(&QuickConfig::default()).expect("build");
+        let manifest = manifest_for(&QuickConfig::default()).expect("build");
         assert!(manifest
             .units
             .iter()

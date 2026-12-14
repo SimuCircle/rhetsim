@@ -3,11 +3,13 @@
 //! `ParsedArgs` stays in the entry crate; this module is the boundary between
 //! parsing and manifest production.
 
+use crate::provider::MachineRegistry;
 use rhetsim_core::backend::BackendKind;
-use rhetsim_manifest::FidelityRequest;
+use rhetsim_core::error::OmniResult;
+use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Name of a machine provider (for example `riscv-virt` or `k230`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -51,14 +53,14 @@ pub enum Request {
         /// Machine provider to select.
         machine: MachineRef,
         /// Overrides on the provider defaults.
-        overrides: Overrides,
+        overrides: Box<Overrides>,
     },
     /// Load an author/expanded manifest from a file.
     Manifest {
         /// Manifest path.
         path: PathBuf,
         /// Overrides applied after loading.
-        overrides: Overrides,
+        overrides: Box<Overrides>,
     },
     /// Read-only inspection of a manifest source.
     Inspect {
@@ -77,23 +79,90 @@ pub enum ManifestSource {
         /// Machine provider to select.
         machine: MachineRef,
         /// Overrides on the provider defaults.
-        overrides: Overrides,
+        overrides: Box<Overrides>,
     },
     /// Author/expanded manifest file.
     File(PathBuf),
 }
 
 /// Read-only inspection actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InspectAction {
-    /// Print the manifest.
-    Print,
-    /// List a manifest aspect.
-    List,
-    /// Flatten a layered manifest.
-    Flatten,
+    /// Print the authored flat manifest TOML.
+    PrintManifest,
+    /// Print the canonical expanded manifest TOML.
+    PrintExpanded,
+    /// Print the generated DTB as DTS.
+    PrintDtb,
+    /// Print the boot asset plan.
+    PrintBootPlan,
+    /// List the expanded domain tree.
+    ListDomains,
+    /// List execution scopes.
+    ListScopes,
+    /// List boundaries.
+    ListBoundaries,
+    /// List power metadata and grants.
+    ListPower,
+    /// Flatten a layered manifest and print it, or write it to `out`.
+    Flatten {
+        /// Optional output path instead of stdout.
+        out: Option<PathBuf>,
+    },
     /// Print the component/config schema.
     Schema,
+}
+
+/// A manifest source resolved to a document plus its asset directory.
+#[derive(Clone, Debug)]
+pub struct ResolvedSource {
+    /// Loaded author or expanded document.
+    pub document: ManifestDocument,
+    /// Directory used to resolve relative assets.
+    pub manifest_dir: PathBuf,
+}
+
+impl ManifestSource {
+    /// Resolve a quick provider or a manifest file into a document.
+    pub fn resolve(&self, registry: &MachineRegistry) -> OmniResult<ResolvedSource> {
+        match self {
+            ManifestSource::Quick { machine, overrides } => {
+                let provider = registry.resolve(machine)?;
+                let manifest = provider.build(overrides)?;
+                Ok(ResolvedSource {
+                    document: ManifestDocument::Author(manifest),
+                    manifest_dir: PathBuf::from("."),
+                })
+            }
+            ManifestSource::File(path) => {
+                let loaded = rhetsim_manifest::loader::load_document_from_file(path)?;
+                let manifest_dir = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                Ok(ResolvedSource {
+                    document: loaded.document,
+                    manifest_dir,
+                })
+            }
+        }
+    }
+}
+
+impl Request {
+    /// Resolve the manifest document behind this request.
+    pub fn resolve(&self, registry: &MachineRegistry) -> OmniResult<ResolvedSource> {
+        match self {
+            Request::Quick { machine, overrides } => ManifestSource::Quick {
+                machine: machine.clone(),
+                overrides: overrides.clone(),
+            }
+            .resolve(registry),
+            Request::Manifest { path, .. } => ManifestSource::File(path.clone()).resolve(registry),
+            Request::Inspect { source, .. } => source.resolve(registry),
+        }
+    }
 }
 
 /// Quick-mode overrides applied to a machine provider's defaults.
@@ -214,11 +283,35 @@ mod tests {
     fn request_carries_provider_and_overrides() {
         let request = Request::Quick {
             machine: MachineRef::new("k230"),
-            overrides: Overrides::default(),
+            overrides: Box::default(),
         };
         match request {
             Request::Quick { machine, .. } => assert_eq!(machine.as_str(), "k230"),
             _ => panic!("expected a quick request"),
         }
+    }
+    #[test]
+    fn quick_source_resolves_through_provider() {
+        let registry = crate::providers::default_registry();
+        let source = ManifestSource::Quick {
+            machine: MachineRef::new("virt"),
+            overrides: Box::default(),
+        };
+        let resolved = source.resolve(&registry).unwrap();
+        assert_eq!(resolved.document.name(), "riscv-virt");
+        assert!(resolved.document.as_author().is_some());
+        assert_eq!(resolved.manifest_dir, PathBuf::from("."));
+    }
+
+    #[test]
+    fn file_source_resolves_document_and_asset_dir() {
+        let registry = crate::providers::default_registry();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../platforms/reference/embedded/riscv-virt/machine.toml");
+        let resolved = ManifestSource::File(path.clone())
+            .resolve(&registry)
+            .unwrap();
+        assert_eq!(resolved.document.name(), "riscv-virt");
+        assert_eq!(resolved.manifest_dir, path.parent().unwrap());
     }
 }
