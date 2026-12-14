@@ -73,15 +73,22 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
     );
     let all_text = stdout(&all);
     for needle in [
-        "Test hooks:",
         "Manifest inspection:",
-        "--dump-mem <addr:len>",
-        "--child-uart-input-at <domain>:<ms>:<path>",
         "--print-expanded",
         "--print-boot-plan",
         "--dev-monitor",
     ] {
         assert!(all_text.contains(needle), "help-all is missing {needle:?}");
+    }
+    for hidden in [
+        "Test hooks:",
+        "--dump-mem <addr:len>",
+        "--child-uart-input-at <domain>:<ms>:<path>",
+        "--child-stop-marker <domain>:<marker>",
+        "--k230-media-frames <N>",
+        "--report-json <path>",
+    ] {
+        assert!(!all_text.contains(hidden), "CLI help-all leaked {hidden:?}");
     }
 
     for needle in [
@@ -156,13 +163,25 @@ fn help_supports_user_and_developer_topics() {
     assert_eq!(hidden.status.code(), Some(2));
     assert!(hidden.stdout.is_empty());
     let error = stderr(&hidden);
-    assert!(error.contains("no user options"), "{error}");
-    assert!(error.contains("--help-all test"), "{error}");
+    assert!(error.contains("unknown help topic 'test'"), "{error}");
 
-    let dev = run(&["--help-all", "test"]);
-    assert_eq!(dev.status.code(), Some(0), "{}", stderr(&dev));
-    assert!(dev.stderr.is_empty());
-    assert!(stdout(&dev).contains("--dump-mem <addr:len>"));
+    let hidden_dev = run(&["--help-all", "test"]);
+    assert_eq!(hidden_dev.status.code(), Some(2));
+    assert!(hidden_dev.stdout.is_empty());
+    assert!(
+        stderr(&hidden_dev).contains("unknown help topic 'test'"),
+        "{}",
+        stderr(&hidden_dev)
+    );
+
+    let inspection = run(&["--help-all", "inspection"]);
+    assert_eq!(inspection.status.code(), Some(0), "{}", stderr(&inspection));
+    assert!(inspection.stderr.is_empty());
+    assert!(stdout(&inspection).contains("--print-expanded"));
+
+    let inspection_user = run(&["--help", "inspection"]);
+    assert_eq!(inspection_user.status.code(), Some(2));
+    assert!(stderr(&inspection_user).contains("no user options"));
 
     let bogus = run(&["--help", "bogus"]);
     assert_eq!(bogus.status.code(), Some(2));

@@ -890,7 +890,7 @@ fn single_domain_boot_reaches_asset_loading_after_preflight() {
 fn boot_path_usage_errors_exit_2_through_the_cli_entry() {
     let path = fixture("boot-missing-assets", BOOT_MISSING_ASSETS);
     for (flag, value, needle) in [
-        ("--dump-mem", "bad", "invalid --dump-mem 'bad'"),
+        ("--run-time", "slow", "invalid number 'slow' for --run-time"),
         ("--steps", "many", "invalid number 'many' for --steps"),
     ] {
         let output = run(&[path.to_str().expect("path"), "--batch", flag, value]);

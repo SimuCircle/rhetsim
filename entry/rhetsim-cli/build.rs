@@ -396,15 +396,20 @@ pub fn help_text_for(
     }
     let topic = topic.map(|value| value.trim().to_ascii_lowercase());
     let want_topic = topic.as_deref();
+    let available_topics: Vec<&str> = HELP_SECTIONS
+        .iter()
+        .filter(|section| {
+            OPTIONS.iter().any(|option| {
+                option_applies(option, binary) && option.help_section == section.id
+            })
+        })
+        .map(|section| section.id)
+        .collect();
     if let Some(topic) = want_topic {
-        if !HELP_SECTIONS.iter().any(|section| section.id == topic) {
-            let topics = HELP_SECTIONS
-                .iter()
-                .map(|section| section.id)
-                .collect::<Vec<_>>()
-                .join(", ");
+        if !available_topics.contains(&topic) {
             return Err(format!(
-                "unknown help topic '{topic}' (available topics: {topics})"
+                "unknown help topic '{topic}' (available topics: {})",
+                available_topics.join(", ")
             ));
         }
     }
@@ -478,12 +483,7 @@ pub fn help_text_for(
                 "Use '{binary} --help-all' to include developer options.\n"
             ));
         }
-        let topics = HELP_SECTIONS
-            .iter()
-            .map(|section| section.id)
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.push_str(&format!("Topics: {topics}\n"));
+        out.push_str(&format!("Topics: {}\n", available_topics.join(", ")));
         out.push_str(&format!(
             "Use '{binary} --help <topic>' to show one section.\n"
         ));

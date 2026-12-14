@@ -377,9 +377,9 @@ mod tests {
     use rhetsim_manifest::ProfileDesc;
 
     fn args(extra: &[&str]) -> ParsedArgs {
-        let mut argv = vec!["rhetsim-cli".to_string()];
+        let mut argv = vec!["rhetsim-test".to_string()];
         argv.extend(extra.iter().map(|value| value.to_string()));
-        ParsedArgs::parse(&argv).expect("parse args")
+        ParsedArgs::parse_for(crate::cli::Binary::Test, &argv).expect("parse test args")
     }
 
     fn profile() -> ProfileDesc {

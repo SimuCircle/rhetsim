@@ -2517,16 +2517,22 @@ mod options_tests {
     fn help_all_and_topic_help_filter_by_audience() {
         let all = options_generated::help_text(true, None).expect("help all");
         for needle in [
-            "Test hooks:",
             "Manifest inspection:",
-            "--dump-mem <addr:len>",
-            "--child-uart-input-at <domain>:<ms>:<path>",
-            "--child-stop-marker <domain>:<marker>",
             "--print-expanded",
             "--list-domains",
             "--dev-monitor",
         ] {
             assert!(all.contains(needle), "help-all is missing {needle:?}");
+        }
+        for hidden in [
+            "Test hooks:",
+            "--dump-mem <addr:len>",
+            "--child-uart-input-at <domain>:<ms>:<path>",
+            "--child-stop-marker <domain>:<marker>",
+            "--k230-media-frames <N>",
+            "--report-json <path>",
+        ] {
+            assert!(!all.contains(hidden), "CLI help-all leaks {hidden:?}");
         }
         let boot = options_generated::help_text(false, Some("boot")).expect("boot help");
         assert!(boot.starts_with("Usage:"));
@@ -2535,13 +2541,20 @@ mod options_tests {
         assert!(!boot.contains("Devices and networking:"));
         assert!(!boot.contains("Test hooks:"));
         let error = options_generated::help_text(false, Some("test"))
-            .expect_err("developer topic hidden in user help");
-        assert!(error.contains("--help-all test"), "{error}");
-        let test = options_generated::help_text(true, Some("test")).expect("dev topic help");
-        assert!(test.contains("--dump-mem <addr:len>"));
+            .expect_err("test topic is not available to the CLI");
+        assert!(error.contains("unknown help topic 'test'"), "{error}");
+        let error = options_generated::help_text(true, Some("test"))
+            .expect_err("CLI help-all has no test section");
+        assert!(error.contains("unknown help topic 'test'"), "{error}");
+        let inspection =
+            options_generated::help_text(true, Some("inspection")).expect("inspection topic");
+        assert!(inspection.contains("--print-expanded"));
         let error =
             options_generated::help_text(false, Some("bogus")).expect_err("unknown help topic");
         assert!(error.contains("bogus"), "{error}");
+        let test = options_generated::help_text_for("rhetsim-test", true, Some("test"))
+            .expect("test driver topic help");
+        assert!(test.contains("--dump-mem <addr:len>"));
     }
 
     #[test]
@@ -2561,6 +2574,17 @@ mod options_tests {
         assert!(test.contains("Exit codes: 0 pass, 1 fail/runtime, 2 usage, 3 skip/partial"));
         assert!(test.contains("Test frontend:"));
         assert!(!test.contains("Use 'rhetsim-cli"));
+        assert!(!cli.contains("--report-json"));
+        for needle in [
+            "--child-stop-marker <domain>:<marker>",
+            "--dump-mem <addr:len>",
+            "--k230-media-frames <N>",
+            "--k230-perf-report <dir>",
+            "--no-init-early-stop",
+        ] {
+            assert!(test.contains(needle), "test help is missing {needle:?}");
+            assert!(!cli.contains(needle), "CLI help leaked {needle:?}");
+        }
 
         let report = args(&["rhetsim-cli", "--report-json", "out.json"]);
         let error = options_generated::validate_args_for("rhetsim-cli", &report)
@@ -2571,11 +2595,17 @@ mod options_tests {
             &args(&["rhetsim-test", "--report-json", "out.json"]),
         )
         .expect("test binary rejected report option");
-        assert!(options_generated::validate_args_for(
+        let error = options_generated::validate_args_for(
             "rhetsim-cli",
-            &args(&["rhetsim-cli", "--child-stop-marker", "dpu0:OK"])
+            &args(&["rhetsim-cli", "--child-stop-marker", "dpu0:OK"]),
         )
-        .is_ok());
+        .expect_err("CLI accepted test-driver flag");
+        assert!(error.contains("--child-stop-marker"), "{error}");
+        options_generated::validate_args_for(
+            "rhetsim-test",
+            &args(&["rhetsim-test", "--child-stop-marker", "dpu0:OK"]),
+        )
+        .expect("test binary rejected test flag");
 
         assert!(options_generated::is_quick_flag_for(
             "rhetsim-test",
@@ -2697,18 +2727,29 @@ mod options_tests {
                 "--time",
                 "1000",
             ][..],
-            &[
-                "rhetsim-cli",
+        ] {
+            options_generated::validate_args(&args(command)).expect("known options rejected");
+        }
+        options_generated::validate_args_for(
+            "rhetsim-test",
+            &args(&[
+                "rhetsim-test",
                 "--k230-kpu-model",
                 "performance",
                 "--k230-pipeline-frames",
                 "3",
                 "--dump-mem-bin",
                 "0x14000000:0x1000:/tmp/out.bin",
-            ][..],
-        ] {
-            options_generated::validate_args(&args(command)).expect("known options rejected");
-        }
+            ]),
+        )
+        .expect("test options rejected");
+        let error = options_generated::validate_args(&args(&[
+            "rhetsim-cli",
+            "--k230-pipeline-frames",
+            "3",
+        ]))
+        .expect_err("CLI accepted test option");
+        assert!(error.contains("--k230-pipeline-frames"), "{error}");
     }
 
     #[test]
@@ -2766,12 +2807,15 @@ mod options_tests {
 
     #[test]
     fn child_input_specs_resolve_domains_and_times() {
-        let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-            "rhetsim-cli",
-            "--child-uart-input-at",
-            "dpu0:1500:/tmp/a:b.txt",
-            "--child-uart-input-at=dpu1:2500:/tmp/c.txt",
-        ]))
+        let parsed = super::cli::args::ParsedArgs::parse_for(
+            super::cli::Binary::Test,
+            &args(&[
+                "rhetsim-test",
+                "--child-uart-input-at",
+                "dpu0:1500:/tmp/a:b.txt",
+                "--child-uart-input-at=dpu1:2500:/tmp/c.txt",
+            ]),
+        )
         .expect("parse");
         let children = vec![
             rhetsim_component::DomainPath::new("dpu0"),
@@ -2795,11 +2839,10 @@ mod options_tests {
             ("dpu0:/tmp/x", "want DOMAIN:MS:PATH"),
             ("ghost:100:/tmp/x", "not an active child"),
         ] {
-            let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-                "rhetsim-cli",
-                "--child-uart-input-at",
-                spec,
-            ]))
+            let parsed = super::cli::args::ParsedArgs::parse_for(
+                super::cli::Binary::Test,
+                &args(&["rhetsim-test", "--child-uart-input-at", spec]),
+            )
             .expect("parse");
             let error = super::parse_child_uart_inputs(&parsed, 10_000_000, &children)
                 .expect_err("bad child input accepted");
@@ -2810,11 +2853,10 @@ mod options_tests {
     #[test]
     fn child_stop_markers_parse_and_validate() {
         let children = vec![rhetsim_component::DomainPath::new("dpu0")];
-        let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-            "rhetsim-cli",
-            "--child-stop-marker",
-            "dpu0:CHILD:OK",
-        ]))
+        let parsed = super::cli::args::ParsedArgs::parse_for(
+            super::cli::Binary::Test,
+            &args(&["rhetsim-test", "--child-stop-marker", "dpu0:CHILD:OK"]),
+        )
         .expect("parse");
         let markers = super::parse_child_stop_markers(&parsed, &children).expect("markers");
         assert_eq!(markers, vec![(0, b"CHILD:OK".to_vec())]);
@@ -2823,11 +2865,10 @@ mod options_tests {
             ("dpu0", "want DOMAIN:MARKER"),
             ("ghost:MARK", "not an active child"),
         ] {
-            let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-                "rhetsim-cli",
-                "--child-stop-marker",
-                spec,
-            ]))
+            let parsed = super::cli::args::ParsedArgs::parse_for(
+                super::cli::Binary::Test,
+                &args(&["rhetsim-test", "--child-stop-marker", spec]),
+            )
             .expect("parse");
             let error = super::parse_child_stop_markers(&parsed, &children)
                 .expect_err("bad stop marker accepted");
