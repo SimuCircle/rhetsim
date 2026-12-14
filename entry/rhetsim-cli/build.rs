@@ -121,6 +121,14 @@ fn platform_pin(manifest: &Path) -> Option<String> {
     None
 }
 
+fn emit_usage_lines(out: &mut String, name: &str, lines: &[String]) {
+    writeln!(out, "pub const {name}: &[&str] = &[").unwrap();
+    for line in lines {
+        writeln!(out, "    {},", rust_str(line)).unwrap();
+    }
+    out.push_str("];\n\n");
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let options_path = manifest.join("options.toml");
@@ -141,7 +149,17 @@ fn main() {
         .get("option")
         .and_then(toml::Value::as_array)
         .expect("options.toml needs [[option]] entries");
-    let usage = strings(&doc["usage"], "lines");
+    let usage_table = doc.get("usage").expect("options.toml needs [usage]");
+    let usage = strings(usage_table, "lines");
+    let test_usage = usage_table
+        .get("rhetsim-test")
+        .map(|variant| strings(variant, "lines"))
+        .unwrap_or_else(|| usage.clone());
+    assert!(!usage.is_empty(), "options.toml [usage] needs lines");
+    assert!(
+        !test_usage.is_empty(),
+        "options.toml [usage.rhetsim-test] needs lines"
+    );
     let help_sections = doc
         .get("help_section")
         .and_then(toml::Value::as_array)
@@ -194,6 +212,7 @@ fn main() {
     out.push_str("    pub takes_value: bool,\n");
     out.push_str("    pub selects_quick: bool,\n");
     out.push_str("    pub audience: &'static str,\n");
+    out.push_str("    pub binary: &'static str,\n");
     out.push_str("    pub help: &'static str,\n");
     out.push_str("    pub help_section: &'static str,\n");
     out.push_str("}\n\n");
@@ -203,6 +222,7 @@ fn main() {
     out.push_str("}\n\n");
     out.push_str("pub struct StaticSectionDef {\n");
     out.push_str("    pub audience: &'static str,\n");
+    out.push_str("    pub binary: &'static str,\n");
     out.push_str("    pub title: &'static str,\n");
     out.push_str("    pub lines: &'static [&'static str],\n");
     out.push_str("}\n\n");
@@ -251,16 +271,22 @@ fn main() {
             audience == "user" || audience == "dev",
             "option {name} needs audience = \"user\" or \"dev\""
         );
+        let binary = string(option, "binary", "both");
+        assert!(
+            binary == "rhetsim-cli" || binary == "rhetsim-test" || binary == "both",
+            "option {name} needs binary = \"rhetsim-cli\", \"rhetsim-test\" or \"both\""
+        );
         writeln!(
             out,
             "    OptDef {{ name: {}, aliases: &[{}], arg: {}, takes_value: {}, \
-             selects_quick: {}, audience: {}, help: {}, help_section: {} }},",
+             selects_quick: {}, audience: {}, binary: {}, help: {}, help_section: {} }},",
             rust_str(&name),
             aliases,
             rust_str(&arg),
             !arg.is_empty(),
             bool(option, "selects_quick"),
             rust_str(&audience),
+            rust_str(&binary),
             rust_str(&help),
             rust_str(&owner),
         )
@@ -274,6 +300,11 @@ fn main() {
             audience == "user" || audience == "dev",
             "static_section needs audience = \"user\" or \"dev\""
         );
+        let binary = string(section, "binary", "both");
+        assert!(
+            binary == "rhetsim-cli" || binary == "rhetsim-test" || binary == "both",
+            "static_section needs binary = \"rhetsim-cli\", \"rhetsim-test\" or \"both\""
+        );
         let title = string(section, "title", "");
         assert!(!title.is_empty(), "static_section without a title");
         let lines = strings(section, "lines");
@@ -284,8 +315,9 @@ fn main() {
             .join(", ");
         writeln!(
             out,
-            "    StaticSectionDef {{ audience: {}, title: {}, lines: &[{}] }},",
+            "    StaticSectionDef {{ audience: {}, binary: {}, title: {}, lines: &[{}] }},",
             rust_str(&audience),
+            rust_str(&binary),
             rust_str(&title),
             lines,
         )
@@ -293,168 +325,222 @@ fn main() {
     }
     out.push_str("];\n\n");
 
-    out.push_str("pub const USAGE_LINES: &[&str] = &[");
-    for (index, line) in usage.iter().enumerate() {
-        if index == 0 {
-            out.push('\n');
-        }
-        writeln!(out, "    {},", rust_str(line)).unwrap();
+    emit_usage_lines(&mut out, "USAGE_LINES", &usage);
+    emit_usage_lines(&mut out, "TEST_USAGE_LINES", &test_usage);
+
+    out.push_str(
+        r#"pub fn version_text_for(binary: &str) -> String {
+    format!(
+        "{binary} {}\nbuild commit: {}\nsimulator pin: {}\n",
+        VERSION, BUILD_COMMIT, SIMULATOR_PIN
+    )
+}
+
+#[cfg(test)]
+pub fn version_text() -> String {
+    version_text_for("rhetsim-cli")
+}
+
+pub fn usage_lines(binary: &str) -> &'static [&'static str] {
+    if binary == "rhetsim-test" {
+        TEST_USAGE_LINES
+    } else {
+        USAGE_LINES
     }
-    out.push_str("];\n\n");
+}
 
-    out.push_str(
-        "pub fn version_text() -> String {\n\
-         \x20   format!(\n\
-         \x20       \"rhetsim-cli {}\\nbuild commit: {}\\nsimulator pin: {}\\n\",\n\
-         \x20       VERSION, BUILD_COMMIT, SIMULATOR_PIN\n\
-         \x20   )\n\
-         }\n\n\
-         pub fn usage_text() -> String {\n\
-         \x20   help_text(false, None).expect(\"user help exists\")\n\
-         }\n\n\
-         pub fn print_usage() {\n\
-         \x20   eprint!(\"{}\", usage_text());\n\
-         }\n\n",
-    );
+pub fn usage_text_for(binary: &str) -> String {
+    help_text_for(binary, false, None).expect("user help exists")
+}
 
-    out.push_str(
-        "fn option_label(option: &OptDef) -> String {\n\
-         \x20   if option.arg.is_empty() {\n\
-         \x20       option.name.to_string()\n\
-         \x20   } else {\n\
-         \x20       format!(\"{} {}\", option.name, option.arg)\n\
-         \x20   }\n\
-         }\n\n\
-         fn find_option(name: &str) -> Option<&'static OptDef> {\n\
-         \x20   OPTIONS\n\
-         \x20       .iter()\n\
-         \x20       .find(|option| option.name == name || option.aliases.contains(&name))\n\
-         }\n\n\
-         pub fn help_text(include_dev: bool, topic: Option<&str>) -> Result<String, String> {\n\
-         \x20   let mut out = String::new();\n\
-         \x20   for line in USAGE_LINES {\n\
-         \x20       out.push_str(line);\n\
-         \x20       out.push('\\n');\n\
-         \x20   }\n\
-         \x20   let topic = topic.map(|value| value.trim().to_ascii_lowercase());\n\
-         \x20   let want_topic = topic.as_deref();\n\
-         \x20   if let Some(topic) = want_topic {\n\
-         \x20       if !HELP_SECTIONS.iter().any(|section| section.id == topic) {\n\
-         \x20           let topics = HELP_SECTIONS\n\
-         \x20               .iter()\n\
-         \x20               .map(|section| section.id)\n\
-         \x20               .collect::<Vec<_>>()\n\
-         \x20               .join(\", \");\n\
-         \x20           return Err(format!(\n\
-         \x20               \"unknown help topic '{topic}' (available topics: {topics})\"\n\
-         \x20           ));\n\
-         \x20       }\n\
-         \x20   }\n\
-         \x20   let mut shown = 0usize;\n\
-         \x20   for section in HELP_SECTIONS {\n\
-         \x20       if want_topic.is_some_and(|topic| section.id != topic) {\n\
-         \x20           continue;\n\
-         \x20       }\n\
-         \x20       let indexes: Vec<usize> = OPTIONS\n\
-         \x20           .iter()\n\
-         \x20           .enumerate()\n\
-         \x20           .filter(|(_, option)| {\n\
-         \x20               option.help_section == section.id\n\
-         \x20                   && (include_dev || option.audience == \"user\")\n\
-         \x20           })\n\
-         \x20           .map(|(index, _)| index)\n\
-         \x20           .collect();\n\
-         \x20       if indexes.is_empty() {\n\
-         \x20           continue;\n\
-         \x20       }\n\
-         \x20       let width = indexes\n\
-         \x20           .iter()\n\
-         \x20           .map(|index| option_label(&OPTIONS[*index]).len())\n\
-         \x20           .max()\n\
-         \x20           .unwrap_or(0);\n\
-         \x20       out.push_str(section.title);\n\
-         \x20       out.push_str(\":\\n\");\n\
-         \x20       for index in indexes {\n\
-         \x20           let option = &OPTIONS[index];\n\
-         \x20           out.push_str(&format!(\n\
-         \x20               \"  {:<width$}  {}\\n\",\n\
-         \x20               option_label(option),\n\
-         \x20               option.help\n\
-         \x20           ));\n\
-         \x20       }\n\
-         \x20       out.push('\\n');\n\
-         \x20       shown += 1;\n\
-         \x20   }\n\
-         \x20   if want_topic.is_none() {\n\
-         \x20       for section in STATIC_SECTIONS {\n\
-         \x20           if !include_dev && section.audience != \"user\" {\n\
-         \x20               continue;\n\
-         \x20           }\n\
-         \x20           out.push_str(section.title);\n\
-         \x20           out.push_str(\":\\n\");\n\
-         \x20           for line in section.lines {\n\
-         \x20               out.push_str(line);\n\
-         \x20               out.push('\\n');\n\
-         \x20           }\n\
-         \x20           out.push('\\n');\n\
-         \x20           shown += 1;\n\
-         \x20       }\n\
-         \x20   }\n\
-         \x20   if shown == 0 {\n\
-         \x20       if let Some(topic) = want_topic {\n\
-         \x20           if include_dev {\n\
-         \x20               return Err(format!(\"help topic '{topic}' has no options\"));\n\
-         \x20           }\n\
-         \x20           return Err(format!(\n\
-         \x20               \"help topic '{topic}' has no user options; try --help-all {topic}\"\n\
-         \x20           ));\n\
-         \x20       }\n\
-         \x20   }\n\
-         \x20   if want_topic.is_none() {\n\
-         \x20       if !include_dev {\n\
-         \x20           out.push_str(\"Use 'rhetsim-cli --help-all' to include developer options.\\n\");\n\
-         \x20       }\n\
-         \x20       let topics = HELP_SECTIONS\n\
-         \x20           .iter()\n\
-         \x20           .map(|section| section.id)\n\
-         \x20           .collect::<Vec<_>>()\n\
-         \x20           .join(\", \");\n\
-         \x20       out.push_str(&format!(\"Topics: {topics}\\n\"));\n\
-         \x20       out.push_str(\"Use 'rhetsim-cli --help <topic>' to show one section.\\n\");\n\
-         \x20   }\n\
-         \x20   Ok(out)\n\
-         }\n\n\
-         pub fn is_quick_flag(arg: &str) -> bool {\n\
-         \x20   OPTIONS\n\
-         \x20       .iter()\n\
-         \x20       .any(|option| option.selects_quick && (option.name == arg || option.aliases.contains(&arg)))\n\
-         }\n\n\
-         pub fn validate_args(args: &[String]) -> Result<(), String> {\n\
-         \x20   let mut skip_next = false;\n\
-         \x20   for arg in args.iter().skip(1) {\n\
-         \x20       if skip_next {\n\
-         \x20           skip_next = false;\n\
-         \x20           continue;\n\
-         \x20       }\n\
-         \x20       if arg == \"--\" {\n\
-         \x20           break;\n\
-         \x20       }\n\
-         \x20       if !arg.starts_with('-') || arg == \"-\" {\n\
-         \x20           continue;\n\
-         \x20       }\n\
-         \x20       let (name, inline) = match arg.split_once('=') {\n\
-         \x20           Some((name, _)) => (name, true),\n\
-         \x20           None => (arg.as_str(), false),\n\
-         \x20       };\n\
-         \x20       let Some(option) = find_option(name) else {\n\
-         \x20           return Err(format!(\"unknown option '{name}' (try --help)\"));\n\
-         \x20       };\n\
-         \x20       if option.takes_value && !inline {\n\
-         \x20           skip_next = true;\n\
-         \x20       }\n\
-         \x20   }\n\
-         \x20   Ok(())\n\
-         }\n",
+#[cfg(test)]
+pub fn usage_text() -> String {
+    usage_text_for("rhetsim-cli")
+}
+
+pub fn print_usage_for(binary: &str) {
+    eprint!("{}", usage_text_for(binary));
+}
+
+pub fn option_applies(option: &OptDef, binary: &str) -> bool {
+    option.binary == "both" || option.binary == binary
+}
+
+fn static_applies(section: &StaticSectionDef, binary: &str) -> bool {
+    section.binary == "both" || section.binary == binary
+}
+
+fn option_label(option: &OptDef) -> String {
+    if option.arg.is_empty() {
+        option.name.to_string()
+    } else {
+        format!("{} {}", option.name, option.arg)
+    }
+}
+
+fn find_option(name: &str) -> Option<&'static OptDef> {
+    OPTIONS
+        .iter()
+        .find(|option| option.name == name || option.aliases.contains(&name))
+}
+
+pub fn help_text_for(
+    binary: &str,
+    include_dev: bool,
+    topic: Option<&str>,
+) -> Result<String, String> {
+    let mut out = String::new();
+    for line in usage_lines(binary) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    let topic = topic.map(|value| value.trim().to_ascii_lowercase());
+    let want_topic = topic.as_deref();
+    if let Some(topic) = want_topic {
+        if !HELP_SECTIONS.iter().any(|section| section.id == topic) {
+            let topics = HELP_SECTIONS
+                .iter()
+                .map(|section| section.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "unknown help topic '{topic}' (available topics: {topics})"
+            ));
+        }
+    }
+    let mut shown = 0usize;
+    for section in HELP_SECTIONS {
+        if want_topic.is_some_and(|topic| section.id != topic) {
+            continue;
+        }
+        let indexes: Vec<usize> = OPTIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, option)| {
+                option_applies(option, binary)
+                    && option.help_section == section.id
+                    && (include_dev || option.audience == "user")
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if indexes.is_empty() {
+            continue;
+        }
+        let width = indexes
+            .iter()
+            .map(|index| option_label(&OPTIONS[*index]).len())
+            .max()
+            .unwrap_or(0);
+        out.push_str(section.title);
+        out.push_str(":\n");
+        for index in indexes {
+            let option = &OPTIONS[index];
+            out.push_str(&format!(
+                "  {:<width$}  {}\n",
+                option_label(option),
+                option.help
+            ));
+        }
+        out.push('\n');
+        shown += 1;
+    }
+    if want_topic.is_none() {
+        for section in STATIC_SECTIONS {
+            if !static_applies(section, binary) {
+                continue;
+            }
+            if !include_dev && section.audience != "user" {
+                continue;
+            }
+            out.push_str(section.title);
+            out.push_str(":\n");
+            for line in section.lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push('\n');
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        if let Some(topic) = want_topic {
+            if include_dev {
+                return Err(format!("help topic '{topic}' has no options"));
+            }
+            return Err(format!(
+                "help topic '{topic}' has no user options; try --help-all {topic}"
+            ));
+        }
+    }
+    if want_topic.is_none() {
+        if !include_dev {
+            out.push_str(&format!(
+                "Use '{binary} --help-all' to include developer options.\n"
+            ));
+        }
+        let topics = HELP_SECTIONS
+            .iter()
+            .map(|section| section.id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("Topics: {topics}\n"));
+        out.push_str(&format!(
+            "Use '{binary} --help <topic>' to show one section.\n"
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+pub fn help_text(include_dev: bool, topic: Option<&str>) -> Result<String, String> {
+    help_text_for("rhetsim-cli", include_dev, topic)
+}
+
+pub fn is_quick_flag_for(binary: &str, arg: &str) -> bool {
+    OPTIONS.iter().any(|option| {
+        option_applies(option, binary)
+            && option.selects_quick
+            && (option.name == arg || option.aliases.contains(&arg))
+    })
+}
+
+#[cfg(test)]
+pub fn is_quick_flag(arg: &str) -> bool {
+    is_quick_flag_for("rhetsim-cli", arg)
+}
+
+pub fn validate_args_for(binary: &str, args: &[String]) -> Result<(), String> {
+    let mut skip_next = false;
+    for arg in args.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--" {
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (arg.as_str(), false),
+        };
+        let Some(option) = find_option(name).filter(|option| option_applies(option, binary)) else {
+            return Err(format!("unknown option '{name}' (try --help)"));
+        };
+        if option.takes_value && !inline {
+            skip_next = true;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn validate_args(args: &[String]) -> Result<(), String> {
+    validate_args_for("rhetsim-cli", args)
+}
+"#,
     );
 
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("options_generated.rs");

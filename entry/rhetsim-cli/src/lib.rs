@@ -151,12 +151,12 @@ fn load_elf(
     })
 }
 
-fn print_usage() {
-    options_generated::print_usage();
-}
-
-fn print_help(include_dev: bool, topic: Option<&str>) -> Result<(), cli::CliError> {
-    match options_generated::help_text(include_dev, topic) {
+fn print_help(
+    binary: cli::Binary,
+    include_dev: bool,
+    topic: Option<&str>,
+) -> Result<(), cli::CliError> {
+    match options_generated::help_text_for(binary.key(), include_dev, topic) {
         Ok(text) => {
             print!("{text}");
             Ok(())
@@ -212,33 +212,42 @@ fn document_has_x86_cpu(document: &ManifestDocument) -> bool {
 /// Shared by the `rhetsim-cli` and `rhetsim` entry points (and available as a
 /// library for other frontends).
 pub fn run_cli() {
-    if let Err(error) = run_cli_inner() {
+    run_cli_for(cli::Binary::Cli);
+}
+
+/// Run the `rhetsim-test` test/CI frontend with the process arguments.
+pub fn run_test_cli() {
+    run_cli_for(cli::Binary::Test);
+}
+
+fn run_cli_for(binary: cli::Binary) {
+    if let Err(error) = run_cli_inner(binary) {
         if !error.message().is_empty() {
-            eprintln!("rhetsim-cli: error: {}", error.message());
+            eprintln!("{}: error: {}", binary.key(), error.message());
         }
         std::process::exit(error.exit_code());
     }
 }
 
-fn run_cli_inner() -> Result<(), cli::CliError> {
+fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        print_usage();
+        options_generated::print_usage_for(binary.key());
         return Err(cli::CliError::usage(""));
     }
 
-    let parsed = ParsedArgs::parse(&args).map_err(cli::usage_error)?;
+    let parsed = ParsedArgs::parse_for(binary, &args).map_err(cli::usage_error)?;
 
     if parsed.flag("--help") || parsed.flag("--help-all") {
-        let include_dev = parsed.flag("--help-all");
+        let include_dev = parsed.flag("--help-all") || binary.includes_dev_help_by_default();
         let topic = help_topic(&args);
         if topic.is_some() && args.len() > 3 {
             return Err(cli::usage_error("help accepts at most one topic"));
         }
-        return print_help(include_dev, topic);
+        return print_help(binary, include_dev, topic);
     }
     if parsed.flag("--version") {
-        print!("{}", options_generated::version_text());
+        print!("{}", options_generated::version_text_for(binary.key()));
         return Ok(());
     }
     if parsed.flag("--list-machines") {
@@ -254,13 +263,13 @@ fn run_cli_inner() -> Result<(), cli::CliError> {
     let diag = cli::logging::init(&args)?;
 
     if args.get(1).map(String::as_str) == Some("run") {
-        return frontend::run_command(&parsed, &diag);
+        return frontend::run_command(&parsed, &diag, binary);
     }
-    if quick::is_quick_flag(&args[1]) {
-        return quick::run(&parsed, &diag);
+    if quick::is_quick_flag_for(binary, &args[1]) {
+        return quick::run(&parsed, &diag, binary);
     }
 
-    frontend::run_manifest_mode(&parsed, &diag)
+    frontend::run_manifest_mode(&parsed, &diag, binary)
 }
 
 /// Resolved simulation time budget and quantum.
@@ -353,6 +362,32 @@ impl RunContext {
     }
 }
 
+fn source_kind(source: &rhetsim_control::ManifestSource) -> &'static str {
+    match source {
+        rhetsim_control::ManifestSource::Quick { .. } => "quick",
+        rhetsim_control::ManifestSource::File(_) => "manifest",
+        rhetsim_control::ManifestSource::Scenario(_) => "scenario",
+    }
+}
+
+fn route_kind(route: rhetsim_control::execute::DocumentRoute) -> &'static str {
+    match route {
+        rhetsim_control::execute::DocumentRoute::Platform => "platform",
+        rhetsim_control::execute::DocumentRoute::FirmwareBoot => "firmware_boot",
+    }
+}
+
+fn checker_kind(mode: CheckerMode) -> &'static str {
+    match mode {
+        CheckerMode::Off => "off",
+        CheckerMode::Warn => "warn",
+        CheckerMode::Fail => "fail",
+    }
+}
+
+/// Run a document through the shared frontend and, for the test binary,
+/// write the requested deterministic report on success or runtime failure.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_document(
     document: &ManifestDocument,
     manifest_dir: &Path,
@@ -361,6 +396,59 @@ pub(crate) fn run_document(
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
     context: RunContext,
+    binary: cli::Binary,
+) -> Result<(), cli::CliError> {
+    let report_paths = if binary == cli::Binary::Test {
+        report::test_run::ReportPaths::from_args(parsed)?
+    } else {
+        None
+    };
+    let mut report_context = report::test_run::ReportContext::new(document.name());
+    report_context.source = Some(source_kind(source));
+    let result = run_document_inner(
+        document,
+        manifest_dir,
+        source,
+        parsed,
+        diag,
+        checker_mode,
+        context,
+        &mut report_context,
+    );
+    match result {
+        Ok(()) => {
+            if let Some(paths) = &report_paths {
+                report::test_run::write(paths, &report_context, true, 0)
+                    .map_err(cli::CliError::runtime)?;
+            }
+            Ok(())
+        }
+        Err(cli::CliError::Usage(message)) => Err(cli::CliError::Usage(message)),
+        Err(cli::CliError::Runtime(message)) => {
+            if let Some(paths) = &report_paths {
+                if let Err(error) =
+                    report::test_run::write(paths, &report_context, false, cli::EXIT_RUNTIME)
+                {
+                    return Err(cli::CliError::runtime(format!(
+                        "{message} (also failed to write test report: {error})"
+                    )));
+                }
+            }
+            Err(cli::CliError::Runtime(message))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_document_inner(
+    document: &ManifestDocument,
+    manifest_dir: &Path,
+    source: &rhetsim_control::ManifestSource,
+    parsed: &crate::cli::args::ParsedArgs,
+    diag: &crate::cli::logging::Options,
+    checker_mode: CheckerMode,
+    context: RunContext,
+    report_context: &mut report::test_run::ReportContext,
 ) -> Result<(), cli::CliError> {
     info!(target: "platform", "Platform: {}", document.name());
     match document {
@@ -414,6 +502,8 @@ pub(crate) fn run_document(
         &document,
         parsed.str("--firmware").is_some(),
     );
+    report_context.route = Some(route_kind(route));
+    report_context.checker = Some(checker_kind(checker_mode));
     if context.auto_monitor
         && !explicit_monitor
         && !parsed.flag("--batch")
@@ -469,6 +559,8 @@ pub(crate) fn run_document(
         scenario_run,
         x86_platform,
     )?;
+    report_context.run_time_ns = Some(budget.run_time_ns);
+    report_context.quantum_ns = Some(budget.quantum_ns);
     let max_reboots = if parsed.flag("--max-reboots") {
         parsed.num_checked("--max-reboots", 0)?
     } else {
@@ -495,6 +587,7 @@ pub(crate) fn run_document(
             budget.monitor_time_limit,
         ) {
             Ok(executed) => {
+                report_context.executed = executed;
                 if executed {
                     if let Some(output) = &timeline_output {
                         report::timeline::finish(output);
@@ -576,6 +669,7 @@ pub(crate) fn run_document(
     );
     match result {
         Ok(report) => {
+            report_context.executed = report.executed;
             if report.executed && route == rhetsim_control::execute::DocumentRoute::Platform {
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
@@ -2429,6 +2523,51 @@ mod options_tests {
         let error =
             options_generated::help_text(false, Some("bogus")).expect_err("unknown help topic");
         assert!(error.contains("bogus"), "{error}");
+    }
+
+    #[test]
+    fn binary_scoped_options_and_help_filter_by_binary() {
+        use super::options_generated;
+        let cli =
+            options_generated::help_text_for("rhetsim-cli", false, None).expect("cli user help");
+        assert!(cli.contains("--list-machines"));
+        assert!(!cli.contains("--report-json"));
+        assert!(!cli.contains("Test frontend:"));
+
+        let test = options_generated::help_text_for("rhetsim-test", true, None).expect("test help");
+        assert!(test.contains("rhetsim-test run <scenario|manifest>"));
+        assert!(test.contains("--report-json <path>"));
+        assert!(test.contains("--report-md <path>"));
+        assert!(test.contains("--child-stop-marker <domain>:<marker>"));
+        assert!(test.contains("Exit codes: 0 pass, 1 fail/runtime, 2 usage, 3 skip/partial"));
+        assert!(test.contains("Test frontend:"));
+        assert!(!test.contains("Use 'rhetsim-cli"));
+
+        let report = args(&["rhetsim-cli", "--report-json", "out.json"]);
+        let error = options_generated::validate_args_for("rhetsim-cli", &report)
+            .expect_err("CLI accepted report option");
+        assert!(error.contains("--report-json"), "{error}");
+        options_generated::validate_args_for(
+            "rhetsim-test",
+            &args(&["rhetsim-test", "--report-json", "out.json"]),
+        )
+        .expect("test binary rejected report option");
+        assert!(options_generated::validate_args_for(
+            "rhetsim-cli",
+            &args(&["rhetsim-cli", "--child-stop-marker", "dpu0:OK"])
+        )
+        .is_ok());
+
+        assert!(options_generated::is_quick_flag_for(
+            "rhetsim-test",
+            "-machine"
+        ));
+        assert!(options_generated::is_quick_flag_for(
+            "rhetsim-cli",
+            "-machine"
+        ));
+        assert!(options_generated::version_text_for("rhetsim-test").starts_with("rhetsim-test "));
+        assert!(options_generated::version_text_for("rhetsim-cli").starts_with("rhetsim-cli "));
     }
 
     #[test]

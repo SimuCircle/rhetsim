@@ -1,0 +1,11 @@
+[package]
+name = "rhetsim-test"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rhetsim-test"
+path = "src/main.rs"
+
+[dependencies]
+rhetsim-cli = { path = "../../entry/rhetsim-cli" }

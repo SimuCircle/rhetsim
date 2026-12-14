@@ -115,6 +115,31 @@ stdio 用户 monitor 提供 `status`、`list`、`run`、`stop`、`shutdown`、
 monitor 间切换；有 guest 控制台时，`console` 命令从 monitor 切到 guest
 控制台。
 
+## 测试前端（`rhetsim-test`）
+
+`rhetsim-test` 由 `tools/rhetsim-test` 构建，与 `rhetsim-cli` 共用同一个
+frontend 库和选项表，不进入 SDK release 资产。P1 阶段现有测试 flag 仍由
+`rhetsim-cli` 接受，便于平台脚本后续迁移；测试二进制额外提供测试专用选项
+和确定性报告：
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+- `--report-json <path>`（别名 `--report`）写出确定性 JSON 报告；
+  `--report-md <path>` 写出 Markdown 摘要。
+- 报告只包含执行元数据（`report`、`schema_version`、`manifest`、`source`、
+  `route`、`checker`、`status`、`exit_code`、`executed`、`run_time_ns`、
+  `quantum_ns`），以及去掉 digest 字段后的紧凑规范 JSON 的 FNV-1a64
+  digest（不含绝对路径或宿主时间戳）。
+- 测试前端退出码：`0` pass，`1` fail/runtime，`2` usage，`3` 保留给
+  skip/partial。
+- `rhetsim-test --help` 默认显示适用于它的选项（含 test hooks）；
+  `--help-all` 仍可用。
+- 用法错误不写报告；运行时失败在可能时写出 `failed` 报告；报告写入失败
+  退出 `1`。
+
 ## 设备树来源
 
 1. **生成（默认）** — `DtbBuilder` 从 manifest 合成 `/cpus`、`/memory`、

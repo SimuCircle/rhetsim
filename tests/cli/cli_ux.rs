@@ -123,6 +123,13 @@ fn help_all_lists_every_declared_option() {
             .get("name")
             .and_then(toml::Value::as_str)
             .expect("option name");
+        let binary = option
+            .get("binary")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("both");
+        if binary == "rhetsim-test" {
+            continue;
+        }
         assert!(text.contains(name), "help-all is missing option {name}");
     }
 }

@@ -5,6 +5,7 @@
 //! canonical-name occurrences; accessors keep the first-occurrence semantics
 //! of the previous `parse_*` helpers while also accepting `--flag=value`.
 
+use crate::cli::Binary;
 use crate::options_generated::{self, OptDef};
 
 #[derive(Debug, Default, Clone)]
@@ -21,9 +22,17 @@ fn def(name: &str) -> Option<&'static OptDef> {
 }
 
 impl ParsedArgs {
-    /// Parse argv, rejecting unknown options and missing values.
+    /// Parse argv for the default CLI binary, rejecting unknown options and
+    /// missing values.
+    #[cfg(test)]
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        options_generated::validate_args(args)?;
+        Self::parse_for(Binary::Cli, args)
+    }
+
+    /// Parse argv for `binary`, rejecting options not available to that
+    /// frontend as well as unknown options and missing values.
+    pub fn parse_for(binary: Binary, args: &[String]) -> Result<Self, String> {
+        options_generated::validate_args_for(binary.key(), args)?;
         let mut parsed = Self::default();
         let mut index = 1;
         while index < args.len() {
@@ -41,7 +50,9 @@ impl ParsedArgs {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (arg.as_str(), None),
             };
-            let option = def(name).ok_or_else(|| format!("unknown option '{name}'"))?;
+            let option = def(name)
+                .filter(|option| options_generated::option_applies(option, binary.key()))
+                .ok_or_else(|| format!("unknown option '{name}'"))?;
             let value = if option.takes_value {
                 match inline {
                     Some(value) => Some(value),

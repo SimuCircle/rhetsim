@@ -289,6 +289,23 @@ x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
 退出码：`0` 成功，`1` 运行/启动失败，`2` 用法/参数错误。错误输出到 stderr，
 并带有 `rhetsim-cli: error:` 前缀。
 
+**测试前端（`rhetsim-test`）**
+
+`rhetsim-test` 二进制（`tools/rhetsim-test`）与 `rhetsim-cli` 共用同一个
+frontend 库和选项表，不进入 SDK release 资产。P1 阶段现有测试 flag 仍由
+`rhetsim-cli` 接受。
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+`--report-json <path>`（别名 `--report`）与 `--report-md <path>` 输出带
+FNV-1a64 digest 的确定性报告（不含绝对路径或宿主时间戳）。测试退出码：`0`
+pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
+`rhetsim-test --help` 默认包含 test hooks。详见
+[docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md#测试前端rhetsim-test)。
+
 ### 输出通道
 
 输出分为三条独立通道，与 QEMU 的模型一致：

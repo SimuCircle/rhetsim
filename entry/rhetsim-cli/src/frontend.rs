@@ -6,8 +6,9 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::logging::Options;
-use crate::cli::{runtime_error, usage_error, CliError};
+use crate::cli::{runtime_error, usage_error, Binary, CliError};
 use crate::inspect;
+use crate::options_generated;
 use rhetsim_control::{InspectAction, MachineRegistry, ManifestSource, Request, ScenarioProvider};
 use rhetsim_manifest::ManifestDocument;
 use std::io::IsTerminal;
@@ -204,15 +205,20 @@ fn parse_checker_mode(parsed: &ParsedArgs) -> Result<rhetsim_core::checker::Chec
 /// interactive user-monitor session for platform manifests (and the guest
 /// console for firmware boots); non-TTY runs default to batch unless a monitor
 /// flag is given explicitly. `--dry-run` validates and prints the boot plan.
-pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), CliError> {
+pub(crate) fn run_command(
+    parsed: &ParsedArgs,
+    diag: &Options,
+    binary: Binary,
+) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     if positionals.first().map(String::as_str) != Some("run") {
         unreachable!("run_command is only dispatched for the run subcommand");
     }
     let Some(source_arg) = positionals.get(1) else {
-        return Err(usage_error(
-            "missing run source (usage: rhetsim run <scenario|manifest> [options])",
-        ));
+        return Err(usage_error(format!(
+            "missing run source (usage: {} run <scenario|manifest> [options])",
+            binary.key()
+        )));
     };
     if let Some(extra) = positionals.get(2) {
         return Err(usage_error(format!(
@@ -232,6 +238,13 @@ pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), Cli
     if dry_run && action.is_some() {
         return Err(usage_error(
             "--dry-run cannot be combined with inspect options",
+        ));
+    }
+    if (dry_run || action.is_some())
+        && (parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some())
+    {
+        return Err(usage_error(
+            "--report-json/--report-md require a run, not inspect or --dry-run",
         ));
     }
     let request = if let Some(action) = action {
@@ -281,6 +294,7 @@ pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), Cli
                 diag,
                 checker_mode,
                 context,
+                binary,
             )?;
         }
         Request::Quick { .. } | Request::Manifest { .. } => {
@@ -292,11 +306,15 @@ pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), Cli
 
 /// Run a manifest-mode command line: resolve the source, apply CLI
 /// overrides, then dispatch Inspect or execute.
-pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(), CliError> {
+pub(crate) fn run_manifest_mode(
+    parsed: &ParsedArgs,
+    diag: &Options,
+    binary: Binary,
+) -> Result<(), CliError> {
     let Some(manifest_path) = parsed.positionals().first() else {
         // Keep the stable output order: error line first, then usage.
-        eprintln!("rhetsim-cli: error: missing manifest path");
-        crate::print_usage();
+        eprintln!("{}: error: missing manifest path", binary.key());
+        options_generated::print_usage_for(binary.key());
         return Err(usage_error(""));
     };
     let path = std::path::PathBuf::from(manifest_path);
@@ -304,6 +322,13 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(
         Ok(action) => action,
         Err(error) => return Err(usage_error(error)),
     };
+    if action.is_some()
+        && (parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some())
+    {
+        return Err(usage_error(
+            "--report-json/--report-md require a run, not inspect or --dry-run",
+        ));
+    }
     let source = ManifestSource::File(path.clone());
     let request = match action {
         Some(action) => Request::Inspect {
@@ -338,6 +363,7 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(
                 diag,
                 checker_mode,
                 crate::RunContext::default(),
+                binary,
             )?;
         }
         Request::Scenario { .. } => unreachable!("manifest mode built a scenario request"),

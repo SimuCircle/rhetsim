@@ -122,6 +122,33 @@ The stdio user monitor exposes `status`, `list`, `run`, `stop`, `shutdown`,
 the guest console and the monitor; `console` switches to the guest console
 from the monitor when one is attached.
 
+## Test frontend (`rhetsim-test`)
+
+`rhetsim-test` is built from `tools/rhetsim-test` and shares the same frontend
+library and option table as `rhetsim-cli`; it is not part of the SDK release
+assets. Existing test flags remain accepted by `rhetsim-cli` during P1 so
+platform scripts can migrate later. The test binary adds test-only options and
+deterministic reports:
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+- `--report-json <path>` (alias `--report`) writes a deterministic JSON report;
+  `--report-md <path>` writes a Markdown summary.
+- Reports contain only execution metadata (`report`, `schema_version`,
+  `manifest`, `source`, `route`, `checker`, `status`, `exit_code`, `executed`,
+  `run_time_ns`, `quantum_ns`) and an FNV-1a64 digest over the compact
+  canonical JSON with the digest fields removed (no absolute paths or host
+  timestamps).
+- Test exit codes: `0` pass, `1` fail/runtime, `2` usage, `3` reserved for
+  skip/partial.
+- `rhetsim-test --help` shows its applicable options including test hooks by
+  default; `--help-all` remains accepted.
+- Usage errors do not write a report; runtime failures write a `failed` report
+  when possible; report write errors exit `1`.
+
 ## Device tree sources
 
 1. **Generated (default)** — `DtbBuilder` synthesizes `/cpus`, `/memory`,

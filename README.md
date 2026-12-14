@@ -302,6 +302,24 @@ override them; interactive monitors have no time limit unless set. See
 Exit codes: `0` success, `1` runtime/startup failure, `2` usage/argument error.
 Errors go to stderr with a `rhetsim-cli: error:` prefix.
 
+**Test frontend (`rhetsim-test`)**
+
+The `rhetsim-test` binary (`tools/rhetsim-test`) is built from the same shared
+frontend library and option table as `rhetsim-cli`; it is not part of the SDK
+release assets. Existing test flags stay accepted by `rhetsim-cli` in P1.
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+`--report-json <path>` (alias `--report`) and `--report-md <path>` write
+deterministic reports with an FNV-1a64 digest (no absolute paths or host
+timestamps). Test exit codes are `0` pass, `1` fail/runtime, `2` usage and `3`
+reserved for skip/partial. `rhetsim-test --help` includes its test hooks by
+default. See
+[docs/quick-mode.md](./docs/quick-mode.md#test-frontend-rhetsim-test).
+
 ### Output channels
 
 Output is split into three independent channels, similar to QEMU:

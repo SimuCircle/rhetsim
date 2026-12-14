@@ -42,6 +42,31 @@ pub fn cli_bin() -> PathBuf {
     candidate
 }
 
+/// Path to the `rhetsim-test` binary, building it on demand when needed.
+#[allow(dead_code)]
+pub fn test_bin() -> PathBuf {
+    if let Ok(path) = std::env::var("RHETSIM_TEST_BIN") {
+        return PathBuf::from(path);
+    }
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target"));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["build", "-p", "rhetsim-test", "--bin", "rhetsim-test"])
+        .current_dir(repo_root())
+        .status()
+        .expect("invoke cargo to build rhetsim-test");
+    assert!(status.success(), "cargo build -p rhetsim-test failed");
+    let candidate = target_dir.join("debug").join("rhetsim-test");
+    assert!(
+        candidate.is_file(),
+        "rhetsim-test was not produced at {}",
+        candidate.display()
+    );
+    candidate
+}
+
 /// Path to the unified `rhetsim` binary (built alongside `rhetsim-cli`).
 #[allow(dead_code)]
 pub fn rhetsim_bin() -> PathBuf {

@@ -53,6 +53,7 @@ members = [
     "entry/rhetsim-cli",
     "tests",
     "tools/rhetsim-dbg",
+    "tools/rhetsim-test",
 ]
 
 [workspace.dependencies]
