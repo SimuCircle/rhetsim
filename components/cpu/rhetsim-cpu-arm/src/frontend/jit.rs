@@ -6,7 +6,6 @@ use cranelift_codegen::ir::{
     AbiParam, Block, FuncRef, Function, InstBuilder, MemFlagsData, Signature, Type, UserFuncName,
     Value,
 };
-use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
@@ -14,7 +13,7 @@ use super::sysreg::{SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_NZCV, SYSREG_SPSR_EL1, S
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
-use rhetsim_tcg::host_backends::x86_64::CraneliftJitBackend;
+use rhetsim_tcg::host_backends::{native_backend, NativeHostBackend};
 use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 
 pub const EXIT_BLOCK_END: u64 = 1;
@@ -191,7 +190,7 @@ impl ArmFrontend {
         }
         let end_pc = pc;
 
-        let mut signature = Signature::new(CallConv::SystemV);
+        let mut signature = Signature::new(backend.call_conv());
         signature.params.push(AbiParam::new(I64));
         signature.params.push(AbiParam::new(I64));
         let mut func = Function::with_name_signature(UserFuncName::testcase("arm_tb"), signature);
@@ -250,7 +249,7 @@ impl ArmFrontend {
 
 /// Facade for the ARM component/tests.
 pub struct ArmJitEngine {
-    engine: TcgEngine<ArmFrontend, CraneliftJitBackend>,
+    engine: TcgEngine<ArmFrontend, NativeHostBackend>,
 }
 
 unsafe impl Send for ArmJitEngine {}
@@ -265,10 +264,7 @@ impl Default for ArmJitEngine {
 impl ArmJitEngine {
     pub fn new() -> Self {
         Self {
-            engine: TcgEngine::new(
-                ArmFrontend::new(),
-                CraneliftJitBackend::new(&arm_helper_symbols()),
-            ),
+            engine: TcgEngine::new(ArmFrontend::new(), native_backend(&arm_helper_symbols())),
         }
     }
 

@@ -2,7 +2,7 @@
 
 use crate::ir::{CompiledBlock, TcgBlock};
 use cranelift_codegen::ir::{FuncRef, Function, Type};
-use cranelift_codegen::isa::TargetFrontendConfig;
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 
 /// A helper symbol the frontend may call from generated code.
 pub struct HelperSymbol {
@@ -14,6 +14,9 @@ pub struct HelperSymbol {
 
 pub trait TcgHostBackend {
     fn arch_name(&self) -> &'static str;
+
+    /// Calling convention used by translated block and helper signatures.
+    fn call_conv(&self) -> CallConv;
 
     /// Target configuration used while finalizing a translated function.
     fn target_config(&self) -> TargetFrontendConfig;

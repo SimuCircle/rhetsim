@@ -6,7 +6,6 @@ use cranelift_codegen::ir::{
     AbiParam, Block, BlockArg, FuncRef, Function, InstBuilder, MemFlagsData, Signature,
     UserFuncName, Value,
 };
-use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::decode::{decode, decode_compressed, Instruction};
@@ -15,7 +14,7 @@ use super::profile::RiscvCpuType;
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
-use rhetsim_tcg::host_backends::x86_64::CraneliftJitBackend;
+use rhetsim_tcg::host_backends::{native_backend, NativeHostBackend};
 use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 
 const EXIT_ECALL: u64 = 1;
@@ -357,7 +356,7 @@ impl RiscvFrontend {
         self.tb_counter += 1;
         let func_name = format!("tb_{}", self.tb_counter);
 
-        let mut sig = Signature::new(CallConv::SystemV);
+        let mut sig = Signature::new(backend.call_conv());
         sig.params.push(AbiParam::new(I64));
         sig.params.push(AbiParam::new(I64));
 
@@ -1164,7 +1163,7 @@ impl TcgFrontend for RiscvFrontend {
 
 /// Facade preserved for the CPU component.
 pub struct JitEngine {
-    engine: TcgEngine<RiscvFrontend, CraneliftJitBackend>,
+    engine: TcgEngine<RiscvFrontend, NativeHostBackend>,
 }
 
 unsafe impl Send for JitEngine {}
@@ -1182,7 +1181,7 @@ impl JitEngine {
     }
 
     pub fn new_for(cpu_type: RiscvCpuType) -> Self {
-        let backend = CraneliftJitBackend::new(&riscv_helper_symbols());
+        let backend = native_backend(&riscv_helper_symbols());
         let frontend = RiscvFrontend::new(cpu_type);
         Self {
             engine: TcgEngine::new(frontend, backend),
