@@ -585,6 +585,7 @@ fn run_document_inner(
             stdio_monitor,
             dev_monitor.as_deref(),
             budget.monitor_time_limit,
+            Some(source_kind(source)),
         ) {
             Ok(executed) => {
                 report_context.executed = executed;

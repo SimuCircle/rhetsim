@@ -9,7 +9,8 @@
 use crate::cli::args::ParsedArgs;
 use crate::dev_monitor::DevMonitor;
 use rhetsim_control::{
-    Audience, CommandOutcome, RunDir, RunOptions, SchedulerRuntime, Session, SessionState,
+    Audience, CommandOutcome, EvidenceMetadata, RunDir, RunOptions, SchedulerRuntime, Session,
+    SessionState,
 };
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
@@ -57,6 +58,7 @@ pub(crate) fn run(
     stdio: bool,
     dev_monitor: Option<&str>,
     time_limit: Option<u64>,
+    source: Option<&'static str>,
 ) -> Result<bool, String> {
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
@@ -86,6 +88,7 @@ pub(crate) fn run(
     };
     let mut session = Session::with_builtins();
     session.set_label(document.name());
+    session.set_evidence_metadata(evidence_metadata(document, parsed, checker_mode, source));
     session.set_run_dir(run_dir.clone()).map_err(|error| {
         format!(
             "create run directory '{}': {error}",
@@ -184,6 +187,7 @@ pub(crate) fn run(
                     }
                 }
                 failure = Some(format!("simulation failed: {error}"));
+                session.set_exit_code(1);
                 session.shutdown();
                 break;
             }
@@ -282,7 +286,13 @@ pub(crate) fn run(
 
     drain_console(console.as_ref(), &mut console_log);
     session.shutdown();
-    match session.finalize_evidence() {
+    let finalized = if failure.is_some() {
+        session.set_exit_code(1);
+        session.finalize_partial_evidence()
+    } else {
+        session.finalize_evidence()
+    };
+    match finalized {
         Ok(Some(path)) => {
             if stdio {
                 if json {
@@ -321,6 +331,70 @@ pub(crate) fn run(
         Some(error) => Err(error),
         None => Ok(executed),
     }
+}
+
+fn manifest_digest(document: &ManifestDocument) -> Option<String> {
+    let expanded = crate::expand_document(document).ok()?;
+    let canonical = expanded.canonicalized().ok()?;
+    let toml = canonical.to_toml().ok()?;
+    Some(rhetsim_core::digest::sha256_prefixed(toml.as_bytes()))
+}
+
+fn document_uses_kvm(document: &ManifestDocument) -> bool {
+    let uses = |units: &[rhetsim_manifest::UnitDesc]| {
+        units.iter().any(|unit| unit.kind == "rhetsim-cpu-x86")
+    };
+    match document {
+        ManifestDocument::Author(manifest) => uses(&manifest.units),
+        ManifestDocument::Expanded(expanded) => expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| unit.kind == "rhetsim-cpu-x86"),
+    }
+}
+
+fn checker_mode_name(mode: CheckerMode) -> &'static str {
+    match mode {
+        CheckerMode::Off => "off",
+        CheckerMode::Warn => "warn",
+        CheckerMode::Fail => "fail",
+    }
+}
+
+fn evidence_metadata(
+    document: &ManifestDocument,
+    parsed: &ParsedArgs,
+    checker_mode: CheckerMode,
+    source: Option<&'static str>,
+) -> EvidenceMetadata {
+    let mut metadata = EvidenceMetadata {
+        manifest_digest: manifest_digest(document),
+        source: source.map(str::to_string),
+        backend: Some("platform".to_string()),
+        seed: parsed.num("--seed", 0),
+        checker_mode: Some(checker_mode_name(checker_mode).to_string()),
+        replayable: !document_uses_kvm(document) && !parsed.flag("--mttcg"),
+        component_pins: std::collections::BTreeMap::new(),
+        env: std::collections::BTreeMap::new(),
+    };
+    metadata.component_pins.insert(
+        "rhetsim".to_string(),
+        crate::options_generated::BUILD_COMMIT.to_string(),
+    );
+    metadata.env.insert(
+        "RHETSIM_BUILD_VERSION".to_string(),
+        crate::options_generated::VERSION.to_string(),
+    );
+    metadata.env.insert(
+        "RHETSIM_BUILD_COMMIT".to_string(),
+        crate::options_generated::BUILD_COMMIT.to_string(),
+    );
+    metadata.env.insert(
+        "RHETSIM_SIMULATOR_PIN".to_string(),
+        crate::options_generated::SIMULATOR_PIN.to_string(),
+    );
+    metadata
 }
 
 fn current_mode(shared: &SharedInput) -> InputMode {
@@ -553,14 +627,16 @@ fn print_value(value: &Value) {
         return;
     }
     if value.get("evidence").is_some() {
+        let state = if value["complete"].as_bool().unwrap_or(false) {
+            "complete"
+        } else if value.get("digest").is_some() {
+            "partial"
+        } else {
+            "pending"
+        };
         println!(
-            "evidence: {} ({})",
-            value["evidence"].as_str().unwrap_or(""),
-            if value["complete"].as_bool().unwrap_or(false) {
-                "complete"
-            } else {
-                "pending"
-            }
+            "evidence: {} ({state})",
+            value["evidence"].as_str().unwrap_or("")
         );
         return;
     }

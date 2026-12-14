@@ -1,11 +1,24 @@
-//! Session run directory and minimal evidence bundle.
+//! Session run directory and evidence bundle layout (A6).
 //!
-//! The product Session writes logs, timeline and evidence under
-//! `./rhetsim-runs/<session-id>/`. A6 will extend the bundle with metrics,
-//! checker results and SHA-256 digests; this module provides the v1 skeleton
-//! with an atomically written `evidence.json`.
+//! A complete run writes the bundle directly under the run directory:
+//!
+//! ```text
+//! <run-dir>/
+//! ├── evidence.json    # schema v1 + canonical SHA-256 digest + observed data
+//! ├── timeline.jsonl   # written by timeline integration (A6.3)
+//! ├── metrics.json     # written by metrics integration (A6.2)
+//! ├── checker.json     # written by checker integration (A6.2)
+//! ├── logs/            # guest/backend logs
+//! └── report.md        # human-readable deterministic summary
+//! ```
+//!
+//! Legacy skeleton bundles stored `evidence/evidence.json`; readers fall back
+//! to that path when no top-level `evidence.json` exists.
 
-use serde::Serialize;
+pub use crate::evidence::EVIDENCE_SCHEMA_VERSION;
+use crate::evidence::{self, ArtifactRecord, EvidenceInput};
+use rhetsim_core::digest::sha256_prefixed;
+use serde_json::Value;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -41,136 +54,170 @@ impl RunDir {
         self.root.join("logs")
     }
 
-    /// Canonical timeline directory.
-    pub fn timeline_dir(&self) -> PathBuf {
-        self.root.join("timeline")
+    /// Final evidence document path.
+    pub fn evidence_path(&self) -> PathBuf {
+        self.root.join("evidence.json")
     }
 
-    /// Evidence directory.
+    /// Canonical timeline path.
+    pub fn timeline_path(&self) -> PathBuf {
+        self.root.join("timeline.jsonl")
+    }
+
+    /// Metrics bundle path.
+    pub fn metrics_path(&self) -> PathBuf {
+        self.root.join("metrics.json")
+    }
+
+    /// Checker bundle path.
+    pub fn checker_path(&self) -> PathBuf {
+        self.root.join("checker.json")
+    }
+
+    /// Human-readable report path.
+    pub fn report_path(&self) -> PathBuf {
+        self.root.join("report.md")
+    }
+
+    /// Legacy skeleton evidence directory.
     pub fn evidence_dir(&self) -> PathBuf {
         self.root.join("evidence")
     }
 
-    /// Final evidence bundle path.
-    pub fn evidence_path(&self) -> PathBuf {
+    /// Legacy skeleton timeline directory.
+    pub fn timeline_dir(&self) -> PathBuf {
+        self.root.join("timeline")
+    }
+
+    /// Legacy skeleton evidence path (`evidence/evidence.json`).
+    pub fn legacy_evidence_path(&self) -> PathBuf {
         self.evidence_dir().join("evidence.json")
     }
 
-    /// Create the run directory and its subdirectories.
+    /// Create the run directory and its log directory.
     pub fn ensure(&self) -> io::Result<()> {
-        fs::create_dir_all(self.logs_dir())?;
-        fs::create_dir_all(self.timeline_dir())?;
-        fs::create_dir_all(self.evidence_dir())
+        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(self.logs_dir())
     }
 
-    /// Write `evidence.json` through a temporary file and rename.
-    pub(crate) fn write_evidence(&self, input: &EvidenceInput<'_>) -> io::Result<PathBuf> {
+    /// Write the deterministic report and evidence bundle atomically.
+    pub(crate) fn write_evidence_bundle(&self, input: &EvidenceInput<'_>) -> io::Result<PathBuf> {
         self.ensure()?;
-        let body = EvidenceBody {
-            schema_version: EVIDENCE_SCHEMA_VERSION,
-            session: EvidenceSession {
-                state: input.state,
-                steps: input.steps,
-                simulated_ns: input.simulated_ns,
-                command_count: input.command_count,
-                event_count: input.event_count,
-            },
-            manifest: EvidenceManifest {
-                name: input.label.to_string(),
-            },
-            commands: input.commands.clone(),
-            artifacts: input.artifacts.clone(),
-        };
-        let digest = format!(
-            "fnv1a64:{:016x}",
-            fnv1a64(
-                serde_json::to_string(&body)
-                    .map_err(io::Error::other)?
-                    .as_bytes()
-            )
-        );
-        let report = Evidence {
-            body,
-            digest_alg: "fnv1a64",
-            digest,
-        };
-        let mut json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
-        json.push('\n');
+        let mut artifacts = self.collect_artifacts()?;
+        let report = evidence::report_markdown(input, &artifacts);
+        let report_path = self.report_path();
+        write_atomic(&report_path, report.as_bytes())?;
+        artifacts.push(ArtifactRecord {
+            path: "report.md".to_string(),
+            bytes: report.len() as u64,
+            sha256: sha256_prefixed(report.as_bytes()),
+        });
+        artifacts.sort_by(|left, right| left.path.cmp(&right.path));
+        let document = evidence::evidence_json(input, &artifacts).map_err(io::Error::other)?;
+        let evidence_path = self.evidence_path();
+        write_atomic(&evidence_path, document.as_bytes())?;
+        Ok(evidence_path)
+    }
 
-        let path = self.evidence_path();
-        let tmp = path.with_extension("json.tmp");
+    /// Read the active evidence document, falling back to the legacy path.
+    ///
+    /// Returns the resolved path and parsed JSON contents when a bundle
+    /// exists.
+    pub fn read_evidence_document(&self) -> io::Result<Option<(PathBuf, Value)>> {
+        let path = if self.evidence_path().is_file() {
+            self.evidence_path()
+        } else if self.legacy_evidence_path().is_file() {
+            self.legacy_evidence_path()
+        } else {
+            return Ok(None);
+        };
+        let text = fs::read_to_string(&path)?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("parse evidence '{}': {error}", path.display()),
+            )
+        })?;
+        Ok(Some((path, value)))
+    }
+
+    fn collect_artifacts(&self) -> io::Result<Vec<ArtifactRecord>> {
+        let mut files = Vec::new();
+        collect_files(&self.root, &self.root, &mut files)?;
+        files.sort();
+        let mut artifacts = Vec::with_capacity(files.len());
+        for path in files {
+            let relative = path
+                .strip_prefix(&self.root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = fs::read(&path)?;
+            artifacts.push(ArtifactRecord {
+                path: relative,
+                bytes: bytes.len() as u64,
+                sha256: sha256_prefixed(&bytes),
+            });
+        }
+        Ok(artifacts)
+    }
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            // Legacy skeleton directories are not part of the A6 bundle.
+            if relative == "evidence" || relative == "timeline" {
+                continue;
+            }
+            collect_files(root, &path, out)?;
+        } else if file_type.is_file() {
+            if relative == "evidence.json" || relative == "report.md" || relative.ends_with(".tmp")
+            {
+                continue;
+            }
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".tmp");
+    PathBuf::from(name)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = temp_path(path);
+    let result = (|| -> io::Result<()> {
         {
             let mut file = fs::File::create(&tmp)?;
-            file.write_all(json.as_bytes())?;
+            file.write_all(bytes)?;
             file.sync_all()?;
         }
-        fs::rename(&tmp, &path)?;
-        Ok(path)
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-}
-
-/// Evidence schema version written by this crate.
-pub const EVIDENCE_SCHEMA_VERSION: u32 = 1;
-
-/// Snapshot of session state handed to the run directory.
-pub(crate) struct EvidenceInput<'a> {
-    pub(crate) label: &'a str,
-    pub(crate) state: &'static str,
-    pub(crate) steps: u64,
-    pub(crate) simulated_ns: Option<u64>,
-    pub(crate) command_count: u64,
-    pub(crate) event_count: u64,
-    pub(crate) commands: Vec<EvidenceCommand>,
-    pub(crate) artifacts: Vec<String>,
-}
-
-/// One applied command recorded in evidence.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct EvidenceCommand {
-    pub(crate) request_id: u64,
-    pub(crate) name: &'static str,
-    pub(crate) ok: bool,
-}
-
-#[derive(Serialize)]
-struct EvidenceBody {
-    schema_version: u32,
-    session: EvidenceSession,
-    manifest: EvidenceManifest,
-    commands: Vec<EvidenceCommand>,
-    artifacts: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct EvidenceSession {
-    state: &'static str,
-    steps: u64,
-    simulated_ns: Option<u64>,
-    command_count: u64,
-    event_count: u64,
-}
-
-#[derive(Serialize)]
-struct EvidenceManifest {
-    name: String,
-}
-
-#[derive(Serialize)]
-struct Evidence {
-    #[serde(flatten)]
-    body: EvidenceBody,
-    digest_alg: &'static str,
-    digest: String,
-}
-
-/// FNV-1a 64-bit digest over compact canonical JSON.
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    result
 }
 
 fn sanitize(session_id: &str) -> String {
@@ -203,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn run_dir_layout_is_created() {
+    fn run_dir_layout_uses_top_level_bundle_paths() {
         let root = std::env::temp_dir().join(format!(
             "rhetsim-control-run-dir-{}-{}",
             std::process::id(),
@@ -212,9 +259,48 @@ mod tests {
         let run_dir = RunDir::new(&root);
         run_dir.ensure().unwrap();
         assert!(run_dir.logs_dir().is_dir());
-        assert!(run_dir.timeline_dir().is_dir());
-        assert!(run_dir.evidence_dir().is_dir());
+        assert_eq!(run_dir.evidence_path(), root.join("evidence.json"));
+        assert_eq!(run_dir.timeline_path(), root.join("timeline.jsonl"));
+        assert_eq!(run_dir.metrics_path(), root.join("metrics.json"));
+        assert_eq!(run_dir.checker_path(), root.join("checker.json"));
+        assert_eq!(run_dir.report_path(), root.join("report.md"));
         assert!(!run_dir.evidence_path().exists());
+        assert!(!run_dir.timeline_dir().exists());
+        assert!(!run_dir.evidence_dir().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_evidence_path_is_readable_as_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "rhetsim-control-run-dir-legacy-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let run_dir = RunDir::new(&root);
+        fs::create_dir_all(run_dir.evidence_dir()).unwrap();
+        fs::write(
+            run_dir.legacy_evidence_path(),
+            r#"{"schema_version":1,"complete":false}"#,
+        )
+        .unwrap();
+        let (path, value) = run_dir
+            .read_evidence_document()
+            .unwrap()
+            .expect("legacy evidence");
+        assert_eq!(path, run_dir.legacy_evidence_path());
+        assert_eq!(value["complete"], Value::Bool(false));
+        fs::write(
+            run_dir.evidence_path(),
+            r#"{"schema_version":1,"complete":true}"#,
+        )
+        .unwrap();
+        let (path, value) = run_dir
+            .read_evidence_document()
+            .unwrap()
+            .expect("top-level evidence");
+        assert_eq!(path, run_dir.evidence_path());
+        assert_eq!(value["complete"], Value::Bool(true));
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -9,6 +9,7 @@ pub mod checker;
 pub mod coherence;
 pub mod dataflow;
 pub mod diag;
+pub mod digest;
 pub mod dma_port;
 pub mod error;
 pub mod function_reset;
@@ -35,6 +36,7 @@ pub mod prelude {
     pub use crate::bus::timing_coordinator::{SharedTimingModel, TimingAdvance, TimingCoordinator};
     pub use crate::checker::{Checker, CheckerMode, MemChecker, Violation};
     pub use crate::dataflow::{DataDesc, DataEndpoint, DataOp};
+    pub use crate::digest::{sha256_hex, sha256_prefixed};
     pub use crate::dma_port::{DmaFault, DmaPortLookup};
     pub use crate::error::{OmniError, OmniResult};
     pub use crate::function_reset::{FunctionResetLookup, FunctionResetSink};

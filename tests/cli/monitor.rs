@@ -73,16 +73,34 @@ fn monitor_applies_commands_and_writes_evidence() {
     assert!(stdout.contains("\"name\":\"status\""), "stdout: {stdout}");
     assert!(stdout.contains("\"state\":\"running\""), "stdout: {stdout}");
 
-    let evidence_path = run_dir.join("evidence/evidence.json");
+    let evidence_path = run_dir.join("evidence.json");
     let evidence: Value =
         serde_json::from_str(&std::fs::read_to_string(&evidence_path).expect("read evidence.json"))
             .expect("parse evidence.json");
     assert_eq!(evidence["schema_version"], 1);
     assert_eq!(evidence["session"]["state"], "destroyed");
     assert_eq!(evidence["session"]["command_count"], 2);
-    assert!(evidence["digest"].as_str().unwrap().starts_with("fnv1a64:"));
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["replayable"], false);
+    assert_eq!(evidence["digest_alg"], "sha256");
+    assert!(evidence["digest"].as_str().unwrap().starts_with("sha256:"));
+    assert!(evidence["manifest"]["digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert_eq!(evidence["manifest"]["source"], "quick");
+    assert!(evidence["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|artifact| artifact["path"] == "logs/console.log"));
+    assert!(evidence["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|artifact| artifact["path"] == "report.md"));
     assert!(run_dir.join("logs/console.log").is_file());
-    assert!(run_dir.join("timeline").is_dir());
+    assert!(run_dir.join("report.md").is_file());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -190,12 +208,13 @@ fn dev_monitor_accepts_unix_json_commands() {
     assert!(!socket.exists(), "dev monitor socket was not removed");
 
     let evidence: Value = serde_json::from_str(
-        &std::fs::read_to_string(run_dir.join("evidence/evidence.json"))
-            .expect("read evidence.json"),
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence.json"),
     )
     .expect("parse evidence.json");
     assert_eq!(evidence["session"]["state"], "destroyed");
     assert_eq!(evidence["session"]["command_count"], 2);
+    assert_eq!(evidence["digest_alg"], "sha256");
+    assert!(evidence["digest"].as_str().unwrap().starts_with("sha256:"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -278,6 +297,6 @@ size = 1048576
     }
     assert_eq!(by_name("logs")[0]["result"]["logs"][0], "console.log");
     assert_eq!(by_name("evidence")[0]["result"]["complete"], false);
-    assert!(run_dir.join("evidence/evidence.json").is_file());
+    assert!(run_dir.join("evidence.json").is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }

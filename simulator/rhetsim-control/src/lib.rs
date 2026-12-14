@@ -2,6 +2,7 @@
 //! command-driven [`Session`].
 
 pub mod command;
+pub mod evidence;
 pub mod execute;
 pub mod provider;
 pub mod providers;
@@ -11,6 +12,10 @@ pub mod scenario;
 pub mod session;
 
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
+pub use evidence::{
+    canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
+    EVIDENCE_SCHEMA_VERSION,
+};
 pub use execute::{BuiltPlatform, ExecuteError, ExecuteReport, RunOptions, SchedulerRuntime};
 pub use provider::{MachineProvider, MachineRegistry};
 pub use request::{

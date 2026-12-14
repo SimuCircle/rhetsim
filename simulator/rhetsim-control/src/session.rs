@@ -7,7 +7,8 @@
 use crate::command::{
     Audience, CommandClass, CommandEntry, CommandError, CommandRegistry, RequestId, TypedCommand,
 };
-use crate::run_dir::{EvidenceCommand as EvidenceCommandRecord, EvidenceInput, RunDir};
+use crate::evidence::{EvidenceCommand as EvidenceCommandRecord, EvidenceInput, EvidenceMetadata};
+use crate::run_dir::RunDir;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -153,10 +154,21 @@ pub struct Session {
     channel: Audience,
     command_count: u64,
     command_log: VecDeque<AppliedCommand>,
+    metadata: EvidenceMetadata,
+    started_at_unix_ns: u64,
+    exit_code: i32,
     evidence_written: bool,
+    evidence_complete: bool,
     evidence_error: Option<String>,
     last_sim_ns: Option<u64>,
     console_available: bool,
+}
+
+fn now_unix_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 impl Session {
@@ -176,7 +188,11 @@ impl Session {
             channel: Audience::User,
             command_count: 0,
             command_log: VecDeque::new(),
+            metadata: EvidenceMetadata::default(),
+            started_at_unix_ns: now_unix_ns(),
+            exit_code: 0,
             evidence_written: false,
+            evidence_complete: false,
             evidence_error: None,
             last_sim_ns: None,
             console_available: false,
@@ -221,11 +237,29 @@ impl Session {
         &self.label
     }
 
+    /// Set the evidence metadata (manifest digest, source, backend, seed,
+    /// checker mode, replayability, pins and env).
+    pub fn set_evidence_metadata(&mut self, metadata: EvidenceMetadata) {
+        self.metadata = metadata;
+    }
+
+    /// Borrow the evidence metadata for incremental frontend updates.
+    pub fn evidence_metadata_mut(&mut self) -> &mut EvidenceMetadata {
+        &mut self.metadata
+    }
+
+    /// Record the process/run exit code written into evidence.
+    pub fn set_exit_code(&mut self, code: i32) {
+        self.exit_code = code;
+    }
+
     /// Attach and create the session's run directory.
     pub fn set_run_dir(&mut self, run_dir: RunDir) -> std::io::Result<()> {
         run_dir.ensure()?;
         self.run_dir = Some(run_dir);
+        self.started_at_unix_ns = now_unix_ns();
         self.evidence_written = false;
+        self.evidence_complete = false;
         self.evidence_error = None;
         Ok(())
     }
@@ -240,17 +274,36 @@ impl Session {
         self.run_dir.as_ref().map(RunDir::evidence_path)
     }
 
-    /// Whether evidence has been finalized in this session.
+    /// Whether any evidence document has been written in this session.
     pub fn evidence_written(&self) -> bool {
         self.evidence_written
     }
 
-    /// Finalize `evidence.json` once. Returns `None` without a run directory.
+    /// Whether the written evidence document is complete.
+    pub fn evidence_complete(&self) -> bool {
+        self.evidence_complete
+    }
+
+    /// Finalize a complete evidence bundle once. Returns `None` without a run
+    /// directory.
     pub fn finalize_evidence(&mut self) -> Result<Option<PathBuf>, String> {
-        if self.evidence_written {
+        if self.evidence_complete {
             return Ok(self.evidence_path());
         }
-        let Some(run_dir) = self.run_dir.as_ref() else {
+        self.write_evidence(true)
+    }
+
+    /// Write a partial/aborted evidence bundle (`complete=false`). A later
+    /// complete finalize overwrites it.
+    pub fn finalize_partial_evidence(&mut self) -> Result<Option<PathBuf>, String> {
+        if self.evidence_complete {
+            return Ok(self.evidence_path());
+        }
+        self.write_evidence(false)
+    }
+
+    fn write_evidence(&mut self, complete: bool) -> Result<Option<PathBuf>, String> {
+        let Some(run_dir) = self.run_dir.clone() else {
             return Ok(None);
         };
         let commands = self
@@ -262,19 +315,25 @@ impl Session {
                 ok: command.ok,
             })
             .collect();
+        let ended_at_unix_ns = now_unix_ns();
         let input = EvidenceInput {
             label: &self.label,
+            metadata: &self.metadata,
             state: state_name(self.state),
             steps: self.step,
             simulated_ns: self.last_sim_ns,
             command_count: self.command_count,
             event_count: self.event_seq,
             commands,
-            artifacts: Vec::new(),
+            complete,
+            exit_code: self.exit_code,
+            started_at_unix_ns: self.started_at_unix_ns,
+            ended_at_unix_ns,
         };
-        match run_dir.write_evidence(&input) {
+        match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {
                 self.evidence_written = true;
+                self.evidence_complete = complete;
                 self.evidence_error = None;
                 Ok(Some(path))
             }
@@ -851,6 +910,10 @@ struct EvidenceOutput {
     run_dir: String,
     evidence: String,
     complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replayable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
 }
 
 struct EvidenceCommand;
@@ -877,10 +940,35 @@ impl TypedCommand for EvidenceCommand {
                 "no run directory configured".to_string(),
             ));
         };
+        let document = run_dir
+            .read_evidence_document()
+            .map_err(|error| CommandError::Handler(format!("read evidence: {error}")))?;
+        let (path, value) = match document {
+            Some((path, value)) => (path, Some(value)),
+            None => (run_dir.evidence_path(), None),
+        };
+        let complete = match &value {
+            Some(value) => value
+                .get("complete")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            None => session.evidence_complete(),
+        };
+        let replayable = value
+            .as_ref()
+            .and_then(|value| value.get("replayable"))
+            .and_then(Value::as_bool);
+        let digest = value
+            .as_ref()
+            .and_then(|value| value.get("digest"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
         Ok(EvidenceOutput {
             run_dir: run_dir.root().display().to_string(),
-            evidence: run_dir.evidence_path().display().to_string(),
-            complete: session.evidence_written(),
+            evidence: path.display().to_string(),
+            complete,
+            replayable,
+            digest,
         })
     }
 }
@@ -1205,11 +1293,29 @@ mod tests {
             .collect()
     }
 
+    fn test_metadata() -> EvidenceMetadata {
+        let mut metadata = EvidenceMetadata {
+            manifest_digest: Some(rhetsim_core::digest::sha256_prefixed(b"manifest")),
+            source: Some("manifest".to_string()),
+            backend: Some("platform".to_string()),
+            seed: 9,
+            checker_mode: Some("warn".to_string()),
+            replayable: true,
+            component_pins: std::collections::BTreeMap::new(),
+            env: std::collections::BTreeMap::new(),
+        };
+        metadata
+            .component_pins
+            .insert("rhetsim".to_string(), "abc123".to_string());
+        metadata
+    }
+
     #[test]
     fn shutdown_writes_minimal_evidence() {
         let temp = TempPath::new("evidence");
         let mut session = Session::with_builtins();
         session.set_label("demo manifest");
+        session.set_evidence_metadata(test_metadata());
         let run_dir = RunDir::new(temp.path().join("session"));
         session.set_run_dir(run_dir.clone()).unwrap();
         std::fs::write(run_dir.logs_dir().join("guest.log"), b"hello").unwrap();
@@ -1264,8 +1370,39 @@ mod tests {
         assert_eq!(evidence["session"]["steps"], json!(5));
         assert_eq!(evidence["session"]["simulated_ns"], json!(40));
         assert_eq!(evidence["session"]["command_count"], json!(4));
-        assert!(evidence["digest"].as_str().unwrap().starts_with("fnv1a64:"));
-        assert!(!run_dir.evidence_dir().join("evidence.json.tmp").exists());
+        assert_eq!(evidence["session"]["exit_status"], json!("ok"));
+        assert_eq!(evidence["complete"], json!(true));
+        assert_eq!(evidence["replayable"], json!(true));
+        assert_eq!(evidence["digest_alg"], json!("sha256"));
+        assert_eq!(
+            evidence["manifest"]["digest"],
+            json!(rhetsim_core::digest::sha256_prefixed(b"manifest"))
+        );
+        assert_eq!(evidence["replay"]["seed"], json!(9));
+        let digest = evidence["digest"].as_str().unwrap();
+        assert!(digest.starts_with("sha256:"), "{digest}");
+        let mut body = evidence.clone();
+        let object = body.as_object_mut().unwrap();
+        object.remove("digest");
+        object.remove("digest_alg");
+        object.remove("observed");
+        assert_eq!(digest, crate::evidence::canonical_sha256(&body));
+        let artifacts = evidence["artifacts"].as_array().unwrap();
+        let guest = artifacts
+            .iter()
+            .find(|artifact| artifact["path"] == "logs/guest.log")
+            .expect("guest log artifact");
+        assert_eq!(guest["bytes"], json!(5));
+        assert_eq!(
+            guest["sha256"],
+            json!(rhetsim_core::digest::sha256_prefixed(b"hello"))
+        );
+        assert!(artifacts
+            .iter()
+            .any(|artifact| artifact["path"] == "report.md"));
+        assert!(run_dir.report_path().is_file());
+        assert!(!run_dir.root().join("evidence.json.tmp").exists());
+        assert!(!run_dir.root().join("report.md.tmp").exists());
 
         session.finalize_evidence().unwrap();
         assert_eq!(std::fs::read_to_string(&evidence_path).unwrap(), text);
@@ -1278,6 +1415,57 @@ mod tests {
             outcomes[0].result.as_ref().unwrap()["complete"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn partial_evidence_is_written_on_abort_and_stop_does_not_finalize() {
+        let temp = TempPath::new("partial-evidence");
+        let mut session = Session::with_builtins();
+        session.set_label("aborted manifest");
+        session.set_evidence_metadata(test_metadata());
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        session.attach_runtime(Box::new(MockRuntime {
+            steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            now: 0,
+            started: false,
+        }));
+        session.run();
+        session.tick(10).unwrap();
+        session.stop();
+        assert!(!run_dir.evidence_path().exists(), "stop must not finalize");
+
+        session.set_exit_code(1);
+        let path = session
+            .finalize_partial_evidence()
+            .unwrap()
+            .expect("partial evidence path");
+        assert_eq!(path, run_dir.evidence_path());
+        let evidence: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(evidence["complete"], json!(false));
+        assert_eq!(evidence["session"]["state"], json!("stopped"));
+        assert_eq!(evidence["session"]["exit_code"], json!(1));
+        assert_eq!(evidence["session"]["exit_status"], json!("partial"));
+        assert_eq!(evidence["replayable"], json!(true));
+
+        session
+            .submit(Audience::User, "evidence", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap()["complete"],
+            json!(false)
+        );
+
+        session.shutdown();
+        session.set_exit_code(0);
+        session.finalize_evidence().unwrap();
+        let evidence: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(evidence["complete"], json!(true));
+        assert_eq!(evidence["session"]["state"], json!("destroyed"));
+        assert_eq!(evidence["session"]["exit_status"], json!("ok"));
     }
 
     #[test]
