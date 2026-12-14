@@ -8,6 +8,7 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::dev_monitor::DevMonitor;
+use crate::qmp_monitor::QmpMonitor;
 use rhetsim_control::{
     Audience, BuiltPlatform, CommandOutcome, EvidenceMetadata, RunDir, RunOptions,
     SchedulerRuntime, Session, SessionState,
@@ -58,6 +59,7 @@ pub(crate) fn run(
     options: &RunOptions,
     stdio: bool,
     dev_monitor: Option<&str>,
+    qmp_socket: Option<&str>,
     time_limit: Option<u64>,
     source: Option<&'static str>,
     markers: &[String],
@@ -72,6 +74,13 @@ pub(crate) fn run(
             "Dev monitor: {}",
             dev.path().display()
         );
+    }
+    let qmp = match qmp_socket {
+        Some(spec) => Some(QmpMonitor::bind(spec)?),
+        None => None,
+    };
+    if let Some(qmp) = &qmp {
+        info!(target: "monitor", "QMP monitor: {}", qmp.path().display());
     }
     let timeline = options
         .timeline
@@ -131,7 +140,13 @@ pub(crate) fn run(
         // The monitor drains UART output itself so guest bytes can be logged
         // and cannot interleave with command responses inside the UART write.
         console.set_console(false);
-    } else if stdio {
+    }
+    if parsed.flag("--monitor-json") {
+        // JSON monitor mode keeps stdout pure JSON lines; raw guest console
+        // bytes stay in logs/console.log (and the UART output buffer).
+        mute_console_output(&built.platform);
+    }
+    if console.is_none() && stdio {
         info!(target: "monitor", "No console found; the monitor owns stdin.");
     }
 
@@ -161,11 +176,21 @@ pub(crate) fn run(
 
     let mut failure: Option<String> = None;
     let mut dev_pending: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
+    let mut qmp_pending: BTreeMap<u64, QmpPending> = BTreeMap::new();
     let mut marker_scanner = MarkerScanner::default();
     loop {
         let (lines, quit, eof) = take_input(&shared);
         for line in &lines {
             submit_line(&mut session, line, json);
+        }
+        for request in qmp
+            .as_ref()
+            .map(|qmp| qmp.take_requests())
+            .unwrap_or_default()
+        {
+            if let Some(qmp) = &qmp {
+                handle_qmp_request(&mut session, qmp, request, &mut qmp_pending);
+            }
         }
         for request in dev
             .as_ref()
@@ -181,8 +206,9 @@ pub(crate) fn run(
                         dev.respond(
                             request.client,
                             json!({
+                                "schema_version": 1,
                                 "id": request.id,
-                                "command": request.command,
+                                "name": request.command,
                                 "error": error.to_string(),
                             }),
                         );
@@ -199,10 +225,20 @@ pub(crate) fn run(
                         dev.respond(
                             client,
                             json!({
+                                "schema_version": 1,
                                 "id": client_id,
                                 "request_id": request_id,
                                 "error": format!("simulation failed: {error}"),
                             }),
+                        );
+                    }
+                }
+                if let Some(qmp) = &qmp {
+                    for (_, pending) in std::mem::take(&mut qmp_pending) {
+                        qmp.respond_error(
+                            pending.client,
+                            "GenericError",
+                            format!("simulation failed: {error}"),
                         );
                     }
                 }
@@ -212,7 +248,7 @@ pub(crate) fn run(
                 break;
             }
         };
-        let console_bytes = drain_console(console.as_ref(), &mut console_log);
+        let console_bytes = drain_console(console.as_ref(), &mut console_log, !json);
         marker_scanner.feed(&console_bytes, markers, &mut session);
         for outcome in &outcomes {
             if outcome.name == "console" && outcome.result.is_ok() && console.is_some() {
@@ -226,38 +262,45 @@ pub(crate) fn run(
                 if let Some((client, client_id)) = dev_pending.remove(&outcome.request_id.0) {
                     let response = match &outcome.result {
                         Ok(value) => json!({
+                            "schema_version": 1,
                             "id": client_id,
                             "request_id": outcome.request_id.0,
-                            "command": outcome.name,
+                            "name": outcome.name,
                             "result": value,
                         }),
                         Err(error) => json!({
+                            "schema_version": 1,
                             "id": client_id,
                             "request_id": outcome.request_id.0,
-                            "command": outcome.name,
+                            "name": outcome.name,
                             "error": error.to_string(),
                         }),
                     };
                     dev.respond(client, response);
                 }
             }
+            if let Some(qmp) = &qmp {
+                if let Some(pending) = qmp_pending.remove(&outcome.request_id.0) {
+                    match &outcome.result {
+                        Ok(value) => {
+                            let result = match pending.kind {
+                                QmpPendingKind::Status => qmp_status_result(value),
+                                _ => json!({}),
+                            };
+                            qmp.respond_result(pending.client, result);
+                            if pending.kind == QmpPendingKind::Powerdown {
+                                qmp.broadcast_event("POWERDOWN", json!({}));
+                            }
+                        }
+                        Err(error) => {
+                            qmp.respond_error(pending.client, "GenericError", error.to_string())
+                        }
+                    }
+                }
+            }
         }
         let events = session.take_events();
-        if let Some(dev) = &dev {
-            for event in &events {
-                dev.broadcast(json!({
-                    "event": event.kind,
-                    "seq": event.seq,
-                    "step": event.step,
-                    "request_id": event.request_id.map(|id| id.0),
-                }));
-            }
-        }
-        if stdio && json {
-            for event in &events {
-                print_event(event);
-            }
-        }
+        dispatch_events(&events, dev.as_ref(), qmp.as_ref(), stdio && json);
 
         if session.state() == SessionState::Destroyed {
             break;
@@ -305,7 +348,7 @@ pub(crate) fn run(
         }
     }
 
-    let console_bytes = drain_console(console.as_ref(), &mut console_log);
+    let console_bytes = drain_console(console.as_ref(), &mut console_log, !json);
     marker_scanner.feed(&console_bytes, markers, &mut session);
     marker_scanner.flush(markers, &mut session);
     let aborted = failure.is_some();
@@ -324,18 +367,8 @@ pub(crate) fn run(
     };
     match finalized {
         Ok(Some(path)) => {
-            if stdio {
-                if json {
-                    println!(
-                        "{}",
-                        json!({
-                            "event": "session.evidence",
-                            "path": path.display().to_string(),
-                        })
-                    );
-                } else {
-                    println!("evidence: {}", path.display());
-                }
+            if stdio && !json {
+                println!("evidence: {}", path.display());
             }
         }
         Ok(None) => {}
@@ -346,14 +379,13 @@ pub(crate) fn run(
             }
         }
     }
+    let final_events = session.take_events();
+    dispatch_events(&final_events, dev.as_ref(), qmp.as_ref(), stdio && json);
     if let Some(dev) = &dev {
-        if let Some(path) = session.evidence_path() {
-            dev.broadcast(json!({
-                "event": "session.evidence",
-                "path": path.display().to_string(),
-            }));
-        }
         dev.close();
+    }
+    if let Some(qmp) = &qmp {
+        qmp.close();
     }
     crate::report_checker(checker.as_ref());
 
@@ -599,6 +631,16 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
     });
 }
 
+fn mute_console_output(platform: &Platform) {
+    for domain in &platform.domains {
+        for unit in domain.units.inner().all_units() {
+            if let Ok(mut guard) = unit.lock() {
+                let _ = guard.set_property("console", "off");
+            }
+        }
+    }
+}
+
 pub(crate) fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     let mut first = None;
     let mut uart0 = None;
@@ -620,7 +662,11 @@ pub(crate) fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     uart0.or(first)
 }
 
-fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs::File>) -> Vec<u8> {
+fn drain_console(
+    console: Option<&Arc<dyn ConsoleIo>>,
+    log: &mut Option<std::fs::File>,
+    emit_stdout: bool,
+) -> Vec<u8> {
     let Some(console) = console else {
         return Vec::new();
     };
@@ -632,9 +678,11 @@ fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs:
         let _ = log.write_all(&bytes);
         let _ = log.flush();
     }
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(&bytes);
-    let _ = stdout.flush();
+    if emit_stdout {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(&bytes);
+        let _ = stdout.flush();
+    }
     bytes
 }
 
@@ -704,7 +752,10 @@ fn submit_line(session: &mut Session, line: &str, json: bool) {
     };
     if let Err(error) = session.submit(Audience::User, name, args) {
         if json {
-            println!("{}", json!({ "error": error.to_string() }));
+            println!(
+                "{}",
+                json!({ "schema_version": 1, "error": error.to_string() })
+            );
         } else {
             println!("error: {error}");
         }
@@ -716,27 +767,183 @@ fn print_prompt() {
     let _ = std::io::stdout().flush();
 }
 
-fn print_event(event: &rhetsim_control::SessionEvent) {
-    println!(
-        "{}",
-        json!({
-            "event": event.kind,
-            "seq": event.seq,
-            "step": event.step,
-            "request_id": event.request_id.map(|id| id.0),
-        })
-    );
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QmpPendingKind {
+    Status,
+    Stop,
+    Cont,
+    Powerdown,
+    Quit,
+}
+
+struct QmpPending {
+    client: u64,
+    kind: QmpPendingKind,
+}
+
+fn qmp_version() -> Value {
+    json!({
+        "qemu": {"major": 8, "minor": 2, "micro": 0},
+        "package": "rhetsim"
+    })
+}
+
+fn qmp_commands() -> Value {
+    let commands = [
+        "qmp_capabilities",
+        "query-version",
+        "query-status",
+        "query-commands",
+        "stop",
+        "cont",
+        "quit",
+        "system_reset",
+        "system_powerdown",
+    ];
+    Value::Array(
+        commands
+            .iter()
+            .map(|name| json!({ "name": name }))
+            .collect(),
+    )
+}
+
+fn qmp_status_result(value: &Value) -> Value {
+    let state = value
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let running = state == "running";
+    let status = match state {
+        "running" => "running",
+        "stopped" | "created" => "paused",
+        "destroyed" | "shutting_down" => "shutdown",
+        _ => "paused",
+    };
+    json!({
+        "running": running,
+        "singlestep": false,
+        "status": status,
+    })
+}
+
+fn submit_qmp_command(
+    session: &mut Session,
+    qmp: &QmpMonitor,
+    client: u64,
+    command: &str,
+    kind: QmpPendingKind,
+    pending: &mut BTreeMap<u64, QmpPending>,
+) {
+    match session.submit(Audience::Dev, command, Value::Null) {
+        Ok(id) => {
+            pending.insert(id.0, QmpPending { client, kind });
+        }
+        Err(error) => qmp.respond_error(client, "GenericError", error.to_string()),
+    }
+}
+
+fn handle_qmp_request(
+    session: &mut Session,
+    qmp: &QmpMonitor,
+    request: crate::qmp_monitor::QmpClientRequest,
+    pending: &mut BTreeMap<u64, QmpPending>,
+) {
+    let client = request.client;
+    let execute = request.request.execute.as_str();
+    match execute {
+        "qmp_capabilities" => qmp.respond_result(client, json!({})),
+        "query-version" => qmp.respond_result(client, qmp_version()),
+        "query-commands" => qmp.respond_result(client, qmp_commands()),
+        "query-status" => submit_qmp_command(
+            session,
+            qmp,
+            client,
+            "status",
+            QmpPendingKind::Status,
+            pending,
+        ),
+        "stop" => submit_qmp_command(session, qmp, client, "stop", QmpPendingKind::Stop, pending),
+        "cont" => submit_qmp_command(session, qmp, client, "run", QmpPendingKind::Cont, pending),
+        "system_powerdown" => submit_qmp_command(
+            session,
+            qmp,
+            client,
+            "shutdown",
+            QmpPendingKind::Powerdown,
+            pending,
+        ),
+        "quit" => submit_qmp_command(
+            session,
+            qmp,
+            client,
+            "shutdown",
+            QmpPendingKind::Quit,
+            pending,
+        ),
+        "system_reset" => {
+            qmp.respond_result(client, json!({}));
+            qmp.broadcast_event("RESET", json!({}));
+        }
+        other => qmp.respond_error(
+            client,
+            "CommandNotFound",
+            format!("QMP command '{other}' is not supported"),
+        ),
+    }
+}
+
+fn audience_label(audience: Audience) -> &'static str {
+    match audience {
+        Audience::User => "user",
+        Audience::Dev => "dev",
+    }
+}
+
+pub(crate) fn event_json(event: &rhetsim_control::SessionEvent) -> Value {
+    json!({
+        "schema_version": 1,
+        "event": event.kind,
+        "seq": event.seq,
+        "step": event.step,
+        "audience": audience_label(event.audience),
+        "request_id": event.request_id.map(|id| id.0),
+        "detail": event.detail,
+    })
+}
+
+pub(crate) fn dispatch_events(
+    events: &[rhetsim_control::SessionEvent],
+    dev: Option<&DevMonitor>,
+    qmp: Option<&crate::qmp_monitor::QmpMonitor>,
+    stdio_json: bool,
+) {
+    for event in events {
+        if let Some(dev) = dev {
+            dev.broadcast(event_json(event));
+        }
+        if let Some(qmp) = qmp {
+            if let Some(name) = crate::qmp_monitor::event_name(event.kind) {
+                qmp.broadcast_event(name, json!({}));
+            }
+        }
+        if stdio_json && event.audience == Audience::User {
+            println!("{}", event_json(event));
+        }
+    }
 }
 
 fn print_outcome(outcome: &CommandOutcome, json: bool) {
     if json {
         let response = match &outcome.result {
             Ok(value) => json!({
+                "schema_version": 1,
                 "request_id": outcome.request_id.0,
                 "name": outcome.name,
                 "result": value,
             }),
             Err(error) => json!({
+                "schema_version": 1,
                 "request_id": outcome.request_id.0,
                 "name": outcome.name,
                 "error": error.to_string(),

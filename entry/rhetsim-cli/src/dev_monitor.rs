@@ -4,8 +4,8 @@
 //!
 //! ```text
 //! -> {"id":1,"command":"status"}
-//! <- {"id":1,"request_id":0,"command":"status","result":{...}}
-//! <- {"event":"command.completed","seq":1,"step":1,"request_id":0}
+//! <- {"schema_version":1,"id":1,"request_id":0,"name":"status","result":{...}}
+//! <- {"schema_version":1,"event":"command.completed","seq":1,"step":1,"audience":"dev","request_id":0,"detail":...}
 //! ```
 //!
 //! Requests are queued for the single-threaded Session loop; responses and
@@ -188,7 +188,7 @@ fn reject(mut stream: UnixStream) {
     let _ = writeln!(
         stream,
         "{}",
-        json!({ "error": "too many dev monitor clients" })
+        json!({ "schema_version": 1, "error": "too many dev monitor clients" })
     );
 }
 
@@ -214,7 +214,11 @@ fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<DevState>>) {
                 continue;
             }
             let Ok(request) = serde_json::from_str::<Value>(&line) else {
-                send(&state, client, json!({ "error": "invalid JSON request" }));
+                send(
+                    &state,
+                    client,
+                    json!({ "schema_version": 1, "error": "invalid JSON request" }),
+                );
                 continue;
             };
             match parse_request(&request) {
@@ -228,7 +232,11 @@ fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<DevState>>) {
                         send(
                             &state,
                             client,
-                            json!({ "id": id, "error": "dev monitor queue is full" }),
+                            json!({
+                                "schema_version": 1,
+                                "id": id,
+                                "error": "dev monitor queue is full",
+                            }),
                         );
                         continue;
                     }
@@ -239,7 +247,11 @@ fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<DevState>>) {
                         args,
                     });
                 }
-                Err(error) => send(&state, client, json!({ "error": error })),
+                Err(error) => send(
+                    &state,
+                    client,
+                    json!({ "schema_version": 1, "error": error }),
+                ),
             }
         }
         lock(&state).clients.remove(&client);

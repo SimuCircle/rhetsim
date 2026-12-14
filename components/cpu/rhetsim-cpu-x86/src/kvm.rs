@@ -2456,6 +2456,24 @@ impl Unit for KvmCpu {
             .clone()
             .map(|gate| gate as Arc<dyn RunGate>)
     }
+
+    fn get_property(&self, key: &str) -> Option<String> {
+        match key {
+            "console" => Some(self.console.to_string()),
+            _ => None,
+        }
+    }
+
+    fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
+        match key {
+            "console" => {
+                let enabled = matches!(value, "1" | "true" | "on" | "yes");
+                self.set_console(enabled);
+                Ok(())
+            }
+            _ => Err(OmniError::NotSupported("set_property")),
+        }
+    }
 }
 
 impl ExecutionBackend for KvmCpu {

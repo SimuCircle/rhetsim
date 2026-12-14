@@ -25,6 +25,7 @@ rhetsim-builtin = { workspace = true }
 rhetsim-fdt      = { workspace = true }
 rhetsim-manifest = { workspace = true }
 rhetsim-control  = { workspace = true }
+rhetsim-qemu-adapter = { path = "../../simulator/rhetsim-qemu-adapter" }
 rhetsim-dtb      = { workspace = true }
 rhetsim-cpu-profile = { workspace = true }
 rhetsim-runtime  = { workspace = true }

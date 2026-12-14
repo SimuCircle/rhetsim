@@ -72,6 +72,21 @@ fn monitor_applies_commands_and_writes_evidence() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("\"name\":\"status\""), "stdout: {stdout}");
     assert!(stdout.contains("\"state\":\"running\""), "stdout: {stdout}");
+    let json_lines: Vec<Value> = stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("non-JSON monitor stdout line {line:?}: {error}"))
+        })
+        .collect();
+    assert!(json_lines
+        .iter()
+        .all(|value| value["schema_version"] == json!(1)));
+    assert!(
+        !stdout.contains("RHETSIM_MONITOR_OK"),
+        "guest console bytes must not mix into monitor JSON stdout: {stdout}"
+    );
+    assert!(run_dir.join("logs/console.log").is_file());
 
     let evidence_path = run_dir.join("evidence.json");
     let evidence: Value =
@@ -116,11 +131,12 @@ fn wait_for_socket(path: &Path) {
     panic!("dev monitor socket {} was not created", path.display());
 }
 
-fn call(
+fn call_collecting(
     reader: &mut BufReader<UnixStream>,
     writer: &mut UnixStream,
     id: u64,
     command: &str,
+    events: &mut Vec<Value>,
 ) -> Value {
     writeln!(writer, "{}", json!({ "id": id, "command": command })).expect("write dev request");
     loop {
@@ -131,12 +147,25 @@ fn call(
             "dev monitor closed the connection while waiting for id {id} ({command})"
         );
         let value: Value = serde_json::from_str(line.trim()).expect("parse dev response");
+        if value.get("event").is_some() && value.get("id").is_none() {
+            events.push(value);
+            continue;
+        }
         if value.get("id") == Some(&json!(id))
             && (value.get("result").is_some() || value.get("error").is_some())
         {
             return value;
         }
     }
+}
+
+fn call(
+    reader: &mut BufReader<UnixStream>,
+    writer: &mut UnixStream,
+    id: u64,
+    command: &str,
+) -> Value {
+    call_collecting(reader, writer, id, command, &mut Vec::new())
 }
 
 #[test]
@@ -184,14 +213,17 @@ fn dev_monitor_accepts_unix_json_commands() {
     let mut reader = BufReader::new(stream.try_clone().expect("clone dev stream"));
     let mut writer = stream;
 
-    let status = call(&mut reader, &mut writer, 1, "status");
+    let mut events = Vec::new();
+    let status = call_collecting(&mut reader, &mut writer, 1, "status", &mut events);
+    assert_eq!(status["schema_version"], 1);
+    assert_eq!(status["name"], "status");
     assert_eq!(status["result"]["state"], "running");
     assert_eq!(
         status["result"]["run_dir"].as_str(),
         Some(run_dir.to_str().expect("utf-8 run dir"))
     );
 
-    let shutdown = call(&mut reader, &mut writer, 2, "shutdown");
+    let shutdown = call_collecting(&mut reader, &mut writer, 2, "shutdown", &mut events);
     assert_eq!(shutdown["result"], "destroyed");
 
     let output = child.wait_with_output().expect("wait for rhetsim-cli");
@@ -200,6 +232,16 @@ fn dev_monitor_accepts_unix_json_commands() {
         "rhetsim-cli failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(!events.is_empty(), "dev monitor did not broadcast events");
+    for event in &events {
+        assert_eq!(event["schema_version"], 1);
+        assert!(
+            matches!(event["audience"].as_str(), Some("user" | "dev")),
+            "unexpected event audience: {event}"
+        );
+        assert!(event["seq"].as_u64().is_some());
+        assert!(event["step"].as_u64().is_some());
+    }
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while socket.exists() && Instant::now() < deadline {
@@ -312,6 +354,51 @@ size = 1048576
     assert_eq!(by_name("logs")[0]["result"]["logs"][0], "console.log");
     assert_eq!(by_name("evidence")[0]["result"]["complete"], false);
     assert!(run_dir.join("evidence.json").is_file());
+
+    let all_lines: Vec<Value> = stdout
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("invalid monitor JSON line {line:?}: {error}"))
+        })
+        .collect();
+    assert!(all_lines
+        .iter()
+        .all(|value| value["schema_version"] == json!(1)));
+    let events: Vec<&Value> = all_lines
+        .iter()
+        .filter(|value| value.get("event").is_some())
+        .collect();
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    for kind in [
+        "session.started",
+        "session.stopped",
+        "session.resumed",
+        "session.destroyed",
+        "session.evidence",
+        "command.completed",
+    ] {
+        assert!(kinds.contains(&kind), "missing event {kind}: {stdout}");
+    }
+    let mut previous_seq = 0;
+    for event in &events {
+        assert_eq!(event["audience"], "user");
+        let seq = event["seq"].as_u64().expect("event seq");
+        assert!(seq > previous_seq, "event seq is not monotonic: {stdout}");
+        previous_seq = seq;
+        assert!(event["step"].as_u64().is_some());
+        assert!(event.get("detail").is_some());
+    }
+    let evidence_event = events
+        .iter()
+        .find(|event| event["event"] == "session.evidence")
+        .expect("session.evidence event");
+    assert!(evidence_event["detail"]
+        .as_str()
+        .is_some_and(|detail| detail.ends_with("evidence.json")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

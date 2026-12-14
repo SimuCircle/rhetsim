@@ -426,3 +426,287 @@ fn error_json_covers_usage_runtime_and_both_binaries() {
     assert!(stdout(&valid).starts_with("valid: sub-demo"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn run_cli_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(support::cli_bin());
+    command.args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run rhetsim-cli")
+}
+
+#[test]
+fn completion_generates_deterministic_shell_scripts() {
+    let bash = run_cli(&["completion", "bash"]);
+    assert_eq!(bash.status.code(), Some(0), "{}", stderr(&bash));
+    assert!(bash.stderr.is_empty(), "{}", stderr(&bash));
+    let bash_text = stdout(&bash);
+    assert!(
+        bash_text.starts_with("# bash completion for rhetsim-cli"),
+        "{bash_text}"
+    );
+    for needle in [
+        "complete -o default -F _rhetsim_cli_completions rhetsim-cli",
+        "run inspect validate evidence completion component conformance",
+        "--error-json",
+        "bash zsh fish",
+        "riscv-virt",
+        "x86-kvm",
+    ] {
+        assert!(
+            bash_text.contains(needle),
+            "bash completion missing {needle:?}"
+        );
+    }
+    assert!(!bash_text.contains("--dump-mem"), "{bash_text}");
+    assert!(!bash_text.contains("--dev-monitor"), "{bash_text}");
+    let second = run_cli(&["completion", "bash"]);
+    assert_eq!(stdout(&second), bash_text);
+
+    let dir = temp_dir("completion");
+    let script = write_file(&dir, "rhetsim-completion.bash", &bash_text);
+    let syntax = Command::new("bash")
+        .args(["-n", script.to_str().unwrap()])
+        .output()
+        .expect("run bash -n");
+    assert!(
+        syntax.status.success(),
+        "bash completion syntax error: {}",
+        stderr(&syntax)
+    );
+
+    let zsh = run_cli(&["completion", "zsh"]);
+    assert_eq!(zsh.status.code(), Some(0), "{}", stderr(&zsh));
+    let zsh_text = stdout(&zsh);
+    for needle in [
+        "#compdef rhetsim-cli",
+        "compdef _rhetsim_cli rhetsim-cli",
+        "completion)",
+        "bash zsh fish",
+        "--error-json",
+    ] {
+        assert!(
+            zsh_text.contains(needle),
+            "zsh completion missing {needle:?}"
+        );
+    }
+
+    let fish = run_cli(&["completion", "fish"]);
+    assert_eq!(fish.status.code(), Some(0), "{}", stderr(&fish));
+    let fish_text = stdout(&fish);
+    for needle in [
+        "# fish completion for rhetsim-cli",
+        "complete -c 'rhetsim-cli' -f",
+        "'__fish_use_subcommand'",
+        "'completion' -d 'Generate shell completion'",
+        "'--error-json'",
+    ] {
+        assert!(
+            fish_text.contains(needle),
+            "fish completion missing {needle:?}"
+        );
+    }
+
+    let bad = run_cli(&["--error-json", "completion", "nope"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let payload: Value = serde_json::from_str(&stderr(&bad)).expect("completion error JSON");
+    assert_eq!(payload["error"]["kind"], "usage");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unsupported completion shell 'nope'")));
+
+    let missing = run_cli(&["completion"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(stderr(&missing).contains("missing completion shell"));
+    let extra = run_cli(&["completion", "bash", "extra"]);
+    assert_eq!(extra.status.code(), Some(2));
+    assert!(stderr(&extra).contains("unexpected argument 'extra'"));
+    let json = run_cli(&["completion", "bash", "--json"]);
+    assert_eq!(json.status.code(), Some(2));
+    assert!(stderr(&json).contains("--json is not supported"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn component_new_scaffolds_the_timer_template() {
+    let dir = temp_dir("component-new");
+    let target = dir.join("demo-timer");
+    let output = run_cli(&[
+        "component",
+        "new",
+        "demo-timer",
+        "--dir",
+        target.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains(&format!(
+            "created component 'demo-timer' at {}",
+            target.display()
+        )),
+        "{}",
+        stdout(&output)
+    );
+    let cargo = std::fs::read_to_string(target.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(cargo.contains("name = \"demo-timer\""), "{cargo}");
+    let root = support::repo_root();
+    for dependency in [
+        root.join("foundation/rhetsim-component"),
+        root.join("tests/fixtures/conformance"),
+        root.join("simulator/rhetsim-manifest"),
+    ] {
+        let needle = format!("path = \"{}\"", dependency.display());
+        assert!(
+            cargo.contains(&needle),
+            "generated Cargo.toml missing {needle}:\n{cargo}"
+        );
+        assert!(dependency.join("Cargo.toml").is_file());
+    }
+    let library =
+        std::fs::read_to_string(target.join("src/lib.rs")).expect("read generated src/lib.rs");
+    assert!(
+        library.contains("ComponentClass::builder(\"demo-timer\""),
+        "{library}"
+    );
+    assert!(!library.contains("component-timer"));
+    assert!(library.contains("ctx.trace(\"demo-timer\")"), "{library}");
+    let conformance = std::fs::read_to_string(target.join("tests/conformance.rs"))
+        .expect("read generated conformance test");
+    assert!(conformance.contains("use demo_timer::{timer_class, timer_regs};"));
+    let manifest =
+        std::fs::read_to_string(target.join("tests/manifest.rs")).expect("read manifest test");
+    assert!(manifest.contains("kind = \"demo-timer\""));
+    assert!(target.join("README.md").is_file());
+
+    let again = run_cli(&[
+        "--error-json",
+        "component",
+        "new",
+        "demo-timer",
+        "--dir",
+        target.to_str().unwrap(),
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    let payload: Value = serde_json::from_str(&stderr(&again)).expect("component error JSON");
+    assert_eq!(payload["error"]["kind"], "runtime");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("already exists")));
+
+    let bad_name = run_cli(&["component", "new", "Bad Name"]);
+    assert_eq!(bad_name.status.code(), Some(2));
+    assert!(stderr(&bad_name).contains("invalid component name"));
+    let missing = run_cli(&["component", "new"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(stderr(&missing).contains("missing component name"));
+    let unknown = run_cli(&["component", "bogus"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("unknown component command"));
+    let json = run_cli(&["component", "new", "demo-timer", "--json"]);
+    assert_eq!(json.status.code(), Some(2));
+    assert!(stderr(&json).contains("--json is not supported"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn write_fake_conformance_crate(dir: &Path, passed: bool) -> PathBuf {
+    let crate_dir = dir.join(if passed { "fake-ok" } else { "fake-bad" });
+    std::fs::create_dir_all(crate_dir.join("tests")).expect("create fake crate");
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"fake-conformance\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    )
+    .expect("write fake Cargo.toml");
+    let assertion = if passed {
+        "assert!(true);"
+    } else {
+        "panic!(\"intentional conformance failure\");"
+    };
+    let report = serde_json::json!({
+        "kind": "fake-kind",
+        "passed": passed,
+        "cases": [{"name": "smoke", "ok": passed, "detail": if passed { "" } else { "failed" } }],
+        "digest": "fnv1a64:0000000000000000",
+    });
+    let body = format!(
+        r##"#[test]
+fn conformance() {{
+    if let Ok(report_dir) = std::env::var("RHETSIM_CONFORMANCE_DIR") {{
+        std::fs::create_dir_all(&report_dir).expect("create report dir");
+        std::fs::write(
+            format!("{{report_dir}}/fake-conformance.json"),
+            r#"{report}"#,
+        )
+        .expect("write report");
+    }}
+    {assertion}
+}}
+"##,
+        report = serde_json::to_string(&report).expect("serialize report"),
+    );
+    std::fs::write(crate_dir.join("tests/conformance.rs"), body).expect("write conformance test");
+    crate_dir
+}
+
+#[test]
+fn conformance_runs_the_crate_test_and_summarizes_reports() {
+    let dir = temp_dir("conformance");
+    let target_dir = dir.join("cargo-target");
+    let target_dir_text = target_dir.to_str().unwrap().to_string();
+    let good = write_fake_conformance_crate(&dir, true);
+    let envs = [("CARGO_TARGET_DIR", target_dir_text.as_str())];
+
+    let json_output = run_cli_env(&["conformance", good.to_str().unwrap(), "--json"], &envs);
+    assert_eq!(
+        json_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&json_output)
+    );
+    assert!(json_output.stderr.is_empty(), "{}", stderr(&json_output));
+    let payload: Value = serde_json::from_str(&stdout(&json_output)).expect("conformance JSON");
+    assert_eq!(payload["passed"], true);
+    assert_eq!(payload["report_count"], 1);
+    assert_eq!(payload["reports"][0]["file"], "fake-conformance.json");
+    assert_eq!(payload["reports"][0]["report"]["kind"], "fake-kind");
+    assert_eq!(payload["reports"][0]["report"]["passed"], true);
+
+    let text_output = run_cli_env(&["conformance", good.to_str().unwrap()], &envs);
+    assert_eq!(
+        text_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&text_output)
+    );
+    let text = stdout(&text_output);
+    assert!(text.contains("conformance: passed"), "{text}");
+    assert!(text.contains("fake-conformance.json: fake-kind"), "{text}");
+
+    let bad = write_fake_conformance_crate(&dir, false);
+    let failed = run_cli_env(
+        &["--error-json", "conformance", bad.to_str().unwrap()],
+        &envs,
+    );
+    assert_eq!(failed.status.code(), Some(1));
+    let payload: Value = serde_json::from_str(&stderr(&failed)).expect("conformance error JSON");
+    assert_eq!(payload["error"]["kind"], "runtime");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("conformance failed")));
+
+    let missing = run_cli(&["conformance", dir.join("nope").to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("is not a directory"));
+    let no_manifest = write_file(&dir, "no-manifest.toml", "");
+    let no_manifest_dir = dir.join("empty");
+    std::fs::create_dir_all(&no_manifest_dir).expect("create empty dir");
+    let _ = no_manifest;
+    let missing_manifest = run_cli(&["conformance", no_manifest_dir.to_str().unwrap()]);
+    assert_eq!(missing_manifest.status.code(), Some(1));
+    assert!(stderr(&missing_manifest).contains("missing Cargo.toml"));
+    let extra = run_cli(&["conformance", good.to_str().unwrap(), "extra"]);
+    assert_eq!(extra.status.code(), Some(2));
+    assert!(stderr(&extra).contains("unexpected argument 'extra'"));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1,7 +1,9 @@
 //! rhetsim-cli — load manifest, instantiate platform, run simulation
 
+mod authoring;
 mod boot;
 mod cli;
+mod completion;
 mod composition;
 mod dev_monitor;
 mod frontend;
@@ -19,6 +21,7 @@ mod options_generated {
     include!(concat!(env!("OUT_DIR"), "/options_generated.rs"));
 }
 mod profiles;
+mod qmp_monitor;
 mod quick;
 mod replay;
 mod report;
@@ -307,6 +310,9 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
         Some("inspect") => return subcommands::inspect_command(&parsed, binary),
         Some("validate") => return subcommands::validate_command(&parsed, binary),
         Some("evidence") => return subcommands::evidence_command(&parsed, binary),
+        Some("completion") => return subcommands::completion_command(&parsed, binary),
+        Some("component") => return authoring::component_command(&parsed, binary),
+        Some("conformance") => return authoring::conformance_command(&parsed, binary),
         _ => {}
     }
     if quick::is_quick_flag_for(binary, &args[1]) {
@@ -529,7 +535,8 @@ fn run_document_inner(
         None => false,
     };
     let dev_monitor = parsed.str("--dev-monitor");
-    let explicit_monitor = stdio_monitor || dev_monitor.is_some();
+    let qmp_monitor = parsed.str("--qmp");
+    let explicit_monitor = stdio_monitor || dev_monitor.is_some() || qmp_monitor.is_some();
     if explicit_monitor && parsed.flag("--batch") {
         return Err(cli::CliError::usage(
             "--monitor/--dev-monitor cannot be combined with --batch",
@@ -557,10 +564,10 @@ fn run_document_inner(
     {
         stdio_monitor = true;
     }
-    let session_mode = stdio_monitor || dev_monitor.is_some();
+    let session_mode = stdio_monitor || dev_monitor.is_some() || qmp_monitor.is_some();
     if parsed.flag("--run-dir") && !session_mode {
         return Err(cli::CliError::usage(
-            "--run-dir requires --monitor stdio or --dev-monitor",
+            "--run-dir requires --monitor stdio, --dev-monitor or --qmp",
         ));
     }
     if parsed.flag("--monitor-json") && !stdio_monitor {
@@ -570,7 +577,7 @@ fn run_document_inner(
     }
     if session_mode && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
         return Err(cli::CliError::usage(
-            "--monitor/--dev-monitor are not available on the firmware boot path yet",
+            "--monitor/--dev-monitor/--qmp are not available on the firmware boot path yet",
         ));
     }
 
@@ -629,6 +636,7 @@ fn run_document_inner(
             &options,
             stdio_monitor,
             dev_monitor.as_deref(),
+            qmp_monitor.as_deref(),
             budget.monitor_time_limit,
             Some(source_kind(source)),
             context

@@ -78,6 +78,8 @@ pub struct SessionEvent {
     pub request_id: Option<RequestId>,
     /// Event kind.
     pub kind: &'static str,
+    /// Optional human/machine-readable detail.
+    pub detail: Option<String>,
 }
 
 /// Realized domain reported by a runtime.
@@ -589,6 +591,12 @@ impl Session {
                 self.evidence_written = true;
                 self.evidence_complete = complete;
                 self.evidence_error = None;
+                self.push_event(
+                    "session.evidence",
+                    Audience::User,
+                    None,
+                    Some(path.display().to_string()),
+                );
                 Ok(Some(path))
             }
             Err(error) => {
@@ -756,17 +764,34 @@ impl Session {
             }
             self.state = SessionState::Stopped;
             self.record_with_active("session.state", "state=stopped".to_string());
+            self.push_event(
+                "session.stopped",
+                Audience::User,
+                None,
+                Some("state=stopped".to_string()),
+            );
         }
     }
 
     /// Resume a created/stopped session.
     pub fn run(&mut self) {
         if matches!(self.state, SessionState::Created | SessionState::Stopped) {
+            let kind = if self.state == SessionState::Created {
+                "session.started"
+            } else {
+                "session.resumed"
+            };
             if let Some(runtime) = &mut self.runtime {
                 let _ = runtime.start();
             }
             self.state = SessionState::Running;
             self.record_with_active("session.state", "state=running".to_string());
+            self.push_event(
+                kind,
+                Audience::User,
+                None,
+                Some("state=running".to_string()),
+            );
         }
     }
 
@@ -788,6 +813,12 @@ impl Session {
             self.record_with_active(
                 "session.state",
                 format!("state=destroyed exit_code={exit_code}"),
+            );
+            self.push_event(
+                "session.destroyed",
+                Audience::User,
+                None,
+                Some(format!("state=destroyed exit_code={exit_code}")),
             );
         }
     }
@@ -843,7 +874,12 @@ impl Session {
         } else {
             "command.failed"
         };
-        self.push_event(kind, pending.channel, Some(pending.id));
+        self.push_event(
+            kind,
+            pending.channel,
+            Some(pending.id),
+            Some(format!("name={} ok={ok}", pending.name)),
+        );
         CommandOutcome {
             request_id: pending.id,
             name: pending.name,
@@ -904,6 +940,7 @@ impl Session {
         kind: &'static str,
         audience: Audience,
         request_id: Option<RequestId>,
+        detail: Option<String>,
     ) {
         self.event_seq += 1;
         self.events.push(SessionEvent {
@@ -912,6 +949,7 @@ impl Session {
             audience,
             request_id,
             kind,
+            detail,
         });
     }
 }

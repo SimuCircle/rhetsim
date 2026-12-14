@@ -41,7 +41,7 @@ fn subcommand_source<'a>(
     Ok(source)
 }
 
-fn reject_run_only_flags(parsed: &ParsedArgs, command: &str) -> Result<(), CliError> {
+pub(crate) fn reject_run_only_flags(parsed: &ParsedArgs, command: &str) -> Result<(), CliError> {
     if parsed.flag("--dry-run") {
         return Err(usage_error(format!(
             "--dry-run cannot be combined with {command}"
@@ -57,6 +57,43 @@ fn reject_run_only_flags(parsed: &ParsedArgs, command: &str) -> Result<(), CliEr
             "--report-json/--report-md cannot be combined with {command}"
         )));
     }
+    Ok(())
+}
+
+pub(crate) fn reject_inspection_flags(parsed: &ParsedArgs, command: &str) -> Result<(), CliError> {
+    if crate::inspect::action(parsed)
+        .map_err(usage_error)?
+        .is_some()
+    {
+        return Err(usage_error(format!(
+            "inspection flags cannot be combined with {command}"
+        )));
+    }
+    Ok(())
+}
+
+/// `rhetsim completion <bash|zsh|fish>`.
+pub(crate) fn completion_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
+    let positionals = parsed.positionals();
+    debug_assert_eq!(positionals.first().map(String::as_str), Some("completion"));
+    let Some(shell) = positionals.get(1) else {
+        return Err(usage_error(format!(
+            "missing completion shell (usage: {} completion <bash|zsh|fish>)",
+            binary.key()
+        )));
+    };
+    if let Some(extra) = positionals.get(2) {
+        return Err(usage_error(format!(
+            "unexpected argument '{extra}' for completion"
+        )));
+    }
+    reject_run_only_flags(parsed, "completion")?;
+    reject_inspection_flags(parsed, "completion")?;
+    if parsed.flag("--json") {
+        return Err(usage_error("--json is not supported for completion"));
+    }
+    let script = crate::completion::script(shell, binary).map_err(usage_error)?;
+    print!("{script}");
     Ok(())
 }
 

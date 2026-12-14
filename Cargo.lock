@@ -722,6 +722,7 @@ dependencies = [
  "rhetsim-misc-sifive-test",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
+ "rhetsim-qemu-adapter",
  "rhetsim-runtime",
  "rhetsim-virtio",
  "rhetsim-virtio-blk",

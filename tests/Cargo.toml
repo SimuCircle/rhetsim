@@ -66,6 +66,10 @@ name = "cli-monitor"
 path = "cli/monitor.rs"
 
 [[test]]
+name = "cli-qmp"
+path = "cli/qmp.rs"
+
+[[test]]
 name = "cli-run"
 path = "cli/run.rs"
 
