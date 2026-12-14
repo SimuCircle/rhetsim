@@ -1055,7 +1055,7 @@ fn list_units_json_reports_descriptors_and_schema() {
     assert_eq!(plic["source"], "builtin");
     assert!(plic["registers"]["arrays"].is_array());
     assert!(descriptors.iter().any(|descriptor| {
-        descriptor["kind"] == "rhetsim-intc-clint" && descriptor["source"] == "legacy"
+        descriptor["kind"] == "rhetsim-intc-clint" && descriptor["source"] == "builtin"
     }));
     let kpu = descriptors
         .iter()

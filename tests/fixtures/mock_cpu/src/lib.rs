@@ -1,5 +1,6 @@
 //! Mock CPU component — a minimal Unit + ExecutionBackend for testing.
 
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -87,3 +88,13 @@ impl ExecutionBackend for MockCpu {
 }
 
 pub fn register() {}
+
+/// Component class metadata and factory for the mock CPU test fixture.
+pub fn mock_cpu_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-cpu-mock", ComponentCategory::Cpu)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::EXECUTABLE)
+        .roles(&[ComponentRole::Executable])
+        .unit_factory(|ctx| Ok(Box::new(MockCpu::new(ctx.id.as_str()))))
+        .build()
+}

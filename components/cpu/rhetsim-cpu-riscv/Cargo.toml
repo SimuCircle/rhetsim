@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+rhetsim-component = { workspace = true }
 rhetsim-core = { workspace = true }
 rhetsim-cpu-profile = { workspace = true }
 rhetsim-tcg = { workspace = true }

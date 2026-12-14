@@ -11,6 +11,7 @@
 //! K230 vendors use from S-mode (the RT-Smart BSP programs stimecmp directly
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqLineSource, IrqSink};
@@ -726,3 +727,34 @@ mod tests {
         }
     }
 }
+
+/// Component class metadata and factory for the CLINT.
+pub fn clint_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-intc-clint", ComponentCategory::InterruptController)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::MmioDevice])
+        .unit_factory(|ctx| {
+            let num_harts = ctx
+                .config
+                .get("num_harts")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(1) as usize;
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x0200_0000);
+            let clint = Clint::new(ctx.id.as_str(), num_harts, base);
+            let local_core_view = ctx
+                .config
+                .get("local_core_view")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            clint.set_local_core_view(local_core_view);
+            Ok(Box::new(clint))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(clint_class, CLINT_CLASS_REGISTRATION);

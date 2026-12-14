@@ -6,4 +6,41 @@ pub mod gicv3;
 
 pub use gicv3::Gicv3;
 
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_core::unit::UnitCaps;
+
+/// Component class metadata and factory for the GICv3.
+pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-intc-gicv3", ComponentCategory::InterruptController)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSink])
+        .unit_factory(|ctx| {
+            let num_cpus = ctx
+                .config
+                .get("num_cpus")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(1) as usize;
+            let num_spis = ctx
+                .config
+                .get("num_irqs")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(64) as usize;
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x0800_0000);
+            Ok(Box::new(Gicv3::new(
+                ctx.id.as_str(),
+                num_cpus,
+                num_spis,
+                base,
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(gicv3_class, GICV3_CLASS_REGISTRATION);
+
 pub fn register() {}

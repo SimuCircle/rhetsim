@@ -22,6 +22,7 @@ use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 const IC_TAR: u64 = 0x04;
 const IC_DATA_CMD: u64 = 0x10;
 const IC_INTR_STAT: u64 = 0x2C;
@@ -406,3 +407,51 @@ mod tests {
         assert_eq!(read(&i2c, 0x1C), 0x1234);
     }
 }
+
+/// Component class metadata and factory for the DesignWare I2C controller.
+pub fn i2c_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-i2c-dw", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x9140_5000);
+            let mut i2c = DwI2c::new(ctx.id.as_str(), base);
+            if let Some(devices) = ctx.config.get("devices").and_then(|value| value.as_array()) {
+                for device in devices {
+                    let address = device
+                        .get("address")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0) as u8;
+                    match device
+                        .get("model")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                    {
+                        "ov5647" => {
+                            i2c.attach_device(address, Box::new(ov5647(address)));
+                        }
+                        "lt9611" => {
+                            i2c.attach_device(address, Box::new(lt9611(address)));
+                        }
+                        other => {
+                            tracing::warn!(
+                                target: "boot",
+                                "i2c {}: unknown device model '{}'",
+                                ctx.id,
+                                other
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(Box::new(i2c))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(i2c_class, I2C_CLASS_REGISTRATION);

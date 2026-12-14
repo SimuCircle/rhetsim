@@ -1,10 +1,13 @@
 //! GDDR memory component — Vec<u8> backed, implements Unit + MemTarget.
 //! Adds channel count and bandwidth parameters for future timing simulation.
 
+use rhetsim_component::{
+    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
+};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 pub struct Gddr {
     id: UnitId,
@@ -252,3 +255,36 @@ mod tests {
         assert_eq!(gddr.kind(), "gddr");
     }
 }
+
+/// Component class metadata and memory factory for GDDR.
+pub fn gddr_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-mem-gddr", ComponentCategory::Memory)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::Memory])
+        .memory_factory(|ctx| {
+            let size = ctx
+                .config
+                .get("size")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as usize)
+                .unwrap_or_else(|| {
+                    ctx.config
+                        .get("size_mb")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(64) as usize
+                        * 1024
+                        * 1024
+                });
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let target: Arc<dyn MemTarget> = Arc::new(Gddr::with_base(ctx.id.as_str(), size, base));
+            Ok(BuiltMemory { target, host: None })
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(gddr_class, GDDR_CLASS_REGISTRATION);

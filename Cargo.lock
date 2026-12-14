@@ -651,12 +651,23 @@ dependencies = [
  "rhetsim-accel-gpgpu",
  "rhetsim-accel-npu",
  "rhetsim-component",
+ "rhetsim-cpu-arm",
+ "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
+ "rhetsim-intc-clint",
+ "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",
+ "rhetsim-io-i2c-dw",
+ "rhetsim-io-k230-media",
+ "rhetsim-io-mailbox",
+ "rhetsim-io-rng",
+ "rhetsim-io-sdhci",
  "rhetsim-io-uart",
  "rhetsim-mem-dram",
+ "rhetsim-mem-gddr",
  "rhetsim-mem-sram",
  "rhetsim-misc-composite-npu",
+ "rhetsim-misc-k230",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
 ]
@@ -782,6 +793,7 @@ version = "0.1.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-intc-gicv3",
  "rhetsim-mem-dram",
@@ -792,6 +804,7 @@ dependencies = [
 name = "rhetsim-cpu-mock"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -806,6 +819,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "object",
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-profile",
  "rhetsim-mem-dram",
@@ -871,6 +885,7 @@ dependencies = [
 name = "rhetsim-intc-clint"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "tracing",
 ]
@@ -879,6 +894,7 @@ dependencies = [
 name = "rhetsim-intc-gicv3"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -904,6 +920,7 @@ dependencies = [
 name = "rhetsim-io-i2c-dw"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "tracing",
 ]
@@ -912,6 +929,7 @@ dependencies = [
 name = "rhetsim-io-k230-media"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "tracing",
 ]
@@ -920,6 +938,7 @@ dependencies = [
 name = "rhetsim-io-mailbox"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -927,6 +946,7 @@ dependencies = [
 name = "rhetsim-io-rng"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -934,6 +954,7 @@ dependencies = [
 name = "rhetsim-io-sdhci"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-disk-image",
 ]
@@ -983,6 +1004,7 @@ dependencies = [
 name = "rhetsim-mem-gddr"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -1011,6 +1033,7 @@ dependencies = [
 name = "rhetsim-misc-k230"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 

@@ -11,6 +11,7 @@ use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Data register read by `k230_rng_read()`.
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const TRNG_DATA_OFFSET: u64 = 0x2A0;
 /// MMIO window. The DTB declares 0x2ac bytes; the unit maps a full page.
 pub const RNG_WINDOW_SIZE: u64 = 0x1000;
@@ -112,3 +113,22 @@ mod tests {
         assert_eq!(rng.read(0, MemAccessSize::U32).unwrap(), 0);
     }
 }
+
+/// Component class metadata and factory for the K230 TRNG.
+pub fn rng_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-rng", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::MmioDevice])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x9121_3000);
+            Ok(Box::new(Rng::new(ctx.id.as_str(), base)))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(rng_class, RNG_CLASS_REGISTRATION);

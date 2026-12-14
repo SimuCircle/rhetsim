@@ -15,3 +15,14 @@ rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-perf-kpu = { workspace = true }
 rhetsim-perf-ai2d = { workspace = true }
 rhetsim-accel-gpgpu = { path = "../../components/accel/rhetsim-accel-gpgpu" }
+rhetsim-cpu-arm = { path = "../../components/cpu/rhetsim-cpu-arm" }
+rhetsim-cpu-riscv = { path = "../../components/cpu/rhetsim-cpu-riscv" }
+rhetsim-intc-clint = { path = "../../components/intc/rhetsim-intc-clint" }
+rhetsim-intc-gicv3 = { path = "../../components/intc/rhetsim-intc-gicv3" }
+rhetsim-io-i2c-dw = { path = "../../components/io/rhetsim-io-i2c-dw" }
+rhetsim-io-k230-media = { path = "../../components/io/rhetsim-io-k230-media" }
+rhetsim-io-mailbox = { path = "../../components/io/rhetsim-io-mailbox" }
+rhetsim-io-rng = { path = "../../components/io/rhetsim-io-rng" }
+rhetsim-io-sdhci = { path = "../../components/storage/rhetsim-io-sdhci" }
+rhetsim-mem-gddr = { path = "../../components/memory/rhetsim-mem-gddr" }
+rhetsim-misc-k230 = { path = "../../components/misc/rhetsim-misc-k230" }

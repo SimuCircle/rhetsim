@@ -7,12 +7,23 @@
 pub use rhetsim_accel_gpgpu;
 pub use rhetsim_accel_npu;
 pub use rhetsim_component;
+pub use rhetsim_cpu_arm;
+pub use rhetsim_cpu_riscv;
 pub use rhetsim_cpu_x86;
+pub use rhetsim_intc_clint;
+pub use rhetsim_intc_gicv3;
 pub use rhetsim_intc_plic;
+pub use rhetsim_io_i2c_dw;
+pub use rhetsim_io_k230_media;
+pub use rhetsim_io_mailbox;
+pub use rhetsim_io_rng;
+pub use rhetsim_io_sdhci;
 pub use rhetsim_io_uart;
 pub use rhetsim_mem_dram;
+pub use rhetsim_mem_gddr;
 pub use rhetsim_mem_sram;
 pub use rhetsim_misc_composite_npu;
+pub use rhetsim_misc_k230;
 pub use rhetsim_perf_ai2d;
 pub use rhetsim_perf_kpu;
 

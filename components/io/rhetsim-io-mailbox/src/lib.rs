@@ -15,6 +15,7 @@ use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Mailbox MMIO window (the driver ioremaps 64 KiB; the register file is 4 KiB).
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const MAILBOX_WINDOW_SIZE: u64 = 0x1000;
 /// Number of interrupt groups / PLIC lines.
 pub const MAILBOX_GROUPS: usize = 4;
@@ -401,3 +402,22 @@ mod tests {
         assert!(dev.state.lock().unwrap()[0].asserted());
     }
 }
+
+/// Component class metadata and factory for the K230 mailbox.
+pub fn mailbox_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-mailbox", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x9110_4000);
+            Ok(Box::new(Mailbox::new(ctx.id.as_str(), base)))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(mailbox_class, MAILBOX_CLASS_REGISTRATION);

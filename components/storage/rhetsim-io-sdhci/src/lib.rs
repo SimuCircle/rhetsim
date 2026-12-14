@@ -15,6 +15,7 @@ use rhetsim_disk_image::{BlockDevice, SECTOR_SIZE};
 use std::sync::{Mutex, OnceLock};
 
 /// Standard SDHCI register window.
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const SDHCI_REG_SIZE: u64 = 0x1000;
 /// Full bus window, including the vendor high-system-config registers.
 pub const SDHCI_WINDOW_SIZE: u64 = 0x5400;
@@ -634,3 +635,22 @@ mod tests {
         );
     }
 }
+
+/// Component class metadata and factory for the SDHCI controller.
+pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-sdhci", ComponentCategory::Storage)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0x9158_0000);
+            Ok(Box::new(Sdhci::new(ctx.id.as_str(), base, None)))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(sdhci_class, SDHCI_CLASS_REGISTRATION);
