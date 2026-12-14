@@ -133,6 +133,15 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 - `--print-manifest` prints the flat TOML when you want to move to
   manifest/topology mode. Manifest mode is unchanged:
   `rhetsim-cli <manifest.toml> [options]`.
+- `-nographic` is currently equivalent to `--batch` (non-interactive UART
+  output); this differs from QEMU, where it only disables the graphical
+  display. Use `--batch` as the normative non-interactive flag for scripts and
+  CI. See [docs/quick-mode.md](./docs/quick-mode.md).
+- Run `rhetsim-cli --help` for user options, `--help-all` for developer and
+  test hooks, or `--help <topic>` for one section. `--version` prints the
+  version, build commit and simulator pin, and `--list-machines [--json]` lists
+  the quick machines with aliases, default CPUs and descriptions. Help and
+  version write to stdout; usage errors exit 2 and runtime failures exit 1.
 
 x86-64 guests use the KVM backend instead:
 
@@ -225,8 +234,11 @@ CLI options:
 
 | Option | Description |
 |--------|-------------|
-| `--batch` | Non-interactive mode (UART output goes to stdout) |
+| `--batch` | Normative non-interactive mode (UART output goes to stdout) |
 | `--steps <n>` | Max instruction steps in batch mode (default: 100000000) |
+| `--help`, `--help-all [topic]` | User help, or all help including developer/test hooks |
+| `--version` | Version, build commit and simulator pin |
+| `--list-machines [--json]` | List quick machines (aliases, default CPU, description) |
 | `--firmware <path>` | Override firmware binary path |
 | `--kernel <path>` | Override kernel image path |
 | `--dtb <path>` | Override device tree blob path |

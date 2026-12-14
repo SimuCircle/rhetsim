@@ -33,6 +33,24 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 已有的运行时参数（`--steps`、`--uart-log`、`--no-jit`、`--trace`、
 `--log-level` 等）保持不变。
 
+### 非交互模式与 `-nographic`
+
+RhetSim 的 `-nographic` 当前与 `--batch` 等价：选择非交互执行并把客户机
+UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭图形显示，
+串口仍可能保持交互。为不破坏已有脚本，RhetSim 保留历史语义；脚本和 CI
+应把 `--batch` 作为规范的非交互参数。
+
+### 发现与版本
+
+`rhetsim-cli --help` 按主题打印用户选项；`--help-all` 额外包含开发者选项和
+测试开关；`--help <topic>` 只显示一个分组（`general`、`boot`、`devices`、
+`debug`、`fidelity`、`k230`、`x86`、`test`、`inspection`；开发者分组
+`test`、`inspection` 需配合 `--help-all`）。
+`--list-machines` 从 machine-provider registry 列出快速机器（名称、别名、
+默认 CPU、描述），并支持 `--json`。`--version` 打印 CLI 版本、构建 commit 和
+模拟器 pin。help/version 输出到 stdout 并退出 0；用法/参数错误输出到 stderr
+并退出 2；运行/启动失败退出 1。
+
 ## 设备树来源
 
 1. **生成（默认）** — `DtbBuilder` 从 manifest 合成 `/cpus`、`/memory`、

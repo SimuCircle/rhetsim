@@ -127,6 +127,13 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
   `-dtb <path>` 使用外部 DTB；`-append` 会 patch 其 `/chosen/bootargs`。
 - `--print-manifest` 输出扁平 TOML，便于过渡到 manifest/拓扑模式。
   Manifest 模式不变：`rhetsim-cli <manifest.toml> [options]`。
+- `-nographic` 当前等价于 `--batch`（非交互 UART 输出），与 QEMU 仅关闭图形
+  显示的语义不同；脚本和 CI 的规范非交互参数是 `--batch`。详见
+  [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+- `rhetsim-cli --help` 显示用户选项，`--help-all` 包含开发者/测试开关，
+  `--help <topic>` 只显示一个分组。`--version` 输出版本、构建 commit 和模拟器
+  pin；`--list-machines` 列出快速机器及别名、默认 CPU 和描述。help/version
+  输出到 stdout；用法错误退出码 2，运行失败退出码 1。
 
 x86-64 客户机改用 KVM 后端：
 
@@ -217,8 +224,11 @@ CLI 选项：
 
 | 选项 | 说明 |
 |------|------|
-| `--batch` | 非交互模式（UART 输出到 stdout） |
+| `--batch` | 规范非交互模式（UART 输出到 stdout） |
 | `--steps <n>` | 批处理模式下最大指令步数（默认 100000000） |
+| `--help`、`--help-all [topic]` | 用户帮助，或包含开发者/测试开关的全部帮助 |
+| `--version` | 版本、构建 commit 和模拟器 pin |
+| `--list-machines [--json]` | 列出快速机器（别名、默认 CPU、描述） |
 | `--firmware <path>` | 覆盖固件路径 |
 | `--kernel <path>` | 覆盖内核镜像路径 |
 | `--dtb <path>` | 覆盖设备树路径 |

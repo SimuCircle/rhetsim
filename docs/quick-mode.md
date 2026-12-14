@@ -34,6 +34,27 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 Existing runtime flags (`--steps`, `--uart-log`, `--no-jit`, `--trace`,
 `--log-level`, …) are accepted unchanged.
 
+### Non-interactive mode and `-nographic`
+
+RhetSim's `-nographic` currently has the same meaning as `--batch`: it selects
+non-interactive execution and writes guest UART output to stdout. This differs
+from QEMU, where `-nographic` disables the graphical display but may keep the
+serial console interactive. The historical RhetSim behavior is intentionally
+unchanged so existing scripts keep working; use `--batch` as the normative
+non-interactive flag for scripts and CI.
+
+### Discovery and version
+
+`rhetsim-cli --help` prints user-facing options grouped by topic;
+`--help-all` adds developer options and test hooks; `--help <topic>` shows one
+section (`general`, `boot`, `devices`, `debug`, `fidelity`, `k230`, `x86`,
+`test`, `inspection`; developer topics `test` and `inspection` require
+`--help-all`). `--list-machines` lists the quick machines from the
+machine-provider registry (name, aliases, default CPU, description), with
+`--json` for scripts. `--version` prints the CLI version, build commit and
+simulator pin. Help and version write to stdout and exit 0; usage/argument
+errors write to stderr and exit 2; runtime/startup failures exit 1.
+
 ## Device tree sources
 
 1. **Generated (default)** — `DtbBuilder` synthesizes `/cpus`, `/memory`,
