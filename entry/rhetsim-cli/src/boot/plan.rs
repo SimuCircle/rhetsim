@@ -2,12 +2,14 @@
 
 use crate::composition::catalog::catalog_and_registry;
 use rhetsim_component::{Clock, ExecutionBinding};
+use rhetsim_cpu_profile::CpuArch;
 use rhetsim_manifest::{BootAssetPlan, ChildDomains, DomainView, ExpandedManifest, Realizer};
 use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) struct BootPlan<'a> {
     pub(crate) root: DomainView<'a>,
+    pub(crate) arch: CpuArch,
     pub(crate) child_views: Vec<DomainView<'a>>,
     pub(crate) children: ChildDomains,
     pub(crate) boot_assets: BootAssetPlan,
@@ -39,18 +41,8 @@ pub(crate) fn boot_plan<'a>(
         }
     }
 
-    for kind in [
-        "rhetsim-mem-dram",
-        "rhetsim-intc-clint",
-        "rhetsim-intc-plic",
-    ] {
-        if root.first_of_kind(kind).is_none() {
-            return Err(format!("boot requires a {kind} unit"));
-        }
-    }
-    if root.units_of_kind("rhetsim-cpu-riscv").next().is_none() {
-        return Err("boot requires at least one rhetsim-cpu-riscv unit".to_string());
-    }
+    let detected_arch = crate::boot::arch::detect_root_arch(&root)?;
+    let arch = crate::boot::arch::validate_root(&root, detected_arch)?;
 
     let boot_assets = rhetsim_manifest::plan_boot_assets(expanded, manifest_dir)
         .map_err(|error| format!("invalid boot assets: {error}"))?;
@@ -136,6 +128,7 @@ pub(crate) fn boot_plan<'a>(
 
     Ok(BootPlan {
         root,
+        arch,
         child_views,
         children,
         boot_assets,

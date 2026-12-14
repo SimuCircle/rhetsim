@@ -7,7 +7,6 @@ mod frontend;
 mod inspect;
 
 pub(crate) use boot::plan::{boot_plan, BootPlan};
-pub(crate) use boot::root::boot_riscv_linux;
 pub(crate) use composition::builder::build_platform;
 pub(crate) use composition::catalog::catalog_and_registry;
 pub(crate) use report::listing::{
@@ -325,7 +324,7 @@ pub(crate) fn run_document(
         } else {
             parsed.num("--steps", 100_000_000u64)
         };
-        boot_riscv_linux(
+        boot::arch::boot_firmware(
             &mut plan,
             manifest_dir,
             parsed,

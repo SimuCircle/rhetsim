@@ -1,8 +1,8 @@
 //! Root machine execution loop for one boot.
 
+use crate::boot::arch::riscv::config::{RootConfig, RootRuntime};
+use crate::boot::arch::riscv::machine::RootMachine;
 use crate::boot::console::ConsoleState;
-use crate::boot::root::config::{RootConfig, RootRuntime};
-use crate::boot::root::machine::RootMachine;
 use crate::*;
 use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
 

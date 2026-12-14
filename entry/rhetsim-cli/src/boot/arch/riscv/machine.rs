@@ -1,8 +1,8 @@
 //! Per-boot root machine assembly (devices, CPUs and firmware loading).
 
+use crate::boot::arch::riscv::config::{RootConfig, RootRuntime};
 use crate::boot::child::ChildMachine;
 use crate::boot::console::ConsoleState;
-use crate::boot::root::config::{RootConfig, RootRuntime};
 use crate::mttcg::MttcgMode;
 use crate::*;
 use rhetsim_core::bus::timing_coordinator::TimingCoordinator;

@@ -3,17 +3,38 @@
 //! The machine is assembled per boot in [`machine`] and executed by [`run`];
 //! this module owns configuration preparation, reboot handling and results.
 
+mod child_dtb;
 mod config;
 pub(crate) mod machine;
 mod run;
 
+pub(crate) use child_dtb::prepare_child_dtb;
+
 use crate::cli::args::ParsedArgs;
 use crate::*;
+use rhetsim_manifest::DomainView;
 use rhetsim_misc_sifive_test::ResetRequest;
 use std::path::Path;
 
+/// Validate the RISC-V root-domain requirements for a firmware boot.
+pub(crate) fn validate_root(view: &DomainView<'_>) -> Result<(), String> {
+    for kind in [
+        "rhetsim-mem-dram",
+        "rhetsim-intc-clint",
+        "rhetsim-intc-plic",
+    ] {
+        if view.first_of_kind(kind).is_none() {
+            return Err(format!("boot requires a {kind} unit"));
+        }
+    }
+    if view.units_of_kind("rhetsim-cpu-riscv").next().is_none() {
+        return Err("boot requires at least one rhetsim-cpu-riscv unit".to_string());
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn boot_riscv_linux(
+pub(crate) fn boot_firmware(
     plan: &mut BootPlan<'_>,
     manifest_dir: &Path,
     parsed: &ParsedArgs,

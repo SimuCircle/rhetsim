@@ -18,6 +18,7 @@ rhetsim-fdt      = { workspace = true }
 rhetsim-manifest = { workspace = true }
 rhetsim-control  = { workspace = true }
 rhetsim-dtb      = { workspace = true }
+rhetsim-cpu-profile = { workspace = true }
 rhetsim-runtime  = { workspace = true }
 rhetsim-cpu-arm  = { path = "../../components/cpu/rhetsim-cpu-arm" }
 rhetsim-cpu-riscv = { path = "../../components/cpu/rhetsim-cpu-riscv" }

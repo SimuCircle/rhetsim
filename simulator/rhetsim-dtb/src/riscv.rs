@@ -1,15 +1,14 @@
-//! Generate a flattened device tree from a platform manifest.
+//! RISC-V flattened device tree generation.
 //!
 //! The reference `riscv-virt` board is simple enough to synthesize from the
 //! manifest: CPU nodes and their interrupt controllers, memory banks, CLINT,
 //! PLIC and the 16550 UART. Addresses and sizes come from the manifest's
 //! memory map so the generated tree cannot drift from the simulated hardware.
 
-use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
+use super::{CpuProfileSource, DtbError, DtbOptions};
+use rhetsim_cpu_profile::CpuArch;
 use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_manifest::manifest::{BusDesc, Manifest, UnitDesc};
-use std::path::Path;
-use thiserror::Error;
 
 /// First virtio-mmio window; PLIC source 1 and up (the UART owns source 10).
 const VIRTIO_MMIO_BASE: u64 = 0x1000_1000;
@@ -22,75 +21,14 @@ const SIFIVE_TEST_SIZE: u64 = 0x1000;
 const SIFIVE_TEST_POWEROFF: u32 = 0x5555;
 const SIFIVE_TEST_REBOOT: u32 = 0x7777;
 
-#[derive(Debug, Error)]
-pub enum DtbError {
-    #[error("{0}")]
-    Invalid(String),
-    #[error("fdt: {0}")]
-    Fdt(#[from] rhetsim_fdt::FdtError),
-}
-
-impl DtbError {
-    fn invalid(message: impl Into<String>) -> Self {
-        Self::Invalid(message.into())
-    }
-}
-
-/// Resolve an architecture profile name to the ISA string it advertises.
-pub trait CpuProfileSource {
-    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str>;
-}
-
-/// Profile source backed by the shared CPU profile registry.
-pub struct RiscvProfileSource;
-
-impl CpuProfileSource for RiscvProfileSource {
-    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str> {
-        lookup_cpu_profile(arch, model)
-            .ok()
-            .map(|profile| profile.dts_isa)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DtbOptions {
-    pub model: String,
-    pub compatible: String,
-    pub bootargs: Option<String>,
-    pub initrd: Option<(u64, u64)>,
-    pub timebase_frequency: u32,
-    pub uart_clock_frequency: u32,
-    pub uart_irq: u32,
-    /// Emit the SiFive test/poweroff/reboot syscon nodes (root platforms).
-    pub include_test: bool,
-    /// Placement hint for the caller; not encoded in the DTB.
-    pub dtb_addr: Option<u64>,
-}
-
-impl Default for DtbOptions {
-    fn default() -> Self {
-        Self {
-            model: "rhetsim,riscv-virt".to_string(),
-            compatible: "riscv-virtio".to_string(),
-            bootargs: None,
-            initrd: None,
-            timebase_frequency: 10_000_000,
-            uart_clock_frequency: 3_686_400,
-            uart_irq: 10,
-            include_test: true,
-            dtb_addr: None,
-        }
-    }
-}
-
-pub struct DtbBuilder<'a> {
+pub(crate) struct DtbBuilder<'a> {
     manifest: &'a Manifest,
     profiles: &'a dyn CpuProfileSource,
     options: DtbOptions,
 }
 
 impl<'a> DtbBuilder<'a> {
-    pub fn new(
+    pub(crate) fn new(
         manifest: &'a Manifest,
         profiles: &'a dyn CpuProfileSource,
     ) -> Result<Self, DtbError> {
@@ -103,20 +41,20 @@ impl<'a> DtbBuilder<'a> {
         Ok(builder)
     }
 
-    pub fn options(mut self, options: DtbOptions) -> Self {
+    pub(crate) fn options(mut self, options: DtbOptions) -> Self {
         self.options = options;
         self
     }
 
-    pub fn build(&self) -> Result<Vec<u8>, DtbError> {
+    pub(crate) fn build(&self) -> Result<Vec<u8>, DtbError> {
         Ok(self.build_tree()?.to_bytes()?)
     }
 
-    pub fn build_dts(&self) -> Result<String, DtbError> {
+    pub(crate) fn build_dts(&self) -> Result<String, DtbError> {
         Ok(self.build_tree()?.to_dts())
     }
 
-    pub fn build_tree(&self) -> Result<Fdt, DtbError> {
+    pub(crate) fn build_tree(&self) -> Result<Fdt, DtbError> {
         let units = self.collect_units()?;
         let cpu_count = units.cpus.len();
         let cpu_isas = self.cpu_isas(&units.cpus)?;
@@ -572,18 +510,12 @@ fn build_cpu_map(sockets: &[u32], cpu_phandles: &[u32]) -> Node {
     cpu_map
 }
 
-/// Convenience for callers that have a DTB file rather than bytes.
-pub fn read_dtb(path: &Path) -> Result<Fdt, DtbError> {
-    let data = std::fs::read(path)
-        .map_err(|error| DtbError::invalid(format!("read {}: {error}", path.display())))?;
-    Ok(Fdt::parse(&data)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RiscvProfileSource;
     use rhetsim_manifest::load_from_file;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn reference(path: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -700,6 +700,7 @@ dependencies = [
  "rhetsim-core",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-mock",
+ "rhetsim-cpu-profile",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
  "rhetsim-disk-image",
