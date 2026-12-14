@@ -32,30 +32,35 @@ pub struct RiscvQuickProvider {
     name: &'static str,
     aliases: &'static [&'static str],
     default_cpu: &'static str,
+    description: &'static str,
 }
 
 const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
     name: "riscv-virt",
     aliases: &["virt"],
     default_cpu: "rhetsim-rv64imac",
+    description: "RISC-V virt board (OpenSBI + Linux)",
 };
 
 const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
     name: "riscv-virt-advanced",
     aliases: &["advanced"],
     default_cpu: "rhetsim-rv64-advanced",
+    description: "RISC-V virt board with the advanced CPU profile",
 };
 
 const K230: RiscvQuickProvider = RiscvQuickProvider {
     name: "k230",
     aliases: &[],
     default_cpu: "thead-c908",
+    description: "K230 embedded board (T-Head C908)",
 };
 
 const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
     name: "visionfive2",
     aliases: &[],
     default_cpu: "sifive-u74",
+    description: "VisionFive 2 board (SiFive U74)",
 };
 
 const RISCV_PROVIDERS: &[RiscvQuickProvider] =
@@ -68,6 +73,14 @@ impl MachineProvider for RiscvQuickProvider {
 
     fn aliases(&self) -> &'static [&'static str] {
         self.aliases
+    }
+
+    fn description(&self) -> &'static str {
+        self.description
+    }
+
+    fn default_cpu(&self) -> Option<&'static str> {
+        Some(self.default_cpu)
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
@@ -85,6 +98,10 @@ impl MachineProvider for X86QuickProvider {
 
     fn aliases(&self) -> &'static [&'static str] {
         &["x86"]
+    }
+
+    fn description(&self) -> &'static str {
+        "x86-64 KVM virtual machine (flat payload or Linux bzImage)"
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
@@ -463,6 +480,23 @@ mod tests {
         let registry = default_registry();
         let provider = registry.resolve(&MachineRef::new("x86")).unwrap();
         assert_eq!(provider.name(), "x86-kvm");
+        assert_eq!(provider.aliases(), &["x86"]);
+        assert_eq!(provider.default_cpu(), None);
+        assert!(!provider.description().is_empty());
+    }
+
+    #[test]
+    fn discovery_metadata_is_present_for_every_provider() {
+        let registry = default_registry();
+        let providers = registry.providers();
+        assert_eq!(providers.len(), 5);
+        for provider in providers {
+            assert!(!provider.name().is_empty());
+            assert!(!provider.description().is_empty(), "{}", provider.name());
+        }
+        let virt = registry.get("virt").expect("virt alias");
+        assert_eq!(virt.default_cpu(), Some("rhetsim-rv64imac"));
+        assert_eq!(virt.description(), "RISC-V virt board (OpenSBI + Linux)");
     }
 
     #[test]

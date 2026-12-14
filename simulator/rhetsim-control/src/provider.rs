@@ -18,6 +18,16 @@ pub trait MachineProvider: Send + Sync {
         &[]
     }
 
+    /// Human-readable machine description for discovery output.
+    fn description(&self) -> &'static str {
+        ""
+    }
+
+    /// Default CPU profile for this machine, if it has one.
+    fn default_cpu(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Build the author manifest. This is pure data production; realization
     /// and execution happen in `execute`.
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
@@ -78,6 +88,11 @@ impl MachineRegistry {
     /// Registered provider names, sorted.
     pub fn names(&self) -> Vec<&str> {
         self.providers.keys().map(String::as_str).collect()
+    }
+
+    /// Registered providers in canonical-name order.
+    pub fn providers(&self) -> Vec<Arc<dyn MachineProvider>> {
+        self.providers.values().cloned().collect()
     }
 
     /// Whether the registry has no providers.
