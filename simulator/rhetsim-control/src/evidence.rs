@@ -22,6 +22,10 @@ pub struct EvidenceMetadata {
     pub seed: u64,
     /// Checker mode (`off`, `warn` or `fail`).
     pub checker_mode: Option<String>,
+    /// Requested platform run budget in nanoseconds.
+    pub run_time_ns: Option<u64>,
+    /// Requested scheduler quantum in nanoseconds.
+    pub quantum_ns: Option<u64>,
     /// Whether the backend is deterministic and replayable.
     pub replayable: bool,
     /// Component pins (sorted by name).
@@ -38,6 +42,8 @@ impl Default for EvidenceMetadata {
             backend: None,
             seed: 0,
             checker_mode: None,
+            run_time_ns: None,
+            quantum_ns: None,
             replayable: true,
             component_pins: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -280,6 +286,8 @@ pub(crate) fn evidence_json(
             "backend": input.metadata.backend,
             "seed": input.metadata.seed,
             "checker_mode": input.metadata.checker_mode,
+            "run_time_ns": input.metadata.run_time_ns,
+            "quantum_ns": input.metadata.quantum_ns,
             "component_pins": input.metadata.component_pins,
             "env": input.metadata.env,
         },
@@ -374,6 +382,8 @@ mod tests {
             backend: Some("platform".to_string()),
             seed: 7,
             checker_mode: Some("off".to_string()),
+            run_time_ns: Some(10_000),
+            quantum_ns: Some(1_000),
             replayable: true,
             component_pins: BTreeMap::new(),
             env: BTreeMap::new(),

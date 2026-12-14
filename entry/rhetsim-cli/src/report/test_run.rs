@@ -6,7 +6,7 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::CliError;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,7 @@ pub(crate) struct ReportContext {
     pub(crate) executed: bool,
     pub(crate) run_time_ns: Option<u64>,
     pub(crate) quantum_ns: Option<u64>,
+    pub(crate) replay: Option<Value>,
 }
 
 impl ReportContext {
@@ -68,6 +69,7 @@ impl ReportContext {
             executed: false,
             run_time_ns: None,
             quantum_ns: None,
+            replay: None,
         }
     }
 }
@@ -85,8 +87,14 @@ pub(crate) fn render(
     passed: bool,
     exit_code: i32,
 ) -> Result<RenderedReport, String> {
-    let status = if passed { "passed" } else { "failed" };
-    let body = json!({
+    let status = if exit_code == crate::cli::EXIT_SKIP_PARTIAL {
+        "skipped"
+    } else if passed {
+        "passed"
+    } else {
+        "failed"
+    };
+    let mut body = json!({
         "report": REPORT_KIND,
         "schema_version": REPORT_SCHEMA_VERSION,
         "manifest": context.manifest,
@@ -99,6 +107,11 @@ pub(crate) fn render(
         "run_time_ns": context.run_time_ns,
         "quantum_ns": context.quantum_ns,
     });
+    if let Some(replay) = &context.replay {
+        if let Some(object) = body.as_object_mut() {
+            object.insert("replay".to_string(), replay.clone());
+        }
+    }
     let canonical =
         serde_json::to_string(&body).map_err(|error| format!("serialize report: {error}"))?;
     let digest = format!("fnv1a64:{:016x}", fnv1a64(canonical.as_bytes()));
@@ -151,7 +164,7 @@ fn display_optional<T: Display>(value: &Option<T>) -> String {
 }
 
 fn build_markdown(context: &ReportContext, status: &str, exit_code: i32, digest: &str) -> String {
-    format!(
+    let mut text = format!(
         "# RhetSim test report\n\n\
          - report: `{REPORT_KIND}`\n\
          - schema_version: {REPORT_SCHEMA_VERSION}\n\
@@ -173,7 +186,13 @@ fn build_markdown(context: &ReportContext, status: &str, exit_code: i32, digest:
         context.executed,
         display_optional(&context.run_time_ns),
         display_optional(&context.quantum_ns),
-    )
+    );
+    if let Some(replay) = &context.replay {
+        text.push_str("\n## Replay\n\n");
+        text.push_str(&serde_json::to_string_pretty(replay).unwrap_or_else(|_| "{}".to_string()));
+        text.push('\n');
+    }
+    text
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {

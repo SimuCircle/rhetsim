@@ -1728,6 +1728,8 @@ mod tests {
             backend: Some("platform".to_string()),
             seed: 9,
             checker_mode: Some("warn".to_string()),
+            run_time_ns: None,
+            quantum_ns: None,
             replayable: true,
             component_pins: std::collections::BTreeMap::new(),
             env: std::collections::BTreeMap::new(),

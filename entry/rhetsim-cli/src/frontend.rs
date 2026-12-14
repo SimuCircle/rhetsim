@@ -12,6 +12,7 @@ use crate::options_generated;
 use rhetsim_control::{InspectAction, MachineRegistry, ManifestSource, Request, ScenarioProvider};
 use rhetsim_manifest::ManifestDocument;
 use std::io::IsTerminal;
+use std::path::Path;
 use tracing::{info, warn};
 
 /// Handle the machine-provider discovery flag `--list-machines`.
@@ -240,6 +241,11 @@ pub(crate) fn run_command(
             "--dry-run cannot be combined with inspect options",
         ));
     }
+    if parsed.str("--replay").is_some() && (dry_run || action.is_some()) {
+        return Err(usage_error(
+            "--replay cannot be combined with inspect options or --dry-run",
+        ));
+    }
     if (dry_run || action.is_some())
         && (parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some())
     {
@@ -283,6 +289,26 @@ pub(crate) fn run_command(
                 .map_err(runtime_error)?;
         }
         Request::Scenario { .. } => {
+            if let Some(evidence_path) = parsed.str("--replay") {
+                if evidence_path.trim().is_empty() {
+                    return Err(usage_error("--replay requires a non-empty path"));
+                }
+                let markers = resolved
+                    .scenario
+                    .as_ref()
+                    .map(|scenario| scenario.markers.clone())
+                    .unwrap_or_default();
+                crate::replay::run(
+                    &resolved.document,
+                    &resolved.manifest_dir,
+                    &source,
+                    parsed,
+                    Path::new(&evidence_path),
+                    &markers,
+                    binary,
+                )?;
+                return Ok(());
+            }
             let scenario = resolved.scenario.clone();
             let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let context = crate::RunContext::for_run(parsed, is_tty, scenario);
@@ -329,6 +355,11 @@ pub(crate) fn run_manifest_mode(
             "--report-json/--report-md require a run, not inspect or --dry-run",
         ));
     }
+    if parsed.str("--replay").is_some() && action.is_some() {
+        return Err(usage_error(
+            "--replay cannot be combined with inspect options",
+        ));
+    }
     let source = ManifestSource::File(path.clone());
     let request = match action {
         Some(action) => Request::Inspect {
@@ -348,6 +379,22 @@ pub(crate) fn run_manifest_mode(
         Err(error) => return Err(runtime_error(format!("Error loading manifest: {error}"))),
     };
     apply_document_overrides(&mut resolved.document, parsed)?;
+
+    if let Some(evidence_path) = parsed.str("--replay") {
+        if evidence_path.trim().is_empty() {
+            return Err(usage_error("--replay requires a non-empty path"));
+        }
+        crate::replay::run(
+            &resolved.document,
+            &resolved.manifest_dir,
+            &source,
+            parsed,
+            Path::new(&evidence_path),
+            &[],
+            binary,
+        )?;
+        return Ok(());
+    }
 
     match request {
         Request::Inspect { action, .. } => {

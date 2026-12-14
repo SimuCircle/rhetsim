@@ -11,14 +11,14 @@ use std::fmt;
 // |-----:|---------|
 // | 0 | success |
 // | 1 | runtime or startup failure (`CliError::Runtime`) |
-// | 2 | usage or argument error (`CliError::Usage`)
+// | 2 | usage or argument error (`CliError::Usage`) |
+// | 3 | test-frontend skip/partial (`CliError::Skip`)
 
 /// Runtime or startup failure.
 pub(crate) const EXIT_RUNTIME: i32 = 1;
 /// Usage or argument error.
 pub(crate) const EXIT_USAGE: i32 = 2;
-/// Reserved test-frontend skip/partial exit code.
-#[allow(dead_code)]
+/// Test-frontend skip/partial exit code.
 pub(crate) const EXIT_SKIP_PARTIAL: i32 = 3;
 
 /// Which binary entry point is dispatching the shared frontend.
@@ -52,6 +52,8 @@ pub(crate) enum CliError {
     Usage(String),
     /// Runtime or startup failure (exit 1).
     Runtime(String),
+    /// Test-frontend skip/partial (exit 3).
+    Skip(String),
 }
 
 impl CliError {
@@ -67,12 +69,13 @@ impl CliError {
         match self {
             Self::Usage(_) => EXIT_USAGE,
             Self::Runtime(_) => EXIT_RUNTIME,
+            Self::Skip(_) => EXIT_SKIP_PARTIAL,
         }
     }
 
     pub(crate) fn message(&self) -> &str {
         match self {
-            Self::Usage(message) | Self::Runtime(message) => message,
+            Self::Usage(message) | Self::Runtime(message) | Self::Skip(message) => message,
         }
     }
 }
@@ -107,6 +110,11 @@ pub(crate) fn runtime_error(message: impl Into<String>) -> CliError {
     CliError::runtime(message)
 }
 
+/// Construct a test-frontend skip/partial error (exit 3).
+pub(crate) fn skip_error(message: impl Into<String>) -> CliError {
+    CliError::Skip(message.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +128,7 @@ mod tests {
         assert_eq!(CliError::from("io failure").exit_code(), 1);
         assert_eq!(usage_error("missing path").exit_code(), 2);
         assert_eq!(runtime_error("read failed").exit_code(), 1);
+        assert_eq!(skip_error("not replayable").exit_code(), 3);
         assert_eq!(EXIT_SKIP_PARTIAL, 3);
         assert_eq!(Binary::Cli.key(), "rhetsim-cli");
         assert_eq!(Binary::Test.key(), "rhetsim-test");

@@ -136,6 +136,14 @@ help_section = "general"
 help = "Write a deterministic Markdown test report to <path>"
 
 [[option]]
+name = "--replay"
+arg = "<evidence.json>"
+binary = "rhetsim-test"
+audience = "dev"
+help_section = "test"
+help = "Replay a complete deterministic evidence bundle and compare canonical digest/timeline"
+
+[[option]]
 name = "--dev-monitor"
 arg = "<unix:path>"
 audience = "dev"

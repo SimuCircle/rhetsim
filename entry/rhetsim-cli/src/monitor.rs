@@ -9,8 +9,8 @@
 use crate::cli::args::ParsedArgs;
 use crate::dev_monitor::DevMonitor;
 use rhetsim_control::{
-    Audience, CommandOutcome, EvidenceMetadata, RunDir, RunOptions, SchedulerRuntime, Session,
-    SessionState,
+    Audience, BuiltPlatform, CommandOutcome, EvidenceMetadata, RunDir, RunOptions,
+    SchedulerRuntime, Session, SessionState,
 };
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
 
 /// Longest scheduler budget between two input polls.
-const MONITOR_QUANTUM_NS: u64 = 1_000_000;
+pub(crate) const MONITOR_QUANTUM_NS: u64 = 1_000_000;
 /// Idle poll interval when the session is stopped or has no executable units.
 const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
@@ -97,7 +97,15 @@ pub(crate) fn run(
     let mut session = Session::with_builtins();
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
-    let metadata = evidence_metadata(document, parsed, checker_mode, source);
+    let metadata = evidence_metadata(
+        document,
+        parsed,
+        checker_mode,
+        source,
+        parsed.num("--seed", 0),
+        Some(options.run_time_ns),
+        Some(options.quantum_ns),
+    );
     session.set_evidence_metadata(metadata.clone());
     session.set_run_dir(run_dir.clone()).map_err(|error| {
         format!(
@@ -110,56 +118,7 @@ pub(crate) fn run(
         "Run directory: {}",
         run_dir.root().display()
     );
-    session.record_event_correlated(
-        "session.start",
-        "run",
-        format!(
-            "manifest={} source={} backend={} seed={} checker_mode={} replayable={}",
-            document.name(),
-            metadata.source.as_deref().unwrap_or("-"),
-            metadata.backend.as_deref().unwrap_or("-"),
-            metadata.seed,
-            metadata.checker_mode.as_deref().unwrap_or("-"),
-            metadata.replayable
-        ),
-    );
-    session.record_event_correlated(
-        "topology.platform",
-        "topology",
-        format!(
-            "name={} domains={} units={} executable_units={} scopes={} boundaries={}",
-            built.platform.name,
-            built.platform.domains.len(),
-            built.platform.all_units().len(),
-            built.exec_units.len(),
-            built.scopes.len(),
-            built.platform.boundaries().len()
-        ),
-    );
-    for domain in &built.platform.domains {
-        session.record_event_correlated(
-            "topology.domain",
-            "topology",
-            format!(
-                "path={} units={}",
-                domain.path.as_str(),
-                domain.units.inner().all_units().len()
-            ),
-        );
-    }
-    for scope in &built.scopes {
-        session.record_event_correlated(
-            "topology.scope",
-            "topology",
-            format!(
-                "id={} mode={} units={} exec_units={}",
-                scope.id,
-                scope.mode.name(),
-                scope.units.len(),
-                scope.exec_units
-            ),
-        );
-    }
+    record_start_and_topology(&mut session, document, &metadata, &built);
 
     let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
         Ok(file) => Some(file),
@@ -404,14 +363,73 @@ pub(crate) fn run(
     }
 }
 
-fn manifest_digest(document: &ManifestDocument) -> Option<String> {
+/// Record the deterministic run-start and topology timeline events.
+pub(crate) fn record_start_and_topology(
+    session: &mut Session,
+    document: &ManifestDocument,
+    metadata: &EvidenceMetadata,
+    built: &BuiltPlatform,
+) {
+    session.record_event_correlated(
+        "session.start",
+        "run",
+        format!(
+            "manifest={} source={} backend={} seed={} checker_mode={} replayable={}",
+            document.name(),
+            metadata.source.as_deref().unwrap_or("-"),
+            metadata.backend.as_deref().unwrap_or("-"),
+            metadata.seed,
+            metadata.checker_mode.as_deref().unwrap_or("-"),
+            metadata.replayable
+        ),
+    );
+    session.record_event_correlated(
+        "topology.platform",
+        "topology",
+        format!(
+            "name={} domains={} units={} executable_units={} scopes={} boundaries={}",
+            built.platform.name,
+            built.platform.domains.len(),
+            built.platform.all_units().len(),
+            built.exec_units.len(),
+            built.scopes.len(),
+            built.platform.boundaries().len()
+        ),
+    );
+    for domain in &built.platform.domains {
+        session.record_event_correlated(
+            "topology.domain",
+            "topology",
+            format!(
+                "path={} units={}",
+                domain.path.as_str(),
+                domain.units.inner().all_units().len()
+            ),
+        );
+    }
+    for scope in &built.scopes {
+        session.record_event_correlated(
+            "topology.scope",
+            "topology",
+            format!(
+                "id={} mode={} units={} exec_units={}",
+                scope.id,
+                scope.mode.name(),
+                scope.units.len(),
+                scope.exec_units
+            ),
+        );
+    }
+}
+
+pub(crate) fn manifest_digest(document: &ManifestDocument) -> Option<String> {
     let expanded = crate::expand_document(document).ok()?;
     let canonical = expanded.canonicalized().ok()?;
     let toml = canonical.to_toml().ok()?;
     Some(rhetsim_core::digest::sha256_prefixed(toml.as_bytes()))
 }
 
-fn document_uses_kvm(document: &ManifestDocument) -> bool {
+pub(crate) fn document_uses_kvm(document: &ManifestDocument) -> bool {
     let uses = |units: &[rhetsim_manifest::UnitDesc]| {
         units.iter().any(|unit| unit.kind == "rhetsim-cpu-x86")
     };
@@ -425,7 +443,7 @@ fn document_uses_kvm(document: &ManifestDocument) -> bool {
     }
 }
 
-fn checker_mode_name(mode: CheckerMode) -> &'static str {
+pub(crate) fn checker_mode_name(mode: CheckerMode) -> &'static str {
     match mode {
         CheckerMode::Off => "off",
         CheckerMode::Warn => "warn",
@@ -433,18 +451,23 @@ fn checker_mode_name(mode: CheckerMode) -> &'static str {
     }
 }
 
-fn evidence_metadata(
+pub(crate) fn evidence_metadata(
     document: &ManifestDocument,
     parsed: &ParsedArgs,
     checker_mode: CheckerMode,
     source: Option<&'static str>,
+    seed: u64,
+    run_time_ns: Option<u64>,
+    quantum_ns: Option<u64>,
 ) -> EvidenceMetadata {
     let mut metadata = EvidenceMetadata {
         manifest_digest: manifest_digest(document),
         source: source.map(str::to_string),
         backend: Some("platform".to_string()),
-        seed: parsed.num("--seed", 0),
+        seed,
         checker_mode: Some(checker_mode_name(checker_mode).to_string()),
+        run_time_ns,
+        quantum_ns,
         replayable: !document_uses_kvm(document) && !parsed.flag("--mttcg"),
         component_pins: std::collections::BTreeMap::new(),
         env: std::collections::BTreeMap::new(),
@@ -576,7 +599,7 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
     });
 }
 
-fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
+pub(crate) fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     let mut first = None;
     let mut uart0 = None;
     for domain in &platform.domains {
@@ -616,13 +639,13 @@ fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs:
 }
 
 #[derive(Default)]
-struct MarkerScanner {
+pub(crate) struct MarkerScanner {
     pending: Vec<u8>,
     seen: BTreeSet<String>,
 }
 
 impl MarkerScanner {
-    fn feed(&mut self, bytes: &[u8], markers: &[String], session: &mut Session) {
+    pub(crate) fn feed(&mut self, bytes: &[u8], markers: &[String], session: &mut Session) {
         if markers.is_empty() {
             return;
         }
@@ -643,7 +666,7 @@ impl MarkerScanner {
         }
     }
 
-    fn flush(&mut self, markers: &[String], session: &mut Session) {
+    pub(crate) fn flush(&mut self, markers: &[String], session: &mut Session) {
         if markers.is_empty() || self.pending.is_empty() {
             return;
         }

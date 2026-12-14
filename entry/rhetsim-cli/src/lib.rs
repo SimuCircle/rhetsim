@@ -20,6 +20,7 @@ mod options_generated {
 }
 mod profiles;
 mod quick;
+mod replay;
 mod report;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
@@ -223,7 +224,11 @@ pub fn run_test_cli() {
 fn run_cli_for(binary: cli::Binary) {
     if let Err(error) = run_cli_inner(binary) {
         if !error.message().is_empty() {
-            eprintln!("{}: error: {}", binary.key(), error.message());
+            let prefix = match error {
+                cli::CliError::Skip(_) => "skipped",
+                cli::CliError::Usage(_) | cli::CliError::Runtime(_) => "error",
+            };
+            eprintln!("{}: {prefix}: {}", binary.key(), error.message());
         }
         std::process::exit(error.exit_code());
     }
@@ -424,6 +429,7 @@ pub(crate) fn run_document(
             Ok(())
         }
         Err(cli::CliError::Usage(message)) => Err(cli::CliError::Usage(message)),
+        Err(cli::CliError::Skip(message)) => Err(cli::CliError::Skip(message)),
         Err(cli::CliError::Runtime(message)) => {
             if let Some(paths) = &report_paths {
                 if let Err(error) =
@@ -634,6 +640,9 @@ fn run_document_inner(
                         cli::CliError::Runtime(message) => {
                             rhetsim_control::execute::ExecuteError::Boot(message)
                         }
+                        cli::CliError::Skip(message) => {
+                            rhetsim_control::execute::ExecuteError::Boot(message)
+                        }
                     },
                 )?)
             } else {
@@ -661,6 +670,7 @@ fn run_document_inner(
             cli::CliError::Runtime(message) => {
                 rhetsim_control::execute::ExecuteError::Boot(message)
             }
+            cli::CliError::Skip(message) => rhetsim_control::execute::ExecuteError::Boot(message),
         })?;
         Ok(true)
     };

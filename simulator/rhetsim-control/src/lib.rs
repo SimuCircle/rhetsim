@@ -8,6 +8,7 @@ pub mod execute;
 pub mod metrics;
 pub mod provider;
 pub mod providers;
+pub mod replay;
 pub mod request;
 pub mod run_dir;
 pub mod scenario;
@@ -22,6 +23,10 @@ pub use evidence::{
 pub use execute::{BuiltPlatform, ExecuteError, ExecuteReport, RunOptions, SchedulerRuntime};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use provider::{MachineProvider, MachineRegistry};
+pub use replay::{
+    compare as compare_replay, ReplayCommand, ReplayComparison, ReplayDiff, ReplayError,
+    ReplayEvent, ReplayEvidence,
+};
 pub use request::{
     InspectAction, MachineRef, ManifestSource, Overrides, Request, ResolvedSource, X86Overrides,
 };

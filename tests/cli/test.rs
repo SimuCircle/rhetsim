@@ -2,8 +2,9 @@
 
 #[path = "../support/mod.rs"]
 mod support;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 fn run_test(args: &[&str]) -> Output {
     Command::new(support::test_bin())
@@ -84,6 +85,7 @@ fn test_binary_help_and_version_are_scoped() {
         "--report-json <path>",
         "(alias: --report)",
         "--report-md <path>",
+        "--replay <evidence.json>",
         "Test hooks:",
         "--child-stop-marker <domain>:<marker>",
         "Test frontend:",
@@ -439,5 +441,353 @@ fn existing_test_flags_stay_available_to_both_frontends() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const REPLAY_SCENARIO: &str = r#"name = "replay-demo"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[units.config]
+base = 2147483648
+size = 1048576
+
+[[units]]
+id = "npu0"
+kind = "rhetsim-accel-npu"
+
+[units.config]
+base = 268435456
+"#;
+
+fn create_replay_baseline(dir: &Path, flags: &[&str]) -> (PathBuf, PathBuf) {
+    let scenario = dir.join("replay.toml");
+    std::fs::write(&scenario, REPLAY_SCENARIO).expect("write replay scenario");
+    let run_dir = dir.join("baseline-run");
+    let mut child = Command::new(support::rhetsim_bin())
+        .arg("run")
+        .arg(&scenario)
+        .arg("--monitor")
+        .arg("stdio")
+        .arg("--monitor-json")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn baseline rhetsim");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(b"shutdown\n")
+        .expect("write baseline monitor command");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for baseline rhetsim");
+    assert!(
+        output.status.success(),
+        "baseline failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (scenario, run_dir)
+}
+
+fn write_minimal_evidence(path: &Path, complete: bool, replayable: bool) {
+    let mut document = serde_json::json!({
+        "schema_version": 1,
+        "complete": complete,
+        "replayable": replayable,
+        "manifest": {
+            "name": "replay-demo",
+            "digest": null,
+            "source": "scenario",
+        },
+        "replay": {
+            "backend": "platform",
+            "seed": 0,
+            "checker_mode": "off",
+            "run_time_ns": null,
+            "quantum_ns": null,
+            "component_pins": {},
+            "env": {},
+        },
+        "session": {
+            "state": "destroyed",
+            "steps": 0,
+            "simulated_ns": null,
+            "command_count": 0,
+            "event_count": 0,
+            "exit_code": 0,
+            "exit_status": "ok",
+        },
+        "commands": [],
+        "artifacts": [],
+    });
+    let digest = rhetsim_control::canonical_sha256(&document);
+    let object = document.as_object_mut().unwrap();
+    object.insert("digest_alg".to_string(), serde_json::json!("sha256"));
+    object.insert("digest".to_string(), serde_json::json!(digest));
+    object.insert("observed".to_string(), serde_json::json!({}));
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&document).expect("serialize evidence"),
+    )
+    .expect("write evidence");
+}
+
+#[test]
+fn test_replay_matches_baseline_and_reports_mismatch() {
+    let dir = temp_dir("replay");
+    let (scenario, run_dir) = create_replay_baseline(
+        &dir,
+        &["--seed", "7", "--checker", "warn", "--quantum", "100"],
+    );
+    let evidence = run_dir.join("evidence.json");
+    let report_json = dir.join("replay-report.json");
+    let report_md = dir.join("replay-report.md");
+    let output = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        evidence.to_str().unwrap(),
+        "--report-json",
+        report_json.to_str().unwrap(),
+        "--report-md",
+        report_md.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "replay failed: {}",
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("replay: matched"),
+        "{}",
+        stdout(&output)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report_json).expect("read replay report"))
+            .expect("parse replay report");
+    assert_eq!(report["report"], "rhetsim-test-run");
+    assert_eq!(report["status"], "passed");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["checker"], "warn");
+    assert_eq!(report["run_time_ns"], 10000);
+    assert_eq!(report["quantum_ns"], 100);
+    assert_eq!(report["replay"]["status"], "matched");
+    assert_eq!(report["replay"]["matched"], true);
+    assert_eq!(report["replay"]["digest_match"], true);
+    assert_eq!(report["replay"]["timeline_match"], true);
+    assert_eq!(
+        report["replay"]["first_divergence"],
+        serde_json::Value::Null
+    );
+    assert!(report["replay"]["expected_digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert_eq!(
+        report["replay"]["events"]["expected"],
+        report["replay"]["events"]["actual"]
+    );
+    let markdown = std::fs::read_to_string(&report_md).expect("read replay markdown");
+    assert!(markdown.contains("# RhetSim test report"), "{markdown}");
+    assert!(markdown.contains("## Replay"), "{markdown}");
+    assert!(markdown.contains("status: **passed**"), "{markdown}");
+
+    // A self-consistent evidence bundle whose recorded canonical timeline
+    // differs from the rerun must report the first event diff in field form.
+    let split = dir.join("split");
+    std::fs::create_dir_all(&split).unwrap();
+    let mut expected = rhetsim_control::ReplayEvidence::load(&evidence).expect("load baseline");
+    let destroyed = expected
+        .timeline_events
+        .iter_mut()
+        .find(|event| event.kind == "session.state" && event.detail.contains("state=destroyed"))
+        .expect("destroyed event");
+    let original_detail = destroyed.detail.clone();
+    destroyed.detail = format!("{original_detail} tampered");
+    let timeline_digest =
+        rhetsim_control::replay::timeline_sha256(expected.seed, &expected.timeline_events);
+    let mut timeline_text = format!(
+        "{{\"timeline\":1,\"schema_version\":1,\"seed\":{},\"digest_alg\":\"sha256\",\"canonical_digest\":\"{}\"}}\n",
+        expected.seed, timeline_digest
+    );
+    for event in &expected.timeline_events {
+        timeline_text.push_str(&serde_json::to_string(&event.to_value()).unwrap());
+        timeline_text.push('\n');
+    }
+    std::fs::write(split.join("timeline.jsonl"), timeline_text).unwrap();
+    let mut evidence_value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence).expect("read baseline evidence"))
+            .expect("parse baseline evidence");
+    evidence_value["timeline"]["digest"] = serde_json::json!(timeline_digest);
+    {
+        let mut body = evidence_value.clone();
+        let object = body.as_object_mut().unwrap();
+        object.remove("digest");
+        object.remove("digest_alg");
+        object.remove("observed");
+        let digest = rhetsim_control::canonical_sha256(&body);
+        evidence_value
+            .as_object_mut()
+            .unwrap()
+            .insert("digest".to_string(), serde_json::json!(digest));
+    }
+    let split_evidence = split.join("evidence.json");
+    std::fs::write(
+        &split_evidence,
+        serde_json::to_string_pretty(&evidence_value).unwrap(),
+    )
+    .unwrap();
+    let diff_json = dir.join("diff.json");
+    let diff = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        split_evidence.to_str().unwrap(),
+        "--report-json",
+        diff_json.to_str().unwrap(),
+    ]);
+    assert_eq!(diff.status.code(), Some(1), "{}", stderr(&diff));
+    let error = stderr(&diff);
+    assert!(
+        error.contains("first divergence at canonical event"),
+        "{error}"
+    );
+    assert!(error.contains("tampered"), "{error}");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&diff_json).expect("read diff report"))
+            .expect("parse diff report");
+    assert_eq!(
+        report["replay"]["first_divergence"]["kind"],
+        "timeline_event"
+    );
+    assert_eq!(report["replay"]["first_divergence"]["field"], "detail");
+    assert_eq!(
+        report["replay"]["first_divergence"]["actual"],
+        original_detail
+    );
+    assert_eq!(
+        report["replay"]["first_divergence"]["expected"],
+        format!("{original_detail} tampered")
+    );
+    let changed_scenario = dir.join("changed.toml");
+    std::fs::write(
+        &changed_scenario,
+        REPLAY_SCENARIO.replace("name = \"replay-demo\"", "name = \"replay-other\""),
+    )
+    .expect("write changed scenario");
+    let mismatch_json = dir.join("mismatch.json");
+    let mismatch = run_test(&[
+        "run",
+        changed_scenario.to_str().unwrap(),
+        "--replay",
+        evidence.to_str().unwrap(),
+        "--report-json",
+        mismatch_json.to_str().unwrap(),
+    ]);
+    assert_eq!(mismatch.status.code(), Some(1), "{}", stderr(&mismatch));
+    let error = stderr(&mismatch);
+    assert!(error.contains("replay mismatch"), "{error}");
+    assert!(error.contains("manifest_digest"), "{error}");
+    assert!(stdout(&mismatch).contains("replay: mismatch"));
+    let report: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&mismatch_json).expect("read mismatch report"),
+    )
+    .expect("parse mismatch report");
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["exit_code"], 1);
+    assert_eq!(report["replay"]["status"], "mismatch");
+    assert_eq!(report["replay"]["matched"], false);
+    assert_eq!(report["replay"]["first_divergence"]["kind"], "replay_input");
+    assert_eq!(
+        report["replay"]["first_divergence"]["field"],
+        "manifest_digest"
+    );
+
+    let cli_rejected = run_cli(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        evidence.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        cli_rejected.status.code(),
+        Some(2),
+        "{}",
+        stderr(&cli_rejected)
+    );
+    assert!(
+        stderr(&cli_rejected).contains("unknown option '--replay'"),
+        "{}",
+        stderr(&cli_rejected)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_replay_skips_partial_and_non_replayable_evidence() {
+    let dir = temp_dir("replay-skip");
+    let scenario = write_scenario(&dir, "");
+    let partial = dir.join("partial.json");
+    write_minimal_evidence(&partial, false, true);
+    let partial_report = dir.join("partial-report.json");
+    let output = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        partial.to_str().unwrap(),
+        "--report-json",
+        partial_report.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    let error = stderr(&output);
+    assert!(error.contains("skipped"), "{error}");
+    assert!(error.contains("complete=false"), "{error}");
+    let report: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&partial_report).expect("read partial report"),
+    )
+    .expect("parse partial report");
+    assert_eq!(report["status"], "skipped");
+    assert_eq!(report["exit_code"], 3);
+    assert_eq!(report["replay"]["status"], "skipped");
+
+    let kvm = dir.join("kvm.json");
+    write_minimal_evidence(&kvm, true, false);
+    let output = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        kvm.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    let error = stderr(&output);
+    assert!(error.contains("skipped"), "{error}");
+    assert!(error.contains("replayable=false"), "{error}");
+
+    let tampered = dir.join("tampered.json");
+    let mut document: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&partial).expect("read partial evidence"))
+            .expect("parse partial evidence");
+    document["manifest"]["name"] = serde_json::json!("tampered");
+    std::fs::write(&tampered, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let output = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--replay",
+        tampered.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("evidence canonical digest mismatch"),
+        "{}",
+        stderr(&output)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1127,6 +1127,7 @@ dependencies = [
  "rhetsim-bus-pci",
  "rhetsim-component",
  "rhetsim-component-test",
+ "rhetsim-control",
  "rhetsim-core",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-mock",
