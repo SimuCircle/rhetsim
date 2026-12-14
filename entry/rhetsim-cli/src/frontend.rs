@@ -187,6 +187,40 @@ pub(crate) fn print_models(parsed: &ParsedArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Handle the `--list-observability` declaration listing.
+pub(crate) fn list_observability(parsed: &ParsedArgs) -> Result<(), CliError> {
+    let declarations = rhetsim_core::observability::observability_declarations();
+    if parsed.flag("--json") {
+        let entries: Vec<_> = declarations
+            .iter()
+            .map(|declaration| {
+                serde_json::json!({
+                    "name": declaration.name,
+                    "support": declaration.support.name(),
+                    "marker": declaration.marker,
+                    "note": declaration.note,
+                })
+            })
+            .collect();
+        match serde_json::to_string_pretty(&entries) {
+            Ok(json) => println!("{json}"),
+            Err(error) => return Err(runtime_error(format!("serialize declarations: {error}"))),
+        }
+        return Ok(());
+    }
+    println!("Observability declarations (◐ = interface + test double only):");
+    for declaration in declarations {
+        println!(
+            "  {:<16} {}  support={}  {}",
+            declaration.name,
+            declaration.marker,
+            declaration.support.name(),
+            declaration.note
+        );
+    }
+    Ok(())
+}
+
 fn parse_checker_mode(parsed: &ParsedArgs) -> Result<rhetsim_core::checker::CheckerMode, CliError> {
     match parsed.str("--checker") {
         Some(raw) => match crate::parse_checker(&raw) {
@@ -285,8 +319,13 @@ pub(crate) fn run_command(
     }
     match request {
         Request::Inspect { action, .. } => {
-            inspect::run(&action, &resolved.document, &resolved.manifest_dir)
-                .map_err(runtime_error)?;
+            inspect::run(
+                &action,
+                &resolved.document,
+                &resolved.manifest_dir,
+                parsed.flag("--tree"),
+            )
+            .map_err(runtime_error)?;
         }
         Request::Scenario { .. } => {
             if let Some(evidence_path) = parsed.str("--replay") {
@@ -398,8 +437,13 @@ pub(crate) fn run_manifest_mode(
 
     match request {
         Request::Inspect { action, .. } => {
-            inspect::run(&action, &resolved.document, &resolved.manifest_dir)
-                .map_err(runtime_error)?;
+            inspect::run(
+                &action,
+                &resolved.document,
+                &resolved.manifest_dir,
+                parsed.flag("--tree"),
+            )
+            .map_err(runtime_error)?;
         }
         Request::Manifest { .. } => {
             crate::run_document(

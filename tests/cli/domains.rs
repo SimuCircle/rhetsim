@@ -506,6 +506,71 @@ fn list_domains_prints_v2_tree() {
 }
 
 #[test]
+fn list_domains_tree_prints_hierarchy_and_requires_list_domains() {
+    let path = fixture("two-domains", TWO_DOMAINS);
+    let output = run(&[path.to_str().expect("path"), "--list-domains", "--tree"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("Domains (3) for 'two-domains'"), "{stdout}");
+    assert!(stdout.contains("\nroot  parent=-"), "{stdout}");
+    assert!(
+        stdout.contains("├── dpu0  parent=root  execution=local(host_driven)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("└── dpu1  parent=root  execution=passive"),
+        "{stdout}"
+    );
+    let root = stdout.find("\nroot  parent=-").unwrap();
+    let dpu0 = stdout.find("├── dpu0").unwrap();
+    let dpu1 = stdout.find("└── dpu1").unwrap();
+    assert!(root < dpu0 && dpu0 < dpu1, "{stdout}");
+
+    let flat = run(&[path.to_str().expect("path"), "--list-domains"]);
+    assert!(
+        !String::from_utf8_lossy(&flat.stdout).contains("├── "),
+        "flat list must not draw connectors"
+    );
+
+    let invalid = run(&[path.to_str().expect("path"), "--tree"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("--tree requires --list-domains"),
+        "{}",
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+}
+
+#[test]
+fn list_observability_prints_partial_declarations() {
+    let output = run(&["--list-observability"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for needle in ["PMU", "RAS", "error_injection", "◐", "test double"] {
+        assert!(stdout.contains(needle), "missing {needle}: {stdout}");
+    }
+    let json = run(&["--list-observability", "--json"]);
+    assert!(json.status.success());
+    let declarations: serde_json::Value =
+        serde_json::from_slice(&json.stdout).expect("parse observability JSON");
+    let entries = declarations.as_array().expect("declaration array");
+    assert_eq!(entries.len(), 3);
+    for entry in entries {
+        assert_eq!(entry["support"], "partial");
+        assert_eq!(entry["marker"], "◐");
+        assert!(entry["note"].as_str().unwrap().contains("test double"));
+    }
+}
+
+#[test]
 fn list_domains_reports_dc1_host_and_device() {
     let path = fixture("dc1", DC1_TOPOLOGY);
     let output = run(&[path.to_str().expect("path"), "--list-domains"]);

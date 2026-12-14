@@ -6,48 +6,104 @@ pub(crate) fn print_domains(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
     scope_plan: &rhetsim_manifest::ScopePlan,
+    tree: bool,
 ) {
     println!("Domains ({}) for '{}':", plans.len(), expanded.name);
+    if tree {
+        let roots: Vec<&rhetsim_manifest::DomainPlan<'_>> =
+            plans.iter().filter(|plan| plan.parent.is_none()).collect();
+        for (index, root) in roots.iter().enumerate() {
+            print_domain_tree_node(root, "", index + 1 == roots.len(), true, plans, scope_plan);
+        }
+        return;
+    }
     for plan in plans {
         let depth = if plan.path.is_root() {
             0
         } else {
             plan.path.as_str().split('.').count()
         };
-        let parent = plan
-            .parent
-            .as_ref()
-            .map(|path| path.as_str())
-            .unwrap_or("-");
-        let declared = binding_label(plan.domain.execution);
-        let effective = binding_label(plan.execution);
-        let execution = if declared == effective {
-            declared
-        } else {
-            format!("{declared} (effective {effective})")
-        };
-        let scope = match scope_plan.domain_scope(&plan.path) {
-            Some(id) => format!(
-                "{id} {}",
-                scope_plan
-                    .scope(id)
-                    .map(|scope| scope.mode().name())
-                    .unwrap_or("-")
-            ),
-            None => "-".to_string(),
-        };
-        println!(
-            "{}{}  parent={}  execution={}  units={}  buses={}  boot={}  scope={}",
-            "  ".repeat(depth),
-            plan.path.as_str(),
-            parent,
-            execution,
-            plan.domain.units.len(),
-            plan.domain.buses.len(),
-            boot_role(plan),
-            scope
+        println!("{}{}", "  ".repeat(depth), domain_line(plan, scope_plan));
+    }
+}
+
+fn print_domain_tree_node(
+    plan: &rhetsim_manifest::DomainPlan<'_>,
+    prefix: &str,
+    is_last: bool,
+    is_root: bool,
+    plans: &[rhetsim_manifest::DomainPlan<'_>],
+    scope_plan: &rhetsim_manifest::ScopePlan,
+) {
+    let line = domain_line(plan, scope_plan);
+    if is_root {
+        println!("{line}");
+    } else {
+        let connector = if is_last { "└── " } else { "├── " };
+        println!("{prefix}{connector}{line}");
+    }
+    let children: Vec<&rhetsim_manifest::DomainPlan<'_>> = plans
+        .iter()
+        .filter(|candidate| candidate.parent.as_ref() == Some(&plan.path))
+        .collect();
+    if children.is_empty() {
+        return;
+    }
+    let child_prefix = if is_root {
+        String::new()
+    } else if is_last {
+        format!("{prefix}    ")
+    } else {
+        format!("{prefix}│   ")
+    };
+    for (index, child) in children.iter().enumerate() {
+        print_domain_tree_node(
+            child,
+            &child_prefix,
+            index + 1 == children.len(),
+            false,
+            plans,
+            scope_plan,
         );
     }
+}
+
+fn domain_line(
+    plan: &rhetsim_manifest::DomainPlan<'_>,
+    scope_plan: &rhetsim_manifest::ScopePlan,
+) -> String {
+    let parent = plan
+        .parent
+        .as_ref()
+        .map(|path| path.as_str())
+        .unwrap_or("-");
+    let declared = binding_label(plan.domain.execution);
+    let effective = binding_label(plan.execution);
+    let execution = if declared == effective {
+        declared
+    } else {
+        format!("{declared} (effective {effective})")
+    };
+    let scope = match scope_plan.domain_scope(&plan.path) {
+        Some(id) => format!(
+            "{id} {}",
+            scope_plan
+                .scope(id)
+                .map(|scope| scope.mode().name())
+                .unwrap_or("-")
+        ),
+        None => "-".to_string(),
+    };
+    format!(
+        "{}  parent={}  execution={}  units={}  buses={}  boot={}  scope={}",
+        plan.path.as_str(),
+        parent,
+        execution,
+        plan.domain.units.len(),
+        plan.domain.buses.len(),
+        boot_role(plan),
+        scope
+    )
 }
 
 pub(crate) fn print_scopes(

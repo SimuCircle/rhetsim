@@ -264,6 +264,9 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
     if parsed.flag("--print-models") {
         return frontend::print_models(&parsed);
     }
+    if parsed.flag("--list-observability") {
+        return frontend::list_observability(&parsed);
+    }
 
     let diag = cli::logging::init(&args)?;
 

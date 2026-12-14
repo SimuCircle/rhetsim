@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 /// Infer a read-only inspection action from CLI flags.
 pub(crate) fn action(parsed: &ParsedArgs) -> Result<Option<InspectAction>, String> {
+    if parsed.flag("--tree") && !parsed.flag("--list-domains") {
+        return Err("--tree requires --list-domains".to_string());
+    }
     let mut selected: Vec<(&str, InspectAction)> = Vec::new();
     if parsed.flag("--print-manifest") {
         selected.push(("--print-manifest", InspectAction::PrintManifest));
@@ -58,6 +61,7 @@ pub(crate) fn run(
     action: &InspectAction,
     document: &ManifestDocument,
     manifest_dir: &Path,
+    tree: bool,
 ) -> Result<(), String> {
     match action {
         InspectAction::PrintManifest => {
@@ -107,7 +111,7 @@ pub(crate) fn run(
             let (catalog, _) = crate::catalog_and_registry()?;
             let scope_plan = rhetsim_manifest::plan_scopes(&expanded, &catalog)
                 .map_err(|error| format!("Invalid execution scopes: {error}"))?;
-            crate::print_domains(&expanded, &plans, &scope_plan);
+            crate::print_domains(&expanded, &plans, &scope_plan, tree);
         }
         InspectAction::ListScopes => {
             let expanded = crate::expand_document(document)?;

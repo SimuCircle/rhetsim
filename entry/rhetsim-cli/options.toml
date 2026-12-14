@@ -949,6 +949,20 @@ help_section = "inspection"
 help = "List the expanded domain tree (id, parent, execution, boot role, scope, unit/bus counts) and exit"
 
 [[option]]
+name = "--tree"
+audience = "dev"
+binary = "both"
+help_section = "inspection"
+help = "Render --list-domains as a hierarchical tree"
+
+[[option]]
+name = "--list-observability"
+audience = "dev"
+binary = "both"
+help_section = "inspection"
+help = "List PMU/RAS/error-injection observability declarations and exit"
+
+[[option]]
 name = "--list-scopes"
 audience = "dev"
 binary = "both"

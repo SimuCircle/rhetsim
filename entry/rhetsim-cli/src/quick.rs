@@ -538,6 +538,7 @@ fn try_run(
                 &rhetsim_control::InspectAction::PrintManifest,
                 &resolved.document,
                 &manifest_dir,
+                false,
             )
             .map_err(quick_runtime)?;
         }
@@ -546,7 +547,13 @@ fn try_run(
     }
 
     if let Some(action) = crate::inspect::action(parsed).map_err(quick_usage)? {
-        crate::inspect::run(&action, &resolved.document, &manifest_dir).map_err(quick_runtime)?;
+        crate::inspect::run(
+            &action,
+            &resolved.document,
+            &manifest_dir,
+            parsed.flag("--tree"),
+        )
+        .map_err(quick_runtime)?;
         drop(temp_dtb);
         return Ok(());
     }
