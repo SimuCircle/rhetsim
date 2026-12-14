@@ -46,7 +46,7 @@ use rhetsim_manifest::{
     BootBoundaryView, Boundary, BoundarySideId, BoundaryState, DomainView, ExpandedUnit,
     FidelityRequest, ManifestDocument,
 };
-use rhetsim_misc_sifive_test::{ResetRequest, SiFiveTest, SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
+use rhetsim_misc_sifive_test::{SiFiveTest, SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
 use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioMmio, VirtioPci, VIRTIO_MMIO_SIZE};
 use rhetsim_virtio_blk::VirtioBlk;
 use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
