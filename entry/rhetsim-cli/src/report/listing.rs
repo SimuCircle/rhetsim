@@ -253,7 +253,7 @@ pub(crate) fn print_boundaries(
     }
 }
 
-pub(crate) fn print_power(
+pub(crate) fn print_power_domains(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
     scope_plan: &rhetsim_manifest::ScopePlan,
@@ -286,6 +286,14 @@ pub(crate) fn print_power(
             grant.target
         );
     }
+}
+
+pub(crate) fn print_power(
+    expanded: &rhetsim_manifest::ExpandedManifest,
+    plans: &[rhetsim_manifest::DomainPlan<'_>],
+    scope_plan: &rhetsim_manifest::ScopePlan,
+) {
+    print_power_domains(expanded, plans, scope_plan);
     let steps = expanded
         .root_boot()
         .map(|boot| boot.sequence.as_slice())

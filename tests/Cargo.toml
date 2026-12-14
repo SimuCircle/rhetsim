@@ -78,6 +78,10 @@ name = "cli-test_driver"
 path = "cli/test_driver.rs"
 
 [[test]]
+name = "cli-subcommands"
+path = "cli/subcommands.rs"
+
+[[test]]
 name = "components-accel-ai2d-functional"
 path = "components/accel-ai2d/functional.rs"
 

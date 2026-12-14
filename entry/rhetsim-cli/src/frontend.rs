@@ -377,6 +377,9 @@ pub(crate) fn run_manifest_mode(
     binary: Binary,
 ) -> Result<(), CliError> {
     let Some(manifest_path) = parsed.positionals().first() else {
+        if parsed.flag("--error-json") {
+            return Err(usage_error("missing manifest path"));
+        }
         // Keep the stable output order: error line first, then usage.
         eprintln!("{}: error: missing manifest path", binary.key());
         options_generated::print_usage_for(binary.key());

@@ -9,6 +9,9 @@
 lines = [
     "Usage:",
     "  rhetsim run <scenario|manifest> [options]   Scenario / manifest main path",
+    "  rhetsim inspect <source> [options]          Inspect domains, boundaries, power and boot plan",
+    "  rhetsim validate <source> [--json]          Validate a manifest or scenario",
+    "  rhetsim evidence show <run-dir> [--json]    Show and verify an evidence bundle",
     "  rhetsim-cli <manifest.toml> [options]       Manifest / topology mode",
     "  rhetsim-cli -machine virt -cpu rv64imac ... Quick mode (QEMU-style)",
     "  rhetsim-cli --help [<topic>] | --help-all | --version",
@@ -20,6 +23,9 @@ lines = [
 lines = [
     "Usage:",
     "  rhetsim-test run <scenario|manifest> [options]   Scenario / manifest test run",
+    "  rhetsim-test inspect <source> [options]          Inspect domains, boundaries, power and boot plan",
+    "  rhetsim-test validate <source> [--json]          Validate a manifest or scenario",
+    "  rhetsim-test evidence show <run-dir> [--json]    Show and verify an evidence bundle",
     "  rhetsim-test <manifest.toml> [options]           Manifest / topology mode",
     "  rhetsim-test -machine virt -cpu rv64imac ...     Quick mode (QEMU-style)",
     "  rhetsim-test --help [<topic>] | --help-all | --version",
@@ -80,6 +86,13 @@ audience = "user"
 binary = "both"
 help_section = "general"
 help = "Machine-readable JSON output for --list-machines, --list-units and --print-models"
+
+[[option]]
+name = "--error-json"
+audience = "user"
+binary = "both"
+help_section = "general"
+help = "Emit CLI errors as a JSON object on stderr"
 
 [[option]]
 name = "--schema"
@@ -1007,6 +1020,16 @@ help = "Write the flattened manifest instead of printing it"
 
 
 # --- Static help sections -----------------------------------------------
+
+[[static_section]]
+audience = "user"
+title = "Subcommands"
+lines = [
+    "  rhetsim run <scenario|manifest> [options]   Run a scenario or manifest",
+    "  rhetsim inspect <source> [--json] [flags]   Inspect domains, boundaries, power and boot plan",
+    "  rhetsim validate <source> [--json]          Validate and expand a manifest or scenario",
+    "  rhetsim evidence show <run-dir> [--json]    Verify and summarize an evidence bundle",
+]
 
 [[static_section]]
 audience = "user"

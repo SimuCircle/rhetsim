@@ -22,6 +22,7 @@ mod profiles;
 mod quick;
 mod replay;
 mod report;
+mod subcommands;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
 use rhetsim_bus_pci::PciHost;
@@ -221,9 +222,40 @@ pub fn run_test_cli() {
     run_cli_for(cli::Binary::Test);
 }
 
+fn raw_args_request_error_json(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--error-json" || arg.starts_with("--error-json="))
+}
+
 fn run_cli_for(binary: cli::Binary) {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let error_json = raw_args_request_error_json(&raw_args);
     if let Err(error) = run_cli_inner(binary) {
-        if !error.message().is_empty() {
+        if error_json {
+            let kind = match error {
+                cli::CliError::Usage(_) => "usage",
+                cli::CliError::Runtime(_) => "runtime",
+                cli::CliError::Skip(_) => "skip",
+            };
+            let payload = serde_json::json!({
+                "error": {
+                    "binary": binary.key(),
+                    "kind": kind,
+                    "exit_code": error.exit_code(),
+                    "message": error.message(),
+                },
+            });
+            match serde_json::to_string(&payload) {
+                Ok(text) => eprintln!("{text}"),
+                Err(_) => eprintln!(
+                    "{{\"error\":{{\"binary\":\"{}\",\"kind\":\"{}\",\"exit_code\":{},\"message\":\"{}\"}}}}",
+                    binary.key(),
+                    kind,
+                    error.exit_code(),
+                    error.message().replace('\\', "\\\\").replace('"', "\\\"")
+                ),
+            }
+        } else if !error.message().is_empty() {
             let prefix = match error {
                 cli::CliError::Skip(_) => "skipped",
                 cli::CliError::Usage(_) | cli::CliError::Runtime(_) => "error",
@@ -270,8 +302,12 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
 
     let diag = cli::logging::init(&args)?;
 
-    if args.get(1).map(String::as_str) == Some("run") {
-        return frontend::run_command(&parsed, &diag, binary);
+    match parsed.positionals().first().map(String::as_str) {
+        Some("run") => return frontend::run_command(&parsed, &diag, binary),
+        Some("inspect") => return subcommands::inspect_command(&parsed, binary),
+        Some("validate") => return subcommands::validate_command(&parsed, binary),
+        Some("evidence") => return subcommands::evidence_command(&parsed, binary),
+        _ => {}
     }
     if quick::is_quick_flag_for(binary, &args[1]) {
         return quick::run(&parsed, &diag, binary);
