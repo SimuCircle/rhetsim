@@ -156,6 +156,32 @@ fn print_usage() {
     options_generated::print_usage();
 }
 
+fn print_help(include_dev: bool, topic: Option<&str>) {
+    match options_generated::help_text(include_dev, topic) {
+        Ok(text) => print!("{text}"),
+        Err(error) => cli::usage_error(error),
+    }
+}
+
+/// Topic argument for `--help <topic>` / `--help-all <topic>` when it directly
+/// follows the help flag.
+fn help_topic(args: &[String]) -> Option<&str> {
+    let first = args.get(1).map(String::as_str);
+    if !matches!(first, Some("--help" | "-h" | "--help-all")) {
+        return None;
+    }
+    match args.get(2) {
+        Some(topic) if !topic.starts_with('-') => Some(topic.as_str()),
+        _ => None,
+    }
+}
+
+/// `-nographic` keeps its historical RhetSim meaning: non-interactive UART
+/// output (same behavior as `--batch`); it does not enable input.
+fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
+    !parsed.flag("--batch") && !parsed.flag("-nographic")
+}
+
 /// Whether the manifest declares an x86 unit that boots Linux.
 #[cfg(target_arch = "x86_64")]
 fn manifest_has_bzimage(units: &[rhetsim_manifest::UnitDesc], manifest_dir: &Path) -> bool {
@@ -167,27 +193,33 @@ fn manifest_has_bzimage(units: &[rhetsim_manifest::UnitDesc], manifest_dir: &Pat
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let diag = match cli::logging::init(&args) {
-        Ok(diag) => diag,
-        Err(e) => {
-            eprintln!("rhetsim-cli: {e}");
-            std::process::exit(2);
-        }
-    };
-
     if args.len() < 2 {
         print_usage();
-        std::process::exit(1);
+        std::process::exit(cli::EXIT_USAGE);
     }
 
     let parsed = match ParsedArgs::parse(&args) {
         Ok(parsed) => parsed,
-        Err(error) => {
-            eprintln!("rhetsim-cli: {error}");
-            std::process::exit(2);
-        }
+        Err(error) => cli::usage_error(error),
     };
 
+    if parsed.flag("--help") || parsed.flag("--help-all") {
+        let include_dev = parsed.flag("--help-all");
+        let topic = help_topic(&args);
+        if topic.is_some() && args.len() > 3 {
+            cli::usage_error("help accepts at most one topic");
+        }
+        print_help(include_dev, topic);
+        return;
+    }
+    if parsed.flag("--version") {
+        print!("{}", options_generated::version_text());
+        return;
+    }
+    if parsed.flag("--list-machines") {
+        frontend::list_machines(&parsed);
+        return;
+    }
     if parsed.flag("--list-units") {
         frontend::list_units(&parsed);
         return;
@@ -197,16 +229,14 @@ fn main() {
         return;
     }
 
-    match args[1].as_str() {
-        "--help" | "-h" => {
-            print_usage();
-            return;
-        }
-        flag if quick::is_quick_flag(flag) => {
-            quick::run(&parsed, &diag);
-            return;
-        }
-        _ => {}
+    let diag = match cli::logging::init(&args) {
+        Ok(diag) => diag,
+        Err(error) => cli::usage_error(error),
+    };
+
+    if quick::is_quick_flag(&args[1]) {
+        quick::run(&parsed, &diag);
+        return;
     }
 
     frontend::run_manifest_mode(&parsed, &diag);
@@ -382,7 +412,7 @@ pub(crate) fn run_document(
                 std::process::exit(1);
             }
         };
-        let interactive = !parsed.flag("--batch") && !parsed.flag("-nographic");
+        let interactive = interactive_enabled(parsed);
         let max_steps = if interactive {
             u64::MAX
         } else {
@@ -2206,23 +2236,106 @@ mod options_tests {
     }
 
     #[test]
-    fn usage_lists_sections_and_options() {
+    fn usage_lists_sections_and_user_options() {
         let text = options_generated::usage_text();
         assert!(text.starts_with("Usage:"));
         for needle in [
-            "Manifest options:",
+            "General options:",
+            "Boot and machine:",
+            "Devices and networking:",
+            "Debug and trace:",
+            "Fidelity and performance:",
+            "K230 platform:",
+            "x86 and heterogeneous:",
             "Quick mode:",
-            "--k230-kpu-model <model>",
-            "-machine <virt|advanced|k230|visionfive2>",
+            "--help-all",
+            "--version",
+            "--list-machines",
             "--list-units",
-            "--print-expanded",
-            "--list-domains",
-            "--list-scopes",
-            "--child-uart-input-at <domain>:<ms>:<path>",
-            "--child-stop-marker <domain>:<marker>",
+            "--print-models",
+            "--json",
+            "--schema",
+            "--k230-kpu-model <model>",
+            "-machine <name>",
+            "-nographic",
+            "--batch",
         ] {
             assert!(text.contains(needle), "usage is missing {needle:?}");
         }
+        for hidden in [
+            "Test hooks:",
+            "Manifest inspection:",
+            "--dump-mem",
+            "--child-stop-marker",
+            "--print-expanded",
+            "--dev-monitor",
+        ] {
+            assert!(!text.contains(hidden), "user help leaks {hidden:?}");
+        }
+    }
+
+    #[test]
+    fn help_all_and_topic_help_filter_by_audience() {
+        let all = options_generated::help_text(true, None).expect("help all");
+        for needle in [
+            "Test hooks:",
+            "Manifest inspection:",
+            "--dump-mem <addr:len>",
+            "--child-uart-input-at <domain>:<ms>:<path>",
+            "--child-stop-marker <domain>:<marker>",
+            "--print-expanded",
+            "--list-domains",
+            "--dev-monitor",
+        ] {
+            assert!(all.contains(needle), "help-all is missing {needle:?}");
+        }
+        let boot = options_generated::help_text(false, Some("boot")).expect("boot help");
+        assert!(boot.starts_with("Usage:"));
+        assert!(boot.contains("Boot and machine:"));
+        assert!(boot.contains("-machine <name>"));
+        assert!(!boot.contains("Devices and networking:"));
+        assert!(!boot.contains("Test hooks:"));
+        let error = options_generated::help_text(false, Some("test"))
+            .expect_err("developer topic hidden in user help");
+        assert!(error.contains("--help-all test"), "{error}");
+        let test = options_generated::help_text(true, Some("test")).expect("dev topic help");
+        assert!(test.contains("--dump-mem <addr:len>"));
+        let error =
+            options_generated::help_text(false, Some("bogus")).expect_err("unknown help topic");
+        assert!(error.contains("bogus"), "{error}");
+    }
+
+    #[test]
+    fn version_text_carries_version_commit_and_pin() {
+        let text = options_generated::version_text();
+        assert!(text.starts_with(&format!("rhetsim-cli {}", options_generated::VERSION)));
+        assert!(text.contains("build commit: "));
+        assert!(text.contains("simulator pin: "));
+    }
+
+    #[test]
+    fn nographic_keeps_historical_non_interactive_semantics() {
+        let parse = |items: &[&str]| super::cli::args::ParsedArgs::parse(&args(items)).unwrap();
+        assert!(super::interactive_enabled(&parse(&[
+            "rhetsim-cli",
+            "m.toml"
+        ])));
+        assert!(!super::interactive_enabled(&parse(&[
+            "rhetsim-cli",
+            "m.toml",
+            "--batch"
+        ])));
+        assert!(!super::interactive_enabled(&parse(&[
+            "rhetsim-cli",
+            "-machine",
+            "virt",
+            "-nographic"
+        ])));
+        assert!(super::interactive_enabled(&parse(&[
+            "rhetsim-cli",
+            "-machine",
+            "virt"
+        ])));
     }
 
     #[test]

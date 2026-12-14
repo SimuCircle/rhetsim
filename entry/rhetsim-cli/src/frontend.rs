@@ -6,19 +6,67 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::logging::Options;
+use crate::cli::{runtime_error, usage_error};
 use crate::inspect;
 use rhetsim_control::{MachineRegistry, ManifestSource, Request};
 use rhetsim_manifest::ManifestDocument;
-use tracing::{error, warn};
+use tracing::warn;
+
+/// Handle the machine-provider discovery flag `--list-machines`.
+pub(crate) fn list_machines(parsed: &ParsedArgs) {
+    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let default_name = registry
+        .get(rhetsim_control::providers::default_machine().as_str())
+        .map(|provider| provider.name());
+    let providers = registry.providers();
+    if parsed.flag("--json") {
+        let entries: Vec<_> = providers
+            .iter()
+            .map(|provider| {
+                serde_json::json!({
+                    "name": provider.name(),
+                    "aliases": provider.aliases(),
+                    "default_cpu": provider.default_cpu(),
+                    "description": provider.description(),
+                    "default": Some(provider.name()) == default_name,
+                })
+            })
+            .collect();
+        match serde_json::to_string_pretty(&entries) {
+            Ok(json) => println!("{json}"),
+            Err(error) => runtime_error(format!("serialize machines: {error}")),
+        }
+        return;
+    }
+    println!("Available machines:");
+    for provider in providers {
+        let aliases = if provider.aliases().is_empty() {
+            "-".to_string()
+        } else {
+            provider.aliases().join(",")
+        };
+        let cpu = provider.default_cpu().unwrap_or("-");
+        let marker = if Some(provider.name()) == default_name {
+            " (default)"
+        } else {
+            ""
+        };
+        println!(
+            "  {:<20} cpu={:<22} aliases={:<10} {}{}",
+            provider.name(),
+            cpu,
+            aliases,
+            provider.description(),
+            marker
+        );
+    }
+}
 
 /// Handle the catalog-wide `--list-units` discovery flag.
 pub(crate) fn list_units(parsed: &ParsedArgs) {
     let (catalog, registry) = match crate::catalog_and_registry() {
         Ok(value) => value,
-        Err(error) => {
-            eprintln!("rhetsim-cli: {error}");
-            std::process::exit(1);
-        }
+        Err(error) => runtime_error(error),
     };
     if parsed.flag("--json") {
         let include_schema = parsed.flag("--schema");
@@ -30,10 +78,7 @@ pub(crate) fn list_units(parsed: &ParsedArgs) {
         }
         match serde_json::to_string_pretty(&descriptors) {
             Ok(json) => println!("{json}"),
-            Err(error) => {
-                eprintln!("rhetsim-cli: serialize descriptors: {error}");
-                std::process::exit(1);
-            }
+            Err(error) => runtime_error(format!("serialize descriptors: {error}")),
         }
         return;
     }
@@ -88,10 +133,7 @@ pub(crate) fn list_units(parsed: &ParsedArgs) {
 pub(crate) fn print_models(parsed: &ParsedArgs) {
     let (catalog, _registry) = match crate::catalog_and_registry() {
         Ok(value) => value,
-        Err(error) => {
-            eprintln!("rhetsim-cli: {error}");
-            std::process::exit(1);
-        }
+        Err(error) => runtime_error(error),
     };
     if parsed.flag("--json") {
         let families: Vec<_> = catalog
@@ -109,10 +151,7 @@ pub(crate) fn print_models(parsed: &ParsedArgs) {
             .collect();
         match serde_json::to_string_pretty(&families) {
             Ok(json) => println!("{json}"),
-            Err(error) => {
-                eprintln!("rhetsim-cli: serialize models: {error}");
-                std::process::exit(1);
-            }
+            Err(error) => runtime_error(format!("serialize models: {error}")),
         }
         return;
     }
@@ -146,17 +185,14 @@ pub(crate) fn print_models(parsed: &ParsedArgs) {
 /// overrides, then dispatch Inspect or execute.
 pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
     let Some(manifest_path) = parsed.positionals().first() else {
-        eprintln!("rhetsim-cli: missing manifest path");
+        eprintln!("rhetsim-cli: error: missing manifest path");
         crate::print_usage();
-        std::process::exit(1);
+        std::process::exit(crate::cli::EXIT_USAGE);
     };
     let path = std::path::PathBuf::from(manifest_path);
     let action = match inspect::action(parsed) {
         Ok(action) => action,
-        Err(error) => {
-            eprintln!("rhetsim-cli: {error}");
-            std::process::exit(2);
-        }
+        Err(error) => usage_error(error),
     };
     let source = ManifestSource::File(path.clone());
     let request = match action {
@@ -172,13 +208,9 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
     let checker_mode = match parsed.str("--checker") {
         Some(raw) => match crate::parse_checker(&raw) {
             Some(mode) => mode,
-            None => {
-                error!(
-                    target: "cli",
-                    "unknown checker mode '{raw}' (expected off, warn or fail)"
-                );
-                std::process::exit(2);
-            }
+            None => usage_error(format!(
+                "unknown checker mode '{raw}' (expected off, warn or fail)"
+            )),
         },
         None => rhetsim_core::checker::CheckerMode::Off,
     };
@@ -186,18 +218,14 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
     let registry: MachineRegistry = rhetsim_control::providers::default_registry();
     let mut resolved = match request.resolve(&registry) {
         Ok(resolved) => resolved,
-        Err(error) => {
-            error!(target: "cli", "Error loading manifest: {error}");
-            std::process::exit(1);
-        }
+        Err(error) => runtime_error(format!("Error loading manifest: {error}")),
     };
     apply_document_overrides(&mut resolved.document, parsed);
 
     match request {
         Request::Inspect { action, .. } => {
             if let Err(error) = inspect::run(&action, &resolved.document, &resolved.manifest_dir) {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
+                runtime_error(error);
             }
         }
         Request::Manifest { .. } => {
@@ -218,32 +246,26 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
 pub(crate) fn apply_document_overrides(document: &mut ManifestDocument, parsed: &ParsedArgs) {
     if let Some(raw) = parsed.str("--fidelity") {
         let Some(request) = crate::parse_fidelity(&raw) else {
-            error!(
-                target: "cli",
+            usage_error(format!(
                 "unknown fidelity '{raw}' (expected fast, balanced, accurate or a level name)"
-            );
-            std::process::exit(2);
+            ));
         };
         crate::apply_fidelity_override(document, request);
     }
     if let Some(raw) = parsed.str("--fidelity-for") {
         let Some(pairs) = crate::parse_fidelity_for(&raw) else {
-            error!(
-                target: "cli",
+            usage_error(format!(
                 "invalid --fidelity-for '{raw}' (expected kind=level[,kind=level])"
-            );
-            std::process::exit(2);
+            ));
         };
         crate::apply_fidelity_for(document, &pairs);
     }
     let mut fidelity_warnings = Vec::new();
     if let Some(model) = parsed.str("--k230-kpu-model") {
         if model != "functional" && model != "performance" {
-            error!(
-                target: "cli",
+            usage_error(format!(
                 "unknown --k230-kpu-model '{model}' (expected functional or performance)"
-            );
-            std::process::exit(2);
+            ));
         }
         crate::apply_kind_model_override(
             document,
@@ -254,11 +276,9 @@ pub(crate) fn apply_document_overrides(document: &mut ManifestDocument, parsed: 
     }
     if let Some(model) = parsed.str("--k230-ai2d-model") {
         if model != "functional" && model != "performance" {
-            error!(
-                target: "cli",
+            usage_error(format!(
                 "unknown --k230-ai2d-model '{model}' (expected functional or performance)"
-            );
-            std::process::exit(2);
+            ));
         }
         crate::apply_kind_model_override(
             document,
@@ -270,8 +290,7 @@ pub(crate) fn apply_document_overrides(document: &mut ManifestDocument, parsed: 
     if let Err(error) =
         rhetsim_manifest::fidelity::normalize_legacy_fidelity(document, &mut fidelity_warnings)
     {
-        error!(target: "cli", "Error normalizing fidelity: {error}");
-        std::process::exit(1);
+        runtime_error(format!("Error normalizing fidelity: {error}"));
     }
     for warning in fidelity_warnings {
         warn!(target: "fidelity", "{}", warning);
