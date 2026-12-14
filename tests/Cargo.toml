@@ -81,6 +81,14 @@ name = "components-cpu-arm-arm_boot"
 path = "components/cpu-arm/arm_boot.rs"
 
 [[test]]
+name = "components-cpu-arm-conformance"
+path = "components/cpu-arm/conformance.rs"
+
+[[test]]
+name = "components-cpu-riscv-conformance"
+path = "components/cpu-riscv/conformance.rs"
+
+[[test]]
 name = "components-cpu-riscv-isa_compliance"
 path = "components/cpu-riscv/isa_compliance.rs"
 

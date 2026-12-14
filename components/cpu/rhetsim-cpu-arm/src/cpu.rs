@@ -38,12 +38,12 @@ pub struct ArmCpu {
     jit: Option<ArmJitEngine>,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn default_jit() -> Option<ArmJitEngine> {
     Some(ArmJitEngine::new())
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn default_jit() -> Option<ArmJitEngine> {
     None
 }
@@ -1120,7 +1120,7 @@ impl Unit for ArmCpu {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "aarch64-core"
+        "rhetsim-cpu-arm"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::EXECUTABLE

@@ -29,7 +29,7 @@ use rhetsim_core::irq::{IrqLine, IrqSink, MsiDesc, MsiSender};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_core::unit::{RunGate, RunGatePhase};
-use rhetsim_cpu_riscv::{AtomicMonitor, RiscvCpu, RiscvCpuType, RiscvIrqLine};
+use rhetsim_cpu_riscv::{AtomicMonitor, RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
 use rhetsim_fdt::{patch_chosen_bytes, ChosenPatch};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::{Plic, PlicContextLine};
@@ -1455,12 +1455,13 @@ fn uart_drain_loop(uart: Arc<Uart>, mut sink: Box<dyn Write + Send>, stop: Arc<A
 }
 
 fn inner_hart(context: &Arc<HartContext>, hart: usize) -> RiscvCpu {
-    let mut cpu = RiscvCpu::with_bus_type(
-        &format!("riscv-soc-hart{hart}"),
-        Arc::clone(&context.bus),
-        INNER_DRAM_BASE,
-        RiscvCpuType::default(),
-    );
+    let mut cpu = RiscvCpuConfig::default()
+        .build(
+            &format!("riscv-soc-hart{hart}"),
+            Some(Arc::clone(&context.bus)),
+            INNER_DRAM_BASE,
+        )
+        .expect("default RISC-V CPU config");
     cpu.set_hartid(hart as u64);
     cpu.set_reg(10, hart as u64); // a0: hart ID
     if context.os_mode {

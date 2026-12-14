@@ -37,7 +37,7 @@ use rhetsim_core::irq::{IrqLine, IrqSink, MsiDesc, MsiSender};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
-use rhetsim_cpu_riscv::{csr, RiscvCpuType, RiscvIrqLine};
+use rhetsim_cpu_riscv::{csr, RiscvIrqLine};
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::PlicContextLine;
@@ -2014,17 +2014,6 @@ fn parse_fidelity_for(value: &str) -> Option<Vec<(String, FidelityRequest)>> {
     } else {
         Some(pairs)
     }
-}
-
-pub(crate) fn cfg_riscv_cpu_type(config: &serde_json::Value) -> Result<RiscvCpuType, String> {
-    let name = config
-        .get("cpu_type")
-        .and_then(|v| v.as_str())
-        .or_else(|| config.get("isa").and_then(|v| v.as_str()))
-        .unwrap_or_else(|| RiscvCpuType::default().name());
-    let cpu_type = RiscvCpuType::parse(name)?;
-    cpu_type.ensure_implemented()?;
-    Ok(cpu_type)
 }
 
 /// Build a DesignWare I2C controller with the slaves named in its config.

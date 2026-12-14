@@ -7,8 +7,8 @@
 //! object-safe `Unit` APIs.
 
 use crate::{
-    build_boot_dram, build_boot_uart, cfg_riscv_cpu_type, cfg_u64, cfg_usize, next_idle_delta,
-    realize_boot_unit, BootBoundaryViewHandle, BootUart,
+    build_boot_dram, build_boot_uart, cfg_u64, cfg_usize, next_idle_delta, realize_boot_unit,
+    BootBoundaryViewHandle, BootUart,
 };
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
@@ -19,7 +19,7 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
-use rhetsim_cpu_riscv::{RiscvCpu, RiscvIrqLine};
+use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
 use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{patch_chosen_bytes, ChosenPatch, Fdt};
 use rhetsim_intc_clint::{Clint, ClintLine};
@@ -284,8 +284,8 @@ impl ChildMachine {
         let mut cpus = Vec::with_capacity(hart_count);
         let mut shared_mem_base = None;
         for (hart, desc) in cpu_descs.iter().enumerate() {
-            let cpu_type = cfg_riscv_cpu_type(&desc.config)?;
-            let hart_mem_base = cfg_u64(&desc.config, "mem_base", dram_base);
+            let cpu_config = RiscvCpuConfig::from_json(&desc.config)?;
+            let hart_mem_base = cpu_config.resolved_mem_base(dram_base);
             match shared_mem_base {
                 None => shared_mem_base = Some(hart_mem_base),
                 Some(existing) if existing != hart_mem_base => {
@@ -297,12 +297,11 @@ impl ChildMachine {
                 }
                 Some(_) => {}
             }
-            let mut cpu = RiscvCpu::with_bus_type(
+            let mut cpu = cpu_config.build(
                 path.qualify(&desc.id).as_str(),
-                Arc::clone(&bus),
-                hart_mem_base,
-                cpu_type,
-            );
+                Some(Arc::clone(&bus)),
+                dram_base,
+            )?;
             let time_clint = Arc::clone(&clint);
             cpu.set_time_source(Arc::new(move || time_clint.mtime()));
             cpu.set_hartid(hart as u64);

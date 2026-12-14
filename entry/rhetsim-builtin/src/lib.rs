@@ -52,6 +52,30 @@ mod tests {
     }
 
     #[test]
+    fn riscv_and_arm_cpu_classes_are_registered() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        for kind in ["rhetsim-cpu-riscv", "rhetsim-cpu-arm"] {
+            let class = catalog
+                .get(kind)
+                .unwrap_or_else(|| panic!("{kind} CPU class"));
+            assert_eq!(
+                class.category,
+                rhetsim_component::class::ComponentCategory::Cpu
+            );
+            assert!(class
+                .caps
+                .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::EXECUTABLE));
+            assert!(class
+                .roles
+                .contains(&rhetsim_component::class::ComponentRole::Executable));
+        }
+        let riscv = catalog.get("rhetsim-cpu-riscv").expect("RISC-V CPU class");
+        let arm = catalog.get("rhetsim-cpu-arm").expect("ARM CPU class");
+        assert_eq!(riscv.kind, "rhetsim-cpu-riscv");
+        assert_eq!(arm.kind, "rhetsim-cpu-arm");
+    }
+
+    #[test]
     fn uart_class_is_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");
         let uart = catalog.get("rhetsim-io-uart").expect("UART class");

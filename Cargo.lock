@@ -798,6 +798,8 @@ dependencies = [
  "rhetsim-intc-gicv3",
  "rhetsim-mem-dram",
  "rhetsim-tcg",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -824,6 +826,8 @@ dependencies = [
  "rhetsim-cpu-profile",
  "rhetsim-mem-dram",
  "rhetsim-tcg",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 

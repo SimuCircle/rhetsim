@@ -888,20 +888,20 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
 
     let mut cpus: Vec<rhetsim_cpu_riscv::RiscvCpu> = Vec::with_capacity(num_harts);
     for (hart, desc) in cpu_descs.iter().enumerate() {
-        let hart_mem_base = cfg_u64(&desc.config, "mem_base", dram_base);
-        let cpu_type = match cfg_riscv_cpu_type(&desc.config) {
-            Ok(cpu_type) => cpu_type,
+        let cpu_config = match rhetsim_cpu_riscv::RiscvCpuConfig::from_json(&desc.config) {
+            Ok(config) => config,
             Err(err) => {
-                error!(target: "boot", "{}", err);
+                error!(target: "boot", "{err}");
                 std::process::exit(1);
             }
         };
-        let mut cpu = rhetsim_cpu_riscv::RiscvCpu::with_bus_type(
-            &desc.id,
-            bus.clone(),
-            hart_mem_base,
-            cpu_type,
-        );
+        let mut cpu = match cpu_config.build(&desc.id, Some(bus.clone()), dram_base) {
+            Ok(cpu) => cpu,
+            Err(err) => {
+                error!(target: "boot", "{err}");
+                std::process::exit(1);
+            }
+        };
         let time_clint = clint.clone();
         cpu.set_time_source(Arc::new(move || time_clint.mtime()));
         cpu.set_hartid(if local_core_view { 0 } else { hart as u64 });

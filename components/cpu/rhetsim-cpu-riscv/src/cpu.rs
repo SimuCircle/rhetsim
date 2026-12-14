@@ -5549,7 +5549,7 @@ impl Unit for RiscvCpu {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "riscv-rv64-core"
+        "rhetsim-cpu-riscv"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::EXECUTABLE
