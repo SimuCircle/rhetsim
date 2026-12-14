@@ -285,8 +285,15 @@ pub(crate) fn run(
     }
 
     drain_console(console.as_ref(), &mut console_log);
+    let aborted = failure.is_some();
     session.shutdown();
-    let finalized = if failure.is_some() {
+    if session.checker_failed() {
+        session.set_exit_code(1);
+        if failure.is_none() {
+            failure = session.checker_failure_message();
+        }
+    }
+    let finalized = if aborted {
         session.set_exit_code(1);
         session.finalize_partial_evidence()
     } else {

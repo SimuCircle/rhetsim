@@ -100,6 +100,22 @@ impl RunDir {
         fs::create_dir_all(self.logs_dir())
     }
 
+    /// Atomically write `metrics.json`.
+    pub(crate) fn write_metrics(&self, text: &str) -> io::Result<PathBuf> {
+        self.ensure()?;
+        let path = self.metrics_path();
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
+    /// Atomically write `checker.json`.
+    pub(crate) fn write_checker(&self, text: &str) -> io::Result<PathBuf> {
+        self.ensure()?;
+        let path = self.checker_path();
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
     /// Write the deterministic report and evidence bundle atomically.
     pub(crate) fn write_evidence_bundle(&self, input: &EvidenceInput<'_>) -> io::Result<PathBuf> {
         self.ensure()?;
@@ -111,6 +127,7 @@ impl RunDir {
             path: "report.md".to_string(),
             bytes: report.len() as u64,
             sha256: sha256_prefixed(report.as_bytes()),
+            observed: None,
         });
         artifacts.sort_by(|left, right| left.path.cmp(&right.path));
         let document = evidence::evidence_json(input, &artifacts).map_err(io::Error::other)?;
@@ -153,10 +170,28 @@ impl RunDir {
                 .to_string_lossy()
                 .replace('\\', "/");
             let bytes = fs::read(&path)?;
+            if relative == "metrics.json" {
+                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                    if crate::metrics::has_observed_samples(&value) {
+                        if let Some((canonical_bytes, canonical_sha256)) =
+                            crate::metrics::canonical_artifact_bytes(&value)
+                        {
+                            artifacts.push(ArtifactRecord {
+                                path: relative,
+                                bytes: canonical_bytes,
+                                sha256: canonical_sha256,
+                                observed: Some((bytes.len() as u64, sha256_prefixed(&bytes))),
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
             artifacts.push(ArtifactRecord {
                 path: relative,
                 bytes: bytes.len() as u64,
                 sha256: sha256_prefixed(&bytes),
+                observed: None,
             });
         }
         Ok(artifacts)

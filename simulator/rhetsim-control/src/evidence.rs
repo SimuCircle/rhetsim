@@ -53,12 +53,17 @@ pub(crate) struct EvidenceCommand {
     pub(crate) ok: bool,
 }
 
-/// One artifact file with its content hash.
+/// One artifact file with its canonical content hash.
+///
+/// `observed` holds the raw file length/hash when the file also contains
+/// non-canonical data (for example observed metric samples).  The canonical
+/// fields stay in the evidence digest; raw hashes move under `observed`.
 #[derive(Clone, Debug)]
 pub(crate) struct ArtifactRecord {
     pub(crate) path: String,
     pub(crate) bytes: u64,
     pub(crate) sha256: String,
+    pub(crate) observed: Option<(u64, String)>,
 }
 
 /// Snapshot of session state handed to the evidence writer.
@@ -75,6 +80,8 @@ pub(crate) struct EvidenceInput<'a> {
     pub(crate) exit_code: i32,
     pub(crate) started_at_unix_ns: u64,
     pub(crate) ended_at_unix_ns: u64,
+    pub(crate) metrics: Option<&'a crate::metrics::MetricsBundle>,
+    pub(crate) checker: Option<&'a crate::checker::CheckerBundle>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -156,6 +163,24 @@ pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRe
         "- checker_mode: {}\n",
         input.metadata.checker_mode.as_deref().unwrap_or("-")
     ));
+    if let Some(metrics) = input.metrics {
+        out.push_str(&format!(
+            "- metrics: {} unit(s), {} descriptor(s), {} canonical sample(s), {} observed sample(s) (digest `{}`)\n",
+            metrics.unit_count(),
+            metrics.descriptor_count(),
+            metrics.canonical_sample_count(),
+            metrics.observed_sample_count(),
+            metrics.canonical_digest()
+        ));
+    }
+    if let Some(checker) = input.checker {
+        out.push_str(&format!(
+            "- checker: mode {} status **{}** violations {}\n",
+            checker.mode_name(),
+            checker.status(),
+            checker.total()
+        ));
+    }
     out.push_str(&format!("- complete: {}\n", input.complete));
     out.push_str(&format!("- replayable: {}\n", input.metadata.replayable));
     out.push_str(&format!("- state: {}\n", input.state));
@@ -211,7 +236,7 @@ pub(crate) fn evidence_json(
             })
         })
         .collect();
-    let artifacts: Vec<Value> = artifacts
+    let artifacts_json: Vec<Value> = artifacts
         .iter()
         .map(|artifact| {
             json!({
@@ -248,28 +273,61 @@ pub(crate) fn evidence_json(
             "exit_status": status,
         },
         "commands": commands,
-        "artifacts": artifacts,
+        "artifacts": artifacts_json,
     });
+    if let Some(metrics) = input.metrics {
+        document["metrics"] = json!({
+            "path": "metrics.json",
+            "digest": metrics.canonical_digest(),
+            "units": metrics.unit_count(),
+            "descriptors": metrics.descriptor_count(),
+            "canonical_samples": metrics.canonical_sample_count(),
+            "observed_samples": metrics.observed_sample_count(),
+        });
+    }
+    if let Some(checker) = input.checker {
+        document["checker"] = json!({
+            "path": "checker.json",
+            "mode": checker.mode_name(),
+            "status": checker.status(),
+            "passed": checker.passed(),
+            "violations": checker.total(),
+            "summary": checker.summary_json(),
+        });
+    }
     let digest = canonical_sha256(&document);
+    let observed_artifacts: Vec<Value> = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            artifact.observed.as_ref().map(|(bytes, sha256)| {
+                json!({
+                    "path": artifact.path,
+                    "bytes": bytes,
+                    "sha256": sha256,
+                })
+            })
+        })
+        .collect();
+    let mut observed = json!({
+        "host": {
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+        },
+        "started_at_unix_ns": input.started_at_unix_ns,
+        "ended_at_unix_ns": input.ended_at_unix_ns,
+        "elapsed_host_ns": input
+            .ended_at_unix_ns
+            .saturating_sub(input.started_at_unix_ns),
+    });
+    if !observed_artifacts.is_empty() {
+        observed["artifacts"] = Value::Array(observed_artifacts);
+    }
     let object = document
         .as_object_mut()
         .ok_or_else(|| "evidence document is not an object".to_string())?;
     object.insert("digest_alg".to_string(), json!(EVIDENCE_DIGEST_ALG));
     object.insert("digest".to_string(), json!(digest));
-    object.insert(
-        "observed".to_string(),
-        json!({
-            "host": {
-                "os": std::env::consts::OS,
-                "arch": std::env::consts::ARCH,
-            },
-            "started_at_unix_ns": input.started_at_unix_ns,
-            "ended_at_unix_ns": input.ended_at_unix_ns,
-            "elapsed_host_ns": input
-                .ended_at_unix_ns
-                .saturating_sub(input.started_at_unix_ns),
-        }),
-    );
+    object.insert("observed".to_string(), observed);
     let mut text = serde_json::to_string_pretty(&document)
         .map_err(|error| format!("serialize evidence: {error}"))?;
     text.push('\n');
@@ -318,6 +376,8 @@ mod tests {
             exit_code: 0,
             started_at_unix_ns: 100,
             ended_at_unix_ns: 200,
+            metrics: None,
+            checker: None,
         }
     }
 
@@ -344,6 +404,7 @@ mod tests {
             path: "logs/guest.log".to_string(),
             bytes: 5,
             sha256: sha256_prefixed(b"hello"),
+            observed: None,
         }];
         let text = evidence_json(&input(&metadata), &artifacts).expect("evidence JSON");
         let value: Value = serde_json::from_str(&text).expect("parse evidence");
@@ -394,6 +455,7 @@ mod tests {
             path: "logs/guest.log".to_string(),
             bytes: 5,
             sha256: sha256_prefixed(b"hello"),
+            observed: None,
         }];
         let report = report_markdown(&input(&metadata), &artifacts);
         assert!(report.starts_with("# RhetSim evidence report"));

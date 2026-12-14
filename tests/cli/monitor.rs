@@ -261,7 +261,9 @@ size = 1048576
         .stdin
         .as_mut()
         .expect("piped stdin")
-        .write_all(b"\x01cstatus\nlist\nhelp\nstop\nstatus\nrun\nlogs\nevidence\nshutdown\n")
+        .write_all(
+            b"\x01cstatus\nlist\nhelp\nmetrics\nstop\nstatus\nrun\nlogs\nevidence\nshutdown\n",
+        )
         .expect("write monitor commands");
     drop(child.stdin.take());
     let output = child.wait_with_output().expect("wait for rhetsim-cli");
@@ -295,8 +297,185 @@ size = 1048576
             "help missing {command}: {stdout}"
         );
     }
+    assert!(
+        !help.iter().any(|entry| entry["name"] == "metrics"),
+        "user help must not advertise the dev-only metrics command: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"error\":\"command requires Dev audience\""),
+        "user monitor must reject metrics: {stdout}"
+    );
     assert_eq!(by_name("logs")[0]["result"]["logs"][0], "console.log");
     assert_eq!(by_name("evidence")[0]["result"]["complete"], false);
     assert!(run_dir.join("evidence.json").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_monitor_metrics_query_writes_bundle_and_checker() {
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-cli-monitor-metrics-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let scenario = dir.join("metrics.toml");
+    std::fs::write(
+        &scenario,
+        r#"name = "metrics-query"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[units.config]
+base = 2147483648
+size = 1048576
+
+[[units]]
+id = "npu0"
+kind = "rhetsim-accel-npu"
+
+[units.config]
+base = 268435456
+"#,
+    )
+    .expect("write scenario");
+    let run_dir = dir.join("run");
+    let socket = dir.join("dev.sock");
+
+    let child = Command::new(support::rhetsim_bin())
+        .arg("run")
+        .arg(&scenario)
+        .arg("--checker")
+        .arg("warn")
+        .arg("--dev-monitor")
+        .arg(format!("unix:{}", socket.display()))
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim");
+    wait_for_socket(&socket);
+
+    let stream = UnixStream::connect(&socket).expect("connect dev monitor");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("clone dev stream"));
+    let mut writer = stream;
+
+    let metrics = call(&mut reader, &mut writer, 1, "metrics");
+    let result = &metrics["result"];
+    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["digest_alg"], "sha256");
+    assert_eq!(result["observed_samples"], 0);
+    let units = result["units"].as_array().expect("metrics units");
+    assert_eq!(units.len(), 1, "{result}");
+    let npu = &units[0];
+    assert_eq!(npu["id"], "npu0");
+    assert_eq!(npu["kind"], "rhetsim-accel-npu");
+    assert_eq!(npu["domain"], "root");
+    assert_eq!(npu["deterministic"], true);
+    assert_eq!(npu["canonical"], true);
+    assert_eq!(npu["model"], "functional");
+    assert!(npu["descriptors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|desc| desc["name"] == "total_macs"
+            && desc["unit"] == "count"
+            && desc["kind"] == "counter"));
+    assert!(npu["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|sample| sample["name"] == "total_macs" && sample["canonical"] == true));
+    assert!(result["aggregate"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["name"] == "total_macs" && entry["canonical"] == true));
+    assert!(
+        run_dir.join("metrics.json").is_file(),
+        "on-demand metrics query must write metrics.json"
+    );
+
+    let shutdown = call(&mut reader, &mut writer, 2, "shutdown");
+    assert_eq!(shutdown["result"], "destroyed");
+    let output = child.wait_with_output().expect("wait for rhetsim");
+    assert!(
+        output.status.success(),
+        "rhetsim failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let metrics_file = run_dir.join("metrics.json");
+    let metrics_text = std::fs::read_to_string(&metrics_file).expect("read metrics.json");
+    let metrics_value: Value = serde_json::from_str(&metrics_text).expect("parse metrics.json");
+    assert_eq!(
+        &metrics_value, result,
+        "on-demand result must match metrics.json"
+    );
+    let checker_text =
+        std::fs::read_to_string(run_dir.join("checker.json")).expect("read checker.json");
+    let checker: Value = serde_json::from_str(&checker_text).expect("parse checker.json");
+    assert_eq!(checker["schema_version"], 1);
+    assert_eq!(checker["mode"], "warn");
+    assert_eq!(checker["checked"], true);
+    assert_eq!(checker["passed"], true);
+    assert_eq!(checker["status"], "passed");
+    assert_eq!(checker["violations"], json!([]));
+    assert_eq!(checker["summary"]["total"], 0);
+
+    let evidence_text =
+        std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence.json");
+    let evidence: Value = serde_json::from_str(&evidence_text).expect("parse evidence.json");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["session"]["exit_status"], "ok");
+    assert_eq!(evidence["metrics"]["path"], "metrics.json");
+    assert_eq!(evidence["metrics"]["units"], 1);
+    assert_eq!(evidence["metrics"]["digest"], metrics_value["digest"]);
+    assert_eq!(evidence["metrics"]["canonical_samples"], 6);
+    assert_eq!(evidence["metrics"]["observed_samples"], 0);
+    assert_eq!(evidence["checker"]["mode"], "warn");
+    assert_eq!(evidence["checker"]["status"], "passed");
+    assert_eq!(evidence["checker"]["violations"], 0);
+
+    let artifacts = evidence["artifacts"].as_array().expect("artifacts");
+    for (path, file) in [
+        ("metrics.json", metrics_file.clone()),
+        ("checker.json", run_dir.join("checker.json")),
+        ("report.md", run_dir.join("report.md")),
+    ] {
+        let artifact = artifacts
+            .iter()
+            .find(|artifact| artifact["path"] == path)
+            .unwrap_or_else(|| panic!("missing artifact {path}"));
+        let bytes = std::fs::read(&file).expect("read artifact");
+        assert_eq!(artifact["bytes"], json!(bytes.len() as u64));
+        assert_eq!(
+            artifact["sha256"],
+            json!(rhetsim_core::digest::sha256_prefixed(&bytes))
+        );
+    }
+    let report = std::fs::read_to_string(run_dir.join("report.md")).expect("read report.md");
+    assert!(
+        report.contains(
+            "metrics: 1 unit(s), 6 descriptor(s), 6 canonical sample(s), 0 observed sample(s)"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.contains("checker: mode warn status **passed** violations 0"),
+        "{report}"
+    );
+    assert!(
+        report.contains("`metrics.json`") && report.contains("`checker.json`"),
+        "{report}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

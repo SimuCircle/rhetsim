@@ -5,6 +5,8 @@
 //! shared by quick and manifest sources, and the scheduler-backed
 //! [`SessionRuntime`] used by incremental session execution.
 
+use crate::checker::CheckerBundle;
+use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::request::ManifestSource;
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
@@ -46,6 +48,10 @@ pub struct BuiltPlatform {
     pub scopes: Vec<BuiltScope>,
     /// Active memory checker, if any.
     pub checker: Option<Arc<MemChecker>>,
+    /// Effective checker mode used to build the platform.
+    pub checker_mode: CheckerMode,
+    /// Resolved model metadata keyed by qualified unit id.
+    pub unit_models: BTreeMap<String, UnitModelInfo>,
 }
 
 /// Realize a manifest document into a runtime platform.
@@ -62,7 +68,8 @@ pub fn build_platform(
     registry: Arc<ComponentRegistry>,
     reserved_domains: &[rhetsim_component::registry::DomainPath],
 ) -> Result<BuiltPlatform, String> {
-    let mut realizer = Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
+    let catalog = Arc::new(catalog);
+    let mut realizer = Realizer::with_catalog_and_registry(Arc::clone(&catalog), registry)
         .with_clock(Clock::manual());
     if let Some(timeline) = timeline {
         realizer = realizer.with_timeline(timeline);
@@ -79,6 +86,7 @@ pub fn build_platform(
         }
     }
     .map_err(|error| error.to_string())?;
+    let unit_models = collect_unit_models(&platform, &catalog);
 
     let checker = if checker_mode == CheckerMode::Off {
         None
@@ -192,6 +200,8 @@ pub fn build_platform(
         exec_units,
         scopes,
         checker,
+        checker_mode,
+        unit_models,
     })
 }
 
@@ -345,6 +355,26 @@ impl SessionRuntime for SchedulerRuntime {
                 .map(|unit| unit.reset_requested())
                 .unwrap_or(false)
         })
+    }
+
+    fn metrics_snapshot(&self) -> Option<MetricsBundle> {
+        Some(collect_metrics(
+            &self.built.platform,
+            &self.built.unit_models,
+        ))
+    }
+
+    fn checker_snapshot(&self) -> Option<CheckerBundle> {
+        let violations = self
+            .built
+            .checker
+            .as_ref()
+            .map(|checker| checker.violations())
+            .unwrap_or_default();
+        Some(CheckerBundle::from_violations(
+            self.built.checker_mode,
+            violations,
+        ))
     }
 
     fn summary(&self) -> Option<RuntimeSummary> {

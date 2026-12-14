@@ -1,9 +1,11 @@
 //! Control plane: requests, machine providers, realization/execution and the
 //! command-driven [`Session`].
 
+pub mod checker;
 pub mod command;
 pub mod evidence;
 pub mod execute;
+pub mod metrics;
 pub mod provider;
 pub mod providers;
 pub mod request;
@@ -11,12 +13,14 @@ pub mod run_dir;
 pub mod scenario;
 pub mod session;
 
+pub use checker::CheckerBundle;
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
 pub use evidence::{
     canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
     EVIDENCE_SCHEMA_VERSION,
 };
 pub use execute::{BuiltPlatform, ExecuteError, ExecuteReport, RunOptions, SchedulerRuntime};
+pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use provider::{MachineProvider, MachineRegistry};
 pub use request::{
     InspectAction, MachineRef, ManifestSource, Overrides, Request, ResolvedSource, X86Overrides,

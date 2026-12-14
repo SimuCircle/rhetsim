@@ -4,10 +4,12 @@
 //! may be attached; each [`Session::tick`] then applies pending commands and
 //! advances the runtime by one budget while the session is running.
 
+use crate::checker::CheckerBundle;
 use crate::command::{
     Audience, CommandClass, CommandEntry, CommandError, CommandRegistry, RequestId, TypedCommand,
 };
 use crate::evidence::{EvidenceCommand as EvidenceCommandRecord, EvidenceInput, EvidenceMetadata};
+use crate::metrics::MetricsBundle;
 use crate::run_dir::RunDir;
 use serde::Serialize;
 use serde_json::Value;
@@ -131,6 +133,14 @@ pub trait SessionRuntime {
     fn summary(&self) -> Option<RuntimeSummary> {
         None
     }
+    /// Snapshot per-component metrics for evidence/control queries.
+    fn metrics_snapshot(&self) -> Option<MetricsBundle> {
+        None
+    }
+    /// Snapshot checker mode, violations and summary for evidence.
+    fn checker_snapshot(&self) -> Option<CheckerBundle> {
+        None
+    }
 }
 
 struct AppliedCommand {
@@ -162,6 +172,8 @@ pub struct Session {
     evidence_error: Option<String>,
     last_sim_ns: Option<u64>,
     console_available: bool,
+    metrics: Option<MetricsBundle>,
+    checker: Option<CheckerBundle>,
 }
 
 fn now_unix_ns() -> u64 {
@@ -196,6 +208,8 @@ impl Session {
             evidence_error: None,
             last_sim_ns: None,
             console_available: false,
+            metrics: None,
+            checker: None,
         }
     }
 
@@ -284,6 +298,51 @@ impl Session {
         self.evidence_complete
     }
 
+    /// Latest metrics snapshot captured from the runtime.
+    pub fn metrics_bundle(&self) -> Option<&MetricsBundle> {
+        self.metrics.as_ref()
+    }
+
+    /// Latest checker snapshot captured from the runtime.
+    pub fn checker_bundle(&self) -> Option<&CheckerBundle> {
+        self.checker.as_ref()
+    }
+
+    /// Whether the checker gate failed (`Fail` mode with violations).
+    pub fn checker_failed(&self) -> bool {
+        self.checker.as_ref().is_some_and(CheckerBundle::failed)
+    }
+
+    /// Human-readable checker failure description, when the gate failed.
+    pub fn checker_failure_message(&self) -> Option<String> {
+        let checker = self.checker.as_ref()?;
+        if !checker.failed() {
+            return None;
+        }
+        Some(format!(
+            "checker failed: {} violation(s) in {} mode",
+            checker.total(),
+            checker.mode_name()
+        ))
+    }
+
+    fn capture_runtime_state(&mut self) {
+        let metrics = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.metrics_snapshot());
+        let checker = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.checker_snapshot());
+        if let Some(metrics) = metrics {
+            self.metrics = Some(metrics);
+        }
+        if let Some(checker) = checker {
+            self.checker = Some(checker);
+        }
+    }
+
     /// Finalize a complete evidence bundle once. Returns `None` without a run
     /// directory.
     pub fn finalize_evidence(&mut self) -> Result<Option<PathBuf>, String> {
@@ -306,6 +365,28 @@ impl Session {
         let Some(run_dir) = self.run_dir.clone() else {
             return Ok(None);
         };
+        self.capture_runtime_state();
+        if self.checker_failed() {
+            self.exit_code = if self.exit_code == 0 {
+                1
+            } else {
+                self.exit_code
+            };
+        }
+        if let Some(metrics) = &self.metrics {
+            if let Err(error) = run_dir.write_metrics(&metrics.to_json_pretty()) {
+                let message = format!("write metrics: {error}");
+                self.evidence_error = Some(message.clone());
+                return Err(message);
+            }
+        }
+        if let Some(checker) = &self.checker {
+            if let Err(error) = run_dir.write_checker(&checker.to_json_pretty()) {
+                let message = format!("write checker: {error}");
+                self.evidence_error = Some(message.clone());
+                return Err(message);
+            }
+        }
         let commands = self
             .command_log
             .iter()
@@ -329,6 +410,8 @@ impl Session {
             exit_code: self.exit_code,
             started_at_unix_ns: self.started_at_unix_ns,
             ended_at_unix_ns,
+            metrics: self.metrics.as_ref(),
+            checker: self.checker.as_ref(),
         };
         match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {
@@ -385,6 +468,9 @@ impl Session {
         registry
             .register(EvidenceCommand)
             .expect("built-in evidence command must register");
+        registry
+            .register(MetricsCommand)
+            .expect("built-in metrics command must register");
         Self::new(registry)
     }
 
@@ -500,12 +586,16 @@ impl Session {
         }
     }
 
-    /// Shut the session down (skeleton: transitions straight to Destroyed).
+    /// Shut the session down, capturing final metrics/checker snapshots.
     pub fn shutdown(&mut self) {
         if self.state != SessionState::Destroyed {
             self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
             if let Some(runtime) = &mut self.runtime {
                 let _ = runtime.stop();
+            }
+            self.capture_runtime_state();
+            if self.checker_failed() && self.exit_code == 0 {
+                self.exit_code = 1;
             }
             self.runtime = None;
             self.state = SessionState::ShuttingDown;
@@ -970,6 +1060,58 @@ impl TypedCommand for EvidenceCommand {
             replayable,
             digest,
         })
+    }
+}
+
+struct MetricsCommand;
+
+impl TypedCommand for MetricsCommand {
+    type Args = ();
+    type Output = Value;
+
+    fn name(&self) -> &'static str {
+        "metrics"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::Dev
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        let live = session
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.metrics_snapshot());
+        if let Some(bundle) = live {
+            if let Some(run_dir) = session.run_dir().cloned() {
+                run_dir
+                    .write_metrics(&bundle.to_json_pretty())
+                    .map_err(|error| CommandError::Handler(format!("write metrics: {error}")))?;
+            }
+            let document = bundle.document().clone();
+            session.metrics = Some(bundle);
+            return Ok(document);
+        }
+        if let Some(bundle) = &session.metrics {
+            return Ok(bundle.document().clone());
+        }
+        if let Some(run_dir) = session.run_dir() {
+            let path = run_dir.metrics_path();
+            if path.is_file() {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| CommandError::Handler(format!("read metrics: {error}")))?;
+                let document: Value = serde_json::from_str(&text)
+                    .map_err(|error| CommandError::Handler(format!("parse metrics: {error}")))?;
+                return Ok(document);
+            }
+        }
+        Err(CommandError::Handler(
+            "no runtime attached and no metrics snapshot available".to_string(),
+        ))
     }
 }
 
@@ -1544,10 +1686,326 @@ mod tests {
     #[test]
     fn logs_and_evidence_need_a_run_dir() {
         let mut session = Session::with_builtins();
-        for name in ["logs", "evidence"] {
-            session.submit(Audience::User, name, Value::Null).unwrap();
+        for name in ["logs", "evidence", "metrics"] {
+            let audience = if name == "metrics" {
+                Audience::Dev
+            } else {
+                Audience::User
+            };
+            session.submit(audience, name, Value::Null).unwrap();
             let outcomes = session.drain_commands();
             assert!(matches!(outcomes[0].result, Err(CommandError::Handler(_))));
         }
+    }
+
+    struct SnapshotRuntime {
+        metrics: Option<MetricsBundle>,
+        checker: Option<CheckerBundle>,
+        now: u64,
+    }
+
+    impl SessionRuntime for SnapshotRuntime {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+            self.now += budget_ns;
+            Ok(budget_ns)
+        }
+
+        fn now_ns(&self) -> u64 {
+            self.now
+        }
+
+        fn reset_requested(&self) -> bool {
+            false
+        }
+
+        fn metrics_snapshot(&self) -> Option<MetricsBundle> {
+            self.metrics.clone()
+        }
+
+        fn checker_snapshot(&self) -> Option<CheckerBundle> {
+            self.checker.clone()
+        }
+    }
+
+    fn metric_unit(id: &str, value: u64, canonical: bool) -> crate::metrics::MetricUnitRecord {
+        crate::metrics::MetricUnitRecord {
+            id: id.to_string(),
+            kind: "rhetsim-test".to_string(),
+            domain: "root".to_string(),
+            model: Some("functional".to_string()),
+            fidelity: Some("functional".to_string()),
+            deterministic: canonical,
+            descriptors: vec![crate::metrics::MetricDescriptorRecord {
+                name: "jobs".to_string(),
+                unit: "count",
+                kind: "counter",
+                invariant: true,
+                description: "completed jobs".to_string(),
+            }],
+            samples: vec![crate::metrics::MetricSampleRecord {
+                name: "jobs".to_string(),
+                value,
+                canonical,
+            }],
+        }
+    }
+
+    fn violation(rule: &'static str) -> rhetsim_core::checker::Violation {
+        rhetsim_core::checker::Violation {
+            rule,
+            addr: 0x3000,
+            size: rhetsim_core::mem::MemAccessSize::U32,
+            kind: rhetsim_core::mem::MemAccessKind::Read,
+            initiator: 1,
+            detail: "unmapped access".to_string(),
+        }
+    }
+
+    fn finalized_evidence(
+        temp: &TempPath,
+        runtime: SnapshotRuntime,
+        checker_mode: Option<&str>,
+    ) -> (RunDir, Value, Session) {
+        let mut session = Session::with_builtins();
+        session.set_label("observable manifest");
+        let mut metadata = test_metadata();
+        metadata.checker_mode = checker_mode.map(str::to_string);
+        session.set_evidence_metadata(metadata);
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        session.attach_runtime(Box::new(runtime));
+        session.run();
+        session.tick(10).unwrap();
+        session.shutdown();
+        session.finalize_evidence().unwrap();
+        let evidence: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap())
+                .unwrap();
+        (run_dir, evidence, session)
+    }
+
+    #[test]
+    fn evidence_bundle_writes_metrics_and_checker_artifacts() {
+        let temp = TempPath::new("metrics-checker");
+        let metrics = MetricsBundle::from_units(vec![metric_unit("npu0", 4, true)]);
+        let checker = CheckerBundle::from_violations(
+            rhetsim_core::checker::CheckerMode::Warn,
+            vec![violation("misaligned")],
+        );
+        let (run_dir, evidence, _session) = finalized_evidence(
+            &temp,
+            SnapshotRuntime {
+                metrics: Some(metrics.clone()),
+                checker: Some(checker),
+                now: 0,
+            },
+            Some("warn"),
+        );
+
+        let metrics_text = std::fs::read_to_string(run_dir.metrics_path()).unwrap();
+        let metrics_value: Value = serde_json::from_str(&metrics_text).unwrap();
+        assert_eq!(metrics_value["units"][0]["id"], json!("npu0"));
+        assert_eq!(metrics_value["units"][0]["samples"][0]["value"], json!(4));
+        assert_eq!(metrics_value["digest"], json!(metrics.canonical_digest()));
+        let checker_value: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.checker_path()).unwrap())
+                .unwrap();
+        assert_eq!(checker_value["mode"], json!("warn"));
+        assert_eq!(checker_value["status"], json!("passed"));
+        assert_eq!(checker_value["summary"]["total"], json!(1));
+
+        assert_eq!(evidence["complete"], json!(true));
+        assert_eq!(evidence["session"]["exit_status"], json!("ok"));
+        assert_eq!(evidence["metrics"]["path"], json!("metrics.json"));
+        assert_eq!(
+            evidence["metrics"]["digest"],
+            json!(metrics.canonical_digest())
+        );
+        assert_eq!(evidence["metrics"]["units"], json!(1));
+        assert_eq!(evidence["metrics"]["canonical_samples"], json!(1));
+        assert_eq!(evidence["checker"]["mode"], json!("warn"));
+        assert_eq!(evidence["checker"]["status"], json!("passed"));
+        assert_eq!(evidence["checker"]["violations"], json!(1));
+
+        let artifacts = evidence["artifacts"].as_array().unwrap();
+        for (path, file) in [
+            ("metrics.json", run_dir.metrics_path()),
+            ("checker.json", run_dir.checker_path()),
+            ("report.md", run_dir.report_path()),
+        ] {
+            let artifact = artifacts
+                .iter()
+                .find(|artifact| artifact["path"] == path)
+                .unwrap_or_else(|| panic!("missing artifact {path}"));
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(artifact["bytes"], json!(bytes.len() as u64));
+            assert_eq!(
+                artifact["sha256"],
+                json!(rhetsim_core::digest::sha256_prefixed(&bytes))
+            );
+        }
+        let report = std::fs::read_to_string(run_dir.report_path()).unwrap();
+        assert!(report.contains("metrics: 1 unit(s)"), "{report}");
+        assert!(
+            report.contains("checker: mode warn status **passed** violations 1"),
+            "{report}"
+        );
+        assert!(report.contains("`metrics.json`"), "{report}");
+        assert!(report.contains("`checker.json`"), "{report}");
+        let digest = evidence["digest"].as_str().unwrap();
+        let mut body = evidence.clone();
+        let object = body.as_object_mut().unwrap();
+        object.remove("digest");
+        object.remove("digest_alg");
+        object.remove("observed");
+        assert_eq!(digest, crate::evidence::canonical_sha256(&body));
+    }
+
+    #[test]
+    fn fail_checker_violation_fails_the_evidence_gate() {
+        let temp = TempPath::new("checker-fail");
+        let checker = CheckerBundle::from_violations(
+            rhetsim_core::checker::CheckerMode::Fail,
+            vec![violation("unmapped")],
+        );
+        let (run_dir, evidence, session) = finalized_evidence(
+            &temp,
+            SnapshotRuntime {
+                metrics: Some(MetricsBundle::empty()),
+                checker: Some(checker),
+                now: 0,
+            },
+            Some("fail"),
+        );
+        assert!(session.checker_failed());
+        assert!(session
+            .checker_failure_message()
+            .unwrap()
+            .contains("checker failed"));
+        assert_eq!(evidence["complete"], json!(true));
+        assert_eq!(evidence["session"]["exit_code"], json!(1));
+        assert_eq!(evidence["session"]["exit_status"], json!("failed"));
+        assert_eq!(evidence["checker"]["mode"], json!("fail"));
+        assert_eq!(evidence["checker"]["status"], json!("failed"));
+        assert_eq!(evidence["checker"]["passed"], json!(false));
+        let checker_value: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.checker_path()).unwrap())
+                .unwrap();
+        assert_eq!(checker_value["status"], json!("failed"));
+        assert_eq!(checker_value["violations"][0]["rule"], json!("unmapped"));
+    }
+
+    #[test]
+    fn metrics_command_is_dev_only_and_caches_snapshot() {
+        let temp = TempPath::new("metrics-command");
+        let metrics = MetricsBundle::from_units(vec![metric_unit("npu0", 7, true)]);
+        let mut session = Session::with_builtins();
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        session.attach_runtime(Box::new(SnapshotRuntime {
+            metrics: Some(metrics.clone()),
+            checker: None,
+            now: 0,
+        }));
+        session.run();
+        assert!(matches!(
+            session.submit(Audience::User, "metrics", Value::Null),
+            Err(CommandError::AudienceDenied {
+                required: Audience::Dev
+            })
+        ));
+        session.submit(Audience::User, "help", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        let names: Vec<String> = outcomes[0].result.as_ref().unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_string))
+            .collect();
+        assert!(!names.contains(&"metrics".to_string()));
+        session.submit(Audience::Dev, "help", Value::Null).unwrap();
+        let outcomes = session.drain_commands();
+        let names: Vec<String> = outcomes[0].result.as_ref().unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str().map(str::to_string))
+            .collect();
+        assert!(names.contains(&"metrics".to_string()));
+        session
+            .submit(Audience::Dev, "metrics", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(outcomes[0].result.as_ref().unwrap(), metrics.document());
+        assert!(run_dir.metrics_path().is_file());
+        session.shutdown();
+        session
+            .submit(Audience::Dev, "metrics", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(outcomes[0].result.as_ref().unwrap(), metrics.document());
+    }
+
+    #[test]
+    fn observed_metric_values_do_not_change_evidence_digest() {
+        let temp_a = TempPath::new("observed-a");
+        let temp_b = TempPath::new("observed-b");
+        let bundle_a = MetricsBundle::from_units(vec![
+            metric_unit("npu0", 2, true),
+            metric_unit("host0", 10, false),
+        ]);
+        let bundle_b = MetricsBundle::from_units(vec![
+            metric_unit("npu0", 2, true),
+            metric_unit("host0", 999, false),
+        ]);
+        let (run_dir_a, evidence_a, _) = finalized_evidence(
+            &temp_a,
+            SnapshotRuntime {
+                metrics: Some(bundle_a.clone()),
+                checker: Some(CheckerBundle::off()),
+                now: 0,
+            },
+            Some("off"),
+        );
+        let (_run_dir_b, evidence_b, _) = finalized_evidence(
+            &temp_b,
+            SnapshotRuntime {
+                metrics: Some(bundle_b),
+                checker: Some(CheckerBundle::off()),
+                now: 0,
+            },
+            Some("off"),
+        );
+        assert_eq!(evidence_a["digest"], evidence_b["digest"]);
+        let metrics_artifact = evidence_a["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["path"] == "metrics.json")
+            .unwrap();
+        assert_eq!(
+            metrics_artifact["sha256"],
+            json!(bundle_a.canonical_digest())
+        );
+        let raw = std::fs::read(run_dir_a.metrics_path()).unwrap();
+        let observed_artifact = evidence_a["observed"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["path"] == "metrics.json")
+            .unwrap();
+        assert_eq!(observed_artifact["bytes"], json!(raw.len() as u64));
+        assert_eq!(
+            observed_artifact["sha256"],
+            json!(rhetsim_core::digest::sha256_prefixed(&raw))
+        );
     }
 }
