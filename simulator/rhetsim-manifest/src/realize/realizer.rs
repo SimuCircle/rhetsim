@@ -6,11 +6,11 @@
 //! registered by the composition root (the CLI), so this crate stays free of
 //! component dependencies.
 
-use crate::plans::boundary_plan::{BoundarySet, BoundaryViewBinding};
 use crate::compat::catalog_from_registry;
 use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use crate::expander::Expander;
 use crate::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, PcieEndpointDesc, UnitDesc};
+use crate::plans::boundary_plan::{BoundarySet, BoundaryViewBinding};
 use crate::plans::power_plan::build_power_manager;
 use crate::scope_plan::{plan_scopes, ScopePlan};
 use crate::validator::Validator;

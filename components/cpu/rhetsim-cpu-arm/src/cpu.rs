@@ -1,17 +1,17 @@
 //! AArch64 CPU — core integer interpreter
 
 use crate::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
+use crate::frontend::sysreg::{
+    SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1,
+    SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
+};
+use crate::frontend::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_intc_gicv3::Gicv3;
-use crate::frontend::sysreg::{
-    SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1,
-    SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
-};
-use crate::frontend::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
 use std::sync::Arc;
 
 enum MemBackend {

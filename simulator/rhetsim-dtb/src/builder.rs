@@ -5,9 +5,9 @@
 //! PLIC and the 16550 UART. Addresses and sizes come from the manifest's
 //! memory map so the generated tree cannot drift from the simulated hardware.
 
+use rhetsim_cpu_profile::RiscvCpuType;
 use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_manifest::manifest::{BusDesc, Manifest, UnitDesc};
-use rhetsim_cpu_profile::RiscvCpuType;
 use std::path::Path;
 use thiserror::Error;
 
