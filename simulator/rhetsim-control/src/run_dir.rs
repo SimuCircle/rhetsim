@@ -5,7 +5,7 @@
 //! ```text
 //! <run-dir>/
 //! ├── evidence.json    # schema v1 + canonical SHA-256 digest + observed data
-//! ├── timeline.jsonl   # written by timeline integration (A6.3)
+//! ├── timeline.jsonl   # canonical + observed events (A6.3)
 //! ├── metrics.json     # written by metrics integration (A6.2)
 //! ├── checker.json     # written by checker integration (A6.2)
 //! ├── logs/            # guest/backend logs
@@ -116,6 +116,14 @@ impl RunDir {
         Ok(path)
     }
 
+    /// Atomically write `timeline.jsonl`.
+    pub(crate) fn write_timeline(&self, text: &str) -> io::Result<PathBuf> {
+        self.ensure()?;
+        let path = self.timeline_path();
+        write_atomic(&path, text.as_bytes())?;
+        Ok(path)
+    }
+
     /// Write the deterministic report and evidence bundle atomically.
     pub(crate) fn write_evidence_bundle(&self, input: &EvidenceInput<'_>) -> io::Result<PathBuf> {
         self.ensure()?;
@@ -170,6 +178,19 @@ impl RunDir {
                 .to_string_lossy()
                 .replace('\\', "/");
             let bytes = fs::read(&path)?;
+            if relative == "timeline.jsonl" {
+                if let Some((canonical_bytes, canonical_sha256)) =
+                    canonical_timeline_artifact(&bytes)
+                {
+                    artifacts.push(ArtifactRecord {
+                        path: relative,
+                        bytes: canonical_bytes,
+                        sha256: canonical_sha256,
+                        observed: Some((bytes.len() as u64, sha256_prefixed(&bytes))),
+                    });
+                    continue;
+                }
+            }
             if relative == "metrics.json" {
                 if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
                     if crate::metrics::has_observed_samples(&value) {
@@ -196,6 +217,35 @@ impl RunDir {
         }
         Ok(artifacts)
     }
+}
+
+fn canonical_timeline_artifact(bytes: &[u8]) -> Option<(u64, String)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    let header: Value = serde_json::from_str(lines.next()?).ok()?;
+    let seed = header.get("seed")?.as_u64()?;
+    let mut material = format!("seed={seed}\n");
+    let mut observed = false;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(line).ok()?;
+        if value
+            .get("observed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            observed = true;
+            continue;
+        }
+        material.push_str(line);
+        material.push('\n');
+    }
+    if !observed {
+        return None;
+    }
+    Some((material.len() as u64, sha256_prefixed(material.as_bytes())))
 }
 
 fn collect_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {

@@ -66,6 +66,19 @@ pub(crate) struct ArtifactRecord {
     pub(crate) observed: Option<(u64, String)>,
 }
 
+/// Canonical timeline summary embedded in evidence.
+#[derive(Clone, Debug)]
+pub struct TimelineEvidence {
+    /// Total recorded events (canonical + observed).
+    pub events: usize,
+    /// Canonical event count.
+    pub canonical: usize,
+    /// Observed event count.
+    pub observed: usize,
+    /// SHA-256 digest over canonical events (`sha256:<hex>`).
+    pub digest: String,
+}
+
 /// Snapshot of session state handed to the evidence writer.
 pub(crate) struct EvidenceInput<'a> {
     pub(crate) label: &'a str,
@@ -82,6 +95,7 @@ pub(crate) struct EvidenceInput<'a> {
     pub(crate) ended_at_unix_ns: u64,
     pub(crate) metrics: Option<&'a crate::metrics::MetricsBundle>,
     pub(crate) checker: Option<&'a crate::checker::CheckerBundle>,
+    pub(crate) timeline: Option<&'a TimelineEvidence>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -179,6 +193,12 @@ pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRe
             checker.mode_name(),
             checker.status(),
             checker.total()
+        ));
+    }
+    if let Some(timeline) = input.timeline {
+        out.push_str(&format!(
+            "- timeline: {} event(s) ({} canonical, {} observed) (digest `{}`)\n",
+            timeline.events, timeline.canonical, timeline.observed, timeline.digest
         ));
     }
     out.push_str(&format!("- complete: {}\n", input.complete));
@@ -295,6 +315,15 @@ pub(crate) fn evidence_json(
             "summary": checker.summary_json(),
         });
     }
+    if let Some(timeline) = input.timeline {
+        document["timeline"] = json!({
+            "path": "timeline.jsonl",
+            "digest": timeline.digest,
+            "events": timeline.events,
+            "canonical": timeline.canonical,
+            "observed": timeline.observed,
+        });
+    }
     let digest = canonical_sha256(&document);
     let observed_artifacts: Vec<Value> = artifacts
         .iter()
@@ -378,6 +407,7 @@ mod tests {
             ended_at_unix_ns: 200,
             metrics: None,
             checker: None,
+            timeline: None,
         }
     }
 

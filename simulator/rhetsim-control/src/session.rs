@@ -8,9 +8,12 @@ use crate::checker::CheckerBundle;
 use crate::command::{
     Audience, CommandClass, CommandEntry, CommandError, CommandRegistry, RequestId, TypedCommand,
 };
-use crate::evidence::{EvidenceCommand as EvidenceCommandRecord, EvidenceInput, EvidenceMetadata};
+use crate::evidence::{
+    EvidenceCommand as EvidenceCommandRecord, EvidenceInput, EvidenceMetadata, TimelineEvidence,
+};
 use crate::metrics::MetricsBundle;
 use crate::run_dir::RunDir;
+use rhetsim_core::time::{ClockDomain, EventId, Timeline, TimelineHandle};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -149,6 +152,12 @@ struct AppliedCommand {
     ok: bool,
 }
 
+#[derive(Clone)]
+struct ActiveCorrelation {
+    id: String,
+    parent: Option<EventId>,
+}
+
 /// Session owning the command queue and lifecycle state.
 pub struct Session {
     state: SessionState,
@@ -174,6 +183,11 @@ pub struct Session {
     console_available: bool,
     metrics: Option<MetricsBundle>,
     checker: Option<CheckerBundle>,
+    timeline: TimelineHandle,
+    active_correlation: Option<ActiveCorrelation>,
+    timeline_checker_recorded: bool,
+    timeline_metrics_recorded: bool,
+    timeline_explicit: bool,
 }
 
 fn now_unix_ns() -> u64 {
@@ -210,7 +224,23 @@ impl Session {
             console_available: false,
             metrics: None,
             checker: None,
+            timeline: Timeline::handle(0),
+            active_correlation: None,
+            timeline_checker_recorded: false,
+            timeline_metrics_recorded: false,
+            timeline_explicit: false,
         }
+    }
+
+    /// Share a timeline handle with the runtime and evidence bundle.
+    pub fn attach_timeline(&mut self, timeline: TimelineHandle) {
+        self.timeline = timeline;
+        self.timeline_explicit = true;
+    }
+
+    /// The session's timeline handle.
+    pub fn timeline_handle(&self) -> TimelineHandle {
+        Arc::clone(&self.timeline)
     }
 
     /// Attach a realized runtime.
@@ -254,6 +284,11 @@ impl Session {
     /// Set the evidence metadata (manifest digest, source, backend, seed,
     /// checker mode, replayability, pins and env).
     pub fn set_evidence_metadata(&mut self, metadata: EvidenceMetadata) {
+        if !self.timeline_explicit {
+            if let Ok(mut timeline) = self.timeline.lock() {
+                timeline.set_seed(metadata.seed);
+            }
+        }
         self.metadata = metadata;
     }
 
@@ -275,6 +310,8 @@ impl Session {
         self.evidence_written = false;
         self.evidence_complete = false;
         self.evidence_error = None;
+        self.timeline_checker_recorded = false;
+        self.timeline_metrics_recorded = false;
         Ok(())
     }
 
@@ -343,6 +380,131 @@ impl Session {
         }
     }
 
+    /// Record a canonical timeline event at the current step/simulated time.
+    pub fn record_event(&mut self, kind: &str, detail: impl Into<String>) -> Option<EventId> {
+        self.record_with_active(kind, detail.into())
+    }
+
+    /// Record a canonical timeline event with an explicit correlation id.
+    pub fn record_event_correlated(
+        &mut self,
+        kind: &str,
+        correlation_id: &str,
+        detail: impl Into<String>,
+    ) -> Option<EventId> {
+        self.record_timeline_event_inner(kind, Some(correlation_id), None, detail.into())
+    }
+
+    fn record_timeline_event_inner(
+        &self,
+        kind: &str,
+        correlation_id: Option<&str>,
+        cause: Option<EventId>,
+        detail: String,
+    ) -> Option<EventId> {
+        let time_ns = self.now_ns().or(self.last_sim_ns).unwrap_or(0);
+        let step = self.step;
+        let mut timeline = self.timeline.lock().ok()?;
+        timeline.set_step(step);
+        match (cause, correlation_id) {
+            (Some(cause), Some(correlation_id)) => timeline
+                .record_caused_correlated(
+                    cause,
+                    time_ns,
+                    ClockDomain::Sim,
+                    kind,
+                    correlation_id,
+                    detail,
+                )
+                .ok(),
+            (Some(cause), None) => timeline
+                .record_caused(cause, time_ns, ClockDomain::Sim, kind, detail)
+                .ok(),
+            (None, Some(correlation_id)) => Some(timeline.record_correlated(
+                time_ns,
+                ClockDomain::Sim,
+                kind,
+                correlation_id,
+                detail,
+            )),
+            (None, None) => Some(timeline.record(time_ns, ClockDomain::Sim, kind, detail)),
+        }
+    }
+
+    fn record_with_active(&mut self, kind: &str, detail: String) -> Option<EventId> {
+        let active = self.active_correlation.clone();
+        match active {
+            Some(active) => {
+                self.record_timeline_event_inner(kind, Some(&active.id), active.parent, detail)
+            }
+            None => self.record_timeline_event_inner(kind, None, None, detail),
+        }
+    }
+
+    fn record_observability_timeline(&mut self) {
+        if !self.timeline_checker_recorded {
+            if let Some(checker) = self.checker.clone() {
+                self.record_event_correlated(
+                    "checker.result",
+                    "checker",
+                    format!(
+                        "mode={} status={} violations={}",
+                        checker.mode_name(),
+                        checker.status(),
+                        checker.total()
+                    ),
+                );
+                for (rule, count) in checker.summary().by_rule.iter() {
+                    self.record_event_correlated(
+                        "checker.rule",
+                        "checker",
+                        format!("rule={rule} count={count}"),
+                    );
+                }
+                self.timeline_checker_recorded = true;
+            }
+        }
+        if !self.timeline_metrics_recorded {
+            if let Some(metrics) = self.metrics.clone() {
+                self.record_event_correlated(
+                    "metrics.snapshot",
+                    "metrics",
+                    format!(
+                        "digest={} units={} canonical_samples={} observed_samples={}",
+                        metrics.canonical_digest(),
+                        metrics.unit_count(),
+                        metrics.canonical_sample_count(),
+                        metrics.observed_sample_count()
+                    ),
+                );
+                self.timeline_metrics_recorded = true;
+            }
+        }
+    }
+
+    fn write_timeline_bundle(&self, run_dir: &RunDir) -> Result<TimelineEvidence, String> {
+        let (text, summary, digest) = {
+            let timeline = self
+                .timeline
+                .lock()
+                .map_err(|_| "timeline lock poisoned".to_string())?;
+            (
+                timeline.to_jsonl(),
+                timeline.summary(),
+                timeline.canonical_sha256(),
+            )
+        };
+        run_dir
+            .write_timeline(&text)
+            .map_err(|error| format!("write timeline: {error}"))?;
+        Ok(TimelineEvidence {
+            events: summary.events,
+            canonical: summary.canonical,
+            observed: summary.observed,
+            digest,
+        })
+    }
+
     /// Finalize a complete evidence bundle once. Returns `None` without a run
     /// directory.
     pub fn finalize_evidence(&mut self) -> Result<Option<PathBuf>, String> {
@@ -373,6 +535,7 @@ impl Session {
                 self.exit_code
             };
         }
+        self.record_observability_timeline();
         if let Some(metrics) = &self.metrics {
             if let Err(error) = run_dir.write_metrics(&metrics.to_json_pretty()) {
                 let message = format!("write metrics: {error}");
@@ -387,6 +550,13 @@ impl Session {
                 return Err(message);
             }
         }
+        let timeline = match self.write_timeline_bundle(&run_dir) {
+            Ok(timeline) => timeline,
+            Err(message) => {
+                self.evidence_error = Some(message.clone());
+                return Err(message);
+            }
+        };
         let commands = self
             .command_log
             .iter()
@@ -412,6 +582,7 @@ impl Session {
             ended_at_unix_ns,
             metrics: self.metrics.as_ref(),
             checker: self.checker.as_ref(),
+            timeline: Some(&timeline),
         };
         match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {
@@ -471,6 +642,9 @@ impl Session {
         registry
             .register(MetricsCommand)
             .expect("built-in metrics command must register");
+        registry
+            .register(TimelineCommand)
+            .expect("built-in timeline command must register");
         Self::new(registry)
     }
 
@@ -521,9 +695,16 @@ impl Session {
         Ok(id)
     }
 
+    fn set_timeline_step(&self) {
+        if let Ok(mut timeline) = self.timeline.lock() {
+            timeline.set_step(self.step);
+        }
+    }
+
     /// Advance one step and apply all queued commands in order.
     pub fn advance_step(&mut self) -> Vec<CommandOutcome> {
         self.step += 1;
+        self.set_timeline_step();
         self.drain_commands()
     }
 
@@ -531,6 +712,7 @@ impl Session {
     /// one runtime budget if the session is still running.
     pub fn tick(&mut self, budget_ns: u64) -> Result<Vec<CommandOutcome>, String> {
         self.step += 1;
+        self.set_timeline_step();
         let outcomes = self.drain_commands();
         if self.state == SessionState::Running {
             if let Some(runtime) = &mut self.runtime {
@@ -573,6 +755,7 @@ impl Session {
                 let _ = runtime.stop();
             }
             self.state = SessionState::Stopped;
+            self.record_with_active("session.state", "state=stopped".to_string());
         }
     }
 
@@ -583,6 +766,7 @@ impl Session {
                 let _ = runtime.start();
             }
             self.state = SessionState::Running;
+            self.record_with_active("session.state", "state=running".to_string());
         }
     }
 
@@ -600,12 +784,51 @@ impl Session {
             self.runtime = None;
             self.state = SessionState::ShuttingDown;
             self.state = SessionState::Destroyed;
+            let exit_code = self.exit_code;
+            self.record_with_active(
+                "session.state",
+                format!("state=destroyed exit_code={exit_code}"),
+            );
         }
     }
 
     fn apply(&mut self, pending: PendingCommand) -> CommandOutcome {
+        let correlation_id = format!("cmd-{}", pending.id.0);
+        let command_event = self.record_timeline_event_inner(
+            "control.command",
+            Some(&correlation_id),
+            None,
+            format!(
+                "request_id={} name={} audience={}",
+                pending.id.0,
+                pending.name,
+                audience_name(pending.channel)
+            ),
+        );
+        self.active_correlation = Some(ActiveCorrelation {
+            id: correlation_id.clone(),
+            parent: command_event,
+        });
         let result = self.execute_pending(&pending);
+        self.active_correlation = None;
         let ok = result.is_ok();
+        let detail = match &result {
+            Ok(_) => format!("request_id={} name={} ok=true", pending.id.0, pending.name),
+            Err(error) => format!(
+                "request_id={} name={} ok=false error={error}",
+                pending.id.0, pending.name
+            ),
+        };
+        self.record_timeline_event_inner(
+            if ok {
+                "control.completed"
+            } else {
+                "control.failed"
+            },
+            Some(&correlation_id),
+            command_event,
+            detail,
+        );
         self.command_count += 1;
         self.command_log.push_back(AppliedCommand {
             request_id: pending.id,
@@ -1112,6 +1335,69 @@ impl TypedCommand for MetricsCommand {
         Err(CommandError::Handler(
             "no runtime attached and no metrics snapshot available".to_string(),
         ))
+    }
+}
+
+struct TimelineCommand;
+
+impl TypedCommand for TimelineCommand {
+    type Args = ();
+    type Output = Value;
+
+    fn name(&self) -> &'static str {
+        "timeline"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::Dev
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        let path = session
+            .run_dir()
+            .map(|run_dir| run_dir.timeline_path().display().to_string());
+        let timeline = session
+            .timeline
+            .lock()
+            .map_err(|_| CommandError::Handler("timeline lock poisoned".to_string()))?;
+        let summary = timeline.summary();
+        let events: Vec<Value> = timeline
+            .events_in_order()
+            .into_iter()
+            .map(|event| {
+                serde_json::json!({
+                    "id": event.id,
+                    "seq": event.id,
+                    "step": event.step,
+                    "time_ns": event.time_ns,
+                    "domain_time_ns": event.domain_time_ns,
+                    "domain": event.domain.name(),
+                    "kind": event.kind,
+                    "cause": event.cause,
+                    "parent_id": event.cause,
+                    "correlation_id": event.correlation_id,
+                    "observed": event.observed,
+                    "detail": event.detail,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "schema_version": 1,
+            "path": path,
+            "seed": timeline.seed(),
+            "digest_alg": "sha256",
+            "digest": timeline.canonical_sha256(),
+            "summary": {
+                "events": summary.events,
+                "canonical": summary.canonical,
+                "observed": summary.observed,
+            },
+            "events": events,
+        }))
     }
 }
 
@@ -2007,5 +2293,252 @@ mod tests {
             observed_artifact["sha256"],
             json!(rhetsim_core::digest::sha256_prefixed(&raw))
         );
+    }
+
+    fn read_timeline(run_dir: &RunDir) -> (Value, Vec<Value>) {
+        let text = std::fs::read_to_string(run_dir.timeline_path()).expect("read timeline");
+        let mut lines = text.lines();
+        let header: Value = serde_json::from_str(lines.next().expect("header")).unwrap();
+        let events = lines
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("timeline event"))
+            .collect();
+        (header, events)
+    }
+
+    #[test]
+    fn timeline_bundle_records_lifecycle_and_control_correlation() {
+        let temp = TempPath::new("timeline-bundle");
+        let mut session = Session::with_builtins();
+        session.set_label("timeline manifest");
+        session.set_evidence_metadata(test_metadata());
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        session.attach_runtime(Box::new(SnapshotRuntime {
+            metrics: Some(MetricsBundle::empty()),
+            checker: Some(CheckerBundle::off()),
+            now: 0,
+        }));
+        session.run();
+        session.tick(10).unwrap();
+        session.submit(Audience::User, "stop", Value::Null).unwrap();
+        session.tick(10).unwrap();
+        session.submit(Audience::User, "run", Value::Null).unwrap();
+        session.tick(10).unwrap();
+        session
+            .submit(Audience::User, "shutdown", Value::Null)
+            .unwrap();
+        session.tick(10).unwrap();
+        assert_eq!(session.state(), SessionState::Destroyed);
+        assert!(session.evidence_complete());
+
+        let (header, events) = read_timeline(&run_dir);
+        assert_eq!(header["schema_version"], json!(1));
+        assert_eq!(header["seed"], json!(9));
+        let digest = header["canonical_digest"].as_str().unwrap();
+        assert!(digest.starts_with("sha256:"));
+        let mut previous = (0u64, 0u64);
+        for event in &events {
+            let step = event["step"].as_u64().unwrap();
+            let seq = event["seq"].as_u64().unwrap();
+            assert!((step, seq) >= previous, "timeline not sorted: {events:?}");
+            previous = (step, seq);
+            assert!(event.get("domain").is_some());
+            assert!(event.get("kind").is_some());
+            assert!(event.get("correlation_id").is_some());
+            assert!(event.get("parent_id").is_some());
+        }
+
+        let command = events
+            .iter()
+            .find(|event| {
+                event["kind"] == json!("control.command")
+                    && event["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("name=stop"))
+            })
+            .expect("stop control.command event");
+        assert_eq!(command["correlation_id"], json!("cmd-0"));
+        let command_id = command["id"].as_u64().unwrap();
+        let state = events
+            .iter()
+            .find(|event| {
+                event["kind"] == json!("session.state")
+                    && event["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("state=stopped"))
+            })
+            .expect("stopped session.state event");
+        assert_eq!(state["correlation_id"], json!("cmd-0"));
+        assert_eq!(state["parent_id"], json!(command_id));
+        let completed = events
+            .iter()
+            .find(|event| {
+                event["kind"] == json!("control.completed")
+                    && event["correlation_id"] == json!("cmd-0")
+            })
+            .expect("stop control.completed event");
+        assert_eq!(completed["parent_id"], json!(command_id));
+        assert!(events.iter().any(|event| {
+            event["kind"] == json!("checker.result") && event["correlation_id"] == json!("checker")
+        }));
+        assert!(events.iter().any(|event| {
+            event["kind"] == json!("metrics.snapshot")
+                && event["correlation_id"] == json!("metrics")
+        }));
+
+        let evidence: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap())
+                .unwrap();
+        assert_eq!(evidence["timeline"]["path"], json!("timeline.jsonl"));
+        assert_eq!(evidence["timeline"]["digest"], json!(digest));
+        assert_eq!(evidence["timeline"]["events"], json!(events.len()));
+        assert_eq!(evidence["timeline"]["canonical"], json!(events.len()));
+        assert_eq!(evidence["timeline"]["observed"], json!(0));
+        let timeline_file = std::fs::read(run_dir.timeline_path()).unwrap();
+        let artifact = evidence["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["path"] == json!("timeline.jsonl"))
+            .expect("timeline artifact");
+        assert_eq!(artifact["bytes"], json!(timeline_file.len() as u64));
+        assert_eq!(
+            artifact["sha256"],
+            json!(rhetsim_core::digest::sha256_prefixed(&timeline_file))
+        );
+        let report = std::fs::read_to_string(run_dir.report_path()).unwrap();
+        assert!(
+            report.contains(&format!("timeline: {} event(s)", events.len())),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn observed_timeline_events_are_excluded_from_evidence_digest() {
+        let run = |temp: &TempPath, detail: &str| {
+            let mut session = Session::with_builtins();
+            session.set_label("timeline observed");
+            session.set_evidence_metadata(test_metadata());
+            let run_dir = RunDir::new(temp.path().join("session"));
+            session.set_run_dir(run_dir.clone()).unwrap();
+            session.attach_runtime(Box::new(SnapshotRuntime {
+                metrics: Some(MetricsBundle::empty()),
+                checker: Some(CheckerBundle::off()),
+                now: 0,
+            }));
+            session.run();
+            session.tick(10).unwrap();
+            {
+                let handle = session.timeline_handle();
+                let mut timeline = handle.lock().unwrap();
+                let time_ns = timeline.last_time_ns().saturating_add(1);
+                timeline.record_observed(
+                    time_ns,
+                    rhetsim_core::time::ClockDomain::Host,
+                    "host.sample",
+                    detail,
+                );
+            }
+            session.shutdown();
+            session.finalize_evidence().unwrap();
+            let evidence: Value =
+                serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap())
+                    .unwrap();
+            (run_dir, evidence)
+        };
+        let temp_a = TempPath::new("timeline-observed-a");
+        let temp_b = TempPath::new("timeline-observed-b");
+        let (run_dir_a, evidence_a) = run(&temp_a, "host=1");
+        let (_run_dir_b, evidence_b) = run(&temp_b, "host=2");
+        assert_eq!(evidence_a["digest"], evidence_b["digest"]);
+        assert_eq!(
+            evidence_a["timeline"]["digest"],
+            evidence_b["timeline"]["digest"]
+        );
+        assert_eq!(evidence_a["timeline"]["observed"], json!(1));
+        let raw_a = std::fs::read(run_dir_a.timeline_path()).unwrap();
+        let raw_b = std::fs::read(temp_b.path().join("session/timeline.jsonl")).unwrap();
+        assert_ne!(raw_a, raw_b);
+        let artifact = evidence_a["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["path"] == json!("timeline.jsonl"))
+            .unwrap();
+        assert_eq!(artifact["sha256"], evidence_a["timeline"]["digest"]);
+        let observed_artifact = evidence_a["observed"]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["path"] == json!("timeline.jsonl"))
+            .unwrap();
+        assert_eq!(observed_artifact["bytes"], json!(raw_a.len() as u64));
+        assert_eq!(
+            observed_artifact["sha256"],
+            json!(rhetsim_core::digest::sha256_prefixed(&raw_a))
+        );
+        let timeline_text = String::from_utf8(raw_a).unwrap();
+        assert!(timeline_text.contains("\"observed\":true"));
+        assert!(timeline_text.contains("\"domain\":\"host\""));
+    }
+
+    #[test]
+    fn timeline_command_is_dev_only_and_reports_events() {
+        let mut session = Session::with_builtins();
+        let handle = rhetsim_core::time::Timeline::handle(5);
+        {
+            let mut timeline = handle.lock().unwrap();
+            timeline.set_step(2);
+            timeline.record_correlated(
+                10,
+                rhetsim_core::time::ClockDomain::Sim,
+                "control.command",
+                "cmd-7",
+                "name=status",
+            );
+            timeline.record_observed(
+                15,
+                rhetsim_core::time::ClockDomain::Host,
+                "host.sample",
+                "host=1",
+            );
+        }
+        session.attach_timeline(handle.clone());
+        session.run();
+        assert!(matches!(
+            session.submit(Audience::User, "timeline", Value::Null),
+            Err(CommandError::AudienceDenied {
+                required: Audience::Dev
+            })
+        ));
+        session
+            .submit(Audience::Dev, "timeline", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        let result = outcomes[0].result.as_ref().unwrap();
+        assert_eq!(result["schema_version"], json!(1));
+        assert_eq!(result["seed"], json!(5));
+        assert_eq!(result["digest_alg"], json!("sha256"));
+        assert!(result["digest"].as_str().unwrap().starts_with("sha256:"));
+        assert_eq!(result["summary"]["observed"], json!(1));
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(result["summary"]["events"], json!(events.len()));
+        assert_eq!(
+            result["summary"]["canonical"],
+            json!(events
+                .iter()
+                .filter(|event| event["observed"] == json!(false))
+                .count())
+        );
+        assert!(events.len() >= 3);
+        assert!(events.iter().any(|event| {
+            event["kind"] == json!("control.command")
+                && event["correlation_id"] == json!("cmd-7")
+                && event["step"] == json!(2)
+        }));
+        assert!(events
+            .iter()
+            .any(|event| { event["observed"] == json!(true) && event["domain"] == json!("host") }));
     }
 }

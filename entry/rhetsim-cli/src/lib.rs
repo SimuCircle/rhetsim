@@ -586,6 +586,11 @@ fn run_document_inner(
             dev_monitor.as_deref(),
             budget.monitor_time_limit,
             Some(source_kind(source)),
+            context
+                .scenario
+                .as_ref()
+                .map(|scenario| scenario.markers.as_slice())
+                .unwrap_or(&[]),
         ) {
             Ok(executed) => {
                 report_context.executed = executed;

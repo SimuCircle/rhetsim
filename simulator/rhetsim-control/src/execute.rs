@@ -54,6 +54,33 @@ pub struct BuiltPlatform {
     pub unit_models: BTreeMap<String, UnitModelInfo>,
 }
 
+/// Forwards component MMIO/IRQ trace events into the canonical timeline.
+struct TimelineTraceSink {
+    timeline: TimelineHandle,
+}
+
+impl rhetsim_component::TraceSink for TimelineTraceSink {
+    fn emit(&self, event: rhetsim_component::TraceEvent) {
+        let kind = match event.category.as_str() {
+            "mmio" => "mmio.event",
+            "irq" | "plic" | "clint" => "irq.event",
+            _ => return,
+        };
+        if let Ok(mut timeline) = self.timeline.lock() {
+            let time_ns = timeline.last_time_ns();
+            timeline.record(
+                time_ns,
+                ClockDomain::Sim,
+                kind,
+                format!(
+                    "target={} category={} {}",
+                    event.target, event.category, event.message
+                ),
+            );
+        }
+    }
+}
+
 /// Realize a manifest document into a runtime platform.
 ///
 /// `reserved_domains` lets the caller reserve child domains that the realizer
@@ -72,7 +99,9 @@ pub fn build_platform(
     let mut realizer = Realizer::with_catalog_and_registry(Arc::clone(&catalog), registry)
         .with_clock(Clock::manual());
     if let Some(timeline) = timeline {
-        realizer = realizer.with_timeline(timeline);
+        realizer = realizer
+            .with_timeline(timeline.clone())
+            .with_trace_sink(Arc::new(TimelineTraceSink { timeline }));
     }
 
     let mut platform = match document {

@@ -302,8 +302,12 @@ size = 1048576
         "user help must not advertise the dev-only metrics command: {stdout}"
     );
     assert!(
+        !help.iter().any(|entry| entry["name"] == "timeline"),
+        "user help must not advertise the dev-only timeline command: {stdout}"
+    );
+    assert!(
         stdout.contains("\"error\":\"command requires Dev audience\""),
-        "user monitor must reject metrics: {stdout}"
+        "user monitor must reject dev-only queries: {stdout}"
     );
     assert_eq!(by_name("logs")[0]["result"]["logs"][0], "console.log");
     assert_eq!(by_name("evidence")[0]["result"]["complete"], false);
@@ -403,7 +407,35 @@ base = 268435456
         "on-demand metrics query must write metrics.json"
     );
 
-    let shutdown = call(&mut reader, &mut writer, 2, "shutdown");
+    let timeline = call(&mut reader, &mut writer, 2, "timeline");
+    let timeline_result = &timeline["result"];
+    assert_eq!(timeline_result["schema_version"], 1);
+    assert_eq!(timeline_result["seed"], 0);
+    assert!(timeline_result["digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    let live_events = timeline_result["events"]
+        .as_array()
+        .expect("live timeline events");
+    assert!(live_events
+        .iter()
+        .any(|event| event["kind"] == "session.start" && event["correlation_id"] == "run"));
+    assert!(
+        live_events
+            .iter()
+            .any(|event| event["kind"] == "topology.platform"
+                && event["correlation_id"] == "topology")
+    );
+    let mut previous = (0u64, 0u64);
+    for event in live_events {
+        let step = event["step"].as_u64().unwrap();
+        let seq = event["seq"].as_u64().unwrap();
+        assert!((step, seq) >= previous);
+        previous = (step, seq);
+    }
+
+    let shutdown = call(&mut reader, &mut writer, 3, "shutdown");
     assert_eq!(shutdown["result"], "destroyed");
     let output = child.wait_with_output().expect("wait for rhetsim");
     assert!(
@@ -430,12 +462,74 @@ base = 268435456
     assert_eq!(checker["violations"], json!([]));
     assert_eq!(checker["summary"]["total"], 0);
 
+    let timeline_text =
+        std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline.jsonl");
+    let mut timeline_lines = timeline_text.lines();
+    let header: Value = serde_json::from_str(timeline_lines.next().expect("timeline header"))
+        .expect("parse timeline header");
+    assert_eq!(header["schema_version"], 1);
+    let timeline_events: Vec<Value> = timeline_lines
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    let mut previous = (0u64, 0u64);
+    for event in &timeline_events {
+        let step = event["step"].as_u64().unwrap();
+        let seq = event["seq"].as_u64().unwrap();
+        assert!((step, seq) >= previous);
+        previous = (step, seq);
+    }
+    let shutdown_command = timeline_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "control.command"
+                && event["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("name=shutdown"))
+        })
+        .expect("shutdown control.command event");
+    assert_eq!(shutdown_command["correlation_id"], "cmd-2");
+    let shutdown_id = shutdown_command["id"].as_u64().unwrap();
+    let destroyed = timeline_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "session.state"
+                && event["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("state=destroyed"))
+        })
+        .expect("destroyed session.state event");
+    assert_eq!(destroyed["correlation_id"], "cmd-2");
+    assert_eq!(destroyed["parent_id"], json!(shutdown_id));
+    assert!(timeline_events.iter().any(|event| {
+        event["kind"] == "control.completed"
+            && event["correlation_id"] == "cmd-2"
+            && event["parent_id"] == json!(shutdown_id)
+    }));
+    assert!(timeline_events
+        .iter()
+        .any(|event| event["kind"] == "checker.result" && event["correlation_id"] == "checker"));
+    assert!(timeline_events.iter().any(|event| {
+        event["kind"] == "metrics.snapshot" && event["correlation_id"] == "metrics"
+    }));
+
     let evidence_text =
         std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence.json");
     let evidence: Value = serde_json::from_str(&evidence_text).expect("parse evidence.json");
     assert_eq!(evidence["complete"], true);
     assert_eq!(evidence["session"]["exit_status"], "ok");
     assert_eq!(evidence["metrics"]["path"], "metrics.json");
+    assert_eq!(evidence["timeline"]["path"], "timeline.jsonl");
+    assert_eq!(evidence["timeline"]["events"], json!(timeline_events.len()));
+    assert_eq!(
+        evidence["timeline"]["canonical"],
+        json!(timeline_events
+            .iter()
+            .filter(|event| event["observed"] == json!(false))
+            .count())
+    );
+    assert_eq!(evidence["timeline"]["observed"], json!(0));
+    assert_eq!(evidence["timeline"]["digest"], header["canonical_digest"]);
     assert_eq!(evidence["metrics"]["units"], 1);
     assert_eq!(evidence["metrics"]["digest"], metrics_value["digest"]);
     assert_eq!(evidence["metrics"]["canonical_samples"], 6);
@@ -445,9 +539,11 @@ base = 268435456
     assert_eq!(evidence["checker"]["violations"], 0);
 
     let artifacts = evidence["artifacts"].as_array().expect("artifacts");
+    let timeline_file = run_dir.join("timeline.jsonl");
     for (path, file) in [
         ("metrics.json", metrics_file.clone()),
         ("checker.json", run_dir.join("checker.json")),
+        ("timeline.jsonl", timeline_file),
         ("report.md", run_dir.join("report.md")),
     ] {
         let artifact = artifacts
@@ -473,7 +569,13 @@ base = 268435456
         "{report}"
     );
     assert!(
-        report.contains("`metrics.json`") && report.contains("`checker.json`"),
+        report.contains(&format!("timeline: {} event(s)", timeline_events.len())),
+        "{report}"
+    );
+    assert!(
+        report.contains("`metrics.json`")
+            && report.contains("`checker.json`")
+            && report.contains("`timeline.jsonl`"),
         "{report}"
     );
 

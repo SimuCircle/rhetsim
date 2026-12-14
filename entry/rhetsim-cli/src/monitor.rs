@@ -14,9 +14,10 @@ use rhetsim_control::{
 };
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
+use rhetsim_core::time::Timeline;
 use rhetsim_manifest::{ManifestDocument, Platform};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,7 @@ pub(crate) fn run(
     dev_monitor: Option<&str>,
     time_limit: Option<u64>,
     source: Option<&'static str>,
+    markers: &[String],
 ) -> Result<bool, String> {
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
@@ -71,11 +73,17 @@ pub(crate) fn run(
             dev.path().display()
         );
     }
+    let timeline = options
+        .timeline
+        .clone()
+        .unwrap_or_else(|| Timeline::handle(parsed.num("--seed", 0)));
+    let mut runtime_options = options.clone();
+    runtime_options.timeline = Some(Arc::clone(&timeline));
     let built = crate::build_platform(
         document,
         manifest_dir,
         checker_mode,
-        options.timeline.clone(),
+        runtime_options.timeline.clone(),
     )?;
     let executed = !built.exec_units.is_empty();
     let checker = built.checker.clone();
@@ -88,7 +96,9 @@ pub(crate) fn run(
     };
     let mut session = Session::with_builtins();
     session.set_label(document.name());
-    session.set_evidence_metadata(evidence_metadata(document, parsed, checker_mode, source));
+    session.attach_timeline(Arc::clone(&timeline));
+    let metadata = evidence_metadata(document, parsed, checker_mode, source);
+    session.set_evidence_metadata(metadata.clone());
     session.set_run_dir(run_dir.clone()).map_err(|error| {
         format!(
             "create run directory '{}': {error}",
@@ -100,6 +110,56 @@ pub(crate) fn run(
         "Run directory: {}",
         run_dir.root().display()
     );
+    session.record_event_correlated(
+        "session.start",
+        "run",
+        format!(
+            "manifest={} source={} backend={} seed={} checker_mode={} replayable={}",
+            document.name(),
+            metadata.source.as_deref().unwrap_or("-"),
+            metadata.backend.as_deref().unwrap_or("-"),
+            metadata.seed,
+            metadata.checker_mode.as_deref().unwrap_or("-"),
+            metadata.replayable
+        ),
+    );
+    session.record_event_correlated(
+        "topology.platform",
+        "topology",
+        format!(
+            "name={} domains={} units={} executable_units={} scopes={} boundaries={}",
+            built.platform.name,
+            built.platform.domains.len(),
+            built.platform.all_units().len(),
+            built.exec_units.len(),
+            built.scopes.len(),
+            built.platform.boundaries().len()
+        ),
+    );
+    for domain in &built.platform.domains {
+        session.record_event_correlated(
+            "topology.domain",
+            "topology",
+            format!(
+                "path={} units={}",
+                domain.path.as_str(),
+                domain.units.inner().all_units().len()
+            ),
+        );
+    }
+    for scope in &built.scopes {
+        session.record_event_correlated(
+            "topology.scope",
+            "topology",
+            format!(
+                "id={} mode={} units={} exec_units={}",
+                scope.id,
+                scope.mode.name(),
+                scope.units.len(),
+                scope.exec_units
+            ),
+        );
+    }
 
     let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
         Ok(file) => Some(file),
@@ -132,7 +192,7 @@ pub(crate) fn run(
     }
 
     session.set_console_available(console.is_some());
-    session.attach_runtime(Box::new(SchedulerRuntime::new(built, options, 0)));
+    session.attach_runtime(Box::new(SchedulerRuntime::new(built, &runtime_options, 0)));
     session.run();
 
     let budget = options.quantum_ns.clamp(1, MONITOR_QUANTUM_NS);
@@ -142,6 +202,7 @@ pub(crate) fn run(
 
     let mut failure: Option<String> = None;
     let mut dev_pending: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
+    let mut marker_scanner = MarkerScanner::default();
     loop {
         let (lines, quit, eof) = take_input(&shared);
         for line in &lines {
@@ -192,7 +253,8 @@ pub(crate) fn run(
                 break;
             }
         };
-        drain_console(console.as_ref(), &mut console_log);
+        let console_bytes = drain_console(console.as_ref(), &mut console_log);
+        marker_scanner.feed(&console_bytes, markers, &mut session);
         for outcome in &outcomes {
             if outcome.name == "console" && outcome.result.is_ok() && console.is_some() {
                 let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
@@ -284,7 +346,9 @@ pub(crate) fn run(
         }
     }
 
-    drain_console(console.as_ref(), &mut console_log);
+    let console_bytes = drain_console(console.as_ref(), &mut console_log);
+    marker_scanner.feed(&console_bytes, markers, &mut session);
+    marker_scanner.flush(markers, &mut session);
     let aborted = failure.is_some();
     session.shutdown();
     if session.checker_failed() {
@@ -533,13 +597,13 @@ fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     uart0.or(first)
 }
 
-fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs::File>) {
+fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs::File>) -> Vec<u8> {
     let Some(console) = console else {
-        return;
+        return Vec::new();
     };
     let bytes = console.take_output();
     if bytes.is_empty() {
-        return;
+        return bytes;
     }
     if let Some(log) = log.as_mut() {
         let _ = log.write_all(&bytes);
@@ -548,6 +612,56 @@ fn drain_console(console: Option<&Arc<dyn ConsoleIo>>, log: &mut Option<std::fs:
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(&bytes);
     let _ = stdout.flush();
+    bytes
+}
+
+#[derive(Default)]
+struct MarkerScanner {
+    pending: Vec<u8>,
+    seen: BTreeSet<String>,
+}
+
+impl MarkerScanner {
+    fn feed(&mut self, bytes: &[u8], markers: &[String], session: &mut Session) {
+        if markers.is_empty() {
+            return;
+        }
+        self.pending.extend_from_slice(bytes);
+        while let Some(position) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.pending.drain(..=position).collect();
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            self.match_line(&line, markers, session);
+        }
+        if self.pending.len() > 65_536 {
+            let keep = self.pending.len().saturating_sub(4_096);
+            self.pending.drain(..keep);
+        }
+    }
+
+    fn flush(&mut self, markers: &[String], session: &mut Session) {
+        if markers.is_empty() || self.pending.is_empty() {
+            return;
+        }
+        let mut line = std::mem::take(&mut self.pending);
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        self.match_line(&line, markers, session);
+    }
+
+    fn match_line(&mut self, line: &[u8], markers: &[String], session: &mut Session) {
+        for marker in markers {
+            if !self.seen.contains(marker) && line == marker.as_bytes() {
+                self.seen.insert(marker.clone());
+                session.record_event_correlated("boot.marker", "boot", format!("marker={marker}"));
+            }
+        }
+    }
 }
 
 fn submit_line(session: &mut Session, line: &str, json: bool) {
@@ -699,4 +813,28 @@ fn print_list(value: &Value) {
         "units={} executable={} boundaries={}",
         value["units"], value["executable_units"], value["boundaries"]
     );
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_scanner_records_boot_marker_once_across_chunks() {
+        let mut session = Session::with_builtins();
+        let mut scanner = MarkerScanner::default();
+        let markers = vec!["RHETSIM_READY".to_string()];
+        scanner.feed(b"booting\nRHETSIM_", &markers, &mut session);
+        scanner.feed(b"READY\nRHETSIM_READY\n", &markers, &mut session);
+        scanner.flush(&markers, &mut session);
+        let handle = session.timeline_handle();
+        let timeline = handle.lock().unwrap();
+        let events: Vec<_> = timeline
+            .events()
+            .iter()
+            .filter(|event| event.kind == "boot.marker")
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].correlation_id.as_deref(), Some("boot"));
+        assert_eq!(events[0].detail, "marker=RHETSIM_READY");
+    }
 }

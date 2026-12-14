@@ -31,6 +31,8 @@ pub enum ClockDomain {
     KvmHost,
     /// Inner DPU/SoC simulation clock.
     Inner,
+    /// Generic host clock domain for tooling/test doubles.
+    Host,
 }
 
 impl ClockDomain {
@@ -41,6 +43,7 @@ impl ClockDomain {
             Self::Mttcg => "mttcg",
             Self::KvmHost => "kvm_host",
             Self::Inner => "inner",
+            Self::Host => "host",
         }
     }
 }
@@ -156,6 +159,8 @@ pub type EventId = u64;
 pub struct TimelineEvent {
     /// Monotonic event id, starting at 1.
     pub id: EventId,
+    /// Session step during which the event was recorded.
+    pub step: u64,
     /// Global observation time on the simulation axis (ns).
     pub time_ns: u64,
     /// The domain-local clock value at the observation (ns).
@@ -166,6 +171,8 @@ pub struct TimelineEvent {
     pub kind: String,
     /// The event that directly caused this one, if known.
     pub cause: Option<EventId>,
+    /// Logical transaction/correlation id shared by a causal chain.
+    pub correlation_id: Option<String>,
     /// Human-readable detail.
     pub detail: String,
     /// Host-clock-derived observation; excluded from the canonical digest.
@@ -173,7 +180,32 @@ pub struct TimelineEvent {
 }
 
 impl TimelineEvent {
-    /// Canonical line used for replay digests (excludes observed events).
+    /// Stable one-line JSON representation used in `timeline.jsonl`.
+    pub fn json_line(&self) -> String {
+        let cause = self
+            .cause
+            .map(|cause| cause.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let correlation = self
+            .correlation_id
+            .as_ref()
+            .map(|id| format!("\"{}\"", json_escape(id)))
+            .unwrap_or_else(|| "null".to_string());
+        format!(
+            "{{\"cause\":{cause},\"correlation_id\":{correlation},\"detail\":\"{}\",\"domain\":\"{}\",\"domain_time_ns\":{},\"id\":{},\"kind\":\"{}\",\"observed\":{},\"parent_id\":{cause},\"seq\":{},\"step\":{},\"time_ns\":{}}}",
+            json_escape(&self.detail),
+            self.domain.name(),
+            self.domain_time_ns,
+            self.id,
+            json_escape(&self.kind),
+            self.observed,
+            self.id,
+            self.step,
+            self.time_ns
+        )
+    }
+
+    /// Canonical line used for the legacy FNV replay digest (excludes observed events).
     fn canonical_line(&self) -> String {
         format!(
             "{}|{}|{}|{}|{}|{}|{}",
@@ -211,9 +243,11 @@ pub struct TimelineSummary {
 #[derive(Debug)]
 pub struct Timeline {
     seed: u64,
+    step: u64,
     next_id: EventId,
     events: Vec<TimelineEvent>,
     last_domain_time: std::collections::HashMap<&'static str, u64>,
+    last_time_ns: u64,
 }
 
 impl Default for Timeline {
@@ -227,15 +261,37 @@ impl Timeline {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
+            step: 0,
             next_id: 1,
             events: Vec::new(),
             last_domain_time: std::collections::HashMap::new(),
+            last_time_ns: 0,
         }
     }
 
     /// The replay seed recorded with this timeline.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Replace the replay seed (used before events are recorded).
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
+    /// Session step stamped on subsequently recorded events.
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+
+    /// Set the session step stamped on subsequently recorded events.
+    pub fn set_step(&mut self, step: u64) {
+        self.step = step;
+    }
+
+    /// Highest simulation time recorded on this timeline so far.
+    pub fn last_time_ns(&self) -> u64 {
+        self.last_time_ns
     }
 
     /// All events in insertion order.
@@ -261,7 +317,37 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> EventId {
-        self.push(time_ns, time_ns, domain, kind, None, detail.into(), false)
+        self.push(
+            time_ns,
+            time_ns,
+            domain,
+            kind,
+            None,
+            None,
+            detail.into(),
+            false,
+        )
+    }
+
+    /// Record a canonical event carrying a correlation id.
+    pub fn record_correlated(
+        &mut self,
+        time_ns: u64,
+        domain: ClockDomain,
+        kind: &str,
+        correlation_id: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> EventId {
+        self.push(
+            time_ns,
+            time_ns,
+            domain,
+            kind,
+            None,
+            Some(correlation_id.into()),
+            detail.into(),
+            false,
+        )
     }
 
     /// Record a canonical event caused by `cause`.
@@ -275,7 +361,38 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> OmniResult<EventId> {
-        self.push_caused(cause, time_ns, time_ns, domain, kind, detail.into(), false)
+        self.push_caused(
+            cause,
+            time_ns,
+            time_ns,
+            domain,
+            kind,
+            None,
+            detail.into(),
+            false,
+        )
+    }
+
+    /// Record a canonical event caused by `cause` with a correlation id.
+    pub fn record_caused_correlated(
+        &mut self,
+        cause: EventId,
+        time_ns: u64,
+        domain: ClockDomain,
+        kind: &str,
+        correlation_id: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> OmniResult<EventId> {
+        self.push_caused(
+            cause,
+            time_ns,
+            time_ns,
+            domain,
+            kind,
+            Some(correlation_id.into()),
+            detail.into(),
+            false,
+        )
     }
 
     /// Record a host-clock observation (excluded from the canonical digest).
@@ -286,7 +403,16 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> EventId {
-        self.push(time_ns, time_ns, domain, kind, None, detail.into(), true)
+        self.push(
+            time_ns,
+            time_ns,
+            domain,
+            kind,
+            None,
+            None,
+            detail.into(),
+            true,
+        )
     }
 
     /// Record a canonical cross-domain sample at `domain_time_ns`.
@@ -347,6 +473,48 @@ impl Timeline {
         hash
     }
 
+    /// Events sorted by `(step, seq)`.
+    pub fn events_in_order(&self) -> Vec<&TimelineEvent> {
+        let mut events: Vec<&TimelineEvent> = self.events.iter().collect();
+        events.sort_by_key(|event| (event.step, event.id));
+        events
+    }
+
+    /// Canonical (deterministic) events sorted by `(step, seq)`.
+    pub fn canonical_events(&self) -> Vec<&TimelineEvent> {
+        let mut events: Vec<&TimelineEvent> =
+            self.events.iter().filter(|event| !event.observed).collect();
+        events.sort_by_key(|event| (event.step, event.id));
+        events
+    }
+
+    /// Observed (non-canonical) events sorted by `(step, seq)`.
+    pub fn observed_events(&self) -> Vec<&TimelineEvent> {
+        let mut events: Vec<&TimelineEvent> =
+            self.events.iter().filter(|event| event.observed).collect();
+        events.sort_by_key(|event| (event.step, event.id));
+        events
+    }
+
+    /// SHA-256 digest of the canonical timeline (seed + canonical JSONL events).
+    pub fn canonical_sha256(&self) -> String {
+        crate::digest::sha256_prefixed(self.canonical_material().as_bytes())
+    }
+
+    /// Canonical material used by [`Self::canonical_sha256`].
+    ///
+    /// The format is `seed=<n>\n` followed by one canonical event JSON line
+    /// per canonical event, sorted by `(step, seq)`. Observed events are
+    /// excluded.
+    pub fn canonical_material(&self) -> String {
+        let mut out = format!("seed={}\n", self.seed);
+        for event in self.canonical_events() {
+            out.push_str(&event.json_line());
+            out.push('\n');
+        }
+        out
+    }
+
     /// Summary used by CLI logs and reports.
     pub fn summary(&self) -> TimelineSummary {
         let canonical = self.events.iter().filter(|event| !event.observed).count();
@@ -361,31 +529,22 @@ impl Timeline {
     }
 
     /// Deterministic JSONL rendering, one event per line.
+    ///
+    /// The header carries both the legacy FNV digest and the A6 SHA-256
+    /// canonical digest. Events are sorted by `(step, seq)` and include
+    /// observed events with `"observed":true`; canonical digests exclude them.
     pub fn to_jsonl(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{{\"timeline\":1,\"seed\":{},\"digest\":\"{:016x}\"}}",
+            "{{\"timeline\":1,\"schema_version\":1,\"seed\":{},\"digest\":\"{:016x}\",\
+             \"digest_alg\":\"sha256\",\"canonical_digest\":\"{}\"}}",
             self.seed,
-            self.canonical_digest()
+            self.canonical_digest(),
+            self.canonical_sha256()
         );
-        for event in &self.events {
-            let _ = writeln!(
-                out,
-                "{{\"id\":{},\"time_ns\":{},\"domain_time_ns\":{},\"domain\":\"{}\",\
-                 \"kind\":\"{}\",\"cause\":{},\"observed\":{},\"detail\":\"{}\"}}",
-                event.id,
-                event.time_ns,
-                event.domain_time_ns,
-                event.domain.name(),
-                json_escape(&event.kind),
-                event
-                    .cause
-                    .map(|cause| cause.to_string())
-                    .unwrap_or_else(|| "null".to_string()),
-                event.observed,
-                json_escape(&event.detail)
-            );
+        for event in self.events_in_order() {
+            let _ = writeln!(out, "{}", event.json_line());
         }
         out
     }
@@ -408,22 +567,27 @@ impl Timeline {
         domain: ClockDomain,
         kind: &str,
         cause: Option<EventId>,
+        correlation_id: Option<String>,
         detail: String,
         observed: bool,
     ) -> EventId {
         let id = self.next_id;
         self.next_id += 1;
+        let step = self.step;
+        self.last_time_ns = self.last_time_ns.max(time_ns);
         self.last_domain_time
             .entry(domain.name())
             .and_modify(|last| *last = (*last).max(domain_time_ns))
             .or_insert(domain_time_ns);
         self.events.push(TimelineEvent {
             id,
+            step,
             time_ns,
             domain_time_ns,
             domain,
             kind: kind.to_string(),
             cause,
+            correlation_id,
             detail,
             observed,
         });
@@ -438,6 +602,7 @@ impl Timeline {
         domain_time_ns: u64,
         domain: ClockDomain,
         kind: &str,
+        correlation_id: Option<String>,
         detail: String,
         observed: bool,
     ) -> OmniResult<EventId> {
@@ -464,6 +629,7 @@ impl Timeline {
             domain,
             kind,
             Some(cause),
+            correlation_id,
             detail,
             observed,
         ))
@@ -494,6 +660,7 @@ impl Timeline {
             domain_time_ns,
             domain,
             kind,
+            None,
             None,
             detail,
             observed,
@@ -625,5 +792,72 @@ mod tests {
         timeline.record(10, ClockDomain::Sim, "a", "");
         timeline.record(5, ClockDomain::Sim, "b", "");
         assert!(!timeline.is_monotonic());
+    }
+
+    #[test]
+    fn canonical_and_observed_layers_are_separated() {
+        let mut timeline = Timeline::new(5);
+        timeline.set_step(2);
+        let command = timeline.record_correlated(
+            10,
+            ClockDomain::Sim,
+            "control.command",
+            "cmd-1",
+            "name=run",
+        );
+        timeline.set_step(3);
+        let child = timeline
+            .record_caused_correlated(
+                command,
+                20,
+                ClockDomain::Sim,
+                "session.state",
+                "cmd-1",
+                "state=running",
+            )
+            .expect("caused event");
+        timeline.record_observed(25, ClockDomain::Host, "host.sample", "host=1");
+
+        let canonical = timeline.canonical_events();
+        assert_eq!(canonical.len(), 2);
+        assert_eq!(canonical[0].id, command);
+        assert_eq!(canonical[0].step, 2);
+        assert_eq!(canonical[0].correlation_id.as_deref(), Some("cmd-1"));
+        assert_eq!(canonical[1].id, child);
+        assert_eq!(canonical[1].step, 3);
+        assert_eq!(canonical[1].cause, Some(command));
+        let observed = timeline.observed_events();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].domain, ClockDomain::Host);
+
+        let digest = timeline.canonical_sha256();
+        assert!(digest.starts_with("sha256:"));
+        let jsonl = timeline.to_jsonl();
+        assert!(jsonl.contains("\"schema_version\":1"));
+        assert!(jsonl.contains("\"canonical_digest\":\"sha256:"));
+        assert!(jsonl.contains("\"correlation_id\":\"cmd-1\""));
+        assert!(jsonl.contains("\"parent_id\":1"));
+        assert!(jsonl.contains("\"step\":3"));
+        assert!(jsonl.contains("\"observed\":true"));
+
+        timeline.record_observed(25, ClockDomain::Host, "host.sample", "host=2");
+        assert_eq!(digest, timeline.canonical_sha256());
+        assert_ne!(digest, Timeline::new(6).canonical_sha256());
+    }
+
+    #[test]
+    fn events_sort_by_step_then_sequence() {
+        let mut timeline = Timeline::new(0);
+        timeline.set_step(2);
+        timeline.record(10, ClockDomain::Sim, "second.step", "");
+        timeline.set_step(1);
+        timeline.record(20, ClockDomain::Sim, "first.step", "");
+        let ordered: Vec<&str> = timeline
+            .events_in_order()
+            .iter()
+            .map(|event| event.kind.as_str())
+            .collect();
+        assert_eq!(ordered, vec!["first.step", "second.step"]);
+        assert_eq!(timeline.last_time_ns(), 20);
     }
 }
