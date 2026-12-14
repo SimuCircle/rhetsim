@@ -18,15 +18,15 @@ pub(crate) fn load_boot_assets(
     boot: &BootDesc,
     parsed: &ParsedArgs,
     manifest_dir: &Path,
-) -> BootAssets {
-    let fw_path = resolve_path(parsed, "--firmware", boot.firmware.as_deref(), manifest_dir);
-    let kernel_path = resolve_path(parsed, "--kernel", boot.kernel.as_deref(), manifest_dir);
+) -> Result<BootAssets, cli::CliError> {
+    let fw_path = resolve_path(parsed, "--firmware", boot.firmware.as_deref(), manifest_dir)?;
+    let kernel_path = resolve_path(parsed, "--kernel", boot.kernel.as_deref(), manifest_dir)?;
     let initrd_path = resolve_opt_path(parsed, "--initrd", boot.initrd.as_deref(), manifest_dir);
-    let dtb_path = resolve_path(parsed, "--dtb", boot.dtb.as_deref(), manifest_dir);
+    let dtb_path = resolve_path(parsed, "--dtb", boot.dtb.as_deref(), manifest_dir)?;
 
-    let fw_data = read_required(&fw_path, "firmware");
-    let kernel_data = read_required(&kernel_path, "kernel");
-    let dtb_data = read_required(&dtb_path, "DTB");
+    let fw_data = read_required(&fw_path, "firmware")?;
+    let kernel_data = read_required(&kernel_path, "kernel")?;
+    let dtb_data = read_required(&dtb_path, "DTB")?;
     // Scripted console timing and timed memory dumps are specified in guest
     // milliseconds; the guest converts mtime to time with the DTB timebase.
     let timebase_hz = Fdt::parse(&dtb_data)
@@ -39,12 +39,15 @@ pub(crate) fn load_boot_assets(
         .filter(|hz| *hz != 0)
         .map(u64::from)
         .unwrap_or(TIMEBASE_HZ);
-    let initrd_data = initrd_path.as_deref().map(|p| read_required(p, "initrd"));
-    BootAssets {
+    let initrd_data = match initrd_path.as_deref() {
+        Some(path) => Some(read_required(path, "initrd")?),
+        None => None,
+    };
+    Ok(BootAssets {
         firmware: fw_data,
         kernel: kernel_data,
         dtb: dtb_data,
         initrd: initrd_data,
         timebase_hz,
-    }
+    })
 }

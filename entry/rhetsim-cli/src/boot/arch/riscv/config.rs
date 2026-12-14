@@ -93,7 +93,7 @@ pub(crate) fn prepare<'a>(
     interactive: bool,
     diag: &cli::logging::Options,
     em1: Option<&composition::adapters::em1::Em1Binding>,
-) -> (RootConfig<'a>, RootRuntime<'a>) {
+) -> Result<(RootConfig<'a>, RootRuntime<'a>), cli::CliError> {
     let root_views = prepare_boundary_views(std::mem::take(&mut plan.children.root_views));
     let boundaries = std::mem::take(&mut plan.children.boundaries);
     let power = std::mem::take(&mut plan.children.power);
@@ -106,23 +106,11 @@ pub(crate) fn prepare<'a>(
         "boot asset plan: {} domain(s)",
         plan.boot_assets.domains.len()
     );
-    let profile = match profiles::resolve(view.profile()) {
-        Ok(profile) => profile,
-        Err(error) => {
-            error!(target: "boot", "{error}");
-            std::process::exit(2);
-        }
-    };
+    let profile = profiles::resolve(view.profile()).map_err(cli::CliError::usage)?;
     if profile.name() != "generic" {
         info!(target: "boot", "machine profile: {}", profile.name());
     }
-    let hooks = match profile.hooks(parsed) {
-        Ok(hooks) => hooks,
-        Err(error) => {
-            error!(target: "boot", "{error}");
-            std::process::exit(1);
-        }
-    };
+    let hooks = profile.hooks(parsed).map_err(cli::CliError::runtime)?;
     let frame_limit = hooks.frame_limit();
     if !boundaries.is_empty() {
         info!(
@@ -196,17 +184,11 @@ pub(crate) fn prepare<'a>(
     }
 
     let boot = view.boot().cloned().unwrap_or_default();
-    let mem_dumps = parse_mem_dumps(parsed);
-    let mem_bin_dumps = parse_mem_bin_dumps(parsed);
-    let mttcg = match mttcg::config_from_args(parsed) {
-        Ok(config) => config,
-        Err(err) => {
-            error!(target: "boot", "{err}");
-            std::process::exit(2);
-        }
-    };
+    let mem_dumps = parse_mem_dumps(parsed)?;
+    let mem_bin_dumps = parse_mem_bin_dumps(parsed)?;
+    let mttcg = mttcg::config_from_args(parsed).map_err(cli::CliError::usage)?;
 
-    let assets = boot::assets::load_boot_assets(&boot, parsed, manifest_dir);
+    let assets = boot::assets::load_boot_assets(&boot, parsed, manifest_dir)?;
     let boot::assets::BootAssets {
         firmware: fw_data,
         kernel: kernel_data,
@@ -215,10 +197,10 @@ pub(crate) fn prepare<'a>(
         timebase_hz,
     } = assets;
 
-    let active = boot::children::prepare_active_children(plan, &mut boot_domains, parsed);
+    let active = boot::children::prepare_active_children(plan, &mut boot_domains, parsed)?;
     let active_children = active.specs;
     let child_logs = active.logs;
-    let memory_size = memory_override_size(parsed);
+    let memory_size = memory_override_size(parsed)?;
     // Quick mode materializes `--virtio-blk` into manifest units; prefer the
     // manifest so a quick-mode boot does not attach every disk twice.
     let mut devices = manifest_virtio_blk_specs(&view, manifest_dir);
@@ -231,18 +213,15 @@ pub(crate) fn prepare<'a>(
         match NetBackendKind::parse(spec) {
             Some(kind) => Some(kind),
             None => {
-                error!(
-                    target: "boot",
+                return Err(cli::CliError::usage(format!(
                     "unknown --net-backend '{spec}' (expected null, loopback, user/slirp, \
                      socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-                );
-                std::process::exit(2);
+                )));
             }
         }
     } else {
         if net_backend.is_some() {
-            error!(target: "boot", "--net-backend requires --virtio-net");
-            std::process::exit(2);
+            return Err(cli::CliError::usage("--net-backend requires --virtio-net"));
         }
         None
     };
@@ -254,18 +233,17 @@ pub(crate) fn prepare<'a>(
         match NetBackendKind::parse(&spec) {
             Some(kind) => Some(kind),
             None => {
-                error!(
-                    target: "boot",
+                return Err(cli::CliError::usage(format!(
                     "unknown --pci-net-backend '{spec}' (expected null, loopback, user/slirp, \
                      socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-                );
-                std::process::exit(2);
+                )));
             }
         }
     } else {
         if parsed.str("--pci-net-backend").is_some() {
-            error!(target: "boot", "--pci-net-backend requires --pci-virtio-net");
-            std::process::exit(2);
+            return Err(cli::CliError::usage(
+                "--pci-net-backend requires --pci-virtio-net",
+            ));
         }
         None
     };
@@ -307,8 +285,9 @@ pub(crate) fn prepare<'a>(
         .expect("boot_view guarantees a PLIC unit");
     let cpu_descs: Vec<&ExpandedUnit> = view.units_of_kind("rhetsim-cpu-riscv").collect();
     if cpu_descs.is_empty() {
-        error!(target: "boot", "boot requires at least one rhetsim-cpu-riscv unit");
-        std::process::exit(1);
+        return Err(cli::CliError::runtime(
+            "boot requires at least one rhetsim-cpu-riscv unit",
+        ));
     }
     let num_harts = cpu_descs.len();
     // Optional big-core firmware: the extra harts boot their own image (K230:
@@ -349,13 +328,11 @@ pub(crate) fn prepare<'a>(
                     num_harts - dtb_harts
                 );
             } else {
-                error!(
-                    target: "boot",
+                return Err(cli::CliError::runtime(format!(
                     "DTB describes {dtb_harts} CPUs but the manifest has {num_harts} harts; \
                      regenerate the DTB with `rhetsim-cli -machine ... -smp {num_harts} --dtb-out <file>` \
                      or fix the manifest"
-                );
-                std::process::exit(1);
+                )));
             }
         }
         if dtb_harts > num_harts {
@@ -392,53 +369,52 @@ pub(crate) fn prepare<'a>(
     let local_core_view = big_core_fw_path.is_some()
         && profile.local_core_view(&clint_desc.config, &plic_desc.config);
     let big_core_addr = if parsed.flag("--big-core-addr") {
-        parsed.addr("--big-core-addr", 0x0020_0000u64)
+        parsed.addr_checked("--big-core-addr", 0x0020_0000u64)?
     } else if let Some(binding) = em1 {
         binding.big_addr
     } else {
         0x0020_0000u64
     };
-    let big_core_data = big_core_fw_path
-        .as_deref()
-        .map(|path| match std::fs::read(path) {
-            Ok(data) => data,
-            Err(error) => {
-                error!(target: "loader", "Failed to read big-core firmware '{path}': {error}");
-                std::process::exit(1);
-            }
-        });
+    let big_core_data = match big_core_fw_path.as_deref() {
+        Some(path) => Some(std::fs::read(path).map_err(|error| {
+            cli::CliError::runtime(format!(
+                "Failed to read big-core firmware '{path}': {error}"
+            ))
+        })?),
+        None => None,
+    };
     if big_core_data.is_some() && num_harts < 2 {
-        error!(target: "boot", "big-core firmware requires at least two harts");
-        std::process::exit(1);
+        return Err(cli::CliError::runtime(
+            "big-core firmware requires at least two harts",
+        ));
     }
 
     let fw_addr = boot.firmware_addr.unwrap_or(dram_base);
     let kernel_addr = parsed.addr_checked(
         "--kernel-addr",
         boot.kernel_addr.unwrap_or(dram_base + 0x0020_0000),
-    );
+    )?;
     let dtb_addr = parsed.addr_checked(
         "--dtb-addr",
         boot.dtb_addr.unwrap_or(dram_base + 0x0200_0000),
-    );
+    )?;
     let initrd_addr = parsed.addr_checked(
         "--initrd-addr",
         boot.initrd_addr.unwrap_or(dram_base + 0x0300_0000),
-    );
+    )?;
 
     let initrd_range = if let Some(data) = initrd_data.as_ref() {
-        let initrd_end = match initrd_addr.checked_add(data.len() as u64) {
-            Some(v) => v,
-            None => {
-                error!(target: "boot", "initrd address overflow");
-                std::process::exit(1);
-            }
-        };
+        let initrd_end = initrd_addr
+            .checked_add(data.len() as u64)
+            .ok_or_else(|| cli::CliError::runtime("initrd address overflow"))?;
         if initrd_addr < dram_base || initrd_end > dram_base + dram_size as u64 {
-            error!(target: "boot",
+            return Err(cli::CliError::runtime(format!(
                 "initrd 0x{:08X}..0x{:08X} does not fit DRAM 0x{:08X}..0x{:08X}",
-                initrd_addr, initrd_end, dram_base, dram_base + dram_size as u64);
-            std::process::exit(1);
+                initrd_addr,
+                initrd_end,
+                dram_base,
+                dram_base + dram_size as u64
+            )));
         }
         info!(target: "boot", "  Initrd  @ 0x{:08X}  ({} bytes)", initrd_addr, data.len());
         Some((initrd_addr, initrd_end))
@@ -472,7 +448,7 @@ pub(crate) fn prepare<'a>(
             side: view.side.name(),
         })
         .collect();
-    match patch_boot_dtb(
+    dtb_data = patch_boot_dtb(
         &dtb_data,
         bootargs.as_deref(),
         initrd_range,
@@ -481,13 +457,8 @@ pub(crate) fn prepare<'a>(
         &boundary_dt,
         pci_spec.as_ref(),
         (test_base != 0).then_some(test_base),
-    ) {
-        Ok(patched) => dtb_data = patched,
-        Err(err) => {
-            error!(target: "boot", "failed to patch DTB: {err}");
-            std::process::exit(1);
-        }
-    }
+    )
+    .map_err(|err| cli::CliError::runtime(format!("failed to patch DTB: {err}")))?;
 
     info!(target: "boot", "Boot layout:");
     info!(target: "boot", "  DRAM    @ 0x{:08X}  ({} MiB)", dram_base, dram_size / (1024 * 1024));
@@ -516,7 +487,7 @@ pub(crate) fn prepare<'a>(
         );
     }
 
-    let max_reboots = parsed.num("--max-reboots", 0);
+    let max_reboots = parsed.num_checked("--max-reboots", 0)?;
 
     // MTTCG policy is static across reboots; the per-boot mode is recomputed
     // once the DRAM buffer exists.
@@ -555,7 +526,7 @@ pub(crate) fn prepare<'a>(
         &active_children,
         manifest_dir,
         profile.aux_uart_id(),
-    );
+    )?;
     let uart_base = console.uart_base;
     let uart_irq = console.uart_irq;
     let aux_uart_id = console.aux_uart_id.clone();
@@ -638,5 +609,5 @@ pub(crate) fn prepare<'a>(
         dump_dram: None,
         dump_base: 0,
     };
-    (config, runtime)
+    Ok((config, runtime))
 }

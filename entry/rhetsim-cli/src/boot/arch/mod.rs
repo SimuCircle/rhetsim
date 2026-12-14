@@ -78,7 +78,7 @@ pub(crate) fn boot_firmware(
     diag: &cli::logging::Options,
     timeline_output: Option<&report::timeline::TimelineOutput>,
     em1: Option<&composition::adapters::em1::Em1Binding>,
-) {
+) -> Result<(), cli::CliError> {
     match plan.arch {
         CpuArch::Riscv => riscv::boot_firmware(
             plan,
@@ -90,14 +90,10 @@ pub(crate) fn boot_firmware(
             timeline_output,
             em1,
         ),
-        other => {
-            error!(
-                target: "boot",
-                "boot for CPU architecture '{}' is not implemented yet",
-                other.name()
-            );
-            std::process::exit(1);
-        }
+        other => Err(cli::CliError::runtime(format!(
+            "boot for CPU architecture '{}' is not implemented yet",
+            other.name()
+        ))),
     }
 }
 

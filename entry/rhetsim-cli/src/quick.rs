@@ -375,45 +375,26 @@ fn cells_to_u64(cells: &[u32]) -> Result<u64, String> {
     }
 }
 
-#[derive(Debug)]
-enum QuickError {
-    Usage(String),
-    Runtime(String),
+use crate::cli::CliError;
+
+fn quick_usage(error: impl Into<String>) -> CliError {
+    CliError::usage(error)
 }
 
-impl QuickError {
-    fn usage(error: impl Into<String>) -> Self {
-        Self::Usage(error.into())
-    }
-
-    fn runtime(error: impl Into<String>) -> Self {
-        Self::Runtime(error.into())
-    }
-
-    fn message(&self) -> &str {
-        match self {
-            Self::Usage(message) | Self::Runtime(message) => message,
-        }
-    }
-
-    fn exit_code(&self) -> i32 {
-        match self {
-            Self::Usage(_) => crate::cli::EXIT_USAGE,
-            Self::Runtime(_) => crate::cli::EXIT_RUNTIME,
-        }
-    }
+fn quick_runtime(error: impl Into<String>) -> CliError {
+    CliError::runtime(error)
 }
 
 fn x86_overrides(
     config: &QuickConfig,
     parsed: &ParsedArgs,
-) -> Result<rhetsim_control::X86Overrides, QuickError> {
+) -> Result<rhetsim_control::X86Overrides, CliError> {
     let payload = config.kernel.as_ref().map(PathBuf::from);
     let firmware = config.firmware.as_ref().map(PathBuf::from);
     let bzimage = match &payload {
         Some(path) => {
             let bytes = std::fs::read(path).map_err(|error| {
-                QuickError::runtime(format!("read x86 payload '{}': {error}", path.display()))
+                quick_runtime(format!("read x86 payload '{}': {error}", path.display()))
             })?;
             rhetsim_cpu_x86::bzimage::BzImage::is_bzimage(&bytes)
         }
@@ -440,9 +421,9 @@ fn x86_overrides(
             .str("--mode")
             .map(|value| value.to_string())
             .unwrap_or_else(|| "real16".to_string());
-        let load_addr = parse_addr(parsed, "--load-addr", 0x1000).map_err(QuickError::usage)?;
-        let entry = parse_addr(parsed, "--entry", load_addr).map_err(QuickError::usage)?;
-        let stack = parse_addr(parsed, "--stack", 0x8000).map_err(QuickError::usage)?;
+        let load_addr = parse_addr(parsed, "--load-addr", 0x1000).map_err(quick_usage)?;
+        let entry = parse_addr(parsed, "--entry", load_addr).map_err(quick_usage)?;
+        let stack = parse_addr(parsed, "--stack", 0x8000).map_err(quick_usage)?;
         (Some(mode), Some(load_addr), Some(entry), Some(stack))
     };
     let virtio_blk = parsed
@@ -495,25 +476,22 @@ fn parse_addr(parsed: &ParsedArgs, flag: &str, default: u64) -> Result<u64, Stri
     parsed.map_err(|_| format!("{flag}: invalid address '{value}'"))
 }
 
-pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) {
-    if let Err(error) = try_run(parsed, diag) {
-        eprintln!("rhetsim-cli: error: {}", error.message());
-        std::process::exit(error.exit_code());
-    }
+pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
+    try_run(parsed, diag)
 }
 
 fn quick_overrides(
     config: &QuickConfig,
     parsed: &ParsedArgs,
-) -> Result<rhetsim_control::Overrides, QuickError> {
+) -> Result<rhetsim_control::Overrides, CliError> {
     Ok(rhetsim_control::Overrides {
         x86: Some(x86_overrides(config, parsed)?),
         ..config.to_overrides()
     })
 }
 
-fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), QuickError> {
-    let config = parse_parsed(parsed).map_err(QuickError::usage)?;
+fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
+    let config = parse_parsed(parsed).map_err(quick_usage)?;
     let overrides = quick_overrides(&config, parsed)?;
     let machine = rhetsim_control::MachineRef::new(config.machine.clone());
     let source = rhetsim_control::ManifestSource::Quick {
@@ -527,7 +505,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
     let registry = rhetsim_control::providers::default_registry();
     let mut resolved = request
         .resolve(&registry)
-        .map_err(|error| QuickError::usage(error.to_string()))?;
+        .map_err(|error| quick_usage(error.to_string()))?;
     let route = rhetsim_control::execute::document_route(&source, &resolved.document, false);
     let manifest_dir = resolved.manifest_dir.clone();
     let mut temp_dtb: Option<TempDtb> = None;
@@ -535,13 +513,10 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
 
     if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
         let ManifestDocument::Author(manifest) = &mut resolved.document else {
-            return Err(QuickError::runtime(
-                "quick manifest must be an author manifest",
-            ));
+            return Err(quick_runtime("quick manifest must be an author manifest"));
         };
         let model = manifest.name.clone();
-        let (temp, runtime) =
-            prepare_dtb(manifest, &config, &model).map_err(QuickError::runtime)?;
+        let (temp, runtime) = prepare_dtb(manifest, &config, &model).map_err(quick_runtime)?;
         temp_dtb = temp;
         runtime_dtb = runtime;
     }
@@ -556,15 +531,14 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
                 &resolved.document,
                 &manifest_dir,
             )
-            .map_err(QuickError::runtime)?;
+            .map_err(quick_runtime)?;
         }
         drop(temp_dtb);
         return Ok(());
     }
 
-    if let Some(action) = crate::inspect::action(parsed).map_err(QuickError::usage)? {
-        crate::inspect::run(&action, &resolved.document, &manifest_dir)
-            .map_err(QuickError::runtime)?;
+    if let Some(action) = crate::inspect::action(parsed).map_err(quick_usage)? {
+        crate::inspect::run(&action, &resolved.document, &manifest_dir).map_err(quick_runtime)?;
         drop(temp_dtb);
         return Ok(());
     }
@@ -572,10 +546,10 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
     if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
         let boot = resolved.document.boot();
         if boot.and_then(|boot| boot.firmware.as_deref()).is_none() {
-            return Err(QuickError::usage("quick mode requires -bios/-firmware"));
+            return Err(quick_usage("quick mode requires -bios/-firmware"));
         }
         if boot.and_then(|boot| boot.kernel.as_deref()).is_none() {
-            return Err(QuickError::usage("quick mode requires -kernel"));
+            return Err(quick_usage("quick mode requires -kernel"));
         }
     }
 
@@ -587,7 +561,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
         diag,
         rhetsim_core::checker::CheckerMode::Off,
         crate::RunContext::default(),
-    );
+    )?;
     drop(temp_dtb);
     Ok(())
 }

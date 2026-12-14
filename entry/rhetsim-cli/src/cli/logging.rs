@@ -50,9 +50,12 @@ impl Options {
 }
 
 /// Parse the diagnostic flags and install the global subscriber.
-pub fn init(args: &[String]) -> Result<Options, String> {
-    let opts = parse(args)?;
-    install(&opts)?;
+///
+/// Flag/value errors are usage errors; output-file setup failures are runtime
+/// startup failures.
+pub fn init(args: &[String]) -> Result<Options, super::CliError> {
+    let opts = parse(args).map_err(super::CliError::usage)?;
+    install(&opts).map_err(super::CliError::runtime)?;
     Ok(opts)
 }
 

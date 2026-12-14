@@ -395,6 +395,10 @@ pub enum ExecuteError {
     StartScope(String),
     /// The scheduler run failed.
     Run(String),
+    /// Boot input/arguments were invalid.
+    InvalidInput(String),
+    /// The firmware boot path failed.
+    Boot(String),
 }
 
 impl std::fmt::Display for ExecuteError {
@@ -403,6 +407,8 @@ impl std::fmt::Display for ExecuteError {
             ExecuteError::Build(error) => write!(formatter, "platform build failed: {error}"),
             ExecuteError::StartScope(error) => write!(formatter, "scope start failed: {error}"),
             ExecuteError::Run(error) => write!(formatter, "simulation failed: {error}"),
+            ExecuteError::InvalidInput(error) => write!(formatter, "invalid input: {error}"),
+            ExecuteError::Boot(error) => write!(formatter, "boot failed: {error}"),
         }
     }
 }

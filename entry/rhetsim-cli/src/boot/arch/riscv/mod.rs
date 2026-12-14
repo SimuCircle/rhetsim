@@ -43,7 +43,7 @@ pub(crate) fn boot_firmware(
     diag: &cli::logging::Options,
     timeline_output: Option<&report::timeline::TimelineOutput>,
     em1: Option<&composition::adapters::em1::Em1Binding>,
-) {
+) -> Result<(), cli::CliError> {
     let (cfg, mut rt) = config::prepare(
         plan,
         manifest_dir,
@@ -52,7 +52,7 @@ pub(crate) fn boot_firmware(
         interactive,
         diag,
         em1,
-    );
+    )?;
 
     report::timeline::record(
         timeline_output,
@@ -68,8 +68,8 @@ pub(crate) fn boot_firmware(
     );
 
     loop {
-        let mut machine = machine::assemble_machine(&cfg, &mut rt);
-        let run = run::run_boot(&cfg, &mut rt, &mut machine, timeline_output);
+        let mut machine = machine::assemble_machine(&cfg, &mut rt)?;
+        let run = run::run_boot(&cfg, &mut rt, &mut machine, timeline_output)?;
         let media = if machine.vse_unit.is_some() || machine.isp_unit.is_some() {
             let frames = machine
                 .vse_unit
@@ -224,7 +224,7 @@ pub(crate) fn boot_firmware(
             rt.steps_total, cfg.num_harts, rt.idle_ticks_total
         );
         if rt.guest_failure {
-            std::process::exit(1);
+            return Err(cli::CliError::runtime("guest reported failure"));
         }
     } else {
         if let Some(mut writer) = rt.console.console_out.take() {
@@ -251,12 +251,12 @@ pub(crate) fn boot_firmware(
         );
 
         if rt.guest_failure {
-            std::process::exit(1);
+            return Err(cli::CliError::runtime("guest reported failure"));
         }
         if !rt.console.child_stop_markers.is_empty() {
             if rt.child_stop_completed {
                 info!(target: "boot", "Boot SUCCESS: child stop marker(s) reached");
-                return;
+                return Ok(());
             }
             warn!(
                 target: "boot",
@@ -264,14 +264,16 @@ pub(crate) fn boot_firmware(
                 rt.all_output.len(),
                 rt.steps_total
             );
-            std::process::exit(1);
+            return Err(cli::CliError::runtime(
+                "child stop markers were not reached",
+            ));
         }
         if rt.poweroff {
             info!(target: "boot", "Boot SUCCESS: guest powered off");
-            return;
+            return Ok(());
         }
         if rt.reset_exhausted {
-            return;
+            return Ok(());
         }
 
         let output_str = String::from_utf8_lossy(&rt.all_output);
@@ -282,7 +284,10 @@ pub(crate) fn boot_firmware(
         } else {
             warn!(target: "boot", "Boot INCOMPLETE: Linux never started an init process ({} bytes output in {} steps)",
                 rt.all_output.len(), rt.steps_total);
-            std::process::exit(1);
+            return Err(cli::CliError::runtime(
+                "Linux never started an init process",
+            ));
         }
     }
+    Ok(())
 }

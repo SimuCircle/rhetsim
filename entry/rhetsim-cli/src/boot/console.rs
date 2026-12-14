@@ -39,23 +39,18 @@ pub(crate) fn prepare_console(
     active_children: &[ActiveChildSpec<'_>],
     manifest_dir: &Path,
     aux_uart_default: Option<&str>,
-) -> ConsoleState {
+) -> Result<ConsoleState, cli::CliError> {
     // K230 UARTs use the DesignWare APB register layout (reg-shift=2,
     // reg-io-width=4); plain 16550 units keep the byte-spaced default.
     let uart_shift = view.unit_config_u64("uart0", "reg_shift", 0) as u32;
-    let boot_uart = match build_boot_uart(
+    let boot_uart = build_boot_uart(
         view.unit("uart0"),
         "uart0",
         uart_shift,
         &rhetsim_component::DomainPath::root(),
         manifest_dir,
-    ) {
-        Ok(uart) => uart,
-        Err(err) => {
-            error!(target: "boot", "failed to build UART0: {err}");
-            std::process::exit(1);
-        }
-    };
+    )
+    .map_err(|err| cli::CliError::runtime(format!("failed to build UART0: {err}")))?;
     let uart = Arc::clone(&boot_uart.console);
     let uart_base = view.target_base("uart0").unwrap_or(0x1000_0000);
     // Manifest boots may place UART0 on a non-QEMU PLIC source (the K230 uses
@@ -70,13 +65,10 @@ pub(crate) fn prepare_console(
     let console_out: Option<Box<dyn IoWrite>> = if interactive {
         None
     } else if let Some(path) = uart_log_path.as_deref() {
-        match std::fs::File::create(path) {
-            Ok(file) => Some(Box::new(file)),
-            Err(e) => {
-                error!(target: "console", "Failed to create UART log '{path}': {e}");
-                std::process::exit(1);
-            }
-        }
+        let file = std::fs::File::create(path).map_err(|e| {
+            cli::CliError::runtime(format!("Failed to create UART log '{path}': {e}"))
+        })?;
+        Some(Box::new(file))
     } else {
         Some(Box::new(std::io::stdout()))
     };
@@ -90,12 +82,10 @@ pub(crate) fn prepare_console(
             Some(id) => id.to_string(),
             None => {
                 if parsed.str("--aux-uart-log").is_some() {
-                    error!(
-                        target: "console",
+                    return Err(cli::CliError::usage(
                         "this machine profile has no auxiliary UART; \
-                         pass --aux-uart <unit> or select a profile that defines one"
-                    );
-                    std::process::exit(2);
+                         pass --aux-uart <unit> or select a profile that defines one",
+                    ));
                 }
                 String::new()
             }
@@ -103,78 +93,71 @@ pub(crate) fn prepare_console(
     };
     let aux_uart_log_path = parsed.str("--aux-uart-log");
     let aux_console_out: Option<Box<dyn IoWrite>> = match aux_uart_log_path.as_deref() {
-        Some(path) => match std::fs::File::create(path) {
-            Ok(file) => Some(Box::new(file)),
-            Err(e) => {
-                error!(target: "console", "Failed to create aux UART log '{path}': {e}");
-                std::process::exit(1);
-            }
-        },
+        Some(path) => {
+            let file = std::fs::File::create(path).map_err(|e| {
+                cli::CliError::runtime(format!("Failed to create aux UART log '{path}': {e}"))
+            })?;
+            Some(Box::new(file))
+        }
         None => None,
     };
 
     // Batch-mode scripted input: push the file bytes into a UART's receive
     // FIFO once virtual time reaches the requested delay. Used to drive guest
     // consoles without an interactive stdin.
-    let read_input = |path: &str| match std::fs::read(path) {
-        Ok(data) => data,
-        Err(e) => {
-            error!(target: "console", "Failed to read UART input '{path}': {e}");
-            std::process::exit(1);
-        }
+    let read_input = |path: &str| -> Result<Vec<u8>, cli::CliError> {
+        std::fs::read(path)
+            .map_err(|e| cli::CliError::runtime(format!("Failed to read UART input '{path}': {e}")))
     };
-    let uart_input = parsed.str("--uart-input").map(|path| read_input(&path));
-    let aux_uart_input = parsed.str("--aux-uart-input").map(|path| read_input(&path));
+    let uart_input = match parsed.str("--uart-input") {
+        Some(path) => Some(read_input(&path)?),
+        None => None,
+    };
+    let aux_uart_input = match parsed.str("--aux-uart-input") {
+        Some(path) => Some(read_input(&path)?),
+        None => None,
+    };
     let aux_uart_input_fifo = parsed.str("--aux-uart-input-fifo");
     if aux_uart_input_fifo.is_some() && aux_console_out.is_none() {
-        error!(
-            target: "console",
+        return Err(cli::CliError::usage(
             "--aux-uart-input-fifo requires --aux-uart-log (the aux UART is only \
-             instantiated when its output is captured)"
-        );
-        std::process::exit(2);
+             instantiated when its output is captured)",
+        ));
     }
     let uart_input_at = parsed
-        .num("--uart-input-delay-ms", 0)
+        .num_checked("--uart-input-delay-ms", 0)?
         .saturating_mul(timebase_hz / 1000);
     let aux_input_at = parsed
-        .num("--aux-uart-input-delay-ms", 0)
+        .num_checked("--aux-uart-input-delay-ms", 0)?
         .saturating_mul(timebase_hz / 1000);
     // Extra timed chunks: a login prompt flushes pending console input when it
     // hands the tty to the shell, so login and commands must arrive separately.
-    let timed_uart_inputs = parse_timed_uart_inputs(parsed, "--uart-input-at", timebase_hz);
-    let timed_aux_inputs = parse_timed_uart_inputs(parsed, "--aux-uart-input-at", timebase_hz);
+    let timed_uart_inputs = parse_timed_uart_inputs(parsed, "--uart-input-at", timebase_hz)?;
+    let timed_aux_inputs = parse_timed_uart_inputs(parsed, "--aux-uart-input-at", timebase_hz)?;
     let child_paths: Vec<rhetsim_component::DomainPath> = active_children
         .iter()
         .map(|child| child.path.clone())
         .collect();
-    let child_uart_inputs = match parse_child_uart_inputs(parsed, timebase_hz, &child_paths) {
-        Ok(specs) => specs
-            .into_iter()
-            .map(|spec| {
-                let data = read_input(&spec.path.to_string_lossy());
-                (spec.child, spec.at_ticks, data)
-            })
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            error!(target: "console", "{error}");
-            std::process::exit(2);
+    let child_uart_inputs = parse_child_uart_inputs(parsed, timebase_hz, &child_paths)
+        .map_err(cli::CliError::usage)?
+        .into_iter()
+        .map(|spec| {
+            let data = read_input(&spec.path.to_string_lossy())?;
+            Ok((spec.child, spec.at_ticks, data))
+        })
+        .collect::<Result<Vec<_>, cli::CliError>>()?;
+    let child_stop_markers =
+        parse_child_stop_markers(parsed, &child_paths).map_err(cli::CliError::usage)?;
+    let dump_at_ticks = match parsed.str("--dump-mem-at-ms") {
+        Some(value) => {
+            let millis: u64 = value
+                .trim()
+                .parse()
+                .map_err(|_| cli::CliError::usage(format!("invalid --dump-mem-at-ms '{value}'")))?;
+            Some(millis.saturating_mul(timebase_hz / 1000))
         }
+        None => None,
     };
-    let child_stop_markers = match parse_child_stop_markers(parsed, &child_paths) {
-        Ok(markers) => markers,
-        Err(error) => {
-            error!(target: "console", "{error}");
-            std::process::exit(2);
-        }
-    };
-    let dump_at_ticks = parsed.str("--dump-mem-at-ms").map(|value| {
-        let millis: u64 = value.trim().parse().unwrap_or_else(|_| {
-            error!(target: "boot", "invalid --dump-mem-at-ms '{value}'");
-            std::process::exit(2);
-        });
-        millis.saturating_mul(timebase_hz / 1000)
-    });
 
     let _raw_guard = if interactive {
         info!(target: "boot", "Booting interactive (Ctrl-A X to quit)...");
@@ -232,9 +215,7 @@ pub(crate) fn prepare_console(
     let aux_uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));
     let _aux_input_thread = match aux_uart_input_fifo.as_deref() {
         Some(path) => {
-            if !require_fifo(path, "--aux-uart-input-fifo") {
-                std::process::exit(2);
-            }
+            require_fifo(path, "--aux-uart-input-fifo")?;
             let slot = Arc::clone(&aux_uart_slot);
             let path = path.to_string();
             Some(std::thread::spawn(move || aux_uart_fifo_loop(&path, slot)))
@@ -242,7 +223,7 @@ pub(crate) fn prepare_console(
         None => None,
     };
 
-    ConsoleState {
+    Ok(ConsoleState {
         boot_uart,
         uart,
         uart_base,
@@ -265,5 +246,5 @@ pub(crate) fn prepare_console(
         stdin_thread,
         aux_uart_slot,
         aux_input_thread: _aux_input_thread,
-    }
+    })
 }

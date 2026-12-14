@@ -84,6 +84,22 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
         assert!(all_text.contains(needle), "help-all is missing {needle:?}");
     }
 
+    for needle in [
+        "--run-time <ns>",
+        "(alias: --time",
+        "10000",
+        "10000000000 for x86 bzImage",
+        "--quantum <ns>",
+        "1000000",
+        "--steps <n>",
+        "100000000",
+    ] {
+        assert!(
+            text.contains(needle),
+            "user help is missing time budget {needle:?}"
+        );
+    }
+
     let short = run(&["-h"]);
     assert_eq!(short.status.code(), Some(0), "{}", stderr(&short));
     assert!(short.stderr.is_empty());
@@ -122,6 +138,12 @@ fn help_supports_user_and_developer_topics() {
     assert!(text.contains("-machine <name>"), "{text}");
     assert!(!text.contains("Devices and networking:"), "{text}");
     assert!(!text.contains("Test hooks:"), "{text}");
+
+    let x86 = run(&["--help", "x86"]);
+    assert_eq!(x86.status.code(), Some(0), "{}", stderr(&x86));
+    let x86_text = stdout(&x86);
+    assert!(x86_text.contains("--boot-timeout <s>"), "{x86_text}");
+    assert!(x86_text.contains("mapped to --run-time"), "{x86_text}");
 
     let hidden = run(&["--help", "test"]);
     assert_eq!(hidden.status.code(), Some(2));
@@ -256,6 +278,22 @@ fn usage_and_runtime_errors_use_distinct_streams_and_exit_codes() {
     assert!(missing_file.stdout.is_empty());
     let text = stderr(&missing_file);
     assert!(text.starts_with("rhetsim-cli: error:"), "{text}");
+
+    let log_runtime = run(&[
+        "--log-file",
+        "/nonexistent/rhetsim-log-dir/rhe.log",
+        "--batch",
+    ]);
+    assert_eq!(
+        log_runtime.status.code(),
+        Some(1),
+        "{}",
+        stderr(&log_runtime)
+    );
+    assert!(log_runtime.stdout.is_empty());
+    let text = stderr(&log_runtime);
+    assert!(text.starts_with("rhetsim-cli: error:"), "{text}");
+    assert!(text.contains("failed to create"), "{text}");
 
     let quick_usage = run(&["-machine", "x86-kvm"]);
     assert_eq!(

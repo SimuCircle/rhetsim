@@ -30,8 +30,8 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 | `--print-dtb` | 打印 DTS 后退出 |
 | `--print-manifest` | 打印扁平 manifest 后退出 |
 
-已有的运行时参数（`--steps`、`--uart-log`、`--no-jit`、`--trace`、
-`--log-level` 等）保持不变。
+已有的运行时参数（`--steps`、`--run-time`、`--quantum`、`--uart-log`、
+`--no-jit`、`--trace`、`--log-level` 等）保持不变。
 
 ### 非交互模式与 `-nographic`
 
@@ -50,6 +50,30 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 默认 CPU、描述），并支持 `--json`。`--version` 打印 CLI 版本、构建 commit 和
 模拟器 pin。help/version 输出到 stdout 并退出 0；用法/参数错误输出到 stderr
 并退出 2；运行/启动失败退出 1。
+
+### 时间预算与退出码
+
+时间预算参数按执行路径区分，单位明确：
+
+| 参数 | 单位 | 默认值 | 生效路径 |
+|---|---|---|---|
+| `--steps <n>` | 指令条数 | `100000000` | 非交互的固件启动（`-bios`/`[boot] firmware`）；交互式固件启动不限制步数。Platform/manifest 运行忽略该参数。 |
+| `--boot-timeout <s>` | 秒 | 跟随 `--run-time` | 仅限 x86 KVM 平台运行；换算为 `--run-time` 预算，不能与 `--run-time` 同时使用。 |
+| `--run-time <ns>`（别名 `--time`） | 纳秒 | manifest/Platform 运行 `10000`（10 µs）；x86 Linux bzImage manifest `10000000000`（10 s） | Platform/manifest 调度器预算。`[scenario.run] run_time_ns` 可提供场景默认值，CLI 参数优先。交互式 monitor 未显式设置时不限制时间。固件启动忽略该参数。 |
+| `--quantum <ns>` | 纳秒 | `1000000`（1 ms）；x86 bzImage manifest 为 `100000000`（100 ms） | 调度器/monitor 时间片。`[scenario.run] quantum_ns` 可提供场景默认值，CLI 参数优先。 |
+
+manifest/Platform 默认值 `10000` ns（10 µs）为兼容性保留；需要更长运行时间时
+请传入 `--run-time`（或使用场景默认值）。
+
+`rhetsim` 与 `rhetsim-cli` 的退出码保持稳定：
+
+| 退出码 | 含义 |
+|---:|---|
+| `0` | 成功 |
+| `1` | 运行或启动失败 |
+| `2` | 用法或参数错误 |
+
+运行时错误和用法错误都输出到 stderr，并带有 `rhetsim-cli: error:` 前缀。
 
 ## 运行主路径与场景
 
@@ -159,8 +183,9 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
   `--stack`。
 - bzImage：`-smp 1..64`、`-initrd`、`-append`；默认启用 ACPI，通过内核内
   irqchip 和 PIT 启动。
-- `--boot-timeout <秒>` 限制 SMP 启动时长（默认 120s）；通过 ACPI S5 关机的
-  客户机会提前结束。
+- `--boot-timeout <秒>` 限制 x86 KVM 启动时长，换算为 Platform 的
+  `--run-time` 预算（不能与 `--run-time` 同时使用）；未指定时 bzImage 使用
+  10 s 的 `--run-time` 默认值。通过 ACPI S5 关机的客户机会提前结束。
 - `--max-reboots <n>` 在 ACPI reset 时重建 VM 并最多重启 N 次（默认 0 表示
   结束运行）；console 输入队列和 UART 日志跨重启保留，磁盘镜像会重新打开。
 - `--virtio-blk <镜像>` 通过现代 virtio-pci 挂载 raw 或 qcow2 磁盘镜像；
@@ -202,7 +227,9 @@ console = true
 ```
 
 相对路径按 manifest 所在目录解析。含 bzImage 的 manifest 默认使用
-`--time 10s --quantum 100ms`，让调度器给客户机连续的运行时间片。
+`--run-time 10000000000 --quantum 100000000`（10 s 和 100 ms，单位为纳秒），
+让调度器给客户机连续的运行时间片。其他 manifest/Platform 运行保持
+`--run-time 10000`（10 µs）和 `--quantum 1000000`（1 ms）默认值，除非显式覆盖。
 `mode/load_addr/entry/stack` 只适用于扁平负载，`vcpus` 只适用于 bzImage。
 
 当前模型覆盖 COM1（16550 + IRQ4）、内核内 PIC/IOAPIC/LAPIC 和 PIT、ACPI

@@ -94,7 +94,7 @@ fn load_image(
     default_addr: u64,
     dram_base: u64,
     label: &str,
-) -> LoadedImage {
+) -> Result<LoadedImage, cli::CliError> {
     if data.len() >= 4 && &data[..4] == b"\x7fELF" {
         load_elf(cpu, data, dram_base, label)
     } else {
@@ -102,7 +102,7 @@ fn load_image(
         cpu.load_binary(data, offset);
         info!(target: "loader", "  {label:<10} {:>8} bytes -> 0x{:08X} (raw binary)", data.len(), default_addr);
         trace!(target: trace_cat::LOADER, label = %label, addr = format_args!("0x{:08X}", default_addr), size = data.len(), "load raw");
-        LoadedImage { entry: None }
+        Ok(LoadedImage { entry: None })
     }
 }
 
@@ -111,11 +111,9 @@ fn load_elf(
     data: &[u8],
     dram_base: u64,
     label: &str,
-) -> LoadedImage {
-    let elf = Elf::parse(data).unwrap_or_else(|e| {
-        error!(target: "loader", "Failed to parse {label} ELF: {e}");
-        std::process::exit(1);
-    });
+) -> Result<LoadedImage, cli::CliError> {
+    let elf = Elf::parse(data)
+        .map_err(|e| cli::CliError::runtime(format!("Failed to parse {label} ELF: {e}")))?;
     let mut total_loaded = 0usize;
     let mut lo = u64::MAX;
     let mut hi = 0u64;
@@ -126,8 +124,9 @@ fn load_elf(
         let file_off = phdr.p_offset as usize;
         let file_end = file_off + phdr.p_filesz as usize;
         if file_end > data.len() {
-            error!(target: "loader", "{label} ELF: PT_LOAD segment exceeds file size");
-            std::process::exit(1);
+            return Err(cli::CliError::runtime(format!(
+                "{label} ELF: PT_LOAD segment exceeds file size"
+            )));
         }
         let seg_data = &data[file_off..file_end];
         let vaddr = phdr.p_vaddr;
@@ -147,19 +146,22 @@ fn load_elf(
     }
     info!(target: "loader", "  {label:<10} {:>8} bytes -> 0x{:08X}..0x{:08X} (ELF, entry 0x{:X})",
         total_loaded, lo, hi, elf.entry);
-    LoadedImage {
+    Ok(LoadedImage {
         entry: Some(elf.entry),
-    }
+    })
 }
 
 fn print_usage() {
     options_generated::print_usage();
 }
 
-fn print_help(include_dev: bool, topic: Option<&str>) {
+fn print_help(include_dev: bool, topic: Option<&str>) -> Result<(), cli::CliError> {
     match options_generated::help_text(include_dev, topic) {
-        Ok(text) => print!("{text}"),
-        Err(error) => cli::usage_error(error),
+        Ok(text) => {
+            print!("{text}");
+            Ok(())
+        }
+        Err(error) => Err(cli::usage_error(error)),
     }
 }
 
@@ -191,63 +193,134 @@ fn manifest_has_bzimage(units: &[rhetsim_manifest::UnitDesc], manifest_dir: &Pat
     })
 }
 
+/// Whether the document declares an x86 KVM CPU unit.
+fn manifest_has_x86_cpu(units: &[rhetsim_manifest::UnitDesc]) -> bool {
+    units.iter().any(|unit| unit.kind == "rhetsim-cpu-x86")
+}
+
+fn document_has_x86_cpu(document: &ManifestDocument) -> bool {
+    match document {
+        ManifestDocument::Author(manifest) => manifest_has_x86_cpu(&manifest.units),
+        ManifestDocument::Expanded(expanded) => expanded
+            .root_manifest()
+            .is_some_and(|manifest| manifest_has_x86_cpu(&manifest.units)),
+    }
+}
+
 /// Run the rhetsim CLI frontend with the process arguments.
 ///
 /// Shared by the `rhetsim-cli` and `rhetsim` entry points (and available as a
 /// library for other frontends).
 pub fn run_cli() {
+    if let Err(error) = run_cli_inner() {
+        if !error.message().is_empty() {
+            eprintln!("rhetsim-cli: error: {}", error.message());
+        }
+        std::process::exit(error.exit_code());
+    }
+}
+
+fn run_cli_inner() -> Result<(), cli::CliError> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         print_usage();
-        std::process::exit(cli::EXIT_USAGE);
+        return Err(cli::CliError::usage(""));
     }
 
-    let parsed = match ParsedArgs::parse(&args) {
-        Ok(parsed) => parsed,
-        Err(error) => cli::usage_error(error),
-    };
+    let parsed = ParsedArgs::parse(&args).map_err(cli::usage_error)?;
 
     if parsed.flag("--help") || parsed.flag("--help-all") {
         let include_dev = parsed.flag("--help-all");
         let topic = help_topic(&args);
         if topic.is_some() && args.len() > 3 {
-            cli::usage_error("help accepts at most one topic");
+            return Err(cli::usage_error("help accepts at most one topic"));
         }
-        print_help(include_dev, topic);
-        return;
+        return print_help(include_dev, topic);
     }
     if parsed.flag("--version") {
         print!("{}", options_generated::version_text());
-        return;
+        return Ok(());
     }
     if parsed.flag("--list-machines") {
-        frontend::list_machines(&parsed);
-        return;
+        return frontend::list_machines(&parsed);
     }
     if parsed.flag("--list-units") {
-        frontend::list_units(&parsed);
-        return;
+        return frontend::list_units(&parsed);
     }
     if parsed.flag("--print-models") {
-        frontend::print_models(&parsed);
-        return;
+        return frontend::print_models(&parsed);
     }
 
-    let diag = match cli::logging::init(&args) {
-        Ok(diag) => diag,
-        Err(error) => cli::usage_error(error),
-    };
+    let diag = cli::logging::init(&args)?;
 
     if args.get(1).map(String::as_str) == Some("run") {
-        frontend::run_command(&parsed, &diag);
-        return;
+        return frontend::run_command(&parsed, &diag);
     }
     if quick::is_quick_flag(&args[1]) {
-        quick::run(&parsed, &diag);
-        return;
+        return quick::run(&parsed, &diag);
     }
 
-    frontend::run_manifest_mode(&parsed, &diag);
+    frontend::run_manifest_mode(&parsed, &diag)
+}
+
+/// Resolved simulation time budget and quantum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TimeBudget {
+    pub(crate) run_time_ns: u64,
+    pub(crate) quantum_ns: u64,
+    pub(crate) monitor_time_limit: Option<u64>,
+}
+
+/// Resolve `--run-time` / `--quantum` (or the seconds-based x86
+/// `--boot-timeout`) against scenario defaults and mode defaults.
+///
+/// `default_run_time` preserves the mode default: 10 µs for generic manifest
+/// platforms and 10 s for x86 Linux bzImage platforms. Interactive monitors
+/// have no time limit unless the CLI or scenario requests one.
+pub(crate) fn resolve_time_budget(
+    parsed: &crate::cli::args::ParsedArgs,
+    default_run_time: u64,
+    default_quantum: u64,
+    scenario_run: Option<&rhetsim_control::ScenarioRunDefaults>,
+    x86_platform: bool,
+) -> Result<TimeBudget, cli::CliError> {
+    let explicit_run_time = parsed.opt_num_checked("--run-time")?;
+    let explicit_quantum = parsed.opt_num_checked("--quantum")?;
+    let explicit_boot_timeout = parsed.opt_num_checked("--boot-timeout")?;
+    if explicit_boot_timeout.is_some() && explicit_run_time.is_some() {
+        return Err(cli::CliError::usage(
+            "--run-time and --boot-timeout cannot be combined",
+        ));
+    }
+    if explicit_boot_timeout.is_some() && !x86_platform {
+        return Err(cli::CliError::usage(
+            "--boot-timeout applies only to x86 KVM platform runs",
+        ));
+    }
+    let timeout_run_time = match explicit_boot_timeout {
+        Some(seconds) => Some(
+            seconds
+                .max(1)
+                .checked_mul(1_000_000_000)
+                .ok_or_else(|| cli::CliError::usage("--boot-timeout is too large"))?,
+        ),
+        None => None,
+    };
+    let run_time_ns = explicit_run_time
+        .or(timeout_run_time)
+        .or_else(|| scenario_run.and_then(|run| run.run_time_ns))
+        .unwrap_or(default_run_time);
+    let quantum_ns = explicit_quantum
+        .or_else(|| scenario_run.and_then(|run| run.quantum_ns))
+        .unwrap_or(default_quantum);
+    let has_limit = explicit_run_time.is_some()
+        || timeout_run_time.is_some()
+        || scenario_run.and_then(|run| run.run_time_ns).is_some();
+    Ok(TimeBudget {
+        run_time_ns,
+        quantum_ns,
+        monitor_time_limit: has_limit.then_some(run_time_ns),
+    })
 }
 
 /// Execution defaults for a run path.
@@ -288,7 +361,7 @@ pub(crate) fn run_document(
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
     context: RunContext,
-) {
+) -> Result<(), cli::CliError> {
     info!(target: "platform", "Platform: {}", document.name());
     match document {
         ManifestDocument::Author(manifest) => {
@@ -316,31 +389,25 @@ pub(crate) fn run_document(
     let mut stdio_monitor = match parsed.str("--monitor") {
         Some(mode) if mode == "stdio" => true,
         Some(mode) => {
-            error!(target: "cli", "unknown --monitor mode '{mode}' (expected stdio)");
-            std::process::exit(2);
+            return Err(cli::CliError::usage(format!(
+                "unknown --monitor mode '{mode}' (expected stdio)"
+            )));
         }
         None => false,
     };
     let dev_monitor = parsed.str("--dev-monitor");
     let explicit_monitor = stdio_monitor || dev_monitor.is_some();
     if explicit_monitor && parsed.flag("--batch") {
-        error!(
-            target: "cli",
-            "--monitor/--dev-monitor cannot be combined with --batch"
-        );
-        std::process::exit(2);
+        return Err(cli::CliError::usage(
+            "--monitor/--dev-monitor cannot be combined with --batch",
+        ));
     }
 
     // The EM-1 adapter folds the K230 soc/little/big description into the
     // single dual-core machine `boot_riscv_linux` boots. Preflight listings
     // above keep showing the authored document.
-    let (document, em1) = match composition::adapters::em1::fold(manifest_dir, document) {
-        Ok(result) => result,
-        Err(error) => {
-            error!(target: "cli", "EM-1 adapter: {error}");
-            std::process::exit(1);
-        }
-    };
+    let (document, em1) = composition::adapters::em1::fold(manifest_dir, document)
+        .map_err(|error| cli::CliError::runtime(format!("EM-1 adapter: {error}")))?;
 
     let route = rhetsim_control::execute::document_route(
         source,
@@ -357,22 +424,19 @@ pub(crate) fn run_document(
     }
     let session_mode = stdio_monitor || dev_monitor.is_some();
     if parsed.flag("--run-dir") && !session_mode {
-        error!(
-            target: "cli",
-            "--run-dir requires --monitor stdio or --dev-monitor"
-        );
-        std::process::exit(2);
+        return Err(cli::CliError::usage(
+            "--run-dir requires --monitor stdio or --dev-monitor",
+        ));
     }
     if parsed.flag("--monitor-json") && !stdio_monitor {
-        error!(target: "cli", "--monitor-json requires --monitor stdio");
-        std::process::exit(2);
+        return Err(cli::CliError::usage(
+            "--monitor-json requires --monitor stdio",
+        ));
     }
     if session_mode && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
-        error!(
-            target: "cli",
-            "--monitor/--dev-monitor are not available on the firmware boot path yet"
-        );
-        std::process::exit(2);
+        return Err(cli::CliError::usage(
+            "--monitor/--dev-monitor are not available on the firmware boot path yet",
+        ));
     }
 
     // A bzImage boot needs seconds of guest time, unlike flat payloads.
@@ -396,34 +460,23 @@ pub(crate) fn run_document(
         1_000_000
     };
     let scenario_run = context.scenario.as_ref().map(|scenario| &scenario.run);
-    let run_time = if parsed.flag("--time") {
-        parsed.num("--time", default_run_time)
-    } else {
-        scenario_run
-            .and_then(|run| run.run_time_ns)
-            .unwrap_or(default_run_time)
-    };
-    let quantum = if parsed.flag("--quantum") {
-        parsed.num("--quantum", default_quantum)
-    } else {
-        scenario_run
-            .and_then(|run| run.quantum_ns)
-            .unwrap_or(default_quantum)
-    };
+    let x86_platform = route == rhetsim_control::execute::DocumentRoute::Platform
+        && document_has_x86_cpu(&document);
+    let budget = resolve_time_budget(
+        parsed,
+        default_run_time,
+        default_quantum,
+        scenario_run,
+        x86_platform,
+    )?;
     let max_reboots = if parsed.flag("--max-reboots") {
-        parsed.num("--max-reboots", 0)
+        parsed.num_checked("--max-reboots", 0)?
     } else {
         scenario_run.and_then(|run| run.max_reboots).unwrap_or(0)
     };
-    let monitor_time_limit =
-        if parsed.flag("--time") || scenario_run.and_then(|run| run.run_time_ns).is_some() {
-            Some(run_time)
-        } else {
-            None
-        };
     let options = rhetsim_control::execute::RunOptions {
-        run_time_ns: run_time,
-        quantum_ns: quantum,
+        run_time_ns: budget.run_time_ns,
+        quantum_ns: budget.quantum_ns,
         max_reboots,
         checker_mode,
         timeline: timeline_output
@@ -439,7 +492,7 @@ pub(crate) fn run_document(
             &options,
             stdio_monitor,
             dev_monitor.as_deref(),
-            monitor_time_limit,
+            budget.monitor_time_limit,
         ) {
             Ok(executed) => {
                 if executed {
@@ -449,14 +502,13 @@ pub(crate) fn run_document(
                 }
             }
             Err(error) => {
-                error!(target: "monitor", "{error}");
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
                 }
-                std::process::exit(1);
+                return Err(cli::CliError::runtime(error));
             }
         }
-        return;
+        return Ok(());
     }
     let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
     let build =
@@ -465,25 +517,33 @@ pub(crate) fn run_document(
                 manifest_dir: &Path,
                 _options: &rhetsim_control::execute::RunOptions|
      -> Result<bool, rhetsim_control::execute::ExecuteError> {
-        let expanded = match expand_document(document) {
-            Ok(expanded) => expanded,
-            Err(error) => {
-                error!(target: "cli", "Error expanding manifest: {error}");
-                std::process::exit(1);
-            }
-        };
-        let mut plan = match boot_plan(&expanded, manifest_dir) {
-            Ok(plan) => plan,
-            Err(error) => {
-                error!(target: "cli", "{error}");
-                std::process::exit(1);
-            }
-        };
+        let expanded = expand_document(document).map_err(|error| {
+            rhetsim_control::execute::ExecuteError::Boot(format!(
+                "Error expanding manifest: {error}"
+            ))
+        })?;
+        let mut plan = boot_plan(&expanded, manifest_dir)
+            .map_err(rhetsim_control::execute::ExecuteError::Boot)?;
         let interactive = !context.auto_batch && interactive_enabled(parsed);
+        let requested_steps =
+            if parsed.flag("--steps") {
+                Some(parsed.num_checked("--steps", 100_000_000u64).map_err(
+                    |error| match error {
+                        cli::CliError::Usage(message) => {
+                            rhetsim_control::execute::ExecuteError::InvalidInput(message)
+                        }
+                        cli::CliError::Runtime(message) => {
+                            rhetsim_control::execute::ExecuteError::Boot(message)
+                        }
+                    },
+                )?)
+            } else {
+                None
+            };
         let max_steps = if interactive {
             u64::MAX
         } else {
-            parsed.num("--steps", 100_000_000u64)
+            requested_steps.unwrap_or(100_000_000u64)
         };
         boot::arch::boot_firmware(
             &mut plan,
@@ -494,7 +554,15 @@ pub(crate) fn run_document(
             diag,
             timeline_output.as_ref(),
             em1.as_ref(),
-        );
+        )
+        .map_err(|error| match error {
+            cli::CliError::Usage(message) => {
+                rhetsim_control::execute::ExecuteError::InvalidInput(message)
+            }
+            cli::CliError::Runtime(message) => {
+                rhetsim_control::execute::ExecuteError::Boot(message)
+            }
+        })?;
         Ok(true)
     };
     let result = rhetsim_control::execute::execute_document(
@@ -513,21 +581,25 @@ pub(crate) fn run_document(
                     report::timeline::finish(output);
                 }
             }
+            Ok(())
         }
-        Err(rhetsim_control::execute::ExecuteError::Build(error)) => {
-            error!(target: "cli", "Error building platform: {error}");
-            std::process::exit(1);
-        }
+        Err(rhetsim_control::execute::ExecuteError::Build(error)) => Err(cli::CliError::runtime(
+            format!("Error building platform: {error}"),
+        )),
         Err(rhetsim_control::execute::ExecuteError::StartScope(error)) => {
-            error!(target: "sched", "{error}");
-            std::process::exit(1);
+            Err(cli::CliError::runtime(error))
         }
         Err(rhetsim_control::execute::ExecuteError::Run(error)) => {
-            error!(target: "sched", "Simulation error: {error}");
             if let Some(output) = &timeline_output {
                 report::timeline::finish(output);
             }
-            std::process::exit(1);
+            Err(cli::CliError::runtime(format!("Simulation error: {error}")))
+        }
+        Err(rhetsim_control::execute::ExecuteError::InvalidInput(error)) => {
+            Err(cli::CliError::usage(error))
+        }
+        Err(rhetsim_control::execute::ExecuteError::Boot(error)) => {
+            Err(cli::CliError::runtime(error))
         }
     }
 }
@@ -869,14 +941,15 @@ fn resolve_disk(path: &str, manifest_dir: &Path) -> String {
 }
 
 /// Parse a `--memory` override for manifest-mode boots.
-fn memory_override_size(parsed: &ParsedArgs) -> Option<u64> {
-    let value = parsed.str("-m")?;
+fn memory_override_size(parsed: &ParsedArgs) -> Result<Option<u64>, cli::CliError> {
+    let Some(value) = parsed.str("-m") else {
+        return Ok(None);
+    };
     match quick::parse_size(&value) {
-        Ok(size) if size > 0 => Some(size),
-        _ => {
-            error!(target: "boot", "invalid memory size '{value}'");
-            std::process::exit(2);
-        }
+        Ok(size) if size > 0 => Ok(Some(size)),
+        _ => Err(cli::CliError::usage(format!(
+            "invalid memory size '{value}'"
+        ))),
     }
 }
 
@@ -1667,33 +1740,29 @@ fn resolve_path(
     flag: &str,
     manifest_val: Option<&str>,
     manifest_dir: &Path,
-) -> String {
+) -> Result<String, cli::CliError> {
     if let Some(cli_val) = parsed.str(flag) {
-        return cli_val;
+        return Ok(cli_val);
     }
-    let name = manifest_val.unwrap_or_else(|| {
-        error!(target: "boot", "Missing {flag} in manifest [boot] section and no {flag} CLI override");
-        std::process::exit(1);
-    });
+    let Some(name) = manifest_val else {
+        return Err(cli::CliError::runtime(format!(
+            "Missing {flag} in manifest [boot] section and no {flag} CLI override"
+        )));
+    };
     let p = manifest_dir.join(name);
-    p.to_string_lossy().into_owned()
+    Ok(p.to_string_lossy().into_owned())
 }
 
-fn read_required(path: &str, label: &str) -> Vec<u8> {
-    match std::fs::read(path) {
-        Ok(data) => data,
-        Err(e) => {
-            error!(target: "loader", "Failed to read {label} at '{path}': {e}");
-            std::process::exit(1);
-        }
-    }
+fn read_required(path: &str, label: &str) -> Result<Vec<u8>, cli::CliError> {
+    std::fs::read(path)
+        .map_err(|e| cli::CliError::runtime(format!("Failed to read {label} at '{path}': {e}")))
 }
 
 // ── Generic scheduler path ────────────────────────────────────
 
 /// Parse repeatable `--dump-mem ADDR:LEN` options; values are hexadecimal and
 /// may carry a `0x` prefix.
-fn parse_mem_dumps(parsed: &ParsedArgs) -> Vec<(u64, usize)> {
+fn parse_mem_dumps(parsed: &ParsedArgs) -> Result<Vec<(u64, usize)>, cli::CliError> {
     parsed
         .str_all("--dump-mem")
         .iter()
@@ -1703,7 +1772,7 @@ fn parse_mem_dumps(parsed: &ParsedArgs) -> Vec<(u64, usize)> {
 
 /// Parse repeatable `--dump-mem-bin ADDR:LEN:PATH` options; the path names a
 /// file that receives the raw guest DRAM bytes at exit.
-fn parse_mem_bin_dumps(parsed: &ParsedArgs) -> Vec<(u64, usize, String)> {
+fn parse_mem_bin_dumps(parsed: &ParsedArgs) -> Result<Vec<(u64, usize, String)>, cli::CliError> {
     parsed
         .str_all("--dump-mem-bin")
         .into_iter()
@@ -1711,11 +1780,12 @@ fn parse_mem_bin_dumps(parsed: &ParsedArgs) -> Vec<(u64, usize, String)> {
             let mut parts = spec.splitn(3, ':');
             let (Some(addr), Some(len), Some(path)) = (parts.next(), parts.next(), parts.next())
             else {
-                error!(target: "boot", "invalid --dump-mem-bin '{spec}' (want ADDR:LEN:PATH)");
-                std::process::exit(2);
+                return Err(cli::CliError::usage(format!(
+                    "invalid --dump-mem-bin '{spec}' (want ADDR:LEN:PATH)"
+                )));
             };
-            let (addr, len) = parse_mem_dump_spec(&format!("{addr}:{len}"));
-            (addr, len, path.to_string())
+            let (addr, len) = parse_mem_dump_spec(&format!("{addr}:{len}"))?;
+            Ok((addr, len, path.to_string()))
         })
         .collect()
 }
@@ -1800,44 +1870,37 @@ fn parse_timed_uart_inputs(
     parsed: &ParsedArgs,
     flag: &str,
     timebase_hz: u64,
-) -> Vec<(u64, Vec<u8>)> {
+) -> Result<Vec<(u64, Vec<u8>)>, cli::CliError> {
     parsed
         .str_all(flag)
         .into_iter()
         .map(|spec| {
             let Some((delay, path)) = spec.split_once(':') else {
-                error!(target: "console", "invalid {flag} '{spec}' (want MS:PATH)");
-                std::process::exit(2);
+                return Err(cli::CliError::usage(format!(
+                    "invalid {flag} '{spec}' (want MS:PATH)"
+                )));
             };
-            let millis: u64 = delay.trim().parse().unwrap_or_else(|_| {
-                error!(target: "console", "invalid delay '{delay}' in {flag}");
-                std::process::exit(2);
-            });
-            let data = match std::fs::read(path) {
-                Ok(data) => data,
-                Err(e) => {
-                    error!(target: "console", "Failed to read UART input '{path}': {e}");
-                    std::process::exit(1);
-                }
-            };
-            (millis.saturating_mul(timebase_hz / 1000), data)
+            let millis: u64 = delay
+                .trim()
+                .parse()
+                .map_err(|_| cli::CliError::usage(format!("invalid delay '{delay}' in {flag}")))?;
+            let data = std::fs::read(path).map_err(|e| {
+                cli::CliError::runtime(format!("Failed to read UART input '{path}': {e}"))
+            })?;
+            Ok((millis.saturating_mul(timebase_hz / 1000), data))
         })
         .collect()
 }
 
 /// Require `path` to be an existing FIFO; print a clear error otherwise.
-fn require_fifo(path: &str, flag: &str) -> bool {
+fn require_fifo(path: &str, flag: &str) -> Result<(), cli::CliError> {
     use std::os::unix::fs::FileTypeExt;
     match std::fs::metadata(path) {
-        Ok(meta) if meta.file_type().is_fifo() => true,
-        Ok(_) => {
-            error!(target: "console", "{flag} '{path}' is not a FIFO (create it with mkfifo)");
-            false
-        }
-        Err(error) => {
-            error!(target: "console", "{flag} '{path}': {error}");
-            false
-        }
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        Ok(_) => Err(cli::CliError::usage(format!(
+            "{flag} '{path}' is not a FIFO (create it with mkfifo)"
+        ))),
+        Err(error) => Err(cli::CliError::usage(format!("{flag} '{path}': {error}"))),
     }
 }
 
@@ -1885,26 +1948,22 @@ fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) 
     }
 }
 
-fn parse_mem_dump_spec(spec: &str) -> (u64, usize) {
+fn parse_mem_dump_spec(spec: &str) -> Result<(u64, usize), cli::CliError> {
     let Some((addr, len)) = spec.split_once(':') else {
-        error!(target: "boot", "invalid --dump-mem '{spec}' (want ADDR:LEN)");
-        std::process::exit(2);
+        return Err(cli::CliError::usage(format!(
+            "invalid --dump-mem '{spec}' (want ADDR:LEN)"
+        )));
     };
-    let parse = |value: &str| -> u64 {
+    let parse = |value: &str| -> Result<u64, cli::CliError> {
         let value = value.trim();
         let digits = value
             .strip_prefix("0x")
             .or_else(|| value.strip_prefix("0X"))
             .unwrap_or(value);
-        match u64::from_str_radix(digits, 16) {
-            Ok(parsed) => parsed,
-            Err(_) => {
-                error!(target: "boot", "invalid hex value '{value}' in --dump-mem");
-                std::process::exit(2);
-            }
-        }
+        u64::from_str_radix(digits, 16)
+            .map_err(|_| cli::CliError::usage(format!("invalid hex value '{value}' in --dump-mem")))
     };
-    (parse(addr), parse(len) as usize)
+    Ok((parse(addr)?, parse(len)? as usize))
 }
 
 /// Hex-dump guest memory ranges through the DRAM unit at exit.
@@ -2644,10 +2703,148 @@ mod options_tests {
         ]))
         .expect("parse");
         assert_eq!(parsed.num("--steps", 1), 5);
+        assert_eq!(parsed.num("--run-time", 10), 10);
         assert_eq!(parsed.num("--time", 10), 10);
-        assert_eq!(parsed.addr("--big-core-addr", 0), 0x20_0000);
-        assert_eq!(parsed.addr_checked("--kernel-addr", 0), 4096);
-        assert_eq!(parsed.addr_checked("--dtb-addr", 7), 7);
+        let alias = super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--time", "25"]))
+            .expect("parse alias");
+        assert_eq!(alias.num("--run-time", 10), 25);
+        assert_eq!(alias.num("--time", 10), 25);
+        assert!(alias.flag("--run-time"));
+        assert!(alias.flag("--time"));
+        let canonical =
+            super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--run-time", "30"]))
+                .expect("parse canonical");
+        assert_eq!(canonical.num("--time", 10), 30);
+        assert_eq!(
+            parsed.addr_checked("--big-core-addr", 0).unwrap(),
+            0x20_0000
+        );
+        assert_eq!(parsed.addr_checked("--kernel-addr", 0).unwrap(), 4096);
+        assert_eq!(parsed.addr_checked("--dtb-addr", 7).unwrap(), 7);
+    }
+
+    #[test]
+    fn parsed_numeric_helpers_reject_malformed_values_as_usage() {
+        let parsed = super::cli::args::ParsedArgs::parse(&args(&[
+            "rhetsim-cli",
+            "--run-time",
+            "slow",
+            "--steps=1x",
+        ]))
+        .expect("parse");
+        let error = parsed
+            .num_checked("--steps", 1)
+            .expect_err("bad steps accepted");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error.message().contains("invalid number '1x' for --steps"),
+            "{error}"
+        );
+        let error = parsed
+            .opt_num_checked("--run-time")
+            .expect_err("bad run-time accepted");
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error
+                .message()
+                .contains("invalid number 'slow' for --run-time"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn time_budget_resolution_preserves_defaults_aliases_and_modes() {
+        use rhetsim_control::ScenarioRunDefaults;
+
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["rhetsim-cli", "manifest.toml"];
+            argv.extend_from_slice(extra);
+            super::cli::args::ParsedArgs::parse(&args(&argv)).expect("parse")
+        };
+
+        let defaults = parse(&[]);
+        let manifest = super::resolve_time_budget(&defaults, 10_000, 1_000_000, None, false)
+            .expect("default manifest budget");
+        assert_eq!(manifest.run_time_ns, 10_000);
+        assert_eq!(manifest.quantum_ns, 1_000_000);
+        assert_eq!(manifest.monitor_time_limit, None);
+
+        let bzimage =
+            super::resolve_time_budget(&defaults, 10_000_000_000, 100_000_000, None, true)
+                .expect("default bzImage budget");
+        assert_eq!(bzimage.run_time_ns, 10_000_000_000);
+        assert_eq!(bzimage.quantum_ns, 100_000_000);
+        assert_eq!(bzimage.monitor_time_limit, None);
+
+        for flag in ["--run-time", "--time"] {
+            let parsed = parse(&[flag, "1234", "--quantum", "56"]);
+            let budget = super::resolve_time_budget(&parsed, 10_000, 1_000_000, None, false)
+                .expect("explicit budget");
+            assert_eq!(budget.run_time_ns, 1234, "{flag}");
+            assert_eq!(budget.quantum_ns, 56, "{flag}");
+            assert_eq!(budget.monitor_time_limit, Some(1234), "{flag}");
+        }
+
+        let scenario = ScenarioRunDefaults {
+            run_time_ns: Some(777),
+            quantum_ns: Some(88),
+            max_reboots: Some(2),
+        };
+        let parsed = parse(&["--run-time", "4321"]);
+        let budget = super::resolve_time_budget(&parsed, 10_000, 1_000_000, Some(&scenario), false)
+            .expect("scenario plus CLI budget");
+        assert_eq!(budget.run_time_ns, 4321);
+        assert_eq!(budget.quantum_ns, 88);
+        assert_eq!(budget.monitor_time_limit, Some(4321));
+
+        let parsed = parse(&["--boot-timeout", "3"]);
+        let budget = super::resolve_time_budget(&parsed, 10_000, 1_000_000, None, true)
+            .expect("x86 boot timeout");
+        assert_eq!(budget.run_time_ns, 3_000_000_000);
+        assert_eq!(budget.monitor_time_limit, Some(3_000_000_000));
+    }
+
+    #[test]
+    fn time_budget_resolution_rejects_conflicts_and_wrong_mode() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["rhetsim-cli", "manifest.toml"];
+            argv.extend_from_slice(extra);
+            super::cli::args::ParsedArgs::parse(&args(&argv)).expect("parse")
+        };
+        let conflict = super::resolve_time_budget(
+            &parse(&["--run-time", "10", "--boot-timeout", "1"]),
+            10_000,
+            1_000_000,
+            None,
+            true,
+        )
+        .expect_err("conflict accepted");
+        assert_eq!(conflict.exit_code(), 2);
+        assert!(
+            conflict.message().contains("cannot be combined"),
+            "{conflict}"
+        );
+
+        let wrong_mode = super::resolve_time_budget(
+            &parse(&["--boot-timeout", "1"]),
+            10_000,
+            1_000_000,
+            None,
+            false,
+        )
+        .expect_err("non-x86 boot-timeout accepted");
+        assert_eq!(wrong_mode.exit_code(), 2);
+        assert!(wrong_mode.message().contains("x86 KVM"), "{wrong_mode}");
+
+        let invalid = super::resolve_time_budget(
+            &parse(&["--run-time", "later"]),
+            10_000,
+            1_000_000,
+            None,
+            false,
+        )
+        .expect_err("invalid run-time accepted");
+        assert_eq!(invalid.exit_code(), 2);
     }
 
     #[test]

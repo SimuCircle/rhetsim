@@ -16,14 +16,11 @@ fn ns_per_tick() -> u64 {
     1_000_000_000 / TIMEBASE_HZ
 }
 
-fn advance_devices(timing: &TimingCoordinator, now_tick: u64) -> bool {
-    match timing.advance_ticks(now_tick, ns_per_tick()) {
-        Ok(advance) => advance.events > 0,
-        Err(error) => {
-            error!(target: "boot", "timing advance failed: {error}");
-            std::process::exit(1);
-        }
-    }
+fn advance_devices(timing: &TimingCoordinator, now_tick: u64) -> Result<bool, cli::CliError> {
+    timing
+        .advance_ticks(now_tick, ns_per_tick())
+        .map(|advance| advance.events > 0)
+        .map_err(|error| cli::CliError::runtime(format!("timing advance failed: {error}")))
 }
 
 fn next_device_tick(timing: &TimingCoordinator) -> Option<u64> {
@@ -36,7 +33,7 @@ pub(crate) fn run_boot(
     rt: &mut RootRuntime<'_>,
     machine: &mut RootMachine,
     timeline_output: Option<&report::timeline::TimelineOutput>,
-) -> BootRun {
+) -> Result<BootRun, cli::CliError> {
     let interactive = cfg.interactive;
     let max_steps = cfg.max_steps;
     let mttcg_active = cfg.mttcg_active;
@@ -127,8 +124,14 @@ pub(crate) fn run_boot(
         } else {
             Some(&poll_net)
         };
+        let device_error = std::cell::RefCell::new(None);
         let device_poll = || {
-            advance_devices(timing, clint.mtime());
+            if let Err(error) = advance_devices(timing, clint.mtime()) {
+                let mut slot = device_error.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(error);
+                }
+            }
         };
         let device_next = || next_device_tick(timing);
         let stats = match mttcg::run_mttcg_boot(
@@ -150,10 +153,12 @@ pub(crate) fn run_boot(
         ) {
             Ok(stats) => stats,
             Err(err) => {
-                error!(target: "boot", "MTTCG failed: {err}");
-                std::process::exit(1);
+                return Err(cli::CliError::runtime(format!("MTTCG failed: {err}")));
             }
         };
+        if let Some(error) = device_error.into_inner() {
+            return Err(error);
+        }
         all_output.extend_from_slice(&boot_output);
         boot_steps = stats.steps;
         boot_idle_ticks = stats.idle_ticks;
@@ -194,7 +199,7 @@ pub(crate) fn run_boot(
             );
             // Complete any modeled acceleration job whose deadline has
             // arrived before the stop hook reads jobs().
-            if advance_devices(timing, clint.mtime()) {
+            if advance_devices(timing, clint.mtime())? {
                 for cpu in cpus.iter_mut() {
                     if !cpu.is_halted() {
                         let _ = cpu.wake_from_wfi();
@@ -323,7 +328,7 @@ pub(crate) fn run_boot(
                     machine.tick(idle_delta);
                     machine.wake_idle_harts(idle_delta);
                 }
-                if advance_devices(timing, mtime_after) {
+                if advance_devices(timing, mtime_after)? {
                     for cpu in cpus.iter_mut() {
                         if !cpu.is_halted() {
                             let _ = cpu.wake_from_wfi();
@@ -379,7 +384,7 @@ pub(crate) fn run_boot(
                     step = step.min(deadline.saturating_sub(now).max(1));
                 }
                 clint.tick(step);
-                if advance_devices(timing, clint.mtime()) {
+                if advance_devices(timing, clint.mtime())? {
                     for cpu in cpus.iter_mut() {
                         if !cpu.is_halted() {
                             let _ = cpu.wake_from_wfi();
@@ -412,10 +417,7 @@ pub(crate) fn run_boot(
                 }
                 match machine.exec(step) {
                     Ok(retired) => iter_steps += retired,
-                    Err(error) => {
-                        error!(target: "boot", "{error}");
-                        std::process::exit(1);
-                    }
+                    Err(error) => return Err(cli::CliError::runtime(error)),
                 }
                 machine.log_halt_if_needed();
             }
@@ -435,10 +437,9 @@ pub(crate) fn run_boot(
                 let out = uart.take_output();
                 if !out.is_empty() {
                     if let Some(writer) = console_out.as_mut() {
-                        writer.write_all(&out).unwrap_or_else(|e| {
-                            error!(target: "console", "Failed to write UART output: {e}");
-                            std::process::exit(1);
-                        });
+                        writer.write_all(&out).map_err(|e| {
+                            cli::CliError::runtime(format!("Failed to write UART output: {e}"))
+                        })?;
                         let _ = writer.flush();
                     }
                     all_output.extend_from_slice(&out);
@@ -448,10 +449,9 @@ pub(crate) fn run_boot(
             if let (Some(aux), Some(writer)) = (aux_uart.as_ref(), aux_console_out.as_mut()) {
                 aux_chunk = aux.take_output();
                 if !aux_chunk.is_empty() {
-                    writer.write_all(&aux_chunk).unwrap_or_else(|e| {
-                        error!(target: "console", "Failed to write aux UART output: {e}");
-                        std::process::exit(1);
-                    });
+                    writer.write_all(&aux_chunk).map_err(|e| {
+                        cli::CliError::runtime(format!("Failed to write aux UART output: {e}"))
+                    })?;
                     let _ = writer.flush();
                 }
             }
@@ -474,13 +474,11 @@ pub(crate) fn run_boot(
                     continue;
                 }
                 if let Some(Some(file)) = child_logs.get_mut(index) {
-                    file.write_all(&out).unwrap_or_else(|error| {
-                        error!(
-                            target: "console",
+                    file.write_all(&out).map_err(|error| {
+                        cli::CliError::runtime(format!(
                             "Failed to write child UART output: {error}"
-                        );
-                        std::process::exit(1);
-                    });
+                        ))
+                    })?;
                     let _ = file.flush();
                 }
                 if child_stop_markers.is_empty() {
@@ -578,8 +576,8 @@ pub(crate) fn run_boot(
         }
     }
 
-    BootRun {
+    Ok(BootRun {
         steps: boot_steps,
         idle_ticks: boot_idle_ticks,
-    }
+    })
 }

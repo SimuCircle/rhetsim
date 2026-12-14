@@ -269,7 +269,10 @@ CLI options:
 | Option | Description |
 |--------|-------------|
 | `--batch` | Normative non-interactive mode (UART output goes to stdout) |
-| `--steps <n>` | Max instruction steps in batch mode (default: 100000000) |
+| `--steps <n>` | Max instruction steps for a non-interactive firmware boot (default: 100000000) |
+| `--run-time <ns>` | Platform/manifest simulation budget in nanoseconds (alias `--time`; default 10000, or 10000000000 for x86 bzImage) |
+| `--quantum <ns>` | Scheduler/monitor quantum in nanoseconds (default 1000000, or 100000000 for x86 bzImage) |
+| `--boot-timeout <s>` | x86 KVM boot deadline in seconds; mapped to `--run-time` |
 | `--dry-run` | Validate a `rhetsim run` source and print its boot plan |
 | `--help`, `--help-all [topic]` | User help, or all help including developer/test hooks |
 | `--version` | Version, build commit and simulator pin |
@@ -285,6 +288,19 @@ CLI options:
 | `--list-units` | List available hardware unit kinds |
 
 Both ELF and raw binary formats are auto-detected. ELF files are loaded by their PT_LOAD segments with the entry point extracted automatically.
+
+Time budgets use explicit units and route-specific modes: `--steps <n>` bounds
+non-interactive firmware boots (instructions, default `100000000`); Platform
+runs use `--run-time <ns>` (alias `--time`, default `10000` ns = 10 µs, or
+`10000000000` ns = 10 s for x86 Linux bzImage manifests) and `--quantum <ns>`
+(default `1000000` ns = 1 ms, or `100000000` ns = 100 ms for x86 bzImage);
+x86 KVM runs accept `--boot-timeout <s>` as a seconds-based alias for
+`--run-time`. Scenario `[scenario.run]` values supply defaults and CLI flags
+override them; interactive monitors have no time limit unless set. See
+[docs/quick-mode.md](./docs/quick-mode.md#time-budgets-and-exit-codes).
+
+Exit codes: `0` success, `1` runtime/startup failure, `2` usage/argument error.
+Errors go to stderr with a `rhetsim-cli: error:` prefix.
 
 ### Output channels
 

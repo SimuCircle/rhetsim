@@ -31,8 +31,8 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 | `--print-dtb` | print the DTS and exit |
 | `--print-manifest` | print the flat manifest and exit |
 
-Existing runtime flags (`--steps`, `--uart-log`, `--no-jit`, `--trace`,
-`--log-level`, …) are accepted unchanged.
+Existing runtime flags (`--steps`, `--run-time`, `--quantum`, `--uart-log`,
+`--no-jit`, `--trace`, `--log-level`, …) are accepted unchanged.
 
 ### Non-interactive mode and `-nographic`
 
@@ -54,6 +54,31 @@ machine-provider registry (name, aliases, default CPU, description), with
 `--json` for scripts. `--version` prints the CLI version, build commit and
 simulator pin. Help and version write to stdout and exit 0; usage/argument
 errors write to stderr and exit 2; runtime/startup failures exit 1.
+
+### Time budgets and exit codes
+
+Time budget flags are route-specific and use explicit units:
+
+| Flag | Unit | Default | Effective mode |
+|---|---|---|---|
+| `--steps <n>` | instructions | `100000000` | Non-interactive firmware boot (`-bios`/`[boot] firmware`); interactive firmware boot has no step limit. Ignored on Platform/manifest runs. |
+| `--boot-timeout <s>` | seconds | follows `--run-time` | x86 KVM platform runs only; mapped to the `--run-time` budget and cannot be combined with `--run-time`. |
+| `--run-time <ns>` (alias `--time`) | nanoseconds | `10000` (10 µs) for manifest/Platform runs; `10000000000` (10 s) for x86 Linux bzImage manifests | Platform/manifest scheduler budget. `[scenario.run] run_time_ns` supplies a scenario default; CLI flags win. Interactive monitors have no time limit unless set explicitly. Ignored on firmware boot. |
+| `--quantum <ns>` | nanoseconds | `1000000` (1 ms), or `100000000` (100 ms) for x86 bzImage manifests | Scheduler/monitor quantum. `[scenario.run] quantum_ns` supplies a scenario default; CLI flags win. |
+
+The manifest/Platform default of `10000` ns (10 µs) is preserved for
+compatibility; pass `--run-time` (or a scenario default) for longer runs.
+
+Exit codes are stable across `rhetsim` and `rhetsim-cli`:
+
+| Code | Meaning |
+|---:|---|
+| `0` | success |
+| `1` | runtime or startup failure |
+| `2` | usage or argument error |
+
+Runtime and usage errors are reported on stderr with the `rhetsim-cli: error:`
+prefix.
 
 ## Run path and scenarios
 
@@ -168,8 +193,10 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
   `--stack`.
 - bzImages: `-smp 1..64`, `-initrd`, `-append`; ACPI is on by default and the
   kernel boots through the in-kernel irqchip and PIT.
-- `--boot-timeout <s>` bounds an SMP boot (default 120 s); a guest that powers
-  off through ACPI S5 stops earlier.
+- `--boot-timeout <s>` bounds an x86 KVM boot in seconds; it maps to the
+  Platform `--run-time` budget (and cannot be combined with `--run-time`). When
+  omitted, the bzImage `--run-time` default of 10 s applies. A guest that
+  powers off through ACPI S5 stops earlier.
 - `--max-reboots <n>` rebuilds the VM and reboots the guest up to N times on
   an ACPI reset (the default 0 ends the run). The console stdin queue and the
   UART log survive the reboot; disk images are reopened.
@@ -217,8 +244,10 @@ console = true
 ```
 
 Relative paths resolve against the manifest directory. bzImage manifests
-default to `--time 10s --quantum 100ms`, so the scheduler hands the guest
-uninterrupted execution slices. `mode/load_addr/entry/stack` are flat-payload
+default to `--run-time 10000000000 --quantum 100000000` (10 s and 100 ms,
+in nanoseconds), so the scheduler hands the guest uninterrupted execution
+slices. Other manifest/Platform runs keep the `--run-time 10000` (10 µs) and
+`--quantum 1000000` (1 ms) defaults unless overridden. `mode/load_addr/entry/stack` are flat-payload
 only; `vcpus` is bzImage-only.
 
 The model covers COM1 (16550 with IRQ4), the in-kernel PIC/IOAPIC/LAPIC and

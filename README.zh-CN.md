@@ -257,7 +257,10 @@ CLI 选项：
 | 选项 | 说明 |
 |------|------|
 | `--batch` | 规范非交互模式（UART 输出到 stdout） |
-| `--steps <n>` | 批处理模式下最大指令步数（默认 100000000） |
+| `--steps <n>` | 非交互固件启动的最大指令步数（默认 100000000） |
+| `--run-time <ns>` | Platform/manifest 模拟预算（纳秒；别名 `--time`；默认 10000，x86 bzImage 为 10000000000） |
+| `--quantum <ns>` | 调度器/monitor 时间片（纳秒；默认 1000000，x86 bzImage 为 100000000） |
+| `--boot-timeout <s>` | x86 KVM 启动时限（秒；换算为 `--run-time`） |
 | `--dry-run` | 校验 `rhetsim run` 来源并打印 boot plan |
 | `--help`、`--help-all [topic]` | 用户帮助，或包含开发者/测试开关的全部帮助 |
 | `--version` | 版本、构建 commit 和模拟器 pin |
@@ -273,6 +276,18 @@ CLI 选项：
 | `--list-units` | 列出可用的硬件单元类型 |
 
 ELF 和 raw binary 格式自动检测。ELF 文件按 PT_LOAD 段加载，入口点自动提取。
+
+时间预算按执行路径使用明确的单位和默认值：`--steps <n>` 限制非交互固件启动
+（指令条数，默认 `100000000`）；Platform 运行使用 `--run-time <ns>`（别名
+`--time`，默认 `10000` ns = 10 µs，x86 Linux bzImage manifest 为
+`10000000000` ns = 10 s）和 `--quantum <ns>`（默认 `1000000` ns = 1 ms，
+x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
+`--boot-timeout <s>`，按秒换算为 `--run-time`。场景 `[scenario.run]` 提供
+默认值，CLI 参数优先；交互式 monitor 未显式设置时不限制时间。详见
+[docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md#时间预算与退出码)。
+
+退出码：`0` 成功，`1` 运行/启动失败，`2` 用法/参数错误。错误输出到 stderr，
+并带有 `rhetsim-cli: error:` 前缀。
 
 ### 输出通道
 

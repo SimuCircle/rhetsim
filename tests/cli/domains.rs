@@ -809,12 +809,34 @@ fn single_domain_boot_reaches_asset_loading_after_preflight() {
     let path = fixture("boot-missing-assets", BOOT_MISSING_ASSETS);
     let output = run(&[path.to_str().expect("path"), "--batch"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
         !stderr.contains("boot requires a rhetsim-mem-dram unit"),
         "{stderr}"
     );
     assert!(stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(
+        stderr.contains("rhetsim-cli: error: Failed to read firmware"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn boot_path_usage_errors_exit_2_through_the_cli_entry() {
+    let path = fixture("boot-missing-assets", BOOT_MISSING_ASSETS);
+    for (flag, value, needle) in [
+        ("--dump-mem", "bad", "invalid --dump-mem 'bad'"),
+        ("--steps", "many", "invalid number 'many' for --steps"),
+    ] {
+        let output = run(&[path.to_str().expect("path"), "--batch", flag, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("rhetsim-cli: error: {needle}")),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

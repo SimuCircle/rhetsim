@@ -161,3 +161,39 @@ fn run_rejects_invalid_invocations_and_metadata() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn run_rejects_invalid_time_budgets_as_usage() {
+    let dir = temp_dir("time-errors");
+    let scenario = write_scenario(&dir, "");
+    for (extra, needle) in [
+        (
+            &["--run-time", "later"][..],
+            "invalid number 'later' for --run-time",
+        ),
+        (
+            &["--quantum", "later"][..],
+            "invalid number 'later' for --quantum",
+        ),
+        (
+            &["--run-time", "5", "--boot-timeout", "1"][..],
+            "--run-time and --boot-timeout cannot be combined",
+        ),
+        (
+            &["--boot-timeout", "1"][..],
+            "--boot-timeout applies only to x86 KVM platform runs",
+        ),
+    ] {
+        let mut args = vec!["run", scenario.to_str().unwrap(), "--batch"];
+        args.extend_from_slice(extra);
+        let output = run_in(None, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            stderr.contains(&format!("rhetsim-cli: error: {needle}")),
+            "{args:?}: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

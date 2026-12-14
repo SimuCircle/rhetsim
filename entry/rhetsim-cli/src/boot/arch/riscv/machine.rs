@@ -34,7 +34,10 @@ pub(crate) struct RootMachine {
 
 /// Assemble a fresh root machine for one boot (including boundary, child and
 /// boot-sequence state resets).
-pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a>) -> RootMachine {
+pub(crate) fn assemble_machine<'a>(
+    cfg: &RootConfig<'a>,
+    rt: &mut RootRuntime<'a>,
+) -> Result<RootMachine, cli::CliError> {
     let view = &cfg.view;
     let manifest_dir = cfg.manifest_dir.as_path();
     let root_views: &[BootBoundaryViewHandle] = &cfg.root_views;
@@ -110,10 +113,7 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     } = console;
 
     hooks.begin_boot();
-    if let Err(error) = reset_boot_boundaries(boundaries.as_mut_slice()) {
-        error!(target: "boot", "{error}");
-        std::process::exit(1);
-    }
+    reset_boot_boundaries(boundaries.as_mut_slice()).map_err(cli::CliError::runtime)?;
     boot::power::publish_power_states(boundaries.as_mut_slice(), power);
     let boot_stop = Arc::new(AtomicBool::new(false));
     if interactive {
@@ -123,19 +123,14 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     }
     let finisher = Arc::new(SiFiveTest::with_stop(boot_stop.clone()));
 
-    let (dram_target, dram_host) = match build_boot_dram(
+    let (dram_target, dram_host) = build_boot_dram(
         dram_desc,
         dram_size,
         dram_base,
         &rhetsim_component::DomainPath::root(),
         manifest_dir,
-    ) {
-        Ok(value) => value,
-        Err(error) => {
-            error!(target: "boot", "cannot build DRAM: {error}");
-            std::process::exit(1);
-        }
-    };
+    )
+    .map_err(|error| cli::CliError::runtime(format!("cannot build DRAM: {error}")))?;
     *dump_dram = Some(Arc::clone(&dram_host));
     *dump_base = dram_base;
     let clint = Arc::new(rhetsim_intc_clint::Clint::new(
@@ -178,24 +173,19 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     let aux_uart: Option<Arc<dyn ConsoleIo>> = if aux_console_out.is_some() {
         let shift = view.unit_config_u64(aux_uart_id, "reg_shift", 0) as u32;
         let base = view.target_base(aux_uart_id).unwrap_or(0x9140_3000);
-        let aux = match build_boot_uart(
+        let aux = build_boot_uart(
             view.unit(aux_uart_id),
             aux_uart_id,
             shift,
             &rhetsim_component::DomainPath::root(),
             manifest_dir,
-        ) {
-            Ok(uart) => uart,
-            Err(err) => {
-                error!(target: "boot", "failed to build {}: {err}", aux_uart_id);
-                std::process::exit(1);
-            }
-        };
+        )
+        .map_err(|err| cli::CliError::runtime(format!("failed to build {aux_uart_id}: {err}")))?;
         if let Some(irq) = view.irq_number(aux_uart_id) {
-            if let Err(err) = aux.realize_irq(plic.clone() as Arc<dyn IrqSink>, irq) {
-                error!(target: "boot", "failed to realize {}: {err}", aux_uart_id);
-                std::process::exit(1);
-            }
+            aux.realize_irq(plic.clone() as Arc<dyn IrqSink>, irq)
+                .map_err(|err| {
+                    cli::CliError::runtime(format!("failed to realize {aux_uart_id}: {err}"))
+                })?;
         }
         bus.map(aux.target.clone(), base, MemAttrs::rw(), None)
             .unwrap();
@@ -215,13 +205,12 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
         let sd_base = view.target_base(&desc.id).unwrap_or(0x9158_0000);
         let sd_irq = view.irq_number(&desc.id).unwrap_or(142);
         let disk: Option<Box<dyn rhetsim_disk_image::BlockDevice>> = match cfg.sd_image.as_deref() {
-            Some(path) => match std::fs::read(path) {
-                Ok(data) => Some(Box::new(rhetsim_disk_image::MemoryDisk::new(data))),
-                Err(error) => {
-                    error!(target: "loader", "Failed to read SD image '{path}': {error}");
-                    std::process::exit(1);
-                }
-            },
+            Some(path) => {
+                let data = std::fs::read(path).map_err(|error| {
+                    cli::CliError::runtime(format!("Failed to read SD image '{path}': {error}"))
+                })?;
+                Some(Box::new(rhetsim_disk_image::MemoryDisk::new(data)))
+            }
             None => None,
         };
         let sdhci = Arc::new(rhetsim_io_sdhci::Sdhci::new(&desc.id, sd_base, disk));
@@ -370,13 +359,8 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
             .or_else(|| desc.config.get("base").and_then(|value| value.as_u64()))
             .unwrap_or(0x1000_1000);
         let npu_irq = view.irq_number(&desc.id).unwrap_or(11);
-        let npu = match build_boot_npu(desc, npu_base, npu_irq, manifest_dir) {
-            Ok(npu) => npu,
-            Err(err) => {
-                error!(target: "boot", "failed to build NPU: {err}");
-                std::process::exit(1);
-            }
-        };
+        let npu = build_boot_npu(desc, npu_base, npu_irq, manifest_dir)
+            .map_err(|err| cli::CliError::runtime(format!("failed to build NPU: {err}")))?;
         bus.map(npu.target.clone(), npu_base, MemAttrs::rw(), None)
             .unwrap();
         info!(
@@ -422,13 +406,8 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
             .or_else(|| desc.config.get("base").and_then(|value| value.as_u64()))
             .unwrap_or(0x8040_0000);
         let irq = view.irq_number(&desc.id).unwrap_or(189);
-        let fidelity = match boot_unit_fidelity(desc) {
-            Ok(level) => level,
-            Err(error) => {
-                error!(target: "boot", "KPU fidelity: {error}");
-                std::process::exit(1);
-            }
-        };
+        let fidelity = boot_unit_fidelity(desc)
+            .map_err(|error| cli::CliError::runtime(format!("KPU fidelity: {error}")))?;
         match fidelity {
             FidelityLevel::Functional => {
                 let mut kpu = rhetsim_accel_kpu::Kpu::new(&desc.id, base);
@@ -487,13 +466,8 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
             .or_else(|| desc.config.get("base").and_then(|value| value.as_u64()))
             .unwrap_or(0x8040_0C00);
         let irq = view.irq_number(&desc.id).unwrap_or(191);
-        let fidelity = match boot_unit_fidelity(desc) {
-            Ok(level) => level,
-            Err(error) => {
-                error!(target: "boot", "AI2D fidelity: {error}");
-                std::process::exit(1);
-            }
-        };
+        let fidelity = boot_unit_fidelity(desc)
+            .map_err(|error| cli::CliError::runtime(format!("AI2D fidelity: {error}")))?;
         match fidelity {
             FidelityLevel::Functional => {
                 let mut ai2d = rhetsim_accel_ai2d::Ai2d::new(&desc.id, base);
@@ -548,16 +522,14 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
 
     let timing = TimingCoordinator::new("boot-timing");
     if let Some(kpu) = &kpu_unit {
-        if let Err(error) = kpu.add_timing(&timing) {
-            error!(target: "boot", "cannot register KPU timing: {error}");
-            std::process::exit(1);
-        }
+        kpu.add_timing(&timing).map_err(|error| {
+            cli::CliError::runtime(format!("cannot register KPU timing: {error}"))
+        })?;
     }
     if let Some(ai2d) = &ai2d_unit {
-        if let Err(error) = ai2d.add_timing(&timing) {
-            error!(target: "boot", "cannot register AI2D timing: {error}");
-            std::process::exit(1);
-        }
+        ai2d.add_timing(&timing).map_err(|error| {
+            cli::CliError::runtime(format!("cannot register AI2D timing: {error}"))
+        })?;
     }
 
     // Media pipeline: CSI/VI and ISP register files plus the DeWarp/VSE
@@ -624,16 +596,12 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     }
 
     for device in devices {
-        let backend = match VirtioBlk::from_path(Path::new(&device.disk)) {
-            Ok(backend) => backend,
-            Err(err) => {
-                error!(
-                    target: "boot",
-                    "cannot open virtio-blk disk '{}': {err}", device.disk
-                );
-                std::process::exit(1);
-            }
-        };
+        let backend = VirtioBlk::from_path(Path::new(&device.disk)).map_err(|err| {
+            cli::CliError::runtime(format!(
+                "cannot open virtio-blk disk '{}': {err}",
+                device.disk
+            ))
+        })?;
         let guest_mem: Arc<dyn GuestMem> = Arc::new(DramGuestMem::new(
             Arc::clone(&dram_host),
             dram_base,
@@ -663,13 +631,10 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
 
     let mut net_mmios: Vec<Arc<VirtioMmio>> = Vec::new();
     if let Some(kind) = net_kind.clone() {
-        let backend = match VirtioNet::with_kind(VIRTIO_NET_MAC, kind, Arc::new(NullKicker)) {
-            Ok(backend) => backend,
-            Err(err) => {
-                error!(target: "boot", "cannot create virtio-net backend: {err}");
-                std::process::exit(1);
-            }
-        };
+        let backend =
+            VirtioNet::with_kind(VIRTIO_NET_MAC, kind, Arc::new(NullKicker)).map_err(|err| {
+                cli::CliError::runtime(format!("cannot create virtio-net backend: {err}"))
+            })?;
         let guest_mem: Arc<dyn GuestMem> = Arc::new(DramGuestMem::new(
             Arc::clone(&dram_host),
             dram_base,
@@ -698,19 +663,13 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     if !pci_devices.is_empty() {
         let pci = Arc::new(Mutex::new(PciHost::with_ecam_base(PCI_ECAM_BASE)));
         for (index, spec) in pci_devices.iter().enumerate() {
-            let bdf = match pci.lock() {
-                Ok(mut host) => match host.next_bdf() {
-                    Some(bdf) => bdf,
-                    None => {
-                        error!(target: "boot", "no free PCIe root port");
-                        std::process::exit(1);
-                    }
-                },
-                Err(_) => {
-                    error!(target: "boot", "PCI host bridge lock poisoned");
-                    std::process::exit(1);
-                }
-            };
+            let mut host = pci
+                .lock()
+                .map_err(|_| cli::CliError::runtime("PCI host bridge lock poisoned"))?;
+            let bdf = host
+                .next_bdf()
+                .ok_or_else(|| cli::CliError::runtime("no free PCIe root port"))?;
+            drop(host);
             let guest_mem: Arc<dyn GuestMem> = Arc::new(DramGuestMem::new(
                 Arc::clone(&dram_host),
                 dram_base,
@@ -720,50 +679,35 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
             let irq = IrqLine::new(plic.clone() as Arc<dyn IrqSink>, irq_base);
             let (label, backend): (&str, Box<dyn VirtioBackend>) = match spec {
                 PciDeviceSpec::Blk { disk } => {
-                    let blk = match VirtioBlk::from_path(Path::new(disk)) {
-                        Ok(blk) => blk,
-                        Err(err) => {
-                            error!(
-                                target: "boot",
-                                "cannot open PCIe virtio-blk disk '{disk}': {err}"
-                            );
-                            std::process::exit(1);
-                        }
-                    };
+                    let blk = VirtioBlk::from_path(Path::new(disk)).map_err(|err| {
+                        cli::CliError::runtime(format!(
+                            "cannot open PCIe virtio-blk disk '{disk}': {err}"
+                        ))
+                    })?;
                     ("virtio-blk", Box::new(blk))
                 }
                 PciDeviceSpec::Net { kind } => {
-                    let net = match VirtioNet::with_kind(
+                    let net = VirtioNet::with_kind(
                         VIRTIO_PCI_NET_MAC,
                         kind.clone(),
                         Arc::new(NullKicker),
-                    ) {
-                        Ok(net) => net,
-                        Err(err) => {
-                            error!(
-                                target: "boot",
-                                "cannot create PCIe virtio-net backend: {err}"
-                            );
-                            std::process::exit(1);
-                        }
-                    };
+                    )
+                    .map_err(|err| {
+                        cli::CliError::runtime(format!(
+                            "cannot create PCIe virtio-net backend: {err}"
+                        ))
+                    })?;
                     ("virtio-net", Box::new(net))
                 }
             };
             let mut device = VirtioPci::new(bdf, backend, guest_mem, Arc::new(NullMsiSender));
             device.set_intx_line(irq);
-            match pci.lock() {
-                Ok(mut host) => {
-                    if let Err(err) = host.add_device(Box::new(device)) {
-                        error!(target: "boot", "cannot attach PCIe {label}: {err}");
-                        std::process::exit(1);
-                    }
-                }
-                Err(_) => {
-                    error!(target: "boot", "PCI host bridge lock poisoned");
-                    std::process::exit(1);
-                }
-            }
+            let mut host = pci
+                .lock()
+                .map_err(|_| cli::CliError::runtime("PCI host bridge lock poisoned"))?;
+            host.add_device(Box::new(device)).map_err(|err| {
+                cli::CliError::runtime(format!("cannot attach PCIe {label}: {err}"))
+            })?;
             info!(
                 target: "boot",
                 "  pci {label} @ {:02x}:{:02x}.{} (INTx IRQ {})",
@@ -794,35 +738,25 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
         .unwrap();
         pci_host = Some(pci);
     }
-    if let Err(error) = install_root_boundary_views(
+    install_root_boundary_views(
         root_views,
         &mut bus,
         Arc::clone(&plic),
         &plic_desc.id,
         dram_base,
         dram_size as u64,
-    ) {
-        error!(target: "boot", "{error}");
-        std::process::exit(1);
-    }
-    if let Err(error) = arm_boot_boundaries(boundaries.as_mut_slice()) {
-        error!(target: "boot", "{error}");
-        std::process::exit(1);
-    }
-    let mut child_machines = match boot::power::prepare_boot_children(
+    )
+    .map_err(cli::CliError::runtime)?;
+    arm_boot_boundaries(boundaries.as_mut_slice()).map_err(cli::CliError::runtime)?;
+    let mut child_machines = boot::power::prepare_boot_children(
         active_children.as_slice(),
         child_scopes.as_mut_slice(),
         power,
         manifest_dir,
         !jit_disabled,
         *reboots > 0,
-    ) {
-        Ok(machines) => machines,
-        Err(error) => {
-            error!(target: "boot", "{error}");
-            std::process::exit(1);
-        }
-    };
+    )
+    .map_err(cli::CliError::runtime)?;
     if !boot.sequence.is_empty() {
         let mut backend = boot::sequence::CliBootBackend {
             children: active_children.as_slice(),
@@ -837,10 +771,8 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
             jit: !jit_disabled,
             root_released: false,
         };
-        if let Err(error) = rhetsim_runtime::BootSequencer::run(&mut backend, &boot.sequence) {
-            error!(target: "boot", "boot sequence: {error}");
-            std::process::exit(1);
-        }
+        rhetsim_runtime::BootSequencer::run(&mut backend, &boot.sequence)
+            .map_err(|error| cli::CliError::runtime(format!("boot sequence: {error}")))?;
         info!(
             target: "boot",
             "boot sequence: {} step(s) complete (root_released={})",
@@ -850,14 +782,12 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     }
     let bus = Arc::new(bus);
     if let Some(npu) = &npu_unit {
-        if let Err(err) = realize_boot_unit(
+        realize_boot_unit(
             &npu.unit,
             Some(Arc::clone(&bus)),
             Some((plic.clone() as Arc<dyn IrqSink>, npu.irq)),
-        ) {
-            error!(target: "boot", "failed to realize NPU: {err}");
-            std::process::exit(1);
-        }
+        )
+        .map_err(|err| cli::CliError::runtime(format!("failed to realize NPU: {err}")))?;
     }
     if let Some(kpu) = &kpu_unit {
         kpu.set_bus(Arc::clone(&bus));
@@ -881,27 +811,17 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     // The UART IRQ comes from the manifest (QEMU virt uses source 10; the
     // K230 uses source 16). Per hart, PLIC context 2*hart is the M-mode
     // output (MEIP) and 2*hart+1 is the S-mode output (SEIP).
-    if let Err(err) = boot_uart.realize_irq(plic.clone() as Arc<dyn IrqSink>, uart_irq) {
-        error!(target: "boot", "failed to realize UART0: {err}");
-        std::process::exit(1);
-    }
+    boot_uart
+        .realize_irq(plic.clone() as Arc<dyn IrqSink>, uart_irq)
+        .map_err(|err| cli::CliError::runtime(format!("failed to realize UART0: {err}")))?;
 
     let mut cpus: Vec<rhetsim_cpu_riscv::RiscvCpu> = Vec::with_capacity(num_harts);
     for (hart, desc) in cpu_descs.iter().enumerate() {
-        let cpu_config = match rhetsim_cpu_riscv::RiscvCpuConfig::from_json(&desc.config) {
-            Ok(config) => config,
-            Err(err) => {
-                error!(target: "boot", "{err}");
-                std::process::exit(1);
-            }
-        };
-        let mut cpu = match cpu_config.build(&desc.id, Some(bus.clone()), dram_base) {
-            Ok(cpu) => cpu,
-            Err(err) => {
-                error!(target: "boot", "{err}");
-                std::process::exit(1);
-            }
-        };
+        let cpu_config = rhetsim_cpu_riscv::RiscvCpuConfig::from_json(&desc.config)
+            .map_err(cli::CliError::runtime)?;
+        let mut cpu = cpu_config
+            .build(&desc.id, Some(bus.clone()), dram_base)
+            .map_err(cli::CliError::runtime)?;
         let time_clint = clint.clone();
         cpu.set_time_source(Arc::new(move || time_clint.mtime()));
         cpu.set_hartid(if local_core_view { 0 } else { hart as u64 });
@@ -964,8 +884,8 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     }
 
     // Firmware, kernel and DTB are shared in DRAM; load them through hart 0.
-    let fw_result = load_image(&mut cpus[0], fw_data, fw_addr, dram_base, "Firmware");
-    let _kernel_result = load_image(&mut cpus[0], kernel_data, kernel_addr, dram_base, "Kernel");
+    let fw_result = load_image(&mut cpus[0], fw_data, fw_addr, dram_base, "Firmware")?;
+    let _kernel_result = load_image(&mut cpus[0], kernel_data, kernel_addr, dram_base, "Kernel")?;
     cpus[0].load_binary(dtb_data, dtb_addr - dram_base);
     info!(target: "loader", "  DTB       {:>8} bytes -> 0x{:08X} (raw)", dtb_data.len(), dtb_addr);
     trace!(target: trace_cat::LOADER, addr = format_args!("0x{:08X}", dtb_addr), size = dtb_data.len(), "load dtb raw");
@@ -981,7 +901,7 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
     // Big-core firmware (K230 RT-Smart): loaded next to the little-core
     // image and started on the harts the little-core DTB does not cover.
     let big_entry = if let Some(data) = big_core_data.as_deref() {
-        let loaded = load_image(&mut cpus[0], data, big_core_addr, dram_base, "Big core");
+        let loaded = load_image(&mut cpus[0], data, big_core_addr, dram_base, "Big core")?;
         loaded.entry.unwrap_or(big_core_addr)
     } else {
         0
@@ -1036,7 +956,7 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
         );
     }
 
-    RootMachine {
+    Ok(RootMachine {
         cpus,
         clint,
         plic,
@@ -1054,5 +974,5 @@ pub(crate) fn assemble_machine<'a>(cfg: &RootConfig<'a>, rt: &mut RootRuntime<'a
         vse_unit,
         isp_unit,
         mttcg_mode,
-    }
+    })
 }

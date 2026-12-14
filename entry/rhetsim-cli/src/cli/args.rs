@@ -116,26 +116,37 @@ impl ParsedArgs {
             .unwrap_or(default)
     }
 
-    /// First value parsed as hex (0x...) or decimal, or `default`.
-    pub fn addr(&self, name: &str, default: u64) -> u64 {
-        self.str(name)
-            .and_then(|value| parse_addr_value(&value))
-            .unwrap_or(default)
+    /// First value parsed as an unsigned integer, or `default`; malformed
+    /// values return a usage error instead of silently falling back.
+    pub fn num_checked(&self, name: &str, default: u64) -> Result<u64, crate::cli::CliError> {
+        match self.str(name) {
+            None => Ok(default),
+            Some(value) => self.parse_u64(name, &value),
+        }
     }
 
-    /// First value parsed as an address; invalid values are fatal like the
-    /// previous `parse_addr` helper.
-    pub fn addr_checked(&self, name: &str, default: u64) -> u64 {
-        let Some(value) = self.str(name) else {
-            return default;
-        };
-        match parse_addr_value(&value) {
-            Some(addr) => addr,
-            None => {
-                tracing::error!(target: "boot", "invalid address '{value}' for {name}");
-                std::process::exit(2);
-            }
+    /// Optional unsigned integer value; malformed values return a usage error.
+    pub fn opt_num_checked(&self, name: &str) -> Result<Option<u64>, crate::cli::CliError> {
+        match self.str(name) {
+            None => Ok(None),
+            Some(value) => self.parse_u64(name, &value).map(Some),
         }
+    }
+
+    fn parse_u64(&self, name: &str, value: &str) -> Result<u64, crate::cli::CliError> {
+        value.trim().parse::<u64>().map_err(|_| {
+            crate::cli::CliError::usage(format!("invalid number '{value}' for {name}"))
+        })
+    }
+
+    /// First value parsed as an address, returning a usage error for bad input.
+    pub fn addr_checked(&self, name: &str, default: u64) -> Result<u64, crate::cli::CliError> {
+        let Some(value) = self.str(name) else {
+            return Ok(default);
+        };
+        parse_addr_value(&value).ok_or_else(|| {
+            crate::cli::CliError::usage(format!("invalid address '{value}' for {name}"))
+        })
     }
 }
 

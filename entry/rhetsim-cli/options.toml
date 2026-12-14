@@ -108,25 +108,26 @@ id = "boot"
 title = "Boot and machine"
 
 [[option]]
-name = "--time"
+name = "--run-time"
+aliases = ["--time"]
 arg = "<ns>"
 audience = "user"
 help_section = "boot"
-help = "Simulation duration in nanoseconds (default: 10000)"
+help = "Platform/manifest simulation budget in nanoseconds (alias: --time; default: 10000, or 10000000000 for x86 bzImage; scenario defaults may apply; interactive monitors have no limit unless set)"
 
 [[option]]
 name = "--quantum"
 arg = "<ns>"
 audience = "user"
 help_section = "boot"
-help = "Scheduler quantum in nanoseconds (default: 1000000)"
+help = "Scheduler/monitor quantum in nanoseconds (default: 1000000, or 100000000 for x86 bzImage; scenario defaults may apply)"
 
 [[option]]
 name = "--steps"
 arg = "<n>"
 audience = "user"
 help_section = "boot"
-help = "Max instruction steps for boot mode (default: 100000000)"
+help = "Max instruction steps for a non-interactive firmware boot (default: 100000000; interactive firmware boot has no step limit)"
 
 [[option]]
 name = "--max-reboots"
@@ -617,7 +618,7 @@ name = "--boot-timeout"
 arg = "<s>"
 audience = "user"
 help_section = "x86"
-help = "x86 bzImage SMP boot deadline in seconds (default: 120)"
+help = "x86 KVM boot deadline in seconds (mapped to --run-time; cannot combine with --run-time; default follows --run-time)"
 
 [[option]]
 name = "--max-exits"
@@ -884,5 +885,5 @@ lines = [
     "  config.riscv_soc_vdpa  Give the endpoint to vp-vdpa/virtio_vdpa (implies inner+iommu)",
     "  config.net_backend   virtio-net backend (null, loopback, user, socket-*, tap[:NAME])",
     "  config.console       Mirror COM1 to stdout (default: on)",
-    "  bzImage manifests default to --time 10000000000 --quantum 100000000",
+    "  bzImage manifests default to --run-time 10000000000 --quantum 100000000",
 ]
