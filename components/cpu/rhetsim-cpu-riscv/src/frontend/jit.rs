@@ -240,6 +240,17 @@ pub struct TbKey {
     satp: u64,
 }
 
+impl TbKey {
+    /// Build a translation-block key for a guest PC and translation context.
+    pub fn new(pc: u64, priv_mode: u8, satp: u64) -> Self {
+        Self {
+            pc,
+            priv_mode,
+            satp,
+        }
+    }
+}
+
 /// Cheap hash for the direct-mapped cache: `pc` dominates, while privilege
 /// and `satp` distinguish otherwise identical guest PCs.
 fn tb_cache_index(key: &TbKey) -> usize {
@@ -1181,7 +1192,7 @@ impl JitEngine {
     }
 
     pub fn new_for(cpu_type: RiscvCpuType) -> Self {
-        let backend = native_backend(&riscv_helper_symbols());
+        let backend = native_backend(&helper_symbols());
         let frontend = RiscvFrontend::new(cpu_type);
         Self {
             engine: TcgEngine::new(frontend, backend),
@@ -1247,7 +1258,7 @@ impl JitEngine {
     }
 }
 
-fn riscv_helper_symbols() -> Vec<HelperSymbol> {
+pub fn helper_symbols() -> Vec<HelperSymbol> {
     use cranelift_codegen::ir::types::{F32, F64, I64};
     const I1: &[Type] = &[];
     const LOAD: &[Type] = &[I64, I64, I64];

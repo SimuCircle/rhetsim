@@ -264,7 +264,7 @@ impl Default for ArmJitEngine {
 impl ArmJitEngine {
     pub fn new() -> Self {
         Self {
-            engine: TcgEngine::new(ArmFrontend::new(), native_backend(&arm_helper_symbols())),
+            engine: TcgEngine::new(ArmFrontend::new(), native_backend(&helper_symbols())),
         }
     }
 
@@ -299,7 +299,7 @@ impl ArmJitEngine {
     }
 }
 
-fn arm_helper_symbols() -> Vec<HelperSymbol> {
+pub fn helper_symbols() -> Vec<HelperSymbol> {
     const LOAD: &[Type] = &[I64, I64, I64];
     const STORE: &[Type] = &[I64, I64, I64, I64];
     vec![
