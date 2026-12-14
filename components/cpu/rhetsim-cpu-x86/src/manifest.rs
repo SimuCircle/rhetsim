@@ -15,6 +15,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::Unit;
+use rhetsim_virtio_console::{spawn_stdin, ConsoleInput};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -380,7 +381,8 @@ fn create_bzimage(
 
     let console = config_bool(desc.config, &["console"]).unwrap_or(true);
     cpu.set_console(console);
-    if console {
+    let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
+    if console && !virtio_console {
         cpu.spawn_serial_input();
     }
     if let Some(bus) = bus {
@@ -430,7 +432,7 @@ fn attach_virtio_disks(
 /// Attach the virtio console, RNG and network devices.
 fn attach_virtio_rest(cpu: &mut KvmCpu, desc: &UnitSpec<'_>) -> Result<(), String> {
     if config_bool(desc.config, &["virtio_console"]).unwrap_or(false) {
-        cpu.add_virtio_console()
+        cpu.add_virtio_console_with_input(shared_console_input())
             .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
     }
     if config_bool(desc.config, &["virtio_rng"]).unwrap_or(false) {
@@ -534,7 +536,8 @@ fn create_firmware(
     attach_riscv_soc(&mut cpu, desc, manifest_dir, &riscv_soc)?;
     let console = config_bool(desc.config, &["console"]).unwrap_or(true);
     cpu.set_console(console);
-    if console {
+    let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
+    if console && !virtio_console {
         cpu.spawn_serial_input();
     }
     if let Some(bus) = bus {
@@ -676,6 +679,22 @@ fn create_flat(
     let console = config_bool(desc.config, &["console"]).unwrap_or(true);
     cpu.set_console(console);
     Ok(Box::new(cpu))
+}
+
+/// Host stdin queue shared across VM rebuilds (guest reboots).
+///
+/// The virtio-console's stdin reader outlives one VM: rebuilding the CPU unit
+/// after a guest reset replaces the kicker instead of spawning a second reader
+/// that would split the input stream.
+fn shared_console_input() -> Arc<ConsoleInput> {
+    static INPUT: std::sync::OnceLock<Arc<ConsoleInput>> = std::sync::OnceLock::new();
+    INPUT
+        .get_or_init(|| {
+            let input = Arc::new(ConsoleInput::new());
+            spawn_stdin(Arc::clone(&input));
+            input
+        })
+        .clone()
 }
 
 fn attach_timeline(cpu: &mut KvmCpu, timeline: Option<&TimelineHandle>) {
