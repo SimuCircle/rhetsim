@@ -400,6 +400,20 @@ fn runtime_failure_writes_failed_report_usage_does_not_and_report_errors_exit_1(
 }
 
 #[test]
+fn test_binary_quick_mode_and_discovery_are_shared() {
+    let manifest = run_test(&["-machine", "virt", "-nographic", "--print-manifest"]);
+    assert_eq!(manifest.status.code(), Some(0), "{}", stderr(&manifest));
+    assert!(stderr(&manifest).contains("boot.dtb is materialized"));
+    assert!(stdout(&manifest).contains("name = \"riscv-virt\""));
+
+    let machines = run_test(&["--list-machines", "--json"]);
+    assert_eq!(machines.status.code(), Some(0), "{}", stderr(&machines));
+    let entries: serde_json::Value =
+        serde_json::from_str(&stdout(&machines)).expect("machines JSON");
+    assert!(entries.as_array().is_some_and(|items| !items.is_empty()));
+}
+
+#[test]
 fn existing_test_flags_stay_available_to_both_frontends() {
     let dir = temp_dir("compat");
     let scenario = write_scenario(&dir, "");
