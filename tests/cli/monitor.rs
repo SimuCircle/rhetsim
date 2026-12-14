@@ -108,7 +108,10 @@ fn call(
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).expect("read dev response");
-        assert!(!line.is_empty(), "dev monitor closed the connection");
+        assert!(
+            !line.is_empty(),
+            "dev monitor closed the connection while waiting for id {id} ({command})"
+        );
         let value: Value = serde_json::from_str(line.trim()).expect("parse dev response");
         if value.get("id") == Some(&json!(id))
             && (value.get("result").is_some() || value.get("error").is_some())

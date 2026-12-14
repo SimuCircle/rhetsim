@@ -138,7 +138,7 @@ pub(crate) fn run(
     let mut failure: Option<String> = None;
     let mut dev_pending: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
     loop {
-        let (lines, terminating) = take_input(&shared);
+        let (lines, quit, eof) = take_input(&shared);
         for line in &lines {
             submit_line(&mut session, line, json);
         }
@@ -231,7 +231,7 @@ pub(crate) fn run(
         if session.state() == SessionState::Destroyed {
             break;
         }
-        if terminating {
+        if quit || (stdio && eof) {
             session.shutdown();
             break;
         }
@@ -307,6 +307,7 @@ pub(crate) fn run(
                 "path": path.display().to_string(),
             }));
         }
+        dev.close();
     }
     crate::report_checker(checker.as_ref());
 
@@ -323,10 +324,10 @@ fn current_mode(shared: &SharedInput) -> InputMode {
         .mode
 }
 
-fn take_input(shared: &SharedInput) -> (Vec<String>, bool) {
+fn take_input(shared: &SharedInput) -> (Vec<String>, bool, bool) {
     let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
     let lines = state.lines.drain(..).collect();
-    (lines, state.quit || state.eof)
+    (lines, state.quit, state.eof)
 }
 
 fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: bool) {

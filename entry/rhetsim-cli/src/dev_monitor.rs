@@ -39,6 +39,8 @@ pub(crate) struct DevRequest {
 
 struct DevState {
     clients: BTreeMap<u64, SyncSender<String>>,
+    writers: Vec<std::thread::JoinHandle<()>>,
+    closing: bool,
     next_client: u64,
     pending: Vec<DevRequest>,
 }
@@ -74,6 +76,8 @@ impl DevMonitor {
 
         let state = Arc::new(Mutex::new(DevState {
             clients: BTreeMap::new(),
+            writers: Vec::new(),
+            closing: false,
             next_client: 0,
             pending: Vec::new(),
         }));
@@ -112,6 +116,20 @@ impl DevMonitor {
             state.clients.remove(&id);
         }
     }
+
+    /// Stop accepting clients, flush queued responses/events and join writer
+    /// threads so a closing session does not drop its final response.
+    pub(crate) fn close(&self) {
+        let writers = {
+            let mut state = lock(&self.state);
+            state.closing = true;
+            state.clients.clear();
+            std::mem::take(&mut state.writers)
+        };
+        for writer in writers {
+            let _ = writer.join();
+        }
+    }
 }
 
 impl Drop for DevMonitor {
@@ -143,6 +161,9 @@ fn spawn_accept(listener: UnixListener, state: Arc<Mutex<DevState>>) {
                 continue;
             };
             let mut guard = lock(&state);
+            if guard.closing {
+                break;
+            }
             if guard.clients.len() >= MAX_CLIENTS {
                 drop(guard);
                 reject(stream);
@@ -155,9 +176,9 @@ fn spawn_accept(listener: UnixListener, state: Arc<Mutex<DevState>>) {
             guard.next_client += 1;
             let (outbox, receiver) = sync_channel(OUTBOX);
             guard.clients.insert(client, outbox);
+            guard.writers.push(spawn_writer(writer, receiver));
             drop(guard);
 
-            spawn_writer(writer, receiver);
             spawn_reader(stream, client, Arc::clone(&state));
         }
     });
@@ -171,7 +192,7 @@ fn reject(mut stream: UnixStream) {
     );
 }
 
-fn spawn_writer(mut stream: UnixStream, receiver: Receiver<String>) {
+fn spawn_writer(mut stream: UnixStream, receiver: Receiver<String>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         for line in receiver {
             if writeln!(stream, "{line}").is_err() || stream.flush().is_err() {
@@ -179,7 +200,7 @@ fn spawn_writer(mut stream: UnixStream, receiver: Receiver<String>) {
             }
         }
         let _ = stream.shutdown(std::net::Shutdown::Both);
-    });
+    })
 }
 
 fn spawn_reader(stream: UnixStream, client: u64, state: Arc<Mutex<DevState>>) {
