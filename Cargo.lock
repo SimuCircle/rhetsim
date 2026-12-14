@@ -776,6 +776,7 @@ dependencies = [
  "rhetsim-runtime",
  "serde",
  "serde_json",
+ "toml",
  "tracing",
 ]
 

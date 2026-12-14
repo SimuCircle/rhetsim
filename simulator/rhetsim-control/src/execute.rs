@@ -610,7 +610,7 @@ pub fn document_route(
                 DocumentRoute::Platform
             }
         }
-        ManifestSource::File(_) => {
+        ManifestSource::File(_) | ManifestSource::Scenario(_) => {
             let has_firmware =
                 firmware_override || document.boot().is_some_and(|boot| boot.firmware.is_some());
             if has_firmware {

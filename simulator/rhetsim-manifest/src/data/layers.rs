@@ -41,6 +41,10 @@ pub struct MachineDef {
     /// into the flat manifest so `--flatten` stays self-contained.
     #[serde(default)]
     pub profile_file: Option<PathBuf>,
+    /// Optional scenario metadata; parsed by `rhetsim-control`'s
+    /// `ScenarioProvider` and ignored by the layered loader.
+    #[serde(default, skip_serializing)]
+    pub scenario: Option<toml::Value>,
 }
 
 /// One declarative layer: chip (SoC) or board.

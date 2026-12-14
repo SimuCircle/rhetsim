@@ -7,6 +7,7 @@ pub mod provider;
 pub mod providers;
 pub mod request;
 pub mod run_dir;
+pub mod scenario;
 pub mod session;
 
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
@@ -16,6 +17,7 @@ pub use request::{
     InspectAction, MachineRef, ManifestSource, Overrides, Request, ResolvedSource, X86Overrides,
 };
 pub use run_dir::RunDir;
+pub use scenario::{ScenarioMeta, ScenarioProvider, ScenarioRunDefaults};
 pub use session::{
     CommandOutcome, DomainSummary, RuntimeSummary, ScopeSummary, Session, SessionEvent,
     SessionRuntime, SessionState,

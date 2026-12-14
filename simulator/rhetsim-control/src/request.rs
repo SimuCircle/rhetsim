@@ -62,6 +62,13 @@ pub enum Request {
         /// Overrides applied after loading.
         overrides: Box<Overrides>,
     },
+    /// Load a scenario file (manifest plus optional scenario metadata).
+    Scenario {
+        /// Scenario path.
+        path: PathBuf,
+        /// Overrides applied after loading.
+        overrides: Box<Overrides>,
+    },
     /// Read-only inspection of a manifest source.
     Inspect {
         /// Source to inspect.
@@ -83,6 +90,8 @@ pub enum ManifestSource {
     },
     /// Author/expanded manifest file.
     File(PathBuf),
+    /// Scenario file: a manifest with optional scenario metadata.
+    Scenario(PathBuf),
 }
 
 /// Read-only inspection actions.
@@ -120,6 +129,8 @@ pub struct ResolvedSource {
     pub document: ManifestDocument,
     /// Directory used to resolve relative assets.
     pub manifest_dir: PathBuf,
+    /// Scenario metadata, when resolved from a scenario source.
+    pub scenario: Option<crate::scenario::ScenarioMeta>,
 }
 
 impl ManifestSource {
@@ -132,6 +143,7 @@ impl ManifestSource {
                 Ok(ResolvedSource {
                     document: ManifestDocument::Author(manifest),
                     manifest_dir: PathBuf::from("."),
+                    scenario: None,
                 })
             }
             ManifestSource::File(path) => {
@@ -144,8 +156,10 @@ impl ManifestSource {
                 Ok(ResolvedSource {
                     document: loaded.document,
                     manifest_dir,
+                    scenario: None,
                 })
             }
+            ManifestSource::Scenario(path) => crate::scenario::ScenarioProvider::load(path),
         }
     }
 }
@@ -160,6 +174,9 @@ impl Request {
             }
             .resolve(registry),
             Request::Manifest { path, .. } => ManifestSource::File(path.clone()).resolve(registry),
+            Request::Scenario { path, .. } => {
+                ManifestSource::Scenario(path.clone()).resolve(registry)
+            }
             Request::Inspect { source, .. } => source.resolve(registry),
         }
     }
