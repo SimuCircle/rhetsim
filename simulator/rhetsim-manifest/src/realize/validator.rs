@@ -22,7 +22,7 @@ use rhetsim_component::{
 };
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::{BootStep, UnitCaps};
-use rhetsim_cpu_profile::RiscvCpuType;
+use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -1657,14 +1657,15 @@ impl Validator {
             .manifest
             .units
             .iter()
-            .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+            .filter(|unit| CpuArch::from_unit_kind(&unit.kind).is_some_and(CpuArch::has_profiles))
             .collect();
-        let mut profiles: Vec<Option<RiscvCpuType>> = Vec::with_capacity(cpu_units.len());
+        let mut profiles: Vec<Option<CpuProfileDesc>> = Vec::with_capacity(cpu_units.len());
         for unit in &cpu_units {
-            match effective_profile(unit, resolved.cpu_profile.as_deref()) {
-                Some(name) => match RiscvCpuType::parse(name) {
-                    Ok(cpu_type) => match cpu_type.ensure_implemented() {
-                        Ok(()) => profiles.push(Some(cpu_type)),
+            let arch = CpuArch::from_unit_kind(&unit.kind).expect("CPU unit has an architecture");
+            match effective_profile(arch, unit, resolved.cpu_profile.as_deref()) {
+                Some(name) => match lookup_cpu_profile(arch, name) {
+                    Ok(profile) => match profile.ensure_implemented() {
+                        Ok(()) => profiles.push(Some(profile)),
                         Err(error) => {
                             report.errors.push(format!("unit '{}': {error}", unit.id));
                             profiles.push(None);
@@ -1676,8 +1677,9 @@ impl Validator {
                     }
                 },
                 None => {
+                    let key = arch.profile_key().unwrap_or("cpu_type");
                     report.warnings.push(format!(
-                        "unit '{}' does not declare cpu_type; cannot verify a CPU profile",
+                        "unit '{}' does not declare {key}; cannot verify a CPU profile",
                         unit.id
                     ));
                     profiles.push(None);
@@ -1736,13 +1738,13 @@ impl Validator {
                 ));
             }
             if let Some(Some(profile)) = profiles.get(index) {
-                let profile_isa = normalize_isa(profile.profile().dts_isa);
+                let profile_isa = normalize_isa(profile.dts_isa);
                 let extra: BTreeSet<_> = actual.difference(&profile_isa).cloned().collect();
                 if !extra.is_empty() {
                     report.errors.push(format!(
                         "unit '{}' uses '{}', but hart {} advertises extensions the profile does not declare: [{}]",
                         cpu_units[index].id,
-                        profile.name(),
+                        profile.name,
                         hart_label(entry, index),
                         join(&extra)
                     ));
@@ -1980,11 +1982,16 @@ fn unit_size(unit: &UnitDesc) -> Option<u64> {
     }
 }
 
-/// The profile a CPU unit resolves to: explicit `cpu_type`, the legacy
-/// per-unit `isa`, then the layer default.
-fn effective_profile<'a>(unit: &'a UnitDesc, layer_default: Option<&'a str>) -> Option<&'a str> {
+/// The profile a CPU unit resolves to: explicit architecture selector,
+/// the legacy per-unit `isa`, then the layer default.
+fn effective_profile<'a>(
+    arch: CpuArch,
+    unit: &'a UnitDesc,
+    layer_default: Option<&'a str>,
+) -> Option<&'a str> {
+    let key = arch.profile_key()?;
     unit.config
-        .get("cpu_type")
+        .get(key)
         .and_then(|value| value.as_str())
         .or_else(|| unit.config.get("isa").and_then(|value| value.as_str()))
         .or(layer_default)

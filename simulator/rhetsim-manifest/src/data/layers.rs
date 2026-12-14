@@ -18,6 +18,7 @@
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_cpu_profile::CpuArch;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -244,12 +245,18 @@ fn load_profile(machine: &MachineDef, base_dir: &Path) -> OmniResult<Option<Prof
 /// here or a CPU relying on it would silently fall back to `rv64imac`.
 fn materialize_cpu_profile(units: &mut [UnitDesc], profile: &str) {
     for unit in units {
-        if unit.kind != "rhetsim-cpu-riscv" {
+        let Some(arch) = CpuArch::from_unit_kind(&unit.kind) else {
+            continue;
+        };
+        if !arch.has_profiles() {
             continue;
         }
+        let Some(key) = arch.profile_key() else {
+            continue;
+        };
         if unit
             .config
-            .get("cpu_type")
+            .get(key)
             .and_then(|value| value.as_str())
             .is_some()
             || unit
@@ -261,12 +268,12 @@ fn materialize_cpu_profile(units: &mut [UnitDesc], profile: &str) {
             continue;
         }
         if unit.config.is_null() {
-            unit.config = serde_json::json!({ "cpu_type": profile });
+            unit.config = serde_json::json!({ key: profile });
             continue;
         }
         if let Some(config) = unit.config.as_object_mut() {
             config.insert(
-                "cpu_type".to_string(),
+                key.to_string(),
                 serde_json::Value::String(profile.to_string()),
             );
         }

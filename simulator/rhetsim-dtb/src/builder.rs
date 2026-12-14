@@ -5,7 +5,7 @@
 //! PLIC and the 16550 UART. Addresses and sizes come from the manifest's
 //! memory map so the generated tree cannot drift from the simulated hardware.
 
-use rhetsim_cpu_profile::RiscvCpuType;
+use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
 use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_manifest::manifest::{BusDesc, Manifest, UnitDesc};
 use std::path::Path;
@@ -36,19 +36,19 @@ impl DtbError {
     }
 }
 
-/// Resolve a `cpu_type` name to the ISA string its profile advertises.
+/// Resolve an architecture profile name to the ISA string it advertises.
 pub trait CpuProfileSource {
-    fn dts_isa(&self, cpu_type: &str) -> Option<&'static str>;
+    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str>;
 }
 
-/// Profile source backed by the simulator's RISC-V CPU profiles.
+/// Profile source backed by the shared CPU profile registry.
 pub struct RiscvProfileSource;
 
 impl CpuProfileSource for RiscvProfileSource {
-    fn dts_isa(&self, cpu_type: &str) -> Option<&'static str> {
-        RiscvCpuType::parse(cpu_type)
+    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str> {
+        lookup_cpu_profile(arch, model)
             .ok()
-            .map(|cpu| cpu.profile().dts_isa)
+            .map(|profile| profile.dts_isa)
     }
 }
 
@@ -381,16 +381,27 @@ impl<'a> DtbBuilder<'a> {
     fn cpu_isas(&self, cpus: &[&UnitDesc]) -> Result<Vec<&'static str>, DtbError> {
         let mut isas = Vec::with_capacity(cpus.len());
         for cpu in cpus {
-            let cpu_type = cpu
-                .config
-                .get("cpu_type")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| {
-                    DtbError::invalid(format!("CPU unit '{}' has no cpu_type", cpu.id))
-                })?;
-            let isa = self.profiles.dts_isa(cpu_type).ok_or_else(|| {
+            let arch = CpuArch::from_unit_kind(&cpu.kind).ok_or_else(|| {
                 DtbError::invalid(format!(
-                    "unit '{}' uses unknown CPU profile '{cpu_type}'",
+                    "CPU unit '{}' has unknown CPU kind '{}'",
+                    cpu.id, cpu.kind
+                ))
+            })?;
+            let key = arch.profile_key().ok_or_else(|| {
+                DtbError::invalid(format!(
+                    "CPU unit '{}' architecture '{}' has no CPU profile table",
+                    cpu.id,
+                    arch.name()
+                ))
+            })?;
+            let model = cpu
+                .config
+                .get(key)
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| DtbError::invalid(format!("CPU unit '{}' has no {key}", cpu.id)))?;
+            let isa = self.profiles.dts_isa(arch, model).ok_or_else(|| {
+                DtbError::invalid(format!(
+                    "unit '{}' uses unknown CPU profile '{model}'",
                     cpu.id
                 ))
             })?;
