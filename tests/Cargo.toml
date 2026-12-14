@@ -65,6 +65,10 @@ name = "cli-monitor"
 path = "cli/monitor.rs"
 
 [[test]]
+name = "cli-run"
+path = "cli/run.rs"
+
+[[test]]
 name = "components-accel-ai2d-functional"
 path = "components/accel-ai2d/functional.rs"
 

@@ -156,6 +156,7 @@ pub struct Session {
     evidence_written: bool,
     evidence_error: Option<String>,
     last_sim_ns: Option<u64>,
+    console_available: bool,
 }
 
 impl Session {
@@ -178,12 +179,18 @@ impl Session {
             evidence_written: false,
             evidence_error: None,
             last_sim_ns: None,
+            console_available: false,
         }
     }
 
     /// Attach a realized runtime.
     pub fn attach_runtime(&mut self, runtime: Box<dyn SessionRuntime>) {
         self.runtime = Some(runtime);
+    }
+
+    /// Record whether the frontend found a guest console for `console`.
+    pub fn set_console_available(&mut self, available: bool) {
+        self.console_available = available;
     }
 
     /// Current simulated time, if a runtime is attached.
@@ -307,6 +314,9 @@ impl Session {
         registry
             .register(HelpCommand)
             .expect("built-in help command must register");
+        registry
+            .register(ConsoleCommand)
+            .expect("built-in console command must register");
         registry
             .register(ListCommand)
             .expect("built-in list command must register");
@@ -710,6 +720,34 @@ impl TypedCommand for HelpCommand {
             })
             .collect();
         Ok(Help { commands })
+    }
+}
+
+struct ConsoleCommand;
+
+impl TypedCommand for ConsoleCommand {
+    type Args = ();
+    type Output = String;
+
+    fn name(&self) -> &'static str {
+        "console"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Console
+    }
+
+    fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
+        if !session.console_available {
+            return Err(CommandError::Handler(
+                "no guest console is attached to this session".to_string(),
+            ));
+        }
+        Ok("switched to guest console (Ctrl-A c returns to monitor)".to_string())
     }
 }
 
@@ -1283,6 +1321,36 @@ mod tests {
         assert_eq!(list["domains"][0]["path"], json!("/"));
         assert_eq!(list["scopes"][0]["id"], json!(0));
         assert_eq!(list["boundaries"], json!(1));
+    }
+
+    #[test]
+    fn console_requires_an_attached_console() {
+        let mut session = Session::with_builtins();
+        session.run();
+        session
+            .submit(Audience::User, "console", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert!(matches!(outcomes[0].result, Err(CommandError::Handler(_))));
+
+        session.set_console_available(true);
+        session
+            .submit(Audience::User, "console", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap(),
+            &json!("switched to guest console (Ctrl-A c returns to monitor)")
+        );
+        session.stop();
+        session
+            .submit(Audience::User, "console", Value::Null)
+            .unwrap();
+        let outcomes = session.drain_commands();
+        assert!(matches!(
+            outcomes[0].result,
+            Err(CommandError::AdmissionDenied { .. })
+        ));
     }
 
     #[test]

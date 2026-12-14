@@ -191,7 +191,11 @@ fn manifest_has_bzimage(units: &[rhetsim_manifest::UnitDesc], manifest_dir: &Pat
     })
 }
 
-fn main() {
+/// Run the rhetsim CLI frontend with the process arguments.
+///
+/// Shared by the `rhetsim-cli` and `rhetsim` entry points (and available as a
+/// library for other frontends).
+pub fn run_cli() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         print_usage();
@@ -234,12 +238,46 @@ fn main() {
         Err(error) => cli::usage_error(error),
     };
 
+    if args.get(1).map(String::as_str) == Some("run") {
+        frontend::run_command(&parsed, &diag);
+        return;
+    }
     if quick::is_quick_flag(&args[1]) {
         quick::run(&parsed, &diag);
         return;
     }
 
     frontend::run_manifest_mode(&parsed, &diag);
+}
+
+/// Execution defaults for a run path.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunContext {
+    /// Non-interactive selection for `rhetsim run` on a non-TTY.
+    pub auto_batch: bool,
+    /// Enable the user monitor by default for `rhetsim run` on a TTY.
+    pub auto_monitor: bool,
+    /// Optional scenario metadata and default run options.
+    pub scenario: Option<rhetsim_control::ScenarioMeta>,
+}
+
+impl RunContext {
+    /// Derive the `rhetsim run` defaults from terminal state and CLI flags.
+    pub(crate) fn for_run(
+        parsed: &crate::cli::args::ParsedArgs,
+        is_tty: bool,
+        scenario: Option<rhetsim_control::ScenarioMeta>,
+    ) -> Self {
+        let explicit_monitor = parsed.flag("--monitor") || parsed.flag("--dev-monitor");
+        let noninteractive = parsed.flag("--batch") || parsed.flag("-nographic");
+        let auto_batch = !is_tty && !explicit_monitor && !noninteractive;
+        let auto_monitor = is_tty && !explicit_monitor && !noninteractive;
+        Self {
+            auto_batch,
+            auto_monitor,
+            scenario,
+        }
+    }
 }
 
 pub(crate) fn run_document(
@@ -249,6 +287,7 @@ pub(crate) fn run_document(
     parsed: &crate::cli::args::ParsedArgs,
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
+    context: RunContext,
 ) {
     info!(target: "platform", "Platform: {}", document.name());
     match document {
@@ -274,7 +313,7 @@ pub(crate) fn run_document(
     }
 
     let timeline_output = report::timeline::from_args(parsed);
-    let stdio_monitor = match parsed.str("--monitor") {
+    let mut stdio_monitor = match parsed.str("--monitor") {
         Some(mode) if mode == "stdio" => true,
         Some(mode) => {
             error!(target: "cli", "unknown --monitor mode '{mode}' (expected stdio)");
@@ -283,23 +322,12 @@ pub(crate) fn run_document(
         None => false,
     };
     let dev_monitor = parsed.str("--dev-monitor");
-    let session_mode = stdio_monitor || dev_monitor.is_some();
-    if session_mode && parsed.flag("--batch") {
+    let explicit_monitor = stdio_monitor || dev_monitor.is_some();
+    if explicit_monitor && parsed.flag("--batch") {
         error!(
             target: "cli",
             "--monitor/--dev-monitor cannot be combined with --batch"
         );
-        std::process::exit(2);
-    }
-    if parsed.flag("--run-dir") && !session_mode {
-        error!(
-            target: "cli",
-            "--run-dir requires --monitor stdio or --dev-monitor"
-        );
-        std::process::exit(2);
-    }
-    if parsed.flag("--monitor-json") && !stdio_monitor {
-        error!(target: "cli", "--monitor-json requires --monitor stdio");
         std::process::exit(2);
     }
 
@@ -319,6 +347,26 @@ pub(crate) fn run_document(
         &document,
         parsed.str("--firmware").is_some(),
     );
+    if context.auto_monitor
+        && !explicit_monitor
+        && !parsed.flag("--batch")
+        && !parsed.flag("-nographic")
+        && route == rhetsim_control::execute::DocumentRoute::Platform
+    {
+        stdio_monitor = true;
+    }
+    let session_mode = stdio_monitor || dev_monitor.is_some();
+    if parsed.flag("--run-dir") && !session_mode {
+        error!(
+            target: "cli",
+            "--run-dir requires --monitor stdio or --dev-monitor"
+        );
+        std::process::exit(2);
+    }
+    if parsed.flag("--monitor-json") && !stdio_monitor {
+        error!(target: "cli", "--monitor-json requires --monitor stdio");
+        std::process::exit(2);
+    }
     if session_mode && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
         error!(
             target: "cli",
@@ -337,24 +385,42 @@ pub(crate) fn run_document(
     };
     #[cfg(not(target_arch = "x86_64"))]
     let bzimage_manifest = false;
-    let run_time = parsed.num(
-        "--time",
-        if bzimage_manifest {
-            10_000_000_000
+    let default_run_time = if bzimage_manifest {
+        10_000_000_000
+    } else {
+        10_000
+    };
+    let default_quantum = if bzimage_manifest {
+        100_000_000
+    } else {
+        1_000_000
+    };
+    let scenario_run = context.scenario.as_ref().map(|scenario| &scenario.run);
+    let run_time = if parsed.flag("--time") {
+        parsed.num("--time", default_run_time)
+    } else {
+        scenario_run
+            .and_then(|run| run.run_time_ns)
+            .unwrap_or(default_run_time)
+    };
+    let quantum = if parsed.flag("--quantum") {
+        parsed.num("--quantum", default_quantum)
+    } else {
+        scenario_run
+            .and_then(|run| run.quantum_ns)
+            .unwrap_or(default_quantum)
+    };
+    let max_reboots = if parsed.flag("--max-reboots") {
+        parsed.num("--max-reboots", 0)
+    } else {
+        scenario_run.and_then(|run| run.max_reboots).unwrap_or(0)
+    };
+    let monitor_time_limit =
+        if parsed.flag("--time") || scenario_run.and_then(|run| run.run_time_ns).is_some() {
+            Some(run_time)
         } else {
-            10_000
-        },
-    );
-    let quantum = parsed.num(
-        "--quantum",
-        if bzimage_manifest {
-            100_000_000
-        } else {
-            1_000_000
-        },
-    );
-
-    let max_reboots = parsed.num("--max-reboots", 0);
+            None
+        };
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: run_time,
         quantum_ns: quantum,
@@ -373,6 +439,7 @@ pub(crate) fn run_document(
             &options,
             stdio_monitor,
             dev_monitor.as_deref(),
+            monitor_time_limit,
         ) {
             Ok(executed) => {
                 if executed {
@@ -412,7 +479,7 @@ pub(crate) fn run_document(
                 std::process::exit(1);
             }
         };
-        let interactive = interactive_enabled(parsed);
+        let interactive = !context.auto_batch && interactive_enabled(parsed);
         let max_steps = if interactive {
             u64::MAX
         } else {
@@ -2336,6 +2403,40 @@ mod options_tests {
             "-machine",
             "virt"
         ])));
+    }
+
+    #[test]
+    fn run_context_defaults_follow_terminal_and_explicit_flags() {
+        let parse = |items: &[&str]| super::cli::args::ParsedArgs::parse(&args(items)).unwrap();
+
+        let pipe = super::RunContext::for_run(&parse(&["rhetsim", "run", "demo"]), false, None);
+        assert!(pipe.auto_batch);
+        assert!(!pipe.auto_monitor);
+
+        let tty = super::RunContext::for_run(&parse(&["rhetsim", "run", "demo"]), true, None);
+        assert!(!tty.auto_batch);
+        assert!(tty.auto_monitor);
+
+        let batch =
+            super::RunContext::for_run(&parse(&["rhetsim", "run", "demo", "--batch"]), true, None);
+        assert!(!batch.auto_batch);
+        assert!(!batch.auto_monitor);
+
+        let nographic = super::RunContext::for_run(
+            &parse(&["rhetsim", "run", "demo", "-nographic"]),
+            false,
+            None,
+        );
+        assert!(!nographic.auto_batch);
+        assert!(!nographic.auto_monitor);
+
+        let monitor = super::RunContext::for_run(
+            &parse(&["rhetsim", "run", "demo", "--monitor", "stdio"]),
+            false,
+            None,
+        );
+        assert!(!monitor.auto_batch);
+        assert!(!monitor.auto_monitor);
     }
 
     #[test]

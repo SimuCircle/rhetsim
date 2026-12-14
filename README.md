@@ -112,6 +112,40 @@ You can also override default paths via environment variables:
 RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 ```
 
+**Scenario / manifest run path**
+
+`rhetsim` is the unified CLI entry (`rhetsim-cli` remains available as the
+compatibility name). It runs a scenario or manifest directly:
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo                        # ./scenarios/demo.toml or $RHETSIM_SCENARIOS/demo.toml
+rhetsim run ./scenario.toml --dry-run   # validate and print the boot plan
+```
+
+- A scenario file is a regular manifest TOML (flat, layered or expanded v2)
+  with an optional `[scenario]` table. It carries demo metadata
+  (`description`, `markers`) and optional default run options:
+
+  ```toml
+  [scenario]
+  schema_version = 1
+  description = "demo scenario"
+
+  [scenario.run]
+  run_time_ns = 1000000
+  quantum_ns = 100000
+  ```
+
+- On a terminal `run` defaults to interactive execution; pipes and CI default
+  to batch. Override with `--batch` or `--monitor stdio`. Platform sessions on
+  a terminal use the stdio user monitor (`status`, `list`, `run`, `stop`,
+  `shutdown`, `console`, `evidence`, `logs`, `help`); `Ctrl-A c` switches
+  between the guest console and the monitor, and `--dev-monitor unix:<path>`
+  exposes the developer socket. Firmware-boot manifests keep the existing
+  interactive guest console and batch behavior.
+- `--dry-run` only resolves/validates the source and prints the boot plan.
+
 **Quick mode (QEMU-style)**
 
 For the common "boot a Linux image" case, the CLI builds the platform from
@@ -236,6 +270,7 @@ CLI options:
 |--------|-------------|
 | `--batch` | Normative non-interactive mode (UART output goes to stdout) |
 | `--steps <n>` | Max instruction steps in batch mode (default: 100000000) |
+| `--dry-run` | Validate a `rhetsim run` source and print its boot plan |
 | `--help`, `--help-all [topic]` | User help, or all help including developer/test hooks |
 | `--version` | Version, build commit and simulator pin |
 | `--list-machines [--json]` | List quick machines (aliases, default CPU, description) |

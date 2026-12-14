@@ -18,6 +18,7 @@ pub fn repo_root() -> PathBuf {
 /// so it builds the binary itself. This also avoids running a stale binary
 /// from a shared `CARGO_TARGET_DIR`. Set `RHETSIM_CLI_BIN` to take ownership
 /// of the binary and skip the build.
+#[allow(dead_code)]
 pub fn cli_bin() -> PathBuf {
     if let Ok(path) = std::env::var("RHETSIM_CLI_BIN") {
         return PathBuf::from(path);
@@ -27,15 +28,31 @@ pub fn cli_bin() -> PathBuf {
         .unwrap_or_else(|| repo_root().join("target"));
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = Command::new(cargo)
-        .args(["build", "-p", "rhetsim-cli", "--bin", "rhetsim-cli"])
+        .args(["build", "-p", "rhetsim-cli", "--bins"])
         .current_dir(repo_root())
         .status()
         .expect("invoke cargo to build rhetsim-cli");
-    assert!(status.success(), "cargo build -p rhetsim-cli failed");
+    assert!(status.success(), "cargo build -p rhetsim-cli --bins failed");
     let candidate = target_dir.join("debug").join("rhetsim-cli");
     assert!(
         candidate.is_file(),
         "rhetsim-cli was not produced at {}",
+        candidate.display()
+    );
+    candidate
+}
+
+/// Path to the unified `rhetsim` binary (built alongside `rhetsim-cli`).
+#[allow(dead_code)]
+pub fn rhetsim_bin() -> PathBuf {
+    let cli = cli_bin();
+    let candidate = cli
+        .parent()
+        .expect("CLI binary has a parent directory")
+        .join("rhetsim");
+    assert!(
+        candidate.is_file(),
+        "rhetsim binary was not produced at {}",
         candidate.display()
     );
     candidate

@@ -8,6 +8,7 @@
 [usage]
 lines = [
     "Usage:",
+    "  rhetsim run <scenario|manifest> [options]   Scenario / manifest main path",
     "  rhetsim-cli <manifest.toml> [options]       Manifest / topology mode",
     "  rhetsim-cli -machine virt -cpu rv64imac ... Quick mode (QEMU-style)",
     "  rhetsim-cli --help [<topic>] | --help-all | --version",
@@ -67,6 +68,12 @@ name = "--schema"
 audience = "user"
 help_section = "general"
 help = "Include config JSON schemas in --list-units --json output"
+
+[[option]]
+name = "--dry-run"
+audience = "user"
+help_section = "general"
+help = "Validate a run source and print its boot plan without executing"
 
 [[option]]
 name = "--monitor"

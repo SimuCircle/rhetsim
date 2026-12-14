@@ -8,9 +8,10 @@ use crate::cli::args::ParsedArgs;
 use crate::cli::logging::Options;
 use crate::cli::{runtime_error, usage_error};
 use crate::inspect;
-use rhetsim_control::{MachineRegistry, ManifestSource, Request};
+use rhetsim_control::{InspectAction, MachineRegistry, ManifestSource, Request, ScenarioProvider};
 use rhetsim_manifest::ManifestDocument;
-use tracing::warn;
+use std::io::IsTerminal;
+use tracing::{info, warn};
 
 /// Handle the machine-provider discovery flag `--list-machines`.
 pub(crate) fn list_machines(parsed: &ParsedArgs) {
@@ -181,6 +182,105 @@ pub(crate) fn print_models(parsed: &ParsedArgs) {
     }
 }
 
+fn parse_checker_mode(parsed: &ParsedArgs) -> rhetsim_core::checker::CheckerMode {
+    match parsed.str("--checker") {
+        Some(raw) => match crate::parse_checker(&raw) {
+            Some(mode) => mode,
+            None => usage_error(format!(
+                "unknown checker mode '{raw}' (expected off, warn or fail)"
+            )),
+        },
+        None => rhetsim_core::checker::CheckerMode::Off,
+    }
+}
+
+/// Run a `rhetsim run <scenario|manifest>` command line.
+///
+/// All sources resolve to a manifest document and flow through the same
+/// control/run path as manifest and quick mode. On a TTY the default is an
+/// interactive user-monitor session for platform manifests (and the guest
+/// console for firmware boots); non-TTY runs default to batch unless a monitor
+/// flag is given explicitly. `--dry-run` validates and prints the boot plan.
+pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) {
+    let positionals = parsed.positionals();
+    if positionals.first().map(String::as_str) != Some("run") {
+        unreachable!("run_command is only dispatched for the run subcommand");
+    }
+    let Some(source_arg) = positionals.get(1) else {
+        usage_error("missing run source (usage: rhetsim run <scenario|manifest> [options])");
+    };
+    if let Some(extra) = positionals.get(2) {
+        usage_error(format!("unexpected argument '{extra}' for run"));
+    }
+    let path = match ScenarioProvider::resolve_path(source_arg) {
+        Ok(path) => path,
+        Err(error) => runtime_error(error),
+    };
+    let source = ManifestSource::Scenario(path.clone());
+    let action = match inspect::action(parsed) {
+        Ok(action) => action,
+        Err(error) => usage_error(error),
+    };
+    let dry_run = parsed.flag("--dry-run");
+    if dry_run && action.is_some() {
+        usage_error("--dry-run cannot be combined with inspect options");
+    }
+    let request = if let Some(action) = action {
+        Request::Inspect {
+            source: source.clone(),
+            action,
+        }
+    } else if dry_run {
+        Request::Inspect {
+            source: source.clone(),
+            action: InspectAction::PrintBootPlan,
+        }
+    } else {
+        Request::Scenario {
+            path,
+            overrides: Box::default(),
+        }
+    };
+    let checker_mode = parse_checker_mode(parsed);
+    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let mut resolved = match request.resolve(&registry) {
+        Ok(resolved) => resolved,
+        Err(error) => runtime_error(format!("Error loading scenario: {error}")),
+    };
+    apply_document_overrides(&mut resolved.document, parsed);
+    if let Some(description) = resolved
+        .scenario
+        .as_ref()
+        .and_then(|scenario| scenario.description.as_deref())
+    {
+        info!(target: "cli", "Scenario: {description}");
+    }
+    match request {
+        Request::Inspect { action, .. } => {
+            if let Err(error) = inspect::run(&action, &resolved.document, &resolved.manifest_dir) {
+                runtime_error(error);
+            }
+        }
+        Request::Scenario { .. } => {
+            let scenario = resolved.scenario.clone();
+            let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let context = crate::RunContext::for_run(parsed, is_tty, scenario);
+            crate::run_document(
+                &resolved.document,
+                &resolved.manifest_dir,
+                &source,
+                parsed,
+                diag,
+                checker_mode,
+                context,
+            );
+        }
+        Request::Quick { .. } | Request::Manifest { .. } => {
+            unreachable!("run command built an unexpected request")
+        }
+    }
+}
+
 /// Run a manifest-mode command line: resolve the source, apply CLI
 /// overrides, then dispatch Inspect or execute.
 pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
@@ -205,15 +305,7 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
             overrides: Box::default(),
         },
     };
-    let checker_mode = match parsed.str("--checker") {
-        Some(raw) => match crate::parse_checker(&raw) {
-            Some(mode) => mode,
-            None => usage_error(format!(
-                "unknown checker mode '{raw}' (expected off, warn or fail)"
-            )),
-        },
-        None => rhetsim_core::checker::CheckerMode::Off,
-    };
+    let checker_mode = parse_checker_mode(parsed);
 
     let registry: MachineRegistry = rhetsim_control::providers::default_registry();
     let mut resolved = match request.resolve(&registry) {
@@ -236,8 +328,10 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) {
                 parsed,
                 diag,
                 checker_mode,
+                crate::RunContext::default(),
             );
         }
+        Request::Scenario { .. } => unreachable!("manifest mode built a scenario request"),
         Request::Quick { .. } => unreachable!("manifest mode built a non-quick request"),
     }
 }

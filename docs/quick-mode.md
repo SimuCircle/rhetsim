@@ -55,6 +55,48 @@ machine-provider registry (name, aliases, default CPU, description), with
 simulator pin. Help and version write to stdout and exit 0; usage/argument
 errors write to stderr and exit 2; runtime/startup failures exit 1.
 
+## Run path and scenarios
+
+The unified `rhetsim` binary (built next to `rhetsim-cli`, which remains the
+compatibility name) adds the main run path:
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo --dry-run
+rhetsim run ./demo.toml --monitor stdio
+```
+
+A scenario file is a normal manifest TOML (flat, layered or expanded v2) plus
+an optional `[scenario]` table:
+
+```toml
+[scenario]
+schema_version = 1
+description = "demo scenario"
+markers = ["RHETSIM_INIT_OK"]
+
+[scenario.run]
+run_time_ns = 1000000
+quantum_ns = 100000
+max_reboots = 0
+```
+
+`[scenario.run]` supplies default run options; CLI flags override them.
+Bare scenario names resolve from `$RHETSIM_SCENARIOS` (colon-separated
+directories), `./scenarios/<name>.toml` and `./<name>.toml`; paths work
+directly.
+
+`run` chooses a terminal-dependent default: a TTY starts interactive (the
+stdio user monitor for Platform manifests, or the existing interactive guest
+console for firmware boots), while a pipe/CI starts batch. Use `--batch`,
+`--monitor stdio` or `--dev-monitor unix:<path>` to override. `--dry-run`
+only validates the source and prints the boot plan.
+
+The stdio user monitor exposes `status`, `list`, `run`, `stop`, `shutdown`,
+`console`, `evidence`, `logs` and `help` commands. `Ctrl-A c` toggles between
+the guest console and the monitor; `console` switches to the guest console
+from the monitor when one is attached.
+
 ## Device tree sources
 
 1. **Generated (default)** — `DtbBuilder` synthesizes `/cpus`, `/memory`,

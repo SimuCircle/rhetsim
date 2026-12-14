@@ -586,6 +586,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
         parsed,
         diag,
         rhetsim_core::checker::CheckerMode::Off,
+        crate::RunContext::default(),
     );
     drop(temp_dtb);
     Ok(())

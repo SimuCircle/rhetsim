@@ -199,3 +199,85 @@ fn dev_monitor_accepts_unix_json_commands() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn monitor_runs_user_commands_and_lifecycle() {
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-cli-monitor-commands-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(
+        &manifest,
+        r#"name = "monitor-commands"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[units.config]
+base = 2147483648
+size = 1048576
+"#,
+    )
+    .expect("write manifest");
+    let run_dir = dir.join("run");
+
+    let mut child = Command::new(support::rhetsim_bin())
+        .arg("run")
+        .arg(&manifest)
+        .arg("--monitor")
+        .arg("stdio")
+        .arg("--monitor-json")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim-cli");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(b"\x01cstatus\nlist\nhelp\nstop\nstatus\nrun\nlogs\nevidence\nshutdown\n")
+        .expect("write monitor commands");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "rhetsim-cli failed: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let responses: Vec<Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| value.get("name").is_some())
+        .collect();
+    let by_name = |name: &str| -> Vec<&Value> {
+        responses
+            .iter()
+            .filter(|value| value["name"] == name)
+            .collect()
+    };
+    assert_eq!(by_name("status").len(), 2, "{stdout}");
+    assert_eq!(by_name("status")[0]["result"]["state"], "running");
+    assert_eq!(by_name("status")[1]["result"]["state"], "stopped");
+    assert_eq!(by_name("stop")[0]["result"], "stopped");
+    assert_eq!(by_name("run")[0]["result"], "running");
+    assert_eq!(by_name("shutdown")[0]["result"], "destroyed");
+    let help = by_name("help")[0]["result"]["commands"].as_array().unwrap();
+    for command in [
+        "status", "list", "run", "stop", "shutdown", "console", "evidence", "logs", "help",
+    ] {
+        assert!(
+            help.iter().any(|entry| entry["name"] == command),
+            "help missing {command}: {stdout}"
+        );
+    }
+    assert_eq!(by_name("logs")[0]["result"]["logs"][0], "console.log");
+    assert_eq!(by_name("evidence")[0]["result"]["complete"], false);
+    assert!(run_dir.join("evidence/evidence.json").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

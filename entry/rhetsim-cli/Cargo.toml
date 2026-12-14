@@ -3,9 +3,17 @@ name = "rhetsim-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "rhetsim_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rhetsim-cli"
 path = "src/main.rs"
+
+[[bin]]
+name = "rhetsim"
+path = "src/bin/rhetsim.rs"
 
 [build-dependencies]
 toml = "0.8"

@@ -47,6 +47,7 @@ type SharedInput = Arc<Mutex<InputState>>;
 /// `stdio` enables the stdio user monitor; `dev_monitor` is an optional
 /// `unix:<path>` developer socket. Returns whether the platform had executable
 /// units.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     document: &ManifestDocument,
     manifest_dir: &Path,
@@ -55,6 +56,7 @@ pub(crate) fn run(
     options: &RunOptions,
     stdio: bool,
     dev_monitor: Option<&str>,
+    time_limit: Option<u64>,
 ) -> Result<bool, String> {
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
@@ -126,11 +128,11 @@ pub(crate) fn run(
         spawn_stdin(Arc::clone(&shared), console.clone(), stdio);
     }
 
+    session.set_console_available(console.is_some());
     session.attach_runtime(Box::new(SchedulerRuntime::new(built, options, 0)));
     session.run();
 
     let budget = options.quantum_ns.clamp(1, MONITOR_QUANTUM_NS);
-    let time_limit = parsed.flag("--time").then_some(options.run_time_ns);
     let json = parsed.flag("--monitor-json");
     let mut last_mode = current_mode(&shared);
     let mut prompt_due = stdio && last_mode == InputMode::Monitor;
@@ -188,6 +190,10 @@ pub(crate) fn run(
         };
         drain_console(console.as_ref(), &mut console_log);
         for outcome in &outcomes {
+            if outcome.name == "console" && outcome.result.is_ok() && console.is_some() {
+                let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                state.mode = InputMode::Console;
+            }
             if stdio {
                 print_outcome(outcome, json);
             }

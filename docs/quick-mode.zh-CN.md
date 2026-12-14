@@ -51,6 +51,46 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 模拟器 pin。help/version 输出到 stdout 并退出 0；用法/参数错误输出到 stderr
 并退出 2；运行/启动失败退出 1。
 
+## 运行主路径与场景
+
+统一入口 `rhetsim`（与 `rhetsim-cli` 构建在同一目录，后者保留为兼容名）
+提供运行主路径：
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo --dry-run
+rhetsim run ./demo.toml --monitor stdio
+```
+
+场景文件就是普通 manifest TOML（flat、layered 或 expanded v2），可附带
+可选 `[scenario]` 表：
+
+```toml
+[scenario]
+schema_version = 1
+description = "demo scenario"
+markers = ["RHETSIM_INIT_OK"]
+
+[scenario.run]
+run_time_ns = 1000000
+quantum_ns = 100000
+max_reboots = 0
+```
+
+`[scenario.run]` 提供默认运行参数，CLI 参数优先覆盖。裸场景名会在
+`$RHETSIM_SCENARIOS`（冒号分隔目录）、`./scenarios/<name>.toml` 和
+`./<name>.toml` 中查找；也可以直接传路径。
+
+`run` 按终端选择默认行为：TTY 进入交互（Platform manifest 启动 stdio
+用户 monitor，firmware boot 使用原有交互 guest 控制台），管道/CI 进入
+batch。可用 `--batch`、`--monitor stdio` 或 `--dev-monitor unix:<path>`
+显式覆盖。`--dry-run` 只校验来源并打印 boot plan。
+
+stdio 用户 monitor 提供 `status`、`list`、`run`、`stop`、`shutdown`、
+`console`、`evidence`、`logs`、`help` 命令。`Ctrl-A c` 在 guest 控制台和
+monitor 间切换；有 guest 控制台时，`console` 命令从 monitor 切到 guest
+控制台。
+
 ## 设备树来源
 
 1. **生成（默认）** — `DtbBuilder` 从 manifest 合成 `/cpus`、`/memory`、

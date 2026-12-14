@@ -109,6 +109,38 @@ cd -
 RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 ```
 
+**场景 / manifest 运行主路径**
+
+`rhetsim` 是统一 CLI 入口（保留 `rhetsim-cli` 兼容名），可直接运行场景或 manifest：
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo                        # ./scenarios/demo.toml 或 $RHETSIM_SCENARIOS/demo.toml
+rhetsim run ./scenario.toml --dry-run   # 只校验并打印 boot plan
+```
+
+- 场景文件就是普通 manifest TOML（flat、layered 或 expanded v2），可附带
+  可选 `[scenario]` 表，保存 demo 元数据（`description`、`markers`）和默认
+  运行参数：
+
+  ```toml
+  [scenario]
+  schema_version = 1
+  description = "demo scenario"
+
+  [scenario.run]
+  run_time_ns = 1000000
+  quantum_ns = 100000
+  ```
+
+- 在终端上 `run` 默认交互执行；管道/CI 默认 batch。可用 `--batch` 或
+  `--monitor stdio` 显式覆盖。终端的 Platform 会话默认启用 stdio 用户
+  monitor（`status`、`list`、`run`、`stop`、`shutdown`、`console`、
+  `evidence`、`logs`、`help`）；`Ctrl-A c` 在 guest 控制台与 monitor 间切换，
+  `--dev-monitor unix:<path>` 暴露开发者 socket。FirmwareBoot manifest 保持
+  原有的交互 guest 控制台和 batch 行为。
+- `--dry-run` 只解析/校验运行来源并打印 boot plan，不执行 guest。
+
 **快速模式（QEMU 风格）**
 
 最常见的“启动一个 Linux 镜像”场景可以直接用 QEMU 风格参数，CLI 会从 manifest 生成匹配的 DTB：
@@ -226,6 +258,7 @@ CLI 选项：
 |------|------|
 | `--batch` | 规范非交互模式（UART 输出到 stdout） |
 | `--steps <n>` | 批处理模式下最大指令步数（默认 100000000） |
+| `--dry-run` | 校验 `rhetsim run` 来源并打印 boot plan |
 | `--help`、`--help-all [topic]` | 用户帮助，或包含开发者/测试开关的全部帮助 |
 | `--version` | 版本、构建 commit 和模拟器 pin |
 | `--list-machines [--json]` | 列出快速机器（别名、默认 CPU、描述） |
