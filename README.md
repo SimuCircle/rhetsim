@@ -170,7 +170,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 - `-nographic` is currently equivalent to `--batch` (non-interactive UART
   output); this differs from QEMU, where it only disables the graphical
   display. Use `--batch` as the normative non-interactive flag for scripts and
-  CI. See [docs/quick-mode.md](./docs/quick-mode.md).
+  CI. See [docs/guides/quick-mode.md](./docs/guides/quick-mode.md).
 - Run `rhetsim-cli --help` for user options, `--help-all` for developer and
   test hooks, or `--help <topic>` for one section. `--version` prints the
   version, build commit and simulator pin, and `--list-machines [--json]` lists
@@ -188,7 +188,7 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
 
 `-machine x86-kvm` requires an x86_64 host with `/dev/kvm`; it boots Linux
 bzImages or flat real/protected/long-mode payloads and models ACPI, a PCIe root
-complex and virtio-pci devices. See [docs/quick-mode.md](./docs/quick-mode.md).
+complex and virtio-pci devices. See [docs/guides/quick-mode.md](./docs/guides/quick-mode.md).
 
 **CPU profiles**
 
@@ -262,7 +262,7 @@ host writes; `--inner-uart-log` mirrors its output. Manifest mode uses the
 matching `riscv_soc`, `riscv_soc_inner_os`, `riscv_soc_inner_uart_log`,
 `riscv_soc_inner_uart_input`, `riscv_soc_virtio_blk`, `riscv_soc_virtio_inner`,
 `riscv_soc_iommu` and `riscv_soc_vdpa` keys. See
-[docs/quick-mode.md](./docs/quick-mode.md) for constraints and the vDPA setup.
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md) for constraints and the vDPA setup.
 
 CLI options:
 
@@ -297,7 +297,7 @@ runs use `--run-time <ns>` (alias `--time`, default `10000` ns = 10 µs, or
 x86 KVM runs accept `--boot-timeout <s>` as a seconds-based alias for
 `--run-time`. Scenario `[scenario.run]` values supply defaults and CLI flags
 override them; interactive monitors have no time limit unless set. See
-[docs/quick-mode.md](./docs/quick-mode.md#time-budgets-and-exit-codes).
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md#time-budgets-and-exit-codes).
 
 Exit codes: `0` success, `1` runtime/startup failure, `2` usage/argument error.
 Errors go to stderr with a `rhetsim-cli: error:` prefix.
@@ -318,7 +318,7 @@ deterministic reports with an FNV-1a64 digest (no absolute paths or host
 timestamps). Test exit codes are `0` pass, `1` fail/runtime, `2` usage and `3`
 reserved for skip/partial. `rhetsim-test --help` includes its test hooks by
 default. See
-[docs/quick-mode.md](./docs/quick-mode.md#test-frontend-rhetsim-test).
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md#test-frontend-rhetsim-test).
 
 ### Output channels
 
@@ -342,16 +342,20 @@ Output is split into three independent channels, similar to QEMU:
 
 ## Documentation
 
-Full documentation is maintained in [`docs/`](./docs/INDEX.md). Each document is available in English and Chinese.
+Simulator documentation lives in [`docs/`](./docs/INDEX.md): architecture and
+contracts under `docs/architecture/`, subsystem design decisions under
+`docs/design/`, and guides under `docs/guides/`. Legacy design drafts are
+archived under `docs/archive/legacy/`.
 
-| # | Topic | English | Chinese |
-|---|-------|---------|---------|
-| 01 | Architecture Design | [01-architecture.md](./docs/01-architecture.md) | [zh-CN](./docs/01-architecture.zh-CN.md) |
-| 02 | Interface Specification | [02-interface-spec.md](./docs/02-interface-spec.md) | [zh-CN](./docs/02-interface-spec.zh-CN.md) |
-| 03 | Component Development Guide | [03-component-dev-guide.md](./docs/03-component-dev-guide.md) | [zh-CN](./docs/03-component-dev-guide.zh-CN.md) |
-| 04 | Use Case Handbook | [04-use-case-handbook.md](./docs/04-use-case-handbook.md) | [zh-CN](./docs/04-use-case-handbook.zh-CN.md) |
-| 05 | Roadmap | [05-roadmap.md](./docs/05-roadmap.md) | [zh-CN](./docs/05-roadmap.zh-CN.md) |
-| 06 | Quick Mode and DTB Generation | [quick-mode.md](./docs/quick-mode.md) | [zh-CN](./docs/quick-mode.zh-CN.md) |
+| Area | Document |
+|---|---|
+| Architecture overview | [`docs/architecture/overview.md`](./docs/architecture/overview.md) |
+| Layering and dependencies | [`docs/architecture/layering.md`](./docs/architecture/layering.md) |
+| Domain/ExecutionScope/Boundary contract | [`docs/architecture/domain-execution-boundary-contract.md`](./docs/architecture/domain-execution-boundary-contract.md) |
+| Component/IP model and ABI | [`docs/architecture/ip-model.md`](./docs/architecture/ip-model.md), [`docs/architecture/component-kit-abi.md`](./docs/architecture/component-kit-abi.md) |
+| Subsystem design | [`docs/design/`](./docs/design/) |
+| Guides (including quick mode) | [`docs/guides/`](./docs/guides/) |
+| Plans, live status, closeouts and history | `rhetsim-dev-platform:docs/README.md` |
 
 ## Project Structure
 

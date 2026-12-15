@@ -1,47 +1,64 @@
-> [中文版](./INDEX.zh-CN.md)
+# RhetSim — 文档索引 / Documentation Index
 
----
+> 本索引只覆盖模拟器仓库的架构、规范与设计文档。
+> 计划、live 状态、构建/发布操作与历史记录见
+> `rhetsim-dev-platform:docs/README.md`。
 
-# RhetSim — Documentation Index
+## 文档分类
 
-This index covers all RhetSim technical documents. Each document is available in both English and Chinese.
+### Architecture — 总体架构与核心契约
 
-## Documents
+| 文档 | 说明 |
+|---|---|
+| [`architecture/overview.md`](./architecture/overview.md) | 架构总览与文档去向 |
+| [`architecture/layering.md`](./architecture/layering.md) | 分层、依赖方向、crate 边界与测试布局 |
+| [`architecture/domain-execution-boundary-contract.md`](./architecture/domain-execution-boundary-contract.md) | Domain / ExecutionScope / Boundary v1 冻结契约 |
+| [`architecture/ip-model.md`](./architecture/ip-model.md) | 组件即插件即 IP：生命周期、IP 交付模型 |
+| [`architecture/platform-model.md`](./architecture/platform-model.md) | 平台产品模型：两类用户、场景/实例与 monitor 控制面 |
+| [`architecture/component-kit-abi.md`](./architecture/component-kit-abi.md) | Component Kit / 动态插件 ABI 设计决策 |
 
-| # | Topic | English | Chinese |
-|---|-------|---------|---------|
-| 01 | Architecture Design | [01-architecture.md](./01-architecture.md) | [01-architecture.zh-CN.md](./01-architecture.zh-CN.md) |
-| 02 | Interface Specification | [02-interface-spec.md](./02-interface-spec.md) | [02-interface-spec.zh-CN.md](./02-interface-spec.zh-CN.md) |
-| 03 | Component Development Guide | [03-component-dev-guide.md](./03-component-dev-guide.md) | [03-component-dev-guide.zh-CN.md](./03-component-dev-guide.zh-CN.md) |
-| 04 | Use Case Handbook | [04-use-case-handbook.md](./04-use-case-handbook.md) | [04-use-case-handbook.zh-CN.md](./04-use-case-handbook.zh-CN.md) |
-| 05 | Roadmap | [05-roadmap.md](./05-roadmap.md) | [05-roadmap.zh-CN.md](./05-roadmap.zh-CN.md) |
-| 06 | Quick Mode and DTB Generation | [quick-mode.md](./quick-mode.md) | [quick-mode.zh-CN.md](./quick-mode.zh-CN.md) |
+### Design — 子系统设计决策与细则
 
-## Document Descriptions
+| 文档 | 说明 |
+|---|---|
+| [`design/cpu.md`](./design/cpu.md) | CPU 模型、配置、执行契约与模块化 |
+| [`design/memory-dma-iommu.md`](./design/memory-dma-iommu.md) | Memory / DMA / IOMMU / 一致性 |
+| [`design/interrupt.md`](./design/interrupt.md) | 中断、MSI/MSI-X、INTx 与 remap |
+| [`design/hotplug.md`](./design/hotplug.md) | 热插拔 H1/H2、slot 模型与 ready gate |
+| [`design/power-clock-reset.md`](./design/power-clock-reset.md) | Power / Clock / Reset 子系统 |
+| [`design/security.md`](./design/security.md) | world / 内存保护 / 设备隔离 |
+| [`design/x86-kvm.md`](./design/x86-kvm.md) | x86 host-driven KVM 设计决策 |
+| [`design/control-plane.md`](./design/control-plane.md) | Monitor / Control Plane（Session、命令、事件） |
+| [`design/evidence.md`](./design/evidence.md) | Evidence / 可观测 / 门禁契约 |
+| [`design/simulator-control-flow.md`](./design/simulator-control-flow.md) | Request → MachineProvider → execute 控制流 |
+| [`design/cli-ux.md`](./design/cli-ux.md) | CLI 人机接口设计与决策 |
 
-**01 — Architecture Design**
-Top-level design of RhetSim: the four-layer architecture (L1–L4), five core abstractions (Unit, Bus, Backend, Manifest, Profile), and the overall design philosophy. Start here if you are new to the project.
+### Guides — 开发与使用指南
 
-**02 — Interface Specification**
-Complete Rust trait and type definitions for all public interfaces across `rhetsim-core`, `rhetsim-manifest`, `rhetsim-runtime`, `rhetsim-tcg`, and `rhetsim-qemu-adapter`. The primary reference for framework and component developers.
+| 文档 | 说明 |
+|---|---|
+| [`guides/component-dev-guide.md`](./guides/component-dev-guide.md) / [中文](./guides/component-dev-guide.zh-CN.md) | 组件开发指南 |
+| [`guides/use-case-handbook.md`](./guides/use-case-handbook.md) / [中文](./guides/use-case-handbook.zh-CN.md) | 应用场景与 Manifest 示例手册 |
+| [`guides/quick-mode.md`](./guides/quick-mode.md) / [中文](./guides/quick-mode.zh-CN.md) | Quick mode、DTB 生成与 CLI 运行路径 |
 
-**03 — Component Development Guide**
-Step-by-step guide to implementing a hardware component: project layout, trait implementation patterns, self-registration, config schema, and testing conventions.
+> 指南类文档保留英文/中文对照；较早的架构/接口文档已归档，当前契约以
+> `architecture/` 与 `design/` 下文档为准。
 
-**04 — Use Case Handbook**
-Sixteen design scenarios covering heterogeneous SoC, PCIe accelerators, embedded systems, AI servers, nested virtualization, and more. Each scenario includes a Manifest example and notes on key configuration points. These are design examples, not all implemented; see the roadmap for current status.
+### Archive — 历史设计稿
 
-**05 — Roadmap**
-Phase-by-phase implementation roadmap: completed phases (0–1, 3, 5, 6, 6.5, 6.6 and 6.8), partial Phases 2/4 (functional GPGPU prototype only), active Phase 6.7, and planned phases (7–9). Includes dependency graph, per-phase capability boundaries, and mapping to the original M0–M6 milestones.
+| 文档 | 说明 |
+|---|---|
+| [`archive/legacy/01-architecture.md`](./archive/legacy/01-architecture.md) / [中文](./archive/legacy/01-architecture.zh-CN.md) | 旧四层架构设计稿（历史，已由 architecture/ 取代） |
+| [`archive/legacy/02-interface-spec.md`](./archive/legacy/02-interface-spec.md) / [中文](./archive/legacy/02-interface-spec.zh-CN.md) | 旧接口规范（历史，已由 layering/component-kit-abi 取代） |
 
-**06 — Quick Mode and DTB Generation**
-QEMU-style CLI presets (`-machine`, `-cpu`, `-m`, `-smp`), generated versus external device trees, `/chosen` patching, and the migration path from quick mode to manifest mode.
+旧 roadmap 文档已归档到
+`rhetsim-dev-platform:docs/memory/archive/sim-legacy/`；当前计划与 live
+状态见 `rhetsim-dev-platform:docs/status/`。
 
-## Recommended Reading Order
+## 相关仓库文档
 
-| Role | Recommended Order |
-|------|-------------------|
-| New contributor / evaluator | 01 → 04 → 03 → 02 |
-| Framework developer | 01 → 02 → 03 |
-| Component developer | 01 → 03 → 02 |
-| Integration / DevOps | 01 → 04 |
+- dev-platform 文档地图：`rhetsim-dev-platform:docs/README.md`
+- live 状态：`rhetsim-dev-platform:docs/status/status.json`
+- 路线图与计划：`rhetsim-dev-platform:docs/status/roadmap.md`
+- 覆盖矩阵：`rhetsim-dev-platform:docs/status/coverage.md`
+- 实现收口与历史经验：`rhetsim-dev-platform:docs/memory/`

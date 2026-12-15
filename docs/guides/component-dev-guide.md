@@ -1,4 +1,4 @@
-> [中文版](./03-component-dev-guide.zh-CN.md)
+> [中文版](./component-dev-guide.zh-CN.md)
 
 ---
 

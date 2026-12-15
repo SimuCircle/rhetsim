@@ -1,4 +1,4 @@
-> [English](./04-use-case-handbook.md)
+> [English](./use-case-handbook.md)
 
 ---
 
@@ -17,7 +17,7 @@
 | 上次更新 | 2026-Q1 |
 
 > **状态说明（2026-12-01）：** 本手册中的场景是设计示例，不代表每个场景都已
-> 实现。当前状态以 [`05-roadmap.zh-CN.md`](./05-roadmap.zh-CN.md) 为准。
+> 实现。当前状态以 [`roadmap.md`](rhetsim-dev-platform:docs/status/roadmap.md) 为准。
 > GPGPU 目前只是功能级 SIMT 原型，没有 PCIe 端到端集成或 GPU 软件栈。
 
 ## 1  如何使用本手册

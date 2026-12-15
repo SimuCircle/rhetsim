@@ -1,3 +1,5 @@
+> 历史架构设计稿（A1–A7 重构前）。当前契约见 `docs/architecture/overview.md`、`docs/architecture/layering.md`、`docs/architecture/domain-execution-boundary-contract.md`。
+
 > [English](./01-architecture.md)
 
 ---

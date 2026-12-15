@@ -1,4 +1,4 @@
-> [English](./03-component-dev-guide.md)
+> [English](./component-dev-guide.md)
 
 ---
 

@@ -1,3 +1,5 @@
+> Archived legacy interface spec (pre-A3/A7). Current contract: `docs/architecture/layering.md`, `docs/architecture/component-kit-abi.md`, and the `docs/design/` documents.
+
 > [中文版](./02-interface-spec.zh-CN.md)
 
 ---
@@ -8,7 +10,7 @@
 >
 > **Layout note (2026-12-14)**: the directory and path references in this
 > document describe the pre-migration layout. The current layout is in
-> `docs/layering.md` and the repository README.
+> `docs/architecture/layering.md` and the repository README.
 
 ---
 

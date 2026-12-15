@@ -1096,7 +1096,7 @@ lines = [
     "      -bios fw_jump.bin -kernel Image -initrd initramfs.cpio -append \"console=ttyS0\" -nographic",
     "  -nographic is currently equivalent to --batch (non-interactive UART output).",
     "  --batch is the normative non-interactive flag for scripts and CI; this differs",
-    "  from QEMU's meaning of -nographic. See README and docs/quick-mode.md.",
+    "  from QEMU's meaning of -nographic. See README and docs/guides/quick-mode.md.",
 ]
 
 [[static_section]]

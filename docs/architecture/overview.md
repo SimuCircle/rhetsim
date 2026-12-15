@@ -1,0 +1,87 @@
+# 架构总览
+
+> 状态：架构说明 · 2026-12-15
+>
+> 本文是模拟器仓库的架构入口，只给出顶层结构与文档去向；具体契约与设计
+> 细节见 `architecture/`、`design/` 下的对应文档。历史设计稿保留在
+> `docs/archive/legacy/`；计划、live 状态、实现收口与经验记录在
+> `rhetsim-dev-platform:docs/`。
+
+## 1. 定位
+
+RhetSim 是异构 SoC **虚拟原型平台**：用声明式 Manifest 组合可替换的
+Component/IP，在统一时间线与可观测/证据模型下运行真实固件和操作系统。
+它不与 RTL 仿真替代，也不追求 QEMU 的设备数量；差异化在于：
+
+- 组件即插件即 IP：内置组件与外部动态插件共用同一 `ComponentClass`；
+- Domain / ExecutionScope / Boundary 作为核心运行时抽象；
+- 功能模型与性能模型按 `fidelity` 显式切换，并声明 guarantees/metrics；
+- 每次运行产出确定性时间线、checker 结果与可复现证据。
+
+总体产品模型见 [`platform-model.md`](platform-model.md)，组件/IP 模型见
+[`ip-model.md`](ip-model.md)；项目初心见
+`rhetsim-dev-platform:docs/reference/vision.md`。
+
+## 2. 分层与依赖
+
+```text
+foundation/     # 稳定契约 + 可复用基础/机制（组件/SDK 可依赖）
+simulator/      # 模拟器产品机制（组件不可依赖）
+components/     # IP / 设备模型
+entry/          # 入口 / 组合根
+tests/          # 集成测试（L1/L2/L3）与 fixtures
+tools/          # 维护/调试工具
+platforms/      # 声明式平台数据（TOML）
+```
+
+依赖方向：`entry -> simulator + components -> foundation`，
+`simulator -> foundation`，`components -> foundation`。详细约束、crate
+落点与测试布局见 [`layering.md`](layering.md)。
+
+## 3. 核心抽象
+
+- **Unit / Component**：域内可组合的硬件模型，具有身份、能力和生命周期；
+  组件通过 `ComponentClass` 自注册，内置与外部插件走同一注册表与 conformance。
+- **Domain / ExecutionScope / Boundary**：Domain 拥有地址/IRQ/时钟命名空间，
+  ExecutionScope 拥有调度与时间推进，跨域交互只经 Boundary。冻结契约见
+  [`domain-execution-boundary-contract.md`](domain-execution-boundary-contract.md)。
+- **Manifest / Realizer**：作者 Manifest 保持声明式与简单，Realizer 展开
+  Domain/Boundary/Scope 并校验。控制流见
+  [`../design/simulator-control-flow.md`](../design/simulator-control-flow.md)。
+- **Memory / IRQ / DMA**：见
+  [`../design/memory-dma-iommu.md`](../design/memory-dma-iommu.md) 与
+  [`../design/interrupt.md`](../design/interrupt.md)。
+- **CPU / 执行后端**：容器/ hart、配置、执行后端与调试契约见
+  [`../design/cpu.md`](../design/cpu.md)。
+- **可观测与证据**：evidence bundle、timeline、digest、replay 与 checker
+  契约见 [`../design/evidence.md`](../design/evidence.md)。
+
+## 4. 子系统文档去向
+
+| 主题 | 文档 |
+|---|---|
+| 热插拔 H1/H2、slot 模型、ready gate | [`../design/hotplug.md`](../design/hotplug.md) |
+| Power / Clock / Reset | [`../design/power-clock-reset.md`](../design/power-clock-reset.md) |
+| Security / world / PMP | [`../design/security.md`](../design/security.md) |
+| x86 / KVM、ACPI、PCIe、DPU endpoint | [`../design/x86-kvm.md`](../design/x86-kvm.md) |
+| Monitor / Control Plane / Session | [`../design/control-plane.md`](../design/control-plane.md) |
+| CLI 人机接口 | [`../design/cli-ux.md`](../design/cli-ux.md) |
+| Evidence / 可观测 / 门禁 | [`../design/evidence.md`](../design/evidence.md) |
+| Component Kit ABI | [`component-kit-abi.md`](component-kit-abi.md) |
+| 组件开发指南 / 应用场景 / 快速模式 | [`../guides/`](../guides/) |
+
+## 5. 状态、计划与历史
+
+- live 状态唯一来源：`rhetsim-dev-platform:docs/status/status.json`；
+- 阶段计划与路线图：`rhetsim-dev-platform:docs/status/roadmap.md`；
+- 覆盖矩阵与缺口：`rhetsim-dev-platform:docs/status/coverage.md`；
+- 收口 evidence、digest、commit 与调试经验：
+  `rhetsim-dev-platform:docs/memory/`（历史记录，非规范性）；
+- 历史设计稿：`docs/archive/legacy/`（如旧四层架构与旧接口规范）。
+
+## 6. 文档组织约定
+
+- 模拟器仓库 `docs/` 维护架构、规范与设计细则；
+- dev-platform `docs/` 维护计划、live 状态、构建/发布操作与历史记录；
+- 跨仓库引用使用仓库限定路径：`rhetsim:docs/...` 与
+  `rhetsim-dev-platform:docs/...`，不使用跨仓相对链接。

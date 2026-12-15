@@ -1,3 +1,5 @@
+> Archived legacy architecture draft (pre-A1–A7 refactor). Current contracts: `docs/architecture/overview.md`, `docs/architecture/layering.md`, `docs/architecture/domain-execution-boundary-contract.md`.
+
 > [中文版](./01-architecture.zh-CN.md)
 
 ---

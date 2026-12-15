@@ -161,7 +161,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
   Manifest 模式不变：`rhetsim-cli <manifest.toml> [options]`。
 - `-nographic` 当前等价于 `--batch`（非交互 UART 输出），与 QEMU 仅关闭图形
   显示的语义不同；脚本和 CI 的规范非交互参数是 `--batch`。详见
-  [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+  [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
 - `rhetsim-cli --help` 显示用户选项，`--help-all` 包含开发者/测试开关，
   `--help <topic>` 只显示一个分组。`--version` 输出版本、构建 commit 和模拟器
   pin；`--list-machines` 列出快速机器及别名、默认 CPU 和描述。help/version
@@ -178,7 +178,7 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
 
 `-machine x86-kvm` 需要 x86_64 宿主机和 `/dev/kvm`；支持 Linux bzImage 以及
 扁平 real/protected/long 模式负载，并建模 ACPI、PCIe root complex 和
-virtio-pci 设备。详见 [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+virtio-pci 设备。详见 [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
 
 **CPU 配置档**
 
@@ -250,7 +250,7 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
 `riscv_soc_inner_os`、`riscv_soc_inner_uart_log`、
 `riscv_soc_inner_uart_input`、`riscv_soc_virtio_blk`、
 `riscv_soc_virtio_inner`、`riscv_soc_iommu` 和 `riscv_soc_vdpa` 键。
-约束与 vDPA 配置见 [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+约束与 vDPA 配置见 [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
 
 CLI 选项：
 
@@ -284,7 +284,7 @@ ELF 和 raw binary 格式自动检测。ELF 文件按 PT_LOAD 段加载，入口
 x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
 `--boot-timeout <s>`，按秒换算为 `--run-time`。场景 `[scenario.run]` 提供
 默认值，CLI 参数优先；交互式 monitor 未显式设置时不限制时间。详见
-[docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md#时间预算与退出码)。
+[docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md#时间预算与退出码)。
 
 退出码：`0` 成功，`1` 运行/启动失败，`2` 用法/参数错误。错误输出到 stderr，
 并带有 `rhetsim-cli: error:` 前缀。
@@ -304,7 +304,7 @@ rhetsim-test run ./manifest.toml --batch \
 FNV-1a64 digest 的确定性报告（不含绝对路径或宿主时间戳）。测试退出码：`0`
 pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
 `rhetsim-test --help` 默认包含 test hooks。详见
-[docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md#测试前端rhetsim-test)。
+[docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md#测试前端rhetsim-test)。
 
 ### 输出通道
 
@@ -328,16 +328,17 @@ pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
 
 ## 文档
 
-完整文档位于 [`docs/`](./docs/INDEX.zh-CN.md)，每份文档均提供中英文版本。
+模拟器文档位于 [`docs/`](./docs/INDEX.zh-CN.md)：架构与核心契约在 `docs/architecture/`，子系统设计决策在 `docs/design/`，开发与使用指南在 `docs/guides/`；早期设计稿归档在 `docs/archive/legacy/`。
 
-| # | 主题 | 中文版 | 英文版 |
-|---|------|--------|--------|
-| 01 | 架构设计 | [01-architecture.zh-CN.md](./docs/01-architecture.zh-CN.md) | [EN](./docs/01-architecture.md) |
-| 02 | 接口规范 | [02-interface-spec.zh-CN.md](./docs/02-interface-spec.zh-CN.md) | [EN](./docs/02-interface-spec.md) |
-| 03 | 组件开发指南 | [03-component-dev-guide.zh-CN.md](./docs/03-component-dev-guide.zh-CN.md) | [EN](./docs/03-component-dev-guide.md) |
-| 04 | 应用场景手册 | [04-use-case-handbook.zh-CN.md](./docs/04-use-case-handbook.zh-CN.md) | [EN](./docs/04-use-case-handbook.md) |
-| 05 | 路线图 | [05-roadmap.zh-CN.md](./docs/05-roadmap.zh-CN.md) | [EN](./docs/05-roadmap.md) |
-| 06 | 快速模式与 DTB 生成 | [quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md) | [EN](./docs/quick-mode.md) |
+| 类别 | 文档 |
+|---|---|
+| 架构总览 | [`docs/architecture/overview.md`](./docs/architecture/overview.md) |
+| 分层与依赖 | [`docs/architecture/layering.md`](./docs/architecture/layering.md) |
+| Domain/ExecutionScope/Boundary 契约 | [`docs/architecture/domain-execution-boundary-contract.md`](./docs/architecture/domain-execution-boundary-contract.md) |
+| 组件/IP 模型与 ABI | [`docs/architecture/ip-model.md`](./docs/architecture/ip-model.md)、[`docs/architecture/component-kit-abi.md`](./docs/architecture/component-kit-abi.md) |
+| 子系统设计 | [`docs/design/`](./docs/design/) |
+| 指南（含 quick mode） | [`docs/guides/`](./docs/guides/) |
+| 计划、live 状态、收口与历史 | `rhetsim-dev-platform:docs/README.md` |
 
 ## 工程结构
 

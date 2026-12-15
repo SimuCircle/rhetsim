@@ -1,4 +1,4 @@
-> [中文版](./04-use-case-handbook.zh-CN.md)
+> [中文版](./use-case-handbook.zh-CN.md)
 
 ---
 
@@ -18,7 +18,7 @@
 
 > **Status note (2026-12-01):** The scenarios in this handbook are design
 > examples, not a claim that every scenario is implemented. See
-> [`05-roadmap.md`](./05-roadmap.md) for the current status. Verified behavior
+> [`roadmap.md`](rhetsim-dev-platform:docs/status/roadmap.md) for the current status. Verified behavior
 > lives in the unit and runtime tests named in the roadmap. The GPGPU in
 > particular is a functional SIMT prototype without PCIe end-to-end integration
 > or a GPU software stack.
