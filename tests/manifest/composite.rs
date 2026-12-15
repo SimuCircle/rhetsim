@@ -96,6 +96,62 @@ fn expands_a_composite_into_a_child_domain_and_owned_ports() {
 }
 
 #[test]
+fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
+    let mut catalog = ComponentCatalog::new();
+    for class in [
+        rhetsim_accel_dpu::dpu_class().expect("DPU class"),
+        rhetsim_accel_dpu::dpu_soc_class().expect("DPU child class"),
+    ] {
+        catalog.insert(class).expect("insert class");
+    }
+    let manifest = ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
+        schema_version: EXPANDED_SCHEMA_VERSION,
+        name: "dpu".to_string(),
+        boot: Default::default(),
+        domains: vec![DomainDesc {
+            id: "root".to_string(),
+            parent: None,
+            execution: ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::HostDriven),
+            always_on: false,
+            boot: None,
+            units: vec![unit("dpu", "rhetsim-accel-dpu")],
+            buses: Vec::new(),
+            initial_power: Default::default(),
+            wake: Vec::new(),
+        }],
+        boundaries: Vec::new(),
+        power_grants: Vec::new(),
+        profile: None,
+    };
+    let expanded = expand_composites(&manifest, &catalog).expect("expand DPU");
+    let child = expanded
+        .domains
+        .iter()
+        .find(|domain| domain.id == "dpu")
+        .expect("child domain");
+    assert_eq!(child.parent.as_deref(), Some("root"));
+    assert_eq!(
+        child.execution,
+        ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::FreeRunning)
+    );
+    assert_eq!(child.units.len(), 1);
+    assert_eq!(child.units[0].id, "soc0");
+    assert_eq!(child.units[0].kind, "rhetsim-accel-dpu-soc");
+    assert_eq!(expanded.boundaries.len(), 1);
+    let pf = &expanded.boundaries[0];
+    assert_eq!(pf.id, "dpu.pf");
+    assert_eq!(pf.kind, BoundaryKind::PcieFunction);
+    assert_eq!(pf.owner, BoundaryOwner::Composite);
+    assert_eq!(pf.owner_unit.as_deref(), Some("dpu"));
+    assert_eq!(pf.sides[0].domain, "root");
+    assert_eq!(pf.sides[0].view.as_deref(), Some("dpu"));
+    assert_eq!(pf.sides[1].domain, "dpu");
+    assert_eq!(pf.sides[1].view.as_deref(), Some("soc0"));
+}
+
+#[test]
 fn expansion_is_idempotence_guarded() {
     let expanded = expand_composites(&manifest(), &catalog()).expect("expand");
     let error = expand_composites(&expanded, &catalog()).expect_err("double expansion");

@@ -34,10 +34,6 @@ pub use kvm::{
 };
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use manifest::{boot_boots_linux, create as create_unit};
-#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-pub use rhetsim_accel_dpu::InnerOsBundle;
-#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-pub use rhetsim_virtio_net::NetBackendKind;
 
 /// Component class for the x86 KVM CPU.
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]

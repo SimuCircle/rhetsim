@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 libc = { workspace = true }
 rhetsim-core = { workspace = true }
+rhetsim-component = { workspace = true }
 rhetsim-fdt = { workspace = true }
 rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
 rhetsim-cpu-riscv = { path = "../../cpu/rhetsim-cpu-riscv" }
@@ -15,3 +16,6 @@ rhetsim-io-uart = { path = "../../io/rhetsim-io-uart" }
 rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }
 rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
 rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }
+rhetsim-virtio-blk = { path = "../../storage/rhetsim-virtio-blk" }
+serde = { workspace = true }
+serde_json = { workspace = true }

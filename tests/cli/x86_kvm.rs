@@ -863,7 +863,13 @@ backend = "kvm"
 
 [units.config]
 harts = 1
-riscv_soc = true
+
+[[units]]
+id = "dpu"
+kind = "rhetsim-accel-dpu"
+
+[units.config]
+host = "cpu0"
 "#,
     )
     .expect("write manifest");

@@ -1,8 +1,7 @@
 //! Typed configuration for one `rhetsim-cpu-x86` machine-core unit.
 //!
 //! Boot assets and guest memory live in the owning domain's `[boot]`
-//! description. Inline endpoint fields are kept temporarily until the
-//! heterogeneous RISC-V PCIe endpoint moves to its own component unit.
+//! description; the unit only declares CPU sizing.
 
 /// Typed manifest configuration for `rhetsim-cpu-x86`.
 #[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
@@ -15,29 +14,6 @@ pub struct X86CpuConfig {
     /// Host CPU selector; only `host` is accepted.
     #[serde(default)]
     pub cpu: Option<String>,
-    /// Temporary endpoint attachment: inner RISC-V SoC/DPU.
-    #[serde(default)]
-    pub riscv_soc: Option<bool>,
-    #[serde(default)]
-    pub riscv_soc_inner_os: Option<String>,
-    #[serde(default)]
-    pub riscv_soc_inner_uart_log: Option<String>,
-    #[serde(default)]
-    pub riscv_soc_inner_uart_input: Option<String>,
-    #[serde(default)]
-    pub riscv_soc_firmware: Option<String>,
-    #[serde(default)]
-    pub riscv_soc_virtio_blk: Option<bool>,
-    #[serde(default)]
-    pub riscv_soc_virtio_inner: Option<bool>,
-    #[serde(default)]
-    pub riscv_soc_iommu: Option<bool>,
-    #[serde(default)]
-    pub riscv_soc_vdpa: Option<bool>,
-    #[serde(default)]
-    pub riscv_soc_vf_net: Option<String>,
-    #[serde(default)]
-    pub riscv_soc_flr_boundary: Option<String>,
 }
 
 fn default_harts() -> usize {

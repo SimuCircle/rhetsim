@@ -80,6 +80,17 @@ const LEGACY_X86_DEVICE_KEYS: &[&str] = &[
     "net",
     "net_backend",
     "virtio_iommu",
+    "riscv_soc",
+    "riscv_soc_inner_os",
+    "riscv_soc_inner_uart_log",
+    "riscv_soc_inner_uart_input",
+    "riscv_soc_firmware",
+    "riscv_soc_virtio_blk",
+    "riscv_soc_virtio_inner",
+    "riscv_soc_iommu",
+    "riscv_soc_vdpa",
+    "riscv_soc_vf_net",
+    "riscv_soc_flr_boundary",
 ];
 
 fn check_x86_unit_config(
@@ -97,15 +108,21 @@ fn check_x86_unit_config(
     for key in LEGACY_X86_BOOT_KEYS {
         if object.contains_key(*key) {
             report.errors.push(format!(
-                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu and temporary endpoint fields)"
+                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu)"
             ));
         }
     }
     for key in LEGACY_X86_DEVICE_KEYS {
         if object.contains_key(*key) {
-            report.errors.push(format!(
-                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 peripherals as separate virtio-pci component units (rhetsim-io-virtio-*-pci) with explicit IRQ routes"
-            ));
+            if key.starts_with("riscv_soc") {
+                report.errors.push(format!(
+                    "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare the RISC-V endpoint as a separate rhetsim-accel-dpu unit"
+                ));
+            } else {
+                report.errors.push(format!(
+                    "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 peripherals as separate virtio-pci component units (rhetsim-io-virtio-*-pci) with explicit IRQ routes"
+                ));
+            }
         }
     }
 }
@@ -2906,6 +2923,7 @@ mod tests {
             virtio_net = true
             net_backend = "user"
             virtio_iommu = true
+            riscv_soc = true
             "#,
         );
         for key in [
@@ -2914,6 +2932,7 @@ mod tests {
             "virtio_net",
             "net_backend",
             "virtio_iommu",
+            "riscv_soc",
         ] {
             assert!(
                 report

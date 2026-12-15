@@ -27,32 +27,23 @@ use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY,
 };
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
-use rhetsim_accel_dpu::{
-    DpuRunGate, InnerOsBundle, RiscvSocDevice, RiscvSocOptions, VfNetConfig, VirtioChainDesc,
-    VirtioService,
-};
 use rhetsim_bus_pci::{PciHost, ROOT_PORT_GSI_BASE};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::function_reset::FunctionResetSink;
 use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
-use rhetsim_core::time::TimelineHandle;
-use rhetsim_core::unit::{RunGate, Unit, UnitCaps, UnitId};
-use rhetsim_mem_dram::Dram;
+use rhetsim_core::mem::{GuestMem, MemAccessSize};
+use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_virtio::iommu::{
     viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VirtioIommu,
 };
 use rhetsim_virtio::{
-    RxKicker, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciAttach, VirtioPciAttached,
+    PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
+    PcieEndpointIommu, RxKicker, VirtioBackend, VirtioPci, VirtioPciAttach, VirtioPciAttached,
     VirtioPciHost, VirtioPciHostHandle,
 };
-use rhetsim_virtio_blk::{BlockDevice, VirtioBlk, SECTOR_SIZE};
-use rhetsim_virtio_net::NetBackendKind;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::io::Write as IoWrite;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
@@ -783,20 +774,6 @@ pub struct KvmCpu {
     pci: Arc<Mutex<PciHost>>,
     /// Generic host-attach service exposed to device component units.
     host: Arc<KvmHostServices>,
-    /// Shared IOVA map when an inline virtio-iommu function is attached.
-    iommu_map: Option<Arc<IovaMap>>,
-    /// FIFO for host keyboard input to the inner SoC UART.
-    riscv_inner_uart_input: Option<PathBuf>,
-    /// Bare-metal firmware for the inner SoC endpoint.
-    riscv_soc_firmware: Option<Arc<Vec<u8>>>,
-    /// Execution gate of the attached inner SoC (F1.12).
-    riscv_soc_gate: Option<Arc<DpuRunGate>>,
-    /// Optional virtio-net backend for the SoC's SR-IOV VFs.
-    riscv_soc_vf_net: Option<NetBackendKind>,
-    /// Function-reset routing for the inner SoC endpoint.
-    riscv_soc_flr_sink: Option<Arc<dyn FunctionResetSink>>,
-    /// Optional E2 timeline; forwarded to the inner SoC for time bridging.
-    timeline: Option<TimelineHandle>,
     /// Host-side RX kick state for socket/TAP net backends.
     rx: Arc<RxKickerState>,
     /// In-kernel irqchip (PIC/IOAPIC/LAPIC) is available.
@@ -1107,6 +1084,71 @@ impl VirtioPciHost for KvmHostServices {
         }
         Ok(attached)
     }
+
+    fn attach_pcie_endpoint(
+        &self,
+        id: &str,
+        attach: &PcieEndpointAttach,
+        build: PcieEndpointBuilder,
+    ) -> OmniResult<PcieEndpointAttached> {
+        let bdf = {
+            let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+            bus.next_bdf().ok_or_else(|| {
+                OmniError::InvalidConfig(format!("no free PCIe root port for endpoint '{id}'"))
+            })?
+        };
+        let root_gsi = u32::from(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0.wrapping_sub(1)));
+        let iommu = if let Some(iommu_id) = attach.iommu.as_deref() {
+            let routing = self
+                .iommu
+                .lock()
+                .map_err(|_| OmniError::Internal("iommu routing lock poisoned".into()))?;
+            let route = routing.named.get(iommu_id).cloned().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "PCIe endpoint '{id}': unknown virtio-iommu unit '{iommu_id}'"
+                ))
+            })?;
+            if bdf.0 < route.start_bus {
+                return Err(OmniError::InvalidConfig(format!(
+                    "PCIe endpoint '{id}': bus {} is outside the VIOT range of virtio-iommu '{iommu_id}' (starting at bus {}); declare the iommu before the endpoint",
+                    bdf.0, route.start_bus
+                )));
+            }
+            Some(PcieEndpointIommu {
+                map: route.map,
+                range_start_bus: route.start_bus,
+            })
+        } else {
+            None
+        };
+        let context = PcieEndpointContext {
+            bdf,
+            interrupt_line: root_gsi,
+            guest_mem: Arc::clone(&self.mem) as Arc<dyn GuestMem>,
+            guest_size: self.mem.size() as u64,
+            msi: Arc::new(KvmMsiSender {
+                vm: Arc::clone(&self.vm),
+            }),
+            rx_kicker: Arc::clone(&self.rx) as Arc<dyn RxKicker>,
+            iommu,
+        };
+        let functions = build(&context)?;
+        if functions.is_empty() {
+            return Err(OmniError::InvalidConfig(format!(
+                "PCIe endpoint '{id}' built no functions"
+            )));
+        }
+        let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        for function in functions {
+            bus.add_device(function)?;
+        }
+        Ok(PcieEndpointAttached {
+            bus: bdf.0,
+            device: bdf.1,
+            function: bdf.2,
+            gsi: root_gsi,
+        })
+    }
 }
 
 impl KvmCpu {
@@ -1333,13 +1375,6 @@ impl KvmCpu {
             bus: None,
             pci,
             host,
-            iommu_map: None,
-            riscv_inner_uart_input: None,
-            riscv_soc_firmware: None,
-            riscv_soc_gate: None,
-            riscv_soc_vf_net: None,
-            riscv_soc_flr_sink: None,
-            timeline: None,
             rx,
             irqchip,
             pit,
@@ -1417,190 +1452,6 @@ impl KvmCpu {
     /// Attach the MemBus used to service MMIO exits.
     pub fn set_bus(&mut self, bus: Arc<MemBus>) {
         self.bus = Some(bus);
-    }
-
-    /// Attach the E2 timeline. Inner-SoC bridge samples are recorded when the
-    /// SoC endpoint is created after this call.
-    pub fn set_timeline(&mut self, timeline: TimelineHandle) {
-        self.timeline = Some(timeline);
-    }
-
-    /// Route host keyboard input from `path` (a FIFO) to the inner UART.
-    ///
-    /// Only used in the OpenSBI/Linux inner mode; the path is opened when the
-    /// endpoint is attached.
-    pub fn set_riscv_inner_uart_input(&mut self, path: Option<PathBuf>) {
-        self.riscv_inner_uart_input = path;
-    }
-
-    /// Set the bare-metal firmware for the inner SoC endpoint.
-    pub fn set_riscv_soc_firmware(&mut self, firmware: Option<Arc<Vec<u8>>>) {
-        self.riscv_soc_firmware = firmware;
-    }
-
-    /// Select the virtio-net backend for the SoC's SR-IOV VFs.
-    ///
-    /// `None` (the default) keeps the generic config-space-only VF
-    /// personality; `Some(kind)` makes every VF a modern virtio-net
-    /// function that the in-tree virtio-pci/virtio-net drivers bind to.
-    pub fn set_riscv_soc_vf_net(&mut self, kind: Option<NetBackendKind>) {
-        self.riscv_soc_vf_net = kind;
-    }
-
-    /// Route function-level resets (FLR) of the inner SoC endpoint.
-    pub fn set_riscv_soc_flr_sink(&mut self, sink: Option<Arc<dyn FunctionResetSink>>) {
-        self.riscv_soc_flr_sink = sink;
-    }
-
-    /// Attach an inline virtio-iommu PCI function and return its BDF.
-    ///
-    /// Used by the temporarily inline RISC-V SoC endpoint until the endpoint
-    /// moves to its own component unit.
-    pub fn add_virtio_iommu(&mut self) -> OmniResult<u16> {
-        let mem: Arc<dyn GuestMem> = self.mem.clone();
-        let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
-            vm: Arc::clone(&self.vm),
-        });
-        let map = Arc::new(IovaMap::new());
-        let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        let bdf = bus.next_bdf().ok_or_else(|| {
-            OmniError::InvalidConfig("no free PCIe root port for virtio-iommu".into())
-        })?;
-        let mut device =
-            VirtioPci::new(bdf, Box::new(VirtioIommu::new(Arc::clone(&map))), mem, msi);
-        device.set_interrupt_line(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0 - 1));
-        bus.add_device(Box::new(device))?;
-        self.iommu_map = Some(map);
-        Ok((u16::from(bdf.0) << 8) | (u16::from(bdf.1) << 3) | u16::from(bdf.2))
-    }
-
-    /// Attach the heterogeneous PCIe endpoint with its four-hart RISC-V SoC.
-    ///
-    /// The device gets the guest-memory view so its DMA engine can copy
-    /// between whitelisted guest pages and inner DRAM.
-    pub fn add_riscv_soc(&mut self) -> OmniResult<()> {
-        self.attach_riscv_soc(None, None, false, false)
-    }
-
-    /// Attach the endpoint in OpenSBI/Linux mode.
-    ///
-    /// The bundle is loaded into the inner 64 MiB DRAM before the four inner
-    /// harts start; the inner UART is mirrored to `inner_uart_log` (stdout
-    /// when the path is `None`).
-    pub fn add_riscv_soc_with_inner_os(
-        &mut self,
-        inner_os: Arc<InnerOsBundle>,
-        inner_uart_log: Option<PathBuf>,
-    ) -> OmniResult<()> {
-        self.attach_riscv_soc(Some(inner_os), inner_uart_log, false, false)
-    }
-
-    /// Attach the endpoint with a virtio-blk function backed by endpoint SRAM.
-    pub fn add_riscv_soc_with_virtio_blk(&mut self) -> OmniResult<()> {
-        self.attach_riscv_soc(None, None, true, false)
-    }
-
-    /// Attach the OpenSBI/Linux endpoint plus its virtio-blk function.
-    pub fn add_riscv_soc_with_inner_os_and_virtio_blk(
-        &mut self,
-        inner_os: Arc<InnerOsBundle>,
-        inner_uart_log: Option<PathBuf>,
-    ) -> OmniResult<()> {
-        self.attach_riscv_soc(Some(inner_os), inner_uart_log, true, false)
-    }
-
-    /// Attach the OpenSBI/Linux endpoint with the M5-D inner virtio service.
-    pub fn add_riscv_soc_with_inner_os_and_virtio_inner(
-        &mut self,
-        inner_os: Arc<InnerOsBundle>,
-        inner_uart_log: Option<PathBuf>,
-    ) -> OmniResult<()> {
-        self.attach_riscv_soc(Some(inner_os), inner_uart_log, true, true)
-    }
-
-    fn attach_riscv_soc(
-        &mut self,
-        inner_os: Option<Arc<InnerOsBundle>>,
-        inner_uart_log: Option<PathBuf>,
-        virtio_blk: bool,
-        virtio_inner: bool,
-    ) -> OmniResult<()> {
-        if virtio_inner && (!virtio_blk || inner_os.is_none()) {
-            return Err(OmniError::InvalidConfig(
-                "inner virtio service requires virtio-blk and an inner OS bundle".into(),
-            ));
-        }
-        let mem: Arc<dyn GuestMem> = self.mem.clone();
-        let guest_size = self.mem.size() as u64;
-        let iommu_map = self.iommu_map.clone();
-        let endpoint_mem: Arc<dyn GuestMem> = match &iommu_map {
-            Some(map) => Arc::new(IovaGuestMem::new(Arc::clone(&mem), Arc::clone(map))),
-            None => Arc::clone(&mem),
-        };
-        let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
-            vm: Arc::clone(&self.vm),
-        });
-        let vf_net = self.riscv_soc_vf_net.clone().map(|kind| {
-            if kind.needs_kick() {
-                install_stop_signal();
-            }
-            let kicker = Arc::clone(&self.rx) as Arc<dyn RxKicker>;
-            VfNetConfig::new(kind, kicker)
-        });
-        let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        let bdf = bus.next_bdf().ok_or_else(|| {
-            OmniError::InvalidConfig("no free PCIe root port for the RISC-V SoC".into())
-        })?;
-        let mut soc = RiscvSocDevice::new_with_options(
-            bdf,
-            Arc::clone(&msi),
-            RiscvSocOptions {
-                guest_mem: Some(Arc::clone(&mem)),
-                guest_size,
-                firmware: self.riscv_soc_firmware.clone(),
-                inner_os,
-                inner_uart_log,
-                inner_uart_input: self.riscv_inner_uart_input.clone(),
-                inner_virtio: virtio_inner,
-                sriov_vfs: 1,
-                vf_net,
-                run_gate: None,
-                flr_sink: self.riscv_soc_flr_sink.clone(),
-            },
-        )?;
-        self.riscv_soc_gate = Some(soc.run_gate());
-        soc.attach_timeline(self.timeline.clone());
-        let sram = soc.virtio_sram();
-        let service = if virtio_inner {
-            soc.virtio_service()
-        } else {
-            None
-        };
-        if virtio_blk {
-            soc.set_multifunction();
-        }
-        bus.add_device(Box::new(soc))?;
-        if virtio_blk {
-            let fallback = VirtioBlk::with_device(Box::new(SramDisk::new(Arc::clone(&sram))));
-            let backend: Box<dyn VirtioBackend> = if virtio_inner {
-                let service = service.ok_or_else(|| {
-                    OmniError::InvalidConfig("inner virtio service was not created".into())
-                })?;
-                Box::new(InnerVirtioBlk::new(service, fallback, iommu_map.clone()))
-            } else {
-                Box::new(fallback)
-            };
-            let backend: Box<dyn VirtioBackend> = if iommu_map.is_some() {
-                Box::new(AccessPlatformBackend::new(backend))
-            } else {
-                backend
-            };
-            let mut function = VirtioPci::new((bdf.0, 0, 1), backend, endpoint_mem, msi);
-            function.set_multifunction();
-            function.set_interrupt_line(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0 - 1));
-            bus.add_device(Box::new(function))?;
-        }
-        Ok(())
     }
 
     /// BDF of the first attached IOMMU for the ACPI VIOT table.
@@ -2596,12 +2447,6 @@ impl Unit for KvmCpu {
         Some(self)
     }
 
-    fn run_gate(&self) -> Option<Arc<dyn RunGate>> {
-        self.riscv_soc_gate
-            .clone()
-            .map(|gate| gate as Arc<dyn RunGate>)
-    }
-
     fn get_property(&self, key: &str) -> Option<String> {
         match key {
             "console" => Some(self.console.to_string()),
@@ -2675,126 +2520,5 @@ impl ExecutionBackend for KvmCpu {
 
     fn backend_name(&self) -> &'static str {
         "kvm"
-    }
-}
-
-struct InnerVirtioBlk {
-    service: Arc<VirtioService>,
-    fallback: VirtioBlk,
-    iova_map: Option<Arc<IovaMap>>,
-}
-
-impl InnerVirtioBlk {
-    fn new(
-        service: Arc<VirtioService>,
-        fallback: VirtioBlk,
-        iova_map: Option<Arc<IovaMap>>,
-    ) -> Self {
-        Self {
-            service,
-            fallback,
-            iova_map,
-        }
-    }
-}
-
-impl VirtioBackend for InnerVirtioBlk {
-    fn device_type(&self) -> u16 {
-        self.fallback.device_type()
-    }
-
-    fn class_code(&self) -> u32 {
-        self.fallback.class_code()
-    }
-
-    fn features(&self) -> u64 {
-        self.fallback.features()
-    }
-
-    fn num_queues(&self) -> u16 {
-        self.fallback.num_queues()
-    }
-
-    fn config_read(&self, offset: u64) -> u8 {
-        self.fallback.config_read(offset)
-    }
-
-    fn handle(
-        &mut self,
-        queue: u16,
-        chain: &[VirtioDesc],
-        mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
-        if !self.service.ready() {
-            return self.fallback.handle(queue, chain, mem);
-        }
-        let descs: Vec<VirtioChainDesc> = chain
-            .iter()
-            .map(|desc| {
-                let addr = match &self.iova_map {
-                    Some(map) => map
-                        .translate(desc.addr, u64::from(desc.len))
-                        .ok_or(OmniError::AddressNotMapped(desc.addr))?,
-                    None => desc.addr,
-                };
-                Ok(VirtioChainDesc {
-                    addr,
-                    len: desc.len,
-                    flags: u32::from(desc.flags),
-                })
-            })
-            .collect::<OmniResult<Vec<_>>>()?;
-        self.service.submit(queue, &descs).map(Some)
-    }
-
-    fn reset(&mut self) {
-        self.fallback.reset();
-    }
-}
-
-struct SramDisk {
-    mem: Arc<Dram>,
-    sectors: u64,
-}
-
-impl SramDisk {
-    fn new(mem: Arc<Dram>) -> Self {
-        let sectors = mem.size() / SECTOR_SIZE as u64;
-        Self { mem, sectors }
-    }
-}
-
-impl BlockDevice for SramDisk {
-    fn sector_count(&self) -> u64 {
-        self.sectors
-    }
-
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-        self.mem.read_bulk(offset, buf)
-    }
-
-    fn write_at(&mut self, offset: u64, data: &[u8]) -> OmniResult<()> {
-        self.mem.write_bulk(offset, data)
-    }
-
-    fn flush(&mut self) -> OmniResult<()> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sram_disk_roundtrip() {
-        let mem = Arc::new(Dram::with_base("test-sram", 4096, 0x9400_0000));
-        let mut disk = SramDisk::new(mem);
-        assert_eq!(disk.sector_count(), 8);
-        disk.write_at(512, b"endpoint").unwrap();
-        let mut data = [0u8; 8];
-        disk.read_at(512, &mut data).unwrap();
-        assert_eq!(&data, b"endpoint");
-        disk.flush().unwrap();
     }
 }

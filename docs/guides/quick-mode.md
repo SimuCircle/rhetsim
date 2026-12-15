@@ -348,18 +348,25 @@ function from `virtio-pci`, load `vdpa.ko`/`vp_vdpa.ko`/`virtio_vdpa.ko`, bind
 `virtio_vdpa` + `virtio_blk` create `/dev/vdb`. The outer rootfs must provide
 those modules and the `vdpa` tool.
 
-Manifest mode uses the corresponding `[units.config]` keys:
+Manifest mode declares the endpoint as a composite `rhetsim-accel-dpu` unit;
+expansion adds the endpoint child domain and its `<id>.pf` `pcie_function`
+boundary. `iommu` names a `rhetsim-io-virtio-iommu-pci` unit:
 
 ```toml
-riscv_soc = true
-riscv_soc_firmware = "hetero.bin"       # bare-metal firmware (or env fallback)
-riscv_soc_inner_os = "m5d"              # bundle directory
-riscv_soc_inner_uart_log = "inner.log"
-riscv_soc_inner_uart_input = "inner.in"
-riscv_soc_virtio_blk = true
-riscv_soc_virtio_inner = true           # requires riscv_soc_inner_os
-riscv_soc_iommu = true                  # requires a block backend
-riscv_soc_vdpa = true                   # implies inner + iommu
+[[units]]
+id = "dpu"
+kind = "rhetsim-accel-dpu"
+
+[units.config]
+host = "cpu0"
+firmware = "hetero.bin"       # bare-metal firmware (or env fallback)
+inner_os = "m5d"              # bundle directory
+inner_uart_log = "inner.log"
+inner_uart_input = "inner.in"
+virtio_blk = true
+virtio_inner = true           # requires inner_os
+iommu = "virtio-iommu0"       # requires a block backend
+# vdpa = true                 # implies inner + blk and requires iommu
 ```
 
 ## Limitations

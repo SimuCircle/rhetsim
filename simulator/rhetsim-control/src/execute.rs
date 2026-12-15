@@ -99,9 +99,6 @@ impl rhetsim_component::TraceSink for TimelineTraceSink {
 }
 
 /// Realize a manifest document into a runtime platform.
-///
-/// `reserved_domains` lets the caller reserve child domains that the realizer
-/// must not create itself (the DC-1 host binding uses this).
 #[allow(clippy::too_many_arguments)]
 pub fn build_platform(
     document: &ManifestDocument,
@@ -110,7 +107,6 @@ pub fn build_platform(
     timeline: Option<TimelineHandle>,
     catalog: ComponentCatalog,
     registry: Arc<ComponentRegistry>,
-    reserved_domains: &[rhetsim_component::registry::DomainPath],
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
     let mut realizer = Realizer::with_catalog_and_registry(Arc::clone(&catalog), registry)
@@ -123,13 +119,7 @@ pub fn build_platform(
 
     let mut platform = match document {
         ManifestDocument::Author(manifest) => realizer.realize_with_dir(manifest, manifest_dir),
-        ManifestDocument::Expanded(expanded) => {
-            if reserved_domains.is_empty() {
-                realizer.realize_expanded(expanded, manifest_dir)
-            } else {
-                realizer.realize_expanded_reserved(expanded, manifest_dir, reserved_domains)
-            }
-        }
+        ManifestDocument::Expanded(expanded) => realizer.realize_expanded(expanded, manifest_dir),
     }
     .map_err(|error| error.to_string())?;
     let unit_models = collect_unit_models(&platform, &catalog);

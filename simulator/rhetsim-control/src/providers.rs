@@ -580,15 +580,6 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         .find(|unit| unit.kind == "rhetsim-cpu-x86")
         .map(|unit| unit.id.clone())
         .ok_or_else(|| "x86-kvm reference machine has no x86 CPU unit".to_string())?;
-    let inner = x86.riscv_soc
-        || x86.riscv_soc_inner_os.is_some()
-        || x86.riscv_soc_inner_uart_log.is_some()
-        || x86.riscv_soc_inner_uart_input.is_some()
-        || x86.riscv_soc_firmware.is_some()
-        || x86.riscv_soc_virtio_blk
-        || x86.riscv_soc_virtio_inner
-        || x86.riscv_soc_iommu
-        || x86.riscv_soc_vdpa;
     {
         let cpu = manifest
             .units
@@ -599,40 +590,6 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         let config = config_object(cpu);
         let harts = x86.vcpus.or(overrides.smp).unwrap_or(1);
         config.insert("harts".to_string(), json!(harts));
-        // Temporary inline endpoint fields; phase 3 moves these to a component unit.
-        if inner {
-            config.insert("riscv_soc".to_string(), json!(true));
-        }
-        if let Some(path) = &x86.riscv_soc_inner_os {
-            config.insert("riscv_soc_inner_os".to_string(), json!(path_text(path)));
-        }
-        if let Some(path) = &x86.riscv_soc_inner_uart_log {
-            config.insert(
-                "riscv_soc_inner_uart_log".to_string(),
-                json!(path_text(path)),
-            );
-        }
-        if let Some(path) = &x86.riscv_soc_inner_uart_input {
-            config.insert(
-                "riscv_soc_inner_uart_input".to_string(),
-                json!(path_text(path)),
-            );
-        }
-        if let Some(path) = &x86.riscv_soc_firmware {
-            config.insert("riscv_soc_firmware".to_string(), json!(path_text(path)));
-        }
-        if x86.riscv_soc_virtio_blk {
-            config.insert("riscv_soc_virtio_blk".to_string(), json!(true));
-        }
-        if x86.riscv_soc_virtio_inner {
-            config.insert("riscv_soc_virtio_inner".to_string(), json!(true));
-        }
-        if x86.riscv_soc_iommu {
-            config.insert("riscv_soc_iommu".to_string(), json!(true));
-        }
-        if x86.riscv_soc_vdpa {
-            config.insert("riscv_soc_vdpa".to_string(), json!(true));
-        }
     }
 
     // Peripheral devices are explicit component units wired to the machine
@@ -643,7 +600,20 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
     } else {
         &x86.virtio_blk
     };
-    let iommu_id = if x86.virtio_iommu {
+    let dpu_enabled = x86.riscv_soc
+        || x86.riscv_soc_inner_os.is_some()
+        || x86.riscv_soc_inner_uart_log.is_some()
+        || x86.riscv_soc_inner_uart_input.is_some()
+        || x86.riscv_soc_firmware.is_some()
+        || x86.riscv_soc_virtio_blk
+        || x86.riscv_soc_virtio_inner
+        || x86.riscv_soc_iommu
+        || x86.riscv_soc_vdpa;
+    let dpu_vdpa = x86.riscv_soc_vdpa;
+    let dpu_inner = x86.riscv_soc_virtio_inner || dpu_vdpa;
+    let dpu_blk = x86.riscv_soc_virtio_blk || dpu_inner;
+    let dpu_iommu = x86.riscv_soc_iommu || dpu_vdpa;
+    let iommu_id = if x86.virtio_iommu || dpu_iommu {
         Some("virtio-iommu0".to_string())
     } else {
         None
@@ -674,7 +644,11 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
             x86_pci_config(&host_id, None, &[]),
         );
     }
-    let binding_iommu = iommu_id.as_deref();
+    let binding_iommu = if x86.virtio_iommu {
+        iommu_id.as_deref()
+    } else {
+        None
+    };
     if x86.virtio_console {
         add_x86_pci_unit(
             &mut manifest,
@@ -705,6 +679,38 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
             "rhetsim-io-virtio-net-pci",
             x86_pci_config(&host_id, binding_iommu, &[("backend", json!(backend))]),
         );
+    }
+    if dpu_enabled {
+        let mut entries: Vec<(&str, serde_json::Value)> = Vec::new();
+        if let Some(path) = &x86.riscv_soc_inner_os {
+            entries.push(("inner_os", json!(path_text(path))));
+        }
+        if let Some(path) = &x86.riscv_soc_inner_uart_log {
+            entries.push(("inner_uart_log", json!(path_text(path))));
+        }
+        if let Some(path) = &x86.riscv_soc_inner_uart_input {
+            entries.push(("inner_uart_input", json!(path_text(path))));
+        }
+        if let Some(path) = &x86.riscv_soc_firmware {
+            entries.push(("firmware", json!(path_text(path))));
+        }
+        if dpu_inner {
+            entries.push(("virtio_inner", json!(true)));
+        }
+        if dpu_blk {
+            entries.push(("virtio_blk", json!(true)));
+        }
+        if dpu_vdpa {
+            entries.push(("vdpa", json!(true)));
+        }
+        if dpu_iommu {
+            entries.push(("iommu", json!(iommu_id.clone().unwrap_or_default())));
+        }
+        manifest.units.push(unit(
+            "dpu",
+            "rhetsim-accel-dpu",
+            x86_pci_config(&host_id, None, &entries),
+        ));
     }
     if !connections.is_empty() {
         manifest.buses.push(BusDesc::Irq {
@@ -1036,6 +1042,57 @@ mod tests {
             .find(|unit| unit.kind == "rhetsim-io-virtio-net-pci")
             .expect("virtio-net unit");
         assert_eq!(net.config["backend"], "null");
+    }
+
+    #[test]
+    fn x86_manifest_maps_dpu_endpoint_unit() {
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                virtio_blk: vec!["disk.img".into()],
+                riscv_soc: true,
+                riscv_soc_inner_os: Some("/tmp/inner".into()),
+                riscv_soc_vdpa: true,
+                riscv_soc_virtio_blk: true,
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides).unwrap();
+        let dpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-accel-dpu")
+            .expect("DPU endpoint unit");
+        assert_eq!(dpu.id, "dpu");
+        assert_eq!(dpu.config["host"], "cpu0");
+        assert_eq!(dpu.config["inner_os"], "/tmp/inner");
+        assert_eq!(dpu.config["virtio_inner"], true);
+        assert_eq!(dpu.config["virtio_blk"], true);
+        assert_eq!(dpu.config["vdpa"], true);
+        assert_eq!(dpu.config["iommu"], "virtio-iommu0");
+        let iommu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-io-virtio-iommu-pci")
+            .expect("virtio-iommu unit");
+        assert_eq!(iommu.id, "virtio-iommu0");
+        let cpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-cpu-x86")
+            .expect("CPU unit");
+        assert!(cpu.config.get("riscv_soc").is_none());
+        let Some(BusDesc::Irq { connections, .. }) = manifest
+            .buses
+            .iter()
+            .find(|bus| matches!(bus, BusDesc::Irq { .. }))
+        else {
+            panic!("IRQ bus");
+        };
+        assert!(connections
+            .iter()
+            .any(|connection| connection.from == "virtio-iommu0" && connection.irq == Some(17)));
     }
 
     #[test]

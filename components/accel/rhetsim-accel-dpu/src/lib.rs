@@ -48,6 +48,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+mod component;
 mod dma;
 mod hostmem;
 mod msix;
@@ -58,6 +59,10 @@ use dma::{DmaContext, DmaRegs};
 use hostmem::HostMemWindow;
 use regs::*;
 
+pub use component::{
+    composite_desc, dpu_class, dpu_soc_class, DpuConfig, DpuEndpointUnit, DpuSocConfig, DpuSocUnit,
+    KIND as DPU_KIND, SOC_KIND as DPU_SOC_KIND,
+};
 pub use regs::{
     DEVICE_ID, DMA_INNER_BASE, DMA_OP_COPY_D2H, DMA_OP_COPY_H2D, HART_COUNT, INNER_OS_DRAM_SIZE,
     INNER_OS_DTB_ADDR, INNER_OS_FW_ADDR, INNER_OS_INITRD_ADDR, INNER_OS_KERNEL_ADDR, VENDOR_ID,

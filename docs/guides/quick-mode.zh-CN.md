@@ -316,18 +316,25 @@ function，加载 `vdpa.ko`/`vp_vdpa.ko`/`virtio_vdpa.ko`，绑定 `vp-vdpa`，�
 `vdpa dev add name blk0 mgmtdev pci/<bdf>`，最后由 `virtio_vdpa` +
 `virtio_blk` 创建 `/dev/vdb`。外层 rootfs 需提供这些模块和 `vdpa` 工具。
 
-manifest 模式使用对应的 `[units.config]` 键：
+manifest 模式把 endpoint 声明为 composite `rhetsim-accel-dpu` 单元；展开会
+生成 endpoint 子域以及 `<id>.pf` `pcie_function` boundary。`iommu` 指向一个
+`rhetsim-io-virtio-iommu-pci` 单元：
 
 ```toml
-riscv_soc = true
-riscv_soc_firmware = "hetero.bin"       # 裸机固件（或环境变量回退）
-riscv_soc_inner_os = "m5d"              # bundle 目录
-riscv_soc_inner_uart_log = "inner.log"
-riscv_soc_inner_uart_input = "inner.in"
-riscv_soc_virtio_blk = true
-riscv_soc_virtio_inner = true           # 需要 riscv_soc_inner_os
-riscv_soc_iommu = true                  # 需要块后端
-riscv_soc_vdpa = true                   # 隐含 inner + iommu
+[[units]]
+id = "dpu"
+kind = "rhetsim-accel-dpu"
+
+[units.config]
+host = "cpu0"
+firmware = "hetero.bin"       # 裸机固件（或环境变量回退）
+inner_os = "m5d"              # bundle 目录
+inner_uart_log = "inner.log"
+inner_uart_input = "inner.in"
+virtio_blk = true
+virtio_inner = true           # 需要 inner_os
+iommu = "virtio-iommu0"       # 需要块后端
+# vdpa = true                 # 隐含 inner + blk，且需要 iommu
 ```
 
 ## 限制

@@ -30,7 +30,10 @@ pub mod mmio;
 pub mod pci;
 pub mod virtqueue;
 
-pub use host::{VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle};
+pub use host::{
+    PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
+    PcieEndpointIommu, VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
+};
 pub use iommu::{
     viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VirtioIommu,
     VIRTIO_F_ACCESS_PLATFORM,

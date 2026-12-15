@@ -426,7 +426,7 @@ pub struct Platform {
     pub requested_fidelity: BTreeMap<String, Option<FidelityRequest>>,
     /// 未实现或跳过的声明，供 CLI 记录。
     pub warnings: Vec<String>,
-    /// Adapter-owned domain gates bound by the CLI (F1.12).
+    /// Composite-owned domain run gates bound by the realizer.
     pub domain_run_gates: BTreeMap<DomainPath, Arc<dyn RunGate>>,
 }
 
@@ -971,6 +971,7 @@ impl Realizer {
             &mut boundary_set,
         )?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
+        let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
         boundary_set.arm()?;
         let dma_ports = boundary_set.dma_registry();
         let power = build_power_manager(&expanded, &plans)?;
@@ -996,7 +997,7 @@ impl Realizer {
             fidelity,
             requested_fidelity,
             warnings,
-            domain_run_gates: BTreeMap::new(),
+            domain_run_gates,
         })
     }
 
@@ -1138,7 +1139,7 @@ impl Realizer {
                 manifest_dir,
                 boot: domain_boot,
                 mem_bus: None,
-                function_reset: None,
+                function_reset: Some(boundary_set.function_reset_registry()),
                 clock: self.clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
@@ -1525,6 +1526,7 @@ impl Realizer {
             )?);
         }
         warnings.extend(boundary_set.bind_dma_buses(&domains));
+        let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
         boundary_set.arm()?;
         let dma_ports = boundary_set.dma_registry();
         let power = build_power_manager(&expanded, &plans)?;
@@ -1546,7 +1548,7 @@ impl Realizer {
             fidelity,
             requested_fidelity,
             warnings,
-            domain_run_gates: BTreeMap::new(),
+            domain_run_gates,
         })
     }
 
@@ -1853,6 +1855,51 @@ fn collect_components(
         });
     }
     Ok(components)
+}
+
+/// Bind each composite-owned child domain to the run gate exposed by its
+/// owner unit in the parent domain (for example a PCIe endpoint composite).
+fn composite_domain_run_gates(
+    expanded: &ExpandedManifest,
+    domains: &[DomainRuntime],
+) -> BTreeMap<DomainPath, Arc<dyn RunGate>> {
+    let mut gates = BTreeMap::new();
+    for boundary in &expanded.boundaries {
+        if !boundary.owner.is_composite() {
+            continue;
+        }
+        let Some(owner_unit) = boundary.owner_unit.as_deref() else {
+            continue;
+        };
+        let [parent_side, child_side] = boundary.sides.as_slice() else {
+            continue;
+        };
+        let Some(parent) = domains
+            .iter()
+            .find(|domain| domain.path.as_str() == parent_side.domain)
+        else {
+            continue;
+        };
+        let child_path = DomainPath::new(child_side.domain.clone());
+        if !domains.iter().any(|domain| domain.path == child_path) {
+            continue;
+        }
+        let unit_id = parent.path.qualify(owner_unit);
+        let gate = parent
+            .units
+            .get(&unit_id)
+            .and_then(|unit| unit.lock().ok().and_then(|guard| guard.run_gate()));
+        if let Some(gate) = gate {
+            tracing::info!(
+                target: "platform",
+                "Composite '{}': bound run gate for domain '{}'",
+                boundary.id,
+                child_path.as_str()
+            );
+            gates.insert(child_path, gate);
+        }
+    }
+    gates
 }
 
 /// 把 Manifest 中的 IRQ 连接接成 IrqLine。

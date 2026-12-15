@@ -4,6 +4,7 @@
 //! the final binary. The `pub use` lines below are intentional anchors; the
 //! CLI depends on this crate and therefore sees every built-in class.
 
+pub use rhetsim_accel_dpu;
 pub use rhetsim_accel_gpgpu;
 pub use rhetsim_accel_npu;
 pub use rhetsim_bus_pci;
@@ -47,6 +48,19 @@ pub fn builtin_catalog() -> Result<ComponentCatalog, ComponentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpu_endpoint_classes_are_registered() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        let dpu = catalog
+            .get("rhetsim-accel-dpu")
+            .expect("DPU endpoint class");
+        assert!(dpu.composite.is_some());
+        let soc = catalog
+            .get("rhetsim-accel-dpu-soc")
+            .expect("DPU child-domain class");
+        assert!(soc.composite.is_none());
+    }
 
     #[test]
     fn x86_class_is_registered() {

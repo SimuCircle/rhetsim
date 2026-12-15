@@ -35,6 +35,12 @@ reference/
 │   └── em2-mcu-soc/           # schema-v2 domain reference manifest + README
 │       ├── manifest.toml
 │       └── README.md
+├── x86/                       # x86 KVM host platforms
+│   └── x86-kvm/               # layered machine (host-driven machine core)
+│       ├── machine.toml
+│       ├── board.toml
+│       └── soc/
+│           └── x86-kvm.toml
 ├── server/                    # server-class platforms
 │   ├── riscv-virt-advanced/   # layered machine
 │   │   ├── machine.toml
@@ -60,7 +66,7 @@ reference/
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
 directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
-`riscv-virt-advanced`, `arm-riscv-gpgpu`):
+`riscv-virt-advanced`, `arm-riscv-gpgpu`, `x86-kvm`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
   description (firmware, kernel, initrd, DTB, bootargs).
@@ -70,9 +76,13 @@ directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
   address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
 
 Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
-`riscv-virt-advanced` and `arm-riscv-gpgpu`; SoC names include `riscv-virt`,
+`riscv-virt-advanced`, `arm-riscv-gpgpu` and `x86-kvm`; SoC names include `riscv-virt`,
 `c908-full`, `k230`,
-`u74`, `riscv-virt-advanced` and `arm-riscv-gpgpu`. `canmv-k230` is the K230
+`u74`, `riscv-virt-advanced`, `arm-riscv-gpgpu` and `x86-kvm`. `x86-kvm` is the
+host-driven KVM machine preset: its `[boot]` description declares route,
+memory, boot assets and boot options, while `soc/x86-kvm.toml` declares the
+`rhetsim-cpu-x86` machine core (`backend = "kvm"`). x86 virtio peripherals
+are separate virtio-pci units declared by the manifest/provider. `canmv-k230` is the K230
 CanMV board with the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB,
 UART0/UART3); K1 boots Linux on CPU0. `cpu_profile` in the SoC layer is the
 default for CPUs without their own `cpu_type`; the K230 big core overrides it

@@ -536,6 +536,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rhetsim-bus-pci",
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-riscv",
  "rhetsim-fdt",
@@ -544,7 +545,10 @@ dependencies = [
  "rhetsim-io-uart",
  "rhetsim-mem-dram",
  "rhetsim-virtio",
+ "rhetsim-virtio-blk",
  "rhetsim-virtio-net",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -580,6 +584,7 @@ dependencies = [
 name = "rhetsim-builtin"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-accel-dpu",
  "rhetsim-accel-gpgpu",
  "rhetsim-accel-npu",
  "rhetsim-bus-pci",
@@ -792,14 +797,10 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
- "rhetsim-accel-dpu",
  "rhetsim-bus-pci",
  "rhetsim-component",
  "rhetsim-core",
- "rhetsim-mem-dram",
  "rhetsim-virtio",
- "rhetsim-virtio-blk",
- "rhetsim-virtio-net",
  "serde",
  "serde_json",
  "tracing",
@@ -970,6 +971,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+ "tracing",
 ]
 
 [[package]]

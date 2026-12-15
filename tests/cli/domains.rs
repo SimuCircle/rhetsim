@@ -292,31 +292,14 @@ kind = "rhetsim-cpu-x86"
 [domains.units.config]
 harts = 1
 
-[[domains]]
-id = "dpu"
-parent = "root"
-execution = { local = "free_running" }
-
 [[domains.units]]
-id = "soc0"
+id = "dpu"
 kind = "rhetsim-accel-dpu"
 [domains.units.config]
+host = "cpu0"
 inner_os = "../inner-os/m5d"
 inner_uart_log = "logs/inner-uart.log"
 virtio_inner = true
-
-[[boundaries]]
-id = "dpu-pf"
-kind = "pcie_function"
-owner = "composite"
-
-[[boundaries.sides]]
-domain = "root"
-view = "cpu0"
-
-[[boundaries.sides]]
-domain = "dpu"
-view = "soc0"
 "#;
 
 const BOUNDARY_DOMAINS: &str = r#"
@@ -605,13 +588,10 @@ fn list_boundaries_reports_pcie_function() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout.contains("dpu-pf  kind=pcie_function  owner=composite"),
+        stdout.contains("dpu.pf  kind=pcie_function  owner=composite"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("side a  domain=root  view=cpu0"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("side a  domain=root  view=dpu"), "{stdout}");
     assert!(stdout.contains("side b  domain=dpu  view=soc0"), "{stdout}");
 }
 

@@ -12,12 +12,8 @@ rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rhetsim-accel-dpu = { path = "../../accel/rhetsim-accel-dpu" }
 rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
 rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
-rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }
-rhetsim-virtio-blk = { path = "../../storage/rhetsim-virtio-blk" }
-rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }
 kvm-ioctls = { workspace = true, optional = true }
 kvm-bindings = { workspace = true, optional = true }
 libc = { workspace = true }

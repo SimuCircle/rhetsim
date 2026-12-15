@@ -24,10 +24,15 @@ KVM 仍是 host-driven、observed、不可 replay 的执行后端。
 
 ## 2. 启动资产（X86-BOOT-A）
 
-> 现状：`rhetsim-cpu-x86` 仍从 unit config 读取 `payload`/`kernel`/`firmware`、
-> `memory_size` 与 `riscv_soc_*` 等字段，quick provider 仍合成单 CPU 扁平
-> manifest；迁移到 domain boot / endpoint config 属于后续扩展（见 §9）。
-> 以下规则是 X86-BOOT-A 的目标契约。
+> 现状（Phase 3 后）：`x86-kvm` quick provider 嵌入
+> `platforms/reference/x86/x86-kvm` 的 machine/board/SoC 配置；domain `[boot]`
+> 承载 firmware/kernel/initrd/append/mode/load/entry/stack/memory/acpi/
+> console/max_exits，`rhetsim-cpu-x86` unit config 只保留 `harts`/`cpu`。
+> virtio-blk/net/console/rng/iommu 是独立 virtio-pci ComponentClass 单元，
+> 经通用 `VirtioPciHost` 接口和显式 IRQ manifest 路由挂到 machine core；
+> `rhetsim-accel-dpu` 是 composite PCIe endpoint ComponentClass 单元，展开生成
+> endpoint 子域和 `<id>.pf` `pcie_function` boundary，CLI 不再有 DC-1 fold
+> adapter；旧 boot/设备/`riscv_soc_*` 字段由 validator 拒绝。
 
 flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
@@ -42,8 +47,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 - `rhetsim-cpu-x86` unit config 只保留 CPU 属性：`harts`、`cpu`
   （host / 忽略）。
 - `memory_size` 不在 CPU config；归 domain/SoC memory 声明。
-- `riscv_soc_*` / inner OS 参数不属于 boot 资产，归 DPU endpoint
-  组件（见 §5）。
+- inner OS / endpoint 参数不属于 boot 资产，归 `rhetsim-accel-dpu`
+  endpoint 组件 config（见 §5）。
 - validator：
   - 每个 x86 域只允许一个 boot 权威（domain boot / 顶层 boot 二选一，
     沿用 `check_boot_selection`）；
@@ -57,9 +62,11 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 ## 3. quick / manifest 收敛（X86-QUICK-A）
 
 - `x86-kvm` 是内建 **MachineProvider**，与 `virt`、`k230` peer；
-- quick 参数 → `Overrides` → provider 合成 manifest（当前为单 CPU 扁平
-  manifest，启动、memory 与 inner SoC 字段暂在 unit config；root domain +
-  domain boot 是 §2 的目标形态）；
+- quick 参数 → `Overrides` → provider 在参考 machine 配置上应用 overrides
+  （启动/memory 是 domain boot；virtio 外设是 provider 生成的独立
+  virtio-pci 单元 + 显式 IRQ 路由；`--riscv-soc*` 生成
+  `rhetsim-accel-dpu` endpoint 单元，`iommu` 绑定到 provider 生成的
+  virtio-iommu 单元）；
 - 设备组件 / endpoint 由 provider 默认或 manifest 声明；
 - `quick::try_run` 已无 x86 特判，`x86.rs` 的直接 `KvmCpu::new_*` 执行
   路径已删除；
@@ -89,6 +96,11 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 外设：
 
 - virtio-pci、inner SoC/DPU、加速器等是**独立组件**；
+- machine core 通过 `Unit::shared_handle` 暴露通用 `VirtioPciHost` 接口，
+  设备单元在 `realize` 时按 `host` unit id 查找并 attach（virtio-pci 设备用
+  `attach_virtio_pci`，任意 PCIe endpoint 用 `attach_pcie_endpoint`）；
+  非可执行设备先于可执行 machine core 按声明顺序 realize，machine core 在
+  其后完成启动收尾；
 - 经 MMIO/PIO/PCI 挂到平台；组件不持有 CPU/VM 内部指针；
 - DMA 沿 memory 决策走 DmaPort / TranslationDomain；guest RAM 由
   machine core 以 host memory target 暴露；
@@ -101,24 +113,34 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 ## 5. inner RISC-V SoC / DPU（X86-INNER-A）
 
-- inner SoC / DPU 是 x86 域里的一个 **PCIe endpoint 组件**：
-  - 内部拥有自己的子域（RISC-V CPU + DRAM + 设备）；
-  - 通过 `pcie_function` boundary 暴露 BAR/MSI/INTx；
-  - manifest 显式声明 endpoint；x86 machine core 只看到 PCI function。
-- `riscv_soc_*`、`inner_os`、`vf_net` 等参数变成该 endpoint 组件的
-  config，不再出现在 `rhetsim-cpu-x86` unit config。
-- DC-1 由 reference manifest 组合 x86 machine core + DPU endpoint；
-  CLI 不再特判。
-- 实现上 endpoint 组件最初可驻留在 cpu-x86 crate，但契约/manifest
-  按独立 PCIe endpoint 形态定义。
+- inner SoC / DPU 是 x86 域里的一个 **composite PCIe endpoint 组件**：
+  - `rhetsim-accel-dpu` ComponentClass 声明在 host/root domain；config 包含
+    `host`、`firmware`、`inner_os`、`inner_uart_*`、`virtio_blk`、
+    `virtio_inner`、`vdpa`、`iommu`、`vf_net`；
+  - composite descriptor 展开生成 child domain（`execution = local
+    free_running`，`soc0` 为 passive child view）和 `<id>.pf`
+    `pcie_function` boundary；Realizer 从 composite owner unit 的
+    `run_gate()` 绑定 child domain 的电源门控；
+  - endpoint unit 在 `realize` 时通过 `VirtioPciHost::attach_pcie_endpoint`
+    向 host 申请 root port，构建 `RiscvSocDevice`（含 inner SoC 运行时）及
+    可选 multifunction virtio-blk 函数，MSI/MSI-X/FLR 走 host 提供的能力；
+  - 当前 inner SoC 的四 hart 运行时仍封装在 endpoint 组件内；child domain
+    承载拓扑、boundary view、scope 与 RunGate 绑定，后续可把内部 SoC 设备
+    进一步拆为通用 child-domain units。
+- `riscv_soc_*` 已从 `rhetsim-cpu-x86` config 移除并由 validator 拒绝；
+  inner OS/vDPA/IOMMU 参数只存在于 `rhetsim-accel-dpu` config。
+- DC-1 由 manifest 组合 x86 machine core + DPU endpoint；CLI 的
+  `dc1.rs` 折叠 adapter 已删除，quick/manifest 共用 composite 展开与通用
+  Realizer。
 - hotplug 沿用 U2/PW1/UP1：slot 固定 BDF/INTx/MMIO window；endpoint
-  的 child domain 生命周期由 container 拥有。
+  的 child domain 生命周期由 composite owner 拥有。
 
 ## 6. 设备中断 → GSI（X86-IRQ-A）
 
 - IRQ bus / manifest 显式声明每个设备 line（INTx/MSI）→ GSI 的映射；
 - x86 machine core 分配/持有 GSI，配置 KVM routing（in-kernel
-  irqchip）；
+  irqchip）；virtio-pci 单元按声明顺序占用 PCIe root port，manifest 的
+  `irq` 必须等于 `16 + root-port 索引`，否则 attach 报错；
 - ACPI `_PRT`/MADT/IOAPIC 和 PCI MSI capability 向 guest 呈现同一映射；
 - 设备组件通过 host API raise INTx / 发 MSI；KVM LAPIC/IOAPIC 投递；
 - 不允许隐式全局 IRQ 编号；
@@ -184,8 +206,9 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 ## 9. 后续扩展
 
-- X86-BOOT-A / X86-INNER-A 的收尾：把 x86 启动资产和 `riscv_soc_*` 参数
-  从 `rhetsim-cpu-x86` unit config 迁到 domain boot / DPU endpoint config；
+- DPU child domain 的 inner RISC-V SoC 设备进一步从 `RiscvSocDevice`
+  封装拆成通用 child-domain units（当前 child domain 是拓扑/scope/gate
+  锚点）；
 - RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
 - x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
 - machine core 内建设备与更多 legacy x86 设备的按需扩展、以及它们在
@@ -199,7 +222,7 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 | X86-BOOT-A | flat payload/bzImage 启动资产归 domain boot；ctx 注入；unit config 只留 CPU 属性 |
 | X86-QUICK-A | `x86-kvm` 收敛为 MachineProvider；quick/manifest 共用 `execute` |
 | X86-MACHINE-A | `rhetsim-cpu-x86` = host-driven machine core；外设独立组件；memory 归 domain；`vcpus`→`harts` |
-| X86-INNER-A | inner SoC/DPU = PCIe endpoint composite/child domain；参数变组件 config；DC-1 由 manifest 组合 |
+| X86-INNER-A | inner SoC/DPU = composite PCIe endpoint ComponentClass + child domain/pcie_function boundary；参数变组件 config；DC-1 无 CLI fold |
 | X86-IRQ-A | manifest IRQ 路由 → GSI；machine core 配置 KVM routing；ACPI 同映射 |
 
 沿用（不在本文重复）：CPU-BACKEND-X1/K1/H1、CPU-CFG-BOUNDARY、

@@ -13,6 +13,7 @@ rhetsim-misc-composite-npu = { workspace = true }
 rhetsim-misc-hotplug-endpoint = { path = "../../components/misc/rhetsim-misc-hotplug-endpoint" }
 rhetsim-misc-hotplug-virtio-pci = { path = "../../components/misc/rhetsim-misc-hotplug-virtio-pci" }
 rhetsim-accel-npu = { workspace = true }
+rhetsim-accel-dpu = { path = "../../components/accel/rhetsim-accel-dpu" }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-perf-kpu = { workspace = true }
 rhetsim-perf-ai2d = { workspace = true }
