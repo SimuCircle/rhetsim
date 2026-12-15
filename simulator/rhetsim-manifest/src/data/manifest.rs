@@ -271,9 +271,23 @@ pub struct BootAssetRef<'a> {
     pub addr: Option<u64>,
 }
 
+/// Execution route declared by a document's boot configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BootRoute {
+    /// Firmware/CPU boot loop (OpenSBI + Linux, bare-metal firmware).
+    Firmware,
+    /// Realized platform scheduler loop.
+    Platform,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct BootDesc {
+    /// Explicit boot route; when omitted, presence of firmware selects the
+    /// firmware route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<BootRoute>,
     #[serde(default)]
     pub firmware: Option<String>,
     #[serde(default)]
@@ -299,7 +313,8 @@ pub struct BootDesc {
 impl BootDesc {
     /// Whether no asset, address, append string or sequence is declared.
     pub fn is_empty(&self) -> bool {
-        self.firmware.is_none()
+        self.route.is_none()
+            && self.firmware.is_none()
             && self.firmware_addr.is_none()
             && self.kernel.is_none()
             && self.kernel_addr.is_none()

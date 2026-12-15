@@ -25,14 +25,16 @@ pub use expanded::{
 pub use expander::Expander;
 pub use fidelity::resolve_fidelity;
 
-pub use layers::{is_layered_toml, load_layered, LayerDef, MachineDef, ResolvedLayers};
+pub use layers::{
+    is_layered_toml, load_layered, load_layered_from_strs, LayerDef, MachineDef, ResolvedLayers,
+};
 pub use loader::{
     load_document_from_file, load_document_from_str, load_from_file, load_from_file_with_report,
     load_from_str, LoadedDocument, ManifestDocument,
 };
 pub use manifest::{
-    BootAssetKind, BootAssetRef, BootDesc, BusDesc, FidelityRequest, IrqConnectionDesc, Manifest,
-    MemTargetDesc, UnitDesc,
+    BootAssetKind, BootAssetRef, BootDesc, BootRoute, BusDesc, FidelityRequest, IrqConnectionDesc,
+    Manifest, MemTargetDesc, UnitDesc,
 };
 pub use power_runtime::{apply_scope_power, reset_boundaries_touching};
 pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopDesc};

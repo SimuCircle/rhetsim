@@ -50,6 +50,11 @@ impl<'a> DomainView<'a> {
         &self.manifest.name
     }
 
+    /// Full expanded document this view was selected from.
+    pub fn expanded(&self) -> &'a ExpandedManifest {
+        self.manifest
+    }
+
     /// Effective boot description for this domain.
     ///
     /// Root falls back to the top-level `[boot]` table; child domains only

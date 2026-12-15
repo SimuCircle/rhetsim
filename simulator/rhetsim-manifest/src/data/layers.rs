@@ -34,8 +34,8 @@ pub struct MachineDef {
     pub board: PathBuf,
     #[serde(default)]
     pub boot: BootDesc,
-    /// Machine-profile selector (for example `"k230"`). The profile selects a
-    /// code handler in the simulator.
+    /// Machine-profile selector (for example `"k230"`). The profile data is
+    /// interpreted by the generic boot runtime.
     #[serde(default)]
     pub profile: Option<String>,
     /// Declarative profile file, resolved against the machine file. Embedded
@@ -100,6 +100,54 @@ pub struct ResolvedLayers {
 /// flat manifest.
 pub fn is_layered_toml(value: &toml::Value) -> bool {
     value.get("soc").is_some() || value.get("board").is_some()
+}
+
+/// Load a layered machine composition from embedded TOML sources.
+///
+/// Used by quick-mode machine providers so presets are the same declarative
+/// machine configs as the reference files. `profile_toml` is required when the
+/// machine selects a profile through `profile_file`.
+pub fn load_layered_from_strs(
+    machine_toml: &str,
+    board_toml: &str,
+    soc_toml: &str,
+    profile_toml: Option<&str>,
+) -> OmniResult<Manifest> {
+    let machine: MachineDef = toml::from_str(machine_toml)
+        .map_err(|e| OmniError::InvalidConfig(format!("machine layer: {e}")))?;
+    let board: LayerDef = toml::from_str(board_toml)
+        .map_err(|e| OmniError::InvalidConfig(format!("board layer: {e}")))?;
+    let soc: LayerDef = toml::from_str(soc_toml)
+        .map_err(|e| OmniError::InvalidConfig(format!("SoC layer: {e}")))?;
+    let isa = merged_declaration("isa", &soc.isa, &board.isa)?;
+    let cpu_profile = merged_declaration("cpu_profile", &soc.cpu_profile, &board.cpu_profile)?;
+    let mut manifest = merge(&machine, &soc, &board, cpu_profile.as_deref())?;
+    manifest.profile = match (&machine.profile, profile_toml) {
+        (Some(name), Some(text)) => {
+            let profile: ProfileDesc = toml::from_str(text)
+                .map_err(|e| OmniError::InvalidConfig(format!("profile file: {e}")))?;
+            if &profile.name != name {
+                return Err(OmniError::InvalidConfig(format!(
+                    "profile file names '{}' but machine '{}' selects '{name}'",
+                    profile.name, machine.name
+                )));
+            }
+            Some(profile)
+        }
+        (Some(name), None) => Some(ProfileDesc {
+            name: name.clone(),
+            ..ProfileDesc::default()
+        }),
+        (None, Some(_)) => {
+            return Err(OmniError::InvalidConfig(format!(
+                "machine '{}': profile contents require a profile selector",
+                machine.name
+            )))
+        }
+        (None, None) => None,
+    };
+    let _ = isa;
+    Ok(manifest)
 }
 
 pub fn load_layered(path: &Path) -> OmniResult<ResolvedLayers> {
