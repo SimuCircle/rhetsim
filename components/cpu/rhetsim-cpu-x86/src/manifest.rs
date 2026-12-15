@@ -1,15 +1,16 @@
 //! Manifest-mode x86 KVM unit construction.
 //!
-//! `[[units]] kind = "rhetsim-cpu-x86"` accepts either a flat payload or a
-//! Linux bzImage in `config.payload` (or `config.kernel`). bzImages use the
-//! 32-bit boot protocol with the in-kernel irqchip/PIT and ACPI; `config.vcpus`
-//! selects SMP.
+//! The owning domain's `[boot]` description carries the firmware/payload,
+//! memory declaration and boot options; `config` only selects CPU sizing and
+//! carries the temporary device/endpoint attachment fields.
 
 use crate::bzimage::{BzImage, BzImageOptions};
+use crate::config::X86CpuConfig;
 use crate::{CpuMode, InnerOsBundle, KvmCpu};
-use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE, DEFAULT_BZIMAGE_MEMORY};
+use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
 use rhetsim_component::ComponentBuildCtx;
 use rhetsim_core::backend::execution::BackendKind;
+use rhetsim_core::boot::BootDesc;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
@@ -26,18 +27,24 @@ struct UnitSpec<'a> {
     id: String,
     config: &'a serde_json::Value,
     backend: BackendKind,
+    harts: usize,
+    boot: &'a BootDesc,
 }
 
-/// Whether one x86 unit configuration boots Linux (a firmware image or a
+/// Whether one domain boot description boots Linux (a firmware image or a
 /// bzImage).
 ///
 /// The CLI uses this to pick scheduler defaults suitable for a Linux boot
 /// (a bzImage needs seconds of guest time, not the flat-payload defaults).
-pub fn config_boots_linux(config: &serde_json::Value, manifest_dir: &Path) -> bool {
-    if config_str(config, &["firmware", "ovmf", "ovmf_fd"]).is_some() {
+pub fn boot_boots_linux(boot: &BootDesc, manifest_dir: &Path) -> bool {
+    if boot
+        .firmware
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+    {
         return true;
     }
-    let Some(path) = config_str(config, &["payload", "kernel"]) else {
+    let Some(path) = boot.kernel.as_deref().filter(|path| !path.is_empty()) else {
         return false;
     };
     let mut header = [0u8; 0x210];
@@ -47,12 +54,48 @@ pub fn config_boots_linux(config: &serde_json::Value, manifest_dir: &Path) -> bo
         .unwrap_or(false)
 }
 
+fn boot_memory(desc: &UnitSpec<'_>) -> Result<usize, String> {
+    let memory = desc.boot.memory.ok_or_else(|| {
+        format!(
+            "x86 CPU '{}': domain boot must declare boot.memory = {{ size = ... }}",
+            desc.id
+        )
+    })?;
+    if memory.base != 0 {
+        return Err(format!(
+            "x86 CPU '{}': domain boot memory must start at 0, got {:#x}",
+            desc.id, memory.base
+        ));
+    }
+    if memory.size == 0 {
+        return Err(format!(
+            "x86 CPU '{}': domain boot memory size must be greater than zero",
+            desc.id
+        ));
+    }
+    usize::try_from(memory.size).map_err(|_| {
+        format!(
+            "x86 CPU '{}': guest memory size {} does not fit host usize",
+            desc.id, memory.size
+        )
+    })
+}
+
 /// Build one `rhetsim-cpu-x86` unit from a component build context.
 pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+    let config = ctx.config::<X86CpuConfig>()?;
+    let boot = ctx.boot.ok_or_else(|| {
+        OmniError::InvalidConfig(format!(
+            "x86 CPU '{}': declaring domain has no boot description",
+            ctx.id
+        ))
+    })?;
     let desc = UnitSpec {
         id: ctx.id.to_string(),
         config: ctx.config,
         backend: ctx.backend,
+        harts: config.harts,
+        boot,
     };
     create_impl(
         &desc,
@@ -77,15 +120,25 @@ fn create_impl(
     if !KvmCpu::available() {
         return Err(format!("x86 CPU '{}': /dev/kvm is not available", desc.id));
     }
-    if let Some(path) = config_str(desc.config, &["firmware", "ovmf", "ovmf_fd"]) {
+    if let Some(path) = desc
+        .boot
+        .firmware
+        .as_deref()
+        .filter(|path| !path.is_empty())
+    {
         return create_firmware(desc, manifest_dir, bus, path, function_reset, timeline);
     }
-    let image_path = config_str(desc.config, &["payload", "kernel"]).ok_or_else(|| {
-        format!(
-            "x86 CPU '{}' requires config.payload (flat image or bzImage)",
-            desc.id
-        )
-    })?;
+    let image_path = desc
+        .boot
+        .kernel
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "x86 CPU '{}': domain boot requires boot.kernel (flat image or bzImage) or boot.firmware",
+                desc.id
+            )
+        })?;
     let image_path = resolve(manifest_dir, image_path);
     let image = std::fs::read(&image_path)
         .map_err(|error| format!("read x86 payload '{}': {error}", image_path.display()))?;
@@ -286,27 +339,34 @@ fn create_bzimage(
     function_reset: Option<Arc<dyn FunctionResetLookup>>,
     timeline: Option<&TimelineHandle>,
 ) -> Result<Box<dyn Unit>, String> {
-    for key in ["mode", "load_addr", "entry", "stack"] {
-        if desc.config.get(key).is_some() {
+    for (key, present) in [
+        ("mode", desc.boot.mode.is_some()),
+        ("load_addr", desc.boot.load_addr.is_some()),
+        ("entry", desc.boot.entry.is_some()),
+        ("stack", desc.boot.stack.is_some()),
+    ] {
+        if present {
             return Err(format!(
-                "x86 CPU '{}': config.{key} is not applicable to bzImage boot",
+                "x86 CPU '{}': boot.{key} is not applicable to bzImage boot",
                 desc.id
             ));
         }
     }
 
-    let vcpus = config_usize(desc.config, &["vcpus", "cpu_count", "smp"]).unwrap_or(1);
+    let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
         return Err(format!(
-            "x86 CPU '{}': vcpus must be between 1 and 64, got {vcpus}",
+            "x86 CPU '{}': harts must be between 1 and 64, got {vcpus}",
             desc.id
         ));
     }
-    let memory =
-        config_usize(desc.config, &["memory_size"]).unwrap_or(DEFAULT_BZIMAGE_MEMORY as usize);
-    let cmdline =
-        config_str(desc.config, &["cmdline", "append"]).unwrap_or(DEFAULT_BZIMAGE_CMDLINE);
-    let initrd = match config_str(desc.config, &["initrd"]) {
+    let memory = boot_memory(desc)?;
+    let cmdline = desc
+        .boot
+        .append
+        .as_deref()
+        .unwrap_or(DEFAULT_BZIMAGE_CMDLINE);
+    let initrd = match desc.boot.initrd.as_deref() {
         Some(path) => {
             let path = resolve(manifest_dir, path);
             let data = std::fs::read(&path)
@@ -315,7 +375,7 @@ fn create_bzimage(
         }
         None => None,
     };
-    let acpi = config_bool(desc.config, &["acpi"]).unwrap_or(true);
+    let acpi = desc.boot.acpi.unwrap_or(true);
     let riscv_soc = parse_riscv_soc(desc)?;
     let flr_sink = resolve_flr_sink(desc, &riscv_soc, function_reset.as_ref())?;
     let virtio_iommu = config_bool(desc.config, &["virtio_iommu"]).unwrap_or(false);
@@ -341,6 +401,9 @@ fn create_bzimage(
     }
     .map_err(|error| error.to_string())?;
     attach_timeline(&mut cpu, timeline);
+    if let Some(max_exits) = desc.boot.max_exits {
+        cpu.set_max_exits(max_exits);
+    }
     cpu.set_riscv_soc_flr_sink(flr_sink);
     cpu.set_io_exit_port(DEBUG_EXIT_PORT);
     let viot_iommu_bdf = if riscv_soc.iommu {
@@ -379,7 +442,7 @@ fn create_bzimage(
     }
     attach_riscv_soc(&mut cpu, desc, manifest_dir, &riscv_soc)?;
 
-    let console = config_bool(desc.config, &["console"]).unwrap_or(true);
+    let console = desc.boot.console.unwrap_or(true);
     cpu.set_console(console);
     let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
     if console && !virtio_console {
@@ -412,13 +475,6 @@ fn attach_virtio_disks(
     desc: &UnitSpec<'_>,
     manifest_dir: &Path,
 ) -> Result<(), String> {
-    if let Some(value) = desc
-        .config
-        .get("max_exits")
-        .and_then(|value| value.as_u64())
-    {
-        cpu.set_max_exits(value);
-    }
     if let Some(paths) = config_str_list(desc.config, &["virtio_blk", "disk"])? {
         for path in paths {
             let path = resolve(manifest_dir, path);
@@ -483,15 +539,14 @@ fn create_firmware(
     function_reset: Option<Arc<dyn FunctionResetLookup>>,
     timeline: Option<&TimelineHandle>,
 ) -> Result<Box<dyn Unit>, String> {
-    let vcpus = config_usize(desc.config, &["vcpus", "cpu_count", "smp"]).unwrap_or(1);
+    let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
         return Err(format!(
-            "x86 CPU '{}': vcpus must be between 1 and 64, got {vcpus}",
+            "x86 CPU '{}': harts must be between 1 and 64, got {vcpus}",
             desc.id
         ));
     }
-    let memory =
-        config_usize(desc.config, &["memory_size"]).unwrap_or(DEFAULT_BZIMAGE_MEMORY as usize);
+    let memory = boot_memory(desc)?;
     let path = resolve(manifest_dir, path);
     let firmware = std::fs::read(&path).map_err(|error| {
         format!(
@@ -512,6 +567,9 @@ fn create_firmware(
     let mut cpu = KvmCpu::new_with_irqchip_firmware(&desc.id, memory, vcpus, &firmware)
         .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
     attach_timeline(&mut cpu, timeline);
+    if let Some(max_exits) = desc.boot.max_exits {
+        cpu.set_max_exits(max_exits);
+    }
     cpu.set_riscv_soc_flr_sink(flr_sink);
     if virtio_iommu {
         // The boot disk must stay outside the IOMMU: OVMF does not drive it.
@@ -534,7 +592,7 @@ fn create_firmware(
             .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
     }
     attach_riscv_soc(&mut cpu, desc, manifest_dir, &riscv_soc)?;
-    let console = config_bool(desc.config, &["console"]).unwrap_or(true);
+    let console = desc.boot.console.unwrap_or(true);
     cpu.set_console(console);
     let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
     if console && !virtio_console {
@@ -561,33 +619,36 @@ fn create_flat(
     _function_reset: Option<Arc<dyn FunctionResetLookup>>,
     timeline: Option<&TimelineHandle>,
 ) -> Result<Box<dyn Unit>, String> {
-    for key in ["initrd", "cmdline", "append"] {
-        if desc.config.get(key).is_some() {
+    for (key, present) in [
+        ("initrd", desc.boot.initrd.is_some()),
+        ("append", desc.boot.append.is_some()),
+    ] {
+        if present {
             return Err(format!(
-                "x86 CPU '{}': config.{key} is only valid for a bzImage",
+                "x86 CPU '{}': boot.{key} is only valid for a bzImage",
                 desc.id
             ));
         }
     }
-    let vcpus = config_usize(desc.config, &["vcpus", "cpu_count", "smp"]).unwrap_or(1);
+    let vcpus = desc.harts;
     if vcpus != 1 {
         return Err(format!(
-            "x86 CPU '{}': vcpus applies to bzImage boot; flat payloads run one vCPU",
+            "x86 CPU '{}': harts applies to bzImage boot; flat payloads run one vCPU",
             desc.id
         ));
     }
 
-    let memory_size = config_usize(desc.config, &["memory_size"]).unwrap_or(16 * 1024 * 1024);
-    let load_addr = config_u64(desc.config, "load_addr", 0x1000);
-    let entry = config_u64(desc.config, "entry", load_addr);
-    let stack = config_u64(desc.config, "stack", 0x8000);
-    let mode = match desc.config.get("mode").and_then(|value| value.as_str()) {
+    let memory_size = boot_memory(desc)?;
+    let load_addr = desc.boot.load_addr.unwrap_or(0x1000);
+    let entry = desc.boot.entry.unwrap_or(load_addr);
+    let stack = desc.boot.stack.unwrap_or(0x8000);
+    let mode = match desc.boot.mode.as_deref() {
         None | Some("real16") | Some("real") => CpuMode::Real16,
         Some("protected32") | Some("prot32") | Some("p32") => CpuMode::Protected32,
         Some("long64") | Some("long") | Some("lm64") => CpuMode::Long64,
         Some(other) => {
             return Err(format!(
-                "x86 CPU '{}': unknown mode '{other}' (expected real16, protected32 or long64)",
+                "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
                 desc.id
             ))
         }
@@ -669,6 +730,9 @@ fn create_flat(
     let mut cpu =
         KvmCpu::new_with_mode(&desc.id, memory_size, mode).map_err(|error| error.to_string())?;
     attach_timeline(&mut cpu, timeline);
+    if let Some(max_exits) = desc.boot.max_exits {
+        cpu.set_max_exits(max_exits);
+    }
     cpu.load(load_addr, image)
         .map_err(|error| error.to_string())?;
     cpu.set_entry(entry, stack)
@@ -676,7 +740,7 @@ fn create_flat(
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    let console = config_bool(desc.config, &["console"]).unwrap_or(true);
+    let console = desc.boot.console.unwrap_or(true);
     cpu.set_console(console);
     Ok(Box::new(cpu))
 }
@@ -747,20 +811,4 @@ fn config_str_list<'a>(
 fn config_bool(config: &serde_json::Value, keys: &[&str]) -> Option<bool> {
     keys.iter()
         .find_map(|key| config.get(*key).and_then(|value| value.as_bool()))
-}
-
-fn config_usize(config: &serde_json::Value, keys: &[&str]) -> Option<usize> {
-    keys.iter().find_map(|key| {
-        config
-            .get(*key)
-            .and_then(|value| value.as_u64())
-            .map(|value| value as usize)
-    })
-}
-
-fn config_u64(config: &serde_json::Value, key: &str, default: u64) -> u64 {
-    config
-        .get(key)
-        .and_then(|value| value.as_u64())
-        .unwrap_or(default)
 }

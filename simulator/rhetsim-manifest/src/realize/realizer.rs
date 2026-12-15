@@ -916,6 +916,7 @@ impl Realizer {
     fn realize_plans(
         &self,
         plans: &[DomainPlan<'_>],
+        root_boot: Option<&BootDesc>,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -925,8 +926,14 @@ impl Realizer {
     ) -> OmniResult<Vec<DomainRuntime>> {
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
+            let boot = if plan.path.is_root() {
+                root_boot
+            } else {
+                plan.domain.boot.as_ref()
+            };
             domains.push(self.realize_domain(
                 plan,
+                boot,
                 manifest_dir,
                 fidelity,
                 requested_fidelity,
@@ -952,8 +959,10 @@ impl Realizer {
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
+        let root_boot = expanded.root_boot();
         let domains = self.realize_plans(
             &plans,
+            root_boot,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -995,6 +1004,7 @@ impl Realizer {
     fn realize_domain(
         &self,
         plan: &DomainPlan<'_>,
+        boot: Option<&BootDesc>,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -1005,6 +1015,7 @@ impl Realizer {
         let boundary_views = boundary_set.take_bindings(&plan.path);
         self.realize_domain_with_bindings(
             plan,
+            boot,
             manifest_dir,
             fidelity,
             requested_fidelity,
@@ -1019,6 +1030,7 @@ impl Realizer {
     fn realize_domain_with_bindings(
         &self,
         plan: &DomainPlan<'_>,
+        domain_boot: Option<&BootDesc>,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -1075,6 +1087,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
+                boot: domain_boot,
                 mem_bus: None,
                 function_reset: None,
                 clock: self.clock.clone(),
@@ -1119,6 +1132,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
+                boot: domain_boot,
                 mem_bus: None,
                 function_reset: None,
                 clock: self.clock.clone(),
@@ -1314,6 +1328,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
+                boot: domain_boot,
                 mem_bus,
                 function_reset: Some(boundary_set.function_reset_registry()),
                 clock: self.clock.clone(),
@@ -1421,8 +1436,10 @@ impl Realizer {
             .into_iter()
             .map(BootBoundaryView::into_binding)
             .collect();
+        let boot = plan.domain.boot.as_ref();
         let domain = self.realize_domain_with_bindings(
             plan,
+            boot,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -1486,8 +1503,14 @@ impl Realizer {
                 });
                 continue;
             }
+            let boot = if plan.path.is_root() {
+                expanded.root_boot()
+            } else {
+                plan.domain.boot.as_ref()
+            };
             domains.push(self.realize_domain(
                 plan,
+                boot,
                 manifest_dir,
                 &mut fidelity,
                 &mut requested_fidelity,
@@ -1579,8 +1602,10 @@ impl Realizer {
             .into_iter()
             .map(BootBoundaryView::into_binding)
             .collect();
+        let boot = expanded.root_boot();
         let domain = self.realize_domain_with_bindings(
             &root,
+            boot,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -1646,6 +1671,7 @@ impl Realizer {
         let mut warnings = scope_plan.warnings().to_vec();
         let domains = self.realize_plans(
             &realized,
+            None,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,

@@ -37,6 +37,7 @@ fn arm_cpu_class_rejects_invalid_config() {
         timing: TimingKind::default(),
         fidelity: FidelityLevel::Functional,
         manifest_dir: std::path::Path::new("."),
+        boot: None,
         mem_bus: None,
         function_reset: None,
         clock: None,

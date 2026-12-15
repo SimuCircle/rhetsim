@@ -424,6 +424,7 @@ fn build_hotplug(
             timing: template.timing,
             fidelity: level,
             manifest_dir: &manifest_dir,
+            boot: None,
             mem_bus: slot_buses.get(&slot.id).cloned(),
             function_reset: None,
             clock: Some(Clock::manual()),
@@ -947,11 +948,13 @@ pub enum DocumentRoute {
 /// source or machine name.
 pub fn document_route(document: &ManifestDocument, firmware_override: bool) -> DocumentRoute {
     let boot = document.boot();
-    let has_firmware = firmware_override
-        || boot.is_some_and(|boot| {
-            boot.firmware.is_some()
-                || boot.route == Some(rhetsim_manifest::manifest::BootRoute::Firmware)
-        });
+    if let Some(route) = boot.and_then(|boot| boot.route) {
+        return match route {
+            rhetsim_manifest::manifest::BootRoute::Firmware => DocumentRoute::FirmwareBoot,
+            rhetsim_manifest::manifest::BootRoute::Platform => DocumentRoute::Platform,
+        };
+    }
+    let has_firmware = firmware_override || boot.is_some_and(|boot| boot.firmware.is_some());
     if has_firmware {
         DocumentRoute::FirmwareBoot
     } else {
@@ -1082,6 +1085,37 @@ mod tests {
         );
         assert_eq!(
             document_route(&document_with_firmware(Some("fw.bin")), false),
+            DocumentRoute::FirmwareBoot
+        );
+    }
+
+    #[test]
+    fn explicit_route_overrides_firmware_inference() {
+        let route_doc = |route, firmware: Option<&str>| {
+            ManifestDocument::Author(Manifest {
+                name: "route-test".to_string(),
+                templates: Vec::new(),
+                slots: Vec::new(),
+                units: Vec::new(),
+                buses: Vec::new(),
+                boot: BootDesc {
+                    route: Some(route),
+                    firmware: firmware.map(str::to_string),
+                    ..BootDesc::default()
+                },
+                profile: None,
+            })
+        };
+        let platform = route_doc(
+            rhetsim_manifest::manifest::BootRoute::Platform,
+            Some("OVMF.fd"),
+        );
+        assert_eq!(document_route(&platform, false), DocumentRoute::Platform);
+        assert_eq!(document_route(&platform, true), DocumentRoute::Platform);
+
+        let firmware = route_doc(rhetsim_manifest::manifest::BootRoute::Firmware, None);
+        assert_eq!(
+            document_route(&firmware, false),
             DocumentRoute::FirmwareBoot
         );
     }

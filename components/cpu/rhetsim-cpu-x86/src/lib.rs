@@ -12,6 +12,7 @@ pub const DEBUG_EXIT_PORT: u16 = 0xf4;
 mod acpi;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub mod bzimage;
+mod config;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod console;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
@@ -25,6 +26,8 @@ pub mod manifest;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod uart;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+pub use config::X86CpuConfig;
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use console::ConsoleFilter;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use kvm::{
@@ -32,7 +35,7 @@ pub use kvm::{
     LONG_MODE_PAGE_TABLES_SIZE,
 };
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-pub use manifest::{config_boots_linux, create as create_unit};
+pub use manifest::{boot_boots_linux, create as create_unit};
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use rhetsim_accel_dpu::InnerOsBundle;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
@@ -49,6 +52,7 @@ pub fn x86_class(
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
+        .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
         .unit_factory(manifest::create)
@@ -68,6 +72,7 @@ pub fn x86_class(
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
+        .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
         .unit_factory(|_ctx| {

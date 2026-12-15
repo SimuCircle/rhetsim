@@ -4,6 +4,7 @@
 //! 所有其他 crate 的唯一共同依赖。
 
 pub mod backend;
+pub mod boot;
 pub mod bus;
 pub mod checker;
 pub mod coherence;

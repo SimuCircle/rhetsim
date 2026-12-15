@@ -281,11 +281,16 @@ name = "dc1"
 id = "root"
 execution = { local = "host_driven" }
 
+[domains.boot]
+route = "platform"
+firmware = "/img/OVMF.fd"
+memory = { size = 67108864 }
+
 [[domains.units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 [domains.units.config]
-firmware = "/img/OVMF.fd"
+harts = 1
 
 [[domains]]
 id = "dpu"

@@ -34,7 +34,7 @@ pub use loader::{
 };
 pub use manifest::{
     BootAssetKind, BootAssetRef, BootDesc, BootRoute, BusDesc, FidelityRequest, IrqConnectionDesc,
-    Manifest, MemTargetDesc, UnitDesc,
+    Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
 pub use power_runtime::{apply_scope_power, reset_boundaries_touching};
 pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopDesc};

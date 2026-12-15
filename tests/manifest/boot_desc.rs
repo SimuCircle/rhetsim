@@ -192,3 +192,54 @@ execution = "passive"
     assert!(!warnings.contains("sequence"), "{warnings}");
     assert!(warnings.contains("boot description is empty"), "{warnings}");
 }
+
+#[test]
+fn domain_boot_memory_and_options_roundtrip() {
+    let text = r#"
+schema_version = 2
+name = "x86-boot"
+[[domains]]
+id = "root"
+
+[domains.boot]
+route = "platform"
+kernel = "vmlinuz"
+append = "console=ttyS0"
+mode = "protected32"
+load_addr = 0x1000
+entry = 0x1000
+stack = 0x8000
+memory = { base = 0, size = 16777216 }
+acpi = true
+console = true
+max_exits = 0
+"#;
+    let expanded = load_expanded(text);
+    let boot = expanded.root_boot().expect("root boot");
+    assert_eq!(boot.route, Some(rhetsim_core::boot::BootRoute::Platform));
+    assert_eq!(boot.kernel.as_deref(), Some("vmlinuz"));
+    assert_eq!(boot.append.as_deref(), Some("console=ttyS0"));
+    assert_eq!(boot.mode.as_deref(), Some("protected32"));
+    assert_eq!(boot.load_addr, Some(0x1000));
+    assert_eq!(boot.entry, Some(0x1000));
+    assert_eq!(boot.stack, Some(0x8000));
+    assert_eq!(
+        boot.memory,
+        Some(rhetsim_core::boot::MemoryDesc {
+            base: 0,
+            size: 16 * 1024 * 1024,
+        })
+    );
+    assert_eq!(boot.acpi, Some(true));
+    assert_eq!(boot.console, Some(true));
+    assert_eq!(boot.max_exits, Some(0));
+
+    let serialized = expanded.to_toml().expect("serialize");
+    let reloaded = load_expanded(&serialized);
+    let boot = reloaded.root_boot().expect("reloaded root boot");
+    assert_eq!(
+        boot.memory.map(|memory| memory.size),
+        Some(16 * 1024 * 1024)
+    );
+    assert_eq!(boot.route, Some(rhetsim_core::boot::BootRoute::Platform));
+}

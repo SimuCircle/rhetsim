@@ -500,16 +500,18 @@ pub(crate) fn manifest_digest(document: &ManifestDocument) -> Option<String> {
 }
 
 pub(crate) fn document_uses_kvm(document: &ManifestDocument) -> bool {
-    let uses = |units: &[rhetsim_manifest::UnitDesc]| {
-        units.iter().any(|unit| unit.kind == "rhetsim-cpu-x86")
+    let is_kvm = |backend: rhetsim_core::backend::execution::BackendKind| {
+        backend == rhetsim_core::backend::execution::BackendKind::Kvm
     };
     match document {
-        ManifestDocument::Author(manifest) => uses(&manifest.units),
+        ManifestDocument::Author(manifest) => {
+            manifest.units.iter().any(|unit| is_kvm(unit.backend))
+        }
         ManifestDocument::Expanded(expanded) => expanded
             .domains
             .iter()
             .flat_map(|domain| domain.units.iter())
-            .any(|unit| unit.kind == "rhetsim-cpu-x86"),
+            .any(|unit| is_kvm(unit.backend)),
     }
 }
 

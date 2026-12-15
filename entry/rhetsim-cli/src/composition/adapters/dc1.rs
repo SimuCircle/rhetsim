@@ -224,11 +224,16 @@ name = "dc1"
 id = "root"
 execution = { local = "host_driven" }
 
+[domains.boot]
+route = "platform"
+firmware = "/img/OVMF.fd"
+memory = { size = 67108864 }
+
 [[domains.units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 [domains.units.config]
-firmware = "/img/OVMF.fd"
+harts = 1
 
 [[domains]]
 id = "dpu"
@@ -316,10 +321,7 @@ view = "soc0"
 
     #[test]
     fn rejects_inline_riscv_soc_on_the_host_unit() {
-        let text = DC1.replace(
-            "firmware = \"/img/OVMF.fd\"",
-            "firmware = \"/img/OVMF.fd\"\nriscv_soc = true",
-        );
+        let text = DC1.replace("harts = 1", "harts = 1\nriscv_soc = true");
         let error = fold(&expanded(&text)).expect_err("inline riscv_soc");
         assert!(error.contains("already declares riscv_soc"), "{error}");
     }

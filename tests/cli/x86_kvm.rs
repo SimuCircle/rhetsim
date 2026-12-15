@@ -140,15 +140,19 @@ fn manifest_mode_runs_kvm_unit() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-manifest"
 
+[boot]
+route = "platform"
+memory = { size = 16777216 }
+kernel = "hello.bin"
+console = true
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 16777216
-payload = "hello.bin"
-console = true
+harts = 1
 "#,
     )
     .expect("write manifest");
@@ -192,16 +196,20 @@ fn manifest_mode_routes_mmio_through_bus() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-mmio"
 
+[boot]
+route = "platform"
+kernel = "mmio.bin"
+mode = "protected32"
+memory = { size = 16777216 }
+console = true
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 16777216
-payload = "mmio.bin"
-mode = "protected32"
-console = true
+harts = 1
 
 [[units]]
 id = "sram0"
@@ -253,16 +261,20 @@ fn manifest_mode_runs_long64_unit() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-long64"
 
+[boot]
+route = "platform"
+memory = { size = 16777216 }
+kernel = "hello.bin"
+mode = "long64"
+console = true
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 16777216
-payload = "hello.bin"
-mode = "long64"
-console = true
+harts = 1
 "#,
     )
     .expect("write manifest");
@@ -407,16 +419,19 @@ fn manifest_mode_boots_smp_bzimage() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-smp-bzimage"
 
+[boot]
+route = "platform"
+memory = { size = 33554432 }
+kernel = "fake.bzImage"
+append = "console=ttyS0"
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 33554432
-payload = "fake.bzImage"
-vcpus = 2
-cmdline = "console=ttyS0"
+harts = 2
 "#,
     )
     .expect("write manifest");
@@ -471,16 +486,20 @@ fn manifest_mode_enumerates_virtio_net() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-virtio-net"
 
+[boot]
+route = "platform"
+memory = { size = 33554432 }
+kernel = "fake.bzImage"
+append = "console=ttyS0"
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 33554432
-payload = "fake.bzImage"
+harts = 1
 virtio_net = true
-cmdline = "console=ttyS0"
 "#,
     )
     .expect("write manifest");
@@ -517,16 +536,20 @@ fn manifest_mode_enumerates_virtio_blk() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-virtio-blk"
 
+[boot]
+route = "platform"
+memory = { size = 33554432 }
+kernel = "fake.bzImage"
+append = "console=ttyS0"
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 33554432
-payload = "fake.bzImage"
+harts = 1
 virtio_blk = "disk.img"
-cmdline = "console=ttyS0"
 "#,
     )
     .expect("write manifest");
@@ -562,16 +585,20 @@ fn manifest_mode_enumerates_riscv_soc() {
         dir.join("platform.toml"),
         r#"name = "x86-kvm-riscv-soc"
 
+[boot]
+route = "platform"
+memory = { size = 33554432 }
+kernel = "fake.bzImage"
+append = "console=ttyS0"
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 33554432
-payload = "fake.bzImage"
+harts = 1
 riscv_soc = true
-cmdline = "console=ttyS0"
 "#,
     )
     .expect("write manifest");

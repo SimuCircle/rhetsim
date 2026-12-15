@@ -250,6 +250,7 @@ impl BootSlotService {
                 timing: template.timing,
                 fidelity: level,
                 manifest_dir: &manifest_dir,
+                boot: None,
                 mem_bus: Some(Arc::clone(&bus)),
                 function_reset: None,
                 clock: Some(Clock::manual()),

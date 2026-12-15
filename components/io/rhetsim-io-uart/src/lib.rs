@@ -743,6 +743,7 @@ mod class_tests {
                 timing: Default::default(),
                 fidelity: FidelityLevel::Functional,
                 manifest_dir: std::path::Path::new("."),
+                boot: None,
                 mem_bus: None,
                 function_reset: None,
                 clock: None,

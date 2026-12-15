@@ -11,7 +11,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_cpu_profile::{CpuArch, RiscvCpuType};
 use rhetsim_manifest::layers::load_layered_from_strs;
 use rhetsim_manifest::manifest::{
-    BootDesc, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, UnitDesc,
+    BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -95,6 +95,10 @@ const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
 
 const RISCV_PROVIDERS: &[RiscvQuickProvider] =
     &[RISCV_VIRT, RISCV_VIRT_ADVANCED, CANMV_K230, VISIONFIVE2];
+
+const X86_MACHINE: &str = include_str!("../../../platforms/reference/x86/x86-kvm/machine.toml");
+const X86_BOARD: &str = include_str!("../../../platforms/reference/x86/x86-kvm/board.toml");
+const X86_SOC: &str = include_str!("../../../platforms/reference/x86/x86-kvm/soc/x86-kvm.toml");
 
 impl MachineProvider for RiscvQuickProvider {
     fn name(&self) -> &'static str {
@@ -522,68 +526,87 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         return Err("x86-kvm requires -kernel <flat payload|bzImage>".to_string());
     }
 
+    let mut manifest = load_layered_from_strs(X86_MACHINE, X86_BOARD, X86_SOC, None)
+        .map_err(|error| format!("x86-kvm reference machine: {error}"))?;
+    manifest.boot.route = Some(BootRoute::Platform);
     let memory = x86
         .memory_size
         .or(overrides.memory)
         .unwrap_or(DEFAULT_X86_MEMORY);
-    let mut config = json!({
-        "memory_size": memory,
-        "vcpus": x86.vcpus.unwrap_or(1),
+    if memory == 0 {
+        return Err("x86-kvm memory size must be greater than zero".to_string());
+    }
+    manifest.boot.memory = Some(MemoryDesc {
+        base: 0,
+        size: memory,
     });
     if let Some(console) = x86.console {
-        config["console"] = json!(console);
+        manifest.boot.console = Some(console);
     }
     if let Some(acpi) = x86.acpi {
-        config["acpi"] = json!(acpi);
+        manifest.boot.acpi = Some(acpi);
     }
     if let Some(firmware) = firmware {
-        config["firmware"] = json!(path_text(firmware));
+        manifest.boot.firmware = Some(path_text(firmware));
     }
     if let Some(payload) = payload {
-        config["payload"] = json!(path_text(payload));
+        manifest.boot.kernel = Some(path_text(payload));
     }
     if let Some(mode) = &x86.mode {
-        config["mode"] = json!(mode);
+        manifest.boot.mode = Some(mode.clone());
     }
     if let Some(load_addr) = x86.load_addr {
-        config["load_addr"] = json!(load_addr);
+        manifest.boot.load_addr = Some(load_addr);
     }
     if let Some(entry) = x86.entry {
-        config["entry"] = json!(entry);
+        manifest.boot.entry = Some(entry);
     }
     if let Some(stack) = x86.stack {
-        config["stack"] = json!(stack);
+        manifest.boot.stack = Some(stack);
     }
     if let Some(cmdline) = x86.cmdline.as_ref().or(overrides.append.as_ref()) {
-        config["cmdline"] = json!(cmdline);
+        manifest.boot.append = Some(cmdline.clone());
     }
     if let Some(initrd) = x86.initrd.as_ref().or(overrides.initrd.as_ref()) {
-        config["initrd"] = json!(path_text(initrd));
+        manifest.boot.initrd = Some(path_text(initrd));
     }
+
+    let cpu = manifest
+        .units
+        .iter_mut()
+        .find(|unit| unit.kind == "rhetsim-cpu-x86")
+        .ok_or_else(|| "x86-kvm reference machine has no x86 CPU unit".to_string())?;
+    cpu.backend = BackendKind::Kvm;
+    let config = config_object(cpu);
+    let harts = x86.vcpus.or(overrides.smp).unwrap_or(1);
+    config.insert("harts".to_string(), json!(harts));
+    // Temporary device attachment fields; phases 2/3 move these to units.
     let disks = if x86.virtio_blk.is_empty() {
         &overrides.virtio_blk
     } else {
         &x86.virtio_blk
     };
     if !disks.is_empty() {
-        config["virtio_blk"] = json!(disks.iter().map(|path| path_text(path)).collect::<Vec<_>>());
+        config.insert(
+            "virtio_blk".to_string(),
+            json!(disks.iter().map(|path| path_text(path)).collect::<Vec<_>>()),
+        );
     }
     if x86.virtio_console {
-        config["virtio_console"] = json!(true);
+        config.insert("virtio_console".to_string(), json!(true));
     }
     if x86.virtio_rng {
-        config["virtio_rng"] = json!(true);
+        config.insert("virtio_rng".to_string(), json!(true));
     }
     if x86.virtio_net {
-        config["virtio_net"] = json!(true);
+        config.insert("virtio_net".to_string(), json!(true));
     }
     if let Some(net_backend) = &x86.net_backend {
-        config["net_backend"] = json!(net_backend);
+        config.insert("net_backend".to_string(), json!(net_backend));
     }
     if x86.virtio_iommu {
-        config["virtio_iommu"] = json!(true);
+        config.insert("virtio_iommu".to_string(), json!(true));
     }
-
     let inner = x86.riscv_soc
         || x86.riscv_soc_inner_os.is_some()
         || x86.riscv_soc_inner_uart_log.is_some()
@@ -594,46 +617,40 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         || x86.riscv_soc_iommu
         || x86.riscv_soc_vdpa;
     if inner {
-        config["riscv_soc"] = json!(true);
+        config.insert("riscv_soc".to_string(), json!(true));
     }
     if let Some(path) = &x86.riscv_soc_inner_os {
-        config["riscv_soc_inner_os"] = json!(path_text(path));
+        config.insert("riscv_soc_inner_os".to_string(), json!(path_text(path)));
     }
     if let Some(path) = &x86.riscv_soc_inner_uart_log {
-        config["riscv_soc_inner_uart_log"] = json!(path_text(path));
+        config.insert(
+            "riscv_soc_inner_uart_log".to_string(),
+            json!(path_text(path)),
+        );
     }
     if let Some(path) = &x86.riscv_soc_inner_uart_input {
-        config["riscv_soc_inner_uart_input"] = json!(path_text(path));
+        config.insert(
+            "riscv_soc_inner_uart_input".to_string(),
+            json!(path_text(path)),
+        );
     }
     if let Some(path) = &x86.riscv_soc_firmware {
-        config["riscv_soc_firmware"] = json!(path_text(path));
+        config.insert("riscv_soc_firmware".to_string(), json!(path_text(path)));
     }
     if x86.riscv_soc_virtio_blk {
-        config["riscv_soc_virtio_blk"] = json!(true);
+        config.insert("riscv_soc_virtio_blk".to_string(), json!(true));
     }
     if x86.riscv_soc_virtio_inner {
-        config["riscv_soc_virtio_inner"] = json!(true);
+        config.insert("riscv_soc_virtio_inner".to_string(), json!(true));
     }
     if x86.riscv_soc_iommu {
-        config["riscv_soc_iommu"] = json!(true);
+        config.insert("riscv_soc_iommu".to_string(), json!(true));
     }
     if x86.riscv_soc_vdpa {
-        config["riscv_soc_vdpa"] = json!(true);
+        config.insert("riscv_soc_vdpa".to_string(), json!(true));
     }
-
-    let mut cpu = unit("cpu0", "rhetsim-cpu-x86", config);
-    cpu.backend = BackendKind::Kvm;
-    Ok(Manifest {
-        name: "x86-kvm".to_string(),
-        templates: Vec::new(),
-        slots: Vec::new(),
-        units: vec![cpu],
-        buses: Vec::new(),
-        boot: BootDesc::default(),
-        profile: None,
-    })
+    Ok(manifest)
 }
-
 fn unit(id: &str, kind: &str, config: serde_json::Value) -> UnitDesc {
     UnitDesc {
         id: id.to_string(),
@@ -810,12 +827,19 @@ mod tests {
         let manifest = build_x86_manifest(&overrides).unwrap();
         assert_eq!(manifest.name, "x86-kvm");
         assert_eq!(manifest.units.len(), 1);
+        assert_eq!(manifest.boot.route, Some(BootRoute::Platform));
+        assert_eq!(manifest.boot.kernel.as_deref(), Some("/tmp/hello.bin"));
+        assert_eq!(manifest.boot.mode.as_deref(), Some("protected32"));
+        assert_eq!(
+            manifest.boot.memory.map(|memory| memory.size),
+            Some(32 * 1024 * 1024)
+        );
+        assert_eq!(manifest.boot.console, Some(true));
         let unit = &manifest.units[0];
         assert_eq!(unit.kind, "rhetsim-cpu-x86");
-        assert_eq!(unit.config["payload"].as_str(), Some("/tmp/hello.bin"));
-        assert_eq!(unit.config["mode"].as_str(), Some("protected32"));
-        assert_eq!(unit.config["memory_size"].as_u64(), Some(32 * 1024 * 1024));
-        assert_eq!(unit.config["console"].as_bool(), Some(true));
+        assert_eq!(unit.config["harts"].as_u64(), Some(1));
+        assert!(unit.config.get("payload").is_none());
+        assert!(unit.config.get("memory_size").is_none());
     }
 
     #[test]

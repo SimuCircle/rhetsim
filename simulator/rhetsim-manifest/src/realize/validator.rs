@@ -45,6 +45,51 @@ impl ValidationReport {
 /// target or boundary side.
 type AddressRanges = HashMap<(String, String), Vec<(u64, u64, String)>>;
 
+/// Fields that used to live in an x86 CPU unit config and now belong to the
+/// owning domain's `[boot]` description.
+const LEGACY_X86_BOOT_KEYS: &[&str] = &[
+    "payload",
+    "kernel",
+    "firmware",
+    "ovmf",
+    "ovmf_fd",
+    "initrd",
+    "cmdline",
+    "append",
+    "mode",
+    "load_addr",
+    "entry",
+    "stack",
+    "acpi",
+    "console",
+    "memory_size",
+    "vcpus",
+    "cpu_count",
+    "smp",
+    "max_exits",
+];
+
+fn check_x86_unit_config(
+    unit_id: &str,
+    kind: &str,
+    config: &serde_json::Value,
+    report: &mut ValidationReport,
+) {
+    if CpuArch::from_unit_kind(kind) != Some(CpuArch::X86) {
+        return;
+    }
+    let Some(object) = config.as_object() else {
+        return;
+    };
+    for key in LEGACY_X86_BOOT_KEYS {
+        if object.contains_key(*key) {
+            report.errors.push(format!(
+                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu and temporary device fields)"
+            ));
+        }
+    }
+}
+
 pub struct Validator;
 
 impl Default for Validator {
@@ -77,6 +122,9 @@ impl Validator {
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
         self.check_addresses(manifest, &mut report);
+        for unit in manifest.units.iter().chain(manifest.templates.iter()) {
+            check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
+        }
         let template_ids: Vec<String> = manifest
             .templates
             .iter()
@@ -170,6 +218,7 @@ impl Validator {
             }
 
             for unit in &plan.domain.units {
+                check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
                 for dependency in &unit.depends_on {
                     if local_units.contains(dependency) {
                         continue;
@@ -316,6 +365,41 @@ impl Validator {
         };
 
         for plan in &plans {
+            let has_x86 = plan
+                .domain
+                .units
+                .iter()
+                .any(|unit| CpuArch::from_unit_kind(&unit.kind) == Some(CpuArch::X86));
+            if !has_x86 {
+                continue;
+            }
+            let boot = if plan.path.is_root() {
+                manifest.root_boot()
+            } else {
+                plan.domain.boot.as_ref()
+            };
+            let label = plan.path.as_str();
+            let Some(boot) = boot else {
+                report.errors.push(format!(
+                    "domain '{label}': x86 CPU requires a domain [boot] description"
+                ));
+                continue;
+            };
+            if boot.firmware.as_deref().is_none_or(str::is_empty)
+                && boot.kernel.as_deref().is_none_or(str::is_empty)
+            {
+                report.errors.push(format!(
+                    "domain '{label}': x86 CPU requires boot.firmware or boot.kernel"
+                ));
+            }
+            if boot.memory.is_none() {
+                report.errors.push(format!(
+                    "domain '{label}': x86 CPU requires boot.memory = {{ size = ... }}"
+                ));
+            }
+        }
+
+        for plan in &plans {
             let path = &plan.path;
             let mut singletons: HashMap<&str, &str> = HashMap::new();
             for unit in &plan.domain.units {
@@ -415,6 +499,25 @@ impl Validator {
                     .errors
                     .push(format!("{label}: {field} path is empty"));
             }
+        }
+        if let Some(memory) = &boot.memory {
+            if memory.size == 0 {
+                report
+                    .errors
+                    .push(format!("{label}: memory.size must be greater than zero"));
+            }
+            if memory.base.checked_add(memory.size).is_none() {
+                report
+                    .errors
+                    .push(format!("{label}: memory region overflows u64"));
+            }
+        }
+        if boot
+            .mode
+            .as_deref()
+            .is_some_and(|mode| mode.trim().is_empty())
+        {
+            report.errors.push(format!("{label}: mode is empty"));
         }
         if boot.kernel.is_none() {
             if boot.initrd.is_some() || boot.initrd_addr.is_some() {
@@ -2725,6 +2828,65 @@ mod tests {
             "#,
         );
         assert!(report.is_ok(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn rejects_legacy_x86_boot_fields_in_unit_config() {
+        let report = validate(
+            r#"
+            name = "legacy-x86"
+            [[units]]
+            id = "cpu0"
+            kind = "rhetsim-cpu-x86"
+            [units.config]
+            harts = 1
+            memory_size = 16777216
+            payload = "hello.bin"
+            console = true
+            "#,
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("config.memory_size")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("config.payload")),
+            "{:?}",
+            report.errors
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("config.console")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn rejects_zero_boot_memory() {
+        let loaded = crate::loader::load_document_from_str(
+            r#"
+schema_version = 2
+name = "zero-memory"
+[[domains]]
+id = "root"
+
+[domains.boot]
+firmware = "OVMF.fd"
+memory = { size = 0 }
+"#,
+        );
+        let error = loaded.expect_err("zero memory");
+        assert!(error.to_string().contains("memory.size"), "{error}");
     }
 
     #[test]

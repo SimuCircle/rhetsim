@@ -1,0 +1,11 @@
+# x86 KVM machine core. Boot assets, memory and boot options live in the
+# machine's [boot] description; only CPU sizing belongs in the unit config.
+name = "x86-kvm-soc"
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+backend = "kvm"
+
+[units.config]
+harts = 1

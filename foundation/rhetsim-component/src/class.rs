@@ -789,6 +789,7 @@ mod tests {
             timing: Default::default(),
             fidelity: level,
             manifest_dir: std::path::Path::new("."),
+            boot: None,
             mem_bus: None,
             function_reset: None,
             clock: None,

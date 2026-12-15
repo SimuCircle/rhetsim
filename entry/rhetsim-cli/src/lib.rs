@@ -181,26 +181,28 @@ fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
     !parsed.flag("--batch") && !parsed.flag("-nographic")
 }
 
-/// Whether the manifest declares an x86 unit that boots Linux.
+/// Whether the document's boot description boots Linux (firmware or bzImage).
 #[cfg(target_arch = "x86_64")]
-fn manifest_has_bzimage(units: &[rhetsim_manifest::UnitDesc], manifest_dir: &Path) -> bool {
-    units.iter().any(|unit| {
-        unit.kind == "rhetsim-cpu-x86"
-            && rhetsim_cpu_x86::config_boots_linux(&unit.config, manifest_dir)
-    })
+fn document_boots_linux(document: &ManifestDocument, manifest_dir: &Path) -> bool {
+    document
+        .boot()
+        .is_some_and(|boot| rhetsim_cpu_x86::boot_boots_linux(boot, manifest_dir))
 }
 
-/// Whether the document declares an x86 KVM CPU unit.
-fn manifest_has_x86_cpu(units: &[rhetsim_manifest::UnitDesc]) -> bool {
-    units.iter().any(|unit| unit.kind == "rhetsim-cpu-x86")
-}
-
-fn document_has_x86_cpu(document: &ManifestDocument) -> bool {
+/// Whether any unit in the document declares the KVM execution backend.
+fn document_uses_kvm_backend(document: &ManifestDocument) -> bool {
+    let is_kvm = |backend: rhetsim_core::backend::execution::BackendKind| {
+        backend == rhetsim_core::backend::execution::BackendKind::Kvm
+    };
     match document {
-        ManifestDocument::Author(manifest) => manifest_has_x86_cpu(&manifest.units),
+        ManifestDocument::Author(manifest) => {
+            manifest.units.iter().any(|unit| is_kvm(unit.backend))
+        }
         ManifestDocument::Expanded(expanded) => expanded
-            .root_manifest()
-            .is_some_and(|manifest| manifest_has_x86_cpu(&manifest.units)),
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| is_kvm(unit.backend)),
     }
 }
 
@@ -335,7 +337,7 @@ pub(crate) fn resolve_time_budget(
     default_run_time: u64,
     default_quantum: u64,
     scenario_run: Option<&rhetsim_control::ScenarioRunDefaults>,
-    x86_platform: bool,
+    kvm_platform: bool,
 ) -> Result<TimeBudget, cli::CliError> {
     let explicit_run_time = parsed.opt_num_checked("--run-time")?;
     let explicit_quantum = parsed.opt_num_checked("--quantum")?;
@@ -345,9 +347,9 @@ pub(crate) fn resolve_time_budget(
             "--run-time and --boot-timeout cannot be combined",
         ));
     }
-    if explicit_boot_timeout.is_some() && !x86_platform {
+    if explicit_boot_timeout.is_some() && !kvm_platform {
         return Err(cli::CliError::usage(
-            "--boot-timeout applies only to x86 KVM platform runs",
+            "--boot-timeout applies only to KVM platform runs",
         ));
     }
     let timeout_run_time = match explicit_boot_timeout {
@@ -572,14 +574,10 @@ fn run_document_inner(
         ));
     }
 
-    // A bzImage boot needs seconds of guest time, unlike flat payloads.
+    // A Linux bzImage/firmware boot needs seconds of guest time, unlike flat
+    // payloads.
     #[cfg(target_arch = "x86_64")]
-    let bzimage_manifest = match &document {
-        ManifestDocument::Author(manifest) => manifest_has_bzimage(&manifest.units, manifest_dir),
-        ManifestDocument::Expanded(expanded) => expanded
-            .root_manifest()
-            .is_some_and(|manifest| manifest_has_bzimage(&manifest.units, manifest_dir)),
-    };
+    let bzimage_manifest = document_boots_linux(&document, manifest_dir);
     #[cfg(not(target_arch = "x86_64"))]
     let bzimage_manifest = false;
     let default_run_time = if bzimage_manifest {
@@ -593,14 +591,14 @@ fn run_document_inner(
         1_000_000
     };
     let scenario_run = context.scenario.as_ref().map(|scenario| &scenario.run);
-    let x86_platform = route == rhetsim_control::execute::DocumentRoute::Platform
-        && document_has_x86_cpu(&document);
+    let kvm_platform = route == rhetsim_control::execute::DocumentRoute::Platform
+        && document_uses_kvm_backend(&document);
     let budget = resolve_time_budget(
         parsed,
         default_run_time,
         default_quantum,
         scenario_run,
-        x86_platform,
+        kvm_platform,
     )?;
     report_context.run_time_ns = Some(budget.run_time_ns);
     report_context.quantum_ns = Some(budget.quantum_ns);
@@ -3059,7 +3057,10 @@ mod options_tests {
         )
         .expect_err("non-x86 boot-timeout accepted");
         assert_eq!(wrong_mode.exit_code(), 2);
-        assert!(wrong_mode.message().contains("x86 KVM"), "{wrong_mode}");
+        assert!(
+            wrong_mode.message().contains("KVM platform"),
+            "{wrong_mode}"
+        );
 
         let invalid = super::resolve_time_budget(
             &parse(&["--run-time", "later"]),

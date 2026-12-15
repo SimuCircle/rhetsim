@@ -799,6 +799,7 @@ dependencies = [
  "rhetsim-virtio-console",
  "rhetsim-virtio-net",
  "rhetsim-virtio-rng",
+ "serde",
  "serde_json",
  "tracing",
 ]

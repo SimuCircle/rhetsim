@@ -31,6 +31,8 @@ pub struct ComponentBuildCtx<'a> {
     pub fidelity: FidelityLevel,
     /// Directory of the author manifest, for relative paths.
     pub manifest_dir: &'a Path,
+    /// Effective boot description of the owning domain, when declared.
+    pub boot: Option<&'a rhetsim_core::boot::BootDesc>,
     /// DMA/initiator memory bus, if the component participates in one.
     pub mem_bus: Option<Arc<MemBus>>,
     /// Function-reset routing, when the platform hosts `pcie_function`

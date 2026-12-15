@@ -1,0 +1,3 @@
+# x86 KVM board layer: the SoC layer declares the machine core.
+name = "x86-kvm-board"
+soc = "soc/x86-kvm.toml"
