@@ -1,9 +1,9 @@
 # Component Kit ABI（A7）设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：ABI v1 决策与接口契约 · 2026-12-15
 >
-> 本文是 **Component Kit ABI** 的决策记录，不是实现方案。C 头文件/函数
-> 命名、结构体字段、host 平台矩阵留到实现时再定。
+> 本文记录 **Component Kit ABI v1** 的边界、决策与接口契约；C 结构体/函数
+> 声明以 `foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h` 为准。
 >
 > 相关文档：`docs/architecture/ip-model.md`、`docs/architecture/platform-model.md`、
 > `docs/architecture/layering.md`、`docs/design/evidence.md`、`docs/design/cpu.md`、
@@ -25,7 +25,7 @@ v1 覆盖：
 
 v1 不做：
 
-- CPU / `CpuExec` / `ExecutionBackend` 动态 ABI；
+- CPU / `ExecutionBackend` 动态 ABI；
 - Boundary / TranslationDomain / IOMMU / fabric 插件（平台机制，不是 IP）；
 - 总线、复杂 memory controller；
 - executable / PCIe RC / endpoint / composite 的动态 ABI。
@@ -35,43 +35,45 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
 
 ## 3. ABI 边界（B1）
 
-- 组件入口注册 `rh_component_api_v1` 函数表；
-- descriptor 查询：kind/version/caps/roles/config schema/registers，
-  用 versioned C struct + `(ptr,len)` 字符串；
+- 插件导出 `rh_plugin_entry_v1(const RhHostApiV1*, RhErrorV1*) ->
+  const RhPluginV1*`；头文件为
+  `foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h`；
+- descriptor 用 versioned C struct（`RhPluginV1`/`RhClassDescV1`）+
+  `RhStr` `(ptr, len)` 字符串传递 kind、version、category、roles、caps、
+  fidelities、singleton、concurrency、config schema、IRQ ports 与 unit ops；
 - config 用 **JSON bytes + schema**，不把每个组件的 typed config 映射成
   C struct；
-- unit 用 opaque handle + vtable；
-- 资源（MemBus/IRQ/Clock/Trace/DMA）由 host 以 opaque handle +
-  callback vtable 注入；
-- 错误用 code + message buffer；不跨 ABI 抛 Rust 类型；
+- unit 用 opaque handle + `RhUnitOpsV1` vtable；
+- 资源由 host 以 opaque handle + callback vtable 注入：`RhHostApiV1` 提供
+  log/error，`RhHostUnitV1` 提供 clock、trace、DMA read/write 与 IRQ set；
+- 错误用 `RhErrorV1 { code, message }`；不跨 ABI 抛 Rust 类型；
 - 分配/释放由插件自己的 destroy 负责，不跨 allocator free；
-- `abi_version` / `component_version` / `schema_version` 协商。
+- `abi_major`/`abi_minor`、`component_version` 与 config schema 协商；
+- v1 支持的 roles/caps 以头文件 `RH_ROLES_SUPPORTED_V1` /
+  `RH_CAPS_SUPPORTED_V1` 为准；executable、IRQ sink、composite、timing
+  model 等位保留给后续扩展。
 
 ## 4. Unit / memory vtable（VP1）
 
-Unit vtable：
+`RhUnitOpsV1`（ABI v1）：
 
-- MMIO `MemTarget` read/write；
-- IRQ source raise/lower；
-- IRQ sink（中断控制器类设备）；
-- DMA initiator（通过 host 注入的 MemBus/DmaPort handle）；
-- reset / quiesce / shutdown；
-- metrics / trace。
+- `create` / `destroy` / `validate_config`；
+- `realize` / `reset`；
+- `mmio_read` / `mmio_write` / `mmio_size`；
+- 通过 `RhHostUnitV1` 回调访问 clock/time、trace、DMA read/write 与
+  IRQ set；
+- config 是 JSON（由 host 先按 class schema 校验后传入）。
 
 Simple memory vtable：
 
-- `MemTarget`；
-- 可选 `HostMemory`（host 侧访问/加载/导出）。
+- v1 的 memory 类组件同样走 Unit vtable + `ADDRESSABLE` capability（MMIO
+  window）；独立的 `HostMemory`/simple-memory 专用 vtable 留后续扩展。
 
-可选：
-
-- snapshot。
-
-不做：
+不做（留 v2/后续）：
 
 - executable / `ExecutionBackend`；
-- PCIe root complex / endpoint / composite；
-- 这些留 v2/A8。
+- IRQ sink、quiesce/shutdown、metrics/snapshot 专用 vtable 入口；
+- PCIe root complex / endpoint / composite。
 
 ## 5. 注册 / 加载 / 卸载（L1）
 
@@ -80,10 +82,10 @@ Simple memory vtable：
 - host 注册成 `ComponentClass`（**load**），但不实例化；
 - 实例化只由 manifest/控制面 **add** 触发；
 - 卸载要求：
-  - 零 live instance；
-  - 零 outstanding handle/factory；
-  - 先 quiesce/destroy，再调插件 unload，最后 `dlclose`；
-  - 有实例时拒绝 unload；
+  - 零 live instance、零 outstanding handle/factory；
+  - 先 quiesce/destroy；host 释放 class/factory 强引用，库在最后一个
+    `Arc<PluginLibrary>` 释放时 `dlclose`；
+  - 有实例时拒绝 unload（`busy`）；
 - 静态插件走同一个 `ComponentClass` 路径，只是 linkme 注册。
 
 ## 6. 所有权 / 生命周期（M1）
@@ -120,7 +122,7 @@ Simple memory vtable：
 - class/factory 注册后 immutable，host 可并发查询；
 - unit 实例在 MTTCG/free-running 下可能收到**并发调用**；
 - 插件必须内部同步，或声明 `host_locked`，由 host 加 per-instance 锁；
-- host callback（MemBus/IRQ/Clock/Trace）必须 thread-safe；
+- host callback（clock/trace/DMA/IRQ）必须 thread-safe；
 - descriptor 带并发能力标记：`thread_safe` / `host_locked` /
   `single_thread`；
 - validator：MTTCG/free-running 拒绝 `single_thread`；
@@ -135,21 +137,20 @@ Simple memory vtable：
   插件的公共前缀；
 - `component_version` semver：用于 manifest pin/场景锁定，不作为 ABI
   兼容判断；
-- `schema_version` per class：config JSON schema 只允许追加可选字段；
-  破坏性变更换 kind/version；
+- config schema：只允许追加可选字段；破坏性变更换 kind 或 component
+  version；
 - load 时返回明确的版本错误，不进入插件。
 
 ## 10. Host API（H1）
 
-最小 host API v1：
+ABI v1 的 host API：
 
-- `log` / `error`（message buffer）；
-- `MemBus` read/write（绑定该设备的 initiator/attrs/security）；
-- `IRQ` raise/lower（绑定该设备的 line）；
-- `clock`/`time`（ticks）；
-- `trace` 事件；
-- `DMA port` read/write（绑定该设备的 port）；
-- config/schema（host 先校验 JSON，再传给插件）。
+- `RhHostApiV1`：`abi_major`/`abi_minor`、`log(level, message)`；
+- `RhHostUnitV1`（per-unit）：`now_ns`、`trace_emit`、`dma_read`、
+  `dma_write`、`irq_set`，均绑定到该 unit 的 host 资源；
+- `RhErrorV1`：错误码 + 固定容量 message buffer；
+- config/schema：host 先按 class 在 `RhClassDescV1` 中声明的 schema 校验
+  JSON，再把 config bytes 传给 `create`/`validate_config`。
 
 不提供：
 
@@ -157,7 +158,7 @@ Simple memory vtable：
 - registry / 控制面；
 - 文件系统 / 网络。
 
-所有 handle 是 opaque、host-owned、thread-safe。
+所有 handle 是 opaque、host-owned、调用线程规则由并发能力声明约束。
 
 ## 11. IP package（PK1）
 
@@ -165,6 +166,7 @@ IP 交付包的布局、生命周期与分发模型见
 [`ip-model.md`](ip-model.md) §3–§4。ABI 侧的决策是：`ip.toml` 描述
 package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
 通过 conformance 的本地包；v1 不做远程 registry/签名/在线分发。
+
 ## 12. conformance / ABI 测试（CT1）
 
 - 动态插件 load 后拿到 `ComponentClass`，跑**同一套** Component Kit
@@ -181,7 +183,9 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   跑同一套 conformance，行为和 metrics 必须一致；
 - 提供 C 和 Rust 插件模板；
 - 外部作者 trial 走同一套 CI 门禁；
-- ABI 测试放 `tests/l1` 或独立 ABI target。
+- ABI 测试在根测试包的 `tests/plugin/abi.rs`（target `plugin-abi`）与
+  `tests/cli/plugin.rs`（`cli-plugin`）；fixture 在 `tests/fixtures/plugin-timer`，
+  模板在 `templates/plugin-timer-{rs,c}`。
 
 ## 13. 安全 / 信任（SEC1）
 
@@ -200,6 +204,7 @@ IP 管理命令与准入语义见
 remove/list` 操作本地库，`ip load/unload` 只改变当前 Session registry，
 `component add/del` 映射到预声明 slot 的 plug/unplug；load/unload 是
 canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
+
 ## 15. 与其他子系统的关系
 
 - **layering**：Component Kit 是组件/IP 作者套件；foundation 是它的
@@ -212,17 +217,18 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 - **release SDK**：与 IP package 分开；SDK 是下游环境，Component Kit
   是组件作者套件。
 
-## 16. 未定项（实现时再定）
+## 16. 后续扩展（v1 之外）
 
-- cdylib 符号/头文件命名、`rh_component_api_v1` 具体字段；
-- host 平台矩阵（Linux x86_64/RISC-V，其他平台）；
-- `ModelDesc`/`RegisterMap`/metrics 的跨 ABI 表示；
-- snapshot 的可选 ABI；
+- host 平台矩阵：`ip.toml` 支持按 `<os>-<arch>` 声明 library，v1 运行时在
+  Linux x86_64 验证；其他宿主平台后续补齐；
+- `ModelDesc`/`RegisterMap`/metrics 的跨 ABI 表示（v1 descriptor 只带
+  fidelities/config schema/IRQ ports，完整模型元数据留后续）；
+- simple-memory/HostMemory 专用 vtable 与 snapshot 可选 ABI；
+- ABI v2 扩展：IRQ sink、quiesce/shutdown、metrics/trace 专用入口；
 - IP package 签名/远程 registry；
-- CPU/exec ABI；
-- 进程隔离/WASM；
-- `component add/del` 动态拓扑；
-- unload 的引用计数实现。
+- CPU/exec ABI（当前仍为内置）；
+- 进程隔离/WASM 插件；
+- host 平台/协议扩展的安全边界。
 
 ## 17. 决策索引
 
@@ -236,8 +242,8 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 | CK-PE1 | ABI 不 unwind；插件 catch_unwind；错误码/quarantine |
 | CK-TS1 | 并发能力声明；MTTCG 要求 thread-safe/host_locked |
 | CK-VN1 | ABI major/minor append-only；host API 同规则；schema version |
-| CK-H1 | 最小 host API（MemBus/IRQ/clock/trace/DMA/log/error/config） |
+| CK-H1 | 最小 host API（host log/error + unit clock/trace/DMA/IRQ） |
 | CK-PK1 | 本地 IP 包（ip.toml + lib/ + schema/regs/docs/conformance） |
 | CK-CT1 | 复用 conformance + ABI 专项 + static/dynamic parity |
 | CK-SEC1 | native plugin 受信任，无沙箱 |
-| CK-IPM1 | IP 管理是 dev 控制面子系统，v2 |
+| CK-IPM1 | IP 管理是 dev 控制面子系统（install/remove/list/load/unload） |

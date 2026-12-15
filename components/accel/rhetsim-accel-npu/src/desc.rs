@@ -1,4 +1,4 @@
-//! NPU descriptor encoding — matches docs/memory/plans/npu-abi.md v0.1.
+//! NPU descriptor encoding — matches rhetsim-dev-platform:docs/memory/plans/npu-abi.md v0.1.
 
 /// Descriptor size in bytes.
 pub const DESCRIPTOR_SIZE: usize = 64;

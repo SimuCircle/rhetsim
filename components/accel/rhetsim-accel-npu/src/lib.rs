@@ -1,5 +1,5 @@
 //! NPU functional model — MMIO registers, descriptor queue, INT8 GEMM and
-//! softmax. ABI v0.1: docs/memory/plans/npu-abi.md.
+//! softmax. ABI v0.1: rhetsim-dev-platform:docs/memory/plans/npu-abi.md.
 
 pub mod desc;
 pub mod timing;

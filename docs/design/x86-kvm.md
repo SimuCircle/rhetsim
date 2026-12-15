@@ -1,10 +1,9 @@
 # x86 / KVM 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策 · 2026-12-15
 >
-> 本文是 x86 host-driven KVM 的**决策记录**，不是实现方案。
-> `BootDesc` 的 x86 精确字段、ACPI 表生成、GSI 分配策略、slice 大小等
-> 留到实现时再定。
+> 本文是 x86 host-driven KVM 的**设计决策与契约记录**；具体 manifest/
+> ACPI/GSI 字段以对应 crate 与 manifest schema 为准。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/simulator-control-flow.md`、
 > `docs/architecture/layering.md`、`docs/design/interrupt.md`、`docs/design/evidence.md`、
@@ -104,8 +103,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
   config，不再出现在 `rhetsim-cpu-x86` unit config。
 - DC-1 由 reference manifest 组合 x86 machine core + DPU endpoint；
   CLI 不再特判。
-- 实现可分阶段迁移（当前 `RiscvSocDevice` 可以暂时留在 cpu-x86
-  crate），但契约/manifest 按 endpoint 形态定。
+- 实现上 endpoint 组件最初可驻留在 cpu-x86 crate，但契约/manifest
+  按独立 PCIe endpoint 形态定义。
 - hotplug 沿用 U2/PW1/UP1：slot 固定 BDF/INTx/MMIO window；endpoint
   的 child domain 生命周期由 container 拥有。
 
@@ -125,7 +124,7 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 ## 7. 执行 / 时间 / 证据
 
 - x86 KVM 是 **HostDriven backend**：`Unit` + `ExecutionBackend`，
-  不伪造 `CpuExec`（CPU-BACKEND-X1）。
+  不伪造 TCG `MttcgHart`（CPU-BACKEND-X1）。
 - 时钟是 **KvmHost observed**；`replayable = false`（A6-TL1/RP1）。
 - `ExecutionBackend::exec(budget_ns)` 给 vCPU/vCPUs host 时间片；
   scheduler 按 ns budget 调用；KVM 内部可累积 slice（实现细节）。
@@ -165,7 +164,7 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 - x86 root complex 的 slot/BDF/INTx/MMIO window 固定；
 - endpoint child domain 生命周期由 container 拥有；guest 只能感知、
-  不能操作物理 hotplug；未来由 monitor 操作。
+  不能操作物理 hotplug；物理操作由平台 control-plane（dev 命令）发起。
 
 ### evidence
 
@@ -177,20 +176,13 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 - DPU endpoint 是设备类组件，适用 A7 的 device ABI；
 - CPU / exec 动态 ABI 仍然不做。
 
-## 9. 未定项（实现时再定）
+## 9. 后续扩展
 
-- `BootDesc` / `DomainDesc.boot` 的 x86 精确字段（image union、
-  mode/entry、firmware/OVMF）；
-- v1 支持的 boot family 范围（flat real16/protected32/long64、
-  bzImage、OVMF）与各自校验；
-- ACPI 表生成（MADT/IOAPIC/PCI `_PRT`/e820/fw_cfg）；
-- guest memory target 的精确接口（HostMemory / DmaPort 绑定）；
-- GSI 分配策略与 KVM routing 配置方式；
-- slice 大小 / budget 累积策略；
-- `harts` → vCPU 的 BSP/AP 细节；
-- RISC-V KVM adapter 的时间点（沿用同一 HostDriven 契约）；
-- machine core 内建设备的 list/evidence 表示；
-- DC-1 迁移的分阶段拆分。
+- RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
+- x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
+- machine core 内建设备与更多 legacy x86 设备的按需扩展、以及它们在
+  list/evidence 中的更细粒度暴露；
+- x86 KVM 的更多 ACPI/boot family 变体与错误恢复细节。
 
 ## 10. 决策索引
 

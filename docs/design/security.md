@@ -1,10 +1,9 @@
 # Security 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策 · 2026-12-15
 >
-> 本文是平台安全（world / 内存保护 / 设备隔离）的**决策记录**，不是实现
-> 方案。initiator context 的精确 API、validator 规则、GIC security 声明
-> 形状等留到实现时再定。
+> 本文是平台安全（world / 内存保护 / 设备隔离）的**决策与契约记录**；
+> 具体实现接口以 core/component crate 为准。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/interrupt.md`、
 > `docs/design/evidence.md`、`docs/architecture/domain-execution-boundary-contract.md`、
@@ -172,7 +171,8 @@ validator：
 - 安全配置（world 声明、memory attrs、boundary/stream world）进入
   manifest / evidence digest；
 - Root initiator 声明可见；
-- error injection 以后接入同一 violation 面；
+- 错误注入由 core `ErrorInjector`/`TestErrorInjector` 接口与 test double
+  接入同一 violation 面（不是完整硬件模型）；
 - deterministic scope 的 canonical 事件可 replay；host-driven/observed
   不承诺。
 
@@ -219,18 +219,17 @@ validator：
 - dev/user audience 分离（控制面 SEC1）；
 - 安全配置修改是 dev 操作；guest 不能改 world/memory attrs。
 
-## 10. 未定项（实现时再定）
+## 10. 后续扩展
 
-- initiator context 的精确 API（新增参数 vs `Initiator` struct）；
-- per-hart world 契约在 `CpuContainer`/`Unit` 的落点；
-- validator 的具体规则与告警级别；
+- initiator/world context 的扩展 API（更多 CPU/DMA/设备路径）；
+- per-hart world 契约在 CPU 组件与 `Unit` 生命周期中的细化落点；
+- validator 安全规则与告警级别细化；
 - GIC security state/secure timer 的 descriptor 形状；
 - TZASC/TZPC/firewall 的 manifest 表达；
 - secure memory region 的 manifest 声明位置；
-- world switch 的事件分类（canonical vs observed）；
+- world switch 的硬件模型与事件分类（canonical vs observed）；
 - RISC-V H 扩展下的 world 派生细节；
 - TrustZone 快照/迁移状态；
-- error injection 接口；
 - 安全覆盖矩阵的细化。
 
 ## 11. 决策索引

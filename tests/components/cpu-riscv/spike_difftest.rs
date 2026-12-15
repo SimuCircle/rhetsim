@@ -30,7 +30,7 @@ const SPIKE_TIMEOUT_SECS: u64 = 60;
 const DEFAULT_ISA: &str = "rv64gc_zba_zbb_zbc_zbs_svnapot_smrnmi_zicclsm";
 
 /// Frozen baseline for the pinned Spike and riscv-tests refs. Update this
-/// together with the pin and docs/memory/spike-difftest.md.
+/// together with the pin and rhetsim-dev-platform:docs/memory/spike-difftest.md.
 const BASELINE_TESTS: usize = 171;
 const BASELINE_RAN: usize = 167;
 const BASELINE_SKIPPED: usize = 4;

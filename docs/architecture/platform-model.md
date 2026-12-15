@@ -192,7 +192,7 @@ CLI 侧的落地方案见 `docs/design/cli-ux.md`：audience/help、`--version`/
 | 运行时组件库做成"应用商店" | 本地安装可早做；注册表、签名、授权、分发是多年工程 |
 | 多实例 daemon / Web 控制台 / GUI | 外层，以后再做；v1 单实例 QEMU 式足够 |
 | AI agent API / MCP | 等控制 API 稳定、证据 JSON 定型后再做 |
-| C ABI 长期维护 | 等外部作者出现再承诺；先做静态插件 |
+| C ABI 长期维护 | 动态插件 ABI v1 已提供外部作者入口（见 `component-kit-abi.md`）；长期兼容承诺与 v2 扩展按外部作者反馈演进 |
 
 **最大风险不是技术，是生态冷启动**：IP 化的价值取决于有人写 IP，而写
 IP 的前提是平台已经有用户。只能靠参考 IP + demo 场景 + 外部作者 trial

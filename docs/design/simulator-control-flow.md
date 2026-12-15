@@ -165,7 +165,7 @@ CI/门禁包含相应的 grep 与来源等价检查（脚本在 dev-platform）�
 5. `rhetsim-exec-*`：不建；per-arch adapter 在 CPU 组件（LAYER-REMOVED）。
 
 实现细节（JSON-lines、`scenario.toml` schema、x86 boot family 范围等）见
-各自决策文档的“未定项”。
+各自决策文档的“后续扩展”。
 
 ## 8. 非目标
 

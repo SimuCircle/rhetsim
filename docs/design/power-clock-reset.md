@@ -1,9 +1,9 @@
 # Power / Clock / Reset 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策 · 2026-12-15
 >
-> 本文是 Power/Clock/Reset 子系统的**决策记录**，不是实现方案。
-> PowerManager/Reset 的具体实现、CPU WFI 细节、event 分类留到实现时再定。
+> 本文是 Power/Clock/Reset 子系统的**决策与契约记录**；具体状态机实现见
+> `rhetsim-component` 的 PowerManager/scope 实现。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/hotplug.md`、
 > `docs/design/evidence.md`、`docs/architecture/domain-execution-boundary-contract.md`、
@@ -160,7 +160,8 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
 ### CPU / time
 
 - CPU WFI 是域内行为；
-- `TimeSource` 只给 ticks；`CpuExec::next_deadline` per-hart；
+- `TimeSource` 只给 ticks；per-hart wake/deadline 由 CPU 组件与
+  `MttcgHart::wake_deadline` 提供；
 - timer component 拥有 frequency。
 
 ### evidence / control plane
@@ -175,17 +176,15 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
 - HostDriven/KvmHost 时钟是 observed；
 - KVM 内部电源/中断不在本模型。
 
-## 10. 未定项（实现时再定）
+## 10. 后续扩展
 
-- power grants 的细节/validator/环检测；
-- unit `set_power` 的具体语义；
-- CPU WFI/sleep 与 domain suspend 的交互；
+- CPU WFI/sleep 与 domain suspend 的交互细节；
 - platform reboot 控制命令（`system_reset`/QMP）的形态；
-- power/reset/wake canonical event 分类；
-- Power/Reset 总线描述的 validator 规则；
-- PMIC/reset controller 组件；
-- clock gating/动态变频（跟 timing model）；
-- Suspend 期间 timer pending 的 per-arch 细节。
+- PMIC/reset controller 组件与 Power/Reset 总线的进一步语义；
+- clock gating/动态变频（跟随 timing model）；
+- Suspend 期间 timer pending 的 per-arch 细节；
+- GPIO/PMIC/RTC/timer 等 wake source 的完整模型（当前声明/test double）；
+- `unit set_power` 与 domain 电源状态联动的更细事件/错误语义。
 
 ## 11. 决策索引
 

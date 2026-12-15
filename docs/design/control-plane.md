@@ -1,10 +1,9 @@
 # Monitor / Control Plane 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策与 v1 契约 · 2026-12-15
 >
-> 本文是 Monitor / Control Plane 的**决策记录**，不是实现方案。
-> JSON-lines schema、`Ctrl-a c` 多路复用、`scenario.toml` schema、
-> evidence 字段留到实现时再定。
+> 本文是 Monitor / Control Plane 的**决策与契约记录**；命令/事件与
+> evidence 字段与对应子系统契约保持一致。
 >
 > 讨论中的单字母简称（P1/S1/L1/...）在本文统一加 `CP-` 前缀，避免与
 > 其他文档的 ID 冲突。
@@ -73,8 +72,7 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 
 基础用户/开发者 monitor 命令集由
 [`../architecture/platform-model.md`](../architecture/platform-model.md) §3
-定义；本文只记录运行时语义与 v1 子集。补充的 IP/component 管理命令
-（A7.2/A7.3a 实现）：
+定义；本文只记录运行时语义与 v1 子集。补充的 IP/component 管理命令：
 
 - **dev**：`ip list|install|remove|load|unload`、`component add|del`。
 
@@ -89,10 +87,10 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 v1 子集：
 
 - 用户 monitor：上面的 user 命令；
-- dev：`slot` 家族（随 H1 落地）+ 少量只读命令
-  （`domain tree`/`registry`/`irq list`）；
-- `ip/component/bus/trace/timeline/check/metrics/conformance` 留 v2；
-- `component add|del` 先不用，避免和 `slot` 语义重叠。
+- dev：`slot` 家族、`ip list|install|remove|load|unload`、`component add|del`
+  以及少量只读命令（`domain tree`/`registry`/`irq list`）；
+- `bus`/`trace`/`timeline`/`check`/`metrics`/`conformance`/`schema`
+  等扩展命令按需继续补齐。
 
 ## 6. 前端与传输（CP-F1）
 
@@ -182,14 +180,14 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 
 ## 13. v1 / v2 / v3 范围（CP-PH1）
 
-- **v1**：命令引擎 + Session + 用户 monitor（stdio）+
-  run/stop/shutdown + status/list/console/evidence/logs/help +
-  run dir/最小 evidence + quick/manifest；scenario source 骨架。
-- **v1 dev（可选）**：`slot` 家族随 H1；`domain tree`/`registry`/
-  `irq list` 只读调试命令。
-- **v2**：完整 dev monitor（ip/component/bus/irq/trace/timeline/check/
-  metrics/conformance/schema）+ 动态 add + A6 证据。
-- **v3**：Component Kit ABI / C ABI、多实例、Web、QMP 兼容子集。
+- **v1**：命令引擎 + Session + 用户 monitor（stdio）+ 开发者 monitor
+  （unix）+ run/stop/shutdown + status/list/console/evidence/logs/help +
+  run dir/evidence + quick/manifest/scenario source + slot/ip/component
+  dev 命令 + JSON-lines 事件流 + 本地 QMP 兼容前端 + 命令补全。
+- **v1 只读调试**：`domain tree`/`registry`/`irq list`。
+- **v2/后续**：更多 dev monitor 查询/分析命令（bus/trace/timeline/check/
+  metrics/conformance/schema 等）与扩展拓扑能力。
+- **v3**：多实例、Web、远程认证。
 
 ## 14. 命令准入矩阵（CP-A1）
 
@@ -245,16 +243,14 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - CLI 的 help/version/发现/退出码与 monitor 前端体验见
   `docs/design/cli-ux.md`；monitor 语义以本文为准。
 
-## 17. 未定项（实现时再定）
+## 17. 后续扩展
 
-- JSON-lines command/event schema；
-- `Ctrl-a c` 与 console 多路复用细节；
-- `scenario.toml` schema（v2）；
-- evidence/日志字段对齐细节；
-- QMP 子集事件映射细节；
-- 多实例/Web/远程认证（v3）；
-- 命令补全/help 的具体渲染：见 `docs/design/cli-ux.md` CLI-UX-AUD；
-- `apply_at` timed command 的边界语义。
+- `scenario.toml` schema 扩展（v2）；
+- `apply_at` timed command 的边界语义；
+- 更多 dev monitor 查询/分析命令（bus/trace/timeline/check/metrics/
+  conformance/schema 等）；
+- 完整 QMP 兼容扩展（当前为本地 unix 兼容前端）；
+- 多实例、Web 与远程认证（v3）。
 
 ## 18. 决策索引
 
@@ -264,13 +260,13 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 | CP-S1 | `Session` 拥有 platform/runtime/hotplug/queue/evidence/生命周期 |
 | CP-L1 | 单线程 Session + 命令队列，step 边界原子应用 |
 | CP-C1 | typed command registry + audience；text/JSON renderer |
-| CP-CMD1 | user 命令 + dev `slot` 家族；`ip/component/...` 留 v2 |
+| CP-CMD1 | user 命令 + dev `slot` 家族、`ip`/`component` 管理命令；其余查询命令按需扩展 |
 | CP-F1 | stdio 用户 monitor + unix dev monitor；共享 registry |
 | CP-SD1 | graceful shutdown；stop 冻结；timeout/force/evidence；幂等 |
 | CP-SC1 | scenario 是 Manifest source；schema 在模拟器，数据在 dev-platform |
 | CP-H1 | mutating slot 异步；Accepted/Denied + request_id；事件推送 |
 | CP-E1 | typed SessionEvent + 边界广播 + canonical timeline |
-| CP-Q1 | QMP 兼容前端，子集，v1 不接线 |
+| CP-Q1 | QMP 兼容前端，本地 unix 子集已接入；完整协议扩展后续 |
 | CP-RD1 | 产品 Session 独立 run dir，默认 `./rhetsim-runs/<id>/` |
 | CP-PH1 | v1/v2/v3 范围 |
 | CP-A1 | 显式命令准入矩阵；状态/幂等/Abort |

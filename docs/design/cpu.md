@@ -1,9 +1,9 @@
 # CPU 设计决策
 
-> 状态：讨论定稿 · 2026-12-10
+> 状态：设计决策 · 2026-12-10
 >
-> 本文是**决策记录**，不是实现方案。方法签名、寄存器字段、snapshot 格式、
-> 具体 crate 落点留到实现/分层时再定。
+> 本文是 CPU 模型与执行契约的**设计决策记录**；具体 trait 签名以
+> `rhetsim-core`/`rhetsim-component` 及各 CPU 组件为准。
 >
 > 相关文档：`docs/design/hotplug.md`、`docs/design/simulator-control-flow.md`、
 > `docs/architecture/domain-execution-boundary-contract.md`、`docs/architecture/ip-model.md`、
@@ -23,16 +23,16 @@
 ### 2.1 ISA 与 crate
 
 - 四个 ISA family：`riscv`、`arm`、`aarch64`、`x86`。
-- 每个 ISA 一个 CPU class：`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`、
-  `rhetsim-cpu-aarch64`、`rhetsim-cpu-x86`。
-- ISA 前端：`rhetsim-riscv-isa` 以及 arm/aarch64 的前端；
-  `rhetsim-tcg` 放公共 IR/优化/codegen。
-- host backend 按 host 架构区分（x86/ARM/RISC-V host）。
+- 当前 CPU class：`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`、
+  `rhetsim-cpu-x86`；`rhetsim-cpu-aarch64` 为预留的独立 class
+  （AArch64 profile 查询在 `rhetsim-cpu-profile` 中已预留）。
+- ISA 前端随 CPU 组件（RISC-V/ARM 的 decode/fp/jit）；generic profile
+  在 `foundation/rhetsim-cpu-profile`；`rhetsim-tcg` 放公共 IR/优化/codegen
+  与 host backend（x86_64/aarch64）。
 
 ### 2.2 container 与 hart
 
-- **CPU container 是 Unit**；hart 是 container 的内部 child，通过
-  `CpuContainer::harts_mut()` 和 `Unit::sub_units()` 暴露。
+- **CPU container 是 Unit**；hart 是 container 的内部状态。
 - hart **不单独注册**到 UnitRegistry；UnitId `cpu0.hart0` 保留给
   trace/debug/evidence。container 是唯一强引用。
 - 同一 container 内的 hart **同构**（同 ISA/CPU type/MMU/PMP/cache）；
@@ -41,8 +41,8 @@
   threads、`cpu-map`）归 SoC/平台层。
 - MMU/PMP/cache 是 CPU 内部 sub-unit，保留层次 UnitId；CPU container
   不是 Composite Component（没有 child Domain/Boundary）。
-- 公共契约 `CpuExec` / `IrqLineSet` / `TimeSource` 放 core，
-  `rhetsim-component` re-export。
+- 公共执行/中断/时间契约（`ExecutionBackend`、`MttcgHart`、`IrqLineSource`、
+  `TimeSource` 等）放 core，`rhetsim-component` re-export。
 
 ### 2.3 Hart ID
 
@@ -146,17 +146,19 @@ harts = 1
 
 ## 4. 执行契约
 
-### 4.1 CpuExec / CpuContainer
+### 4.1 CPU 执行契约（Unit / ExecutionBackend / MttcgHart）
 
-- **`CpuExec` 是 per-hart**：`exec(budget) -> ExecResult`、`state()`、
-  `next_deadline()`、单 hart `reset()`。
-- **`CpuContainer` 是 container 级**：realize/bind（MemBus、initiator、
-  IRQ line）、`harts_mut()`、整容器 reset/snapshot、shared cache。
-- scope 的 execution backend 负责调度；backend 只看到 `CpuExec`，
-  不拥有调度策略以外的 ISA 语义。
-- backend 通过 `harts_mut() -> &mut [Hart]` 借走 harts；deterministic
-  顺序跑，MTTCG 用 `thread::scope` 拆不相交的 `&mut Hart`；没有
-  per-hart 锁。
+- CPU container 以 `Unit` + `ExecutionBackend` 实现：`ExecutionBackend::exec(budget_ns)`
+  在预算内推进；container 内部管理多个 hart 的状态、reset、snapshot 与
+  MMU/PMP/cache/TLB。
+- per-hart 的执行语义（预算耗尽、WFI、halt、fatal fault 时返回；trap/
+  interrupt 在 CPU 内部处理）由 CPU 组件实现，执行后端不拥有调度策略以外的
+  ISA 语义。
+- MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
+  per-hart 锁；deterministic scope 按 quantum 顺序执行。
+- 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
+  语义由 `ExecutionBackend`、`MttcgHart`、`CpuProfileDesc` 与 CPU 组件内部
+  实现承载。
 
 ### 4.2 ExecResult
 
@@ -190,27 +192,29 @@ HartState  = Running | Wfi | Halted
 ### 4.4 中断与时间
 
 - CPU class 声明输入线（name、kind、可选 role 元数据）和稳定的
-  `LineId`；`CpuContainer::bind_irq(hart, LineId,
-  Arc<dyn IrqLineSource>)`；manifest/IRQ bus 按名字或 LineId 接线。
+  `LineId`；manifest/IRQ bus 按名字或 LineId 接线，绑定由 CPU 组件在
+  realize 时完成。
 - `IrqLineSource` 是 polled level；edge 线由 source/controller latch。
 - `TimeSource { fn time(&self) -> u64 }` 只给 ticks；frequency/ns
   换算归 timer component。
-- `CpuExec::next_deadline()` 返回 per-hart timer deadline；全部 WFI 时
-  backend 跳到最小 deadline，设置 timer IRQ，再 exec。
+- CPU 组件向调度提供 per-hart timer deadline（`MttcgHart::wake_deadline`
+  等）；全部 WFI 时 backend 跳到最小 deadline，设置 timer IRQ，再 exec。
 
 ### 4.5 执行后端
 
-- `CpuExec`（retired-step，CPU）与 `ExecutionBackend`（ns budget，
-  NPU/DMA/DPU）**并存**；scope backend 在同一个时间窗口协调两者。
+- CPU 组件实现 `Unit` + `ExecutionBackend`（scope 内按 budget 推进），
+  NPU/DMA/DPU 等可执行单元使用同一执行接口；scope backend 在同一个时间
+  窗口协调它们。
 - **固定虚拟 quantum**：CPU harts 每轮拿 step budget，时间按 quantum
   前进，设备引擎拿等价 ns budget；全 WFI 跳到 deadline。
 - domain 的 `execution` binding 选 scope kind；CPU class 声明支持的
   backend；validator 拒绝不兼容组合。
 - **TCG 与 host-driven 在执行层分开**：
-  - TCG：`CpuContainer`/`CpuExec`，deterministic/free-running；
-  - KVM：host-driven CPU（`Unit` + `ExecutionBackend`/`HostCpu`），
-    HostDriven backend，per-arch KVM adapter；
-  - 不给 KVM 伪造 `CpuExec`。
+  - TCG：CPU 组件 + `ExecutionBackend`，deterministic scope 顺序推进，
+    free-running scope 通过 `MttcgHart`/`MttcgPlatform` 并行；
+  - KVM：host-driven CPU（`Unit` + `ExecutionBackend`），HostDriven
+    backend，per-arch KVM adapter；
+  - KVM 以 HostDriven scope 运行，不伪装成 TCG `MttcgHart`。
 - **一个 ISA 一个 class、多 backend**：`rhetsim-cpu-riscv` 同时支持
   TCG 和 KVM；factory 按 execution binding 选实现；TCG 用
   `cpu_type`，KVM 用 host CPU。
@@ -221,7 +225,8 @@ HartState  = Running | Wfi | Halted
 ### 4.6 生命周期
 
 - reset/snapshot/unrealize 在 **container 级**：覆盖所有 hart +
-  shared cache/TLB/LL-SC reservation；`CpuExec` 不做序列化。
+  shared cache/TLB/LL-SC reservation；序列化由 container/`ExecutionBackend`
+  的 save/load 状态接口承担，`MttcgHart` 不做序列化。
 - reset：所有 hart 回架构 reset state，invalidate shared cache/TLB，
   清 LL/SC reservation。
 - snapshot：per-hart 寄存器/CSR/PC/MMU/PMP/timer 状态 + shared cache。
@@ -234,23 +239,20 @@ HartState  = Running | Wfi | Halted
 - v1：**trace + 基础 per-hart debug**。
 - trace：per-hart `TraceSink`，TCG 发 TB/instruction/IRQ/MMIO/trap
   事件，事件带 `cpu0.hart0` 的 UnitId。
-- debug：per-hart `CpuDebug`（`read_reg`、`write_reg`、`pc`、
-  `set_pc`、`single_step`、`insert_breakpoint`、`remove_breakpoint`）；
-  `ExecResult` 增加 `debug: Option<DebugStop>`；命中后 v1
-  stop-the-scope。
+- debug：`DebugBackend`（`read_reg`、`write_reg`、`pc`、
+  `insert_breakpoint`、`remove_breakpoint`、`single_step` → `StepResult`）
+  是 core 提供的调试契约；per-hart 调试状态与断点命中后 stop-the-scope
+  的调度语义由 CPU 组件/scope 协作实现。
 - GDB remote stub、watchpoint、TCG plugin 以后再加；参考 QEMU 的
   CPUClass / gdbstub / TCG hook 分层，不照搬实现。
 
-## 6. 未定项（实现时再定）
+## 6. 后续扩展
 
-- `CpuExec` / `CpuContainer` / `CpuDebug` 的精确方法签名；
-- snapshot 格式；
-- TCG host backend（x86/ARM/RISC-V host）的落点：见 §7 CPU-MOD-H；
-- x86 KVM / RISC-V KVM adapter；
+- snapshot 格式与跨版本兼容细节；
+- x86 KVM / RISC-V KVM adapter 的更多设备/中断能力；
 - 中断采样点（per-arch）；
-- GDB stub / watchpoint / TCG plugin；
-- CPU 相关 crate 的最终落点（分层问题）：见 §7 CPU-MOD-P/C；
-- timing/CPI/cache coherence 模型。
+- `DebugBackend` 的 CPU 实现完善、GDB stub / watchpoint / TCG plugin；
+- timing / CPI / cache coherence 模型。
 
 ## 7. CPU 模块化设计（CPU-MOD）
 
@@ -258,14 +260,14 @@ HartState  = Running | Wfi | Halted
 > 三条轴可以独立开发、独立验证，互不阻塞。
 >
 > 边界：这是编译期模块化，不是动态 CPU 插件；CPU 执行契约仍是
-> `CpuExec`/`ExecutionBackend` trait，不做 dlopen/C ABI。
+> `ExecutionBackend`/`MttcgHart` trait，不做 dlopen/C ABI。
 
 ### 7.1 三条轴与模块边界
 
 | 轴 | 模块 | 稳定接口 |
 |---|---|---|
-| CPU type | `rhetsim-cpu-profile` profile + CPU 组件内的扩展实现 | `CpuProfileDesc`、`CpuExec` |
-| guest ISA | 新 CPU 组件（decode → Cranelift IR）+ profile 模块 + 该 ISA 的 boot/DTB 模块 | `TcgFrontend`、`CpuExec`、`MttcgHart` |
+| CPU type | `rhetsim-cpu-profile` profile + CPU 组件内的扩展实现 | `CpuProfileDesc`、`Unit` |
+| guest ISA | 新 CPU 组件（decode → Cranelift IR）+ profile 模块 + 该 ISA 的 boot/DTB 模块 | `TcgFrontend`、`ExecutionBackend`、`MttcgHart` |
 | 宿主 ISA | `rhetsim-tcg` 的 `TcgHostBackend` 实现 | `TcgHostBackend`、Cranelift IR |
 
 理想分层：guest 前端只做“guest 指令 → Cranelift IR”，宿主后端只做
@@ -316,7 +318,7 @@ HartState  = Running | Wfi | Halted
 | CPU-CFG-TIME | `timebase_frequency` 归 timer component |
 | CPU-CFG-INHERIT | `harts` 必填；`cpu_type` 可从 SoC 继承 |
 | CPU-CFG-MIGRATE | 只支持 container schema；per-CPU unit 删除 |
-| CPU-EXEC-E1 | `CpuExec` per-hart；scope backend 调度 |
+| CPU-EXEC-E1 | CPU container 管理 per-hart 状态；`ExecutionBackend`/scope backend 调度 |
 | CPU-EXEC-S1 | trap 内部处理；exec 在预算/WFI/halt/fatal 返回 |
 | CPU-EXEC-R1 | `ExecResult { retired, state, fault? }`；PoweredOff 归 domain |
 | CPU-MEM-M1 | 直接 MemBus + per-hart initiator；MMU/PMP 在 CPU 内 |
@@ -327,9 +329,9 @@ HartState  = Running | Wfi | Halted
 | CPU-IRQ-L1 | class 稳定 LineId + 名字；role 只是元数据 |
 | CPU-IRQ-I1 | per-hart `bind_irq`；polled level source |
 | CPU-TIME-T1 | TimeSource 只给 ticks；next_deadline per-hart |
-| CPU-BACKEND-R1 | CpuExec 与 ExecutionBackend 并存 |
+| CPU-BACKEND-R1 | CPU 组件与设备单元共用 `ExecutionBackend`；MTTCG 使用 `MttcgHart` |
 | CPU-BACKEND-B1 | execution binding 选 backend；class 声明兼容性 |
-| CPU-BACKEND-X1 | TCG 与 host-driven 执行层分开；KVM 不伪装 CpuExec |
+| CPU-BACKEND-X1 | TCG 与 host-driven 执行层分开；KVM 不伪装成 TCG `MttcgHart` |
 | CPU-BACKEND-K1 | 一个 ISA 一个 class、多 backend；RISC-V 支持 TCG/KVM |
 | CPU-BACKEND-H1 | backend 不可用显式报错；`auto` 显式且记录 |
 | CPU-QUANTUM-Q1 | 固定 quantum；CPU step budget + 设备 ns budget |

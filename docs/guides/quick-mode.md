@@ -126,9 +126,8 @@ from the monitor when one is attached.
 
 `rhetsim-test` is built from `tools/rhetsim-test` and shares the same frontend
 library and option table as `rhetsim-cli`; it is not part of the SDK release
-assets. Existing test flags remain accepted by `rhetsim-cli` during P1 so
-platform scripts can migrate later. The test binary adds test-only options and
-deterministic reports:
+assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim-cli`
+rejects them. The test binary provides deterministic reports:
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \

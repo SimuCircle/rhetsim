@@ -60,8 +60,9 @@ rhetsim -machine virt -cpu rv64imac -m 128M -smp 2 \
 ### 2.3 开发/检查路径：固定子命令
 
 ```bash
-rhetsim machines                  # machine/provider、别名、默认 CPU
-rhetsim units [--json --schema]   # 组件 class、模型、配置 schema
+rhetsim --list-machines           # machine/provider、别名、默认 CPU
+rhetsim --list-units [--json] [--schema] # 组件 class、模型、配置 schema
+rhetsim --print-models            # 组件支持的模型族与保证
 rhetsim inspect <manifest>        # 域/总线/边界/电源/启动计划
 rhetsim validate <manifest>       # 只校验
 rhetsim conformance <crate>       # 组件 conformance

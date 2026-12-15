@@ -292,8 +292,8 @@ x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
 **测试前端（`rhetsim-test`）**
 
 `rhetsim-test` 二进制（`tools/rhetsim-test`）与 `rhetsim-cli` 共用同一个
-frontend 库和选项表，不进入 SDK release 资产。P1 阶段现有测试 flag 仍由
-`rhetsim-cli` 接受。
+frontend 库和选项表，不进入 SDK release 资产。测试专用选项只在
+`rhetsim-test` 暴露，`rhetsim-cli` 会拒绝。
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \

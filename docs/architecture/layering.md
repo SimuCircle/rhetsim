@@ -65,8 +65,7 @@ tests/       -> 所有层
 
 ```text
 foundation/
-├── rhetsim-core/                 # Unit/MemBus/IRQ/Boundary/CpuExec/
-│                                 # ExecutionBackend/TimeSource 契约
+├── rhetsim-core/                 # Unit/MemBus/IRQ/Boundary/ExecutionBackend/TimeSource 契约
 ├── rhetsim-component/            # ComponentClass/registry/context/
 │                                 # lifecycle/scope/power/boundary 契约
 ├── rhetsim-component-macros/     # ComponentConfig/register_component 派生
@@ -114,11 +113,10 @@ simulator/
 
 - `rhetsim-runtime` 只做**通用执行引擎**：scheduler、deterministic /
   MTTCG backend、BootSequencer、clock/time 协调。
-- 正常依赖只有 foundation；per-arch adapter（`CpuExec`/`MttcgHart` 的
-  实现）在各自 CPU 组件里。
-- `CpuExec` / `MttcgHart` / `ExecutionBackend` 等 trait 必须在
-  foundation（core/component），不能在 runtime；否则 CPU 组件会反向依赖
-  simulator。
+- 正常依赖只有 foundation；per-arch adapter（`ExecutionBackend`/`MttcgHart`
+  的实现）在各自 CPU 组件里。
+- `ExecutionBackend` / `MttcgHart` 等 trait 必须在 foundation（core/
+  component），不能在 runtime；否则 CPU 组件会反向依赖 simulator。
 
 ### 4.3 hotplug
 
@@ -256,7 +254,7 @@ tests/
   - CLI 二进制定位：`support::cli_bin()` / `support::test_bin()`；详见 `tests/README.md`。
 - 平台脚本映射与测试布局背景见 dev-platform `rhetsim-dev-platform:docs/memory/test-layout.md`。
 
-## 8. 未定项
+## 8. 后续扩展
 
 - `rhetsim-realizer` 的抽取时机与边界；
 - `rhetsim-cpu-profile` 的 `platforms/` TOML override（future）；
@@ -277,4 +275,4 @@ tests/
 | LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
 | LAYER-FIXTURES | tests/fixtures（conformance、mock_cpu、plugin-timer）横切 |
 | LAYER-REMOVED | exec-* 不建；platform→realizer(future)；cpu-mock/component-test→tests/fixtures |
-| LAYER-OPEN | 第 8 节未定项 |
+| LAYER-OPEN | 第 8 节后续扩展 |

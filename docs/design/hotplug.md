@@ -1,9 +1,9 @@
 # 热插拔设计决策（H1 / H2）
 
-> 状态：讨论定稿 · 2026-12-10
+> 状态：设计决策 · 2026-12-10
 >
-> 本文是**决策记录**，不是实现方案。只记录已定语义、未定项和验收轮廓；
-> 寄存器位、字段名、DTB 细节、evidence schema 留到实现时再定。
+> 本文是**决策记录**，记录已定语义、边界与验收轮廓；寄存器/字段/
+> evidence 细节分别落入对应子系统契约。
 >
 > 相关文档：`docs/design/simulator-control-flow.md`、
 > `docs/architecture/domain-execution-boundary-contract.md`、
@@ -19,9 +19,8 @@
 - **平台控制**：物理 plug/unplug 的发起权归平台。guest 可以**感知**，
   不能**操作**物理 presence；guest 对 slot power/attention 的写是
   mediated request，由 port model 翻译，平台可 accept/deny。
-- **monitor 是未来控制面**：monitor、scenario、CLI、测试 harness 共用
-  同一个 control-plane API；当前可以不实现 monitor，但 API 和事件模型按
-  “未来有 monitor”设计。
+- **monitor 共享控制面**：monitor、scenario、CLI 与测试 harness 共用
+  同一个 control-plane API，slot 操作进入同一套命令/事件模型。
 - **H1 验收目标**：virtio-pci（E1）；最小 test endpoint 作为 lifecycle
   单测 fixture（E2）。
 
@@ -255,19 +254,32 @@ quiesce guest 可见的 PCIe function
   `power == On && execution == Running`；root 初始 Off/Held + 非空序列
   必须有 `Release { root }`；已 Running 时 `Release` 是 no-op。
 
-## 8. 未定项（实现时再定）
+## 8. 已定实现边界与后续项
 
-- Slot Capabilities / Control / Status 的具体 bit 子集；
-- DTB root port / `interrupt-map` 的细节；
-- MSI / MSI-X（H1 之后）；
-- attention 的 graceful 路径（H1 先做 status/indicator 位）；
-- `QuiesceStatus` / timeout 的具体语义与单位；
-- ready 寄存器的编码/宽度、轮询 vs 事件、ready 失败的 evidence 分类、
-  boundary 创建/销毁时机、boot sequence step 顺序 validator；
-- evidence / timeline 字段、monitor 命令语法；
-- **service/contracts 放哪个 crate**（分层问题，不是实现细节）；
-- snapshot 是否纳入；
-- H1 验收测试矩阵的细化。
+已定语义（与决策索引及对应子系统契约一致）：
+
+- Slot Capabilities/Control/Status 使用标准 PCIe hotplug bit 子集；guest
+  写 Slot Control 只产生 mediated request，平台在 step 边界处理；
+- DTB 描述 root port 与 `interrupt-map`；slot 使用固定 BDF/INTx/MMIO
+  window，root-port hotplug INTx 与 endpoint INTx 使用独立 PLIC source；
+- `QuiesceStatus` 为 `Ready`/`Pending`/`Busy`；`quiesce_timeout_steps` 与
+  `force` 语义、失败回滚和 slot 状态机由 `rhetsim-hotplug` 承担；
+- ready gate 使用平台控制 Channel 寄存器，按 domain 提供 level +
+  generation latch；manifest/validator 校验 ready 条件与 boot sequence 的
+  `WaitReady`/`Release` 顺序；
+- monitor/slot 命令与事件、evidence/timeline 字段由
+  [`control-plane.md`](control-plane.md) 与 [`evidence.md`](evidence.md)
+  定义；
+- service/contracts 落在 `rhetsim-hotplug` 与 foundation 的契约类型中；
+  H1 验收由测试/门禁覆盖。
+
+后续/开放项：
+
+- H2 域级热插拔保留本文设计，当前不承诺完整验收；
+- H1 guest notification 以 INTx 路径验证；完整 MSI/MSI-X guest 路径和
+  attention 的 OS graceful 流程留后续；
+- snapshot 是否纳入 hotplug 状态；
+- H2 的更多故障/超时与恢复细节。
 
 ## 9. 验收轮廓
 

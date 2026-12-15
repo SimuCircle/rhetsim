@@ -1,8 +1,8 @@
 # Memory / DMA / IOMMU 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策 · 2026-12-15
 >
-> 本文是 Memory / DMA / IOMMU 的**决策记录**，不是实现方案。
+> 本文是 Memory / DMA / IOMMU 的**决策与契约记录**。
 > 完整 SMMUv3、async DMA、QoS/NoC、cache coherence 等留到实现或后续
 > 阶段。
 >
@@ -132,7 +132,7 @@ v1 functional fabric：
 - A6 `checker.json`/`timeline.jsonl`；平台违规进 checker，
   guest 架构 fault 进 trace。
 
-## 10. 未定项（实现时再定）
+## 10. 后续扩展
 
 - 完整 SMMUv3：stream table、CMDQ、stage-1/2 page walk、ATS/PRI、
   event queue；
@@ -140,9 +140,8 @@ v1 functional fabric：
 - QoS/NoC/仲裁/credit/backpressure；
 - cache coherence；
 - Realm memory；
-- memory region 声明与 alias validator 细节；
-- x86 guest memory target 的精确接口；
-- DMA error injection；
+- 更多地址空间/alias/内存区域属性表达；
+- DMA 硬件级 fault/error injection 与更细 checker 规则；
 - 性能计数与 timing model 的接口。
 
 ## 11. 决策索引

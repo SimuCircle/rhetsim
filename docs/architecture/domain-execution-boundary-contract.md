@@ -196,8 +196,11 @@ v1 允许的 kind（可增量扩展）：
 - `PcieFunction`：config/BAR/MSI-X/DMA/FLR。
 - `Channel`：MMIO/共享状态 + 双端 IRQ + 可选共享窗口。
 - `FabricPort`：多端口 Fabric 的单个端口；Fabric 本身是 Domain，每个端口一个 Boundary。
-- A7.3b 新增声明/接口 kind：`ExternalDomain`、`Cxl`、`Chiplet`（含
-  `COHERENCY` capability；运行时为声明/loopback test double）。
+- `TranslationDomain`（IOMMU/stream 翻译）、`IrqDomain`（IRQ/MSI remap）与
+  `SecurityDomain`（两侧 world 检查）；运行时为对应契约的
+  functional/test-double 实现。
+- 声明/接口 kind：`ExternalDomain`、`Cxl`、`Chiplet`（含 `COHERENCY`
+  capability；运行时为声明/loopback test double）。
 - 未来：`DebugRas`、`MemoryWindow`、`IrqLink`。
 
 新增 kind MUST NOT 改变 §2 的核心不变量；只添加 capability/协议。
@@ -220,7 +223,7 @@ Platform MUST：
 |---|---|---|---|
 | DC-1 x86+DPU | host / dpu.soc | HostDriven / Local | PcieFunction（Composite-owned） |
 | DC-2 ARM+SCP | ap / scp | HostDriven / FreeRunning | Channel + PowerControl（Platform-owned） |
-| DC-3 CXL | host / cxl.mem / cxl.device | HostDriven / Local | Cxl（未来 kind） |
+| DC-3 CXL | host / cxl.mem / cxl.device / ext | HostDriven / Local | Cxl / ExternalDomain（声明 + loopback test double） |
 | EM-1 K230 | soc / little / big | Deterministic / Local | Channel（IPCM）、IrqRoute、PowerControl |
 | EM-2 MCU+NPU | mcu / soc | Deterministic / Passive | Channel、FabricPort、PowerControl |
 
@@ -246,8 +249,11 @@ Platform MUST：
 **不在 v1：**
 
 - 汽车 lockstep/safety island/deadline；
-- 动态二进制插件 ABI；
 - 多租户沙箱。
+
+动态二进制插件 ABI 不属于本契约的范围，由
+[`component-kit-abi.md`](component-kit-abi.md) 单独演进（同属可增量扩展，
+不改变 §2 的核心不变量）。
 
 ## 9. Conformance 要求
 

@@ -21,7 +21,7 @@ A6 的目标：把“验证与证据、可观测与调试”变成默认能力�
 
 ## 2. Evidence bundle（EV1）
 
-产品 Session 的 run dir（见控制面 P1）下：
+产品 Session 的 run dir（见 [`control-plane.md`](control-plane.md) §12）下：
 
 ```text
 <run-dir>/

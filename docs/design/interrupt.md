@@ -1,9 +1,9 @@
 # 中断 / MSI 设计决策
 
-> 状态：讨论定稿 · 2026-12-11
+> 状态：设计决策 · 2026-12-15
 >
-> 本文是中断子系统的**决策记录**，不是实现方案。GICv3/PLIC 的具体寄存器
-> 行为、MSI-X mask/PBA 细节、IRQ 事件分类留到实现时再定。
+> 本文是中断子系统的**决策与契约记录**；寄存器细节以对应中断控制器组件
+> 实现为准。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/hotplug.md`、
 > `docs/design/evidence.md`、`docs/architecture/domain-execution-boundary-contract.md`、
@@ -27,8 +27,8 @@ v1 的目标是 **functional 正确性 + 可校验路由**，不是完整 ITS/IM
 沿用 `docs/design/cpu.md`：
 
 - CPU class 声明输入线（name、kind、可选 role 元数据）和稳定的 `LineId`；
-- `CpuContainer::bind_irq(hart, LineId, Arc<dyn IrqLineSource>)`；
-- 每条线按 hart 绑定；
+- 每条输入线按 hart 绑定，由 CPU 组件在 realize 时解析/绑定
+  `Arc<dyn IrqLineSource>`；
 - CPU 在指令边界轮询 `IrqLineSource`（polled level）；
 - edge 线由 source/controller latch，CPU 不区分 edge/level；
 - manifest/IRQ bus 按名字或 LineId 接线。
@@ -147,16 +147,15 @@ MSI 后续。
 - remap fault / checker violation 进 `checker.json`；
 - 走 `docs/design/evidence.md` 的 EV1/CK1。
 
-## 9. 未定项（实现时再定）
+## 9. 后续扩展
 
-- GICv3 functional 的 distributor/redistributor/CPU interface 细节、affinity；
-- PLIC context/affinity、SMP claim、local view 细节；
-- MSI-X mask/PBA、MSI vs MSI-X 的细节；
-- AIA/ITS/vGIC/test double 的接口声明；
-- IRQ canonical 事件分类与 correlation id；
-- 中断优先级/抢占；
-- KVM 中断注入；
-- vGIC/vIRQ 后续设计。
+- 中断优先级/抢占模型；
+- RISC-V AIA（APLIC/IMSIC）与 ARM ITS/LPI/vGIC 的完整硬件模型（当前仅
+  声明/test double）；
+- vGIC/vIRQ 注入与后续虚拟中断设计；
+- GICv3/PLIC 更多寄存器、affinity/分组细节与 MSI-X mask/PBA 扩展（按需）；
+- HostDriven/KVM 路径中更多设备中断注入细节；
+- 中断延迟/时序保真与更细粒度的事件归因。
 
 ## 10. 决策索引
 

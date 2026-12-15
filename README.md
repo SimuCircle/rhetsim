@@ -306,7 +306,7 @@ Errors go to stderr with a `rhetsim-cli: error:` prefix.
 
 The `rhetsim-test` binary (`tools/rhetsim-test`) is built from the same shared
 frontend library and option table as `rhetsim-cli`; it is not part of the SDK
-release assets. Existing test flags stay accepted by `rhetsim-cli` in P1.
+release assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim-cli` rejects them.
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \
