@@ -25,6 +25,12 @@ pub const STATUS_IDLE: u32 = 0;
 pub const STATUS_BUSY: u32 = 1;
 pub const STATUS_DONE: u32 = 2;
 
+/// Upper bound on warp steps for one kernel launch.
+///
+/// The functional model executes a launch synchronously; this bounds runaway
+/// guest kernels instead of hanging the simulator thread forever.
+pub const MAX_KERNEL_STEPS: u64 = 1_000_000;
+
 pub const OP_NOP: u32 = 0;
 pub const OP_VECTOR_ADD: u32 = 1;
 pub const OP_VECTOR_MUL: u32 = 2;
@@ -153,6 +159,25 @@ impl GpgpuCtrl {
         self.timing
     }
 
+    /// Reset control registers, pending command, counters and completions.
+    pub fn reset(&self) {
+        self.pending.store(0, Ordering::Release);
+        self.status.store(STATUS_IDLE, Ordering::Release);
+        self.op.store(OP_NOP, Ordering::Release);
+        self.len.store(0, Ordering::Release);
+        self.src_a.store(0, Ordering::Release);
+        self.src_b.store(0, Ordering::Release);
+        self.dst.store(0, Ordering::Release);
+        self.kern_addr.store(0, Ordering::Release);
+        self.grid_dim.store(0, Ordering::Release);
+        self.block_dim.store(0, Ordering::Release);
+        self.kernels.store(0, Ordering::Release);
+        self.steps.store(0, Ordering::Release);
+        self.bytes.store(0, Ordering::Release);
+        self.last_duration_ns.store(0, Ordering::Release);
+        while self.queue.pop().is_some() {}
+    }
+
     pub fn process_command(&self) -> OmniResult<u64> {
         if !self.has_pending() {
             return Ok(0);
@@ -160,7 +185,13 @@ impl GpgpuCtrl {
 
         let request = self.pending_request();
         let id = self.queue.next_id();
-        let completion = self.execute(id, request)?;
+        let completion = match self.execute(id, request) {
+            Ok(completion) => completion,
+            Err(error) => {
+                self.pending.store(0, Ordering::Release);
+                return Err(error);
+            }
+        };
         self.pending.store(0, Ordering::Release);
         self.status.store(STATUS_DONE, Ordering::Release);
         Ok(completion.duration_ns)
@@ -194,7 +225,13 @@ impl GpgpuCtrl {
             RequestOp::Kernel {
                 entry, grid, block, ..
             } => {
-                let stats = self.exec_kernel(entry, grid[0], block[0]);
+                let stats = match self.exec_kernel(entry, grid[0], block[0]) {
+                    Ok(stats) => stats,
+                    Err(error) => {
+                        self.status.store(STATUS_IDLE, Ordering::Release);
+                        return Err(error);
+                    }
+                };
                 let duration = self
                     .timing
                     .map(|timing| timing.model_ns(stats.steps, stats.bytes, 0))
@@ -219,7 +256,7 @@ impl GpgpuCtrl {
                 Completion::ok(id, request, duration, len, 0)
             }
             _ => {
-                self.status.store(STATUS_DONE, Ordering::Release);
+                self.status.store(STATUS_IDLE, Ordering::Release);
                 return Err(OmniError::NotSupported("gpgpu transaction op"));
             }
         };
@@ -259,7 +296,12 @@ impl GpgpuCtrl {
         len as u64
     }
 
-    fn exec_kernel(&self, kern_addr: u64, grid_dim: u32, block_dim: u32) -> KernelStats {
+    fn exec_kernel(
+        &self,
+        kern_addr: u64,
+        grid_dim: u32,
+        block_dim: u32,
+    ) -> OmniResult<KernelStats> {
         let warp_size = DEFAULT_WARP_SIZE;
         let num_sms = DEFAULT_NUM_SMS;
 
@@ -294,13 +336,18 @@ impl GpgpuCtrl {
             if all_done {
                 break;
             }
+            if total_steps >= MAX_KERNEL_STEPS {
+                return Err(OmniError::Timeout(format!(
+                    "gpgpu kernel exceeded {MAX_KERNEL_STEPS} warp steps"
+                )));
+            }
         }
 
         let bytes = sms.iter().map(StreamingMultiprocessor::mem_bytes).sum();
-        KernelStats {
+        Ok(KernelStats {
             steps: total_steps,
             bytes,
-        }
+        })
     }
 }
 

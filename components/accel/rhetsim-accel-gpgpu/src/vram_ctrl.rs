@@ -22,6 +22,15 @@ impl GpgpuVram {
     pub fn write_u32(&self, offset: u64, val: u32) -> OmniResult<()> {
         self.write(offset, MemAccessSize::U32, val as u64)
     }
+
+    /// Clear VRAM back to zeroes on reset.
+    pub fn reset(&self) -> OmniResult<()> {
+        self.data
+            .write()
+            .map_err(|error| OmniError::Internal(error.to_string()))?
+            .fill(0);
+        Ok(())
+    }
 }
 
 impl MemTarget for GpgpuVram {

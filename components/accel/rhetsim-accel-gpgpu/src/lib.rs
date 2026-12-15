@@ -14,7 +14,7 @@ use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::transaction::{
     Completion, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Arc;
@@ -135,7 +135,8 @@ impl Unit for Gpgpu {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        Ok(())
+        self.ctrl.reset();
+        self.vram.reset()
     }
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
@@ -181,11 +182,11 @@ impl ExecutionBackend for Gpgpu {
     }
 
     fn save_state(&self) -> OmniResult<Vec<u8>> {
-        Ok(Vec::new())
+        Err(OmniError::NotSupported("gpgpu snapshot"))
     }
 
     fn load_state(&mut self, _data: &[u8]) -> OmniResult<()> {
-        Ok(())
+        Err(OmniError::NotSupported("gpgpu snapshot"))
     }
 
     fn backend_name(&self) -> &'static str {
@@ -517,5 +518,71 @@ mod tests {
             let val = gpu.vram().read_u32(dst_off + (i as u64) * 4).unwrap();
             assert_eq!(val, exp, "mismatch at index {i}");
         }
+    }
+
+    #[test]
+    fn reset_clears_control_state_counters_and_vram() {
+        let mut gpu = Gpgpu::new("gpu0", 0x1000);
+        gpu.vram().write_u32(0x80, 0x1234_5678).unwrap();
+        gpu.ctrl()
+            .write(0x08, MemAccessSize::U32, cmd_proc::OP_VECTOR_ADD as u64)
+            .unwrap();
+        gpu.ctrl().write(0x0C, MemAccessSize::U32, 1).unwrap();
+        gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
+        assert_eq!(gpu.exec(100).unwrap(), 1);
+        assert_eq!(
+            gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
+            cmd_proc::STATUS_DONE as u64
+        );
+
+        Unit::reset(&mut gpu).unwrap();
+
+        assert_eq!(
+            gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
+            cmd_proc::STATUS_IDLE as u64
+        );
+        assert_eq!(
+            gpu.ctrl().read(0x08, MemAccessSize::U32).unwrap(),
+            cmd_proc::OP_NOP as u64
+        );
+        assert_eq!(gpu.ctrl().read(0x0C, MemAccessSize::U32).unwrap(), 0);
+        assert!(!gpu.ctrl().has_pending());
+        assert_eq!(gpu.vram().read_u32(0x80).unwrap(), 0);
+        assert_eq!(gpu.ctrl().counters(), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn runaway_kernel_times_out_and_clears_pending() {
+        let mut gpu = Gpgpu::new("gpu0", 0x1000);
+        // JAL x0, 0 loops forever; the launch must hit the step limit.
+        gpu.vram().write_u32(0, 0x0000_006F).unwrap();
+        gpu.ctrl()
+            .write(0x08, MemAccessSize::U32, cmd_proc::OP_KERNEL as u64)
+            .unwrap();
+        gpu.ctrl().write(0x1C, MemAccessSize::U32, 0).unwrap();
+        gpu.ctrl().write(0x20, MemAccessSize::U32, 1).unwrap();
+        gpu.ctrl().write(0x24, MemAccessSize::U32, 1).unwrap();
+        gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
+
+        let error = gpu.exec(1000).expect_err("runaway kernel should time out");
+        assert!(matches!(error, OmniError::Timeout(_)), "{error:?}");
+        assert_eq!(
+            gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
+            cmd_proc::STATUS_IDLE as u64
+        );
+        assert!(!gpu.ctrl().has_pending());
+    }
+
+    #[test]
+    fn snapshot_reports_not_supported() {
+        let mut gpu = Gpgpu::new("gpu0", 0x1000);
+        assert!(matches!(
+            ExecutionBackend::save_state(&gpu),
+            Err(OmniError::NotSupported(_))
+        ));
+        assert!(matches!(
+            ExecutionBackend::load_state(&mut gpu, &[]),
+            Err(OmniError::NotSupported(_))
+        ));
     }
 }
