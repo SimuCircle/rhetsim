@@ -213,6 +213,10 @@ impl<'a> DtbBuilder<'a> {
         plic.set_property(Property::cells("interrupts-extended", &plic_irqs));
         soc.add_child(plic);
 
+        let uart_irq = irq_line(self.manifest, &units.uart.id).unwrap_or(self.options.uart_irq);
+        let uart_reg_shift =
+            u32::try_from(config_u64(&units.uart.config, "reg_shift").unwrap_or(0)).unwrap_or(0);
+        let uart_reg_width = if uart_reg_shift > 0 { 4 } else { 1 };
         let mut uart = Node::new(format!("serial@{uart_base:x}"));
         uart.set_property(Property::string("compatible", "ns16550a"));
         uart.set_property(Property::cells("reg", &reg_cells(uart_base, uart_size)));
@@ -221,16 +225,16 @@ impl<'a> DtbBuilder<'a> {
             &[self.options.uart_clock_frequency],
         ));
         uart.set_property(Property::cells("interrupt-parent", &[plic_phandle]));
-        uart.set_property(Property::cells("interrupts", &[self.options.uart_irq]));
-        uart.set_property(Property::cells("reg-shift", &[0]));
-        uart.set_property(Property::cells("reg-io-width", &[1]));
+        uart.set_property(Property::cells("interrupts", &[uart_irq]));
+        uart.set_property(Property::cells("reg-shift", &[uart_reg_shift]));
+        uart.set_property(Property::cells("reg-io-width", &[uart_reg_width]));
         soc.add_child(uart);
 
-        for (index, device) in units.virtio_blks.iter().enumerate() {
+        for (index, device) in units.virtio_mmio.iter().enumerate() {
             let default_base = VIRTIO_MMIO_BASE + index as u64 * VIRTIO_MMIO_SIZE;
             let base = unit_base(self.manifest, device, default_base);
             let size = unit_size(self.manifest, device, VIRTIO_MMIO_SIZE);
-            let irq = config_u64(&device.config, "irq").unwrap_or(1 + index as u64) as u32;
+            let irq = irq_line(self.manifest, &device.id).unwrap_or(1 + index as u32);
             let mut virtio = Node::new(format!("virtio_mmio@{base:x}"));
             virtio.set_property(Property::strings("compatible", &["virtio,mmio"]));
             virtio.set_property(Property::cells("reg", &reg_cells(base, size)));
@@ -243,15 +247,20 @@ impl<'a> DtbBuilder<'a> {
 
         if self.options.include_test {
             let test_phandle = alloc_phandle()?;
-            let mut test = Node::new(format!("test@{SIFIVE_TEST_BASE:x}"));
+            let (test_base, test_size) = self
+                .manifest
+                .units
+                .iter()
+                .find(|unit| unit.kind == "rhetsim-misc-sifive-test")
+                .and_then(|unit| mem_target(self.manifest, &unit.id))
+                .map(|(base, size)| (base, size.unwrap_or(SIFIVE_TEST_SIZE)))
+                .unwrap_or((SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE));
+            let mut test = Node::new(format!("test@{test_base:x}"));
             test.set_property(Property::strings(
                 "compatible",
                 &["sifive,test1", "sifive,test0", "syscon"],
             ));
-            test.set_property(Property::cells(
-                "reg",
-                &reg_cells(SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE),
-            ));
+            test.set_property(Property::cells("reg", &reg_cells(test_base, test_size)));
             test.set_property(Property::cells("phandle", &[test_phandle]));
             root.add_child(test);
 
@@ -301,9 +310,11 @@ impl<'a> DtbBuilder<'a> {
             .iter()
             .find(|unit| unit.kind == "rhetsim-io-uart")
             .ok_or_else(|| DtbError::invalid("manifest has no rhetsim-io-uart unit"))?;
-        let virtio_blks = units
+        let virtio_mmio = units
             .iter()
-            .filter(|unit| unit.kind == "rhetsim-io-virtio-blk")
+            .filter(|unit| {
+                unit.kind == "rhetsim-io-virtio-blk" || unit.kind == "rhetsim-io-virtio-net"
+            })
             .collect();
 
         Ok(PlatformUnits {
@@ -312,7 +323,7 @@ impl<'a> DtbBuilder<'a> {
             clint,
             plic,
             uart,
-            virtio_blks,
+            virtio_mmio,
         })
     }
 
@@ -423,7 +434,7 @@ struct PlatformUnits<'a> {
     clint: &'a UnitDesc,
     plic: &'a UnitDesc,
     uart: &'a UnitDesc,
-    virtio_blks: Vec<&'a UnitDesc>,
+    virtio_mmio: Vec<&'a UnitDesc>,
 }
 
 fn config_u64(config: &serde_json::Value, key: &str) -> Option<u64> {
@@ -436,6 +447,21 @@ fn mem_target(manifest: &Manifest, unit_id: &str) -> Option<(u64, Option<u64>)> 
             for target in targets {
                 if target.unit == unit_id {
                     return Some((target.base, target.size));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn irq_line(manifest: &Manifest, unit_id: &str) -> Option<u32> {
+    for bus in &manifest.buses {
+        if let BusDesc::Irq { connections, .. } = bus {
+            for connection in connections {
+                if connection.from == unit_id {
+                    if let Some(irq) = connection.irq {
+                        return Some(irq);
+                    }
                 }
             }
         }
@@ -578,6 +604,21 @@ mod tests {
     }
 
     #[test]
+    fn uart_uses_manifest_irq_and_reg_shift() {
+        let manifest =
+            load_from_file(&reference("embedded/canmv-k230/machine.toml")).expect("load");
+        let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
+            .expect("builder")
+            .build()
+            .expect("build DTB");
+        let fdt = Fdt::parse(&bytes).expect("parse");
+        let uart = fdt.find("/soc/serial@91400000").expect("K230 uart0");
+        assert_eq!(uart.cells("interrupts"), Some(vec![16]));
+        assert_eq!(uart.cells("reg-shift"), Some(vec![2]));
+        assert_eq!(uart.cells("reg-io-width"), Some(vec![4]));
+    }
+
+    #[test]
     fn emits_virtio_mmio_nodes() {
         let mut manifest =
             load_from_file(&reference("server/riscv-virt-advanced/machine.toml")).expect("load");
@@ -589,9 +630,8 @@ mod tests {
             timing: Default::default(),
             fidelity: None,
             config: serde_json::json!({
-                "disk": "disk.img",
-                "base": 0x1000_1000u64,
-                "irq": 1,
+                "backend": "file",
+                "path": "disk.img",
             }),
             sub_units: Vec::new(),
             count: None,
@@ -599,14 +639,40 @@ mod tests {
             depends_on: Vec::new(),
         });
         for bus in &mut manifest.buses {
-            if let BusDesc::Mem { targets, .. } = bus {
-                targets.push(rhetsim_manifest::manifest::MemTargetDesc {
-                    unit: "virtio-blk0".to_string(),
-                    base: 0x1000_1000,
-                    size: Some(0x1000),
-                    visible_to: None,
-                });
+            match bus {
+                BusDesc::Mem { targets, .. } => {
+                    targets.push(rhetsim_manifest::manifest::MemTargetDesc {
+                        unit: "virtio-blk0".to_string(),
+                        base: 0x1000_1000,
+                        size: Some(0x1000),
+                        visible_to: None,
+                    });
+                }
+                BusDesc::Irq { connections, .. } => {
+                    connections.push(rhetsim_manifest::manifest::IrqConnectionDesc {
+                        from: "virtio-blk0".to_string(),
+                        to: "plic0".to_string(),
+                        port: Some("irq".to_string()),
+                        irq: Some(1),
+                    });
+                }
+                _ => {}
             }
+        }
+        if !manifest
+            .buses
+            .iter()
+            .any(|bus| matches!(bus, BusDesc::Irq { .. }))
+        {
+            manifest.buses.push(BusDesc::Irq {
+                id: "plic-irq".to_string(),
+                connections: vec![rhetsim_manifest::manifest::IrqConnectionDesc {
+                    from: "virtio-blk0".to_string(),
+                    to: "plic0".to_string(),
+                    port: Some("irq".to_string()),
+                    irq: Some(1),
+                }],
+            });
         }
         let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
             .expect("builder")

@@ -1,30 +1,25 @@
-//! RISC-V quick-mode machine providers.
+//! Built-in quick-mode machine providers.
 //!
-//! The presets mirror the historical `quick.rs` manifest builder so the
-//! control-flow extraction stays behavior-preserving.
+//! RISC-V presets are the declarative reference machine configurations
+//! embedded at compile time. Quick-mode flags only translate to overrides on
+//! those manifests; there is no machine-specific execution path.
 
 use crate::provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_cpu_profile::RiscvCpuType;
-use rhetsim_manifest::manifest::{BootDesc, BusDesc, Manifest, MemTargetDesc, UnitDesc};
+use rhetsim_cpu_profile::{CpuArch, RiscvCpuType};
+use rhetsim_manifest::layers::load_layered_from_strs;
+use rhetsim_manifest::manifest::{
+    BootDesc, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, UnitDesc,
+};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-const DRAM_BASE: u64 = 0x8000_0000;
-const CLINT_BASE: u64 = 0x0200_0000;
-const PLIC_BASE: u64 = 0x0c00_0000;
-const UART_BASE: u64 = 0x1000_0000;
-const CLINT_SIZE: u64 = 0x1_0000;
-const PLIC_SIZE: u64 = 0x400_0000;
-const UART_SIZE: u64 = 0x100;
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
-const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
 const VIRTIO_MMIO_SIZE: u64 = 0x1000;
-const DEFAULT_MEMORY: u64 = 64 * 1024 * 1024;
 const DEFAULT_X86_MEMORY: u64 = 64 * 1024 * 1024;
-const DEFAULT_SMP: usize = 2;
 
 /// One of the built-in RISC-V quick machines.
 #[derive(Clone, Copy)]
@@ -33,6 +28,11 @@ pub struct RiscvQuickProvider {
     aliases: &'static [&'static str],
     default_cpu: &'static str,
     description: &'static str,
+    machine: &'static str,
+    board: &'static str,
+    soc: &'static str,
+    profile: Option<&'static str>,
+    dtb: &'static [u8],
 }
 
 const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
@@ -40,6 +40,12 @@ const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &["virt"],
     default_cpu: "rhetsim-rv64imac",
     description: "RISC-V virt board (OpenSBI + Linux)",
+    machine: include_str!("../../../platforms/reference/embedded/riscv-virt/machine.toml"),
+    board: include_str!("../../../platforms/reference/embedded/riscv-virt/board.toml"),
+    soc: include_str!("../../../platforms/reference/embedded/riscv-virt/soc/riscv-virt.toml"),
+    profile: None,
+
+    dtb: include_bytes!("../../../platforms/reference/embedded/riscv-virt/soc/riscv-virt.dtb"),
 };
 
 const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
@@ -47,13 +53,31 @@ const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &["advanced"],
     default_cpu: "rhetsim-rv64-advanced",
     description: "RISC-V virt board with the advanced CPU profile",
+    machine: include_str!("../../../platforms/reference/server/riscv-virt-advanced/machine.toml"),
+    board: include_str!("../../../platforms/reference/server/riscv-virt-advanced/board.toml"),
+    soc: include_str!(
+        "../../../platforms/reference/server/riscv-virt-advanced/soc/riscv-virt-advanced.toml"
+    ),
+    profile: None,
+
+    dtb: include_bytes!(
+        "../../../platforms/reference/server/riscv-virt-advanced/soc/riscv-virt-advanced.dtb"
+    ),
 };
 
-const K230: RiscvQuickProvider = RiscvQuickProvider {
-    name: "k230",
+const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
+    name: "canmv-k230",
     aliases: &[],
-    default_cpu: "thead-c908",
-    description: "K230 embedded board (T-Head C908)",
+    default_cpu: "thead-c908-full",
+    description: "CanMV-K230 embedded board (T-Head C908)",
+    machine: include_str!("../../../platforms/reference/embedded/canmv-k230/machine.toml"),
+    board: include_str!("../../../platforms/reference/embedded/canmv-k230/board.toml"),
+    soc: include_str!("../../../platforms/reference/embedded/canmv-k230/soc/k230.toml"),
+    profile: Some(include_str!(
+        "../../../platforms/reference/embedded/canmv-k230/profile.toml"
+    )),
+
+    dtb: include_bytes!("../../../platforms/reference/embedded/canmv-k230/soc/k230.dtb"),
 };
 
 const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
@@ -61,10 +85,16 @@ const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &[],
     default_cpu: "sifive-u74",
     description: "VisionFive 2 board (SiFive U74)",
+    machine: include_str!("../../../platforms/reference/embedded/visionfive2/machine.toml"),
+    board: include_str!("../../../platforms/reference/embedded/visionfive2/board.toml"),
+    soc: include_str!("../../../platforms/reference/embedded/visionfive2/soc/u74.toml"),
+    profile: None,
+
+    dtb: include_bytes!("../../../platforms/reference/embedded/visionfive2/soc/u74.dtb"),
 };
 
 const RISCV_PROVIDERS: &[RiscvQuickProvider] =
-    &[RISCV_VIRT, RISCV_VIRT_ADVANCED, K230, VISIONFIVE2];
+    &[RISCV_VIRT, RISCV_VIRT_ADVANCED, CANMV_K230, VISIONFIVE2];
 
 impl MachineProvider for RiscvQuickProvider {
     fn name(&self) -> &'static str {
@@ -84,7 +114,15 @@ impl MachineProvider for RiscvQuickProvider {
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
-        build_riscv_manifest(self.name, overrides).map_err(OmniError::InvalidConfig)
+        let mut manifest =
+            load_layered_from_strs(self.machine, self.board, self.soc, self.profile)?;
+        apply_riscv_overrides(&mut manifest, self.name, overrides)
+            .map_err(OmniError::InvalidConfig)?;
+        Ok(manifest)
+    }
+
+    fn boot_dtb(&self) -> Option<&'static [u8]> {
+        Some(self.dtb)
     }
 }
 
@@ -128,7 +166,9 @@ fn provider_for(machine: &str) -> Result<&'static RiscvQuickProvider, String> {
         .iter()
         .find(|provider| provider.name == machine || provider.aliases.contains(&machine))
         .ok_or_else(|| {
-            format!("unknown machine '{machine}' (expected virt, advanced, k230 or visionfive2)")
+            format!(
+                "unknown machine '{machine}' (expected virt, advanced, canmv-k230 or visionfive2)"
+            )
         })
 }
 
@@ -142,10 +182,7 @@ pub fn canonical_name(machine: &str) -> Result<&'static str, String> {
     Ok(provider_for(machine)?.name)
 }
 
-/// Resolve the CPU profile for a machine, applying the machine default.
-pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<String, String> {
-    let provider = provider_for(machine)?;
-    let requested = requested.unwrap_or(provider.default_cpu);
+fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
     let alias = match requested {
         "rv64imac" | "imac" => "rhetsim-rv64imac",
         "rv64-advanced" | "advanced" => "rhetsim-rv64-advanced",
@@ -153,6 +190,7 @@ pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<Str
         "c908" => "thead-c908",
         "c908-full" => "thead-c908-full",
         "c908-v" => "thead-c908-v",
+        "k230" => "thead-c908-full",
         other => other,
     };
     let cpu = RiscvCpuType::parse(alias)
@@ -162,110 +200,311 @@ pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<Str
     Ok(cpu.name().to_string())
 }
 
-/// Build the flat author manifest for a RISC-V quick machine.
-fn build_riscv_manifest(machine: &str, overrides: &Overrides) -> Result<Manifest, String> {
-    let name = canonical_name(machine)?;
-    let profile = default_cpu_profile(machine, overrides.cpu.as_deref())?;
-    let memory = overrides.memory.unwrap_or(DEFAULT_MEMORY);
-    let smp = overrides.smp.unwrap_or(DEFAULT_SMP);
-    let plic_contexts = smp
-        .checked_mul(2)
-        .ok_or_else(|| "-smp is too large".to_string())?;
+/// Resolve the CPU profile for a machine, applying the machine default.
+pub fn default_cpu_profile(machine: &str, requested: Option<&str>) -> Result<String, String> {
+    let provider = provider_for(machine)?;
+    normalize_cpu_profile(requested.unwrap_or(provider.default_cpu))
+}
 
-    let mut units = vec![
-        unit(
-            "dram0",
-            "rhetsim-mem-dram",
-            json!({ "size": memory, "base": DRAM_BASE }),
-        ),
-        unit(
-            "clint0",
-            "rhetsim-intc-clint",
-            json!({ "num_harts": smp, "base": CLINT_BASE }),
-        ),
-        unit(
-            "plic0",
-            "rhetsim-intc-plic",
-            json!({
-                "num_sources": 64,
-                "num_contexts": plic_contexts,
-                "base": PLIC_BASE,
-            }),
-        ),
-        unit("uart0", "rhetsim-io-uart", json!({})),
-    ];
+fn config_object(unit: &mut UnitDesc) -> &mut serde_json::Map<String, serde_json::Value> {
+    if !unit.config.is_object() {
+        unit.config = json!({});
+    }
+    unit.config.as_object_mut().expect("object config")
+}
 
-    let cores_per_socket = match overrides.sockets {
-        Some(sockets) if sockets > 0 && smp.is_multiple_of(sockets) => Some(smp / sockets),
-        Some(_) => {
-            return Err("-smp sockets must be non-zero and divide the hart count".to_string())
+fn set_boot_path(field: &mut Option<String>, value: Option<&std::path::PathBuf>) {
+    if let Some(path) = value {
+        *field = Some(path.to_string_lossy().into_owned());
+    }
+}
+
+fn apply_riscv_overrides(
+    manifest: &mut Manifest,
+    machine: &str,
+    overrides: &Overrides,
+) -> Result<(), String> {
+    set_boot_path(&mut manifest.boot.firmware, overrides.firmware.as_ref());
+    set_boot_path(&mut manifest.boot.kernel, overrides.kernel.as_ref());
+    set_boot_path(&mut manifest.boot.initrd, overrides.initrd.as_ref());
+    if let Some(append) = &overrides.append {
+        manifest.boot.append = Some(append.clone());
+    }
+    let resolved_cpu = overrides
+        .cpu
+        .as_deref()
+        .map(normalize_cpu_profile)
+        .transpose()?;
+
+    if let Some(memory) = overrides.memory {
+        if memory == 0 {
+            return Err("memory size must be greater than zero".to_string());
         }
-        None => None,
-    };
-    let mut initiators = Vec::with_capacity(smp);
-    for index in 0..smp {
-        let id = format!("rv-core{index}");
-        let mut cpu_config = json!({ "mem_base": DRAM_BASE, "cpu_type": profile });
-        if let Some(cores_per_socket) = cores_per_socket {
-            cpu_config["socket"] = json!(index / cores_per_socket);
+        for unit in manifest.units.iter_mut() {
+            if unit.kind != "rhetsim-mem-dram" {
+                continue;
+            }
+            let config = config_object(unit);
+            config.insert("size".to_string(), json!(memory));
+            config.remove("size_mb");
+            let id = unit.id.clone();
+            for bus in manifest.buses.iter_mut() {
+                if let BusDesc::Mem { targets, .. } = bus {
+                    for target in targets.iter_mut().filter(|target| target.unit == id) {
+                        target.size = Some(memory);
+                    }
+                }
+            }
         }
-        units.push(unit(&id, "rhetsim-cpu-riscv", cpu_config));
-        initiators.push(id);
     }
 
-    let mut targets = vec![
-        target("dram0", DRAM_BASE, memory),
-        target("clint0", CLINT_BASE, CLINT_SIZE),
-        target("plic0", PLIC_BASE, PLIC_SIZE),
-        target("uart0", UART_BASE, UART_SIZE),
-    ];
-    for (index, disk) in overrides.virtio_blk.iter().enumerate() {
-        let id = format!("virtio-blk{index}");
-        let base = VIRTIO_MMIO_FIRST_BASE + index as u64 * VIRTIO_MMIO_SIZE;
-        units.push(unit(
+    let cpu_indices: Vec<usize> = manifest
+        .units
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| CpuArch::from_unit_kind(&unit.kind).is_some())
+        .map(|(index, _)| index)
+        .collect();
+    if cpu_indices.is_empty() {
+        return Err(format!("machine '{machine}' has no CPU unit to configure"));
+    }
+    let old_cpu_ids: Vec<String> = cpu_indices
+        .iter()
+        .map(|&index| manifest.units[index].id.clone())
+        .collect();
+    let existing_count = cpu_indices.len();
+    let target_count = overrides.smp.unwrap_or(existing_count);
+    if target_count == 0 {
+        return Err("SMP hart count must be at least 1".to_string());
+    }
+    if let Some(resolved) = &resolved_cpu {
+        for &index in &cpu_indices {
+            let config = config_object(&mut manifest.units[index]);
+            config.insert("cpu_type".to_string(), json!(resolved));
+        }
+    }
+    if overrides.smp.is_some() {
+        let last_template = manifest.units[*cpu_indices.last().expect("CPU present")].clone();
+        let mut new_cpus: Vec<UnitDesc> = cpu_indices
+            .iter()
+            .take(target_count.min(existing_count))
+            .map(|&index| manifest.units[index].clone())
+            .collect();
+        let mut used_ids: BTreeSet<String> = manifest
+            .units
+            .iter()
+            .filter(|unit| CpuArch::from_unit_kind(&unit.kind).is_none())
+            .map(|unit| unit.id.clone())
+            .collect();
+        while new_cpus.len() < target_count {
+            let index = new_cpus.len();
+            let base = last_template
+                .id
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .to_string();
+            let mut id = format!("{base}{index}");
+            let mut suffix = index;
+            while used_ids.contains(&id) {
+                suffix += 1;
+                id = format!("{base}{suffix}");
+            }
+            used_ids.insert(id.clone());
+            let mut cpu = last_template.clone();
+            cpu.id = id;
+            if let Some(resolved) = &resolved_cpu {
+                let config = config_object(&mut cpu);
+                config.insert("cpu_type".to_string(), json!(resolved));
+            }
+            new_cpus.push(cpu);
+        }
+        if let Some(sockets) = overrides.sockets {
+            if sockets == 0 || !target_count.is_multiple_of(sockets) {
+                return Err(format!(
+                    "-smp sockets={sockets} must be non-zero and divide {target_count}"
+                ));
+            }
+            let cores_per_socket = target_count / sockets;
+            for (index, cpu) in new_cpus.iter_mut().enumerate() {
+                let config = config_object(cpu);
+                config.insert("socket".to_string(), json!(index / cores_per_socket));
+            }
+        }
+        for index in cpu_indices.iter().rev() {
+            manifest.units.remove(*index);
+        }
+        let new_ids: Vec<String> = new_cpus.iter().map(|unit| unit.id.clone()).collect();
+        manifest.units.extend(new_cpus);
+        let old_set: BTreeSet<&str> = old_cpu_ids.iter().map(String::as_str).collect();
+        for bus in manifest.buses.iter_mut() {
+            if let BusDesc::Mem { initiators, .. } = bus {
+                initiators.retain(|id| !old_set.contains(id.as_str()));
+                for id in &new_ids {
+                    if !initiators.contains(id) {
+                        initiators.push(id.clone());
+                    }
+                }
+            }
+        }
+        for unit in manifest.units.iter_mut() {
+            if CpuArch::from_unit_kind(&unit.kind).is_some() {
+                continue;
+            }
+            if let Some(config) = unit.config.as_object_mut() {
+                if config.contains_key("num_harts") {
+                    config.insert("num_harts".to_string(), json!(target_count));
+                }
+                if config.contains_key("num_contexts") {
+                    config.insert("num_contexts".to_string(), json!(target_count * 2));
+                }
+            }
+        }
+    } else if let Some(sockets) = overrides.sockets {
+        if sockets == 0 || !existing_count.is_multiple_of(sockets) {
+            return Err(format!(
+                "-smp sockets={sockets} must be non-zero and divide {existing_count}"
+            ));
+        }
+        let cores_per_socket = existing_count / sockets;
+        for (index, &unit_index) in cpu_indices.iter().enumerate() {
+            let config = config_object(&mut manifest.units[unit_index]);
+            config.insert("socket".to_string(), json!(index / cores_per_socket));
+        }
+    }
+
+    add_virtio_blk(manifest, &overrides.virtio_blk)?;
+    Ok(())
+}
+
+fn add_virtio_blk(manifest: &mut Manifest, disks: &[std::path::PathBuf]) -> Result<(), String> {
+    if disks.is_empty() {
+        return Ok(());
+    }
+    let mut ranges: Vec<(u64, u64)> = manifest
+        .buses
+        .iter()
+        .filter_map(|bus| match bus {
+            BusDesc::Mem { targets, .. } => Some(targets),
+            _ => None,
+        })
+        .flatten()
+        .map(|target| (target.base, target.size.unwrap_or(VIRTIO_MMIO_SIZE)))
+        .collect();
+    ranges.sort_by_key(|(base, _)| *base);
+    let mut base = VIRTIO_MMIO_FIRST_BASE;
+    loop {
+        let overlapping = ranges.iter().find(|(start, size)| {
+            base < start.saturating_add(*size) && *start < base + VIRTIO_MMIO_SIZE
+        });
+        let Some((start, size)) = overlapping else {
+            break;
+        };
+        let end = start.saturating_add(*size);
+        base = end
+            .checked_add(VIRTIO_MMIO_SIZE - 1)
+            .map(|value| value & !(VIRTIO_MMIO_SIZE - 1))
+            .ok_or_else(|| "virtio-mmio window address overflow".to_string())?;
+    }
+
+    let sink = manifest
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Irq { connections, .. } => connections.first().map(|conn| conn.to.clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            manifest
+                .units
+                .iter()
+                .find(|unit| unit.kind == "rhetsim-intc-plic")
+                .map(|unit| unit.id.clone())
+        })
+        .ok_or_else(|| "no interrupt controller in machine manifest".to_string())?;
+    let mut used_irqs: BTreeSet<u32> = manifest
+        .buses
+        .iter()
+        .filter_map(|bus| match bus {
+            BusDesc::Irq { connections, .. } => Some(connections),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|connection| connection.irq)
+        .collect();
+    let mut next_irq = || {
+        let mut irq = 1u32;
+        while used_irqs.contains(&irq) {
+            irq += 1;
+        }
+        used_irqs.insert(irq);
+        irq
+    };
+
+    let mut new_units = Vec::new();
+    let mut new_targets = Vec::new();
+    let mut new_connections = Vec::new();
+    for disk in disks {
+        let mut index = 0usize;
+        let id = loop {
+            let candidate = format!("virtio-blk{index}");
+            if !manifest.units.iter().any(|unit| unit.id == candidate)
+                && !new_units.iter().any(|unit: &UnitDesc| unit.id == candidate)
+            {
+                break candidate;
+            }
+            index += 1;
+        };
+        new_units.push(unit(
             &id,
             "rhetsim-io-virtio-blk",
             json!({
-                "disk": disk.to_string_lossy().into_owned(),
-                "base": base,
-                "irq": VIRTIO_MMIO_FIRST_IRQ + index as u32,
+                "backend": "file",
+                "path": disk.to_string_lossy().into_owned(),
             }),
         ));
-        targets.push(target(&id, base, VIRTIO_MMIO_SIZE));
+        new_targets.push(target(&id, base, VIRTIO_MMIO_SIZE));
+        new_connections.push(IrqConnectionDesc {
+            from: id,
+            to: sink.clone(),
+            port: Some("irq".to_string()),
+            irq: Some(next_irq()),
+        });
+        base = base
+            .checked_add(VIRTIO_MMIO_SIZE)
+            .ok_or_else(|| "virtio-mmio window address overflow".to_string())?;
+        while ranges.iter().any(|(start, size)| {
+            base < start.saturating_add(*size) && *start < base + VIRTIO_MMIO_SIZE
+        }) {
+            base = base
+                .checked_add(VIRTIO_MMIO_SIZE)
+                .ok_or_else(|| "virtio-mmio window address overflow".to_string())?;
+        }
     }
-
-    let buses = vec![BusDesc::Mem {
-        id: "sys-bus".to_string(),
-        overlap: false,
-        initiators,
-        targets,
-    }];
-
-    Ok(Manifest {
-        name: name.to_string(),
-        templates: Vec::new(),
-        slots: Vec::new(),
-        units,
-        buses,
-        boot: BootDesc {
-            firmware: overrides
-                .firmware
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            kernel: overrides
-                .kernel
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            initrd: overrides
-                .initrd
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            dtb: None,
-            append: overrides.append.clone(),
-            ..BootDesc::default()
-        },
-        profile: None,
-    })
+    manifest.units.extend(new_units);
+    let mem_bus = manifest.buses.iter_mut().find_map(|bus| match bus {
+        BusDesc::Mem { targets, .. } => Some(targets),
+        _ => None,
+    });
+    match mem_bus {
+        Some(targets) => targets.extend(new_targets),
+        None => manifest.buses.push(BusDesc::Mem {
+            id: "sys-bus".to_string(),
+            overlap: false,
+            initiators: Vec::new(),
+            targets: new_targets,
+        }),
+    }
+    let irq_connections = manifest.buses.iter_mut().find_map(|bus| match bus {
+        BusDesc::Irq { connections, .. } => Some(connections),
+        _ => None,
+    });
+    match irq_connections {
+        Some(connections) => connections.extend(new_connections),
+        None => manifest.buses.push(BusDesc::Irq {
+            id: "plic-irq".to_string(),
+            connections: new_connections,
+        }),
+    }
+    Ok(())
 }
 
 fn path_text(path: &std::path::Path) -> String {
@@ -429,7 +668,8 @@ mod tests {
     fn aliases_resolve_to_canonical_names() {
         assert_eq!(canonical_name("virt").unwrap(), "riscv-virt");
         assert_eq!(canonical_name("advanced").unwrap(), "riscv-virt-advanced");
-        assert_eq!(canonical_name("k230").unwrap(), "k230");
+        assert_eq!(canonical_name("canmv-k230").unwrap(), "canmv-k230");
+        assert!(canonical_name("k230").is_err());
         assert!(canonical_name("missing").is_err());
     }
 
@@ -439,25 +679,59 @@ mod tests {
             default_cpu_profile("virt", None).unwrap(),
             "rhetsim-rv64imac"
         );
-        assert_eq!(default_cpu_profile("k230", None).unwrap(), "thead-c908");
         assert_eq!(
-            default_cpu_profile("k230", Some("c908-full")).unwrap(),
+            default_cpu_profile("canmv-k230", None).unwrap(),
+            "thead-c908-full"
+        );
+        assert_eq!(
+            default_cpu_profile("canmv-k230", Some("c908-v")).unwrap(),
+            "thead-c908-v"
+        );
+        assert_eq!(
+            default_cpu_profile("canmv-k230", Some("k230")).unwrap(),
             "thead-c908-full"
         );
     }
 
+    fn provider_manifest(machine: &str, overrides: &Overrides) -> Manifest {
+        default_registry()
+            .resolve(&MachineRef::new(machine))
+            .expect("provider")
+            .build(overrides)
+            .expect("manifest")
+    }
+
     #[test]
     fn quick_manifest_matches_the_preset_shape() {
-        let manifest = build_riscv_manifest("virt", &Overrides::default()).unwrap();
+        let manifest = provider_manifest("virt", &Overrides::default());
         assert_eq!(manifest.name, "riscv-virt");
-        assert_eq!(manifest.units.len(), 4 + DEFAULT_SMP);
-        let cpu = manifest
+        let cpus: Vec<_> = manifest
             .units
             .iter()
-            .find(|unit| unit.kind == "rhetsim-cpu-riscv")
-            .expect("CPU unit");
-        assert_eq!(cpu.config["cpu_type"].as_str(), Some("rhetsim-rv64imac"));
-        assert_eq!(cpu.config["mem_base"].as_u64(), Some(DRAM_BASE));
+            .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+            .collect();
+        assert_eq!(cpus.len(), 2);
+        assert_eq!(
+            cpus[0].config["cpu_type"].as_str(),
+            Some("rhetsim-rv64imac")
+        );
+        assert_eq!(cpus[0].config["mem_base"].as_u64(), Some(0x8000_0000));
+    }
+
+    #[test]
+    fn canmv_k230_preset_keeps_asymmetric_reference_config() {
+        let manifest = provider_manifest("canmv-k230", &Overrides::default());
+        assert_eq!(manifest.name, "canmv-k230");
+        let cpus: Vec<_> = manifest
+            .units
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+            .collect();
+        assert_eq!(cpus.len(), 2);
+        assert_eq!(cpus[0].config["cpu_type"].as_str(), Some("thead-c908-full"));
+        assert_eq!(cpus[1].config["cpu_type"].as_str(), Some("thead-c908-v"));
+        let profile = manifest.profile.as_ref().expect("profile");
+        assert_eq!(profile.name, "k230");
     }
 
     #[test]
@@ -467,14 +741,33 @@ mod tests {
             smp: Some(4),
             ..Overrides::default()
         };
-        let manifest = build_riscv_manifest("k230", &overrides).unwrap();
-        assert_eq!(manifest.units.len(), 4 + 4);
+        let manifest = provider_manifest("canmv-k230", &overrides);
+        assert_eq!(
+            manifest
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .count(),
+            4
+        );
         let dram = manifest
             .units
             .iter()
             .find(|unit| unit.id == "dram0")
             .expect("DRAM unit");
         assert_eq!(dram.config["size"].as_u64(), Some(128 * 1024 * 1024));
+        let clint = manifest
+            .units
+            .iter()
+            .find(|unit| unit.id == "clint0")
+            .expect("CLINT unit");
+        assert_eq!(clint.config["num_harts"].as_u64(), Some(4));
+        let plic = manifest
+            .units
+            .iter()
+            .find(|unit| unit.id == "plic0")
+            .expect("PLIC unit");
+        assert_eq!(plic.config["num_contexts"].as_u64(), Some(8));
     }
 
     #[test]
@@ -544,7 +837,7 @@ mod tests {
         let cases = [
             ("virt", "embedded/riscv-virt/machine.toml", None),
             ("advanced", "server/riscv-virt-advanced/machine.toml", None),
-            ("k230", "embedded/c908-full/machine.toml", Some("c908-full")),
+            ("canmv-k230", "embedded/canmv-k230/machine.toml", None),
             ("visionfive2", "embedded/visionfive2/machine.toml", None),
         ];
         let registry = default_registry();

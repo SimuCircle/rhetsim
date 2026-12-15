@@ -31,6 +31,15 @@ pub trait MachineProvider: Send + Sync {
     /// Build the author manifest. This is pure data production; realization
     /// and execution happen in `execute`.
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
+
+    /// Prebuilt machine device tree bytes defined by this machine preset.
+    ///
+    /// Quick mode uses the same machine configuration as manifest mode; a
+    /// preset that owns a reference DTB exposes it here instead of relying on
+    /// a file path resolved relative to a manifest directory.
+    fn boot_dtb(&self) -> Option<&'static [u8]> {
+        None
+    }
 }
 
 /// Registry of machine providers keyed by [`MachineProvider::name`].

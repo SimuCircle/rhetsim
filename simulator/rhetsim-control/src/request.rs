@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Name of a machine provider (for example `riscv-virt` or `k230`).
+/// Name of a machine provider (for example `riscv-virt` or `canmv-k230`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MachineRef(String);
 
@@ -131,6 +131,8 @@ pub struct ResolvedSource {
     pub manifest_dir: PathBuf,
     /// Scenario metadata, when resolved from a scenario source.
     pub scenario: Option<crate::scenario::ScenarioMeta>,
+    /// Prebuilt DTB bytes carried by a quick machine preset.
+    pub boot_dtb: Option<&'static [u8]>,
 }
 
 impl ManifestSource {
@@ -144,6 +146,7 @@ impl ManifestSource {
                     document: ManifestDocument::Author(manifest),
                     manifest_dir: PathBuf::from("."),
                     scenario: None,
+                    boot_dtb: provider.boot_dtb(),
                 })
             }
             ManifestSource::File(path) => {
@@ -157,6 +160,7 @@ impl ManifestSource {
                     document: loaded.document,
                     manifest_dir,
                     scenario: None,
+                    boot_dtb: None,
                 })
             }
             ManifestSource::Scenario(path) => crate::scenario::ScenarioProvider::load(path),
@@ -299,11 +303,11 @@ mod tests {
     #[test]
     fn request_carries_provider_and_overrides() {
         let request = Request::Quick {
-            machine: MachineRef::new("k230"),
+            machine: MachineRef::new("canmv-k230"),
             overrides: Box::default(),
         };
         match request {
-            Request::Quick { machine, .. } => assert_eq!(machine.as_str(), "k230"),
+            Request::Quick { machine, .. } => assert_eq!(machine.as_str(), "canmv-k230"),
             _ => panic!("expected a quick request"),
         }
     }

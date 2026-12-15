@@ -195,6 +195,7 @@ impl ScenarioProvider {
             document,
             manifest_dir,
             scenario: Some(meta),
+            boot_dtb: None,
         })
     }
 }
