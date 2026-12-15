@@ -205,8 +205,13 @@ fn run(platform: &Platform, total_ns: u64) -> SchedulerStats {
 }
 
 fn snapshot(platform: &Platform) {
-    let snap = platform.snapshot().expect("snapshot");
-    assert_eq!(snap.platform_name, platform.name);
+    let error = platform
+        .snapshot()
+        .expect_err("platform snapshot should be explicitly unsupported");
+    assert!(
+        matches!(error, OmniError::NotSupported(_)),
+        "unexpected snapshot error: {error:?}"
+    );
 }
 
 #[test]

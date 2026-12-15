@@ -766,12 +766,21 @@ impl Platform {
         Err(rhetsim_core::error::OmniError::NotSupported("hot_remove"))
     }
 
+    /// Capture platform state.
+    ///
+    /// Unit-level snapshot capture is not wired through `Platform` yet; return
+    /// an explicit error instead of an empty snapshot that looks successful.
     pub fn snapshot(&self) -> OmniResult<PlatformSnapshot> {
-        Ok(PlatformSnapshot::new(&self.name))
+        Err(rhetsim_core::error::OmniError::NotSupported(
+            "platform snapshot",
+        ))
     }
 
+    /// Restore a previously captured platform snapshot.
     pub fn restore(_snap: PlatformSnapshot, _realizer: &Realizer) -> OmniResult<Platform> {
-        Err(rhetsim_core::error::OmniError::NotSupported("restore"))
+        Err(rhetsim_core::error::OmniError::NotSupported(
+            "platform restore",
+        ))
     }
 }
 
