@@ -1,7 +1,8 @@
-//! QEMU command-line and QMP compatibility layer (L4).
+//! QMP compatibility wire types.
 //!
-//! The QMP server is implemented and tested but not yet wired into
-//! `rhetsim-cli`; see the roadmap.
+//! The local unix-socket QMP frontend lives in
+//! `entry/rhetsim-cli/src/qmp_monitor.rs` and maps requests/events onto the
+//! shared control-plane Session. This crate only owns the QMP message types
+//! exchanged by that frontend.
 
-pub mod cli;
 pub mod qmp;

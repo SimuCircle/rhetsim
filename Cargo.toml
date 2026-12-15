@@ -99,7 +99,6 @@ quote            = "1"
 syn              = { version = "2", features = ["full"] }
 tracing          = "0.1"
 goblin           = "0.9"
-tokio            = { version = "1", features = ["full"] }
 kvm-ioctls       = "0.16"
 kvm-bindings     = "0.7"
 libc             = "0.2"
