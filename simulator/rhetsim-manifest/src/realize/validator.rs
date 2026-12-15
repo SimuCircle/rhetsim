@@ -662,7 +662,7 @@ impl Validator {
                 )
             {
                 report.errors.push(format!(
-                    "boundary '{}' uses declarative = true with kind '{}'; only channel and interop boundaries support it",
+                    "boundary '{}' uses declarative = true with kind '{}'; only channel boundaries support it",
                     boundary.id,
                     boundary.kind.name()
                 ));
