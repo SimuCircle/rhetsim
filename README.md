@@ -204,11 +204,15 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 | `thead-c908-v` | C908 full + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap |
 
 Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
-`k230`, `canmv-k230`, `visionfive2`) and `platforms/reference/server/`
-(`riscv-virt-advanced`); each machine directory keeps its SoC profile under
-`soc/`. `rhetsim-rv64-advanced` advertises F/D, but the reference kernel
-config sets `CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland
-to run floating-point code.
+`canmv-k230`, `visionfive2`), `platforms/reference/server/`
+(`riscv-virt-advanced`) and `platforms/reference/hetero/`
+(`arm-riscv-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
+Each layered machine directory keeps its SoC profile under `soc/`. The
+remaining reference directories (`em2-mcu-soc`, `dc2-ap-scp`, `dc3-cxl`,
+`chiplet-d2d`) hold schema-v2 domain reference manifests and READMEs.
+`rhetsim-rv64-advanced` advertises F/D, but the reference kernel config sets
+`CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland to run
+floating-point code.
 
 **Layered topology**
 
@@ -227,10 +231,11 @@ dtb = "soc/riscv-virt.dtb"
 `board.toml` names the SoC it contains (`soc = "soc/riscv-virt.toml"`); the
 loader merges machine, board and SoC into the same flat manifest and validates
 duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
-profile and the DTB `riscv,isa` string. Reference machines live in
+profile and the DTB `riscv,isa` string. Layered reference machines live in
 `platforms/reference/{embedded,server,hetero}/<machine>/`; each has its own
 board and `soc/` directory. Generate a flat manifest from a machine with
-`rhetsim-cli <machine.toml> --flatten`.
+`rhetsim-cli <machine.toml> --flatten`. Schema-v2 domain reference manifests
+are listed in [`platforms/README.md`](./platforms/README.md).
 
 **Heterogeneous RISC-V PCIe endpoint**
 

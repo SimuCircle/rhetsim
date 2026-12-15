@@ -10,42 +10,57 @@ may reference or copy these files, or provide their own.
 
 ```text
 reference/
-├── embedded/                  # embedded-class machines
-│   ├── riscv-virt/            # machine
+├── embedded/                  # embedded-class platforms
+│   ├── riscv-virt/            # layered machine
 │   │   ├── machine.toml
 │   │   ├── board.toml
 │   │   └── soc/
 │   │       └── riscv-virt.{toml,dts,dtb}
-│   ├── canmv-k230/            # K230 CanMV board (K1: Linux on CPU0)
+│   ├── canmv-k230/            # layered K230 CanMV board (K1: Linux on CPU0)
 │   │   ├── machine.toml
 │   │   ├── board.toml
+│   │   ├── profile.toml
 │   │   └── soc/
 │   │       └── k230.{toml,dts,dtb}
-│   ├── k230/
+│   ├── c908-full/             # layered machine named "k230" (C908-full)
 │   │   ├── machine.toml
 │   │   ├── board.toml
 │   │   └── soc/
 │   │       └── c908-full.{toml,dts,dtb}
-│   └── visionfive2/
-│       ├── machine.toml
-│       ├── board.toml
-│       └── soc/
-│           └── u74.{toml,dts,dtb}
-├── server/                    # server-class machines
-│   └── riscv-virt-advanced/
-│       ├── machine.toml
-│       ├── board.toml
-│       └── soc/
-│           └── riscv-virt-advanced.{toml,dts,dtb}
+│   ├── visionfive2/           # layered machine
+│   │   ├── machine.toml
+│   │   ├── board.toml
+│   │   └── soc/
+│   │       └── u74.{toml,dts,dtb}
+│   └── em2-mcu-soc/           # schema-v2 domain reference manifest + README
+│       ├── manifest.toml
+│       └── README.md
+├── server/                    # server-class platforms
+│   ├── riscv-virt-advanced/   # layered machine
+│   │   ├── machine.toml
+│   │   ├── board.toml
+│   │   └── soc/
+│   │       └── riscv-virt-advanced.{toml,dts,dtb}
+│   ├── dc2-ap-scp/            # schema-v2 domain reference manifest + README
+│   │   ├── manifest.toml
+│   │   └── README.md
+│   ├── dc3-cxl/               # CXL / ExternalDomain reference manifest + README
+│   │   ├── manifest.toml
+│   │   └── README.md
+│   └── chiplet-d2d/           # chiplet d2d reference manifest + README
+│       ├── manifest.toml
+│       └── README.md
 └── hetero/                    # heterogeneous class
-    └── arm-riscv-gpgpu/       # machine
+    └── arm-riscv-gpgpu/       # layered machine
         ├── machine.toml
         ├── board.toml
         └── soc/
             └── arm-riscv-gpgpu.toml
 ```
 
-The semantic hierarchy is **machine ⊃ board ⊃ soc**:
+The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
+directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
+`riscv-virt-advanced`, `arm-riscv-gpgpu`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
   description (firmware, kernel, initrd, DTB, bootargs).
@@ -54,24 +69,25 @@ The semantic hierarchy is **machine ⊃ board ⊃ soc**:
 - `soc/<profile>.toml` is the chip: CPUs, interrupt controllers and the chip
   address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
 
-`riscv-virt`, `k230`, `canmv-k230` and `visionfive2` are machine names;
-`riscv-virt`, `c908-full`, `k230` and `u74` are the SoC profiles they contain.
-`canmv-k230` is the K230 CanMV board with the real K230 map (DRAM at 0x0,
-PLIC/CLINT above 4 GiB, UART0/UART3); K1 boots Linux on CPU0. `cpu_profile`
-in the SoC layer is the default for CPUs without their own `cpu_type`; the
-K230 big core overrides it with `thead-c908-v` (RVV), and each `cpu@N`
-node's `riscv,isa` must stay within that CPU's profile. The `k230`
-placeholder and visionfive2 profiles reuse the reference virt device map
-until vendor board devices are modelled. A machine may contain
-multiple SoC profile files under `soc/`, but the reference boards are
-deliberately **per machine**, not shared: an embedded board is designed around
-its SoC, and a generic "socket" board hides real differences. Reusing a board
-across machines is a user-side choice.
+The `c908-full` directory contains the machine named `k230` (the `k230`
+preset resolves to `embedded/c908-full/machine.toml`). Machine names include
+`riscv-virt`, `k230`, `canmv-k230`, `visionfive2`, `riscv-virt-advanced` and
+`arm-riscv-gpgpu`; SoC profiles include `riscv-virt`, `c908-full`, `k230`,
+`u74`, `riscv-virt-advanced` and `arm-riscv-gpgpu`. `canmv-k230` is the K230
+CanMV board with the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB,
+UART0/UART3); K1 boots Linux on CPU0. `cpu_profile` in the SoC layer is the
+default for CPUs without their own `cpu_type`; the K230 big core overrides it
+with `thead-c908-v` (RVV), and each `cpu@N` node's `riscv,isa` must stay within
+that CPU's profile. The `c908-full` (`k230` machine) placeholder and
+`visionfive2` profiles reuse the reference virt device map until vendor board
+devices are modelled. A machine may contain multiple SoC profile files under
+`soc/`, but the reference boards are deliberately **per machine**, not shared:
+an embedded board is designed around its SoC, and a generic "socket" board
+hides real differences. Reusing a board across machines is a user-side choice.
 
-## Flat manifests
+## Layered manifests and reference topologies
 
-The flat `Manifest` is a runtime format, not an authoring format. There are no
-hand-written flat platform files in `reference/`; generate one from a machine
+The flat `Manifest` is a runtime format for the layered machines; generate one
 when a tool needs a single file:
 
 ```bash
@@ -82,6 +98,13 @@ rhetsim-cli platforms/reference/embedded/riscv-virt/machine.toml \
 
 The layered machine can also be passed to the simulator directly; the loader
 merges machine, board and SoC into the same flat manifest.
+
+The schema-v2 domain reference directories (`embedded/em2-mcu-soc`,
+`server/dc2-ap-scp`, `server/dc3-cxl`, `server/chiplet-d2d`) instead carry a
+hand-written `manifest.toml` and README. They are structural reference
+topologies whose boundaries are interface declarations or deterministic test
+doubles, not complete hardware models; each README gives its validation and
+listing commands. They are not booted as full machines in the current suite.
 
 ## Migration notes
 

@@ -24,6 +24,11 @@ KVM 仍是 host-driven、observed、不可 replay 的执行后端。
 
 ## 2. 启动资产（X86-BOOT-A）
 
+> 现状：`rhetsim-cpu-x86` 仍从 unit config 读取 `payload`/`kernel`/`firmware`、
+> `memory_size` 与 `riscv_soc_*` 等字段，quick provider 仍合成单 CPU 扁平
+> manifest；迁移到 domain boot / endpoint config 属于后续扩展（见 §9）。
+> 以下规则是 X86-BOOT-A 的目标契约。
+
 flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 - image 文件、format、启动 mode（real16 / protected32 / long64）、
@@ -44,19 +49,20 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
     沿用 `check_boot_selection`）；
   - x86 host-driven 域必须有 image；
   - mode/entry 按 format 校验；
-  - unit config 中旧的 `payload` / `kernel` / `firmware` 字段拒绝或迁移。
+  - unit config 中旧的 `payload` / `kernel` / `firmware` 字段在迁移完成后
+    拒绝（当前仍兼容解析）。
 - quick provider 把 `--kernel/--mode/--load-addr/--entry/--append/
   --initrd` 映射为 domain boot；manifest 同构。
 
 ## 3. quick / manifest 收敛（X86-QUICK-A）
 
 - `x86-kvm` 是内建 **MachineProvider**，与 `virt`、`k230` peer；
-- quick 参数 → `Overrides` → 合成 manifest：
-  - root domain：execution binding = KVM，domain boot，memory 声明；
-  - `rhetsim-cpu-x86` unit：harts / cpu；
-  - 设备组件 / endpoint 由 provider 默认或 manifest 声明；
-- 删除 `quick::try_run` 的 x86 特判和 `x86.rs` 的直接 `KvmCpu::new_*`
-  执行路径；
+- quick 参数 → `Overrides` → provider 合成 manifest（当前为单 CPU 扁平
+  manifest，启动、memory 与 inner SoC 字段暂在 unit config；root domain +
+  domain boot 是 §2 的目标形态）；
+- 设备组件 / endpoint 由 provider 默认或 manifest 声明；
+- `quick::try_run` 已无 x86 特判，`x86.rs` 的直接 `KvmCpu::new_*` 执行
+  路径已删除；
 - quick 与 manifest 共用 `execute`；backend 只由 manifest / CPU class
   决定，不看 machine 名；
 - x86 平台默认值（默认 memory、cmdline、mode）留在 provider；
@@ -178,6 +184,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 ## 9. 后续扩展
 
+- X86-BOOT-A / X86-INNER-A 的收尾：把 x86 启动资产和 `riscv_soc_*` 参数
+  从 `rhetsim-cpu-x86` unit config 迁到 domain boot / DPU endpoint config；
 - RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
 - x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
 - machine core 内建设备与更多 legacy x86 设备的按需扩展、以及它们在
