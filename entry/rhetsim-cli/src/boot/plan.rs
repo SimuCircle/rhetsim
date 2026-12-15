@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) struct BootPlan<'a> {
+    pub(crate) expanded: &'a ExpandedManifest,
     pub(crate) root: DomainView<'a>,
     pub(crate) arch: CpuArch,
     pub(crate) child_views: Vec<DomainView<'a>>,
@@ -134,6 +135,7 @@ pub(crate) fn boot_plan<'a>(
         .extend(boot_assets.warnings.iter().cloned());
 
     Ok(BootPlan {
+        expanded,
         root,
         arch,
         child_views,

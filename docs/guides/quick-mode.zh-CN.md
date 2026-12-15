@@ -17,13 +17,13 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 
 | 参数 | 含义 |
 |---|---|
-| `-machine <virt\|advanced\|k230\|visionfive2>` | 预设（默认 `virt`） |
+| `-machine <virt\|advanced\|canmv-k230\|visionfive2>` | 预设（默认 `virt`） |
 | `-cpu <profile>` | CPU 配置档；覆盖预设 |
 | `-m <size>` | DRAM 大小（`64M`、`128M`、`1G`…；默认 64M） |
 | `-smp <n>[,sockets=<n>]` | hart 数量（默认 2）；`sockets=S` 生成 S 个 socket 的 cpu-map |
 | `-bios`、`-firmware` | OpenSBI/固件镜像 |
 | `-kernel`、`-initrd` | Linux 镜像和 initrd |
-| `-dtb <path>` | 外部 DTB（默认生成） |
+| `-dtb <path>` | 外部 DTB（默认：machine 参考 DTB；拓扑覆盖时生成） |
 | `-append <args>` | 内核命令行 |
 | `-nographic` | 非交互 UART 输出 |
 | `--dtb-out <path>` | 写出生成（或 patch 后）的 DTB |
@@ -44,7 +44,7 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 
 `rhetsim-cli --help` 按主题打印用户选项；`--help-all` 额外包含开发者选项和
 测试开关；`--help <topic>` 只显示一个分组（`general`、`boot`、`devices`、
-`debug`、`fidelity`、`k230`、`x86`、`test`、`inspection`；开发者分组
+`debug`、`fidelity`、`platform`、`x86`、`test`、`inspection`；开发者分组
 `test`、`inspection` 需配合 `--help-all`）。
 `--list-machines` 从 machine-provider registry 列出快速机器（名称、别名、
 默认 CPU、描述），并支持 `--json`。`--version` 打印 CLI 版本、构建 commit 和
@@ -141,17 +141,21 @@ rhetsim-test run ./manifest.toml --batch \
 
 ## 设备树来源
 
-1. **生成（默认）** — `DtbBuilder` 从 manifest 合成 `/cpus`、`/memory`、
-   `/soc`（CLINT、PLIC、UART）和 `/chosen`。`-cpu`、`-m`、`-smp` 修改的是
-   manifest，因此设备树不会和硬件模型脱节。
-2. **外部（`-dtb`）** — 原样加载。快速模式会与 manifest 对齐校验：CPU 数
-   对 `-smp`、内存大小对 `-m`、使用 `-initrd` 时要求存在
+1. **machine 参考 DTB（预设默认）** — 每个 quick machine 内嵌其参考
+   machine manifest 配置的同一份 DTB。没有 CPU/内存/SMP 覆盖时直接使用
+   该 DTB；`-append` 只 patch `/chosen/bootargs`。
+2. **生成（有拓扑覆盖或 machine 无参考 DTB）** — `DtbBuilder` 从 manifest
+   合成 `/cpus`、`/memory`、`/soc`（CLINT、PLIC、UART 使用 manifest 的
+   IRQ 与 reg-shift）和 `/chosen`。`-cpu`、`-m`、`-smp` 修改 manifest，
+   因此设备树不会和硬件模型脱节。
+3. **外部（`-dtb`）** — 原样加载。快速模式会与 manifest 对齐校验：CPU
+   数量对配置的 CPU、内存大小对配置的 DRAM、使用 `-initrd` 时要求存在
    `/chosen/linux,initrd-start/end`。`-append` 会 patch
    `/chosen/bootargs`。
-3. **内嵌在固件/内核** — 计划中。用 `FW_FDT_PATH` 构建的 OpenSBI，或带
+4. **内嵌在固件/内核** — 计划中。用 `FW_FDT_PATH` 构建的 OpenSBI，或带
    built-in/appended DTB 的内核，将优先于生成/外部设备树。
 
-计划优先级：内嵌 > 外部 > 生成。
+优先级：外部 `-dtb` > machine 参考 DTB > 生成。
 
 ## 生成的节点
 
@@ -162,7 +166,7 @@ rhetsim-test run ./manifest.toml --batch \
 | `/memory@base` | `rhetsim-mem-dram` 的 base/size |
 | `/soc/clint@base` | `rhetsim-intc-clint`，每 hart 的软件/定时器中断 |
 | `/soc/interrupt-controller@base` | `rhetsim-intc-plic`，M/S context |
-| `/soc/serial@base` | `rhetsim-io-uart`，IRQ 10 |
+| `/soc/serial@base` | `rhetsim-io-uart`，IRQ/target 来自 manifest（reg-shift 来自 config） |
 | `/chosen` | bootargs、stdout-path、initrd 占位 |
 
 `--print-dtb` 查看生成的 DTS；`--dtb-out` 写出 DTB，配合
@@ -328,8 +332,9 @@ riscv_soc_vdpa = true                   # 隐含 inner + iommu
 
 ## 限制
 
-- 预设复用参考 virt board 的设备图；`k230`、`visionfive2` 目前是 SoC 组合，
-  还不是完整板级模型。
+- `riscv-virt`、`riscv-virt-advanced` 和 `visionfive2` 复用参考 virt board
+  设备图；`canmv-k230` 使用真实 K230 内存图（CLINT/PLIC 位于 4 GiB 之上）、
+  UART0/UART3 以及建模的 K230 媒体/加速设备。
 - `-smp` 不得超过客户内核的 `CONFIG_NR_CPUS`。rhetsim-dev-platform 的内核
   使用平台最大值（64），`scripts/build-smp-kernel.sh` 构建的共享基准内核也
   使用同样的上限，因此 1–64 hart 都无需重建内核。

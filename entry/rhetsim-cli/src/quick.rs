@@ -20,8 +20,8 @@ const DEFAULT_BOOTARGS: &str = "earlycon=sbi console=ttyS0 printk.time=1";
 pub struct QuickConfig {
     pub machine: String,
     pub cpu: Option<String>,
-    pub memory: u64,
-    pub smp: usize,
+    pub memory: Option<u64>,
+    pub smp: Option<usize>,
     /// Optional socket count for a generated `/cpus/cpu-map`; `None` keeps
     /// the flat topology (no cpu-map node).
     pub sockets: Option<usize>,
@@ -60,8 +60,8 @@ impl Default for QuickConfig {
                 .as_str()
                 .to_string(),
             cpu: None,
-            memory: 64 * 1024 * 1024,
-            smp: 2,
+            memory: None,
+            smp: None,
             sockets: None,
             firmware: None,
             kernel: None,
@@ -88,8 +88,8 @@ impl QuickConfig {
     fn to_overrides(&self) -> rhetsim_control::Overrides {
         rhetsim_control::Overrides {
             cpu: self.cpu.clone(),
-            memory: Some(self.memory),
-            smp: Some(self.smp),
+            memory: self.memory,
+            smp: self.smp,
             sockets: self.sockets,
             firmware: self.firmware.as_ref().map(PathBuf::from),
             kernel: self.kernel.as_ref().map(PathBuf::from),
@@ -129,11 +129,11 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
         config.cpu = Some(value);
     }
     if let Some(value) = parsed.str_last("-m") {
-        config.memory = parse_size(&value)?;
+        config.memory = Some(parse_size(&value)?);
     }
     if let Some(value) = parsed.str_last("-smp") {
         let (smp, sockets) = parse_smp(&value)?;
-        config.smp = smp;
+        config.smp = Some(smp);
         config.sockets = sockets;
     }
     if let Some(value) = parsed.str_last("--firmware") {
@@ -264,18 +264,25 @@ fn validate_external_dtb(
     config: &QuickConfig,
 ) -> Result<(), String> {
     let cpus = count_cpu_nodes(fdt);
-    if cpus != config.smp {
+    let expected_cpus = manifest_cpu_count(manifest);
+    if cpus != expected_cpus {
         return Err(format!(
-            "external DTB describes {cpus} CPUs but -smp is {}",
-            config.smp
+            "external DTB describes {cpus} CPUs but the machine has {expected_cpus}"
         ));
     }
 
     let expected = manifest_dram_size(manifest)?;
     let actual = fdt_memory_size(fdt)?;
-    if actual != expected {
+    let memory_mismatch = if config.memory.is_some() {
+        actual != expected
+    } else {
+        // A board DTB may describe only the memory Linux should manage
+        // (firmware/reserved regions excluded), but cannot exceed guest DRAM.
+        actual > expected
+    };
+    if memory_mismatch {
         return Err(format!(
-            "external DTB memory is {} MiB but -m is {} MiB",
+            "external DTB memory is {} MiB but the machine has {} MiB",
             actual / (1024 * 1024),
             expected / (1024 * 1024)
         ));
@@ -295,6 +302,31 @@ fn validate_external_dtb(
         }
     }
     Ok(())
+}
+
+fn manifest_has_riscv_cpu(document: &ManifestDocument) -> bool {
+    match document {
+        ManifestDocument::Author(manifest) => manifest.units.iter().any(|unit| {
+            rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind)
+                == Some(rhetsim_cpu_profile::CpuArch::Riscv)
+        }),
+        ManifestDocument::Expanded(expanded) => expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| {
+                rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind)
+                    == Some(rhetsim_cpu_profile::CpuArch::Riscv)
+            }),
+    }
+}
+
+fn manifest_cpu_count(manifest: &Manifest) -> usize {
+    manifest
+        .units
+        .iter()
+        .filter(|unit| rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind).is_some())
+        .count()
 }
 
 fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {
@@ -400,19 +432,15 @@ fn x86_overrides(
         }
         None => false,
     };
-    let vcpus = if bzimage {
-        if parsed.flag("-smp") {
-            config.smp
-        } else {
-            1
-        }
+    let vcpus = if bzimage && parsed.flag("-smp") {
+        config.smp.unwrap_or(2)
     } else {
         1
     };
     let memory = if bzimage && !parsed.flag("-m") {
         rhetsim_cpu_x86::DEFAULT_BZIMAGE_MEMORY
     } else {
-        config.memory
+        config.memory.unwrap_or(64 * 1024 * 1024)
     };
     let (mode, load_addr, entry, stack) = if bzimage {
         (None, None, None, None)
@@ -514,8 +542,9 @@ fn try_run(
     let mut resolved = request
         .resolve(&registry)
         .map_err(|error| quick_usage(error.to_string()))?;
-    let route = rhetsim_control::execute::document_route(&source, &resolved.document, false);
+    let route = rhetsim_control::execute::document_route(&resolved.document, false);
     let manifest_dir = resolved.manifest_dir.clone();
+    let boot_dtb = resolved.boot_dtb;
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
 
@@ -524,7 +553,8 @@ fn try_run(
             return Err(quick_runtime("quick manifest must be an author manifest"));
         };
         let model = manifest.name.clone();
-        let (temp, runtime) = prepare_dtb(manifest, &config, &model).map_err(quick_runtime)?;
+        let (temp, runtime) =
+            prepare_dtb(manifest, &config, &model, boot_dtb).map_err(quick_runtime)?;
         temp_dtb = temp;
         runtime_dtb = runtime;
     }
@@ -558,7 +588,7 @@ fn try_run(
         return Ok(());
     }
 
-    if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+    if manifest_has_riscv_cpu(&resolved.document) {
         let boot = resolved.document.boot();
         if boot.and_then(|boot| boot.firmware.as_deref()).is_none() {
             return Err(quick_usage("quick mode requires -bios/-firmware"));
@@ -567,7 +597,6 @@ fn try_run(
             return Err(quick_usage("quick mode requires -kernel"));
         }
     }
-
     crate::run_document(
         &resolved.document,
         &manifest_dir,
@@ -586,9 +615,14 @@ fn prepare_dtb(
     manifest: &mut Manifest,
     config: &QuickConfig,
     model: &str,
+    embedded_dtb: Option<&'static [u8]>,
 ) -> Result<(Option<TempDtb>, bool), String> {
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
+    let topology_override = config.cpu.is_some()
+        || config.memory.is_some()
+        || config.smp.is_some()
+        || config.sockets.is_some();
 
     if let Some(path) = &config.dtb {
         let bytes = std::fs::read(path).map_err(|error| format!("read DTB '{path}': {error}"))?;
@@ -622,6 +656,34 @@ fn prepare_dtb(
             runtime_dtb = true;
         } else {
             manifest.boot.dtb = Some(path.clone());
+        }
+    } else if let Some(embedded) = embedded_dtb.filter(|_| !topology_override) {
+        runtime_dtb = true;
+        let mut bytes = embedded.to_vec();
+        if let Some(append) = &config.append {
+            bytes = rhetsim_fdt::patch_chosen_bytes(
+                &bytes,
+                &ChosenPatch {
+                    bootargs: Some(append.clone()),
+                    initrd: None,
+                },
+            )
+            .map_err(|error| format!("patch machine DTB: {error}"))?;
+        }
+        let fdt = Fdt::parse(&bytes)
+            .map_err(|error| format!("parse machine DTB for '{model}': {error}"))?;
+        if config.print_dtb {
+            print!("{}", fdt.to_dts());
+        }
+        if let Some(out) = &config.dtb_out {
+            std::fs::write(out, &bytes).map_err(|error| format!("write DTB '{out}': {error}"))?;
+            manifest.boot.dtb = Some(out.clone());
+        } else if !config.print_manifest && !config.print_dtb {
+            let temp = TempDtb::write(&bytes)?;
+            manifest.boot.dtb = Some(temp.path().to_string_lossy().into_owned());
+            temp_dtb = Some(temp);
+        } else {
+            manifest.boot.dtb = Some("<embedded>".to_string());
         }
     } else {
         runtime_dtb = true;
@@ -736,8 +798,8 @@ mod tests {
         ];
         let config = parse(&args).expect("parse");
         assert_eq!(config.machine, "advanced");
-        assert_eq!(config.memory, 128 * 1024 * 1024);
-        assert_eq!(config.smp, 4);
+        assert_eq!(config.memory, Some(128 * 1024 * 1024));
+        assert_eq!(config.smp, Some(4));
         assert_eq!(config.kernel.as_deref(), Some("Image"));
         assert_eq!(config.firmware.as_deref(), Some("fw_jump.bin"));
         assert!(config.nographic);
@@ -764,7 +826,7 @@ mod tests {
             "second.bin".to_string(),
         ];
         let config = parse(&args).expect("parse");
-        assert_eq!(config.memory, 128 * 1024 * 1024);
+        assert_eq!(config.memory, Some(128 * 1024 * 1024));
         assert_eq!(config.firmware.as_deref(), Some("second.bin"));
     }
 
@@ -786,7 +848,7 @@ mod tests {
     fn manifest_attaches_virtio_blk_units() {
         let config = QuickConfig {
             virtio_blk: vec!["disk.img".to_string()],
-            memory: 512 * 1024 * 1024,
+            memory: Some(512 * 1024 * 1024),
             ..QuickConfig::default()
         };
         let manifest = manifest_for(&config).expect("manifest");
@@ -795,8 +857,19 @@ mod tests {
             .iter()
             .find(|unit| unit.kind == "rhetsim-io-virtio-blk")
             .expect("virtio-blk unit");
-        assert_eq!(unit.config["disk"], "disk.img");
-        assert_eq!(unit.config["irq"], 1);
+        assert_eq!(unit.config["backend"], "file");
+        assert_eq!(unit.config["path"], "disk.img");
+        let irq_connection = manifest
+            .buses
+            .iter()
+            .find_map(|bus| match bus {
+                BusDesc::Irq { connections, .. } => connections
+                    .iter()
+                    .find(|connection| connection.from == unit.id),
+                _ => None,
+            })
+            .expect("virtio-blk irq connection");
+        assert_eq!(irq_connection.irq, Some(1));
         let target = manifest
             .buses
             .iter()
@@ -807,7 +880,10 @@ mod tests {
                 _ => None,
             })
             .expect("bus target");
-        assert_eq!(target.base, crate::VIRTIO_MMIO_FIRST_BASE);
+        assert_eq!(
+            target.base,
+            crate::VIRTIO_MMIO_FIRST_BASE + crate::VIRTIO_MMIO_SIZE
+        );
     }
 
     #[test]
@@ -919,8 +995,12 @@ mod tests {
                 _ => None,
             })
             .expect("mem bus");
-        assert_eq!(mem.len(), 4);
-        assert_eq!(mem[0].size, Some(64 * 1024 * 1024));
+        assert_eq!(mem.len(), 6);
+        let dram = mem
+            .iter()
+            .find(|target| target.unit == "dram0")
+            .expect("dram target");
+        assert_eq!(dram.size, Some(64 * 1024 * 1024));
     }
 
     #[test]
@@ -940,7 +1020,7 @@ mod tests {
         validate_external_dtb(&manifest, &tree, &config).expect("matching DTB");
 
         let bad_memory = QuickConfig {
-            memory: 128 * 1024 * 1024,
+            memory: Some(128 * 1024 * 1024),
             ..QuickConfig::default()
         };
         assert!(validate_external_dtb(
@@ -951,7 +1031,7 @@ mod tests {
         .is_err());
 
         let bad_smp = QuickConfig {
-            smp: 4,
+            smp: Some(4),
             ..QuickConfig::default()
         };
         assert!(

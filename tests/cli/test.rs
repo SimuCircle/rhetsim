@@ -53,7 +53,7 @@ fn cli_help_all_hides_test_driver_options_and_topic() {
         "--print-boot-plan",
         "--list-domains",
         "--dev-monitor",
-        "Topics: general, boot, devices, debug, fidelity, k230, x86, inspection",
+        "Topics: general, boot, devices, debug, fidelity, platform, x86, inspection",
     ] {
         assert!(all_text.contains(needle), "help-all missing {needle:?}");
     }
@@ -62,8 +62,8 @@ fn cli_help_all_hides_test_driver_options_and_topic() {
         "--dump-mem",
         "--child-stop-marker",
         "--child-uart-input-at",
-        "--k230-media-frames",
-        "--k230-perf-report",
+        "--media-frames",
+        "--kpu-perf-report",
         "--no-init-early-stop",
         "--report-json",
         "--report-md",

@@ -1,7 +1,7 @@
 //! Root boot configuration and cross-boot runtime state.
 
-use super::hotplug::{parse_slot_actions, BootSlotAction};
 use crate::boot::console::ConsoleState;
+use crate::boot::hotplug::{parse_slot_actions, BootSlotAction};
 use crate::cli::args::ParsedArgs;
 use crate::mttcg::MttcgConfig;
 use crate::*;
@@ -14,20 +14,16 @@ use std::sync::Arc;
 
 /// Static configuration for the root machine, resolved once before the reboot loop.
 pub(crate) struct RootConfig<'a> {
+    pub(crate) expanded: &'a rhetsim_manifest::ExpandedManifest,
     pub(crate) view: DomainView<'a>,
-    pub(crate) root_views: Vec<BootBoundaryViewHandle>,
+    pub(crate) root_views: Vec<rhetsim_manifest::BootBoundaryView>,
     pub(crate) manifest_dir: PathBuf,
-    pub(crate) devices: Vec<VirtioBlkSpec>,
-    pub(crate) net_kind: Option<NetBackendKind>,
-    pub(crate) pci_devices: Vec<PciDeviceSpec>,
     /// Predeclared hotplug slots for the boot path.
     pub(crate) slot_specs: Vec<SlotSpec>,
     /// Slot templates used by the boot hotplug controller.
     pub(crate) slot_templates: Vec<SlotTemplateDesc>,
     /// Scheduled test-only slot actions (`--slot-action-at`).
     pub(crate) slot_actions: Vec<BootSlotAction>,
-    pub(crate) net_base: u64,
-    pub(crate) net_irq: u32,
     pub(crate) boot: BootDesc,
     pub(crate) fw_data: Vec<u8>,
     pub(crate) kernel_data: Vec<u8>,
@@ -39,17 +35,9 @@ pub(crate) struct RootConfig<'a> {
     pub(crate) dtb_addr: u64,
     pub(crate) initrd_addr: u64,
     pub(crate) big_core_addr: u64,
-    pub(crate) dram_size: usize,
     pub(crate) dram_base: u64,
-    pub(crate) clint_harts: usize,
-    pub(crate) clint_base: u64,
-    pub(crate) plic_base: u64,
-    pub(crate) plic_sources: usize,
-    pub(crate) plic_contexts: usize,
-    pub(crate) plic_auto_complete: bool,
     pub(crate) local_core_view: bool,
     pub(crate) num_harts: usize,
-    pub(crate) test_base: u64,
     pub(crate) mem_dumps: Vec<(u64, usize)>,
     pub(crate) mem_bin_dumps: Vec<(u64, usize, String)>,
     pub(crate) max_steps: u64,
@@ -59,11 +47,8 @@ pub(crate) struct RootConfig<'a> {
     pub(crate) trace_jit_disabled: bool,
     pub(crate) no_jit: bool,
     pub(crate) no_init_early_stop: bool,
-    pub(crate) sd_image: Option<String>,
     pub(crate) mttcg: MttcgConfig,
     pub(crate) mttcg_active: bool,
-    pub(crate) uart_base: u64,
-    pub(crate) uart_irq: u32,
     pub(crate) aux_uart_id: String,
     pub(crate) max_reboots: u64,
 }
@@ -104,7 +89,7 @@ pub(crate) fn prepare<'a>(
     diag: &cli::logging::Options,
     em1: Option<&composition::adapters::em1::Em1Binding>,
 ) -> Result<(RootConfig<'a>, RootRuntime<'a>), cli::CliError> {
-    let root_views = prepare_boundary_views(std::mem::take(&mut plan.children.root_views));
+    let root_views = std::mem::take(&mut plan.children.root_views);
     let boundaries = std::mem::take(&mut plan.children.boundaries);
     let power = std::mem::take(&mut plan.children.power);
     let child_scopes = std::mem::take(&mut plan.children.scopes);
@@ -116,7 +101,7 @@ pub(crate) fn prepare<'a>(
         "boot asset plan: {} domain(s)",
         plan.boot_assets.domains.len()
     );
-    let profile = profiles::resolve(view.profile()).map_err(cli::CliError::usage)?;
+    let profile = profiles::resolve(view.profile());
     if profile.name() != "generic" {
         info!(target: "boot", "machine profile: {}", profile.name());
     }
@@ -242,81 +227,43 @@ pub(crate) fn prepare<'a>(
     let active_children = active.specs;
     let child_logs = active.logs;
     let memory_size = memory_override_size(parsed)?;
-    // Quick mode materializes `--virtio-blk` into manifest units; prefer the
-    // manifest so a quick-mode boot does not attach every disk twice.
-    let mut devices = manifest_virtio_blk_specs(&view, manifest_dir);
-    if devices.is_empty() {
-        devices = cli_virtio_blk_specs(parsed, manifest_dir);
-    }
-    let net_backend = parsed.str("--net-backend");
-    let net_kind = if parsed.flag("--virtio-net") {
-        let spec = net_backend.as_deref().unwrap_or("user");
-        match NetBackendKind::parse(spec) {
-            Some(kind) => Some(kind),
-            None => {
-                return Err(cli::CliError::usage(format!(
-                    "unknown --net-backend '{spec}' (expected null, loopback, user/slirp, \
-                     socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-                )));
-            }
-        }
-    } else {
-        if net_backend.is_some() {
-            return Err(cli::CliError::usage("--net-backend requires --virtio-net"));
-        }
-        None
-    };
-    let pci_net_kind = if parsed.flag("--pci-virtio-net") {
-        let spec = parsed
-            .str("--pci-net-backend")
-            .or_else(|| net_backend.clone())
-            .unwrap_or_else(|| "user".to_string());
-        match NetBackendKind::parse(&spec) {
-            Some(kind) => Some(kind),
-            None => {
-                return Err(cli::CliError::usage(format!(
-                    "unknown --pci-net-backend '{spec}' (expected null, loopback, user/slirp, \
-                     socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-                )));
-            }
-        }
-    } else {
-        if parsed.str("--pci-net-backend").is_some() {
-            return Err(cli::CliError::usage(
-                "--pci-net-backend requires --pci-virtio-net",
-            ));
-        }
-        None
-    };
-    // Block disks first, then the NIC; each function gets its own root port.
-    let mut pci_devices: Vec<PciDeviceSpec> = Vec::new();
-    for disk in parsed.str_all("--pci-virtio-blk") {
-        pci_devices.push(PciDeviceSpec::Blk {
-            disk: resolve_disk(&disk, manifest_dir),
-        });
-    }
-    if let Some(kind) = pci_net_kind.clone() {
-        pci_devices.push(PciDeviceSpec::Net { kind });
-    }
-    let mut pci_ports = pci_devices.len() as u32;
+    let slot_actions = parse_slot_actions(parsed, timebase_hz, &slot_specs)?;
+    let pci_ports = view
+        .units()
+        .iter()
+        .filter(|unit| {
+            unit.kind == "rhetsim-io-virtio-blk-pci" || unit.kind == "rhetsim-io-virtio-net-pci"
+        })
+        .count() as u32;
+    let mut pci_ports = pci_ports;
     for slot in &slot_specs {
         if let Some(bdf) = slot.bdf {
             pci_ports = pci_ports.max(u32::from(bdf.bus));
         }
     }
-    let pci_spec = if pci_ports == 0 {
-        None
-    } else {
-        Some(PciDtSpec::qemu_virt(pci_ports))
-    };
-    let slot_actions = parse_slot_actions(parsed, timebase_hz, &slot_specs)?;
-    // Place the NIC after the block devices in the virtio-mmio window.
-    let mut net_base = VIRTIO_MMIO_FIRST_BASE;
-    let mut net_irq = VIRTIO_MMIO_FIRST_IRQ;
-    for device in &devices {
-        net_base = net_base.max(device.base + device.size);
-        net_irq = net_irq.max(device.irq + 1);
-    }
+    let pci_host_unit = view.first_of_kind("rhetsim-bus-pci");
+    let pci_spec = pci_host_unit.map(|unit| {
+        let config = &unit.config;
+        PciDtSpec {
+            ecam_base: config
+                .get("ecam_base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(PCI_ECAM_BASE),
+            ecam_size: config
+                .get("ecam_size")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(PCI_ECAM_SIZE),
+            mmio_base: config
+                .get("mmio_base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(PCI_MMIO_BASE),
+            mmio_size: config
+                .get("mmio_size")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(PCI_MMIO_SIZE),
+            devices: pci_ports,
+        }
+    });
     let bootargs = parsed
         .str("--append")
         .or_else(|| parsed.str("-append"))
@@ -338,12 +285,12 @@ pub(crate) fn prepare<'a>(
         ));
     }
     let num_harts = cpu_descs.len();
-    // Optional big-core firmware: the extra harts boot their own image (K230:
-    // big-core OpenSBI with an RT-Smart payload) instead of the little-core
-    // OpenSBI payload. The big-core image uses its embedded FW_FDT. An EM-1
-    // manifest supplies the image through its `big` domain boot description;
-    // an explicit --big-core-firmware still wins. Resolve it before the DTB
-    // hart check so the manifest-supplied image is accounted for.
+    // Optional big-core firmware: configured extra harts boot their own image
+    // instead of the primary OpenSBI payload. The big-core image uses its
+    // embedded FW_FDT. An EM-1 manifest supplies the image through its `big`
+    // domain boot description; an explicit --big-core-firmware still wins.
+    // Resolve it before the DTB hart check so the manifest-supplied image is
+    // accounted for.
     if let Some(binding) = em1 {
         info!(
             target: "boot",
@@ -406,16 +353,14 @@ pub(crate) fn prepare<'a>(
     let plic_sources = cfg_usize(&plic_desc.config, "num_sources", 64);
     let plic_contexts =
         cfg_usize(&plic_desc.config, "num_contexts", num_harts * 2).max(num_harts * 2);
-    // The K230 PLIC auto-completes a claim read: the vendor RT-Smart handler
-    // claims in a loop and never writes the completion register.
-    let plic_auto_complete = cfg_bool(&plic_desc.config, "auto_complete_claims", false);
     // Some platforms give each core subsystem its own hart-id namespace; the
     // profile decides whether the manifest's local_core_view flags apply. The
     // arrangement only holds when the extra hart runs its own firmware; a
     // standard multi-hart cluster booting one OpenSBI image keeps distinct
     // hartids 0..N-1.
     let local_core_view = big_core_fw_path.is_some()
-        && profile.local_core_view(&clint_desc.config, &plic_desc.config);
+        && (cfg_bool(&clint_desc.config, "local_core_view", false)
+            || cfg_bool(&plic_desc.config, "local_core_view", false));
     let big_core_addr = if parsed.flag("--big-core-addr") {
         parsed.addr_checked("--big-core-addr", 0x0020_0000u64)?
     } else if let Some(binding) = em1 {
@@ -469,23 +414,23 @@ pub(crate) fn prepare<'a>(
     } else {
         None
     };
-    let mut virtio_nodes: Vec<(u64, u64, u32)> = devices
+    let virtio_nodes: Vec<(u64, u64, u32)> = view
+        .units()
         .iter()
-        .map(|device| (device.base, device.size, device.irq))
+        .filter_map(|unit| {
+            if unit.kind != "rhetsim-io-virtio-blk" && unit.kind != "rhetsim-io-virtio-net" {
+                return None;
+            }
+            let base = view.target_base(&unit.id)?;
+            let size = view.target_window(&unit.id).unwrap_or(VIRTIO_MMIO_SIZE);
+            let irq = view.irq_number(&unit.id).unwrap_or(0);
+            Some((base, size, irq))
+        })
         .collect();
-    if net_kind.is_some() {
-        virtio_nodes.push((net_base, VIRTIO_MMIO_SIZE, net_irq));
-    }
-    // The finisher normally lives at the QEMU virt address. Platforms whose
-    // memory map owns that window (the K230 IPCM sits inside DRAM at
-    // 0x100000) get a relocated syscon node and MMIO window instead.
-    let test_base = if !view.targets_overlap(SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE) {
-        SIFIVE_TEST_BASE
-    } else if !view.targets_overlap(SIFIVE_TEST_BASE_ALT, SIFIVE_TEST_SIZE) {
-        SIFIVE_TEST_BASE_ALT
-    } else {
-        0
-    };
+    let test_base = view
+        .first_of_kind("rhetsim-misc-sifive-test")
+        .and_then(|unit| view.target_base(&unit.id))
+        .unwrap_or(0);
     let boundary_dt: Vec<BoundaryDtSpec<'_>> = root_views
         .iter()
         .map(|view| BoundaryDtSpec {
@@ -524,9 +469,6 @@ pub(crate) fn prepare<'a>(
     } else {
         "poweroff/reboot (relocated syscon)"
     });
-    if net_kind.is_some() {
-        info!(target: "boot", "  NET     @ 0x{:08X}  (IRQ {})", net_base, net_irq);
-    }
     if pci_spec.is_some() {
         info!(
             target: "boot",
@@ -569,7 +511,6 @@ pub(crate) fn prepare<'a>(
     }
 
     let console = boot::console::prepare_console(
-        &view,
         parsed,
         interactive,
         timebase_hz,
@@ -577,27 +518,20 @@ pub(crate) fn prepare<'a>(
         manifest_dir,
         profile.aux_uart_id(),
     )?;
-    let uart_base = console.uart_base;
-    let uart_irq = console.uart_irq;
     let aux_uart_id = console.aux_uart_id.clone();
     let no_jit = parsed.flag("--no-jit");
     let trace_jit_disabled =
         diag.trace_enabled(TraceCategory::Exec) || diag.trace_enabled(TraceCategory::Cpu);
-    let sd_image = parsed.str("--sd-image");
     let no_init_early_stop = parsed.flag("--no-init-early-stop");
 
     let config = RootConfig {
+        expanded: plan.expanded,
         view,
         root_views,
         manifest_dir: manifest_dir.to_path_buf(),
-        devices,
-        net_kind,
-        pci_devices,
         slot_specs,
         slot_templates,
         slot_actions,
-        net_base,
-        net_irq,
         boot,
         fw_data,
         kernel_data,
@@ -609,17 +543,9 @@ pub(crate) fn prepare<'a>(
         dtb_addr,
         initrd_addr,
         big_core_addr,
-        dram_size,
         dram_base,
-        clint_harts,
-        clint_base,
-        plic_base,
-        plic_sources,
-        plic_contexts,
-        plic_auto_complete,
         local_core_view,
         num_harts,
-        test_base,
         mem_dumps,
         mem_bin_dumps,
         max_steps,
@@ -629,11 +555,8 @@ pub(crate) fn prepare<'a>(
         trace_jit_disabled,
         no_jit,
         no_init_early_stop,
-        sd_image,
         mttcg,
         mttcg_active,
-        uart_base,
-        uart_irq,
         aux_uart_id,
         max_reboots,
     };

@@ -30,33 +30,29 @@ mod subcommands;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
 use rhetsim_bus_pci::PciHost;
-use rhetsim_component::{Clock, ExecutionBinding, ScopeId};
+use rhetsim_component::{ExecutionBinding, ScopeId};
 use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_core::bus::irq_bus::IrqRouter;
-use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::diag::{trace as trace_cat, TraceCategory};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::OmniResult;
+
 use rhetsim_core::host::{ConsoleIo, HostMemory};
-use rhetsim_core::irq::{IrqLine, IrqSink, MsiDesc, MsiSender};
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_core::mem_handle::UnitMemTarget;
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
+use rhetsim_core::irq::IrqSink;
+use rhetsim_core::unit::Unit;
 use rhetsim_cpu_riscv::{csr, RiscvIrqLine};
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::PlicContextLine;
 use rhetsim_manifest::manifest::Manifest;
 use rhetsim_manifest::{
-    BootBoundaryView, Boundary, BoundarySideId, BoundaryState, DomainView, ExpandedUnit,
-    FidelityRequest, ManifestDocument,
+    BootBoundaryView, Boundary, BoundaryState, DomainView, ExpandedUnit, FidelityRequest,
+    ManifestDocument,
 };
-use rhetsim_misc_sifive_test::{SiFiveTest, SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
-use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioMmio, VirtioPci, VIRTIO_MMIO_SIZE};
-use rhetsim_virtio_blk::VirtioBlk;
-use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
+use rhetsim_misc_sifive_test::{SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
+use rhetsim_virtio::VIRTIO_MMIO_SIZE;
+use rhetsim_virtio_net::NetBackendKind;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::os::fd::FromRawFd;
 use std::path::Path;
@@ -64,13 +60,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// QEMU virt maps UART0 to PLIC source 10.
-const UART_PLIC_IRQ: u32 = 10;
 /// CLINT timebase of the reference platforms (DTB `timebase-frequency`).
 const TIMEBASE_HZ: u64 = 10_000_000;
-/// Relocated SiFive test finisher for platforms whose memory map owns
-/// 0x100000 (the K230 maps its IPCM shared window inside DRAM there).
-const SIFIVE_TEST_BASE_ALT: u64 = 0x9120_0000;
 
 /// Convert CLINT mtime ticks to simulated nanoseconds.
 pub(crate) fn clint_ticks_to_ns(ticks: u64) -> u64 {
@@ -552,11 +543,8 @@ fn run_document_inner(
     let (document, em1) = composition::adapters::em1::fold(manifest_dir, document)
         .map_err(|error| cli::CliError::runtime(format!("EM-1 adapter: {error}")))?;
 
-    let route = rhetsim_control::execute::document_route(
-        source,
-        &document,
-        parsed.str("--firmware").is_some(),
-    );
+    let route =
+        rhetsim_control::execute::document_route(&document, parsed.str("--firmware").is_some());
     report_context.route = Some(route_kind(route));
     report_context.checker = Some(checker_kind(checker_mode));
     if context.auto_monitor
@@ -672,10 +660,19 @@ fn run_document_inner(
                 manifest_dir: &Path,
                 _options: &rhetsim_control::execute::RunOptions|
      -> Result<bool, rhetsim_control::execute::ExecuteError> {
-        let expanded = expand_document(document).map_err(|error| {
+        let mut expanded = expand_document(document).map_err(|error| {
             rhetsim_control::execute::ExecuteError::Boot(format!(
                 "Error expanding manifest: {error}"
             ))
+        })?;
+        apply_boot_overrides(&mut expanded, parsed, manifest_dir).map_err(|error| match error {
+            cli::CliError::Usage(message) => {
+                rhetsim_control::execute::ExecuteError::InvalidInput(message)
+            }
+            cli::CliError::Runtime(message) => {
+                rhetsim_control::execute::ExecuteError::Boot(message)
+            }
+            cli::CliError::Skip(message) => rhetsim_control::execute::ExecuteError::Boot(message),
         })?;
         let mut plan = boot_plan(&expanded, manifest_dir)
             .map_err(rhetsim_control::execute::ExecuteError::Boot)?;
@@ -882,10 +879,6 @@ fn idle_wait(
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 /// UART0 occupies PLIC source 10; virtio-mmio devices start at source 1.
 const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
-/// Fixed MAC for the RISC-V virtio-net NIC (QEMU's 52:54:00 prefix).
-const VIRTIO_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
-/// MAC for the optional virtio-pci NIC.
-const VIRTIO_PCI_NET_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x57];
 
 /// QEMU-virt PCIe host bridge layout: ECAM at 0x3000_0000 (16 buses) and a
 /// 1 GiB 32-bit memory window at 0x4000_0000.
@@ -900,12 +893,6 @@ const PCI_INTX_LINES_PER_PORT: u32 = 4;
 /// Root ports are 00:04.0, 00:08.0, ... as created by `PciHost::next_bdf`.
 const PCI_ROOT_PORT_FIRST_DEV: u32 = 4;
 const PCI_ROOT_PORT_STRIDE: u32 = 4;
-/// PCIe functions attached to the host bridge.
-enum PciDeviceSpec {
-    Blk { disk: String },
-    Net { kind: NetBackendKind },
-}
-
 /// Device-tree description of the QEMU-virt PCIe host bridge.
 #[derive(Clone, Copy)]
 struct PciDtSpec {
@@ -915,189 +902,6 @@ struct PciDtSpec {
     mmio_size: u64,
     /// Number of used root ports; one function per port.
     devices: u32,
-}
-
-impl PciDtSpec {
-    fn qemu_virt(devices: u32) -> Self {
-        Self {
-            ecam_base: PCI_ECAM_BASE,
-            ecam_size: PCI_ECAM_SIZE,
-            mmio_base: PCI_MMIO_BASE,
-            mmio_size: PCI_MMIO_SIZE,
-            devices,
-        }
-    }
-}
-
-fn mem_access_bytes(size: MemAccessSize) -> OmniResult<usize> {
-    match size {
-        MemAccessSize::U8 => Ok(1),
-        MemAccessSize::U16 => Ok(2),
-        MemAccessSize::U32 => Ok(4),
-        MemAccessSize::U64 => Ok(8),
-        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
-    }
-}
-
-/// ECAM (MMCONFIG) window backed by the PCI host bridge.
-struct PciEcamTarget {
-    pci: Arc<Mutex<PciHost>>,
-    base: u64,
-    size: u64,
-}
-
-impl MemTarget for PciEcamTarget {
-    fn target_id(&self) -> u32 {
-        0
-    }
-
-    fn base(&self) -> u64 {
-        self.base
-    }
-
-    fn size(&self) -> u64 {
-        self.size
-    }
-
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let len = mem_access_bytes(size)?;
-        let mut data = [0u8; 8];
-        let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        if !pci.ecam_read(addr, &mut data[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
-        }
-        Ok(u64::from_le_bytes(data))
-    }
-
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let len = mem_access_bytes(size)?;
-        let bytes = value.to_le_bytes();
-        let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        if !pci.ecam_write(addr, &bytes[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
-        }
-        Ok(())
-    }
-}
-
-/// PCI memory window that routes BAR accesses to the attached functions.
-struct PciMmioTarget {
-    pci: Arc<Mutex<PciHost>>,
-    base: u64,
-    size: u64,
-}
-
-impl MemTarget for PciMmioTarget {
-    fn target_id(&self) -> u32 {
-        0
-    }
-
-    fn base(&self) -> u64 {
-        self.base
-    }
-
-    fn size(&self) -> u64 {
-        self.size
-    }
-
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let len = mem_access_bytes(size)?;
-        let mut data = [0u8; 8];
-        let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        if !pci.mmio_read(addr, &mut data[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
-        }
-        Ok(u64::from_le_bytes(data))
-    }
-
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let len = mem_access_bytes(size)?;
-        let bytes = value.to_le_bytes();
-        let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        if !pci.mmio_write(addr, &bytes[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
-        }
-        Ok(())
-    }
-}
-
-/// No MSI controller is described on the RISC-V platform, so the guest uses
-/// the root port's INTx line; MSI-X sends (if ever attempted) are dropped.
-struct NullMsiSender;
-
-impl MsiSender for NullMsiSender {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-        Ok(())
-    }
-}
-
-struct VirtioBlkSpec {
-    disk: String,
-    base: u64,
-    irq: u32,
-    size: u64,
-}
-
-/// Collect virtio-mmio block devices declared by manifest units.
-fn manifest_virtio_blk_specs(view: &DomainView<'_>, manifest_dir: &Path) -> Vec<VirtioBlkSpec> {
-    let mut specs = Vec::new();
-    for unit in view.units_of_kind("rhetsim-io-virtio-blk") {
-        let Some(disk) = unit.config.get("disk").and_then(|value| value.as_str()) else {
-            warn!(target: "platform", "virtio-blk unit '{}' has no disk path", unit.id);
-            continue;
-        };
-        let index = specs.len() as u64;
-        let base = unit
-            .config
-            .get("base")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(VIRTIO_MMIO_FIRST_BASE + index * VIRTIO_MMIO_SIZE);
-        let irq = unit
-            .config
-            .get("irq")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(u64::from(VIRTIO_MMIO_FIRST_IRQ) + index) as u32;
-        let size = unit
-            .config
-            .get("size")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(VIRTIO_MMIO_SIZE);
-        specs.push(VirtioBlkSpec {
-            disk: resolve_disk(disk, manifest_dir),
-            base,
-            irq,
-            size,
-        });
-    }
-    specs
-}
-
-/// Collect virtio-mmio block devices from `--virtio-blk` flags.
-fn cli_virtio_blk_specs(parsed: &ParsedArgs, manifest_dir: &Path) -> Vec<VirtioBlkSpec> {
-    parsed
-        .str_all("--virtio-blk")
-        .iter()
-        .enumerate()
-        .map(|(index, disk)| VirtioBlkSpec {
-            disk: resolve_disk(disk, manifest_dir),
-            base: VIRTIO_MMIO_FIRST_BASE + index as u64 * VIRTIO_MMIO_SIZE,
-            irq: VIRTIO_MMIO_FIRST_IRQ + index as u32,
-            size: VIRTIO_MMIO_SIZE,
-        })
-        .collect()
-}
-
-fn resolve_disk(path: &str, manifest_dir: &Path) -> String {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        path.to_string_lossy().into_owned()
-    } else {
-        manifest_dir.join(path).to_string_lossy().into_owned()
-    }
 }
 
 /// Parse a `--memory` override for manifest-mode boots.
@@ -1326,154 +1130,184 @@ fn plic_phandle(node: &Node) -> Option<u32> {
     node.children.iter().find_map(plic_phandle)
 }
 
-/// [`GuestMem`] view over a DRAM host memory object for device DMA.
-struct DramGuestMem {
-    dram: Arc<dyn HostMemory>,
-    base: u64,
-    size: u64,
+/// Shared timing adapter over a realized unit's `TimingModel` view.
+struct UnitTimingModel {
+    unit: Arc<Mutex<Box<dyn Unit>>>,
 }
 
-impl DramGuestMem {
-    fn new(dram: Arc<dyn HostMemory>, base: u64, size: u64) -> Self {
-        Self { dram, base, size }
+impl SharedTimingModel for UnitTimingModel {
+    fn next_event_ns(&self) -> Option<u64> {
+        let mut guard = self.unit.lock().ok()?;
+        guard.timing_model()?.next_event_ns()
     }
 
-    fn check(&self, addr: u64, len: usize) -> OmniResult<()> {
-        let end = addr
-            .checked_add(len as u64)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
-        let limit = self
-            .base
-            .checked_add(self.size)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
-        if addr < self.base || end > limit {
-            return Err(OmniError::AddressNotMapped(addr));
+    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+        let mut guard = self
+            .unit
+            .lock()
+            .map_err(|_| rhetsim_core::error::OmniError::Internal("unit lock poisoned".into()))?;
+        match guard.timing_model() {
+            Some(model) => model.advance(now_ns),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    fn timing_kind(&self) -> TimingKind {
+        let mut guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return TimingKind::Loose,
+        };
+        guard
+            .timing_model()
+            .map(|model| model.timing_kind())
+            .unwrap_or(TimingKind::Loose)
+    }
+
+    fn take_events(&self) -> u32 {
+        let mut guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return 0,
+        };
+        guard
+            .timing_model()
+            .map(|model| model.take_events())
+            .unwrap_or(0)
     }
 }
 
-impl GuestMem for DramGuestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-        self.check(addr, len)?;
-        let mut out = vec![0u8; len];
-        self.dram.read_bytes(addr - self.base, &mut out)?;
-        Ok(out)
-    }
-
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
-        self.check(addr, data.len())?;
-        self.dram.write_bytes(addr - self.base, data)
-    }
-}
-/// The selected KPU implementation. Both variants own the same MMIO window
-/// and register contract; only the performance device defers completion.
-enum KpuUnit {
-    Functional(Arc<rhetsim_accel_kpu::Kpu>),
-    Performance(Arc<rhetsim_perf_kpu::KpuPerf>),
+/// Metrics/timing view over a realized KPU unit.
+pub(crate) struct KpuUnit {
+    unit: Arc<Mutex<Box<dyn Unit>>>,
+    model_name: &'static str,
 }
 
 impl KpuUnit {
+    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>) -> Result<Self, String> {
+        let model_name = {
+            let mut guard = unit
+                .lock()
+                .map_err(|_| "unit registry mutex poisoned".to_string())?;
+            if guard.timing_model().is_some() {
+                "performance"
+            } else {
+                "functional"
+            }
+        };
+        Ok(Self { unit, model_name })
+    }
+
     fn metrics(&self) -> Vec<rhetsim_core::metrics::MetricSample> {
-        match self {
-            KpuUnit::Functional(kpu) => {
-                rhetsim_core::metrics::MetricsSource::sample_metrics(kpu.as_ref())
-            }
-            KpuUnit::Performance(kpu) => {
-                rhetsim_core::metrics::MetricsSource::sample_metrics(kpu.as_ref())
-            }
-        }
+        let guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .metrics_source()
+            .map(|source| source.sample_metrics())
+            .unwrap_or_default()
     }
 
     fn metric(&self, name: &str) -> u64 {
         rhetsim_core::metrics::sample(&self.metrics(), name).unwrap_or(0)
     }
 
-    fn jobs(&self) -> u64 {
+    pub(crate) fn jobs(&self) -> u64 {
         self.metric("jobs")
     }
 
-    fn failed_jobs(&self) -> u64 {
+    pub(crate) fn failed_jobs(&self) -> u64 {
         self.metric("failed_jobs")
     }
 
-    fn kpu_steps(&self) -> u64 {
+    pub(crate) fn kpu_steps(&self) -> u64 {
         self.metric("kpu_steps")
     }
 
-    fn model_name(&self) -> &'static str {
-        match self {
-            KpuUnit::Functional(_) => "functional",
-            KpuUnit::Performance(_) => "performance",
-        }
+    pub(crate) fn model_name(&self) -> &'static str {
+        self.model_name
     }
 
-    fn add_timing(&self, timing: &TimingCoordinator) -> rhetsim_core::error::OmniResult<()> {
-        match self {
-            KpuUnit::Functional(_) => Ok(()),
-            KpuUnit::Performance(kpu) => timing.add_model(
-                kpu.id().clone(),
-                kpu.kind(),
-                Arc::clone(kpu) as Arc<dyn SharedTimingModel>,
-            ),
+    pub(crate) fn add_timing(&self, timing: &TimingCoordinator) -> OmniResult<()> {
+        if self.model_name == "functional" {
+            return Ok(());
         }
-    }
-
-    fn set_bus(&self, bus: Arc<MemBus>) {
-        match self {
-            KpuUnit::Functional(kpu) => kpu.set_bus(bus),
-            KpuUnit::Performance(kpu) => kpu.set_bus(bus),
-        }
+        let (id, kind) = {
+            let guard = self.unit.lock().map_err(|_| {
+                rhetsim_core::error::OmniError::Internal("unit lock poisoned".into())
+            })?;
+            (guard.id().clone(), guard.kind())
+        };
+        timing.add_model(
+            id,
+            kind,
+            Arc::new(UnitTimingModel {
+                unit: Arc::clone(&self.unit),
+            }) as Arc<dyn SharedTimingModel>,
+        )
     }
 
     fn pending(&self) -> bool {
-        match self {
-            KpuUnit::Functional(_) => false,
-            KpuUnit::Performance(kpu) => kpu.next_event_tick().is_some(),
-        }
+        let mut guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
+        guard
+            .timing_model()
+            .and_then(|model| model.next_event_ns())
+            .is_some()
     }
 
-    fn snapshot(&self) -> Option<rhetsim_perf_kpu::PerfSnapshot> {
-        match self {
-            KpuUnit::Functional(_) => None,
-            KpuUnit::Performance(_) => {
-                let mut snapshot =
-                    rhetsim_perf_kpu::PerfSnapshot::from_metric_samples(&self.metrics())?;
-                snapshot.pending = self.pending();
-                Some(snapshot)
-            }
+    pub(crate) fn snapshot(&self) -> Option<rhetsim_perf_kpu::PerfSnapshot> {
+        if self.model_name == "functional" {
+            return None;
         }
+        let mut snapshot = rhetsim_perf_kpu::PerfSnapshot::from_metric_samples(&self.metrics())?;
+        snapshot.pending = self.pending();
+        Some(snapshot)
     }
 }
 
-/// The selected AI2D implementation. Both variants own the same MMIO window
-/// and register contract; only the performance device defers completion.
-enum Ai2dUnit {
-    Functional(Arc<rhetsim_accel_ai2d::Ai2d>),
-    Performance(Arc<rhetsim_perf_ai2d::Ai2dPerf>),
+/// Metrics/timing view over a realized AI2D unit.
+pub(crate) struct Ai2dUnit {
+    unit: Arc<Mutex<Box<dyn Unit>>>,
+    model_name: &'static str,
 }
 
 impl Ai2dUnit {
+    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>) -> Result<Self, String> {
+        let model_name = {
+            let mut guard = unit
+                .lock()
+                .map_err(|_| "unit registry mutex poisoned".to_string())?;
+            if guard.timing_model().is_some() {
+                "performance"
+            } else {
+                "functional"
+            }
+        };
+        Ok(Self { unit, model_name })
+    }
+
     fn metrics(&self) -> Vec<rhetsim_core::metrics::MetricSample> {
-        match self {
-            Ai2dUnit::Functional(ai2d) => {
-                rhetsim_core::metrics::MetricsSource::sample_metrics(ai2d.as_ref())
-            }
-            Ai2dUnit::Performance(ai2d) => {
-                rhetsim_core::metrics::MetricsSource::sample_metrics(ai2d.as_ref())
-            }
-        }
+        let guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .metrics_source()
+            .map(|source| source.sample_metrics())
+            .unwrap_or_default()
     }
 
     fn metric(&self, name: &str) -> u64 {
         rhetsim_core::metrics::sample(&self.metrics(), name).unwrap_or(0)
     }
 
-    fn jobs(&self) -> u64 {
+    pub(crate) fn jobs(&self) -> u64 {
         self.metric("jobs")
     }
 
-    fn failed_jobs(&self) -> u64 {
+    pub(crate) fn failed_jobs(&self) -> u64 {
         self.metric("failed_jobs")
     }
 
@@ -1490,273 +1324,52 @@ impl Ai2dUnit {
         }
     }
 
-    fn model_name(&self) -> &'static str {
-        match self {
-            Ai2dUnit::Functional(_) => "functional",
-            Ai2dUnit::Performance(_) => "performance",
-        }
+    pub(crate) fn model_name(&self) -> &'static str {
+        self.model_name
     }
 
-    fn add_timing(&self, timing: &TimingCoordinator) -> rhetsim_core::error::OmniResult<()> {
-        match self {
-            Ai2dUnit::Functional(_) => Ok(()),
-            Ai2dUnit::Performance(ai2d) => timing.add_model(
-                ai2d.id().clone(),
-                ai2d.kind(),
-                Arc::clone(ai2d) as Arc<dyn SharedTimingModel>,
-            ),
+    pub(crate) fn add_timing(&self, timing: &TimingCoordinator) -> OmniResult<()> {
+        if self.model_name == "functional" {
+            return Ok(());
         }
-    }
-
-    fn set_bus(&self, bus: Arc<MemBus>) {
-        match self {
-            Ai2dUnit::Functional(ai2d) => ai2d.set_bus(bus),
-            Ai2dUnit::Performance(ai2d) => ai2d.set_bus(bus),
-        }
+        let (id, kind) = {
+            let guard = self.unit.lock().map_err(|_| {
+                rhetsim_core::error::OmniError::Internal("unit lock poisoned".into())
+            })?;
+            (guard.id().clone(), guard.kind())
+        };
+        timing.add_model(
+            id,
+            kind,
+            Arc::new(UnitTimingModel {
+                unit: Arc::clone(&self.unit),
+            }) as Arc<dyn SharedTimingModel>,
+        )
     }
 
     fn pending(&self) -> bool {
-        match self {
-            Ai2dUnit::Functional(_) => false,
-            Ai2dUnit::Performance(ai2d) => ai2d.snapshot().pending,
-        }
+        let mut guard = match self.unit.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
+        guard
+            .timing_model()
+            .and_then(|model| model.next_event_ns())
+            .is_some()
     }
 
-    fn snapshot(&self) -> Option<rhetsim_perf_ai2d::PerfSnapshot> {
-        match self {
-            Ai2dUnit::Functional(_) => None,
-            Ai2dUnit::Performance(_) => {
-                let mut snapshot =
-                    rhetsim_perf_ai2d::PerfSnapshot::from_metric_samples(&self.metrics())?;
-                snapshot.pending = self.pending();
-                Some(snapshot)
-            }
+    pub(crate) fn snapshot(&self) -> Option<rhetsim_perf_ai2d::PerfSnapshot> {
+        if self.model_name == "functional" {
+            return None;
         }
+        let mut snapshot = rhetsim_perf_ai2d::PerfSnapshot::from_metric_samples(&self.metrics())?;
+        snapshot.pending = self.pending();
+        Some(snapshot)
     }
 
-    fn last_duration_ns(&self) -> u64 {
+    pub(crate) fn last_duration_ns(&self) -> u64 {
         self.metric("last_duration_ns")
     }
-}
-
-pub(crate) type BootDram = (Arc<dyn MemTarget>, Arc<dyn HostMemory>);
-
-/// Boot-owned UART unit built through the component catalog.
-pub(crate) struct BootUart {
-    pub(crate) unit: Arc<Mutex<Box<dyn Unit>>>,
-    pub(crate) console: Arc<dyn ConsoleIo>,
-    pub(crate) target: Arc<dyn MemTarget>,
-}
-
-impl BootUart {
-    pub(crate) fn realize_irq(&self, sink: Arc<dyn IrqSink>, irq: u32) -> Result<(), String> {
-        realize_boot_unit(&self.unit, None, Some((sink, irq)))
-    }
-}
-
-/// Boot-owned NPU unit built through the component catalog.
-struct BootNpu {
-    unit: Arc<Mutex<Box<dyn Unit>>>,
-    target: Arc<dyn MemTarget>,
-    irq: u32,
-}
-
-/// Realize a boot-owned unit with a local IRQ router and optional DMA bus.
-pub(crate) fn realize_boot_unit(
-    unit: &Arc<Mutex<Box<dyn Unit>>>,
-    mem_bus: Option<Arc<MemBus>>,
-    irq: Option<(Arc<dyn IrqSink>, u32)>,
-) -> Result<(), String> {
-    let id = {
-        let guard = unit
-            .lock()
-            .map_err(|_| "boot unit mutex poisoned".to_string())?;
-        guard.id().clone()
-    };
-    let mut irq_router = IrqRouter::new();
-    if let Some((sink, irq_num)) = irq {
-        irq_router.register_line(&id, "irq", IrqLine::new(sink, irq_num));
-    }
-    let registry = rhetsim_core::registry::UnitRegistry::new();
-    let mut ctx = RealizeCtx {
-        mem_space: None,
-        mem_bus,
-        dma_ports: None,
-        irq_router: &mut irq_router,
-        registry: &registry,
-    };
-    let mut guard = unit
-        .lock()
-        .map_err(|_| "boot unit mutex poisoned".to_string())?;
-    guard.realize(&mut ctx).map_err(|error| error.to_string())
-}
-
-/// Resolve a boot unit's fidelity against its component class.
-fn boot_fidelity(
-    desc: &ExpandedUnit,
-    class: &rhetsim_component::class::ComponentClass,
-) -> Result<FidelityLevel, String> {
-    let mut warnings = Vec::new();
-    let level = rhetsim_manifest::fidelity::resolve_fidelity(
-        &desc.id,
-        &desc.kind,
-        desc.fidelity,
-        &class.fidelities,
-        &mut warnings,
-    )
-    .map_err(|error| error.to_string())?;
-    for warning in warnings {
-        warn!(target: "fidelity", "{}", warning);
-    }
-    Ok(level)
-}
-
-/// Resolve a boot unit's fidelity using the built-in catalog.
-fn boot_unit_fidelity(desc: &ExpandedUnit) -> Result<FidelityLevel, String> {
-    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
-    let class = catalog
-        .get(&desc.kind)
-        .ok_or_else(|| format!("component kind '{}' is not registered", desc.kind))?;
-    boot_fidelity(desc, class)
-}
-
-/// Build a boot UART through the component catalog.
-fn build_boot_uart(
-    desc: Option<&ExpandedUnit>,
-    id: &str,
-    shift: u32,
-    domain: &rhetsim_component::DomainPath,
-    manifest_dir: &Path,
-) -> Result<BootUart, String> {
-    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
-    let class = catalog
-        .get("rhetsim-io-uart")
-        .ok_or_else(|| "UART class is not registered".to_string())?;
-    let fidelity = match desc {
-        Some(desc) => boot_fidelity(desc, class)?,
-        None => FidelityLevel::Functional,
-    };
-    let rhetsim_component::ComponentFactory::Unit(factory) = class.factory_for(fidelity) else {
-        return Err("rhetsim-io-uart is not a unit class".to_string());
-    };
-    let unit_id = UnitId::new(id);
-    let config = serde_json::json!({ "reg_shift": shift });
-    let ctx = rhetsim_component::ComponentBuildCtx {
-        id: &unit_id,
-        domain,
-        kind: "rhetsim-io-uart",
-        config: &config,
-        backend: Default::default(),
-        timing: Default::default(),
-        fidelity,
-        manifest_dir,
-        mem_bus: None,
-        function_reset: None,
-        clock: None,
-        timeline: crate::report::timeline::active(),
-        trace_sink: None,
-    };
-    let unit = factory(&ctx).map_err(|error| error.to_string())?;
-    let console = unit
-        .console_io()
-        .ok_or_else(|| format!("UART '{id}' did not expose ConsoleIo"))?;
-    let unit = Arc::new(Mutex::new(unit));
-    let target: Arc<dyn MemTarget> = Arc::new(UnitMemTarget::new(Arc::clone(&unit)));
-    Ok(BootUart {
-        unit,
-        console,
-        target,
-    })
-}
-
-/// Build the boot NPU through the component catalog.
-fn build_boot_npu(
-    desc: &ExpandedUnit,
-    base: u64,
-    irq: u32,
-    manifest_dir: &Path,
-) -> Result<BootNpu, String> {
-    let mut desc = desc.clone();
-    if !desc.config.is_object() {
-        desc.config = serde_json::json!({});
-    }
-    desc.config["base"] = serde_json::json!(base);
-
-    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
-    let class = catalog
-        .get("rhetsim-accel-npu")
-        .ok_or_else(|| "NPU class is not registered".to_string())?;
-    let fidelity = boot_fidelity(&desc, class)?;
-    let rhetsim_component::ComponentFactory::Unit(factory) = class.factory_for(fidelity) else {
-        return Err("rhetsim-accel-npu is not a unit class".to_string());
-    };
-    let unit_id = UnitId::new(desc.id.clone());
-    let domain = rhetsim_component::DomainPath::root();
-    let ctx = rhetsim_component::ComponentBuildCtx {
-        id: &unit_id,
-        domain: &domain,
-        kind: &desc.kind,
-        config: &desc.config,
-        backend: desc.backend,
-        timing: desc.timing,
-        fidelity,
-        manifest_dir,
-        mem_bus: None,
-        function_reset: None,
-        clock: None,
-        timeline: crate::report::timeline::active(),
-        trace_sink: None,
-    };
-    let unit = factory(&ctx).map_err(|error| error.to_string())?;
-    let unit = Arc::new(Mutex::new(unit));
-    let target: Arc<dyn MemTarget> = Arc::new(UnitMemTarget::new(Arc::clone(&unit)));
-    Ok(BootNpu { unit, target, irq })
-}
-
-/// Build the boot DRAM through the component catalog.
-fn build_boot_dram(
-    desc: &ExpandedUnit,
-    size: usize,
-    base: u64,
-    domain: &rhetsim_component::DomainPath,
-    manifest_dir: &Path,
-) -> Result<BootDram, String> {
-    let mut desc = desc.clone();
-    if !desc.config.is_object() {
-        desc.config = serde_json::json!({});
-    }
-    desc.config["size"] = serde_json::json!(size as u64);
-    desc.config["base"] = serde_json::json!(base);
-
-    let catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
-    let class = catalog
-        .get("rhetsim-mem-dram")
-        .ok_or_else(|| "DRAM class is not registered".to_string())?;
-    let fidelity = boot_fidelity(&desc, class)?;
-    let rhetsim_component::ComponentFactory::Memory(factory) = class.factory_for(fidelity) else {
-        return Err("rhetsim-mem-dram is not a memory class".to_string());
-    };
-    let id = rhetsim_core::unit::UnitId::new(desc.id.clone());
-    let ctx = rhetsim_component::ComponentBuildCtx {
-        id: &id,
-        domain,
-        kind: &desc.kind,
-        config: &desc.config,
-        backend: desc.backend,
-        timing: desc.timing,
-        fidelity,
-        manifest_dir,
-        mem_bus: None,
-        function_reset: None,
-        clock: None,
-        timeline: crate::report::timeline::active(),
-        trace_sink: None,
-    };
-    let built = factory(&ctx).map_err(|error| error.to_string())?;
-    let host = built
-        .host
-        .ok_or_else(|| "DRAM class did not provide HostMemory".to_string())?;
-    Ok((built.target, host))
 }
 
 /// An active child domain prepared once before the reboot loop.
@@ -1765,92 +1378,8 @@ pub(crate) struct ActiveChildSpec<'a> {
     pub(crate) view: DomainView<'a>,
     pub(crate) boot: rhetsim_manifest::BootDesc,
     pub(crate) scope: ScopeId,
-    pub(crate) assets: boot::child::ChildBootAssets,
-    pub(crate) views: Vec<BootBoundaryViewHandle>,
-}
-
-/// Root- or child-side boundary view prepared for a boot machine.
-pub(crate) struct BootBoundaryViewHandle {
-    pub(crate) boundary_id: String,
-    pub(crate) side: BoundarySideId,
-    pub(crate) view_id: UnitId,
-    #[allow(dead_code)] // Read by ChildMachine when active children execute (F1.9.2b).
-    pub(crate) bus: String,
-    pub(crate) window_base: u64,
-    pub(crate) window_size: u64,
-    pub(crate) irq: Option<u32>,
-    pub(crate) irq_sink: Option<UnitId>,
-    pub(crate) unit: Arc<Mutex<Box<dyn Unit>>>,
-}
-
-pub(crate) fn prepare_boundary_views(views: Vec<BootBoundaryView>) -> Vec<BootBoundaryViewHandle> {
-    views
-        .into_iter()
-        .map(|view| BootBoundaryViewHandle {
-            boundary_id: view.boundary_id,
-            side: view.side,
-            view_id: view.view_id,
-            bus: view.bus,
-            window_base: view.window_base,
-            window_size: view.window_size,
-            irq: view.irq,
-            irq_sink: view.irq_sink,
-            unit: Arc::new(Mutex::new(
-                view.unit.expect("boundary view unit is present"),
-            )),
-        })
-        .collect()
-}
-
-fn install_root_boundary_views(
-    views: &[BootBoundaryViewHandle],
-    bus: &mut MemBus,
-    plic: Arc<rhetsim_intc_plic::Plic>,
-    plic_id: &str,
-    dram_base: u64,
-    dram_size: u64,
-) -> Result<(), String> {
-    let dram_end = dram_base.saturating_add(dram_size);
-    for view in views {
-        let end = view
-            .window_base
-            .checked_add(view.window_size)
-            .ok_or_else(|| format!("boundary view '{}' window overflows u64", view.view_id))?;
-        if view.window_base < dram_end && dram_base < end {
-            return Err(format!(
-                "boundary view '{}' window [0x{:x}..0x{end:x}) overlaps DRAM",
-                view.view_id, view.window_base
-            ));
-        }
-        let irq = match (view.irq, view.irq_sink.as_ref()) {
-            (Some(line), Some(sink)) => {
-                if sink.as_str() != plic_id {
-                    return Err(format!(
-                        "boundary view '{}': irq sink '{}' must be the boot PLIC '{}'",
-                        view.view_id, sink, plic_id
-                    ));
-                }
-                Some((Arc::clone(&plic) as Arc<dyn IrqSink>, line))
-            }
-            (Some(_), None) => {
-                return Err(format!(
-                    "boundary view '{}' has an IRQ line but no sink",
-                    view.view_id
-                ));
-            }
-            _ => None,
-        };
-        realize_boot_unit(&view.unit, None, irq)?;
-        let target: Arc<dyn MemTarget> = Arc::new(UnitMemTarget::new(Arc::clone(&view.unit)));
-        bus.map(target, view.window_base, MemAttrs::rw(), None)
-            .map_err(|error| {
-                format!(
-                    "boundary view '{}': map at 0x{:x}: {error}",
-                    view.view_id, view.window_base
-                )
-            })?;
-    }
-    Ok(())
+    pub(crate) assets: boot::arch::riscv::child::ChildBootAssets,
+    pub(crate) views: Vec<BootBoundaryView>,
 }
 
 fn reset_boot_boundaries(boundaries: &mut [Box<dyn Boundary>]) -> Result<(), String> {
@@ -2286,7 +1815,7 @@ fn apply_kind_model_override(
         };
         *fidelity = Some(request);
         warnings.push(format!(
-            "unit '{}': deprecated --k230-*-model mapped to fidelity '{}'; use --fidelity-for instead",
+            "unit '{}': model override mapped to fidelity '{}'; use --fidelity-for instead",
             id,
             request.name()
         ));
@@ -2313,6 +1842,436 @@ fn apply_kind_model_override(
             }
         }
     }
+}
+
+/// Apply CLI boot flags to the expanded manifest before realization.
+///
+/// The boot path no longer assembles devices itself: flags that used to
+/// create devices in the machine builder become manifest units/bus entries
+/// and go through the same `ComponentClass`/`Realizer` pipeline as authored
+/// manifests and quick presets.
+fn apply_boot_overrides(
+    expanded: &mut rhetsim_manifest::ExpandedManifest,
+    parsed: &ParsedArgs,
+    manifest_dir: &Path,
+) -> Result<(), cli::CliError> {
+    use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
+
+    let Some(root) = expanded
+        .domains
+        .iter_mut()
+        .find(|domain| domain.parent.is_none())
+    else {
+        return Ok(());
+    };
+
+    // -m override: resize the first root DRAM and its bus mapping.
+    if let Some(size) = memory_override_size(parsed)? {
+        if let Some(dram) = root
+            .units
+            .iter_mut()
+            .find(|unit| unit.kind == "rhetsim-mem-dram")
+        {
+            if !dram.config.is_object() {
+                dram.config = serde_json::json!({});
+            }
+            dram.config["size"] = serde_json::json!(size);
+            if let Some(config) = dram.config.as_object_mut() {
+                config.remove("size_mb");
+            }
+            let dram_id = dram.id.clone();
+            for bus in &mut root.buses {
+                if let BusDesc::Mem { targets, .. } = bus {
+                    for target in targets {
+                        if target.unit == dram_id {
+                            target.size = Some(size);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --sd-image: attach the card image to the root SDHCI unit.
+    if let Some(path) = parsed.str("--sd-image") {
+        let resolved = Path::new(&path);
+        let image = if resolved.is_absolute() {
+            resolved.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|error| cli::CliError::runtime(format!("current dir: {error}")))?
+                .join(resolved)
+        };
+        if let Some(sdhci) = root
+            .units
+            .iter_mut()
+            .find(|unit| unit.kind == "rhetsim-io-sdhci")
+        {
+            if !sdhci.config.is_object() {
+                sdhci.config = serde_json::json!({});
+            }
+            sdhci.config["image"] = serde_json::json!(image.to_string_lossy().into_owned());
+        }
+    }
+
+    // Helper closures over the root manifest.
+    let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
+        root.units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-intc-plic")
+            .map(|unit| unit.id.clone())
+    };
+    let plic_id = find_plic(root);
+
+    fn ensure_irq_bus(root: &mut rhetsim_manifest::DomainDesc) -> &mut Vec<IrqConnectionDesc> {
+        if !root
+            .buses
+            .iter()
+            .any(|bus| matches!(bus, BusDesc::Irq { .. }))
+        {
+            root.buses.push(BusDesc::Irq {
+                id: "plic-irq".to_string(),
+                connections: Vec::new(),
+            });
+        }
+        let index = root
+            .buses
+            .iter()
+            .position(|bus| matches!(bus, BusDesc::Irq { .. }))
+            .expect("irq bus inserted above");
+        match &mut root.buses[index] {
+            BusDesc::Irq { connections, .. } => connections,
+            _ => unreachable!(),
+        }
+    }
+    let mem_bus_index = root
+        .buses
+        .iter()
+        .position(|bus| matches!(bus, BusDesc::Mem { .. }));
+    let add_target = |root: &mut rhetsim_manifest::DomainDesc, unit: &str, base: u64, size: u64| {
+        let index = root
+            .buses
+            .iter()
+            .position(|bus| matches!(bus, BusDesc::Mem { .. }));
+        if let Some(index) = index {
+            if let BusDesc::Mem { targets, .. } = &mut root.buses[index] {
+                targets.push(MemTargetDesc {
+                    unit: unit.to_string(),
+                    base,
+                    size: Some(size),
+                    visible_to: None,
+                });
+            }
+        }
+    };
+    let _ = mem_bus_index;
+
+    // Normalize manifest-declared virtio-blk units authored against the old
+    // in-tree layout: accept `disk`, strip legacy placement keys and fill in
+    // missing bus target / PLIC IRQ connection defaults.
+    let mut legacy_blk_targets = Vec::new();
+    let mut legacy_blk_irqs = Vec::new();
+    let mut blk_index = 0usize;
+    for unit in root.units.iter_mut() {
+        if unit.kind != "rhetsim-io-virtio-blk" {
+            continue;
+        }
+        let index = blk_index;
+        blk_index += 1;
+        let mut base = VIRTIO_MMIO_FIRST_BASE + index as u64 * VIRTIO_MMIO_SIZE;
+        let mut irq = VIRTIO_MMIO_FIRST_IRQ + index as u32;
+        let mut window_size = VIRTIO_MMIO_SIZE;
+        if !unit.config.is_object() {
+            unit.config = serde_json::json!({});
+        }
+        if let Some(object) = unit.config.as_object_mut() {
+            if !object.contains_key("path") {
+                if let Some(disk) = object.remove("disk") {
+                    object.insert("path".to_string(), disk);
+                }
+            }
+            if let Some(value) = object.remove("base").and_then(|v| v.as_u64()) {
+                base = value;
+            }
+            if let Some(value) = object.remove("irq").and_then(|v| v.as_u64()) {
+                irq = value as u32;
+            }
+            if let Some(value) = object.remove("size").and_then(|v| v.as_u64()) {
+                if object.get("backend").and_then(|v| v.as_str()) == Some("memory") {
+                    object.insert("size".to_string(), serde_json::json!(value));
+                } else if value != 0 {
+                    window_size = value;
+                }
+            }
+        }
+        let has_target = root.buses.iter().any(|bus| match bus {
+            BusDesc::Mem { targets, .. } => targets.iter().any(|target| target.unit == unit.id),
+            _ => false,
+        });
+        if !has_target {
+            legacy_blk_targets.push((unit.id.clone(), base, window_size));
+        }
+        let has_irq = root.buses.iter().any(|bus| match bus {
+            BusDesc::Irq { connections, .. } => connections
+                .iter()
+                .any(|connection| connection.from == unit.id),
+            _ => false,
+        });
+        if !has_irq && plic_id.is_some() {
+            legacy_blk_irqs.push((unit.id.clone(), irq));
+        }
+    }
+    for (id, base, size) in legacy_blk_targets {
+        add_target(root, &id, base, size);
+    }
+    if let Some(plic) = plic_id.clone() {
+        let connections = ensure_irq_bus(root);
+        for (id, irq) in legacy_blk_irqs {
+            connections.push(IrqConnectionDesc {
+                from: id,
+                to: plic.clone(),
+                port: Some("irq".to_string()),
+                irq: Some(irq),
+            });
+        }
+    }
+
+    // Legacy --virtio-blk fallback: only materialize units when the manifest
+    // does not already declare virtio-blk devices.
+    let cli_disks = parsed.str_all("--virtio-blk");
+    let has_virtio_blk = root
+        .units
+        .iter()
+        .any(|unit| unit.kind == "rhetsim-io-virtio-blk");
+    if !cli_disks.is_empty() && !has_virtio_blk {
+        let mut base = VIRTIO_MMIO_FIRST_BASE;
+        let mut irq = VIRTIO_MMIO_FIRST_IRQ;
+        let existing: Vec<(String, u32)> = root
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.kind == "rhetsim-io-virtio-blk" || unit.kind == "rhetsim-io-virtio-net"
+            })
+            .map(|unit| (unit.id.clone(), 0))
+            .collect();
+        for (unit_id, _) in &existing {
+            if let Some(b) = root.buses.iter().find_map(|bus| match bus {
+                BusDesc::Mem { targets, .. } => targets
+                    .iter()
+                    .find(|target| &target.unit == unit_id)
+                    .map(|target| target.base + target.size.unwrap_or(0x1000)),
+                _ => None,
+            }) {
+                base = base.max(b);
+            }
+        }
+        if let Some(plic) = plic_id.clone() {
+            let connections = ensure_irq_bus(root);
+            for connection in connections.iter() {
+                if let Some(line) = connection.irq {
+                    irq = irq.max(line + 1);
+                }
+            }
+            for (index, disk) in cli_disks.iter().enumerate() {
+                let id = format!("virtio-blk{index}");
+                root.units.push(rhetsim_manifest::ExpandedUnit {
+                    id: id.clone(),
+                    kind: "rhetsim-io-virtio-blk".to_string(),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    config: serde_json::json!({
+                        "backend": "file",
+                        "path": disk,
+                    }),
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+                add_target(
+                    root,
+                    &id,
+                    base + index as u64 * VIRTIO_MMIO_SIZE,
+                    VIRTIO_MMIO_SIZE,
+                );
+                ensure_irq_bus(root).push(IrqConnectionDesc {
+                    from: id,
+                    to: plic.clone(),
+                    port: Some("irq".to_string()),
+                    irq: Some(irq + index as u32),
+                });
+            }
+            let _ = base;
+        }
+    }
+
+    // --virtio-net: materialize a virtio-mmio NIC unit when requested.
+    let net_backend = parsed.str("--net-backend");
+    if parsed.flag("--virtio-net") {
+        let spec = net_backend.as_deref().unwrap_or("user");
+        if NetBackendKind::parse(spec).is_none() {
+            return Err(cli::CliError::usage(format!(
+                "unknown --net-backend '{spec}' (expected null, loopback, user/slirp, \
+                 socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
+            )));
+        }
+        if !root
+            .units
+            .iter()
+            .any(|unit| unit.kind == "rhetsim-io-virtio-net")
+        {
+            let mut base = VIRTIO_MMIO_FIRST_BASE;
+            let mut irq = VIRTIO_MMIO_FIRST_IRQ;
+            for bus in &root.buses {
+                if let BusDesc::Mem { targets, .. } = bus {
+                    for target in targets {
+                        if let Some(unit) = root.units.iter().find(|unit| {
+                            unit.id == target.unit && unit.kind.starts_with("rhetsim-io-virtio-")
+                        }) {
+                            let _ = unit;
+                            base = base.max(target.base + target.size.unwrap_or(VIRTIO_MMIO_SIZE));
+                        }
+                    }
+                }
+                if let BusDesc::Irq { connections, .. } = bus {
+                    for connection in connections {
+                        if let Some(line) = connection.irq {
+                            irq = irq.max(line + 1);
+                        }
+                    }
+                }
+            }
+            if let Some(plic) = plic_id.clone() {
+                let id = "virtio-net0".to_string();
+                root.units.push(rhetsim_manifest::ExpandedUnit {
+                    id: id.clone(),
+                    kind: "rhetsim-io-virtio-net".to_string(),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    config: serde_json::json!({ "backend": spec }),
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+                add_target(root, &id, base, VIRTIO_MMIO_SIZE);
+                ensure_irq_bus(root).push(IrqConnectionDesc {
+                    from: id,
+                    to: plic,
+                    port: Some("irq".to_string()),
+                    irq: Some(irq),
+                });
+            }
+        }
+    } else if net_backend.is_some() {
+        return Err(cli::CliError::usage("--net-backend requires --virtio-net"));
+    }
+
+    // PCI functions and hotplug slots share one PCI host bridge unit.
+    let pci_blk_disks = parsed.str_all("--pci-virtio-blk");
+    let pci_net = parsed.flag("--pci-virtio-net");
+    let pci_net_backend = parsed
+        .str("--pci-net-backend")
+        .or_else(|| net_backend.clone());
+    if !pci_net && parsed.str("--pci-net-backend").is_some() {
+        return Err(cli::CliError::usage(
+            "--pci-net-backend requires --pci-virtio-net",
+        ));
+    }
+    let pci_net_spec = if pci_net {
+        let spec = pci_net_backend.as_deref().unwrap_or("user");
+        if NetBackendKind::parse(spec).is_none() {
+            return Err(cli::CliError::usage(format!(
+                "unknown --pci-net-backend '{spec}' (expected null, loopback, user/slirp, \
+                 socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
+            )));
+        }
+        Some(spec.to_string())
+    } else {
+        None
+    };
+    if !pci_blk_disks.is_empty() || pci_net_spec.is_some() || !expanded.slots.is_empty() {
+        let host_id = root
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-bus-pci")
+            .map(|unit| unit.id.clone());
+        let host_id = match host_id {
+            Some(id) => id,
+            None => {
+                let id = "pci0".to_string();
+                root.units.push(rhetsim_manifest::ExpandedUnit {
+                    id: id.clone(),
+                    kind: "rhetsim-bus-pci".to_string(),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    config: serde_json::json!({}),
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+                // One host target covers ECAM + MMIO windows (defaults:
+                // 0x3000_0000..0x8000_0000).
+                add_target(
+                    root,
+                    &id,
+                    PCI_ECAM_BASE,
+                    PCI_MMIO_BASE + PCI_MMIO_SIZE - PCI_ECAM_BASE,
+                );
+                id
+            }
+        };
+        if let Some(plic) = plic_id.clone() {
+            let mut port_index = 0usize;
+            for (index, disk) in pci_blk_disks.iter().enumerate() {
+                let id = format!("pci-virtio-blk{index}");
+                root.units.push(rhetsim_manifest::ExpandedUnit {
+                    id: id.clone(),
+                    kind: "rhetsim-io-virtio-blk-pci".to_string(),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    config: serde_json::json!({
+                        "host": host_id,
+                        "backend": "file",
+                        "path": disk,
+                    }),
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+                ensure_irq_bus(root).push(IrqConnectionDesc {
+                    from: id,
+                    to: plic.clone(),
+                    port: Some("irq".to_string()),
+                    irq: Some(PCI_INTX_IRQ_BASE + port_index as u32 * PCI_INTX_LINES_PER_PORT),
+                });
+                port_index += 1;
+            }
+            if let Some(spec) = pci_net_spec {
+                let id = "pci-virtio-net0".to_string();
+                root.units.push(rhetsim_manifest::ExpandedUnit {
+                    id: id.clone(),
+                    kind: "rhetsim-io-virtio-net-pci".to_string(),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    config: serde_json::json!({
+                        "host": host_id,
+                        "backend": spec,
+                    }),
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+                ensure_irq_bus(root).push(IrqConnectionDesc {
+                    from: id,
+                    to: plic,
+                    port: Some("irq".to_string()),
+                    irq: Some(PCI_INTX_IRQ_BASE + port_index as u32 * PCI_INTX_LINES_PER_PORT),
+                });
+            }
+        }
+    }
+
+    let _ = manifest_dir;
+    Ok(())
 }
 
 fn expand_document(
@@ -2393,52 +2352,6 @@ fn parse_fidelity_for(value: &str) -> Option<Vec<(String, FidelityRequest)>> {
     } else {
         Some(pairs)
     }
-}
-
-/// Build a DesignWare I2C controller with the slaves named in its config.
-pub(crate) fn build_i2c(
-    id: &str,
-    config: &serde_json::Value,
-    base: u64,
-    isp: Option<&Arc<rhetsim_io_k230_media::K230Isp>>,
-) -> rhetsim_io_i2c_dw::DwI2c {
-    let mut i2c = rhetsim_io_i2c_dw::DwI2c::new(id, base);
-    if let Some(devices) = config.get("devices").and_then(|value| value.as_array()) {
-        for device in devices {
-            let address = device
-                .get("address")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0) as u8;
-            match device
-                .get("model")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-            {
-                "ov5647" => match isp {
-                    Some(isp) => {
-                        let isp = isp.clone();
-                        let hook: rhetsim_io_i2c_dw::StreamHook =
-                            Arc::new(move |enabled| isp.sensor_stream(enabled));
-                        i2c.attach_device(
-                            address,
-                            Box::new(rhetsim_io_i2c_dw::ov5647_with_hook(address, hook)),
-                        );
-                    }
-                    None => {
-                        i2c.attach_device(address, Box::new(rhetsim_io_i2c_dw::ov5647(address)));
-                    }
-                },
-                "lt9611" => {
-                    i2c.attach_device(address, Box::new(rhetsim_io_i2c_dw::lt9611(address)))
-                }
-                other => warn!(
-                    target: "boot",
-                    "i2c {}: unknown device model '{}'", id, other
-                ),
-            }
-        }
-    }
-    i2c
 }
 
 pub(crate) fn cfg_u64(config: &serde_json::Value, key: &str, default: u64) -> u64 {
@@ -2531,7 +2444,7 @@ mod options_tests {
             "Devices and networking:",
             "Debug and trace:",
             "Fidelity and performance:",
-            "K230 platform:",
+            "Platform devices:",
             "x86 and heterogeneous:",
             "Quick mode:",
             "--help-all",
@@ -2541,7 +2454,7 @@ mod options_tests {
             "--print-models",
             "--json",
             "--schema",
-            "--k230-kpu-model <model>",
+            "--kpu-model <model>",
             "-machine <name>",
             "-nographic",
             "--batch",
@@ -2625,8 +2538,8 @@ mod options_tests {
         for needle in [
             "--child-stop-marker <domain>:<marker>",
             "--dump-mem <addr:len>",
-            "--k230-media-frames <N>",
-            "--k230-perf-report <dir>",
+            "--media-frames <N>",
+            "--kpu-perf-report <dir>",
             "--no-init-early-stop",
         ] {
             assert!(test.contains(needle), "test help is missing {needle:?}");
@@ -2956,9 +2869,8 @@ mod options_tests {
             ]),
         )
         .expect("parse");
-        let actions =
-            super::boot::arch::riscv::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
-                .expect("slot actions");
+        let actions = super::boot::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
+            .expect("slot actions");
         assert_eq!(actions.len(), 3);
         assert_eq!(actions[0].at_ticks, 90_000_000);
         assert_eq!(actions[0].slot, "slot0");
@@ -2977,9 +2889,8 @@ mod options_tests {
                 &args(&["rhetsim-test", "--slot-action-at", spec]),
             )
             .expect("parse");
-            let error =
-                super::boot::arch::riscv::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
-                    .expect_err("bad slot action accepted");
+            let error = super::boot::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
+                .expect_err("bad slot action accepted");
             assert!(error.to_string().contains(needle), "{error}");
         }
 
@@ -3178,6 +3089,7 @@ mod options_tests {
 #[cfg(test)]
 mod boot_plan_tests {
     use super::*;
+    use rhetsim_component::BoundarySideId;
     use rhetsim_manifest::ExpandedManifest;
 
     const ROOT_UNITS: &str = r#"
@@ -3418,27 +3330,34 @@ actions = ["on", "reset"]
         assert_eq!(plan.children.root_views[0].irq, Some(1));
         assert_eq!(plan.children.boundaries[0].state(), BoundaryState::Created);
 
-        let views = prepare_boundary_views(std::mem::take(&mut plan.children.root_views));
-        let plic = Arc::new(rhetsim_intc_plic::Plic::new("plic0", 64, 2, 0x0C00_0000));
-        let mut bus = MemBus::new("sys-bus");
-        install_root_boundary_views(
-            &views,
-            &mut bus,
-            Arc::clone(&plic),
-            "plic0",
-            0x8000_0000,
-            0x1000_0000,
-        )
-        .expect("install root boundary views");
+        let views = std::mem::take(&mut plan.children.root_views);
+        let (catalog, registry) = catalog_and_registry().expect("catalog");
+        let realizer =
+            rhetsim_manifest::Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
+                .with_clock(rhetsim_component::Clock::manual());
+        let root = realizer
+            .realize_root_domain_with_views(&expanded, Path::new(""), views)
+            .expect("realize root with boundary views");
+        let bus = root
+            .buses
+            .mem_buses
+            .get("sys-bus")
+            .cloned()
+            .expect("sys-bus");
         assert_eq!(
-            bus.read(0x1000_0000 + 0x2C, MemAccessSize::U32, 0)
+            bus.read(0x1000_0000 + 0x2C, rhetsim_core::mem::MemAccessSize::U32, 0)
                 .expect("read channel id"),
             0x4348_4E4C
         );
-        bus.write(0x1000_0000, MemAccessSize::U32, 0x1234_5678, 0)
-            .expect("write boundary data");
+        bus.write(
+            0x1000_0000,
+            rhetsim_core::mem::MemAccessSize::U32,
+            0x1234_5678,
+            0,
+        )
+        .expect("write boundary data");
         assert_eq!(
-            bus.read(0x1000_0000, MemAccessSize::U32, 0)
+            bus.read(0x1000_0000, rhetsim_core::mem::MemAccessSize::U32, 0)
                 .expect("read boundary data"),
             0x1234_5678
         );

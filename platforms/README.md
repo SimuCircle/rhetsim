@@ -22,7 +22,7 @@ reference/
 │   │   ├── profile.toml
 │   │   └── soc/
 │   │       └── k230.{toml,dts,dtb}
-│   ├── c908-full/             # layered machine named "k230" (C908-full)
+│   ├── c908-full/             # layered C908-full reference machine
 │   │   ├── machine.toml
 │   │   ├── board.toml
 │   │   └── soc/
@@ -69,16 +69,15 @@ directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
 - `soc/<profile>.toml` is the chip: CPUs, interrupt controllers and the chip
   address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
 
-The `c908-full` directory contains the machine named `k230` (the `k230`
-preset resolves to `embedded/c908-full/machine.toml`). Machine names include
-`riscv-virt`, `k230`, `canmv-k230`, `visionfive2`, `riscv-virt-advanced` and
-`arm-riscv-gpgpu`; SoC profiles include `riscv-virt`, `c908-full`, `k230`,
+Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
+`riscv-virt-advanced` and `arm-riscv-gpgpu`; SoC names include `riscv-virt`,
+`c908-full`, `k230`,
 `u74`, `riscv-virt-advanced` and `arm-riscv-gpgpu`. `canmv-k230` is the K230
 CanMV board with the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB,
 UART0/UART3); K1 boots Linux on CPU0. `cpu_profile` in the SoC layer is the
 default for CPUs without their own `cpu_type`; the K230 big core overrides it
 with `thead-c908-v` (RVV), and each `cpu@N` node's `riscv,isa` must stay within
-that CPU's profile. The `c908-full` (`k230` machine) placeholder and
+that CPU's profile. The `c908-full` reference machine and
 `visionfive2` profiles reuse the reference virt device map until vendor board
 devices are modelled. A machine may contain multiple SoC profile files under
 `soc/`, but the reference boards are deliberately **per machine**, not shared:
@@ -116,7 +115,7 @@ replacement at the same path:
   were hand-written flat manifests. Their content now lives in the machine,
   board and SoC layers; regenerate a flat form with `--flatten`.
 - `embedded/riscv-virt-c908.{toml,dts,dtb}` (the non-full C908 profile) had no
-  reference machine and was removed. `k230` uses the C908-full profile.
+  reference machine and was removed. `canmv-k230` uses the C908-full profile.
 - `embedded/riscv-soc.toml` was an unused single-CPU example and was removed.
 - `server/aarch64-virt.toml` was an unused standalone ARM manifest and was
   removed.

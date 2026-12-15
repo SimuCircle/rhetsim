@@ -488,10 +488,10 @@ pub(crate) fn apply_document_overrides(
         crate::apply_fidelity_for(document, &pairs);
     }
     let mut fidelity_warnings = Vec::new();
-    if let Some(model) = parsed.str("--k230-kpu-model") {
+    if let Some(model) = parsed.str("--kpu-model") {
         if model != "functional" && model != "performance" {
             return Err(usage_error(format!(
-                "unknown --k230-kpu-model '{model}' (expected functional or performance)"
+                "unknown --kpu-model '{model}' (expected functional or performance)"
             )));
         }
         crate::apply_kind_model_override(
@@ -501,10 +501,10 @@ pub(crate) fn apply_document_overrides(
             &mut fidelity_warnings,
         );
     }
-    if let Some(model) = parsed.str("--k230-ai2d-model") {
+    if let Some(model) = parsed.str("--ai2d-model") {
         if model != "functional" && model != "performance" {
             return Err(usage_error(format!(
-                "unknown --k230-ai2d-model '{model}' (expected functional or performance)"
+                "unknown --ai2d-model '{model}' (expected functional or performance)"
             )));
         }
         crate::apply_kind_model_override(

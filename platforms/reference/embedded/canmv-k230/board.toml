@@ -55,7 +55,7 @@ kind = "rhetsim-io-i2c-dw"
 id   = "i2c3"
 kind = "rhetsim-io-i2c-dw"
 [units.config]
-devices = [{ address = 0x36, model = "ov5647" }]
+devices = [{ address = 0x36, model = "ov5647", stream_unit = "isp0" }]
 
 [[units]]
 id   = "i2c4"
@@ -157,6 +157,10 @@ kind = "rhetsim-misc-k230-regs"
 [units.config]
 base = 0x91540000
 size = 0x1000
+
+[[units]]
+id   = "test0"
+kind = "rhetsim-misc-sifive-test"
 
 [[buses]]
 kind       = "mem"
@@ -289,4 +293,9 @@ size = 0x1000
 [[buses.targets]]
 unit = "usb1"
 base = 0x91540000
+size = 0x1000
+
+[[buses.targets]]
+unit = "test0"
+base = 0x91200000
 size = 0x1000

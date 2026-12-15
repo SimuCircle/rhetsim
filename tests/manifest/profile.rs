@@ -49,7 +49,6 @@ fn layered_machine_embeds_profile_data() {
         dir.join("profile.toml"),
         r#"
 name = "k230"
-handler = "k230"
 
 [console]
 aux_uart = "uart3"
@@ -67,7 +66,6 @@ kpu = "k230"
     let manifest = load_from_file(&dir.join("machine.toml")).expect("load machine");
     let profile = manifest.profile.as_ref().expect("profile");
     assert_eq!(profile.name, "k230");
-    assert_eq!(profile.handler_name(), "k230");
     assert_eq!(profile.console.aux_uart.as_deref(), Some("uart3"));
     assert_eq!(
         profile.stop.media_init_marker.as_deref(),
@@ -109,7 +107,6 @@ fn profile_selector_without_file_uses_defaults() {
     let manifest = load_from_file(&dir.join("machine.toml")).expect("load machine");
     let profile = manifest.profile.expect("profile");
     assert_eq!(profile.name, "k230");
-    assert_eq!(profile.handler_name(), "k230");
     assert!(profile.console.aux_uart.is_none());
     std::fs::remove_dir_all(&dir).ok();
 }

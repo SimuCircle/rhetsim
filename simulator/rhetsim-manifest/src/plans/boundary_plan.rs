@@ -24,7 +24,7 @@ use rhetsim_core::irq::MsiDesc;
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::unit::{Unit, UnitId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Boundary runtimes plus the side views that must be installed while their
 /// domains are realized.
@@ -86,7 +86,7 @@ pub(crate) struct BoundaryViewBinding {
     /// Qualified IRQ sink unit id.
     pub(crate) irq_sink: Option<UnitId>,
     /// The view unit; taken once by the owning domain.
-    pub(crate) unit: Option<Box<dyn Unit>>,
+    pub(crate) unit: Option<Arc<Mutex<Box<dyn Unit>>>>,
 }
 
 impl BoundarySet {
@@ -508,7 +508,7 @@ fn binding(
         window_size: side.window_size,
         irq: side.irq,
         irq_sink: side.irq_sink,
-        unit: Some(unit),
+        unit: Some(Arc::new(Mutex::new(unit))),
     }
 }
 

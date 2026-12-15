@@ -1,29 +1,26 @@
 //! Boot-time machine for an active child domain (F1.9.2a).
 //!
-//! The generic Realizer hands child CPUs back as `Box<dyn Unit>`, which has no
-//! PC/image/time API. The boot path therefore builds the small fixed child
-//! machine directly from the child `DomainView`, mirroring the root boot
-//! machine. Boundary side views stay boxed and are installed through the
-//! object-safe `Unit` APIs.
+//! Child domains are realized through the same catalog/`Realizer` pipeline as
+//! the root domain, including child-side boundary views. This module takes
+//! the RISC-V CPU/CLINT/PLIC/console handles from the realized domain and owns
+//! child boot-asset loading and the execution wrapper around those CPUs.
 
-use crate::{
-    build_boot_dram, build_boot_uart, cfg_u64, cfg_usize, next_idle_delta, realize_boot_unit,
-    BootBoundaryViewHandle, BootUart,
-};
+use crate::boot::{find_console, find_shared};
+use crate::next_idle_delta;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_component::registry::DomainPath;
-use rhetsim_component::ScopeId;
+use rhetsim_component::{Clock, ScopeId};
 use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::irq::IrqSink;
-use rhetsim_core::mem::{MemAttrs, MemTarget};
-use rhetsim_core::mem_handle::UnitMemTarget;
+use rhetsim_core::host::ConsoleIo;
+use rhetsim_core::unit::UnitId;
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::{Plic, PlicContextLine};
 use rhetsim_manifest::boot_plan::domain_dram;
-use rhetsim_manifest::{BootAssetKind, BootDesc, DomainBootPlan, DomainView};
+use rhetsim_manifest::{
+    BootAssetKind, BootBoundaryView, BootDesc, DomainBootPlan, DomainView, Realizer,
+};
 use std::path::Path;
 use std::sync::Arc;
 use tracing::info;
@@ -70,7 +67,7 @@ pub(crate) struct ChildMachine {
     /// Child CLINT.
     pub(crate) clint: Arc<Clint>,
     /// Child console UART.
-    pub(crate) uart: BootUart,
+    pub(crate) uart: Arc<dyn ConsoleIo>,
     /// Retired instructions since this machine was built.
     pub(crate) steps: u64,
     dram_base: u64,
@@ -80,206 +77,54 @@ pub(crate) struct ChildMachine {
 }
 
 impl ChildMachine {
-    /// Build the fixed child machine: CPU, DRAM, CLINT, PLIC, UART and the
-    /// domain's child-side boundary views.
+    /// Realize the child domain through the generic catalog pipeline and
+    /// attach the architecture-specific hart wiring.
     pub(crate) fn build(
         view: &DomainView<'_>,
         boot: &BootDesc,
-        views: &[BootBoundaryViewHandle],
+        views: Vec<BootBoundaryView>,
         scope: ScopeId,
         manifest_dir: &Path,
         jit: bool,
     ) -> Result<Self, String> {
         let path = view.path().clone();
-        let cpu_descs: Vec<_> = view.units_of_kind("rhetsim-cpu-riscv").collect();
+        let cpu_descs: Vec<_> = view
+            .units()
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+            .collect();
         if cpu_descs.is_empty() {
             return Err(format!("child '{}' has no CPU", path.as_str()));
         }
-        let hart_count = cpu_descs.len();
-        let dram_desc = view
-            .first_of_kind("rhetsim-mem-dram")
-            .ok_or_else(|| format!("child '{}' has no DRAM", path.as_str()))?;
-        let clint_desc = view
-            .first_of_kind("rhetsim-intc-clint")
+        if boot.firmware.is_none() {
+            return Err(format!(
+                "child '{}' boot has no firmware path",
+                path.as_str()
+            ));
+        }
+        let (dram_base, dram_size) = domain_dram(view);
+        let (catalog, registry) = crate::catalog_and_registry()?;
+        let realizer = Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
+            .with_clock(Clock::manual());
+        let mut domain = realizer
+            .realize_child_domain_with_views(view.expanded(), &path, manifest_dir, views)
+            .map_err(|error| format!("child '{}': {error}", path.as_str()))?;
+        let clint: Arc<Clint> = find_shared(&domain)
             .ok_or_else(|| format!("child '{}' has no CLINT", path.as_str()))?;
-        let plic_desc = view
-            .first_of_kind("rhetsim-intc-plic")
-            .ok_or_else(|| format!("child '{}' has no PLIC", path.as_str()))?;
-        let uart_desc = view
-            .first_of_kind("rhetsim-io-uart")
-            .ok_or_else(|| format!("child '{}' has no UART", path.as_str()))?;
-
-        let dram_base = cfg_u64(&dram_desc.config, "base", 0x8000_0000);
-        let dram_size = dram_desc
-            .config
-            .get("size")
-            .and_then(|value| value.as_u64())
-            .or_else(|| {
-                dram_desc
-                    .config
-                    .get("size_mb")
-                    .and_then(|value| value.as_u64())
-                    .map(|mb| mb.saturating_mul(1024 * 1024))
-            })
-            .unwrap_or(64 * 1024 * 1024);
-        let clint_base = view
-            .target_base(&clint_desc.id)
-            .unwrap_or_else(|| cfg_u64(&clint_desc.config, "base", 0x0200_0000));
-        let plic_base = view
-            .target_base(&plic_desc.id)
-            .unwrap_or_else(|| cfg_u64(&plic_desc.config, "base", 0x0c00_0000));
-        let uart_base = view
-            .target_base(&uart_desc.id)
-            .unwrap_or_else(|| cfg_u64(&uart_desc.config, "base", 0x1000_0000));
-        let bus_id = view
-            .buses()
-            .iter()
-            .find_map(|bus| match bus {
-                rhetsim_manifest::BusDesc::Mem { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| format!("child '{}' has no memory bus", path.as_str()))?;
-
-        let (dram_target, dram_host) = build_boot_dram(
-            dram_desc,
-            dram_size as usize,
-            dram_base,
-            &path,
-            manifest_dir,
-        )?;
-        let uart_shift = cfg_u64(&uart_desc.config, "reg_shift", 0) as u32;
-        let uart = build_boot_uart(
-            Some(uart_desc),
-            &uart_desc.id,
-            uart_shift,
-            &path,
-            manifest_dir,
-        )?;
-
-        let clint_harts = cfg_usize(&clint_desc.config, "num_harts", hart_count).max(hart_count);
-        let clint = Arc::new(Clint::new(
-            path.qualify(&clint_desc.id).as_str(),
-            clint_harts,
-            clint_base,
-        ));
-        let plic_sources = cfg_usize(&plic_desc.config, "num_sources", 64);
-        let plic_contexts =
-            cfg_usize(&plic_desc.config, "num_contexts", hart_count * 2).max(hart_count * 2);
-        let plic = Arc::new(Plic::new(
-            path.qualify(&plic_desc.id).as_str(),
-            plic_sources,
-            plic_contexts,
-            plic_base,
-        ));
-
-        let mut bus = MemBus::new(&bus_id);
-        bus.map(Arc::clone(&dram_target), dram_base, MemAttrs::rw(), None)
-            .map_err(|error| format!("child DRAM map: {error}"))?;
-        bus.map(
-            Arc::clone(&clint) as Arc<dyn MemTarget>,
-            clint_base,
-            MemAttrs::rw(),
-            None,
-        )
-        .map_err(|error| format!("child CLINT map: {error}"))?;
-        bus.map(
-            Arc::clone(&plic) as Arc<dyn MemTarget>,
-            plic_base,
-            MemAttrs::rw(),
-            None,
-        )
-        .map_err(|error| format!("child PLIC map: {error}"))?;
-        bus.map(uart.target.clone(), uart_base, MemAttrs::rw(), None)
-            .map_err(|error| format!("child UART map: {error}"))?;
-
-        if let Some(irq) = view.irq_number(&uart_desc.id) {
-            uart.realize_irq(Arc::clone(&plic) as Arc<dyn IrqSink>, irq)?;
-        }
-
-        let forbidden = [
-            (dram_base, dram_size),
-            (
-                clint_base,
-                view.target_window(&clint_desc.id).unwrap_or(0x1000),
-            ),
-            (
-                plic_base,
-                view.target_window(&plic_desc.id).unwrap_or(0x1000),
-            ),
-            (
-                uart_base,
-                view.target_window(&uart_desc.id).unwrap_or(0x1000),
-            ),
-        ];
-        let plic_id = path.qualify(&plic_desc.id);
-        for handle in views {
-            if handle.bus != bus_id {
-                return Err(format!(
-                    "child '{}' boundary view '{}' targets bus '{}' but the child has '{}'",
-                    path.as_str(),
-                    handle.view_id,
-                    handle.bus,
-                    bus_id
-                ));
-            }
-            let end = handle
-                .window_base
-                .checked_add(handle.window_size)
-                .ok_or_else(|| {
-                    format!(
-                        "child '{}' boundary view '{}' window overflows u64",
-                        path.as_str(),
-                        handle.view_id
-                    )
-                })?;
-            for (base, size) in forbidden {
-                let device_end = base.saturating_add(size);
-                if handle.window_base < device_end && base < end {
-                    return Err(format!(
-                        "child '{}' boundary view '{}' window [0x{:x}..0x{end:x}) overlaps [0x{base:x}..0x{device_end:x})",
-                        path.as_str(),
-                        handle.view_id,
-                        handle.window_base
-                    ));
-                }
-            }
-            let irq = match (handle.irq, handle.irq_sink.as_ref()) {
-                (Some(line), Some(sink)) => {
-                    if sink != &plic_id {
-                        return Err(format!(
-                            "child '{}' boundary view '{}': irq sink '{}' must be '{}'",
-                            path.as_str(),
-                            handle.view_id,
-                            sink,
-                            plic_id
-                        ));
-                    }
-                    Some((Arc::clone(&plic) as Arc<dyn IrqSink>, line))
-                }
-                (Some(_), None) => {
-                    return Err(format!(
-                        "child '{}' boundary view '{}' has an IRQ line but no sink",
-                        path.as_str(),
-                        handle.view_id
-                    ));
-                }
-                _ => None,
-            };
-            realize_boot_unit(&handle.unit, None, irq)?;
-            let target: Arc<dyn MemTarget> = Arc::new(UnitMemTarget::new(Arc::clone(&handle.unit)));
-            bus.map(target, handle.window_base, MemAttrs::rw(), None)
-                .map_err(|error| {
-                    format!(
-                        "child '{}' boundary view '{}' map: {error}",
-                        path.as_str(),
-                        handle.view_id
-                    )
-                })?;
-        }
-
-        let bus = Arc::new(bus);
+        let plic: Arc<Plic> =
+            find_shared(&domain).ok_or_else(|| format!("child '{}' has no PLIC", path.as_str()))?;
+        let uart = find_console(&domain, None)
+            .ok_or_else(|| format!("child '{}' has no console UART", path.as_str()))?;
+        let dram_host = domain
+            .host_memory
+            .values()
+            .find(|host| host.base() == dram_base && host.size() == dram_size)
+            .or_else(|| domain.host_memory.values().next())
+            .cloned()
+            .ok_or_else(|| format!("child '{}' has no host memory", path.as_str()))?;
         let (dram_ptr, host_base, host_size) = dram_host.host_info();
-        let mut cpus = Vec::with_capacity(hart_count);
+
+        let mut cpus = Vec::with_capacity(cpu_descs.len());
         let mut shared_mem_base = None;
         for (hart, desc) in cpu_descs.iter().enumerate() {
             let cpu_config = RiscvCpuConfig::from_json(&desc.config)?;
@@ -295,11 +140,31 @@ impl ChildMachine {
                 }
                 Some(_) => {}
             }
-            let mut cpu = cpu_config.build(
-                path.qualify(&desc.id).as_str(),
-                Some(Arc::clone(&bus)),
-                dram_base,
-            )?;
+            let unit_id = path.qualify(&desc.id);
+            let unit = domain
+                .units
+                .take(&UnitId::new(unit_id.as_str()))
+                .ok_or_else(|| {
+                    format!(
+                        "child '{}': CPU unit '{}' is missing after realization",
+                        path.as_str(),
+                        unit_id
+                    )
+                })?;
+            let any = unit.into_any().ok_or_else(|| {
+                format!(
+                    "child '{}': CPU unit '{}' cannot be extracted",
+                    path.as_str(),
+                    unit_id
+                )
+            })?;
+            let mut cpu = *any.downcast::<RiscvCpu>().map_err(|_| {
+                format!(
+                    "child '{}': CPU unit '{}' has an unexpected type",
+                    path.as_str(),
+                    unit_id
+                )
+            })?;
             let time_clint = Arc::clone(&clint);
             cpu.set_time_source(Arc::new(move || time_clint.mtime()));
             cpu.set_hartid(hart as u64);
@@ -335,15 +200,6 @@ impl ChildMachine {
             cpus.push(cpu);
         }
         let mem_base = shared_mem_base.expect("at least one CPU was checked above");
-        // Prove the BootDesc is the asset authority for this machine even when
-        // the caller pre-resolved the path.
-        if boot.firmware.is_none() {
-            return Err(format!(
-                "child '{}' boot has no firmware path",
-                path.as_str()
-            ));
-        }
-
         Ok(Self {
             path,
             scope,
@@ -603,7 +459,7 @@ impl ChildMachine {
 
     /// Drain child UART output.
     pub(crate) fn drain_uart(&mut self) -> Vec<u8> {
-        self.uart.console.take_output()
+        self.uart.take_output()
     }
 
     /// Whether every child hart is halted or parked in WFI.
@@ -914,8 +770,8 @@ mem_base = 0x90000000
         let (expanded, path) = child_view();
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let mut machine =
-            ChildMachine::build(&view, &boot, &[], 7, Path::new("."), true).expect("child machine");
+        let mut machine = ChildMachine::build(&view, &boot, vec![], 7, Path::new("."), true)
+            .expect("child machine");
         assert_eq!(machine.scope, 7);
         assert_eq!(machine.path.as_str(), "dpu0");
 
@@ -941,8 +797,8 @@ mem_base = 0x90000000
         let (expanded, path) = child_view();
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let mut machine =
-            ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true).expect("child machine");
+        let mut machine = ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true)
+            .expect("child machine");
         let error = machine
             .load_firmware(&[0x13, 0, 0, 0], Some(0x1000_0000))
             .expect_err("outside DRAM");
@@ -1013,7 +869,7 @@ mem_base = 0x90000000
             initrd_addr: Some(0x900E_0000),
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
         let entry = machine.boot(&assets).expect("boot assets");
         assert_eq!(entry, 0x9000_0000);
         assert_eq!(machine.cpus[0].pc(), 0x9000_0000);
@@ -1027,7 +883,7 @@ mem_base = 0x90000000
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
         let mut machine =
-            ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
         assert_eq!(machine.cpus.len(), 2);
         let assets = ChildBootAssets::bare_metal(hello_program(), 0x9000_0000);
         let entry = machine.boot(&assets).expect("boot assets");
@@ -1068,7 +924,7 @@ mem_base = 0x90000000
             initrd_addr: None,
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
         assert_eq!(machine.cpus.len(), 2);
         let entry = machine.boot(&assets).expect("boot assets");
         for (hart, cpu) in machine.cpus.iter().enumerate() {
@@ -1093,7 +949,7 @@ mem_base = 0x90000000
         }
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let error = match ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true) {
+        let error = match ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true) {
             Ok(_) => panic!("mixed CPU mem_base was accepted"),
             Err(error) => error,
         };
@@ -1128,7 +984,7 @@ mem_base = 0x90000000
             initrd_addr: None,
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, &[], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
         let error = machine.boot(&assets).expect_err("outside DRAM");
         assert!(error.contains("outside child DRAM"), "{error}");
     }

@@ -7,7 +7,6 @@
 
 use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
-use crate::request::ManifestSource;
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_bus_pci::{PciEcamTarget, PciHost, PciMmioTarget};
 use rhetsim_component::{
@@ -944,41 +943,19 @@ pub enum DocumentRoute {
     FirmwareBoot,
 }
 
-/// Decide how a manifest source runs from its declarations, not its machine
-/// name.
-pub fn document_route(
-    source: &ManifestSource,
-    document: &ManifestDocument,
-    firmware_override: bool,
-) -> DocumentRoute {
-    match source {
-        ManifestSource::Quick { .. } => {
-            if document_has_kind(document, "rhetsim-cpu-riscv") {
-                DocumentRoute::FirmwareBoot
-            } else {
-                DocumentRoute::Platform
-            }
-        }
-        ManifestSource::File(_) | ManifestSource::Scenario(_) => {
-            let has_firmware =
-                firmware_override || document.boot().is_some_and(|boot| boot.firmware.is_some());
-            if has_firmware {
-                DocumentRoute::FirmwareBoot
-            } else {
-                DocumentRoute::Platform
-            }
-        }
-    }
-}
-
-fn document_has_kind(document: &ManifestDocument, kind: &str) -> bool {
-    match document {
-        ManifestDocument::Author(manifest) => manifest.units.iter().any(|unit| unit.kind == kind),
-        ManifestDocument::Expanded(expanded) => expanded
-            .domains
-            .iter()
-            .flat_map(|domain| domain.units.iter())
-            .any(|unit| unit.kind == kind),
+/// Decide how a manifest document runs from its declarations, not from its
+/// source or machine name.
+pub fn document_route(document: &ManifestDocument, firmware_override: bool) -> DocumentRoute {
+    let boot = document.boot();
+    let has_firmware = firmware_override
+        || boot.is_some_and(|boot| {
+            boot.firmware.is_some()
+                || boot.route == Some(rhetsim_manifest::manifest::BootRoute::Firmware)
+        });
+    if has_firmware {
+        DocumentRoute::FirmwareBoot
+    } else {
+        DocumentRoute::Platform
     }
 }
 
@@ -1052,58 +1029,59 @@ mod tests {
     }
 
     #[test]
-    fn quick_route_follows_declared_cpu_class() {
+    fn quick_machine_route_follows_manifest_config() {
         let registry = providers::default_registry();
-        let riscv_overrides = Overrides::default();
+        let riscv_default = registry
+            .resolve(&MachineRef::new("virt"))
+            .unwrap()
+            .build(&Overrides::default())
+            .unwrap();
+        assert_eq!(
+            document_route(&ManifestDocument::Author(riscv_default), false),
+            DocumentRoute::FirmwareBoot
+        );
         let riscv = registry
             .resolve(&MachineRef::new("virt"))
             .unwrap()
-            .build(&riscv_overrides)
+            .build(&Overrides {
+                firmware: Some("/tmp/fw.bin".into()),
+                ..Overrides::default()
+            })
             .unwrap();
-        let riscv_source = ManifestSource::Quick {
-            machine: MachineRef::new("virt"),
-            overrides: Box::new(riscv_overrides),
-        };
         assert_eq!(
-            document_route(&riscv_source, &ManifestDocument::Author(riscv), false),
+            document_route(&ManifestDocument::Author(riscv), false),
             DocumentRoute::FirmwareBoot
         );
 
-        let x86_overrides = Overrides {
-            x86: Some(X86Overrides {
-                payload: Some("/tmp/x86-payload.bin".into()),
-                ..X86Overrides::default()
-            }),
-            ..Overrides::default()
-        };
         let x86 = registry
             .resolve(&MachineRef::new("x86-kvm"))
             .unwrap()
-            .build(&x86_overrides)
+            .build(&Overrides {
+                x86: Some(X86Overrides {
+                    payload: Some("/tmp/x86-payload.bin".into()),
+                    ..X86Overrides::default()
+                }),
+                ..Overrides::default()
+            })
             .unwrap();
-        let x86_source = ManifestSource::Quick {
-            machine: MachineRef::new("x86-kvm"),
-            overrides: Box::new(x86_overrides),
-        };
         assert_eq!(
-            document_route(&x86_source, &ManifestDocument::Author(x86), false),
+            document_route(&ManifestDocument::Author(x86), false),
             DocumentRoute::Platform
         );
     }
 
     #[test]
     fn file_route_follows_firmware_declaration() {
-        let file = ManifestSource::File("manifest.toml".into());
         assert_eq!(
-            document_route(&file, &document_with_firmware(None), false),
+            document_route(&document_with_firmware(None), false),
             DocumentRoute::Platform
         );
         assert_eq!(
-            document_route(&file, &document_with_firmware(None), true),
+            document_route(&document_with_firmware(None), true),
             DocumentRoute::FirmwareBoot
         );
         assert_eq!(
-            document_route(&file, &document_with_firmware(Some("fw.bin")), false),
+            document_route(&document_with_firmware(Some("fw.bin")), false),
             DocumentRoute::FirmwareBoot
         );
     }

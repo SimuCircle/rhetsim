@@ -77,7 +77,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```
 
-- `-machine` 选择 provider（`virt` / `advanced` / `k230` / `visionfive2` 等），
+- `-machine` 选择 provider（`virt` / `advanced` / `canmv-k230` / `visionfive2` 等），
   `--list-machines` 给出别名、默认 CPU 与描述；
 - quick mode 在内存中构造 Manifest，并生成匹配的 DTB；`--print-manifest` /
   `--print-dtb` 可查看展开结果；

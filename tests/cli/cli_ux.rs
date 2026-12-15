@@ -37,7 +37,7 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
         "Devices and networking:",
         "Debug and trace:",
         "Fidelity and performance:",
-        "K230 platform:",
+        "Platform devices:",
         "x86 and heterogeneous:",
         "Quick mode:",
         "--help-all",
@@ -87,7 +87,7 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
         "--dump-mem <addr:len>",
         "--child-uart-input-at <domain>:<ms>:<path>",
         "--child-stop-marker <domain>:<marker>",
-        "--k230-media-frames <N>",
+        "--media-frames <N>",
         "--report-json <path>",
     ] {
         assert!(!all_text.contains(hidden), "CLI help-all leaked {hidden:?}");
@@ -231,7 +231,7 @@ fn list_machines_reports_registry_metadata() {
         "riscv-virt-advanced",
         "advanced",
         "rhetsim-rv64-advanced",
-        "k230",
+        "canmv-k230",
         "thead-c908",
         "visionfive2",
         "sifive-u74",

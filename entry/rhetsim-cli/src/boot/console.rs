@@ -2,15 +2,12 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::*;
-use rhetsim_manifest::DomainView;
 use std::path::Path;
 
 /// Serial/console state prepared before the root machine runs.
 pub(crate) struct ConsoleState {
-    pub(crate) boot_uart: BootUart,
-    pub(crate) uart: Arc<dyn ConsoleIo>,
-    pub(crate) uart_base: u64,
-    pub(crate) uart_irq: u32,
+    /// Per-boot console handle installed by the root Realizer-assembled UART.
+    pub(crate) uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>,
     pub(crate) uart_log_path: Option<String>,
     pub(crate) console_out: Option<Box<dyn IoWrite>>,
     pub(crate) aux_uart_id: String,
@@ -32,31 +29,16 @@ pub(crate) struct ConsoleState {
 }
 
 pub(crate) fn prepare_console(
-    view: &DomainView<'_>,
     parsed: &ParsedArgs,
     interactive: bool,
     timebase_hz: u64,
     active_children: &[ActiveChildSpec<'_>],
-    manifest_dir: &Path,
+    _manifest_dir: &Path,
     aux_uart_default: Option<&str>,
 ) -> Result<ConsoleState, cli::CliError> {
-    // K230 UARTs use the DesignWare APB register layout (reg-shift=2,
-    // reg-io-width=4); plain 16550 units keep the byte-spaced default.
-    let uart_shift = view.unit_config_u64("uart0", "reg_shift", 0) as u32;
-    let boot_uart = build_boot_uart(
-        view.unit("uart0"),
-        "uart0",
-        uart_shift,
-        &rhetsim_component::DomainPath::root(),
-        manifest_dir,
-    )
-    .map_err(|err| cli::CliError::runtime(format!("failed to build UART0: {err}")))?;
-    let uart = Arc::clone(&boot_uart.console);
-    let uart_base = view.target_base("uart0").unwrap_or(0x1000_0000);
-    // Manifest boots may place UART0 on a non-QEMU PLIC source (the K230 uses
-    // source 16). Use the manifest's IRQ connection and fall back to the QEMU
-    // virt source 10 only when the topology does not declare one.
-    let uart_irq = view.irq_number("uart0").unwrap_or(UART_PLIC_IRQ);
+    // The root Realizer builds the console-capable unit from the manifest;
+    // the console layer owns only the host-side data path.
+    let uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));
 
     // Guest console: a data path, separate from simulator logs. In batch mode
     // stream UART bytes as they are produced (stdout or --uart-log file);
@@ -73,9 +55,9 @@ pub(crate) fn prepare_console(
         Some(Box::new(std::io::stdout()))
     };
 
-    // Optional second UART (the K230 big-core console lives on uart3). Its
-    // output is drained to a separate file; the console path owns uart0. The
-    // machine profile supplies the default unit when the manifest selects one.
+    // Optional second UART from the machine profile (for example the big-core
+    // console). Its output is drained to a separate file; the primary console
+    // is selected from the manifest's console-capable units.
     let aux_uart_id = match parsed.str("--aux-uart") {
         Some(id) => id,
         None => match aux_uart_default {
@@ -161,7 +143,6 @@ pub(crate) fn prepare_console(
 
     let _raw_guard = if interactive {
         info!(target: "boot", "Booting interactive (Ctrl-A X to quit)...");
-        uart.set_console(true);
         Some(RawTermGuard::enter())
     } else {
         None
@@ -172,12 +153,19 @@ pub(crate) fn prepare_console(
     let stop_slot: Arc<Mutex<Arc<AtomicBool>>> =
         Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let stdin_thread = if interactive {
-        let uart_ref = uart.clone();
+        let uart_slot_ref = Arc::clone(&uart_slot);
         let slot_ref = stop_slot.clone();
         Some(std::thread::spawn(move || {
             let mut stdin = std::io::stdin().lock();
             let mut buf = [0u8; 64];
             let mut ctrl_a = false;
+            let push = |bytes: &[u8]| {
+                if let Ok(guard) = uart_slot_ref.lock() {
+                    if let Some(uart) = guard.as_ref() {
+                        uart.push_input(bytes);
+                    }
+                }
+            };
             loop {
                 match stdin.read(&mut buf) {
                     Ok(0) => break,
@@ -191,14 +179,14 @@ pub(crate) fn prepare_console(
                                     }
                                     return;
                                 }
-                                uart_ref.push_input(&[0x01, b]);
+                                push(&[0x01, b]);
                                 continue;
                             }
                             if b == 0x01 {
                                 ctrl_a = true;
                                 continue;
                             }
-                            uart_ref.push_input(&[b]);
+                            push(&[b]);
                         }
                     }
                     Err(_) => break,
@@ -224,10 +212,7 @@ pub(crate) fn prepare_console(
     };
 
     Ok(ConsoleState {
-        boot_uart,
-        uart,
-        uart_base,
-        uart_irq,
+        uart_slot,
         uart_log_path,
         console_out,
         aux_uart_id,

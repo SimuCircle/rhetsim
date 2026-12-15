@@ -430,9 +430,9 @@ fn test_driver_accepts_moved_test_flags_and_cli_rejects_them() {
         "dpu0:OK",
         "--dump-mem",
         "0x80000000:16",
-        "--k230-media-frames",
+        "--media-frames",
         "1",
-        "--k230-perf-report",
+        "--kpu-perf-report",
         perf_dir.to_str().unwrap(),
     ];
     let driver = run_test(&args);

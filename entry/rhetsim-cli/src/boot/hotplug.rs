@@ -8,7 +8,7 @@
 use crate::cli::args::ParsedArgs;
 use crate::composition::catalog::catalog_and_registry;
 use crate::*;
-use rhetsim_bus_pci::GuestSlotAction;
+use rhetsim_bus_pci::{GuestSlotAction, ROOT_PORT_GSI_BASE};
 use rhetsim_component::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
@@ -98,6 +98,96 @@ pub(crate) struct BootSlotService {
     registry: UnitRegistry,
     actions: Vec<BootSlotAction>,
     next_action: usize,
+}
+
+fn find_pci_host(root: &rhetsim_manifest::DomainRuntime) -> Option<Arc<Mutex<PciHost>>> {
+    for id in root.units.all_ids() {
+        let unit = root.units.get(&id)?;
+        let guard = unit.lock().ok()?;
+        let Some(handle) = guard.shared_handle() else {
+            continue;
+        };
+        if let Ok(host) = handle.downcast::<Mutex<PciHost>>() {
+            return Some(host);
+        }
+    }
+    None
+}
+
+/// Configure the PCI host bridge and build the slot controller for the root
+/// domain. PCI-specific wiring stays in this platform service; generic boot
+/// code only supplies manifest slots and the primary IRQ sink.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_root_slots(
+    root: &rhetsim_manifest::DomainRuntime,
+    slot_specs: &[SlotSpec],
+    slot_templates: &[SlotTemplateDesc],
+    slot_actions: Vec<BootSlotAction>,
+    root_bus: Arc<MemBus>,
+    manifest_dir: &Path,
+    irq_sink: Option<Arc<dyn IrqSink>>,
+) -> Result<Option<BootSlotService>, cli::CliError> {
+    let host = find_pci_host(root);
+    let Some(host) = host else {
+        if slot_specs.is_empty() {
+            return Ok(None);
+        }
+        return Err(cli::CliError::runtime("slot controller has no PCI host"));
+    };
+    {
+        let mut host_guard = host
+            .lock()
+            .map_err(|_| cli::CliError::runtime("PCI host bridge lock poisoned"))?;
+        if let Some(sink) = irq_sink {
+            host_guard.set_endpoint_irq_sink(sink.clone());
+            host_guard.set_root_port_irq_handler(Box::new(move |gsi, level| {
+                let port = u32::from(gsi.saturating_sub(ROOT_PORT_GSI_BASE));
+                let irq = PCI_INTX_IRQ_BASE + port * PCI_INTX_LINES_PER_PORT + 1;
+                let _ = if level {
+                    sink.raise(irq)
+                } else {
+                    sink.lower(irq)
+                };
+            }));
+        }
+        for slot in slot_specs {
+            let bdf = slot
+                .bdf
+                .ok_or_else(|| cli::CliError::runtime("slot is missing a fixed BDF"))?;
+            host_guard
+                .declare_slot(
+                    (bdf.bus, bdf.device, bdf.function),
+                    slot.window.map(|window| (window.base, window.size)),
+                    slot.guest_requests,
+                )
+                .map_err(|error| cli::CliError::runtime(format!("slot '{}': {error}", slot.id)))?;
+            info!(
+                target: "boot",
+                "  pci slot '{}' @ {:02x}:{:02x}.{} window={:?} guest_requests={}",
+                slot.id,
+                bdf.bus,
+                bdf.device,
+                bdf.function,
+                slot.window.map(|window| (window.base, window.size)),
+                slot.guest_requests
+            );
+        }
+    }
+    if slot_specs.is_empty() {
+        return Ok(None);
+    }
+    Some(
+        BootSlotService::new(
+            slot_specs,
+            slot_templates,
+            host,
+            root_bus,
+            manifest_dir,
+            slot_actions,
+        )
+        .map_err(cli::CliError::runtime),
+    )
+    .transpose()
 }
 
 impl BootSlotService {

@@ -5,7 +5,7 @@
 //! boundaries through `Boundary::probe`.  Root execution starts only after
 //! the sequence returns, so a `Release { root }` step unblocks the AP.
 
-use crate::boot::child::ChildMachine;
+use crate::boot::arch::riscv::child::ChildMachine;
 use crate::ActiveChildSpec;
 use rhetsim_component::{
     Boundary, BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, PowerAction,

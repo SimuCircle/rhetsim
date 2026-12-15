@@ -17,7 +17,7 @@ fn reference(name: &str) -> PathBuf {
 fn machine(name: &str) -> PathBuf {
     let path = match name {
         "riscv-virt" => "embedded/riscv-virt/machine.toml",
-        "k230" => "embedded/c908-full/machine.toml",
+        "c908-full" => "embedded/c908-full/machine.toml",
         "visionfive2" => "embedded/visionfive2/machine.toml",
         "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
         "arm-riscv-gpgpu" => "hetero/arm-riscv-gpgpu/machine.toml",
@@ -85,7 +85,7 @@ fn all_reference_machines_still_load() {
 fn machine_dtbs_exist_under_their_soc_directory() {
     for name in [
         "riscv-virt",
-        "k230",
+        "c908-full",
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
@@ -115,7 +115,7 @@ fn machine_dtbs_exist_under_their_soc_directory() {
 fn name_dir(name: &str) -> &'static str {
     match name {
         "riscv-virt" => "embedded/riscv-virt",
-        "k230" => "embedded/c908-full",
+        "c908-full" => "embedded/c908-full",
         "canmv-k230" => "embedded/canmv-k230",
         "visionfive2" => "embedded/visionfive2",
         "riscv-virt-advanced" => "server/riscv-virt-advanced",
@@ -160,7 +160,7 @@ fn flat_manifest_files(dir: &Path) -> Vec<PathBuf> {
 fn flattened_manifests_reload() {
     for name in [
         "riscv-virt",
-        "k230",
+        "c908-full",
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
@@ -185,7 +185,7 @@ fn named_soc_compositions_load() {
             ["rhetsim-rv64-advanced", "rhetsim-rv64-advanced"],
             2,
         ),
-        ("k230", ["thead-c908-full", "thead-c908-full"], 2),
+        ("c908-full", ["thead-c908-full", "thead-c908-full"], 2),
         ("canmv-k230", ["thead-c908-full", "thead-c908-v"], 6),
         ("visionfive2", ["sifive-u74", "sifive-u74"], 2),
     ] {

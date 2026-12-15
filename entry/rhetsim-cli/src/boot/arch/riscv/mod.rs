@@ -3,9 +3,9 @@
 //! The machine is assembled per boot in [`machine`] and executed by [`run`];
 //! this module owns configuration preparation, reboot handling and results.
 
+pub(crate) mod child;
 mod child_dtb;
-mod config;
-pub(crate) mod hotplug;
+pub(crate) mod config;
 pub(crate) mod machine;
 mod run;
 
@@ -71,27 +71,16 @@ pub(crate) fn boot_firmware(
     loop {
         let mut machine = machine::assemble_machine(&cfg, &mut rt)?;
         let run = run::run_boot(&cfg, &mut rt, &mut machine, timeline_output)?;
-        let media = if machine.vse_unit.is_some() || machine.isp_unit.is_some() {
-            let frames = machine
-                .vse_unit
-                .as_ref()
-                .map(|vse| vse.frames())
-                .unwrap_or(0)
-                + machine
-                    .isp_unit
-                    .as_ref()
-                    .map(|isp| isp.frames())
-                    .unwrap_or(0);
+        let media = if machine
+            .metrics_units
+            .iter()
+            .any(|unit| crate::boot::root::unit_has_metric(unit, "frames"))
+        {
+            let frames = crate::boot::root::sum_unit_metric(&machine.metrics_units, "frames");
             let kpu_jobs = machine.kpu_unit.as_ref().map(|kpu| kpu.jobs()).unwrap_or(0);
-            let first_checksum = if let Some(isp) = machine.isp_unit.as_ref() {
-                isp.first_checksum()
-            } else {
-                machine
-                    .vse_unit
-                    .as_ref()
-                    .map(|vse| vse.first_checksum())
-                    .unwrap_or(0)
-            };
+            let first_checksum =
+                crate::boot::root::first_unit_metric(&machine.metrics_units, "first_checksum")
+                    as u32;
             Some(profiles::MediaStats {
                 frames,
                 kpu_jobs,

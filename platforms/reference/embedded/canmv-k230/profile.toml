@@ -1,7 +1,6 @@
-# CanMV-K230 machine-profile data. This file is declarative: the simulator
-# selects the `k230` handler and reads these values; no code lives here.
+# CanMV-K230 machine-profile data. This file is declarative: the generic
+# boot runtime reads these values; no machine-specific code lives here.
 name = "k230"
-handler = "k230"
 
 [console]
 # Big-core (RT-Smart) console; used when --aux-uart-log is passed without an

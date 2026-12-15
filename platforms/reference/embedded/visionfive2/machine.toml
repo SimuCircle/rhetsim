@@ -5,4 +5,5 @@ name = "visionfive2"
 board = "board.toml"
 
 [boot]
+route = "firmware"
 dtb = "soc/u74.dtb"

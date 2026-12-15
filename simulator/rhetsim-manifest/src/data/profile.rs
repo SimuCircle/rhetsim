@@ -3,8 +3,8 @@
 //! A machine selects a profile with `profile = "k230"` and may point at a
 //! `profile_file` with the platform-specific values. The loader embeds the
 //! parsed [`ProfileDesc`] into the flat manifest, so `--flatten` keeps the
-//! staged `platform.toml` self-contained. The profile file is pure data: the
-//! simulator picks a code handler by `handler` (falling back to `name`).
+//! staged `platform.toml` self-contained. The profile file is pure data; the
+//! generic boot runtime interprets these fields without machine-specific code.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +14,6 @@ use serde::{Deserialize, Serialize};
 pub struct ProfileDesc {
     /// Profile name; must match the machine's `profile` selector.
     pub name: String,
-    /// Code handler name; defaults to `name`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handler: Option<String>,
     /// Console defaults.
     #[serde(default, skip_serializing_if = "ProfileConsoleDesc::is_empty")]
     pub console: ProfileConsoleDesc,
@@ -26,13 +23,6 @@ pub struct ProfileDesc {
     /// Labels used by platform performance reports.
     #[serde(default, skip_serializing_if = "ProfilePerfDesc::is_empty")]
     pub perf: ProfilePerfDesc,
-}
-
-impl ProfileDesc {
-    /// Handler selected by this profile.
-    pub fn handler_name(&self) -> &str {
-        self.handler.as_deref().unwrap_or(&self.name)
-    }
 }
 
 /// Console defaults for a machine profile.

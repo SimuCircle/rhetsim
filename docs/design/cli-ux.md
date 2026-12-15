@@ -120,7 +120,7 @@ rhetsim-test run ./manifest.toml --batch \
 
 **CLI-UX-AUD — audience 与 help 信息架构**
 - `options.toml` 增加 `audience = "user" | "dev"` 与主题 `help_section`：
-  Boot/Machine、Devices/Net、Debug/Trace、Fidelity/Perf、K230、
+  Boot/Machine、Devices/Net、Debug/Trace、Fidelity/Perf、Platform、
   x86/Hetero、Test hooks 等。
 - `--help` 默认只显示 `user`；`--help-all` 显示全部；可选 `--help <topic>`。
 - 所有选项（含 `--help`、`--version`、`--json`、`--schema`、

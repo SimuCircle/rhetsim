@@ -77,6 +77,8 @@ pub trait MachineProvider: Send + Sync {
     fn default_cpu(&self) -> Option<&'static str> { None }
     /// 产出 author manifest；不实例化、不执行。
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
+    /// 可选的 machine 预置 DTB 字节（与 manifest 模式共享同一机器配置）。
+    fn boot_dtb(&self) -> Option<&'static [u8]> { None }
 }
 ```
 
@@ -88,7 +90,7 @@ pub trait MachineProvider: Send + Sync {
   产出 `Manifest`，不做执行；
 - scenario provider 走同一套 `ScenarioProvider` + Request 路径。
 
-`riscv-virt`、`riscv-virt-advanced`、`k230`、`visionfive2`、`x86-kvm` 等
+`riscv-virt`、`riscv-virt-advanced`、`canmv-k230`、`visionfive2`、`x86-kvm` 等
 是 peer；公共流程不按 machine 名字分支。
 
 ## 4. execute 与执行后端
@@ -125,7 +127,7 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/options.toml` + `build.rs` | CLI 选项、help、audience 的单一事实源 |
 | `entry/rhetsim-cli/src/cli/args.rs` | `ParsedArgs`；不解析 machine 语义 |
 | `entry/rhetsim-cli/src/main.rs` / `lib.rs` | argv → Request；`Inspect` 与 `execute` 分发；统一退出码 |
-| `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；DTB 来源校验 |
+| `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；machine 配置/DTB 选择与外部 DTB 校验 |
 | `entry/rhetsim-cli/src/inspect.rs` | 只读检查动作渲染 |
 | `entry/rhetsim-cli/src/boot/` | 启动资产、child domain、BootSequencer 与执行 runner |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
@@ -146,7 +148,7 @@ Manifest（+ RunOptions）
 ## 6. 不变量（进 CI）
 
 1. `entry/rhetsim-cli` 的公共流程中禁止出现具体 machine 名字
-   （`virt`、`k230`、`x86-kvm` 等）；只允许出现在 Provider 实现和
+   （`virt`、`canmv-k230`、`x86-kvm` 等）；只允许出现在 Provider 实现和
    reference manifest 中。
 2. 禁止在 `cli/`/`boot/` 手写 argv 解析；选项只来自 `options.toml`。
 3. quick、manifest、scenario 必须共享 `execute`；差异只在 Manifest 来源。

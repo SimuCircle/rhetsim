@@ -63,7 +63,6 @@ pub(crate) fn run_boot(
         ..
     } = rt;
     let ConsoleState {
-        uart,
         console_out,
         aux_console_out,
         uart_input,
@@ -81,16 +80,15 @@ pub(crate) fn run_boot(
         cpus,
         clint,
         plic,
+        uart,
         aux_uart,
         boot_stop,
         child_machines,
-        net_mmios,
-        pci_host,
+        poll_units,
         slot_service,
         timing,
         kpu_unit,
-        vse_unit,
-        isp_unit,
+        metrics_units,
         mttcg_mode,
         ..
     } = machine;
@@ -111,16 +109,13 @@ pub(crate) fn run_boot(
     if mttcg_active {
         let mut boot_output = Vec::new();
         let poll_net = || {
-            for net in net_mmios.iter() {
-                net.poll_rx();
-            }
-            if let Some(pci) = pci_host.as_ref() {
-                if let Ok(mut host) = pci.lock() {
-                    host.poll_rx();
+            for unit in poll_units.iter() {
+                if let Ok(guard) = unit.lock() {
+                    guard.poll_host();
                 }
             }
         };
-        let poll_io: Option<&dyn Fn()> = if net_mmios.is_empty() && pci_host.is_none() {
+        let poll_io: Option<&dyn Fn()> = if poll_units.is_empty() {
             None
         } else {
             Some(&poll_net)
@@ -219,8 +214,7 @@ pub(crate) fn run_boot(
             // Platform stop hooks (media frame limits and completion
             // markers) are policy owned by the machine profile.
             if frame_limit.is_some() {
-                let frames = vse_unit.as_ref().map(|vse| vse.frames()).unwrap_or(0)
-                    + isp_unit.as_ref().map(|isp| isp.frames()).unwrap_or(0);
+                let frames = crate::boot::root::sum_unit_metric(metrics_units, "frames");
                 let kpu_jobs = kpu_unit.as_ref().map(|kpu| kpu.jobs()).unwrap_or(0);
                 if let Some(stop) = hooks.before_exec(&mut profiles::BeforeExec {
                     steps: boot_steps,
@@ -277,7 +271,7 @@ pub(crate) fn run_boot(
                     // A powered-off child keeps the chunk pending until On.
                     continue;
                 };
-                machine.uart.console.push_input(bytes);
+                machine.uart.push_input(bytes);
                 child_input_sent[index] = true;
             }
             if !dump_done {
@@ -442,12 +436,9 @@ pub(crate) fn run_boot(
             boot_steps += iter_steps;
             idle_rounds = 0;
 
-            for net in net_mmios.iter() {
-                net.poll_rx();
-            }
-            if let Some(pci) = pci_host.as_ref() {
-                if let Ok(mut host) = pci.lock() {
-                    host.poll_rx();
+            for unit in poll_units.iter() {
+                if let Ok(guard) = unit.lock() {
+                    guard.poll_host();
                 }
             }
 

@@ -18,13 +18,13 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 
 | Flag | Meaning |
 |---|---|
-| `-machine <virt\|advanced\|k230\|visionfive2>` | preset (default `virt`) |
+| `-machine <virt\|advanced\|canmv-k230\|visionfive2>` | preset (default `virt`) |
 | `-cpu <profile>` | CPU profile; overrides the preset |
 | `-m <size>` | DRAM size (`64M`, `128M`, `1G`, …; default 64M) |
 | `-smp <n>[,sockets=<n>]` | hart count (default 2); `sockets=S` adds an S-socket cpu-map |
 | `-bios`, `-firmware` | OpenSBI/firmware image |
 | `-kernel`, `-initrd` | Linux image and initrd |
-| `-dtb <path>` | external DTB (default: generated) |
+| `-dtb <path>` | external DTB (default: machine reference DTB, or generated when topology is overridden) |
 | `-append <args>` | kernel command line |
 | `-nographic` | non-interactive UART output |
 | `--dtb-out <path>` | write the generated (or patched) DTB |
@@ -47,7 +47,7 @@ non-interactive flag for scripts and CI.
 
 `rhetsim-cli --help` prints user-facing options grouped by topic;
 `--help-all` adds developer options and test hooks; `--help <topic>` shows one
-section (`general`, `boot`, `devices`, `debug`, `fidelity`, `k230`, `x86`,
+section (`general`, `boot`, `devices`, `debug`, `fidelity`, `platform`, `x86`,
 `test`, `inspection`; developer topics `test` and `inspection` require
 `--help-all`). `--list-machines` lists the quick machines from the
 machine-provider registry (name, aliases, default CPU, description), with
@@ -150,18 +150,24 @@ rhetsim-test run ./manifest.toml --batch \
 
 ## Device tree sources
 
-1. **Generated (default)** — `DtbBuilder` synthesizes `/cpus`, `/memory`,
-   `/soc` (CLINT, PLIC, UART) and `/chosen` from the manifest. `-cpu`, `-m` and
-   `-smp` change the manifest, so the device tree stays in sync.
-2. **External (`-dtb`)** — loaded as-is. Quick mode checks it against the
-   manifest: CPU count vs `-smp`, memory size vs `-m`, and the presence of
-   `/chosen/linux,initrd-start/end` when `-initrd` is used. `-append` patches
+1. **Machine reference DTB (preset default)** — each quick machine embeds
+   the same DTB configured by its reference machine manifest. With no CPU,
+   memory or SMP override, quick mode uses that DTB directly; `-append` patches
    `/chosen/bootargs`.
-3. **Embedded in firmware/kernel** — planned. OpenSBI built with
+2. **Generated (topology override or machine without a reference DTB)** —
+   `DtbBuilder` synthesizes `/cpus`, `/memory`, `/soc` (CLINT, PLIC, UART with
+   the manifest IRQ and register shift) and `/chosen` from the manifest.
+   `-cpu`, `-m` and `-smp` change the manifest, so the device tree stays in
+   sync.
+3. **External (`-dtb`)** — loaded as-is. Quick mode checks it against the
+   manifest: CPU count vs the configured CPUs, memory size vs the configured
+   DRAM, and the presence of `/chosen/linux,initrd-start/end` when `-initrd`
+   is used. `-append` patches `/chosen/bootargs`.
+4. **Embedded in firmware/kernel** — planned. OpenSBI built with
    `FW_FDT_PATH`, or a kernel with a built-in/appended DTB, will be able to
    take precedence over generated/external trees.
 
-Planned precedence: embedded > external > generated.
+Precedence: external `-dtb` > machine reference DTB > generated.
 
 ## Generated nodes
 
@@ -172,7 +178,7 @@ Planned precedence: embedded > external > generated.
 | `/memory@base` | `rhetsim-mem-dram` base/size |
 | `/soc/clint@base` | `rhetsim-intc-clint`, per-hart software/timer interrupts |
 | `/soc/interrupt-controller@base` | `rhetsim-intc-plic`, M/S contexts |
-| `/soc/serial@base` | `rhetsim-io-uart`, IRQ 10 |
+| `/soc/serial@base` | `rhetsim-io-uart`, IRQ/target from the manifest (reg-shift from config) |
 | `/chosen` | bootargs, stdout-path, initrd placeholders |
 
 `--print-dtb` shows the generated DTS; `--dtb-out` writes the DTB so that the
@@ -358,8 +364,9 @@ riscv_soc_vdpa = true                   # implies inner + iommu
 
 ## Limitations
 
-- Presets use the reference virt board device map; `k230` and `visionfive2` are
-  SoC compositions, not full board models yet.
+- `riscv-virt`, `riscv-virt-advanced` and `visionfive2` use the reference virt
+  board device map; `canmv-k230` uses the real K230 memory map, CLINT/PLIC above
+  4 GiB, UART0/UART3 and the modelled K230 media/accelerator devices.
 - `-smp` must not exceed the guest kernel's `CONFIG_NR_CPUS`. The
   rhetsim-dev-platform kernels carry the platform maximum (64); its
   `scripts/build-smp-kernel.sh` builds the shared benchmark variant with the

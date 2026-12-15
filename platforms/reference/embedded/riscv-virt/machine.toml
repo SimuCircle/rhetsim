@@ -5,4 +5,5 @@ name = "riscv-virt"
 board = "board.toml"
 
 [boot]
+route = "firmware"
 dtb = "soc/riscv-virt.dtb"

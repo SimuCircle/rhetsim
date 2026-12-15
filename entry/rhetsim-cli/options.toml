@@ -319,7 +319,7 @@ selects_quick = true
 audience = "user"
 binary = "both"
 help_section = "boot"
-help = "Board/SoC preset: virt (default), advanced, k230, visionfive2 or x86-kvm (alias: --machine)"
+help = "Board/SoC preset: virt (default), advanced, canmv-k230, visionfive2 or x86-kvm (alias: --machine)"
 
 [[option]]
 name = "-cpu"
@@ -490,7 +490,7 @@ arg = "<id>"
 audience = "user"
 binary = "both"
 help_section = "devices"
-help = "UART unit used by --aux-uart-log (default: uart3)"
+help = "UART unit used by --aux-uart-log (default: from the machine profile)"
 
 
 [[help_section]]
@@ -614,39 +614,41 @@ help = "Access checker: off|warn|fail"
 
 
 [[help_section]]
-id = "k230"
-title = "K230 platform"
+id = "platform"
+title = "Platform devices"
 
 [[option]]
 name = "--sd-image"
 arg = "<path>"
 audience = "user"
 binary = "both"
-help_section = "k230"
-help = "SD card image for the K230 platform boot"
+help_section = "platform"
+help = "SD card image for a guest SDHCI controller"
 
 [[option]]
-name = "--k230-kpu-model"
+name = "--kpu-model"
+aliases = ["--k230-kpu-model"]
 arg = "<model>"
 audience = "user"
 binary = "both"
-help_section = "k230"
-help = "KPU implementation: functional or performance"
+help_section = "platform"
+help = "KPU implementation: functional or performance (alias: --k230-kpu-model)"
 
 [[option]]
-name = "--k230-ai2d-model"
+name = "--ai2d-model"
+aliases = ["--k230-ai2d-model"]
 arg = "<model>"
 audience = "user"
 binary = "both"
-help_section = "k230"
-help = "AI2D implementation: functional or performance"
+help_section = "platform"
+help = "AI2D implementation: functional or performance (alias: --k230-ai2d-model)"
 
 [[option]]
 name = "--big-core-firmware"
 arg = "<path>"
 audience = "user"
 binary = "both"
-help_section = "k230"
+help_section = "platform"
 help = "Firmware run by hart 1 (e.g. big-core OpenSBI + RT-Smart)"
 
 [[option]]
@@ -654,56 +656,62 @@ name = "--big-core-addr"
 arg = "<addr>"
 audience = "user"
 binary = "both"
-help_section = "k230"
+help_section = "platform"
 help = "Load/entry address for --big-core-firmware (default: 0x200000)"
 
 [[option]]
-name = "--k230-perf-report"
+name = "--kpu-perf-report"
+aliases = ["--k230-perf-report"]
 arg = "<dir>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
+help_section = "platform"
 help = "Write the KPU L1 performance report at the end of the boot"
 
 [[option]]
-name = "--k230-perf-label"
+name = "--kpu-perf-label"
+aliases = ["--k230-perf-label"]
 arg = "<name>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
-help = "Workload label for the K230 perf report"
+help_section = "platform"
+help = "Workload label for the KPU perf report"
 
 [[option]]
-name = "--k230-ai2d-perf-report"
+name = "--ai2d-perf-report"
+aliases = ["--k230-ai2d-perf-report"]
 arg = "<dir>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
+help_section = "platform"
 help = "Write the AI2D L1 performance report at the end of the boot"
 
 [[option]]
-name = "--k230-ai2d-perf-label"
+name = "--ai2d-perf-label"
+aliases = ["--k230-ai2d-perf-label"]
 arg = "<name>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
-help = "Workload label for the K230 AI2D perf report"
+help_section = "platform"
+help = "Workload label for the AI2D perf report"
 
 [[option]]
-name = "--k230-pipeline-perf-report"
+name = "--pipeline-perf-report"
+aliases = ["--k230-pipeline-perf-report"]
 arg = "<dir>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
+help_section = "platform"
 help = "Write the AI2D+KPU pipeline performance report at the end of the boot"
 
 [[option]]
-name = "--k230-pipeline-perf-label"
+name = "--pipeline-perf-label"
+aliases = ["--k230-pipeline-perf-label"]
 arg = "<name>"
 audience = "dev"
 binary = "rhetsim-test"
-help_section = "k230"
-help = "Workload label for the K230 pipeline perf report"
+help_section = "platform"
+help = "Workload label for the pipeline perf report"
 
 
 [[help_section]]
@@ -839,35 +847,39 @@ id = "test"
 title = "Test hooks"
 
 [[option]]
-name = "--k230-media-frames"
+name = "--media-frames"
+aliases = ["--k230-media-frames"]
 arg = "<N>"
 audience = "dev"
 binary = "rhetsim-test"
 help_section = "test"
-help = "Stop after N synthetic media frames (ISP/VSE)"
+help = "Stop after N media frames (alias: --k230-media-frames)"
 
 [[option]]
-name = "--k230-media-jobs"
+name = "--media-jobs"
+aliases = ["--k230-media-jobs"]
 arg = "<N>"
 audience = "dev"
 binary = "rhetsim-test"
 help_section = "test"
-help = "Stop once N KPU jobs completed after the frame limit"
+help = "Stop once N accelerator jobs completed after the frame limit (alias: --k230-media-jobs)"
 
 [[option]]
-name = "--k230-pipeline-frames"
+name = "--pipeline-frames"
+aliases = ["--k230-pipeline-frames"]
 arg = "<n>"
 audience = "dev"
 binary = "rhetsim-test"
 help_section = "test"
-help = "Inferences completed per boot for the pipeline report (default: 1)"
+help = "Inferences completed per boot for the pipeline report (default: 1) (alias: --k230-pipeline-frames)"
 
 [[option]]
-name = "--k230-ai-stop-at-done"
+name = "--ai-stop-at-done"
+aliases = ["--k230-ai-stop-at-done"]
 audience = "dev"
 binary = "rhetsim-test"
 help_section = "test"
-help = "Stop once the AI harness prints AI_DONE and Linux reaches init"
+help = "Stop once the AI harness prints AI_DONE and Linux reaches init (alias: --k230-ai-stop-at-done)"
 
 [[option]]
 name = "--no-init-early-stop"

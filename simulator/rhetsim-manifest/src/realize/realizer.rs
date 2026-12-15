@@ -349,6 +349,7 @@ pub struct ChildBootDomain {
 }
 
 /// Root-side boundary view returned to the boot machine.
+#[derive(Clone)]
 pub struct BootBoundaryView {
     /// Boundary id.
     pub boundary_id: String,
@@ -366,8 +367,8 @@ pub struct BootBoundaryView {
     pub irq: Option<u32>,
     /// Qualified root IRQ sink unit id.
     pub irq_sink: Option<UnitId>,
-    /// The view unit; the boot machine takes it once.
-    pub unit: Option<Box<dyn Unit>>,
+    /// Shared view unit; a new boot realization reuses the same handle.
+    pub unit: Option<Arc<Mutex<Box<dyn Unit>>>>,
 }
 
 impl BootBoundaryView {
@@ -382,6 +383,22 @@ impl BootBoundaryView {
             irq: binding.irq,
             irq_sink: binding.irq_sink,
             unit: binding.unit,
+        }
+    }
+}
+
+impl BootBoundaryView {
+    fn into_binding(self) -> BoundaryViewBinding {
+        BoundaryViewBinding {
+            boundary_id: self.boundary_id,
+            side: self.side,
+            view_id: self.view_id,
+            bus: self.bus,
+            window_base: self.window_base,
+            window_size: self.window_size,
+            irq: self.irq,
+            irq_sink: self.irq_sink,
+            unit: self.unit,
         }
     }
 }
@@ -985,9 +1002,33 @@ impl Realizer {
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
     ) -> OmniResult<DomainRuntime> {
+        let boundary_views = boundary_set.take_bindings(&plan.path);
+        self.realize_domain_with_bindings(
+            plan,
+            manifest_dir,
+            fidelity,
+            requested_fidelity,
+            warnings,
+            scope_plan,
+            boundary_set,
+            boundary_views,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn realize_domain_with_bindings(
+        &self,
+        plan: &DomainPlan<'_>,
+        manifest_dir: &Path,
+        fidelity: &mut BTreeMap<String, FidelityLevel>,
+        requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
+        warnings: &mut Vec<String>,
+        scope_plan: &ScopePlan,
+        boundary_set: &mut BoundarySet,
+        mut boundary_views: Vec<BoundaryViewBinding>,
+    ) -> OmniResult<DomainRuntime> {
         let domain = plan.domain;
         let path = &plan.path;
-        let mut boundary_views = boundary_set.take_bindings(path);
         let buses_desc = domain
             .buses
             .iter()
@@ -1094,7 +1135,7 @@ impl Realizer {
             let Some(unit) = binding.unit.take() else {
                 continue;
             };
-            unit_reg.try_register(unit).map_err(|error| {
+            unit_reg.try_register_shared(unit).map_err(|error| {
                 rhetsim_core::error::OmniError::RealizeFailed(format!(
                     "boundary view '{}': {error}",
                     binding.view_id
@@ -1340,6 +1381,59 @@ impl Realizer {
         })
     }
 
+    /// Realize one child domain using boundary side views already taken by
+    /// the boot path.
+    ///
+    /// The regular child realization reserves booted domains and returns
+    /// their views as [`BootBoundaryView`]. The active-child boot machine
+    /// hands those views back here so memory targets, buses, IRQ wiring and
+    /// `Unit::realize` still run through the generic catalog pipeline.
+    pub fn realize_child_domain_with_views(
+        &self,
+        expanded: &ExpandedManifest,
+        path: &DomainPath,
+        manifest_dir: &Path,
+        views: Vec<BootBoundaryView>,
+    ) -> OmniResult<DomainRuntime> {
+        if path.is_root() {
+            return Err(rhetsim_core::error::OmniError::InvalidConfig(
+                "realize_child_domain_with_views requires a non-root domain".to_string(),
+            ));
+        }
+        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        self.check_expanded_with_catalog(&expanded)?;
+        let scope_plan = plan_scopes(&expanded, &self.catalog)?;
+        let plans = expanded.domain_plan()?;
+        let plan = plans
+            .iter()
+            .find(|plan| &plan.path == path)
+            .ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "expanded manifest has no child domain '{}'",
+                    path.as_str()
+                ))
+            })?;
+        let mut boundary_set = BoundarySet::default();
+        let mut fidelity = BTreeMap::new();
+        let mut requested_fidelity = BTreeMap::new();
+        let mut warnings = scope_plan.warnings().to_vec();
+        let bindings = views
+            .into_iter()
+            .map(BootBoundaryView::into_binding)
+            .collect();
+        let domain = self.realize_domain_with_bindings(
+            plan,
+            manifest_dir,
+            &mut fidelity,
+            &mut requested_fidelity,
+            &mut warnings,
+            &scope_plan,
+            &mut boundary_set,
+            bindings,
+        )?;
+        Ok(domain)
+    }
+
     /// Realize an expanded manifest, including child domains.
     pub fn realize_expanded(
         &self,
@@ -1426,6 +1520,76 @@ impl Realizer {
             warnings,
             domain_run_gates: BTreeMap::new(),
         })
+    }
+
+    /// Realize only the root domain for the boot path.
+    ///
+    /// Firmware boot owns the root execution loop directly, but device
+    /// construction still goes through the same catalog/`Realizer` pipeline
+    /// as every other document route: memory targets, buses, IRQ wiring and
+    /// `Unit::realize` all happen here. Boundary side views and passive child
+    /// domains are realized separately by [`Self::realize_child_domains_for_boot`].
+    pub fn realize_root_domain(
+        &self,
+        expanded: &ExpandedManifest,
+        manifest_dir: &Path,
+    ) -> OmniResult<DomainRuntime> {
+        self.realize_root_domain_with_views(expanded, manifest_dir, Vec::new())
+    }
+
+    /// Realize the root domain together with its boundary side views.
+    ///
+    /// The boot path obtains root-side views from boundary planning and hands
+    /// them back so the realizer registers, maps, wires and realizes them
+    /// through the same generic pipeline as every other unit.
+    pub fn realize_root_domain_with_views(
+        &self,
+        expanded: &ExpandedManifest,
+        manifest_dir: &Path,
+        views: Vec<BootBoundaryView>,
+    ) -> OmniResult<DomainRuntime> {
+        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        self.check_expanded_with_catalog(&expanded)?;
+        let scope_plan = plan_scopes(&expanded, &self.catalog)?;
+        let plans = expanded.domain_plan()?;
+        let root = plans
+            .iter()
+            .find(|plan| plan.path.is_root())
+            .ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(
+                    "expanded manifest has no root domain".to_string(),
+                )
+            })?
+            .clone();
+        for desc in &root.domain.units {
+            let pcie_sidecar = self.registry.pcie_endpoint(&desc.kind).is_some()
+                || self.registry.pcie_root_complex(&desc.kind).is_some();
+            if self.class(&desc.kind).is_none() && !pcie_sidecar {
+                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for root unit '{}'",
+                    desc.kind, desc.id
+                )));
+            }
+        }
+        let mut boundary_set = BoundarySet::default();
+        let mut fidelity = BTreeMap::new();
+        let mut requested_fidelity = BTreeMap::new();
+        let mut warnings = scope_plan.warnings().to_vec();
+        let bindings = views
+            .into_iter()
+            .map(BootBoundaryView::into_binding)
+            .collect();
+        let domain = self.realize_domain_with_bindings(
+            &root,
+            manifest_dir,
+            &mut fidelity,
+            &mut requested_fidelity,
+            &mut warnings,
+            &scope_plan,
+            &mut boundary_set,
+            bindings,
+        )?;
+        Ok(domain)
     }
 
     /// Realize every non-root domain without realizing the root.
@@ -1751,18 +1915,29 @@ fn wire_boundary_irqs(
     Ok(())
 }
 
-/// 找到某个 initiator 所属的 MemBus。
+/// 找到某个 unit 的 MemBus：优先显式 initiator，其次目标映射，最后单总线回退。
 fn find_bus_for_initiator(
     unit_id: &str,
     buses: &HashMap<String, Arc<MemBus>>,
     bus_descs: &[BusDesc],
 ) -> Option<Arc<MemBus>> {
     for desc in bus_descs {
-        if let BusDesc::Mem { id, initiators, .. } = desc {
-            if initiators.iter().any(|initiator| initiator == unit_id) {
+        if let BusDesc::Mem {
+            id,
+            initiators,
+            targets,
+            ..
+        } = desc
+        {
+            if initiators.iter().any(|initiator| initiator == unit_id)
+                || targets.iter().any(|target| target.unit == unit_id)
+            {
                 return buses.get(id).cloned();
             }
         }
+    }
+    if buses.len() == 1 {
+        return buses.values().next().cloned();
     }
     None
 }

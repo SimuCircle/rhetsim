@@ -3,7 +3,7 @@
 use crate::boot::plan::BootPlan;
 use crate::cli;
 use crate::cli::args::ParsedArgs;
-use crate::{prepare_boundary_views, ActiveChildSpec};
+use crate::ActiveChildSpec;
 use rhetsim_manifest::ChildBootDomain;
 use tracing::info;
 
@@ -60,10 +60,14 @@ pub(crate) fn prepare_active_children<'a>(
                 domain.path.as_str()
             )));
         };
-        let assets = crate::boot::child::resolve_child_boot_assets(&child_view, boot_plan)
-            .map_err(|error| {
-                cli::CliError::runtime(format!("active child '{}': {error}", domain.path.as_str()))
-            })?;
+        let assets =
+            crate::boot::arch::riscv::child::resolve_child_boot_assets(&child_view, boot_plan)
+                .map_err(|error| {
+                    cli::CliError::runtime(format!(
+                        "active child '{}': {error}",
+                        domain.path.as_str()
+                    ))
+                })?;
         let scope = match domain.execution.scope {
             Some(scope) => scope,
             None => {
@@ -73,7 +77,7 @@ pub(crate) fn prepare_active_children<'a>(
                 )));
             }
         };
-        let views = prepare_boundary_views(std::mem::take(&mut domain.boundary_views));
+        let views = std::mem::take(&mut domain.boundary_views);
         if let Some(dir) = &child_uart_log_dir {
             let name = domain.path.as_str().replace('.', "_");
             let path = dir.join(format!("{name}.log"));
