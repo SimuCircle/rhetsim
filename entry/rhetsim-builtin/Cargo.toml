@@ -28,3 +28,7 @@ rhetsim-io-rng = { path = "../../components/io/rhetsim-io-rng" }
 rhetsim-io-sdhci = { path = "../../components/storage/rhetsim-io-sdhci" }
 rhetsim-mem-gddr = { path = "../../components/memory/rhetsim-mem-gddr" }
 rhetsim-misc-k230 = { path = "../../components/misc/rhetsim-misc-k230" }
+rhetsim-virtio-blk = { path = "../../components/storage/rhetsim-virtio-blk" }
+rhetsim-virtio-net = { path = "../../components/net/rhetsim-virtio-net" }
+rhetsim-misc-sifive-test = { path = "../../components/misc/rhetsim-misc-sifive-test" }
+rhetsim-bus-pci = { path = "../../components/bus/rhetsim-bus-pci" }

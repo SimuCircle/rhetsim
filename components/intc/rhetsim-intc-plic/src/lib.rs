@@ -18,9 +18,10 @@ use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::irq::{IrqLineSource, IrqSink};
 use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::rhetsim_core::wake::WakeHook;
 use rhetsim_component::Trace;
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -150,6 +151,25 @@ impl Plic {
             }
         }
         offset
+    }
+
+    /// Clear all PLIC state using interior mutability.
+    pub fn reset_state(&self) -> OmniResult<()> {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        state.priority.fill(0);
+        state.pending.fill(0);
+        state.threshold.fill(0);
+        for v in &mut state.enable {
+            v.fill(0);
+        }
+        for v in &mut state.claimed {
+            v.fill(0);
+        }
+        state.owner.fill(0);
+        Ok(())
     }
 
     /// Install (or clear) the MTTCG wake hint. Unset in the default runtime.
@@ -282,21 +302,7 @@ impl Unit for Plic {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        state.priority.fill(0);
-        state.pending.fill(0);
-        state.threshold.fill(0);
-        for v in &mut state.enable {
-            v.fill(0);
-        }
-        for v in &mut state.claimed {
-            v.fill(0);
-        }
-        state.owner.fill(0);
-        Ok(())
+        self.reset_state()
     }
 }
 
@@ -595,6 +601,60 @@ impl IrqLineSource for PlicContextLine {
 
 pub fn register() {}
 
+/// Catalog-built PLIC unit holding a shared `Arc<Plic>`.
+///
+/// The wrapper lets the Realizer own the unit while architecture boot code
+/// takes the concrete PLIC handle for context-line and MTTCG wiring.
+pub struct PlicUnit {
+    inner: Arc<Plic>,
+}
+
+impl PlicUnit {
+    /// Wrap a shared PLIC.
+    pub fn new(inner: Arc<Plic>) -> Self {
+        Self { inner }
+    }
+
+    /// Shared PLIC handle.
+    pub fn inner(&self) -> Arc<Plic> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl Unit for PlicUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-intc-plic"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref() as &dyn MemTarget)
+    }
+
+    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
+    }
+
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+}
+
 /// Typed manifest configuration for the PLIC.
 #[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
 #[serde(deny_unknown_fields)]
@@ -706,16 +766,16 @@ pub fn plic_class() -> Result<ComponentClass, ComponentError> {
         .registers(plic_register_map())
         .unit_factory(|ctx| {
             let config = ctx.config::<PlicConfig>()?;
-            let plic = Plic::new(
+            let plic = Arc::new(Plic::new(
                 ctx.id.as_str(),
                 config.num_sources,
                 config.num_contexts,
                 config.base,
-            );
+            ));
             plic.set_auto_complete_claims(config.auto_complete_claims);
             plic.set_local_core_view(config.local_core_view);
             plic.set_trace(ctx.trace("rhetsim-intc-plic"));
-            Ok(Box::new(plic))
+            Ok(Box::new(PlicUnit::new(plic)))
         })
         .build()
 }

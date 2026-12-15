@@ -5,11 +5,12 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
-use rhetsim_bus_pci::{PciConfig, PciFunction};
-use rhetsim_core::error::OmniResult;
+use rhetsim_bus_pci::{PciConfig, PciFunction, PciHost};
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
-use std::sync::Arc;
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::sync::{Arc, Mutex};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1af4;
 const VIRTIO_PCI_DEVICE_BASE: u16 = 0x1040;
@@ -638,6 +639,113 @@ fn set_u64(field: &mut u64, offset: u64, base: u64, byte: u8) {
     let shift = ((offset - base) * 8) as u32;
     let mask = !(0xffu64 << shift);
     *field = (*field & mask) | ((byte as u64) << shift);
+}
+
+struct NullMsiSender;
+
+impl MsiSender for NullMsiSender {
+    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+        Ok(())
+    }
+}
+
+/// Catalog-built virtio-pci function attaching to a host bridge unit.
+///
+/// The component class supplies the backend; `Unit::realize` resolves the
+/// host bridge handle, guest memory bus and INTx line from the generic
+/// `RealizeCtx`, allocates the next BDF and attaches the function.
+pub struct VirtioPciUnit {
+    id: UnitId,
+    kind: &'static str,
+    host_id: String,
+    backend: Mutex<Option<Box<dyn VirtioBackend>>>,
+}
+
+impl VirtioPciUnit {
+    /// Create a function unit bound to `host_id`.
+    pub fn new(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        backend: Box<dyn VirtioBackend>,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(Some(backend)),
+        }
+    }
+}
+
+impl Unit for VirtioPciUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let backend = self
+            .backend
+            .lock()
+            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
+            .take()
+            .ok_or_else(|| OmniError::InvalidState("virtio-pci backend already consumed".into()))?;
+        let host_unit = ctx
+            .registry
+            .get(&UnitId::new(self.host_id.clone()))
+            .ok_or_else(|| {
+                OmniError::UnitNotFound(format!(
+                    "virtio-pci host unit '{}' for '{}'",
+                    self.host_id, self.id
+                ))
+            })?;
+        let host_handle = host_unit
+            .lock()
+            .map_err(|_| OmniError::Internal("unit registry mutex poisoned".into()))?
+            .shared_handle()
+            .ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "virtio-pci host unit '{}' does not expose a PCI host handle",
+                    self.host_id
+                ))
+            })?
+            .downcast::<Mutex<PciHost>>()
+            .map_err(|_| {
+                OmniError::InvalidConfig(format!(
+                    "virtio-pci host unit '{}' is not a PCI host bridge",
+                    self.host_id
+                ))
+            })?;
+        let bus = ctx.mem_bus.clone().ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "virtio-pci unit '{}' requires a memory bus for DMA",
+                self.id
+            ))
+        })?;
+        let line = ctx.irq_router.get_line(self.id(), "irq")?;
+        let mut host = host_handle
+            .lock()
+            .map_err(|_| OmniError::Internal("PCI host lock poisoned".into()))?;
+        let bdf = host
+            .next_bdf()
+            .ok_or_else(|| OmniError::InvalidConfig("no free PCIe root port".into()))?;
+        let mut device = VirtioPci::new(
+            bdf,
+            backend,
+            Arc::new(crate::BusGuestMem::new(bus)),
+            Arc::new(NullMsiSender),
+        );
+        device.set_intx_line(line);
+        host.add_device(Box::new(device))
+    }
 }
 
 #[cfg(test)]

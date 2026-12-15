@@ -20,7 +20,7 @@ use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 const IC_TAR: u64 = 0x04;
@@ -58,6 +58,12 @@ const STATUS_RFNE: u32 = 1 << 3;
 const COMP_TYPE: u32 = 0x4457_0140;
 const RX_FIFO_DEPTH: usize = 16;
 
+struct PendingStreamLink {
+    address: u8,
+    register: usize,
+    stream_unit: String,
+}
+
 struct Inner {
     enabled: bool,
     target: u8,
@@ -74,6 +80,7 @@ pub struct DwI2c {
     base: u64,
     irq: Mutex<Option<IrqLine>>,
     inner: Mutex<Inner>,
+    stream_links: Mutex<Vec<PendingStreamLink>>,
 }
 
 impl DwI2c {
@@ -92,6 +99,27 @@ impl DwI2c {
                 tx_abrt: false,
                 shadow: HashMap::new(),
             }),
+            stream_links: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Resolve a configured streaming-control link in `realize`.
+    fn add_stream_link(&self, address: u8, register: usize, stream_unit: String) {
+        self.stream_links
+            .lock()
+            .expect("i2c stream links lock")
+            .push(PendingStreamLink {
+                address,
+                register,
+                stream_unit,
+            });
+    }
+
+    /// Attach a streaming hook to an already-attached slave.
+    pub fn set_stream_hook(&self, address: u8, register: usize, hook: StreamHook) {
+        let mut inner = self.inner.lock().expect("i2c state lock");
+        if let Some(device) = inner.devices.get_mut(&address) {
+            device.install_stream_hook(register, hook);
         }
     }
 
@@ -260,6 +288,30 @@ impl Unit for DwI2c {
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             self.set_irq_line(line);
+        }
+        let links = {
+            let mut links = self.stream_links.lock().expect("i2c stream links lock");
+            std::mem::take(&mut *links)
+        };
+        for link in links {
+            let control = ctx
+                .registry
+                .get(&UnitId::new(link.stream_unit.clone()))
+                .and_then(|unit| unit.lock().ok().and_then(|guard| guard.stream_control()));
+            match control {
+                Some(control) => {
+                    let hook: StreamHook = Arc::new(move |enabled| {
+                        control.set_streaming(enabled);
+                    });
+                    self.set_stream_hook(link.address, link.register, hook);
+                }
+                None => tracing::warn!(
+                    target: "boot",
+                    "i2c {}: streaming unit '{}' was not found or exposes no stream control",
+                    self.id,
+                    link.stream_unit
+                ),
+            }
         }
         Ok(())
     }
@@ -434,6 +486,16 @@ pub fn i2c_class() -> Result<ComponentClass, ComponentError> {
                     {
                         "ov5647" => {
                             i2c.attach_device(address, Box::new(ov5647(address)));
+                            if let Some(stream_unit) =
+                                device.get("stream_unit").and_then(|value| value.as_str())
+                            {
+                                let register = device
+                                    .get("stream_register")
+                                    .and_then(|value| value.as_u64())
+                                    .unwrap_or(0x0100)
+                                    as usize;
+                                i2c.add_stream_link(address, register, stream_unit.to_string());
+                            }
                         }
                         "lt9611" => {
                             i2c.attach_device(address, Box::new(lt9611(address)));

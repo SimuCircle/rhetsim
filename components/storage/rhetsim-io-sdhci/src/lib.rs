@@ -11,7 +11,7 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_disk_image::{BlockDevice, SECTOR_SIZE};
+use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
 use std::sync::{Mutex, OnceLock};
 
 /// Standard SDHCI register window.
@@ -636,19 +636,47 @@ mod tests {
     }
 }
 
+/// Typed manifest configuration for the SDHCI controller.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct SdhciConfig {
+    /// MMIO base (placement is owned by the memory map).
+    #[serde(default)]
+    pub base: Option<u64>,
+    /// Optional SD card image backing store (relative to the manifest).
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
 /// Component class metadata and factory for the SDHCI controller.
 pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-sdhci", ComponentCategory::Storage)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .config::<SdhciConfig>()
         .unit_factory(|ctx| {
-            let base = ctx
-                .config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x9158_0000);
-            Ok(Box::new(Sdhci::new(ctx.id.as_str(), base, None)))
+            let config = ctx.config::<SdhciConfig>()?;
+            let base = config.base.unwrap_or(0x9158_0000);
+            let disk: Option<Box<dyn BlockDevice>> = match config.image.as_deref() {
+                Some(path) => {
+                    let path = std::path::Path::new(path);
+                    let resolved = if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        ctx.manifest_dir.join(path)
+                    };
+                    let data = std::fs::read(&resolved).map_err(|error| {
+                        rhetsim_core::error::OmniError::InvalidConfig(format!(
+                            "read SD card image '{}': {error}",
+                            resolved.display()
+                        ))
+                    })?;
+                    Some(Box::new(MemoryDisk::new(data)))
+                }
+                None => None,
+            };
+            Ok(Box::new(Sdhci::new(ctx.id.as_str(), base, disk)))
         })
         .build()
 }

@@ -12,6 +12,11 @@
 
 pub fn register() {}
 
+pub mod class;
+pub use class::{
+    pci_host_class, PciHostConfig, PciHostUnit, DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE,
+    DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE,
+};
 pub mod legacy;
 
 pub use legacy::{

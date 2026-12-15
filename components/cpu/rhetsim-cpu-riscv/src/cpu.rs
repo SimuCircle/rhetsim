@@ -16,6 +16,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqLineSource;
 use rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -5587,6 +5588,10 @@ impl Unit for RiscvCpu {
     }
 
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
+        Some(self)
+    }
+
+    fn into_any(self: Box<Self>) -> Option<Box<dyn Any>> {
         Some(self)
     }
 }

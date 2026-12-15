@@ -7,11 +7,13 @@
 
 use crate::pci::VirtioBackend;
 use crate::virtqueue;
+use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqLine;
+use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: u32 = 0x7472_6976; // "virt"
 const VERSION: u32 = 2;
@@ -320,6 +322,191 @@ impl VirtioMmio {
         state.queue_select = 0;
         state.backend.reset();
         let _ = self.irq.lower();
+    }
+}
+
+impl VirtioMmio {
+    /// Reset queues, status, interrupt state and backend state.
+    pub fn reset_state(&self) {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(_) => return,
+        };
+        self.reset_device(&mut state);
+    }
+}
+
+/// `GuestMem` view over a domain memory bus for virtio DMA.
+pub struct BusGuestMem {
+    bus: Arc<MemBus>,
+    initiator: u32,
+}
+
+impl BusGuestMem {
+    /// Create a bus-backed guest-memory view.
+    pub fn new(bus: Arc<MemBus>) -> Self {
+        Self { bus, initiator: 0 }
+    }
+
+    /// Set the initiator id used for bus accesses.
+    pub fn with_initiator(mut self, initiator: u32) -> Self {
+        self.initiator = initiator;
+        self
+    }
+}
+
+impl GuestMem for BusGuestMem {
+    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+        self.bus.read_bytes(addr, len, self.initiator)
+    }
+
+    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+        self.bus.write_bytes(addr, data, self.initiator)
+    }
+}
+
+/// Catalog-built modern virtio-mmio transport unit.
+///
+/// The backend is supplied by the device class; the transport binds guest
+/// memory and its interrupt line from the domain's `MemBus` and `IrqRouter`
+/// during `Unit::realize`.
+pub struct VirtioMmioUnit {
+    id: UnitId,
+    kind: &'static str,
+    base: u64,
+    size: u64,
+    backend: Mutex<Option<Box<dyn VirtioBackend>>>,
+    mmio: RwLock<Option<Arc<VirtioMmio>>>,
+}
+
+impl VirtioMmioUnit {
+    /// Create a deferring MMIO transport over `backend`.
+    pub fn new(
+        id: &str,
+        kind: &'static str,
+        base: u64,
+        size: u64,
+        backend: Box<dyn VirtioBackend>,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            base,
+            size,
+            backend: Mutex::new(Some(backend)),
+            mmio: RwLock::new(None),
+        }
+    }
+}
+
+impl Unit for VirtioMmioUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+        DESCS.get_or_init(|| {
+            vec![IrqSourceDesc {
+                name: "irq".to_string(),
+                kind: IrqKind::LevelSensitive,
+            }]
+        })
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.mmio.read().ok().is_some_and(|inner| inner.is_some()) {
+            return Ok(());
+        }
+        let backend = self
+            .backend
+            .lock()
+            .map_err(|_| OmniError::Internal("virtio backend lock poisoned".into()))?
+            .take()
+            .ok_or_else(|| OmniError::InvalidState("virtio backend already consumed".into()))?;
+        let bus = ctx.mem_bus.clone().ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "virtio unit '{}' requires a memory bus for DMA",
+                self.id
+            ))
+        })?;
+        let line = ctx.irq_router.get_line(self.id(), "irq")?;
+        let mmio = VirtioMmio::new(
+            self.base,
+            self.size,
+            backend,
+            Arc::new(BusGuestMem::new(bus)),
+            line,
+        );
+        *self
+            .mmio
+            .write()
+            .map_err(|_| OmniError::Internal("virtio mmio lock poisoned".into()))? =
+            Some(Arc::new(mmio));
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        if let Some(mmio) = self.mmio.read().ok().and_then(|inner| inner.clone()) {
+            mmio.reset_state();
+        }
+        Ok(())
+    }
+
+    fn poll_host(&self) {
+        if let Some(mmio) = self.mmio.read().ok().and_then(|inner| inner.clone()) {
+            mmio.poll_rx();
+        }
+    }
+
+    fn needs_host_poll(&self) -> bool {
+        true
+    }
+}
+
+impl MemTarget for VirtioMmioUnit {
+    fn target_id(&self) -> u32 {
+        0
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let mmio = self
+            .mmio
+            .read()
+            .ok()
+            .and_then(|inner| inner.clone())
+            .ok_or_else(|| OmniError::InvalidState("virtio-mmio unit is not realized".into()))?;
+        mmio.read(offset, size)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let mmio = self
+            .mmio
+            .read()
+            .ok()
+            .and_then(|inner| inner.clone())
+            .ok_or_else(|| OmniError::InvalidState("virtio-mmio unit is not realized".into()))?;
+        mmio.write(offset, size, val)
     }
 }
 

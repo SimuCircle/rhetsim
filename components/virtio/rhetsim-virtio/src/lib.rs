@@ -25,7 +25,8 @@ pub mod mmio;
 pub mod pci;
 pub mod virtqueue;
 
-pub use mmio::{VirtioMmio, VIRTIO_MMIO_SIZE};
+pub use mmio::{BusGuestMem, VirtioMmio, VirtioMmioUnit, VIRTIO_MMIO_SIZE};
 pub use pci::{
-    BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
+    BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,
+    VIRTIO_NET_F_MAC,
 };

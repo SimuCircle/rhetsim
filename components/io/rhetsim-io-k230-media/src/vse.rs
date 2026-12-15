@@ -18,9 +18,12 @@ use crate::regfile::{extract, merge};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::diag::trace;
 use rhetsim_core::error::OmniResult;
+use rhetsim_core::host::BootLimit;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -100,6 +103,39 @@ impl K230Vse {
 
     pub fn attach_irq(&self, line: IrqLine) {
         *self.irq.lock().expect("vse irq lock") = Some(line);
+    }
+
+    fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read().expect("vse bus lock").is_none() {
+            *self.bus.write().expect("vse bus lock") = ctx.mem_bus.clone();
+        }
+        for (name, slot) in [("dwe", &self.dwe), ("irq", &self.irq)] {
+            if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
+                *slot.lock().expect("vse irq lock") = Some(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_state(&self) -> OmniResult<()> {
+        let mut state = self.state.lock().expect("vse state lock");
+        let was_asserted = self.irq_asserted.swap(false, Ordering::Relaxed);
+        if was_asserted {
+            if let Some(line) = self.irq.lock().expect("vse irq lock").as_ref() {
+                let _ = line.lower();
+            }
+        }
+        *state = VseState {
+            registers: HashMap::new(),
+            enabled: 0,
+            mask: 0,
+            status: 0,
+            buffers: [[Plane::default(); CHANNELS]; CHANNELS],
+            pending: [false; CHANNELS],
+        };
+        self.frames.store(0, Ordering::Relaxed);
+        self.first_sum.store(0, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Attach one interrupt port (`irq` or `dwe`).
@@ -266,6 +302,48 @@ fn decode_mi(register: u64) -> Option<(usize, usize, bool)> {
     None
 }
 
+static MEDIA_METRICS: &[MetricDesc] = &[
+    MetricDesc {
+        name: "frames",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Counter,
+        invariant: true,
+        description: "synthetic frames produced",
+    },
+    MetricDesc {
+        name: "first_checksum",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Gauge,
+        invariant: true,
+        description: "checksum of the first produced frame",
+    },
+];
+
+impl MetricsSource for K230Vse {
+    fn metric_descs(&self) -> &[MetricDesc] {
+        MEDIA_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        vec![
+            MetricSample {
+                name: "frames",
+                value: self.frames(),
+            },
+            MetricSample {
+                name: "first_checksum",
+                value: u64::from(self.first_checksum()),
+            },
+        ]
+    }
+}
+
+impl BootLimit for K230Vse {
+    fn set_limit(&self, limit: u64) {
+        self.set_frame_limit(limit);
+    }
+}
+
 impl Unit for K230Vse {
     fn id(&self) -> &UnitId {
         &self.id
@@ -297,33 +375,15 @@ impl Unit for K230Vse {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        for (name, slot) in [("dwe", &self.dwe), ("irq", &self.irq)] {
-            if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
-                *slot.lock().expect("vse irq lock") = Some(line);
-            }
-        }
-        Ok(())
+        self.realize_self(ctx)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("vse state lock");
-        let was_asserted = self.irq_asserted.swap(false, Ordering::Relaxed);
-        if was_asserted {
-            if let Some(line) = self.irq.lock().expect("vse irq lock").as_ref() {
-                let _ = line.lower();
-            }
-        }
-        *state = VseState {
-            registers: HashMap::new(),
-            enabled: 0,
-            mask: 0,
-            status: 0,
-            buffers: [[Plane::default(); CHANNELS]; CHANNELS],
-            pending: [false; CHANNELS],
-        };
-        self.frames.store(0, Ordering::Relaxed);
-        self.first_sum.store(0, Ordering::Relaxed);
-        Ok(())
+        self.reset_state()
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
     }
 }
 
@@ -352,6 +412,63 @@ impl MemTarget for K230Vse {
         let mut state = self.state.lock().expect("vse state lock");
         self.write_register(&mut state, offset, size, value);
         Ok(())
+    }
+}
+
+/// Catalog-built VSE unit holding a shared `Arc<K230Vse>`.
+pub struct K230VseUnit {
+    inner: Arc<K230Vse>,
+}
+
+impl K230VseUnit {
+    pub fn new(inner: Arc<K230Vse>) -> Self {
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> Arc<K230Vse> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl Unit for K230VseUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-io-k230-vse"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref())
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        self.inner.irq_source_descs()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        self.inner.realize_self(ctx)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn boot_limit(&self) -> Option<Arc<dyn BootLimit>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn BootLimit>)
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self.inner.as_ref())
     }
 }
 

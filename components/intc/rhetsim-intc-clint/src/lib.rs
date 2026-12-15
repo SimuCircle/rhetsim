@@ -18,6 +18,7 @@ use rhetsim_core::irq::{IrqLineSource, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -126,6 +127,33 @@ impl Clint {
 
     pub fn mtime(&self) -> u64 {
         self.mtime.load(Ordering::Relaxed)
+    }
+
+    /// Clear all CLINT state using interior mutability (used by wrappers that
+    /// share an `Arc<Clint>`).
+    pub fn reset_state(&self) -> OmniResult<()> {
+        self.mtime.store(0, Ordering::Relaxed);
+        let mut msip = self
+            .msip
+            .write()
+            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        msip.fill(0);
+        let mut mtimecmp = self
+            .mtimecmp
+            .write()
+            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        mtimecmp.fill(u64::MAX);
+        let mut ssip = self
+            .ssip
+            .write()
+            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        ssip.fill(0);
+        let mut stimecmp = self
+            .stimecmp
+            .write()
+            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        stimecmp.fill(u64::MAX);
+        Ok(())
     }
 
     pub fn mtimecmp(&self, hart: usize) -> u64 {
@@ -244,28 +272,7 @@ impl Unit for Clint {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        self.mtime.store(0, Ordering::Relaxed);
-        let mut msip = self
-            .msip
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        msip.fill(0);
-        let mut mtimecmp = self
-            .mtimecmp
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        mtimecmp.fill(u64::MAX);
-        let mut ssip = self
-            .ssip
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        ssip.fill(0);
-        let mut stimecmp = self
-            .stimecmp
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        stimecmp.fill(u64::MAX);
-        Ok(())
+        self.reset_state()
     }
 }
 
@@ -728,6 +735,60 @@ mod tests {
     }
 }
 
+/// Catalog-built CLINT unit holding a shared `Arc<Clint>`.
+///
+/// The wrapper lets the Realizer own the unit while architecture boot code
+/// takes the concrete CLINT handle for timer/interrupt-line wiring.
+pub struct ClintUnit {
+    inner: Arc<Clint>,
+}
+
+impl ClintUnit {
+    /// Wrap a shared CLINT.
+    pub fn new(inner: Arc<Clint>) -> Self {
+        Self { inner }
+    }
+
+    /// Shared CLINT handle.
+    pub fn inner(&self) -> Arc<Clint> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl Unit for ClintUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-intc-clint"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref() as &dyn MemTarget)
+    }
+
+    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
+    }
+
+    fn realize(&mut self, _ctx: &mut rhetsim_core::unit::RealizeCtx) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+}
+
 /// Component class metadata and factory for the CLINT.
 pub fn clint_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-clint", ComponentCategory::InterruptController)
@@ -745,14 +806,14 @@ pub fn clint_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0200_0000);
-            let clint = Clint::new(ctx.id.as_str(), num_harts, base);
+            let clint = Arc::new(Clint::new(ctx.id.as_str(), num_harts, base));
             let local_core_view = ctx
                 .config
                 .get("local_core_view")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
             clint.set_local_core_view(local_core_view);
-            Ok(Box::new(clint))
+            Ok(Box::new(ClintUnit::new(clint)))
         })
         .build()
 }

@@ -4,10 +4,14 @@
 //! formats (in-memory, raw file, qcow2 + COW overlay) live in
 //! `rhetsim-disk-image` so other block transports can share them.
 
-use rhetsim_core::error::OmniResult;
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::GuestMem;
-use rhetsim_virtio::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
-use std::path::Path;
+use rhetsim_core::unit::UnitCaps;
+use rhetsim_virtio::{
+    VirtioBackend, VirtioDesc, VirtioMmioUnit, VirtioPciUnit, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE,
+};
+use std::path::{Path, PathBuf};
 
 pub use rhetsim_disk_image::{
     cow_overlay_path, open_disk, BlockDevice, CowDisk, MemoryDisk, Qcow2Disk, RawFileDisk,
@@ -243,4 +247,216 @@ mod tests {
         assert_eq!(blk.handle(0, &chain, &mem).unwrap(), Some(513));
         assert_eq!(mem.read_guest(0x2000, 512).unwrap(), vec![0xcd; 512]);
     }
+
+    #[test]
+    fn class_metadata_and_config_validation() {
+        let class = virtio_blk_class().expect("virtio-blk class");
+        assert_eq!(class.kind, "rhetsim-io-virtio-blk");
+        assert_eq!(class.category, ComponentCategory::Storage);
+        assert!(class
+            .caps
+            .contains(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE));
+        assert!(class
+            .validate_config_value(&serde_json::json!({"backend": "memory", "size": 4096}))
+            .is_ok());
+        // Legacy `disk` key remains accepted as an alias for `path`.
+        assert!(class
+            .validate_config_value(&serde_json::json!({"disk": "disk.img"}))
+            .is_ok());
+        assert!(class
+            .validate_config_value(&serde_json::json!({"backend": "file"}))
+            .is_err());
+        assert!(class
+            .validate_config_value(&serde_json::json!({"backend": "bogus", "path": "x"}))
+            .is_err());
+    }
+
+    #[test]
+    fn pci_class_metadata() {
+        let class = virtio_blk_pci_class().expect("virtio-blk PCI class");
+        assert_eq!(class.kind, "rhetsim-io-virtio-blk-pci");
+        assert_eq!(class.category, ComponentCategory::Storage);
+    }
 }
+
+/// Typed manifest configuration for the virtio-blk over MMIO component.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_blk_config")]
+pub struct VirtioBlkConfig {
+    /// Backend kind: `file`/`auto` (raw or qcow2 by content), `raw`, `qcow2`
+    /// or `memory`.
+    #[serde(default = "default_virtio_blk_backend")]
+    pub backend: String,
+    /// Disk image path for file-backed backends, relative to the manifest.
+    /// `disk` is accepted as a legacy alias.
+    #[serde(default, alias = "disk")]
+    pub path: Option<String>,
+    /// Image size in bytes for the `memory` backend.
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+fn default_virtio_blk_backend() -> String {
+    "file".to_string()
+}
+
+fn validate_virtio_blk_config(config: &VirtioBlkConfig) -> Result<(), String> {
+    match config.backend.as_str() {
+        "file" | "auto" | "raw" | "qcow2" => {
+            if config.path.as_deref().is_none_or(str::is_empty) {
+                return Err(format!(
+                    "virtio-blk backend '{}' requires a non-empty path",
+                    config.backend
+                ));
+            }
+        }
+        "memory" => {
+            if config.size == Some(0) {
+                return Err("virtio-blk memory backend size must be positive".to_string());
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown virtio-blk backend '{other}' (expected file, auto, raw, qcow2 or memory)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_disk_path(path: &str, manifest_dir: &Path) -> PathBuf {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        manifest_dir.join(path)
+    }
+}
+
+fn build_virtio_blk_backend(
+    config: &VirtioBlkConfig,
+    manifest_dir: &Path,
+) -> OmniResult<Box<dyn VirtioBackend>> {
+    let disk: Box<dyn BlockDevice> = match config.backend.as_str() {
+        "file" | "auto" => {
+            let path = resolve_disk_path(
+                config.path.as_deref().expect("validated path"),
+                manifest_dir,
+            );
+            open_disk(&path)?
+        }
+        "raw" => {
+            let path = resolve_disk_path(
+                config.path.as_deref().expect("validated path"),
+                manifest_dir,
+            );
+            Box::new(RawFileDisk::open(&path)?)
+        }
+        "qcow2" => {
+            let path = resolve_disk_path(
+                config.path.as_deref().expect("validated path"),
+                manifest_dir,
+            );
+            let base: Box<dyn BlockDevice> = Box::new(Qcow2Disk::open(&path)?);
+            Box::new(CowDisk::open(base, &cow_overlay_path(&path))?)
+        }
+        "memory" => {
+            let size = config.size.unwrap_or(64 * 1024);
+            Box::new(MemoryDisk::new(vec![0u8; size as usize]))
+        }
+        other => {
+            return Err(OmniError::InvalidConfig(format!(
+                "unknown virtio-blk backend '{other}'"
+            )))
+        }
+    };
+    Ok(Box::new(VirtioBlk::with_device(disk)))
+}
+
+/// Component class metadata and factory for virtio-blk over virtio-mmio.
+pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-blk", ComponentCategory::Storage)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .config::<VirtioBlkConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioBlkConfig>()?;
+            let backend = build_virtio_blk_backend(&config, ctx.manifest_dir)?;
+            Ok(Box::new(VirtioMmioUnit::new(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-blk",
+                0,
+                VIRTIO_MMIO_SIZE,
+                backend,
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_blk_class, VIRTIO_BLK_CLASS_REGISTRATION);
+
+/// Typed manifest configuration for a virtio-blk PCI function.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_blk_pci_config")]
+pub struct VirtioBlkPciConfig {
+    /// PCI host bridge unit id.
+    #[serde(default = "default_pci_bridge_host")]
+    pub host: String,
+    /// Backend kind (file/auto/raw/qcow2/memory).
+    #[serde(default = "default_virtio_blk_backend")]
+    pub backend: String,
+    /// Disk image path for file-backed backends. `disk` is accepted as a
+    /// legacy alias.
+    #[serde(default, alias = "disk")]
+    pub path: Option<String>,
+    /// Image size for the memory backend.
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+fn default_pci_bridge_host() -> String {
+    "pci0".to_string()
+}
+
+fn validate_virtio_blk_pci_config(config: &VirtioBlkPciConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-blk PCI requires a non-empty host".to_string());
+    }
+    validate_virtio_blk_config(&VirtioBlkConfig {
+        backend: config.backend.clone(),
+        path: config.path.clone(),
+        size: config.size,
+    })
+}
+
+/// Component class metadata and factory for a virtio-blk PCI function.
+pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-blk-pci", ComponentCategory::Storage)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .config::<VirtioBlkPciConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioBlkPciConfig>()?;
+            let backend = build_virtio_blk_backend(
+                &VirtioBlkConfig {
+                    backend: config.backend.clone(),
+                    path: config.path.clone(),
+                    size: config.size,
+                },
+                ctx.manifest_dir,
+            )?;
+            Ok(Box::new(VirtioPciUnit::new(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-blk-pci",
+                config.host,
+                backend,
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_blk_pci_class, VIRTIO_BLK_PCI_CLASS_REGISTRATION);

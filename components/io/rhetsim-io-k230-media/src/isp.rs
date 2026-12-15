@@ -15,9 +15,12 @@ use crate::regfile::{extract, merge};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::diag::trace;
 use rhetsim_core::error::OmniResult;
+use rhetsim_core::host::{BootLimit, StreamControl};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -261,6 +264,80 @@ impl K230Isp {
         };
         *slot.lock().expect("isp irq lock") = Some(line);
     }
+
+    fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read().expect("isp bus lock").is_none() {
+            *self.bus.write().expect("isp bus lock") = ctx.mem_bus.clone();
+        }
+        for (name, slot) in [("mi", &self.mi), ("fe", &self.fe), ("irq", &self.irq)] {
+            if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
+                *slot.lock().expect("isp irq lock") = Some(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_state(&self) -> OmniResult<()> {
+        let mut state = self.state.lock().expect("isp state lock");
+        state.registers.clear();
+        state.pending = 0;
+        state.mi_status = 0;
+        state.path_status = 0;
+        state.chn1_enabled = false;
+        state.chn1_configured = false;
+        state.chn1_planes = [Plane::default(); PLANES];
+        self.frames.store(0, Ordering::Relaxed);
+        self.first_sum.store(0, Ordering::Relaxed);
+        let was_asserted = self.mi_asserted.swap(false, Ordering::Relaxed);
+        if was_asserted {
+            if let Some(line) = self.mi.lock().expect("isp irq lock").as_ref() {
+                let _ = line.lower();
+            }
+        }
+        Ok(())
+    }
+}
+
+static MEDIA_METRICS: &[MetricDesc] = &[
+    MetricDesc {
+        name: "frames",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Counter,
+        invariant: true,
+        description: "synthetic frames produced",
+    },
+    MetricDesc {
+        name: "first_checksum",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Gauge,
+        invariant: true,
+        description: "checksum of the first produced frame",
+    },
+];
+
+impl MetricsSource for K230Isp {
+    fn metric_descs(&self) -> &[MetricDesc] {
+        MEDIA_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        vec![
+            MetricSample {
+                name: "frames",
+                value: self.frames(),
+            },
+            MetricSample {
+                name: "first_checksum",
+                value: u64::from(self.first_checksum()),
+            },
+        ]
+    }
+}
+
+impl BootLimit for K230Isp {
+    fn set_limit(&self, limit: u64) {
+        self.set_frame_limit(limit);
+    }
 }
 
 impl Unit for K230Isp {
@@ -294,32 +371,15 @@ impl Unit for K230Isp {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        for (name, slot) in [("mi", &self.mi), ("fe", &self.fe), ("irq", &self.irq)] {
-            if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
-                *slot.lock().expect("isp irq lock") = Some(line);
-            }
-        }
-        Ok(())
+        self.realize_self(ctx)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("isp state lock");
-        state.registers.clear();
-        state.pending = 0;
-        state.mi_status = 0;
-        state.path_status = 0;
-        state.chn1_enabled = false;
-        state.chn1_configured = false;
-        state.chn1_planes = [Plane::default(); PLANES];
-        self.frames.store(0, Ordering::Relaxed);
-        self.first_sum.store(0, Ordering::Relaxed);
-        let was_asserted = self.mi_asserted.swap(false, Ordering::Relaxed);
-        if was_asserted {
-            if let Some(line) = self.mi.lock().expect("isp irq lock").as_ref() {
-                let _ = line.lower();
-            }
-        }
-        Ok(())
+        self.reset_state()
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
     }
 }
 
@@ -380,6 +440,79 @@ impl MemTarget for K230Isp {
             }
         }
         Ok(())
+    }
+}
+
+struct IspStreamControl {
+    isp: Arc<K230Isp>,
+}
+
+impl StreamControl for IspStreamControl {
+    fn set_streaming(&self, enabled: bool) {
+        self.isp.sensor_stream(enabled);
+    }
+}
+
+/// Catalog-built ISP unit holding a shared `Arc<K230Isp>`.
+pub struct K230IspUnit {
+    inner: Arc<K230Isp>,
+}
+
+impl K230IspUnit {
+    pub fn new(inner: Arc<K230Isp>) -> Self {
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> Arc<K230Isp> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl Unit for K230IspUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-io-k230-isp"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref())
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        self.inner.irq_source_descs()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        self.inner.realize_self(ctx)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn stream_control(&self) -> Option<Arc<dyn StreamControl>> {
+        Some(Arc::new(IspStreamControl {
+            isp: Arc::clone(&self.inner),
+        }))
+    }
+
+    fn boot_limit(&self) -> Option<Arc<dyn BootLimit>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn BootLimit>)
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self.inner.as_ref())
     }
 }
 

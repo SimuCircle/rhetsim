@@ -16,6 +16,8 @@ pub type StreamHook = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// A device on the bus, addressed by its 7-bit I2C address.
 pub trait I2cDevice: Send {
+    /// Install a callback for a streaming-control register write.
+    fn install_stream_hook(&mut self, _register: usize, _hook: StreamHook) {}
     /// Select the device for the next transfer; returning `false` NACKs it.
     fn start(&mut self, address: u8) -> bool;
     /// Receive one data byte (a register-pointer byte or a register value).
@@ -75,6 +77,10 @@ impl RegisterSlave {
 }
 
 impl I2cDevice for RegisterSlave {
+    fn install_stream_hook(&mut self, register: usize, hook: StreamHook) {
+        self.set_stream_hook(register, hook);
+    }
+
     fn start(&mut self, address: u8) -> bool {
         self.received = 0;
         address == self.address

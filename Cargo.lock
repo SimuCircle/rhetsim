@@ -582,6 +582,7 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-accel-gpgpu",
  "rhetsim-accel-npu",
+ "rhetsim-bus-pci",
  "rhetsim-component",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-riscv",
@@ -602,16 +603,22 @@ dependencies = [
  "rhetsim-misc-hotplug-endpoint",
  "rhetsim-misc-hotplug-virtio-pci",
  "rhetsim-misc-k230",
+ "rhetsim-misc-sifive-test",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
+ "rhetsim-virtio-blk",
+ "rhetsim-virtio-net",
 ]
 
 [[package]]
 name = "rhetsim-bus-pci"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-mem-dram",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -913,6 +920,7 @@ dependencies = [
  "rhetsim-component",
  "rhetsim-core",
  "rhetsim-disk-image",
+ "serde",
 ]
 
 [[package]]
@@ -1034,6 +1042,7 @@ dependencies = [
 name = "rhetsim-misc-sifive-test"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
 ]
 
@@ -1190,9 +1199,13 @@ dependencies = [
 name = "rhetsim-virtio-blk"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-bus-pci",
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-disk-image",
  "rhetsim-virtio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1209,8 +1222,12 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "libslirp-sys",
+ "rhetsim-bus-pci",
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-virtio",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

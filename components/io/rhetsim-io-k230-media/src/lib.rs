@@ -14,11 +14,12 @@ pub mod vse;
 
 pub use csi::K230Csi;
 pub use dsi::K230Dsi;
-pub use isp::K230Isp;
-pub use vse::K230Vse;
+pub use isp::{K230Isp, K230IspUnit};
+pub use vse::{K230Vse, K230VseUnit};
 
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::unit::UnitCaps;
+use std::sync::Arc;
 pub fn register() {}
 
 /// Component class metadata and factory for the K230 CSI block.
@@ -52,7 +53,14 @@ pub fn isp_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x9000_0000);
-            Ok(Box::new(K230Isp::new(ctx.id.as_str(), base)))
+            let isp = Arc::new(K230Isp::new(ctx.id.as_str(), base));
+            let initiator = ctx
+                .config
+                .get("initiator_id")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(5) as u32;
+            isp.set_initiator(initiator);
+            Ok(Box::new(K230IspUnit::new(isp)))
         })
         .build()
 }
@@ -71,14 +79,14 @@ pub fn vse_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x9000_8000);
-            let vse = K230Vse::new(ctx.id.as_str(), base);
+            let vse = Arc::new(K230Vse::new(ctx.id.as_str(), base));
             let initiator = ctx
                 .config
                 .get("initiator_id")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(4) as u32;
             vse.set_initiator(initiator);
-            Ok(Box::new(vse))
+            Ok(Box::new(K230VseUnit::new(vse)))
         })
         .build()
 }

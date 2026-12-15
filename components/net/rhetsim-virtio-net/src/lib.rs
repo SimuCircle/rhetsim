@@ -17,10 +17,13 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
+use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::GuestMem;
+use rhetsim_core::unit::UnitCaps;
 use rhetsim_virtio::{
-    BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
+    BackendStats, VirtioBackend, VirtioDesc, VirtioMmioUnit, VirtioPciUnit, VIRTIO_F_VERSION_1,
+    VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
 };
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -807,3 +810,136 @@ mod tests {
         assert_eq!(net.config_read(9), 0);
     }
 }
+
+/// Typed manifest configuration for the virtio-net over MMIO component.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_net_config")]
+pub struct VirtioNetConfig {
+    /// Network backend (null, loopback, user/slirp, socket-*, tap).
+    #[serde(default = "default_virtio_net_backend")]
+    pub backend: String,
+    /// Optional MAC address in `xx:xx:xx:xx:xx:xx` form.
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+fn default_virtio_net_backend() -> String {
+    "user".to_string()
+}
+
+fn validate_virtio_net_config(config: &VirtioNetConfig) -> Result<(), String> {
+    if NetBackendKind::parse(&config.backend).is_none() {
+        return Err(format!(
+            "unknown virtio-net backend '{}' (expected null, loopback, user/slirp, \
+             socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])",
+            config.backend
+        ));
+    }
+    if let Some(mac) = &config.mac {
+        parse_mac(mac)?;
+    }
+    Ok(())
+}
+
+fn parse_mac(text: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6 {
+        return Err(format!("invalid MAC address '{text}'"));
+    }
+    let mut mac = [0u8; 6];
+    for (index, part) in parts.iter().enumerate() {
+        mac[index] =
+            u8::from_str_radix(part, 16).map_err(|_| format!("invalid MAC address '{text}'"))?;
+    }
+    Ok(mac)
+}
+
+/// Component class metadata and factory for virtio-net over virtio-mmio.
+pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-net", ComponentCategory::Net)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .config::<VirtioNetConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioNetConfig>()?;
+            let kind = NetBackendKind::parse(&config.backend).ok_or_else(|| {
+                OmniError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
+            })?;
+            let mac = match config.mac.as_deref() {
+                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+            };
+            let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
+            Ok(Box::new(VirtioMmioUnit::new(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-net",
+                0,
+                VIRTIO_MMIO_SIZE,
+                Box::new(net),
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_net_class, VIRTIO_NET_CLASS_REGISTRATION);
+
+/// Typed manifest configuration for a virtio-net PCI function.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_net_pci_config")]
+pub struct VirtioNetPciConfig {
+    /// PCI host bridge unit id.
+    #[serde(default = "default_pci_bridge_host")]
+    pub host: String,
+    /// Network backend.
+    #[serde(default = "default_virtio_net_backend")]
+    pub backend: String,
+    /// Optional MAC address.
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+fn default_pci_bridge_host() -> String {
+    "pci0".to_string()
+}
+
+fn validate_virtio_net_pci_config(config: &VirtioNetPciConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-net PCI requires a non-empty host".to_string());
+    }
+    validate_virtio_net_config(&VirtioNetConfig {
+        backend: config.backend.clone(),
+        mac: config.mac.clone(),
+    })
+}
+
+/// Component class metadata and factory for a virtio-net PCI function.
+pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-net-pci", ComponentCategory::Net)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .config::<VirtioNetPciConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioNetPciConfig>()?;
+            let kind = NetBackendKind::parse(&config.backend).ok_or_else(|| {
+                OmniError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
+            })?;
+            let mac = match config.mac.as_deref() {
+                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x57],
+            };
+            let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
+            Ok(Box::new(VirtioPciUnit::new(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-net-pci",
+                config.host,
+                Box::new(net),
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_net_pci_class, VIRTIO_NET_PCI_CLASS_REGISTRATION);
