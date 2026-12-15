@@ -23,6 +23,20 @@ pub trait ConsoleIo: Send + Sync {
     fn set_wake_hook(&self, hook: Option<WakeHook>);
 }
 
+/// Control interface for a device driven by another peripheral (for example
+/// an I2C camera sensor's stream-enable hook).
+pub trait StreamControl: Send + Sync {
+    /// Enable or disable streaming.
+    fn set_streaming(&self, enabled: bool);
+}
+
+/// Generic run-limit control exposed by devices that can stop producing work
+/// after a requested number of frames/jobs.
+pub trait BootLimit: Send + Sync {
+    /// Set the limit (0 = unlimited).
+    fn set_limit(&self, limit: u64);
+}
+
 /// Host-side view of a guest memory backing store.
 pub trait HostMemory: Send + Sync {
     /// Guest physical base address.
@@ -37,4 +51,16 @@ pub trait HostMemory: Send + Sync {
     fn host_info(&self) -> (*mut u8, u64, u64);
     /// Enable the MTTCG raw fast path, if the backing store is suitable.
     fn enable_mttcg_raw(&self) -> Option<DirectMemory>;
+    /// Clear the backing store to zeroes (used across guest reboots).
+    fn clear(&self) -> OmniResult<()> {
+        let chunk = 64 * 1024usize;
+        let zeros = vec![0u8; chunk.min(self.size() as usize).max(1)];
+        let mut offset = 0u64;
+        while offset < self.size() {
+            let len = u64::from(zeros.len() as u32).min(self.size() - offset) as usize;
+            self.write_bytes(offset, &zeros[..len])?;
+            offset += len as u64;
+        }
+        Ok(())
+    }
 }

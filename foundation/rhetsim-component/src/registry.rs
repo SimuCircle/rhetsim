@@ -97,6 +97,11 @@ impl ScopedUnitRegistry {
         self.inner.get(id)
     }
 
+    /// Take ownership of a unit out of the registry.
+    pub fn take(&mut self, id: &UnitId) -> Option<Box<dyn Unit>> {
+        self.inner.take(id)
+    }
+
     /// Domain-local id, qualified for this domain.
     pub fn local(&self, name: &str) -> UnitId {
         self.path.qualify(name)

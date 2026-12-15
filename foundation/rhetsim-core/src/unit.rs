@@ -11,6 +11,7 @@ use crate::mem::{MemSpace, MemTarget};
 use crate::security::SecurityWorld;
 use crate::snapshot::UnitSnapshot;
 use bitflags::bitflags;
+use std::any::Any;
 use std::sync::Arc;
 
 /// Unit ID：全局唯一，层次化命名
@@ -386,6 +387,41 @@ pub trait Unit: Send + Sync {
     /// 以 metrics 视图访问此 Unit（统一计数/延迟契约）
     fn metrics_source(&self) -> Option<&dyn crate::metrics::MetricsSource> {
         None
+    }
+
+    /// Consume the boxed unit and recover its concrete type, when the
+    /// component opts in. Boot/architecture code uses this after the generic
+    /// Realizer has assembled the platform.
+    fn into_any(self: Box<Self>) -> Option<Box<dyn Any>> {
+        None
+    }
+
+    /// Shared typed handle for host-side consumers (boot, profiles, slots).
+    ///
+    /// Components that own their runtime state behind an `Arc` can expose it
+    /// here without leaking their concrete `Unit` wrapper type through the
+    /// registry.
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        None
+    }
+
+    /// Optional host-side streaming control (for example a camera sensor
+    /// stream hook).
+    fn stream_control(&self) -> Option<Arc<dyn crate::host::StreamControl>> {
+        None
+    }
+
+    /// Optional run-limit control for workload stopping.
+    fn boot_limit(&self) -> Option<Arc<dyn crate::host::BootLimit>> {
+        None
+    }
+
+    /// Poll a component that receives host-side data (for example a NIC).
+    fn poll_host(&self) {}
+
+    /// Whether the run loop should call [`Unit::poll_host`] periodically.
+    fn needs_host_poll(&self) -> bool {
+        false
     }
 
     // ── Composite Unit ──────────────────────────────────────

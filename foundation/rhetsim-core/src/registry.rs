@@ -35,6 +35,20 @@ impl UnitRegistry {
         Ok(id)
     }
 
+    /// Register an already-shared unit handle, rejecting duplicate IDs.
+    pub fn try_register_shared(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) -> OmniResult<UnitId> {
+        let id = unit
+            .lock()
+            .map_err(|_| OmniError::Internal("unit mutex poisoned".into()))?
+            .id()
+            .clone();
+        if self.units.contains_key(&id) {
+            return Err(OmniError::UnitAlreadyExists(id.to_string()));
+        }
+        self.units.insert(id.clone(), unit);
+        Ok(id)
+    }
+
     /// 注销指定 ID 的 Unit
     pub fn unregister(&mut self, id: &UnitId) -> bool {
         self.units.remove(id).is_some()
@@ -43,6 +57,20 @@ impl UnitRegistry {
     /// 按 ID 获取 Unit
     pub fn get(&self, id: &UnitId) -> Option<Arc<Mutex<Box<dyn Unit>>>> {
         self.units.get(id).cloned()
+    }
+
+    /// Remove a unit and return its boxed value when nobody else holds it.
+    ///
+    /// Boot and architecture code use this after generic realization to take
+    /// ownership of CPU units that it drives directly.
+    pub fn take(&mut self, id: &UnitId) -> Option<Box<dyn Unit>> {
+        let unit = self.units.get(id)?;
+        if Arc::strong_count(unit) != 1 {
+            return None;
+        }
+        let unit = self.units.remove(id)?;
+        let boxed = Arc::try_unwrap(unit).ok()?.into_inner().ok()?;
+        Some(boxed)
     }
 
     /// 按 kind 查找 Unit
