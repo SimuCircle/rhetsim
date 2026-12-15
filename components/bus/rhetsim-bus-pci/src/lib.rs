@@ -15,7 +15,8 @@ pub fn register() {}
 pub mod legacy;
 
 pub use legacy::{
-    PciConfig, PciFunction, PciHost, ECAM_BASE, ECAM_BUSES, ECAM_SIZE, MAX_ROOT_PORTS, MAX_VFS,
+    GuestSlotAction, GuestSlotRequest, PciConfig, PciEcamTarget, PciFunction, PciHost,
+    PciMmioTarget, PciSlotState, ECAM_BASE, ECAM_BUSES, ECAM_SIZE, MAX_ROOT_PORTS, MAX_VFS,
     ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE,
 };
 

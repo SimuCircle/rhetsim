@@ -10,7 +10,7 @@
 
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::registry::UnitRegistry;
-use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, Unit, UnitPowerState};
+use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, SlotBinding, Unit, UnitPowerState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -141,6 +141,9 @@ pub struct SlotSpec {
     pub id: String,
     /// Template id this slot is allowed to instantiate.
     pub template: String,
+    /// Domain that owns the slot's bus/IRQ resources (default: root domain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Fixed BDF resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bdf: Option<SlotBdf>,
@@ -177,6 +180,9 @@ pub struct SlotSnapshot {
     pub id: String,
     /// Declared template id.
     pub template: String,
+    /// Bound domain id, when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     /// Fixed BDF, if declared.
     pub bdf: Option<SlotBdf>,
     /// Fixed INTx, if declared.
@@ -327,6 +333,101 @@ pub struct SlotRealizeEnv<'a> {
     pub irq_router: &'a mut IrqRouter,
     /// Unit registry visible to the child realize pass.
     pub registry: &'a UnitRegistry,
+    /// Type-erased container resource host (for PCIe, the root complex).
+    pub host: Option<&'a mut dyn std::any::Any>,
+}
+
+fn slot_binding(spec: &SlotSpec) -> SlotBinding {
+    SlotBinding {
+        bdf: spec.bdf.map(|bdf| (bdf.bus, bdf.device, bdf.function)),
+        intx: spec.intx,
+        window: spec.window.map(|window| (window.base, window.size)),
+        guest_requests: spec.guest_requests,
+    }
+}
+
+fn attach_child(
+    child: &mut dyn Unit,
+    spec: &SlotSpec,
+    env: &mut SlotRealizeEnv<'_>,
+) -> Result<(), String> {
+    let binding = slot_binding(spec);
+    if let Some(host) = env.host.as_deref_mut() {
+        if let Some(endpoint) = child.slot_endpoint() {
+            endpoint
+                .attach(host, &binding)
+                .map_err(|error| format!("slot '{}' attach: {error}", spec.id))?;
+        }
+    }
+    Ok(())
+}
+
+fn detach_child(
+    child: &mut dyn Unit,
+    spec: &SlotSpec,
+    env: &mut SlotRealizeEnv<'_>,
+) -> Result<(), String> {
+    let binding = slot_binding(spec);
+    if let Some(host) = env.host.as_deref_mut() {
+        if let Some(endpoint) = child.slot_endpoint() {
+            endpoint
+                .detach(host, &binding)
+                .map_err(|error| format!("slot '{}' detach: {error}", spec.id))?;
+        }
+    }
+    Ok(())
+}
+
+fn power_child(
+    child: &mut dyn Unit,
+    spec: &SlotSpec,
+    on: bool,
+    env: &mut SlotRealizeEnv<'_>,
+) -> Result<(), String> {
+    let state = if on {
+        UnitPowerState::On
+    } else {
+        UnitPowerState::Off
+    };
+    child
+        .set_power(state)
+        .map_err(|error| format!("slot '{}' power {}: {error}", spec.id, state.name()))?;
+    let binding = slot_binding(spec);
+    if let Some(host) = env.host.as_deref_mut() {
+        if let Some(endpoint) = child.slot_endpoint() {
+            if let Err(error) = endpoint.set_power(host, &binding, on) {
+                let rollback = if on {
+                    UnitPowerState::Off
+                } else {
+                    UnitPowerState::On
+                };
+                let _ = child.set_power(rollback);
+                return Err(format!(
+                    "slot '{}' power {}: {error}",
+                    spec.id,
+                    state.name()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn attention_child(
+    child: &mut dyn Unit,
+    spec: &SlotSpec,
+    asserted: bool,
+    env: &mut SlotRealizeEnv<'_>,
+) -> Result<(), String> {
+    let binding = slot_binding(spec);
+    if let Some(host) = env.host.as_deref_mut() {
+        if let Some(endpoint) = child.slot_endpoint() {
+            endpoint
+                .set_attention(host, &binding, asserted)
+                .map_err(|error| format!("slot '{}' attention: {error}", spec.id))?;
+        }
+    }
+    Ok(())
 }
 
 /// Build one child unit for a slot/template.
@@ -355,6 +456,7 @@ impl SlotRuntime {
         SlotSnapshot {
             id: self.spec.id.clone(),
             template: self.spec.template.clone(),
+            domain: self.spec.domain.clone(),
             bdf: self.spec.bdf,
             intx: self.spec.intx,
             window: self.spec.window,
@@ -391,6 +493,7 @@ pub struct HotplugController {
     templates: BTreeMap<String, SlotTemplateSpec>,
     factory: SlotChildFactory,
     timeout_steps: u64,
+    guest_request_seq: u64,
 }
 
 impl HotplugController {
@@ -457,6 +560,7 @@ impl HotplugController {
             templates: template_map,
             factory,
             timeout_steps: timeout_steps.max(1),
+            guest_request_seq: 0,
         })
     }
 
@@ -487,10 +591,16 @@ impl HotplugController {
             child
                 .realize(&mut ctx)
                 .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
+            if let Err(error) = attach_child(&mut *child, &spec, env) {
+                let _ = child.unrealize();
+                return Err(error);
+            }
             if spec.initial_power == SlotPowerState::On {
-                child
-                    .set_power(UnitPowerState::On)
-                    .map_err(|error| format!("slot '{}' power on: {error}", spec.id))?;
+                if let Err(error) = power_child(&mut *child, &spec, true, env) {
+                    let _ = detach_child(&mut *child, &spec, env);
+                    let _ = child.unrealize();
+                    return Err(error);
+                }
             }
             let slot = self
                 .slots
@@ -613,6 +723,30 @@ impl HotplugController {
         }
     }
 
+    /// Submit a guest-originated request through the same queue and policy
+    /// as platform commands. Guest request ids occupy the high id space.
+    pub fn submit_guest(&mut self, slot: &str, action: SlotAction) -> SlotSubmit {
+        self.guest_request_seq = self.guest_request_seq.wrapping_add(1);
+        let request_id = (1u64 << 63) | self.guest_request_seq;
+        self.submit(SlotRequest {
+            request_id,
+            slot: slot.to_string(),
+            action,
+        })
+    }
+
+    /// Find the slot id owning a fixed endpoint BDF.
+    pub fn slot_for_bdf(&self, bdf: (u8, u8, u8)) -> Option<&str> {
+        self.slots
+            .values()
+            .find(|slot| {
+                slot.spec
+                    .bdf
+                    .is_some_and(|value| (value.bus, value.device, value.function) == bdf)
+            })
+            .map(|slot| slot.spec.id.as_str())
+    }
+
     /// Advance pending slot operations by one deterministic platform step.
     pub fn step(&mut self, env: &mut SlotRealizeEnv<'_>) -> Vec<SlotCompletion> {
         let ids: Vec<String> = self.slots.keys().cloned().collect();
@@ -638,13 +772,13 @@ impl HotplugController {
                     }
                 }
                 SlotAction::PowerOn => {
-                    completions.push(self.step_power(&id, pending.request_id, true));
+                    completions.push(self.step_power(&id, pending.request_id, true, env));
                 }
                 SlotAction::PowerOff => {
-                    completions.push(self.step_power(&id, pending.request_id, false));
+                    completions.push(self.step_power(&id, pending.request_id, false, env));
                 }
                 SlotAction::Attention { asserted } => {
-                    completions.push(self.step_attention(&id, pending.request_id, asserted));
+                    completions.push(self.step_attention(&id, pending.request_id, asserted, env));
                 }
             }
             let _ = env;
@@ -679,6 +813,18 @@ impl HotplugController {
                 };
                 match result {
                     Ok(()) => {
+                        if let Err(error) = attach_child(&mut *child, &spec, env) {
+                            let _ = child.unrealize();
+                            slot.settle_lifecycle();
+                            return Some(complete_slot(
+                                slot,
+                                request_id,
+                                "plug",
+                                SlotOutcome::Error,
+                                format!("attach failed: {error}"),
+                                false,
+                            ));
+                        }
                         slot.child = Some(child);
                         slot.presence = SlotPresence::Present;
                         slot.settle_lifecycle();
@@ -724,7 +870,7 @@ impl HotplugController {
         request_id: u64,
         force: bool,
         pending: &PendingAction,
-        _env: &mut SlotRealizeEnv<'_>,
+        env: &mut SlotRealizeEnv<'_>,
     ) -> Option<SlotCompletion> {
         let slot = self.slots.get_mut(id)?;
         let status = slot
@@ -735,7 +881,19 @@ impl HotplugController {
         let timed_out = pending.ticks + 1 >= self.timeout_steps;
         let finish = status == QuiesceStatus::Ready || force || (timed_out && force);
         if finish {
+            let spec = slot.spec.clone();
             if let Some(child) = slot.child.as_mut() {
+                if let Err(error) = detach_child(&mut **child, &spec, env) {
+                    slot.settle_lifecycle();
+                    return Some(complete_slot(
+                        slot,
+                        request_id,
+                        "unplug",
+                        SlotOutcome::Error,
+                        format!("detach failed: {error}"),
+                        force,
+                    ));
+                }
                 if let Err(error) = child.unrealize() {
                     slot.settle_lifecycle();
                     return Some(complete_slot(
@@ -801,18 +959,24 @@ impl HotplugController {
         None
     }
 
-    fn step_power(&mut self, id: &str, request_id: u64, on: bool) -> SlotCompletion {
+    fn step_power(
+        &mut self,
+        id: &str,
+        request_id: u64,
+        on: bool,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> SlotCompletion {
         let slot = self.slots.get_mut(id).expect("pending slot exists");
+        let spec = slot.spec.clone();
         let state = if on {
             UnitPowerState::On
         } else {
             UnitPowerState::Off
         };
-        let result = slot
-            .child
-            .as_mut()
-            .ok_or_else(|| "child is not realized".to_string())
-            .and_then(|child| child.set_power(state).map_err(|error| error.to_string()));
+        let result = match slot.child.as_mut() {
+            Some(child) => power_child(&mut **child, &spec, on, env),
+            None => Err("child is not realized".to_string()),
+        };
         match result {
             Ok(()) => {
                 slot.power = if on {
@@ -844,22 +1008,48 @@ impl HotplugController {
         }
     }
 
-    fn step_attention(&mut self, id: &str, request_id: u64, asserted: bool) -> SlotCompletion {
+    fn step_attention(
+        &mut self,
+        id: &str,
+        request_id: u64,
+        asserted: bool,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> SlotCompletion {
         let slot = self.slots.get_mut(id).expect("pending slot exists");
-        slot.attention = if asserted {
-            SlotAttention::Asserted
-        } else {
-            SlotAttention::Idle
+        let spec = slot.spec.clone();
+        let result = match slot.child.as_mut() {
+            Some(child) => attention_child(&mut **child, &spec, asserted, env),
+            None => Err("child is not realized".to_string()),
         };
-        slot.settle_lifecycle();
-        complete_slot(
-            slot,
-            request_id,
-            "attention",
-            SlotOutcome::Completed,
-            format!("attention {}", slot.attention.name()),
-            false,
-        )
+        match result {
+            Ok(()) => {
+                slot.attention = if asserted {
+                    SlotAttention::Asserted
+                } else {
+                    SlotAttention::Idle
+                };
+                slot.settle_lifecycle();
+                complete_slot(
+                    slot,
+                    request_id,
+                    "attention",
+                    SlotOutcome::Completed,
+                    format!("attention {}", slot.attention.name()),
+                    false,
+                )
+            }
+            Err(error) => {
+                slot.settle_lifecycle();
+                complete_slot(
+                    slot,
+                    request_id,
+                    "attention",
+                    SlotOutcome::Error,
+                    format!("attention failed: {error}"),
+                    false,
+                )
+            }
+        }
     }
 }
 
@@ -962,6 +1152,7 @@ mod tests {
         SlotSpec {
             id: id.to_string(),
             template: "endpoint".to_string(),
+            domain: None,
             bdf: Some(SlotBdf {
                 bus: 1,
                 device: 0,
@@ -1011,6 +1202,7 @@ mod tests {
         let mut env = SlotRealizeEnv {
             irq_router: &mut irq_router,
             registry: &registry,
+            host: None,
         };
         controller.step(&mut env)
     }
@@ -1144,6 +1336,7 @@ mod tests {
             let mut env = SlotRealizeEnv {
                 irq_router: &mut irq_router,
                 registry: &registry,
+                host: None,
             };
             controller_raw.0.initialize(&mut env).expect("initialize");
         }
@@ -1211,5 +1404,246 @@ mod tests {
         let status = power_ctrl.slot_status("slot0").unwrap();
         assert_eq!(status.power, SlotPowerState::Off);
         assert_eq!(status.state, SlotLifecycle::PoweredOff);
+    }
+    struct EndpointUnit {
+        id: UnitId,
+        log: Arc<Mutex<Vec<String>>>,
+        fail_attach: bool,
+        fail_power: bool,
+    }
+
+    impl Unit for EndpointUnit {
+        fn id(&self) -> &UnitId {
+            &self.id
+        }
+        fn kind(&self) -> &'static str {
+            "test-slot-endpoint"
+        }
+        fn caps(&self) -> UnitCaps {
+            UnitCaps::empty()
+        }
+        fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+            self.log.lock().unwrap().push("realize".to_string());
+            Ok(())
+        }
+        fn unrealize(&mut self) -> OmniResult<()> {
+            self.log.lock().unwrap().push("unrealize".to_string());
+            Ok(())
+        }
+        fn set_power(&mut self, state: UnitPowerState) -> OmniResult<()> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("power:{}", state.name()));
+            Ok(())
+        }
+        fn shutdown(&mut self) -> OmniResult<()> {
+            self.log.lock().unwrap().push("shutdown".to_string());
+            Ok(())
+        }
+        fn slot_endpoint(&mut self) -> Option<&mut dyn rhetsim_core::unit::SlotEndpoint> {
+            Some(self)
+        }
+    }
+
+    impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
+        fn attach(
+            &mut self,
+            _host: &mut dyn std::any::Any,
+            binding: &SlotBinding,
+        ) -> OmniResult<()> {
+            self.log.lock().unwrap().push(format!(
+                "attach:bdf={:?}:intx={:?}",
+                binding.bdf, binding.intx
+            ));
+            if self.fail_attach {
+                return Err(rhetsim_core::error::OmniError::NotSupported(
+                    "injected attach failure",
+                ));
+            }
+            Ok(())
+        }
+        fn detach(
+            &mut self,
+            _host: &mut dyn std::any::Any,
+            _binding: &SlotBinding,
+        ) -> OmniResult<()> {
+            self.log.lock().unwrap().push("detach".to_string());
+            Ok(())
+        }
+        fn set_power(
+            &mut self,
+            _host: &mut dyn std::any::Any,
+            _binding: &SlotBinding,
+            on: bool,
+        ) -> OmniResult<()> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("endpoint-power:{on}"));
+            if self.fail_power && on {
+                return Err(rhetsim_core::error::OmniError::NotSupported(
+                    "injected endpoint power failure",
+                ));
+            }
+            Ok(())
+        }
+        fn set_attention(
+            &mut self,
+            _host: &mut dyn std::any::Any,
+            _binding: &SlotBinding,
+            asserted: bool,
+        ) -> OmniResult<()> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("endpoint-attention:{asserted}"));
+            Ok(())
+        }
+    }
+
+    fn endpoint_controller(
+        _behavior: Behavior,
+        fail_attach: bool,
+        fail_power: bool,
+    ) -> (HotplugController, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let factory_log = Arc::clone(&log);
+        let factory: SlotChildFactory = Box::new(move |slot, _template| {
+            Ok(Box::new(EndpointUnit {
+                id: UnitId::new(slot.id.clone()),
+                log: Arc::clone(&factory_log),
+                fail_attach,
+                fail_power,
+            }))
+        });
+        let controller = HotplugController::new(
+            vec![spec("slot0")],
+            vec![SlotTemplateSpec {
+                id: "endpoint".to_string(),
+                kind: "test-slot-endpoint".to_string(),
+            }],
+            factory,
+            2,
+        )
+        .expect("controller");
+        (controller, log)
+    }
+
+    fn env_step_with_host(
+        controller: &mut HotplugController,
+        host: &mut u8,
+    ) -> Vec<SlotCompletion> {
+        let mut irq_router = IrqRouter::new();
+        let registry = UnitRegistry::new();
+        let mut env = SlotRealizeEnv {
+            irq_router: &mut irq_router,
+            registry: &registry,
+            host: Some(host),
+        };
+        controller.step(&mut env)
+    }
+
+    #[test]
+    fn slot_endpoint_hooks_follow_lifecycle_order() {
+        let behavior = Behavior {
+            quiesce: QuiesceStatus::Ready,
+            fail_realize: false,
+            fail_power: false,
+        };
+        let (mut controller, log) = endpoint_controller(behavior, false, false);
+        let mut host = 0u8;
+        controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+        let completions = env_step_with_host(&mut controller, &mut host);
+        assert_eq!(completions[0].outcome, SlotOutcome::Completed);
+        controller.submit(request(2, "slot0", SlotAction::PowerOn));
+        env_step_with_host(&mut controller, &mut host);
+        controller.submit(request(
+            3,
+            "slot0",
+            SlotAction::Attention { asserted: true },
+        ));
+        env_step_with_host(&mut controller, &mut host);
+        controller.submit(request(4, "slot0", SlotAction::Unplug { force: false }));
+        let completions = env_step_with_host(&mut controller, &mut host);
+        assert_eq!(completions[0].outcome, SlotOutcome::Completed);
+        let events = log.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            vec![
+                "realize",
+                "attach:bdf=Some((1, 0, 0)):intx=Some(7)",
+                "power:on",
+                "endpoint-power:true",
+                "endpoint-attention:true",
+                "detach",
+                "unrealize",
+                "shutdown",
+            ]
+        );
+    }
+
+    #[test]
+    fn slot_endpoint_failures_roll_back_state() {
+        let behavior = Behavior {
+            quiesce: QuiesceStatus::Ready,
+            fail_realize: false,
+            fail_power: false,
+        };
+        let (mut controller, log) = endpoint_controller(behavior, true, false);
+        let mut host = 0u8;
+        controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+        let completions = env_step_with_host(&mut controller, &mut host);
+        assert_eq!(completions[0].outcome, SlotOutcome::Error);
+        assert!(completions[0].detail.contains("attach failed"));
+        let status = controller.slot_status("slot0").unwrap();
+        assert_eq!(status.presence, SlotPresence::Absent);
+        assert_eq!(status.child_kind, None);
+        assert!(log.lock().unwrap().contains(&"unrealize".to_string()));
+
+        let (mut controller, log) = endpoint_controller(behavior, false, true);
+        controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+        env_step_with_host(&mut controller, &mut host);
+        controller.submit(request(2, "slot0", SlotAction::PowerOn));
+        let completions = env_step_with_host(&mut controller, &mut host);
+        assert_eq!(completions[0].outcome, SlotOutcome::Error);
+        let status = controller.slot_status("slot0").unwrap();
+        assert_eq!(status.power, SlotPowerState::Off);
+        // Unit power is rolled back after the endpoint rejects the change.
+        let events = log.lock().unwrap().clone();
+        assert!(events.contains(&"power:on".to_string()));
+        assert!(events.contains(&"power:off".to_string()));
+        assert!(events.contains(&"endpoint-power:true".to_string()));
+    }
+    #[test]
+    fn guest_requests_use_the_controller_queue_and_policy() {
+        let behavior = Behavior {
+            quiesce: QuiesceStatus::Ready,
+            fail_realize: false,
+            fail_power: false,
+        };
+        let (mut controller, _log) = controller(vec![spec("slot0")], behavior, 2);
+        assert_eq!(controller.slot_for_bdf((1, 0, 0)), Some("slot0"));
+        assert_eq!(controller.slot_for_bdf((2, 0, 0)), None);
+        let denied = controller.submit_guest("slot0", SlotAction::PowerOn);
+        assert!(!denied.accepted);
+        let plugged = controller.submit_guest("slot0", SlotAction::Plug { template: None });
+        assert!(plugged.accepted);
+        assert!(plugged.request_id >= (1u64 << 63));
+        let completions = env_step(&mut controller);
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].request_id, plugged.request_id);
+        assert_eq!(completions[0].outcome, SlotOutcome::Completed);
+        // Guest requests follow the same pending-slot denial policy.
+        assert!(
+            controller
+                .submit_guest("slot0", SlotAction::PowerOn)
+                .accepted
+        );
+        assert!(
+            !controller
+                .submit_guest("slot0", SlotAction::PowerOff)
+                .accepted
+        );
     }
 }

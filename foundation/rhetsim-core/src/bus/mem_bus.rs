@@ -18,6 +18,7 @@ pub enum OverlapPolicy {
     Shadow,
 }
 
+#[derive(Clone)]
 struct MemMapping {
     target: Arc<dyn MemTarget>,
     base: u64,
@@ -46,6 +47,8 @@ pub struct MemBus {
     /// 总线 ID
     pub id: String,
     mappings: Vec<MemMapping>,
+    /// Runtime-added mappings (hotplug slots and similar).
+    dynamic_mappings: RwLock<Vec<MemMapping>>,
     /// 预留的重叠策略；当前实现固定使用 Strict。
     #[allow(dead_code)]
     overlap_policy: OverlapPolicy,
@@ -60,6 +63,7 @@ impl MemBus {
         Self {
             id: id.into(),
             mappings: Vec::new(),
+            dynamic_mappings: RwLock::new(Vec::new()),
             overlap_policy: OverlapPolicy::Strict,
             checker: RwLock::new(None),
             checker_enabled: AtomicBool::new(false),
@@ -213,6 +217,60 @@ impl MemBus {
         Ok(())
     }
 
+    /// Register a mapping while the bus is shared with running units.
+    ///
+    /// Hotplug slots use this to expose resources whose target appears after
+    /// platform realization. Overlap checks cover both static and dynamic
+    /// mappings; detach with [`MemBus::unmap_dynamic`].
+    pub fn map_dynamic(
+        &self,
+        target: Arc<dyn MemTarget>,
+        base: u64,
+        attrs: MemAttrs,
+        visible_to: Option<Vec<u32>>,
+    ) -> OmniResult<()> {
+        let size = target.size();
+        if size == 0 {
+            return Err(OmniError::InvalidConfig(format!(
+                "dynamic mapping at {base:#x} has zero size"
+            )));
+        }
+        let end = base.checked_add(size).ok_or_else(|| {
+            OmniError::InvalidConfig(format!("dynamic mapping at {base:#x} overflows"))
+        })?;
+        let overlaps = |m: &MemMapping| base < m.base + m.size && m.base < end;
+        let dynamic = self
+            .dynamic_mappings
+            .read()
+            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?;
+        if self.mappings.iter().any(overlaps) || dynamic.iter().any(overlaps) {
+            return Err(OmniError::InvalidConfig(format!(
+                "dynamic mapping at {base:#x}..{end:#x} overlaps an existing mapping"
+            )));
+        }
+        drop(dynamic);
+        self.dynamic_mappings
+            .write()
+            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?
+            .push(MemMapping {
+                target,
+                base,
+                size,
+                attrs,
+                visible_to,
+            });
+        Ok(())
+    }
+
+    /// Remove a runtime-added mapping by base address.
+    pub fn unmap_dynamic(&self, base: u64) -> OmniResult<()> {
+        self.dynamic_mappings
+            .write()
+            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?
+            .retain(|m| m.base != base);
+        Ok(())
+    }
+
     /// 以指定发起者身份读取地址
     pub fn read(&self, addr: u64, size: MemAccessSize, initiator_id: u32) -> OmniResult<u64> {
         self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
@@ -319,8 +377,14 @@ impl MemBus {
 
     /// 导出映射列表，可按发起者过滤
     pub fn dump_mappings(&self, initiator_id: Option<u32>) -> Vec<MappingInfo> {
+        let dynamic = self
+            .dynamic_mappings
+            .read()
+            .map(|mappings| mappings.clone())
+            .unwrap_or_default();
         self.mappings
             .iter()
+            .chain(dynamic.iter())
             .filter(|m| match (&m.visible_to, initiator_id) {
                 (Some(v), Some(id)) => v.contains(&id),
                 _ => true,
@@ -335,14 +399,25 @@ impl MemBus {
             .collect()
     }
 
-    fn find(&self, addr: u64, initiator_id: u32) -> OmniResult<&MemMapping> {
+    fn find(&self, addr: u64, initiator_id: u32) -> OmniResult<MemMapping> {
+        let matches = |m: &&MemMapping| {
+            addr >= m.base
+                && addr < m.base + m.size
+                && match &m.visible_to {
+                    Some(v) => v.contains(&initiator_id),
+                    None => true,
+                }
+        };
+        if let Ok(dynamic) = self.dynamic_mappings.read() {
+            if let Some(mapping) = dynamic.iter().rev().find(matches) {
+                return Ok(mapping.clone());
+            }
+        }
         self.mappings
             .iter()
-            .filter(|m| addr >= m.base && addr < m.base + m.size)
-            .rfind(|m| match &m.visible_to {
-                Some(v) => v.contains(&initiator_id),
-                None => true,
-            })
+            .rev()
+            .find(matches)
+            .cloned()
             .ok_or(OmniError::AddressNotMapped(addr))
     }
 
@@ -460,5 +535,25 @@ mod tests {
         let bus = MemBus::new("test");
         assert!(bus.read_bytes(0x2000, 4, 0).is_err());
         assert!(bus.write_bytes(0x2000, &[0; 4], 0).is_err());
+    }
+    #[test]
+    fn dynamic_mappings_route_and_unmap() {
+        let bus = MemBus::new("dyn");
+        let ram = std::sync::Arc::new(TestRam::new(0, 0x1000));
+        bus.map_dynamic(ram.clone(), 0x2000, MemAttrs::rw(), None)
+            .expect("dynamic map");
+        bus.write(0x2010, MemAccessSize::U32, 0x1234_5678, 0)
+            .expect("write dynamic");
+        assert_eq!(
+            bus.read(0x2010, MemAccessSize::U32, 0)
+                .expect("read dynamic"),
+            0x1234_5678
+        );
+        assert!(bus.dump_mappings(None).iter().any(|m| m.base == 0x2000));
+        assert!(bus
+            .map_dynamic(ram.clone(), 0x2000, MemAttrs::rw(), None)
+            .is_err());
+        bus.unmap_dynamic(0x2000).expect("unmap dynamic");
+        assert!(bus.read(0x2010, MemAccessSize::U32, 0).is_err());
     }
 }

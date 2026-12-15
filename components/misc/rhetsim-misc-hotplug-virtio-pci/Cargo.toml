@@ -1,0 +1,13 @@
+[package]
+name = "rhetsim-misc-hotplug-virtio-pci"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-component = { workspace = true }
+rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
+rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+rhetsim-virtio-blk = { path = "../../storage/rhetsim-virtio-blk" }
+rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }
+serde = { workspace = true }
+serde_json = { workspace = true }

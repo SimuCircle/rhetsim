@@ -41,6 +41,7 @@ members = [
     "components/misc/rhetsim-misc-k230",
     "components/misc/rhetsim-misc-composite-npu",
     "components/misc/rhetsim-misc-hotplug-endpoint",
+    "components/misc/rhetsim-misc-hotplug-virtio-pci",
     "components/bus/rhetsim-bus-pci",
     "components/virtio/rhetsim-virtio",
     "components/net/rhetsim-virtio-net",

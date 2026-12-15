@@ -28,6 +28,41 @@ pub const MAX_ROOT_PORTS: usize = ROOT_PORT_DEVICES.len();
 pub const ROOT_PORT_GSI_BASE: u8 = 16;
 const ROOT_PORT_FIRST_BUS: u8 = 1;
 
+// PCIe capability offsets (relative to the capability at config 0x40).
+const PCIE_CAP: usize = 0x40;
+const PCIE_DEVCAP: usize = PCIE_CAP + 0x04;
+const PCIE_DEVCAP_SLOT_IMPLEMENTED: u32 = 1 << 8;
+const PCIE_SLTCAP: usize = PCIE_CAP + 0x14;
+const PCIE_SLTCTL: usize = PCIE_CAP + 0x18;
+const PCIE_SLTSTA: usize = PCIE_CAP + 0x1a;
+
+// Slot Capabilities advertised by a declared hotplug slot. NCCS means the
+// port does not issue command-completed events; state changes are visible
+// immediately in Slot Status.
+const SLTCAP_ATTN_IND: u32 = 0x0000_0008;
+const SLTCAP_PWR_IND: u32 = 0x0000_0010;
+const SLTCAP_HOTPLUG_SURPRISE: u32 = 0x0000_0020;
+const SLTCAP_HOTPLUG_CAPABLE: u32 = 0x0000_0040;
+const SLTCAP_POWER_CONTROLLER: u32 = 0x0000_0002;
+const SLTCAP_NO_COMMAND_COMPLETED: u32 = 0x0004_0000;
+
+// Slot Control.
+const SLTCTL_PDCE: u16 = 0x0008;
+const SLTCTL_HPIE: u16 = 0x0020;
+const SLTCTL_AIC: u16 = 0x00c0;
+const SLTCTL_ATTN_IND_ON: u16 = 0x0040;
+const SLTCTL_PIC: u16 = 0x0300;
+const SLTCTL_PWR_IND_ON: u16 = 0x0100;
+const SLTCTL_PWR_IND_OFF: u16 = 0x0300;
+const SLTCTL_PCC: u16 = 0x0400;
+const SLTCTL_DLLSCE: u16 = 0x1000;
+const SLTCTL_ENABLE_MASK: u16 = 0x7fff & !(SLTCTL_AIC | SLTCTL_PIC | SLTCTL_PCC);
+
+// Slot Status.
+const SLTSTA_PDC: u16 = 0x0008;
+const SLTSTA_PDS: u16 = 0x0040;
+const SLTSTA_DLLSC: u16 = 0x0100;
+
 /// Maximum VFs modeled per PF (the P1 scope is 1–4).
 pub const MAX_VFS: usize = 4;
 /// PCIe extended configuration space size.
@@ -286,6 +321,20 @@ impl PciConfig {
 
     pub fn data_mut(&mut self) -> &mut [u8] {
         &mut self.data
+    }
+
+    /// Reset guest-visible command/BAR state when slot power is cycled.
+    ///
+    /// BAR type bits stay intact so the next enumeration sees the same BAR
+    /// layout, while assigned addresses and memory/IO enables are cleared.
+    pub fn reset_for_slot(&mut self) {
+        self.data[0x04..0x06].fill(0);
+        let type_bits = if self.bar0_64 { 0xCu32 } else { 0 };
+        self.data[0x10..0x14].copy_from_slice(&type_bits.to_le_bytes());
+        self.data[0x14..0x18].fill(0);
+        self.bar0_probing = false;
+        self.bar1_probing = false;
+        self.flr_pending = false;
     }
 
     /// Mark a type-0 function as part of a multifunction device.
@@ -688,6 +737,46 @@ impl PciConfig {
     }
 }
 
+/// Guest-visible state of a declared root-port hotplug slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciSlotState {
+    /// Whether the slot was declared through [`PciHost::declare_slot`].
+    pub declared: bool,
+    /// Physical presence state.
+    pub present: bool,
+    /// Whether the slot is powered and its function config/BAR is visible.
+    pub power_on: bool,
+    /// Attention indicator state.
+    pub attention: bool,
+    /// Fixed MMIO window `(base, size)`, when declared.
+    pub window: Option<(u64, u64)>,
+    /// Whether guest-initiated power/attention writes are accepted.
+    pub guest_requests: bool,
+}
+
+/// Mediated request produced by a guest write to Slot Control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestSlotAction {
+    /// Guest requested slot power on.
+    PowerOn,
+    /// Guest requested slot power off.
+    PowerOff,
+    /// Guest requested an attention indicator state.
+    Attention {
+        /// Desired indicator state.
+        asserted: bool,
+    },
+}
+
+/// Guest request paired with the target endpoint BDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestSlotRequest {
+    /// Endpoint BDF of the slot.
+    pub bdf: (u8, u8, u8),
+    /// Requested action.
+    pub action: GuestSlotAction,
+}
+
 /// The PCI host bridge: legacy config space, BAR routing and device MMIO.
 pub struct PciHost {
     config_address: u32,
@@ -697,6 +786,10 @@ pub struct PciHost {
     root_ports: Vec<RootPort>,
     /// Base of the ECAM (MMCONFIG) window; x86 defaults to [`ECAM_BASE`].
     ecam_base: u64,
+    /// Optional sink for root-port INTx hotplug interrupts.
+    slot_irq_handler: Option<Box<dyn FnMut(u8, bool) + Send>>,
+    /// Current level driven to each root port's INTx line.
+    slot_irq_levels: [bool; MAX_ROOT_PORTS],
 }
 
 impl Default for PciHost {
@@ -735,6 +828,368 @@ impl PciHost {
             lpc: None,
             root_ports: Vec::new(),
             ecam_base,
+            slot_irq_handler: None,
+            slot_irq_levels: [false; MAX_ROOT_PORTS],
+        }
+    }
+
+    /// Ensure root ports up to `index` exist.
+    fn ensure_root_ports(&mut self, index: usize) {
+        while self.root_ports.len() <= index {
+            let next = self.root_ports.len();
+            self.root_ports
+                .push(RootPort::new(next, ROOT_PORT_FIRST_BUS + next as u8));
+        }
+    }
+
+    /// Root-port index whose bus carries `bdf`, when `bdf` is on bus 0.
+    fn root_port_index_by_device(&self, device: u8) -> Option<usize> {
+        (device != 0 && device != 0x1f)
+            .then(|| {
+                self.root_ports
+                    .iter()
+                    .position(|port| port.device == device)
+            })
+            .flatten()
+    }
+
+    /// Find the declared slot port matching an endpoint BDF.
+    fn slot_port_index(&self, bdf: (u8, u8, u8)) -> Option<usize> {
+        let (bus, device, function) = bdf;
+        if bus == 0 || device != 0 || function > 7 {
+            return None;
+        }
+        let index = usize::from(bus.checked_sub(ROOT_PORT_FIRST_BUS)?);
+        if index >= MAX_ROOT_PORTS {
+            return None;
+        }
+        self.root_ports
+            .iter()
+            .position(|port| port.slot.as_ref().is_some_and(|slot| slot.bdf == bdf))
+    }
+
+    /// Declare a root-port hotplug slot with a fixed endpoint BDF.
+    ///
+    /// The root port is created if necessary. The slot starts absent and
+    /// powered off; `window` limits guest BAR assignment when present.
+    pub fn declare_slot(
+        &mut self,
+        bdf: (u8, u8, u8),
+        window: Option<(u64, u64)>,
+        guest_requests: bool,
+    ) -> OmniResult<()> {
+        let (bus, device, function) = bdf;
+        if bus == 0 || device != 0 || function > 7 {
+            return Err(OmniError::InvalidConfig(format!(
+                "invalid slot endpoint BDF {bus:02x}:{device:02x}.{function}"
+            )));
+        }
+        let index = usize::from(bus - ROOT_PORT_FIRST_BUS);
+        if index >= MAX_ROOT_PORTS {
+            return Err(OmniError::InvalidConfig(format!(
+                "slot bus {bus} exceeds {} root ports",
+                MAX_ROOT_PORTS
+            )));
+        }
+        if let Some(window) = window {
+            if window.1 == 0 {
+                return Err(OmniError::InvalidConfig(format!(
+                    "slot {bus:02x}:{device:02x}.{function} MMIO window is zero"
+                )));
+            }
+        }
+        self.ensure_root_ports(index);
+        self.root_ports[index].enable_slot(index, bdf, window, guest_requests)
+    }
+
+    /// Attach a function to a declared slot. Visibility is still gated by
+    /// presence and power.
+    pub fn bind_slot_function(
+        &mut self,
+        bdf: (u8, u8, u8),
+        device: Box<dyn PciFunction>,
+    ) -> OmniResult<()> {
+        if device.bdf() != bdf {
+            return Err(OmniError::InvalidConfig(format!(
+                "slot function BDF {:02x}:{:02x}.{} does not match slot BDF {:02x}:{:02x}.{}",
+                device.bdf().0,
+                device.bdf().1,
+                device.bdf().2,
+                bdf.0,
+                bdf.1,
+                bdf.2
+            )));
+        }
+        let Some(index) = self.slot_port_index(bdf) else {
+            return Err(OmniError::InvalidConfig(format!(
+                "no declared slot at {:02x}:{:02x}.{}",
+                bdf.0, bdf.1, bdf.2
+            )));
+        };
+        let port = &mut self.root_ports[index];
+        let target = port
+            .functions
+            .get_mut(usize::from(bdf.2))
+            .ok_or_else(|| OmniError::InvalidConfig("invalid slot function".into()))?;
+        if target.is_some() {
+            return Err(OmniError::InvalidConfig(format!(
+                "PCIe slot function {:02x}:{:02x}.{} is already occupied",
+                bdf.0, bdf.1, bdf.2
+            )));
+        }
+        *target = Some(device);
+        Ok(())
+    }
+
+    /// Detach a function from a declared slot before presence is removed.
+    pub fn detach_slot_function(&mut self, bdf: (u8, u8, u8)) -> OmniResult<()> {
+        let Some(index) = self.slot_port_index(bdf) else {
+            return Err(OmniError::InvalidConfig(format!(
+                "no declared slot at {:02x}:{:02x}.{}",
+                bdf.0, bdf.1, bdf.2
+            )));
+        };
+        let port = &mut self.root_ports[index];
+        let Some(slot) = port.functions.get_mut(usize::from(bdf.2)) else {
+            return Err(OmniError::InvalidConfig("invalid slot function".into()));
+        };
+        *slot = None;
+        Ok(())
+    }
+
+    /// Set physical presence of a declared slot.
+    pub fn set_slot_presence(&mut self, bdf: (u8, u8, u8), present: bool) -> OmniResult<()> {
+        let Some(index) = self.slot_port_index(bdf) else {
+            return Err(OmniError::InvalidConfig(format!(
+                "no declared slot at {:02x}:{:02x}.{}",
+                bdf.0, bdf.1, bdf.2
+            )));
+        };
+        {
+            let slot = self.root_ports[index].slot.as_mut().expect("slot port");
+            if slot.present != present {
+                slot.present = present;
+                slot.pdc = true;
+                if !present {
+                    slot.power_on = false;
+                    slot.dllsc = true;
+                }
+            }
+        }
+        self.refresh_slot_irq(index);
+        Ok(())
+    }
+
+    /// Set power of a declared slot. Power requires presence.
+    pub fn set_slot_power(&mut self, bdf: (u8, u8, u8), on: bool) -> OmniResult<()> {
+        let Some(index) = self.slot_port_index(bdf) else {
+            return Err(OmniError::InvalidConfig(format!(
+                "no declared slot at {:02x}:{:02x}.{}",
+                bdf.0, bdf.1, bdf.2
+            )));
+        };
+        {
+            let slot = self.root_ports[index].slot.as_mut().expect("slot port");
+            if on && !slot.present {
+                return Err(OmniError::InvalidConfig(format!(
+                    "slot {:02x}:{:02x}.{} is absent",
+                    bdf.0, bdf.1, bdf.2
+                )));
+            }
+            if slot.power_on != on {
+                slot.power_on = on;
+                slot.dllsc = true;
+            }
+        }
+        self.refresh_slot_irq(index);
+        Ok(())
+    }
+
+    /// Set attention indicator of a declared slot.
+    pub fn set_slot_attention(&mut self, bdf: (u8, u8, u8), asserted: bool) -> OmniResult<()> {
+        let Some(index) = self.slot_port_index(bdf) else {
+            return Err(OmniError::InvalidConfig(format!(
+                "no declared slot at {:02x}:{:02x}.{}",
+                bdf.0, bdf.1, bdf.2
+            )));
+        };
+        if let Some(slot) = self.root_ports[index].slot.as_mut() {
+            slot.attention = asserted;
+        }
+        Ok(())
+    }
+
+    /// Current state of a declared slot.
+    pub fn slot_state(&self, bdf: (u8, u8, u8)) -> Option<PciSlotState> {
+        let index = self.slot_port_index(bdf)?;
+        self.root_ports[index]
+            .slot
+            .as_ref()
+            .map(RootPortSlot::state)
+    }
+
+    /// Drain guest power/attention requests queued by Slot Control writes.
+    pub fn take_guest_slot_requests(&mut self) -> Vec<GuestSlotRequest> {
+        let mut requests = Vec::new();
+        for port in &mut self.root_ports {
+            if let Some(slot) = port.slot.as_mut() {
+                requests.append(&mut slot.requests);
+            }
+        }
+        requests
+    }
+
+    /// Install the sink used for root-port hotplug INTx lines.
+    pub fn set_root_port_irq_handler(&mut self, handler: Box<dyn FnMut(u8, bool) + Send>) {
+        self.slot_irq_handler = Some(handler);
+        for index in 0..self.root_ports.len() {
+            let level = self.slot_irq_level(index);
+            if level != self.slot_irq_levels[index] {
+                self.slot_irq_levels[index] = level;
+                let gsi = ROOT_PORT_GSI_BASE.wrapping_add(index as u8);
+                if let Some(handler) = self.slot_irq_handler.as_mut() {
+                    handler(gsi, level);
+                }
+            }
+        }
+    }
+
+    fn slot_irq_level(&self, index: usize) -> bool {
+        let Some(slot) = self
+            .root_ports
+            .get(index)
+            .and_then(|port| port.slot.as_ref())
+        else {
+            return false;
+        };
+        if slot.control & SLTCTL_HPIE == 0 {
+            return false;
+        }
+        (slot.pdc && slot.control & SLTCTL_PDCE != 0)
+            || (slot.dllsc && slot.control & SLTCTL_DLLSCE != 0)
+    }
+
+    fn refresh_slot_irq(&mut self, index: usize) {
+        let level = self.slot_irq_level(index);
+        if self.slot_irq_levels.get(index).copied() == Some(level) {
+            return;
+        }
+        self.slot_irq_levels[index] = level;
+        let gsi = ROOT_PORT_GSI_BASE.wrapping_add(index as u8);
+        if let Some(handler) = self.slot_irq_handler.as_mut() {
+            handler(gsi, level);
+        }
+    }
+
+    /// Intercept Slot Control/Status writes on a root-port slot.
+    fn write_slot_register(
+        &mut self,
+        index: usize,
+        register: usize,
+        size: usize,
+        value: u32,
+    ) -> bool {
+        let end = register.saturating_add(size);
+        let control_range = PCIE_SLTCTL..PCIE_SLTCTL + 2;
+        let status_range = PCIE_SLTSTA..PCIE_SLTSTA + 2;
+        if end <= control_range.start
+            || register >= status_range.end
+            || (end <= status_range.start && register >= control_range.end)
+        {
+            return false;
+        }
+        let mut changed_control = false;
+        let mut changed_status = false;
+        {
+            let Some(slot) = self.root_ports[index].slot.as_mut() else {
+                return false;
+            };
+            // Overlay the written bytes onto the current computed words.
+            let mut control = slot.control_word();
+            let mut status_written = 0u16;
+            for byte_index in 0..size.min(4) {
+                let position = register + byte_index;
+                let byte = ((value >> (8 * byte_index)) & 0xff) as u8;
+                if control_range.contains(&position) {
+                    let shift = (position - PCIE_SLTCTL) * 8;
+                    control = (control & !(0xffu16 << shift)) | (u16::from(byte) << shift);
+                    changed_control = true;
+                } else if status_range.contains(&position) {
+                    let shift = (position - PCIE_SLTSTA) * 8;
+                    status_written |= u16::from(byte) << shift;
+                    changed_status = true;
+                }
+            }
+            if changed_control {
+                let new_pcc = control & SLTCTL_PCC != 0;
+                let new_attention = control & SLTCTL_AIC == SLTCTL_ATTN_IND_ON;
+                slot.control = control & SLTCTL_ENABLE_MASK;
+                if slot.guest_requests {
+                    let desired_power_on = !new_pcc;
+                    if desired_power_on != slot.power_on {
+                        let action = if desired_power_on {
+                            GuestSlotAction::PowerOn
+                        } else {
+                            GuestSlotAction::PowerOff
+                        };
+                        let bdf = slot.bdf;
+                        slot.requests.push(GuestSlotRequest { bdf, action });
+                    }
+                    if new_attention != slot.attention {
+                        let bdf = slot.bdf;
+                        slot.requests.push(GuestSlotRequest {
+                            bdf,
+                            action: GuestSlotAction::Attention {
+                                asserted: new_attention,
+                            },
+                        });
+                    }
+                }
+            }
+            if changed_status {
+                if status_written & SLTSTA_PDC != 0 {
+                    slot.pdc = false;
+                }
+                if status_written & SLTSTA_DLLSC != 0 {
+                    slot.dllsc = false;
+                }
+            }
+        }
+        if changed_control || changed_status {
+            self.refresh_slot_irq(index);
+        }
+        true
+    }
+
+    /// Reject BAR assignments outside a slot's declared MMIO window.
+    fn enforce_slot_bar(&mut self, bdf: (u8, u8, u8)) {
+        let Some(index) = self.slot_port_index(bdf) else {
+            return;
+        };
+        let Some(window) = self.root_ports[index]
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.window)
+        else {
+            return;
+        };
+        let port = &mut self.root_ports[index];
+        let Some(function) = port
+            .functions
+            .get_mut(usize::from(bdf.2))
+            .and_then(Option::as_mut)
+        else {
+            return;
+        };
+        if let Some((base, size)) = function.bar0() {
+            if base != 0 {
+                let end = base.saturating_add(size);
+                let window_end = window.0.saturating_add(window.1);
+                if base < window.0 || end > window_end {
+                    function.config_write(0x10, 4, 0);
+                    function.config_write(0x14, 4, 0);
+                }
+            }
         }
     }
 
@@ -743,7 +1198,7 @@ impl PciHost {
         if let Some(port) = self
             .root_ports
             .iter()
-            .find(|port| port.functions[0].is_none())
+            .find(|port| port.functions[0].is_none() && port.slot.is_none())
         {
             return Some((port.secondary(), 0, 0));
         }
@@ -767,6 +1222,11 @@ impl PciHost {
         if device_number != 0 || function as usize >= port.functions.len() {
             return Err(OmniError::InvalidConfig(format!(
                 "invalid endpoint BDF {bus:02x}:{device_number:02x}.{function}"
+            )));
+        }
+        if port.slot.is_some() {
+            return Err(OmniError::InvalidConfig(format!(
+                "PCIe bus {bus} is a declared hotplug slot; use bind_slot_function"
             )));
         }
         if port.functions[function as usize].is_some() {
@@ -797,6 +1257,11 @@ impl PciHost {
             .root_ports
             .iter_mut()
             .find(|port| port.secondary() == bus && device == 0)?;
+        if let Some(slot) = &port.slot {
+            if !slot.present || !slot.power_on {
+                return None;
+            }
+        }
         port.functions
             .get_mut(function as usize)?
             .as_mut()
@@ -906,14 +1371,28 @@ impl PciHost {
                 value |= (*byte as u32) << (8 * index.min(3));
             }
             let mut handled = false;
-            if let Some(dev) = self.device(bdf) {
-                dev.config_write(register + offset, size, value);
-                handled = true;
+            if bdf.0 == 0 && bdf.2 == 0 {
+                if let Some(port_index) = self.root_port_index_by_device(bdf.1) {
+                    if self.root_ports[port_index].slot.is_some()
+                        && self.write_slot_register(port_index, register + offset, size, value)
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            if !handled {
+                if let Some(dev) = self.device(bdf) {
+                    dev.config_write(register + offset, size, value);
+                    handled = true;
+                }
             }
             if !handled {
                 if let Some((pf, index)) = self.sriov_vf(bdf) {
                     pf.sriov_vf_config_write(index, register + offset, size, value);
                 }
+            }
+            if bdf.0 != 0 {
+                self.enforce_slot_bar(bdf);
             }
             offset += size;
         }
@@ -991,15 +1470,27 @@ impl PciHost {
                         "  write {bus:02x}:{device:02x}.{function} reg={register:#x} value={value:#010x}"
                     );
                 }
-                if let Some(dev) = self.device((bus, device, function)) {
-                    dev.config_write(register + (port as usize - 0xcfc), data.len(), value);
-                } else if let Some((pf, index)) = self.sriov_vf((bus, device, function)) {
-                    pf.sriov_vf_config_write(
-                        index,
-                        register + (port as usize - 0xcfc),
-                        data.len(),
-                        value,
-                    );
+                let bdf = (bus, device, function);
+                let offset = register + (port as usize - 0xcfc);
+                let mut handled = false;
+                if bdf.0 == 0 && bdf.2 == 0 {
+                    if let Some(port_index) = self.root_port_index_by_device(bdf.1) {
+                        if self.root_ports[port_index].slot.is_some()
+                            && self.write_slot_register(port_index, offset, data.len(), value)
+                        {
+                            handled = true;
+                        }
+                    }
+                }
+                if !handled {
+                    if let Some(dev) = self.device(bdf) {
+                        dev.config_write(offset, data.len(), value);
+                    } else if let Some((pf, index)) = self.sriov_vf(bdf) {
+                        pf.sriov_vf_config_write(index, offset, data.len(), value);
+                    }
+                }
+                if bdf.0 != 0 {
+                    self.enforce_slot_bar(bdf);
                 }
             }
             return true;
@@ -1012,6 +1503,13 @@ impl PciHost {
             return true;
         }
         for port in &mut self.root_ports {
+            if port
+                .slot
+                .as_ref()
+                .is_some_and(|slot| !slot.present || !slot.power_on)
+            {
+                continue;
+            }
             for endpoint in port.functions.iter_mut().flatten() {
                 if let Some((base, size)) = endpoint.bar0() {
                     if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
@@ -1040,6 +1538,13 @@ impl PciHost {
             return true;
         }
         for port in &mut self.root_ports {
+            if port
+                .slot
+                .as_ref()
+                .is_some_and(|slot| !slot.present || !slot.power_on)
+            {
+                continue;
+            }
             for endpoint in port.functions.iter_mut().flatten() {
                 if let Some((base, size)) = endpoint.bar0() {
                     if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
@@ -1066,6 +1571,13 @@ impl PciHost {
     /// Poll every function for host-side receive data.
     pub fn poll_rx(&mut self) {
         for port in &mut self.root_ports {
+            if port
+                .slot
+                .as_ref()
+                .is_some_and(|slot| !slot.present || !slot.power_on)
+            {
+                continue;
+            }
             for endpoint in port.functions.iter_mut().flatten() {
                 endpoint.poll_rx();
             }
@@ -1122,10 +1634,86 @@ impl PciFunction for HostBridge {
 }
 
 /// A PCIe root port: a type-1 function with a PCIe capability.
+struct RootPortSlot {
+    bdf: (u8, u8, u8),
+    present: bool,
+    power_on: bool,
+    attention: bool,
+    window: Option<(u64, u64)>,
+    guest_requests: bool,
+    control: u16,
+    pdc: bool,
+    dllsc: bool,
+    requests: Vec<GuestSlotRequest>,
+}
+
+impl RootPortSlot {
+    fn new(bdf: (u8, u8, u8), window: Option<(u64, u64)>, guest_requests: bool) -> Self {
+        Self {
+            bdf,
+            present: false,
+            power_on: false,
+            attention: false,
+            window,
+            guest_requests,
+            control: 0,
+            pdc: false,
+            dllsc: false,
+            requests: Vec::new(),
+        }
+    }
+
+    fn control_word(&self) -> u16 {
+        let mut control = self.control;
+        if !self.power_on {
+            control |= SLTCTL_PCC;
+        }
+        let aic = if self.attention {
+            SLTCTL_ATTN_IND_ON
+        } else {
+            SLTCTL_AIC
+        };
+        control = (control & !SLTCTL_AIC) | aic;
+        let pic = if self.power_on {
+            SLTCTL_PWR_IND_ON
+        } else {
+            SLTCTL_PWR_IND_OFF
+        };
+        control = (control & !SLTCTL_PIC) | pic;
+        control
+    }
+
+    fn status_word(&self) -> u16 {
+        let mut status = 0;
+        if self.present {
+            status |= SLTSTA_PDS;
+        }
+        if self.pdc {
+            status |= SLTSTA_PDC;
+        }
+        if self.dllsc {
+            status |= SLTSTA_DLLSC;
+        }
+        status
+    }
+
+    fn state(&self) -> PciSlotState {
+        PciSlotState {
+            declared: true,
+            present: self.present,
+            power_on: self.power_on,
+            attention: self.attention,
+            window: self.window,
+            guest_requests: self.guest_requests,
+        }
+    }
+}
+
 struct RootPort {
     device: u8,
     config: BridgeConfig,
     functions: Vec<Option<Box<dyn PciFunction>>>,
+    slot: Option<RootPortSlot>,
 }
 
 impl RootPort {
@@ -1134,7 +1722,56 @@ impl RootPort {
             device: ROOT_PORT_DEVICES[index],
             config: BridgeConfig::new(index, secondary),
             functions: (0..8).map(|_| None).collect(),
+            slot: None,
         }
+    }
+
+    fn enable_slot(
+        &mut self,
+        index: usize,
+        bdf: (u8, u8, u8),
+        window: Option<(u64, u64)>,
+        guest_requests: bool,
+    ) -> OmniResult<()> {
+        if self.slot.is_some() {
+            return Err(OmniError::InvalidConfig(format!(
+                "root port {index} already has a hotplug slot"
+            )));
+        }
+        if self.functions.iter().any(Option::is_some) {
+            return Err(OmniError::InvalidConfig(format!(
+                "root port {index} already has an endpoint function"
+            )));
+        }
+        self.slot = Some(RootPortSlot::new(bdf, window, guest_requests));
+        let cap = SLTCAP_HOTPLUG_CAPABLE
+            | SLTCAP_HOTPLUG_SURPRISE
+            | SLTCAP_POWER_CONTROLLER
+            | SLTCAP_ATTN_IND
+            | SLTCAP_PWR_IND
+            | SLTCAP_NO_COMMAND_COMPLETED
+            | ((index as u32 + 1) << 19);
+        self.config.data[PCIE_SLTCAP..PCIE_SLTCAP + 4].copy_from_slice(&cap.to_le_bytes());
+        self.config.data[PCIE_SLTCAP + 4..PCIE_SLTCAP + 6].copy_from_slice(&0u16.to_le_bytes());
+        self.config.data[PCIE_SLTCAP + 6..PCIE_SLTCAP + 8].copy_from_slice(&0u16.to_le_bytes());
+        let devcap = u32::from_le_bytes([
+            self.config.data[PCIE_DEVCAP],
+            self.config.data[PCIE_DEVCAP + 1],
+            self.config.data[PCIE_DEVCAP + 2],
+            self.config.data[PCIE_DEVCAP + 3],
+        ]);
+        self.config.data[PCIE_DEVCAP..PCIE_DEVCAP + 4]
+            .copy_from_slice(&(devcap | PCIE_DEVCAP_SLOT_IMPLEMENTED).to_le_bytes());
+        Ok(())
+    }
+
+    fn config_bytes(&self) -> [u8; 256] {
+        let mut data = self.config.data;
+        if let Some(slot) = &self.slot {
+            data[PCIE_SLTCTL..PCIE_SLTCTL + 2].copy_from_slice(&slot.control_word().to_le_bytes());
+            data[PCIE_SLTSTA..PCIE_SLTSTA + 2].copy_from_slice(&slot.status_word().to_le_bytes());
+        }
+        data
     }
 
     fn secondary(&self) -> u8 {
@@ -1148,10 +1785,20 @@ impl PciFunction for RootPort {
     }
 
     fn config_read(&mut self, offset: usize, size: usize) -> u32 {
-        self.config.read(offset, size)
+        if self.slot.is_none() {
+            return self.config.read(offset, size);
+        }
+        let data = self.config_bytes();
+        let mut value = 0u32;
+        for index in 0..size.min(4) {
+            value |= u32::from(data.get(offset + index).copied().unwrap_or(0)) << (8 * index);
+        }
+        value
     }
 
     fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        // Slot Control/Status writes are intercepted by PciHost; keep the
+        // static config path for callers invoking the function directly.
         self.config.write(offset, size, value);
     }
 
@@ -1237,6 +1884,111 @@ impl BridgeConfig {
                 | 0x58..=0x59
                 | 0x5c..=0x5d
         )
+    }
+}
+
+/// ECAM (MMCONFIG) memory window backed by a shared [`PciHost`].
+pub struct PciEcamTarget {
+    /// Shared host bridge.
+    pub pci: std::sync::Arc<std::sync::Mutex<PciHost>>,
+    /// Window base address.
+    pub base: u64,
+    /// Window size.
+    pub size: u64,
+}
+
+fn mem_access_len(size: rhetsim_core::mem::MemAccessSize) -> OmniResult<usize> {
+    use rhetsim_core::mem::MemAccessSize;
+    match size {
+        MemAccessSize::U8 => Ok(1),
+        MemAccessSize::U16 => Ok(2),
+        MemAccessSize::U32 => Ok(4),
+        MemAccessSize::U64 => Ok(8),
+        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+    }
+}
+
+impl rhetsim_core::mem::MemTarget for PciEcamTarget {
+    fn target_id(&self) -> u32 {
+        0
+    }
+    fn base(&self) -> u64 {
+        self.base
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> OmniResult<u64> {
+        let len = mem_access_len(size)?;
+        let mut data = [0u8; 8];
+        let addr = self.base + offset;
+        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        if !pci.ecam_read(addr, &mut data[..len]) {
+            return Err(OmniError::AddressNotMapped(addr));
+        }
+        Ok(u64::from_le_bytes(data))
+    }
+    fn write(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+        value: u64,
+    ) -> OmniResult<()> {
+        let len = mem_access_len(size)?;
+        let bytes = value.to_le_bytes();
+        let addr = self.base + offset;
+        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        if !pci.ecam_write(addr, &bytes[..len]) {
+            return Err(OmniError::AddressNotMapped(addr));
+        }
+        Ok(())
+    }
+}
+
+/// PCI MMIO window that routes BAR accesses to attached functions.
+pub struct PciMmioTarget {
+    /// Shared host bridge.
+    pub pci: std::sync::Arc<std::sync::Mutex<PciHost>>,
+    /// Window base address.
+    pub base: u64,
+    /// Window size.
+    pub size: u64,
+}
+
+impl rhetsim_core::mem::MemTarget for PciMmioTarget {
+    fn target_id(&self) -> u32 {
+        0
+    }
+    fn base(&self) -> u64 {
+        self.base
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> OmniResult<u64> {
+        let len = mem_access_len(size)?;
+        let mut data = [0u8; 8];
+        let addr = self.base + offset;
+        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        if !pci.mmio_read(addr, &mut data[..len]) {
+            return Err(OmniError::AddressNotMapped(addr));
+        }
+        Ok(u64::from_le_bytes(data))
+    }
+    fn write(
+        &self,
+        offset: u64,
+        size: rhetsim_core::mem::MemAccessSize,
+        value: u64,
+    ) -> OmniResult<()> {
+        let len = mem_access_len(size)?;
+        let bytes = value.to_le_bytes();
+        let addr = self.base + offset;
+        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        if !pci.mmio_write(addr, &bytes[..len]) {
+            return Err(OmniError::AddressNotMapped(addr));
+        }
+        Ok(())
     }
 }
 
@@ -1556,5 +2308,119 @@ mod tests {
         let mut limit = [0u8; 2];
         assert!(host.ecam_read(root_port + 0x22, &mut limit));
         assert_eq!(limit, [0x02, 0x00]);
+    }
+    #[test]
+    fn declared_slot_exposes_native_hotplug_registers_and_gates_visibility() {
+        let mut host = PciHost::with_ecam_base(0x3000_0000);
+        let bdf = (1, 0, 0);
+        host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
+            .unwrap();
+        host.bind_slot_function(bdf, Box::new(TestEndpoint::new(bdf)))
+            .unwrap();
+        let root_port = 0x3000_0000 + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+        let endpoint = 0x3000_0000 + (1 << 20);
+
+        // Slot implemented + slot capability bits.
+        let mut data = [0u8; 4];
+        assert!(host.ecam_read(root_port + 0x44, &mut data));
+        assert_ne!(u32::from_le_bytes(data) & (1 << 8), 0);
+        assert!(host.ecam_read(root_port + 0x54, &mut data));
+        let sltcap = u32::from_le_bytes(data);
+        assert_ne!(sltcap & 0x40, 0, "hotplug capable");
+        assert_ne!(sltcap & 0x8, 0, "attention indicator");
+        assert_ne!(sltcap & 0x10, 0, "power indicator");
+        assert_ne!(sltcap & 0x40000, 0, "no command completed");
+
+        // Absent/powered off: endpoint config reads all ones.
+        assert!(host.ecam_read(endpoint, &mut data));
+        assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+        let slot = host.slot_state(bdf).unwrap();
+        assert!(!slot.present && !slot.power_on);
+
+        // Presence changes status and asserts INTx once the guest enables it.
+        let irq = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let irq_sink = std::sync::Arc::clone(&irq);
+        host.set_root_port_irq_handler(Box::new(move |gsi, level| {
+            irq_sink.lock().unwrap().push((gsi, level));
+        }));
+        let mut sltctl = [0u8; 2];
+        assert!(host.ecam_read(root_port + 0x58, &mut sltctl));
+        let enable = (u16::from_le_bytes(sltctl) | 0x0028 | 0x1000).to_le_bytes();
+        assert!(host.ecam_write(root_port + 0x58, &enable));
+        host.set_slot_presence(bdf, true).unwrap();
+        assert_eq!(
+            irq.lock().unwrap().last().copied(),
+            Some((ROOT_PORT_GSI_BASE, true)),
+            "hotplug interrupt asserted"
+        );
+        assert!(host.ecam_read(root_port + 0x5a, &mut sltctl));
+        let status = u16::from_le_bytes(sltctl);
+        assert_ne!(status & 0x40, 0, "presence detect state");
+        assert_ne!(status & 0x08, 0, "presence detect changed");
+
+        // Still gated while powered off.
+        assert!(host.ecam_read(endpoint, &mut data));
+        assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+        host.set_slot_power(bdf, true).unwrap();
+        assert!(host.ecam_read(endpoint, &mut data));
+        assert_eq!(u32::from_le_bytes(data), 0x5678_1234);
+
+        // BAR must fall inside the declared window.
+        assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+        assert!(host.ecam_read(endpoint + 0x10, &mut data));
+        assert_eq!(u32::from_le_bytes(data) & !0xf, 0);
+        assert!(host.ecam_write(endpoint + 0x10, &0x4000_1000u32.to_le_bytes()));
+        assert!(host.ecam_read(endpoint + 0x10, &mut data));
+        assert_eq!(u32::from_le_bytes(data) & !0xf, 0x4000_1000);
+
+        // Guest W1C clears change bits.
+        let clear = 0x0108u16.to_le_bytes();
+        assert!(host.ecam_write(root_port + 0x5a, &clear));
+        assert_eq!(
+            irq.lock().unwrap().last().copied(),
+            Some((ROOT_PORT_GSI_BASE, false)),
+            "hotplug interrupt deasserted after W1C"
+        );
+        assert!(host.ecam_read(root_port + 0x5a, &mut sltctl));
+        assert_eq!(u16::from_le_bytes(sltctl) & 0x08, 0);
+
+        // Power off hides config and MMIO again; detach + presence removes it.
+        host.set_slot_power(bdf, false).unwrap();
+        assert!(host.ecam_read(endpoint, &mut data));
+        assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+        host.detach_slot_function(bdf).unwrap();
+        host.set_slot_presence(bdf, false).unwrap();
+        assert!(!host.slot_state(bdf).unwrap().present);
+    }
+
+    #[test]
+    fn guest_slot_control_writes_are_mediated_requests() {
+        let mut host = PciHost::with_ecam_base(0x3000_0000);
+        let bdf = (1, 0, 0);
+        host.declare_slot(bdf, None, true).unwrap();
+        host.set_slot_presence(bdf, true).unwrap();
+        let root_port = 0x3000_0000 + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+        // Guest requests power on (PCC=0) after previously being off.
+        let control = 0x0028u16.to_le_bytes();
+        assert!(host.ecam_write(root_port + 0x58, &control));
+        let requests = host.take_guest_slot_requests();
+        assert!(requests
+            .iter()
+            .any(|request| request.bdf == bdf && request.action == GuestSlotAction::PowerOn));
+        assert!(!host.slot_state(bdf).unwrap().power_on);
+        // Platform applies it; then a guest power-off request is queued.
+        host.set_slot_power(bdf, true).unwrap();
+        let control = (0x0028u16 | 0x0400).to_le_bytes();
+        assert!(host.ecam_write(root_port + 0x58, &control));
+        let requests = host.take_guest_slot_requests();
+        assert!(requests
+            .iter()
+            .any(|request| request.action == GuestSlotAction::PowerOff));
+        // Guest requests disabled: write is ignored, no request queued.
+        let mut guest_off = PciHost::with_ecam_base(0x3000_0000);
+        guest_off.declare_slot(bdf, None, false).unwrap();
+        guest_off.set_slot_presence(bdf, true).unwrap();
+        assert!(guest_off.ecam_write(root_port + 0x58, &0u16.to_le_bytes()));
+        assert!(guest_off.take_guest_slot_requests().is_empty());
     }
 }

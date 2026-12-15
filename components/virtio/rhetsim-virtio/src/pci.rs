@@ -231,6 +231,22 @@ impl VirtioPci {
         self.reset_device();
     }
 
+    /// Reset device and guest-visible config state across a slot power cycle.
+    pub fn reset_slot(&mut self) {
+        self.reset_device();
+        self.config.reset_for_slot();
+        self.msix_table = [MsixEntry::default(); MSIX_TABLE_ENTRIES];
+        self.common = CommonCfg {
+            device_feature_select: 0,
+            driver_feature_select: 0,
+            driver_features: 0,
+            msix_config: VIRTIO_MSI_NO_VECTOR,
+            status: 0,
+            queue_select: 0,
+        };
+        self.isr = 0;
+    }
+
     /// Data-plane counters reported by the backend, if it exposes any.
     pub fn backend_stats(&self) -> Option<BackendStats> {
         self.backend.stats()

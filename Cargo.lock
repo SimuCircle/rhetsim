@@ -668,6 +668,7 @@ dependencies = [
  "rhetsim-mem-sram",
  "rhetsim-misc-composite-npu",
  "rhetsim-misc-hotplug-endpoint",
+ "rhetsim-misc-hotplug-virtio-pci",
  "rhetsim-misc-k230",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
@@ -773,6 +774,7 @@ dependencies = [
 name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-bus-pci",
  "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-profile",
@@ -1070,6 +1072,19 @@ name = "rhetsim-misc-hotplug-endpoint"
 version = "0.1.0"
 dependencies = [
  "rhetsim-component",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-misc-hotplug-virtio-pci"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-bus-pci",
+ "rhetsim-component",
+ "rhetsim-virtio",
+ "rhetsim-virtio-blk",
+ "rhetsim-virtio-net",
  "serde",
  "serde_json",
 ]

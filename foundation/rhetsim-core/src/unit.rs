@@ -256,6 +256,48 @@ impl UnitPowerState {
     }
 }
 
+/// Fixed resources of a manifest-declared hotplug slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotBinding {
+    /// Fixed BDF, when the slot is a PCIe slot.
+    pub bdf: Option<(u8, u8, u8)>,
+    /// Fixed INTx line, when declared.
+    pub intx: Option<u32>,
+    /// Fixed MMIO window, when declared.
+    pub window: Option<(u64, u64)>,
+    /// Whether guest-initiated power/attention requests are allowed.
+    pub guest_requests: bool,
+}
+
+/// Bus-specific resource hook for a container-owned slot child.
+///
+/// The `host` argument is a type-erased container resource host (for PCIe,
+/// the root complex's `PciHost`). The slot controller calls these hooks at
+/// transaction boundaries; implementations attach/detach stable resources
+/// and must leave the host unchanged on error.
+pub trait SlotEndpoint: Send {
+    /// Attach the child to the container resources.
+    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> OmniResult<()>;
+    /// Detach the child from the container resources before unrealize/drop.
+    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> OmniResult<()>;
+    /// Apply slot power to the attached resources.
+    fn set_power(
+        &mut self,
+        host: &mut dyn std::any::Any,
+        binding: &SlotBinding,
+        on: bool,
+    ) -> OmniResult<()>;
+    /// Apply the slot attention indicator state.
+    fn set_attention(
+        &mut self,
+        _host: &mut dyn std::any::Any,
+        _binding: &SlotBinding,
+        _asserted: bool,
+    ) -> OmniResult<()> {
+        Ok(())
+    }
+}
+
 /// 所有硬件实体的统一抽象
 /// Unit trait with lifecycle, bus and host-side views.
 pub trait Unit: Send + Sync {
@@ -294,6 +336,11 @@ pub trait Unit: Send + Sync {
     /// Final hot-unplug hook before the unit is dropped (default: no-op).
     fn shutdown(&mut self) -> OmniResult<()> {
         Ok(())
+    }
+
+    /// Bus-specific slot resource hook (default: none).
+    fn slot_endpoint(&mut self) -> Option<&mut dyn SlotEndpoint> {
+        None
     }
 
     /// 上一次运行是否由 guest 请求复位（而不是关机/停止）。

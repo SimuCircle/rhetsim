@@ -11,6 +11,7 @@ rhetsim-mem-dram = { workspace = true }
 rhetsim-mem-sram = { workspace = true }
 rhetsim-misc-composite-npu = { workspace = true }
 rhetsim-misc-hotplug-endpoint = { path = "../../components/misc/rhetsim-misc-hotplug-endpoint" }
+rhetsim-misc-hotplug-virtio-pci = { path = "../../components/misc/rhetsim-misc-hotplug-virtio-pci" }
 rhetsim-accel-npu = { workspace = true }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-perf-kpu = { workspace = true }

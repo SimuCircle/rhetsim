@@ -58,6 +58,7 @@ pub mod prelude {
         TimelineSummary, VirtualClock,
     };
     pub use crate::unit::{
-        BootSide, BootStep, QuiesceStatus, RealizeCtx, Unit, UnitCaps, UnitId, UnitPowerState,
+        BootSide, BootStep, QuiesceStatus, RealizeCtx, SlotBinding, SlotEndpoint, Unit, UnitCaps,
+        UnitId, UnitPowerState,
     };
 }

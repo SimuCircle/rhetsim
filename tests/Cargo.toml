@@ -88,6 +88,10 @@ name = "cli-slots"
 path = "cli/slots.rs"
 
 [[test]]
+name = "cli-hotplug"
+path = "cli/hotplug.rs"
+
+[[test]]
 name = "cli-interop"
 path = "cli/interop.rs"
 

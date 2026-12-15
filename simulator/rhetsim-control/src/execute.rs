@@ -9,13 +9,16 @@ use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::request::ManifestSource;
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
+use rhetsim_bus_pci::{PciEcamTarget, PciHost, PciMmioTarget};
 use rhetsim_component::{
     Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
     ScopeId,
 };
 use rhetsim_core::bus::irq_bus::IrqRouter;
+use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -27,7 +30,7 @@ use rhetsim_manifest::{
     ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer, SlotTemplateDesc,
 };
 use rhetsim_runtime::Scheduler;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
@@ -55,6 +58,8 @@ pub struct BuiltPlatform {
     pub platform: Platform,
     /// Container-owned hotplug slots, when the manifest declares any.
     pub hotplug: Option<HotplugController>,
+    /// Shared PCI host backing domain-bound slots, when declared.
+    pub hotplug_host: Option<Arc<Mutex<PciHost>>>,
     /// Executable units, keyed by id and kind.
     pub exec_units: Vec<(String, String, UnitArc)>,
     /// Execution scopes in id order.
@@ -237,10 +242,11 @@ pub fn build_platform(
     }
 
     let scopes: Vec<BuiltScope> = scopes.into_values().collect();
-    let hotplug = build_hotplug(&platform, &catalog, manifest_dir)?;
+    let (hotplug, hotplug_host) = build_hotplug(&platform, &catalog, manifest_dir)?;
     Ok(BuiltPlatform {
         platform,
         hotplug,
+        hotplug_host,
         exec_units,
         scopes,
         checker,
@@ -249,14 +255,31 @@ pub fn build_platform(
     })
 }
 
+type HotplugParts = (Option<HotplugController>, Option<Arc<Mutex<PciHost>>>);
+
+const SLOT_PCI_ECAM_BASE: u64 = 0x3000_0000;
+const SLOT_PCI_ECAM_SIZE: u64 = 0x0100_0000;
+const SLOT_PCI_MMIO_BASE: u64 = 0x4000_0000;
+const SLOT_PCI_MMIO_SIZE: u64 = 0x4000_0000;
+
+fn slot_domain_path(platform: &Platform, name: &str) -> Option<String> {
+    platform
+        .domains
+        .iter()
+        .find(|domain| {
+            domain.path.as_str() == name || domain.path.as_str().rsplit('.').next() == Some(name)
+        })
+        .map(|domain| domain.path.as_str().to_string())
+}
+
 fn build_hotplug(
     platform: &Platform,
     catalog: &Arc<ComponentCatalog>,
     manifest_dir: &Path,
-) -> Result<Option<HotplugController>, String> {
+) -> Result<HotplugParts, String> {
     let expanded = &platform.expanded;
     if expanded.slots.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
     let templates: BTreeMap<String, SlotTemplateDesc> = expanded
         .slot_templates
@@ -271,7 +294,103 @@ fn build_hotplug(
             kind: template.kind.clone(),
         })
         .collect();
+
+    let bound = expanded.slots.iter().any(|slot| slot.domain.is_some());
+    let host = if bound {
+        Some(Arc::new(Mutex::new(PciHost::with_ecam_base(
+            SLOT_PCI_ECAM_BASE,
+        ))))
+    } else {
+        None
+    };
+    let mut slot_buses: BTreeMap<String, Arc<MemBus>> = BTreeMap::new();
+    let mut mapped_domains: BTreeSet<String> = BTreeSet::new();
+    if let Some(host) = &host {
+        let mut pci = host
+            .lock()
+            .map_err(|_| "hotplug PCI host lock poisoned".to_string())?;
+        for slot in &expanded.slots {
+            let Some(domain_name) = &slot.domain else {
+                continue;
+            };
+            let Some(domain_path) = slot_domain_path(platform, domain_name) else {
+                return Err(format!(
+                    "slot '{}' references unknown domain '{domain_name}'",
+                    slot.id
+                ));
+            };
+            let domain = platform
+                .domains
+                .iter()
+                .find(|domain| domain.path.as_str() == domain_path)
+                .ok_or_else(|| format!("slot '{}' domain disappeared", slot.id))?;
+            if domain.buses.mem_buses.len() != 1 {
+                return Err(format!(
+                    "slot '{}' domain '{}' must declare exactly one memory bus (found {})",
+                    slot.id,
+                    domain_path,
+                    domain.buses.mem_buses.len()
+                ));
+            }
+            let bus = domain
+                .buses
+                .mem_buses
+                .values()
+                .next()
+                .cloned()
+                .expect("one memory bus");
+            slot_buses.insert(slot.id.clone(), Arc::clone(&bus));
+            let Some(bdf) = slot.bdf else {
+                return Err(format!(
+                    "slot '{}' declares domain '{}' but no fixed BDF",
+                    slot.id, domain_name
+                ));
+            };
+            pci.declare_slot(
+                (bdf.bus, bdf.device, bdf.function),
+                slot.window.map(|window| (window.base, window.size)),
+                slot.guest_requests,
+            )
+            .map_err(|error| format!("slot '{}': {error}", slot.id))?;
+            if mapped_domains.insert(domain_path.clone()) {
+                bus.map_dynamic(
+                    Arc::new(PciEcamTarget {
+                        pci: Arc::clone(host),
+                        base: SLOT_PCI_ECAM_BASE,
+                        size: SLOT_PCI_ECAM_SIZE,
+                    }),
+                    SLOT_PCI_ECAM_BASE,
+                    MemAttrs::rw(),
+                    None,
+                )
+                .map_err(|error| {
+                    format!(
+                        "slot '{}' domain '{}': cannot map PCIe ECAM: {error}",
+                        slot.id, domain_path
+                    )
+                })?;
+                bus.map_dynamic(
+                    Arc::new(PciMmioTarget {
+                        pci: Arc::clone(host),
+                        base: SLOT_PCI_MMIO_BASE,
+                        size: SLOT_PCI_MMIO_SIZE,
+                    }),
+                    SLOT_PCI_MMIO_BASE,
+                    MemAttrs::rw(),
+                    None,
+                )
+                .map_err(|error| {
+                    format!(
+                        "slot '{}' domain '{}': cannot map PCIe MMIO: {error}",
+                        slot.id, domain_path
+                    )
+                })?;
+            }
+        }
+    }
+
     let template_configs = Arc::new(templates);
+    let slot_buses = Arc::new(slot_buses);
     let catalog = Arc::clone(catalog);
     let manifest_dir = manifest_dir.to_path_buf();
     let factory: SlotChildFactory = Box::new(move |slot, template_ref| {
@@ -296,7 +415,7 @@ fn build_hotplug(
             ));
         };
         let id = UnitId::new(slot.id.clone());
-        let domain = DomainPath::root();
+        let domain = DomainPath::new(slot.domain.clone().unwrap_or_else(|| "root".to_string()));
         let ctx = ComponentBuildCtx {
             id: &id,
             domain: &domain,
@@ -306,7 +425,7 @@ fn build_hotplug(
             timing: template.timing,
             fidelity: level,
             manifest_dir: &manifest_dir,
-            mem_bus: None,
+            mem_bus: slot_buses.get(&slot.id).cloned(),
             function_reset: None,
             clock: Some(Clock::manual()),
             timeline: None,
@@ -318,12 +437,23 @@ fn build_hotplug(
         HotplugController::new(expanded.slots.clone(), template_specs, factory, 4)?;
     let mut irq_router = IrqRouter::new();
     let registry = UnitRegistry::new();
+    let mut host_guard = match &host {
+        Some(host) => Some(
+            host.lock()
+                .map_err(|_| "hotplug PCI host lock poisoned".to_string())?,
+        ),
+        None => None,
+    };
     let mut env = SlotRealizeEnv {
         irq_router: &mut irq_router,
         registry: &registry,
+        host: host_guard
+            .as_deref_mut()
+            .map(|guard| guard as &mut dyn std::any::Any),
     };
     controller.initialize(&mut env)?;
-    Ok(Some(controller))
+    drop(host_guard);
+    Ok((Some(controller), host))
 }
 
 /// Options for the scheduler/run loop.
@@ -508,16 +638,52 @@ impl SessionRuntime for SchedulerRuntime {
     }
 
     fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
-        let Some(controller) = self.built.hotplug.as_mut() else {
+        let BuiltPlatform {
+            hotplug,
+            hotplug_host,
+            ..
+        } = &mut self.built;
+        let Some(controller) = hotplug.as_mut() else {
             return Vec::new();
         };
+        let mut host_guard = hotplug_host.as_ref().map(|host| match host.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        });
         let mut irq_router = IrqRouter::new();
         let registry = UnitRegistry::new();
-        let mut env = SlotRealizeEnv {
-            irq_router: &mut irq_router,
-            registry: &registry,
+        let completions = {
+            let mut env = SlotRealizeEnv {
+                irq_router: &mut irq_router,
+                registry: &registry,
+                host: host_guard
+                    .as_deref_mut()
+                    .map(|guard| guard as &mut dyn std::any::Any),
+            };
+            controller.step(&mut env)
         };
-        controller.step(&mut env)
+        // Mediated guest Slot Control writes become ordinary queued slot
+        // actions; they are accepted or denied by the controller policy.
+        if let Some(host) = host_guard.as_deref_mut() {
+            for request in host.take_guest_slot_requests() {
+                let Some(slot) = controller.slot_for_bdf(request.bdf).map(str::to_string) else {
+                    continue;
+                };
+                let action = match request.action {
+                    rhetsim_bus_pci::GuestSlotAction::PowerOn => {
+                        rhetsim_hotplug::SlotAction::PowerOn
+                    }
+                    rhetsim_bus_pci::GuestSlotAction::PowerOff => {
+                        rhetsim_hotplug::SlotAction::PowerOff
+                    }
+                    rhetsim_bus_pci::GuestSlotAction::Attention { asserted } => {
+                        rhetsim_hotplug::SlotAction::Attention { asserted }
+                    }
+                };
+                let _ = controller.submit_guest(&slot, action);
+            }
+        }
+        completions
     }
 
     fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {

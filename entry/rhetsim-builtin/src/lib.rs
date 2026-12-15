@@ -24,6 +24,7 @@ pub use rhetsim_mem_gddr;
 pub use rhetsim_mem_sram;
 pub use rhetsim_misc_composite_npu;
 pub use rhetsim_misc_hotplug_endpoint;
+pub use rhetsim_misc_hotplug_virtio_pci;
 pub use rhetsim_misc_k230;
 pub use rhetsim_perf_ai2d;
 pub use rhetsim_perf_kpu;

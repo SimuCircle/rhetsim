@@ -195,6 +195,7 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
         slots: vec![SlotSpec {
             id: "slot0".to_string(),
             template: "endpoint".to_string(),
+            domain: None,
             bdf: Some(SlotBdf {
                 bus: 0,
                 device: 0,
@@ -235,4 +236,38 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
         .validate_expanded_with_catalog(&manual, &catalog)
         .expect("validate");
     assert!(report.is_ok(), "{:?}", report.errors);
+}
+
+#[test]
+fn validates_slot_domain_reference() {
+    let valid = format!(
+        "{}[[units]]\nid = \"dram0\"\nkind = \"rhetsim-mem-dram\"\n[units.config]\nbase = 2147483648\nsize = 1048576\n\n[[buses]]\nkind = \"mem\"\nid = \"sys-bus\"\ninitiators = []\n[[buses.targets]]\nunit = \"dram0\"\nbase = 2147483648\n",
+        BASE.replace(
+            "template = \"endpoint\"",
+            "template = \"endpoint\"\ndomain = \"root\"",
+        )
+    );
+    let valid = valid.as_str();
+    let manifest = load_from_str(valid).expect("manifest");
+    let report = Validator::new()
+        .validate_expanded(&Expander::new().expand(&manifest).expect("expand"))
+        .expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+
+    let invalid = BASE.replace(
+        "template = \"endpoint\"",
+        "template = \"endpoint\"\ndomain = \"missing\"",
+    );
+    let manifest = load_from_str(&invalid).expect("manifest");
+    let report = Validator::new()
+        .validate_expanded(&Expander::new().expand(&manifest).expect("expand"))
+        .expect("validate");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("references unknown domain 'missing'")),
+        "{:?}",
+        report.errors
+    );
 }

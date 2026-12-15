@@ -234,6 +234,33 @@ impl Validator {
             .map(|template| template.id.clone())
             .collect();
         self.check_slots(&manifest.slots, &template_ids, &mut report);
+        for slot in &manifest.slots {
+            let Some(domain) = slot.domain.as_deref() else {
+                continue;
+            };
+            let plan = plans
+                .iter()
+                .find(|plan| plan.path.as_str() == domain || plan.domain.id.as_str() == domain);
+            let Some(plan) = plan else {
+                report.errors.push(format!(
+                    "slot '{}' references unknown domain '{domain}'",
+                    slot.id
+                ));
+                continue;
+            };
+            let mem_buses = plan
+                .domain
+                .buses
+                .iter()
+                .filter(|bus| matches!(bus, BusDesc::Mem { .. }))
+                .count();
+            if mem_buses != 1 {
+                report.errors.push(format!(
+                    "slot '{}' domain '{}' must declare exactly one memory bus (found {mem_buses})",
+                    slot.id, domain
+                ));
+            }
+        }
 
         Ok(report)
     }
