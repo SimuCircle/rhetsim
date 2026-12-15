@@ -37,8 +37,8 @@ rhetsim/
 - **components**：IP / 设备模型。
 - **entry**：入口/组合根，负责 argv、Request、链接具体组件。
 - **tests**：集成测试与 fixtures；L0 unit 内联在各自 crate 的 `src`。
-- **tools**：维护/调试工具（`rhetsim-dbg`）与测试/CI 前端
-  （`rhetsim-test`）。
+- **tools**：测试/CI 前端（`rhetsim-test`）与保留的交互调试接口
+  （`rhetsim-dbg`，目前只有帮助输出与 `DebugSession` 基础能力）。
 - **platforms**：声明式 TOML 数据，不是 Rust crate。
 
 ## 2. 依赖规则
@@ -98,7 +98,7 @@ simulator/
 ├── rhetsim-dtb/                  # DTB builder
 ├── rhetsim-control/              # Request/MachineProvider/execute/Session
 ├── rhetsim-ip/                   # 本地 IP 包、库与 conformance 门禁
-└── rhetsim-qemu-adapter/         # QEMU command-line + QMP 兼容层
+└── rhetsim-qemu-adapter/         # QMP 消息类型（本地 unix 前端在 entry）
 ```
 
 ### 4.1 manifest / realizer
@@ -149,8 +149,11 @@ simulator/
 
 ### 4.7 qemu-adapter
 
-- `rhetsim-qemu-adapter`：QEMU command-line 解析与 QMP 兼容层。
-- 依赖 manifest/foundation；entry 用 CLI 部分，control/monitor 接 QMP；
+- `rhetsim-qemu-adapter`：QMP 兼容层的线协议消息类型（`qmp::types`）。
+- 不承载 QEMU CLI 解析或 QMP 服务端；本地 unix-socket QMP 前端在
+  `entry/rhetsim-cli/src/qmp_monitor.rs`，把请求映射到 control 的
+  Session/typed commands。
+- 仅依赖序列化库（`serde`/`serde_json`），不依赖 simulator 内其他 crate；
   **不反向依赖 entry**，避免循环。
 
 ### 4.8 不建的 crate
@@ -167,13 +170,13 @@ manifest ──→ realizer*        (* future)
   dtb         control ← runtime
    ↑            ↑     ← hotplug / ip
    └────────────┘
-qemu-adapter ──→ control
 ```
 
 - runtime / hotplug 只依赖 foundation；
 - dtb 依赖 manifest + fdt + cpu-profile；
 - control 是唯一编排层；
-- qemu-adapter 依赖 control，不反向。
+- qemu-adapter 只提供 QMP 线协议类型，不参与 simulator 内部依赖；
+  entry 的 QMP 前端通过 control Session 接入控制面。
 
 ## 5. components
 
@@ -213,7 +216,8 @@ entry/
   不依赖具体组件。
 - 未来 monitor/GDB 前端也放 entry。
 - `tools/rhetsim-test` 是测试/CI 前端，共享 `rhetsim-control` 与
-  frontend 库；`tools/rhetsim-dbg` 是交互调试客户端。
+  frontend 库；`tools/rhetsim-dbg` 是保留的交互调试客户端接口，当前只输出
+  帮助并包含 `DebugSession` 基础能力，尚未接入 QMP/运行会话。
 
 ## 7. tests
 
@@ -258,7 +262,7 @@ tests/
 
 - `rhetsim-realizer` 的抽取时机与边界；
 - `rhetsim-cpu-profile` 的 `platforms/` TOML override（future）；
-- `rhetsim-qemu-adapter` 的 QMP 是否以后并进 `rhetsim-control`；
+- QMP 兼容子集扩展（slot/`device_add`/`device_del`）；
 - `rhetsim-cpu-aarch64` 独立组件的时间点；
 - timing / CPI / cache coherence 模型的落点。
 

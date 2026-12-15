@@ -100,8 +100,8 @@ state=running  sim_time=...  domains=...
 ### 2.5 测试/CI 路径：`rhetsim-test`
 
 - 独立于 `rhetsim-cli` 的测试/CI 前端，二进制 `rhetsim-test`；与
-  `rhetsim-cli`（用户）、`rhetsim-dbg`（交互调试）并列。不进 SDK release
-  资产。
+  `rhetsim-cli`（用户）、`rhetsim-dbg`（保留的交互调试接口）并列。不进
+  SDK release 资产。
 - **不是测试端口**：它复用 `rhetsim-control` 的
   Request/MachineProvider/Session/execute，与 `rhetsim-cli` 共享同一套
   执行内核；不复制 manifest/boot/run 路径。
@@ -184,7 +184,8 @@ rhetsim-test run ./manifest.toml --batch \
   seed/mttcg/no-jit/log/trace、`--print-*`/`--list-*`、help/version/
   list-machines。
 - 边界：测试 fixture/断言/conformance 仍在 `tests/`、`tests/fixtures/`、
-  `rhetsim-component-test`；`tools/rhetsim-dbg` 做交互调试客户端；
+  `rhetsim-component-test`；`tools/rhetsim-dbg` 当前是保留的交互调试接口
+  （仅帮助输出与 `DebugSession` 基础能力，未接入运行会话）；
   `rhetsim-test` 只做测试/CI 前端。
 
 ## 4. 非目标

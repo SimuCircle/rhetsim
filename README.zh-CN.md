@@ -16,7 +16,7 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 - **声明式平台描述** — 用 JSON/TOML Manifest 文件定义完整硬件拓扑，替换组件无需修改代码
 - **可插拔执行后端** — 当前提供 Functional 解释器、Cranelift JIT、可选 MTTCG 与 KVM 加速；Timing/RTL 协仿真接口在路线图中
 - **八种总线类型** — Memory、IRQ、PCIe、Sync、Data、Reset、Power、Interconnect 总线均为一等公民
-- **QEMU 风格接口** — 兼容 QEMU 命令行，并提供最小 QMP 生命周期服务；尚不能直接替换 libvirt/virt-manager
+- **QEMU 风格接口** — 兼容 QEMU 命令行，并提供最小本地 QMP 兼容前端；尚不能直接替换 libvirt/virt-manager
 - **开放可扩展** — 组件 crate 自注册，新增硬件模型无需改动框架核心
 
 ## 当前状态
@@ -361,7 +361,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
 │   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
-│   └── rhetsim-qemu-adapter/ # QEMU CLI 解析器与 QMP Server
+│   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 rhetsim-cli）
 ├── components/              # 硬件组件库
 │   ├── cpu/                 # ARM、RISC-V、x86 KVM
 │   ├── intc/                # GICv3、PLIC、CLINT
@@ -378,7 +378,7 @@ rhetsim/
 ├── tests/                   # 集成测试与 fixtures（rhetsim-tests）
 ├── platforms/               # 参考机器（embedded/server/hetero）
 ├── templates/               # 组件与插件作者模板
-├── tools/                   # 调试/测试前端（rhetsim-dbg、rhetsim-test）
+├── tools/                   # 测试前端与保留的调试接口（rhetsim-dbg、rhetsim-test）
 └── docs/                    # 技术文档
 ```
 

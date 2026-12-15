@@ -169,7 +169,8 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - 事件映射：`STOP`/`RESUME`/`SHUTDOWN`/`POWERDOWN`/`RESET`/
   `DEVICE_DELETED` 等，来源是同一个 `SessionEvent`。
 - QMP 客户端按 dev audience 处理。
-- v1 不接线，保留 `rhetsim-qemu-adapter`；v2/v3 再开 `--qmp`。
+- 已接入为本地 unix-socket 前端（`--qmp unix:<path>`），复用
+  `rhetsim-qemu-adapter` 的消息类型；不提供 TCP/远程服务。
 
 ## 12. 产品 run dir（CP-RD1）
 

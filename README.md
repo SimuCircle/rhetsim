@@ -16,7 +16,7 @@ RhetSim is an open-source heterogeneous hardware simulation framework written in
 - **Declarative platform description** — Define complete hardware topologies in JSON/TOML Manifest files; no code changes required to swap components
 - **Pluggable execution backends** — Functional interpreter, Cranelift JIT, opt-in MTTCG and KVM acceleration today; Timing and RTL co-simulation interfaces are on the roadmap
 - **Eight bus types** — Memory, IRQ, PCIe, Sync, Data, Reset, Power, and Interconnect buses as first-class citizens
-- **QEMU-style interface** — QEMU-compatible command line plus a minimal QMP lifecycle server; not yet a drop-in libvirt/virt-manager replacement
+- **QEMU-style interface** — QEMU-compatible command line plus a minimal local QMP compatibility frontend; not yet a drop-in libvirt/virt-manager replacement
 - **Open and extensible** — Component crates self-register; adding a new hardware model requires no changes to the framework core
 
 ## Current status
@@ -378,7 +378,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # local IP packages, library and conformance gate
 │   ├── rhetsim-dtb/         # DTB builder from platform manifests
-│   └── rhetsim-qemu-adapter/ # QEMU CLI parser and QMP server
+│   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in rhetsim-cli)
 ├── components/              # Hardware component library
 │   ├── cpu/                 # ARM, RISC-V, x86 KVM
 │   ├── intc/                # GICv3, PLIC, CLINT
@@ -395,7 +395,7 @@ rhetsim/
 ├── tests/                   # Integration tests and fixtures (rhetsim-tests)
 ├── platforms/               # Reference machines (embedded/server/hetero)
 ├── templates/               # component and plugin author templates
-├── tools/                   # Maintainer/debug and test front-ends (rhetsim-dbg, rhetsim-test)
+├── tools/                   # Test front-end and reserved debug surface (rhetsim-dbg, rhetsim-test)
 └── docs/                    # Technical documentation
 ```
 
