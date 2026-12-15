@@ -31,7 +31,7 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 - **x86-64** — KVM 后端可启动 Linux bzImage 或扁平负载，带 ACPI、PCIe root
   complex 与现代 virtio-pci（blk、net、console、rng）、MSI-X/INTx、
   raw/qcow2 磁盘和 socket/TAP 网络。
-- **异构 SoC** — PCIe endpoint（`1b36:5256`）内嵌 4-hart RISC-V SoC，可运行
+- **异构 SoC** — PCIe endpoint（`1af4:5256`）内嵌 4-hart RISC-V SoC，可运行
   自带 OpenSBI/Linux，并通过内层 Linux 数据面提供 virtio-blk。virtio-iommu +
   ACPI VIOT 提供 IOVA 翻译，宿主 Linux 可通过 vDPA（`vp_vdpa` +
   `virtio_vdpa`）驱动该 function。内层 UART 接受宿主键盘输入。
@@ -223,7 +223,7 @@ manifest。
 **异构 RISC-V PCIe endpoint**
 
 x86 KVM 机器可以挂载一个内嵌 4-hart RISC-V SoC 的 PCIe endpoint
-（`1b36:5256`）。准备好内层 OS bundle 后，endpoint 内会启动
+（`1af4:5256`）。准备好内层 OS bundle 后，endpoint 内会启动
 OpenSBI/Linux，并把 virtio-blk function 暴露给外层 x86 Linux：
 
 ```bash

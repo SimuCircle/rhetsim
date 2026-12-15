@@ -8,7 +8,7 @@
  * in components/accel/rhetsim-accel-riscv-soc/build.rs.
  *
  * The M1-M3 interface is frozen:
- *   - PCI IDs 1b36:5256 and BAR0 layout;
+ *   - PCI IDs 1af4:5256 and BAR0 layout;
  *   - shared window at BAR + 0x1000 (0xff000 bytes);
  *   - request/completion rings at window offsets 0x40/0x240;
  *   - HETERO_SUBMIT nr 1 and its 48-byte request.

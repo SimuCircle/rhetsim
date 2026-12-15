@@ -8,7 +8,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)](./Cargo.toml)
 [![CI](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml)
 
-RHetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
+RhetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
 
 ## Features
 
@@ -32,7 +32,7 @@ The `dev` line is exercised end to end by
 - **x86-64** — The KVM backend boots a Linux bzImage or flat payload with ACPI,
   a PCIe root complex and modern virtio-pci (blk, net, console, rng), MSI-X/INTx,
   raw/qcow2 disks and socket/TAP networking.
-- **Heterogeneous SoC** — A PCIe endpoint (`1b36:5256`) embeds a 4-hart RISC-V
+- **Heterogeneous SoC** — A PCIe endpoint (`1af4:5256`) embeds a 4-hart RISC-V
   SoC that can boot its own OpenSBI/Linux and serve virtio-blk through an inner
   Linux dataplane. virtio-iommu + ACPI VIOT provide IOVA translation, and host
   Linux can drive the function through the vDPA subsystem (`vp_vdpa` +
@@ -234,7 +234,7 @@ board and `soc/` directory. Generate a flat manifest from a machine with
 
 **Heterogeneous RISC-V PCIe endpoint**
 
-The x86 KVM machine can attach a PCIe endpoint (`1b36:5256`) containing a
+The x86 KVM machine can attach a PCIe endpoint (`1af4:5256`) containing a
 4-hart RISC-V SoC. With a prepared inner OS bundle it boots OpenSBI/Linux
 inside the endpoint and exposes a virtio-blk function to the outer x86 Linux:
 

@@ -304,7 +304,7 @@ unavailable.
 
 ## Heterogeneous RISC-V SoC endpoint
 
-Quick mode can attach the accelerator-class PCIe endpoint (`1b36:5256`) to the
+Quick mode can attach the accelerator-class PCIe endpoint (`1af4:5256`) to the
 x86 KVM machine. The endpoint contains a 4-hart RISC-V SoC; `--riscv-soc` alone
 exposes its bare-metal job interface and loads the platform firmware image
 (`--riscv-soc-firmware` or `RHETSIM_RISCV_SOC_FIRMWARE`), while `--inner-os

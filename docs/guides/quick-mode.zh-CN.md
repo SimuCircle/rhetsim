@@ -277,7 +277,7 @@ v2/v3 镜像（含压缩 cluster）必须未加密且不依赖 backing file。�
 
 ## 异构 RISC-V SoC endpoint
 
-快速模式可以把加速器类 PCIe endpoint（`1b36:5256`）挂到 x86 KVM 机器上。
+快速模式可以把加速器类 PCIe endpoint（`1af4:5256`）挂到 x86 KVM 机器上。
 endpoint 内含 4-hart RISC-V SoC；只给 `--riscv-soc` 时暴露裸机作业接口并从
 `--riscv-soc-firmware` 或 `RHETSIM_RISCV_SOC_FIRMWARE` 加载平台固件镜像，
 `--inner-os <dir>` 则会从包含 `fw_jump.bin`、`Image`、`inner.dtb` 和
