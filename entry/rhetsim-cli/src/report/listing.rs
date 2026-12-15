@@ -194,6 +194,37 @@ pub(crate) fn print_boundaries(
         if boundary.fabric.is_some() {
             details.push("fabric".to_string());
         }
+        if let Some(external) = &boundary.external {
+            details.push(format!(
+                "external(adapter={},windows={})",
+                external.adapter,
+                external.windows.len()
+            ));
+        }
+        if let Some(cxl) = &boundary.cxl {
+            let mut protocols = Vec::new();
+            if cxl.io {
+                protocols.push("io");
+            }
+            if cxl.mem {
+                protocols.push("mem");
+            }
+            if cxl.cache {
+                protocols.push("cache");
+            }
+            details.push(format!(
+                "cxl(protocols={},hdm={})",
+                protocols.join("+"),
+                cxl.hdm.len()
+            ));
+        }
+        if let Some(chiplet) = &boundary.chiplet {
+            details.push(format!(
+                "chiplet(protocol={},links={})",
+                chiplet.protocol,
+                chiplet.links.len()
+            ));
+        }
         let declarative = if boundary.declarative {
             "  declarative=true"
         } else {
@@ -218,6 +249,9 @@ pub(crate) fn print_boundaries(
                 | rhetsim_component::BoundaryKind::TranslationDomain
                 | rhetsim_component::BoundaryKind::IrqDomain
                 | rhetsim_component::BoundaryKind::SecurityDomain
+                | rhetsim_component::BoundaryKind::ExternalDomain
+                | rhetsim_component::BoundaryKind::Cxl
+                | rhetsim_component::BoundaryKind::Chiplet
         );
         for (index, side) in boundary.sides.iter().enumerate() {
             let side_name = if index == 0 { "a" } else { "b" };

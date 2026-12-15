@@ -12,9 +12,10 @@ use crate::realizer::DomainRuntime;
 use rhetsim_component::registry::DomainPath;
 use rhetsim_component::{
     Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, ChannelBoundary,
-    ChannelBuild, DeclarativeBoundary, DmaPort, DmaPortRegistry, DmaRequester, FabricPortBoundary,
-    FabricRoute, IrqDomainBoundary, IrqDomainState, PcieFunctionBoundary, PcieFunctionRouting,
-    SecurityBoundary, TranslationDomainBoundary, TranslationState,
+    ChannelBuild, DeclarativeBoundary, DmaPort, DmaPortRegistry, DmaRequester,
+    ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
+    LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, SecurityBoundary,
+    TranslationDomainBoundary, TranslationState,
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
@@ -308,6 +309,38 @@ impl BoundarySet {
                         worlds,
                     )));
                 }
+                BoundaryKind::ExternalDomain => {
+                    let side_a =
+                        resolve_side_without_bus(desc, side_desc_a, BoundarySideId::A, plans)?;
+                    let side_b =
+                        resolve_side_without_bus(desc, side_desc_b, BoundarySideId::B, plans)?;
+                    let adapter = desc
+                        .external
+                        .as_ref()
+                        .map(|external| external.adapter.as_str())
+                        .unwrap_or("test_double");
+                    let transport =
+                        Box::new(LoopbackTransport::new(format!("{adapter}-test-double")));
+                    set.runtimes.push(Box::new(ExternalDomainBoundary::new(
+                        BoundaryId::new(desc.id.clone()),
+                        [side_a, side_b],
+                        desc.capabilities(),
+                        transport,
+                    )));
+                }
+                BoundaryKind::Cxl | BoundaryKind::Chiplet => {
+                    let side_a =
+                        resolve_side_without_bus(desc, side_desc_a, BoundarySideId::A, plans)?;
+                    let side_b =
+                        resolve_side_without_bus(desc, side_desc_b, BoundarySideId::B, plans)?;
+                    let boundary = DeclarativeBoundary::new(
+                        desc.kind,
+                        BoundaryId::new(desc.id.clone()),
+                        [side_a, side_b],
+                    )
+                    .with_capabilities(desc.capabilities());
+                    set.runtimes.push(Box::new(boundary));
+                }
             }
         }
 
@@ -354,6 +387,9 @@ impl BoundarySet {
                         | BoundaryKind::TranslationDomain
                         | BoundaryKind::IrqDomain
                         | BoundaryKind::SecurityDomain
+                        | BoundaryKind::ExternalDomain
+                        | BoundaryKind::Cxl
+                        | BoundaryKind::Chiplet
                 ) {
                     String::new()
                 } else {

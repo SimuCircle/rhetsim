@@ -242,6 +242,8 @@ impl BoundaryCapabilities {
     pub const SECURITY: Self = Self(1 << 11);
     /// The data path is owned by an adapter/device behind the boundary.
     pub const DECLARATIVE_PATH: Self = Self(1 << 12);
+    /// Coherency protocol declaration (CXL.cache / coherent die-to-die).
+    pub const COHERENCY: Self = Self(1 << 13);
 
     /// Test whether all bits in `other` are present.
     pub fn contains(self, other: Self) -> bool {
@@ -250,7 +252,7 @@ impl BoundaryCapabilities {
 
     /// Stable capability names, in a fixed order.
     pub fn names(self) -> Vec<&'static str> {
-        const NAMES: [(BoundaryCapabilities, &str); 13] = [
+        const NAMES: [(BoundaryCapabilities, &str); 14] = [
             (BoundaryCapabilities::ADDRESS_WINDOW, "address_window"),
             (BoundaryCapabilities::IRQ_ROUTE, "irq_route"),
             (BoundaryCapabilities::SHARED_STATE, "shared_state"),
@@ -264,6 +266,7 @@ impl BoundaryCapabilities {
             (BoundaryCapabilities::IRQ_REMAP, "irq_remap"),
             (BoundaryCapabilities::SECURITY, "security"),
             (BoundaryCapabilities::DECLARATIVE_PATH, "declarative_path"),
+            (BoundaryCapabilities::COHERENCY, "coherency"),
         ];
         NAMES
             .iter()
@@ -305,6 +308,12 @@ pub enum BoundaryKind {
     IrqDomain,
     /// Secure/non-secure boundary.
     SecurityDomain,
+    /// Boundary to an external simulator domain (QEMU/SystemC/RTL).
+    ExternalDomain,
+    /// CXL-attached domain boundary (declaration/interface in A7.3b).
+    Cxl,
+    /// Die-to-die chiplet boundary (declaration/interface in A7.3b).
+    Chiplet,
 }
 
 impl BoundaryKind {
@@ -317,6 +326,9 @@ impl BoundaryKind {
             Self::TranslationDomain => "translation_domain",
             Self::IrqDomain => "irq_domain",
             Self::SecurityDomain => "security_domain",
+            Self::ExternalDomain => "external_domain",
+            Self::Cxl => "cxl",
+            Self::Chiplet => "chiplet",
         }
     }
 
@@ -342,6 +354,22 @@ impl BoundaryKind {
             }
             Self::IrqDomain => BoundaryCapabilities::IRQ_REMAP | BoundaryCapabilities::SYNC,
             Self::SecurityDomain => BoundaryCapabilities::SECURITY | BoundaryCapabilities::SYNC,
+            Self::ExternalDomain => {
+                BoundaryCapabilities::ADDRESS_WINDOW
+                    | BoundaryCapabilities::IRQ_ROUTE
+                    | BoundaryCapabilities::SYNC
+                    | BoundaryCapabilities::DECLARATIVE_PATH
+            }
+            Self::Cxl => {
+                BoundaryCapabilities::ADDRESS_WINDOW
+                    | BoundaryCapabilities::SYNC
+                    | BoundaryCapabilities::DECLARATIVE_PATH
+            }
+            Self::Chiplet => {
+                BoundaryCapabilities::FABRIC_WINDOW
+                    | BoundaryCapabilities::SYNC
+                    | BoundaryCapabilities::DECLARATIVE_PATH
+            }
         }
     }
 }
@@ -395,6 +423,8 @@ pub enum BoundaryProbe {
         /// Register index (0..CHANNEL_DATA_REGS).
         index: u8,
     },
+    /// Read the deterministic round-trip count of an external-domain test double.
+    ExternalRoundTrips,
 }
 
 /// A platform-owned cross-domain interaction surface.
@@ -882,6 +912,9 @@ impl Boundary for ChannelBoundary {
                         ))
                     })
             }
+            BoundaryProbe::ExternalRoundTrips => Err(OmniError::NotSupported(
+                "channel boundary has no external round trips",
+            )),
         }
     }
 }
@@ -912,6 +945,13 @@ impl DeclarativeBoundary {
             power_states: [DomainPowerState::On; 2],
             capabilities: kind.capabilities(),
         }
+    }
+
+    /// Override the advertised capabilities (used for CXL/Chiplet dynamic
+    /// declaration flags).
+    pub fn with_capabilities(mut self, capabilities: BoundaryCapabilities) -> Self {
+        self.capabilities = capabilities;
+        self
     }
 
     /// Build the declarative channel used by EM-1: the vendor IPCM data path

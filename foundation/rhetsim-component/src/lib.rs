@@ -36,9 +36,10 @@ pub use boundary::{
     CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE,
 };
 pub use boundary_ext::{
-    FabricPortBoundary, FabricRoute, FunctionResetSink, IrqDomainBoundary, IrqDomainState,
-    IrqRoute, PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender, SecurityBoundary,
-    TranslationDomainBoundary, TranslationState,
+    ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,
+    IrqDomainBoundary, IrqDomainState, IrqRoute, LoopbackTransport, PcieFunctionBoundary,
+    PcieFunctionRouting, RemapMsiSender, SecurityBoundary, TranslationDomainBoundary,
+    TranslationState,
 };
 pub use catalog::{ClassFactory, ComponentCatalog, COMPONENT_CLASSES};
 pub use class::{

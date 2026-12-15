@@ -8,8 +8,8 @@
 //! arbitration or TrustZone world switching.
 
 use crate::boundary::{
-    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,
-    BoundaryState,
+    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
+    BoundarySideId, BoundaryState,
 };
 use crate::power::DomainPowerState;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -675,10 +675,141 @@ impl Boundary for PcieFunctionBoundary {
     }
 }
 
+/// Transport seam for an external simulator domain (A7.3b).
+///
+/// v1 ships only a deterministic in-process loopback test double; real
+/// QEMU/SystemC/RTL process adapters implement this trait later.
+pub trait ExternalTransport: Send {
+    /// Stable transport/adapter name.
+    fn name(&self) -> &str;
+    /// Exchange one request/response frame.
+    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>>;
+}
+
+/// Deterministic in-process loopback transport used by tests.
+pub struct LoopbackTransport {
+    name: String,
+}
+
+impl LoopbackTransport {
+    /// Create a loopback transport with a diagnostic name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl ExternalTransport for LoopbackTransport {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+        Ok(request.to_vec())
+    }
+}
+
+/// Declaration/interface boundary for an external simulator domain.
+pub struct ExternalDomainBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    power_states: [DomainPowerState; 2],
+    capabilities: BoundaryCapabilities,
+    transport: Box<dyn ExternalTransport>,
+    roundtrips: AtomicU64,
+}
+
+impl ExternalDomainBoundary {
+    /// Create an external-domain boundary with `transport` and `capabilities`.
+    pub fn new(
+        id: BoundaryId,
+        sides: [BoundarySide; 2],
+        capabilities: BoundaryCapabilities,
+        transport: Box<dyn ExternalTransport>,
+    ) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            power_states: [DomainPowerState::On; 2],
+            capabilities,
+            transport,
+            roundtrips: AtomicU64::new(0),
+        }
+    }
+
+    /// Transport/adapter name.
+    pub fn transport_name(&self) -> &str {
+        self.transport.name()
+    }
+
+    /// Perform one deterministic request/response exchange with the transport.
+    pub fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+        let response = self.transport.exchange(request)?;
+        self.roundtrips.fetch_add(1, Ordering::AcqRel);
+        Ok(response)
+    }
+
+    /// Completed exchange count.
+    pub fn roundtrips(&self) -> u64 {
+        self.roundtrips.load(Ordering::Acquire)
+    }
+}
+
+impl Boundary for ExternalDomainBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::ExternalDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.capabilities
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.power_states = [DomainPowerState::On; 2];
+        self.state = BoundaryState::Created;
+        Ok(())
+    }
+
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+        self.power_states[side.index()] = state;
+        Ok(())
+    }
+
+    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> OmniResult<u64> {
+        match probe {
+            BoundaryProbe::ExternalRoundTrips => Ok(self.roundtrips()),
+            BoundaryProbe::DataRegister { .. } => Err(OmniError::NotSupported(
+                "external_domain boundary has no shared data register",
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boundary::BoundaryProbe;
+    use crate::boundary::{BoundaryProbe, DeclarativeBoundary};
     use crate::registry::DomainPath;
     use rhetsim_core::irq::IrqSink;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -856,6 +987,66 @@ mod tests {
         assert!(irq.deliver(0x100, 0).is_err(), "function vector removed");
         assert!(irq.deliver(0x200, 0).is_ok(), "peer stream survives");
         assert_eq!(routing.epoch(), 1);
+    }
+
+    #[test]
+    fn external_domain_boundary_loopback_and_lifecycle() {
+        let caps = BoundaryKind::ExternalDomain.capabilities() | BoundaryCapabilities::DMA_PORT;
+        let mut boundary = ExternalDomainBoundary::new(
+            BoundaryId::new("ext0"),
+            sides(),
+            caps,
+            Box::new(LoopbackTransport::new("test_double")),
+        );
+        assert_eq!(boundary.kind(), BoundaryKind::ExternalDomain);
+        assert_eq!(boundary.kind().name(), "external_domain");
+        assert_eq!(boundary.transport_name(), "test_double");
+        assert!(boundary
+            .capabilities()
+            .contains(BoundaryCapabilities::ADDRESS_WINDOW));
+        assert!(boundary
+            .capabilities()
+            .contains(BoundaryCapabilities::IRQ_ROUTE));
+        assert!(boundary
+            .capabilities()
+            .contains(BoundaryCapabilities::DECLARATIVE_PATH));
+        assert!(boundary
+            .capabilities()
+            .contains(BoundaryCapabilities::DMA_PORT));
+        boundary.arm().expect("arm");
+        boundary.quiesce().expect("quiesce");
+        boundary.arm().expect("re-arm");
+        assert_eq!(boundary.exchange(b"ping").expect("exchange"), b"ping");
+        assert_eq!(boundary.roundtrips(), 1);
+        assert_eq!(
+            boundary
+                .probe(BoundarySideId::A, &BoundaryProbe::ExternalRoundTrips)
+                .expect("probe"),
+            1
+        );
+        boundary.reset().expect("reset");
+        assert_eq!(boundary.state(), BoundaryState::Created);
+    }
+
+    #[test]
+    fn cxl_and_chiplet_capabilities_follow_declarations() {
+        assert_eq!(BoundaryKind::Cxl.name(), "cxl");
+        assert_eq!(BoundaryKind::Chiplet.name(), "chiplet");
+        let cxl = BoundaryKind::Cxl.capabilities() | BoundaryCapabilities::COHERENCY;
+        assert!(cxl.contains(BoundaryCapabilities::ADDRESS_WINDOW));
+        assert!(cxl.contains(BoundaryCapabilities::COHERENCY));
+        let chiplet = BoundaryKind::Chiplet.capabilities()
+            | BoundaryCapabilities::COHERENCY
+            | BoundaryCapabilities::QOS;
+        assert!(chiplet.contains(BoundaryCapabilities::FABRIC_WINDOW));
+        assert!(chiplet.contains(BoundaryCapabilities::COHERENCY));
+        let mut decl =
+            DeclarativeBoundary::new(BoundaryKind::Chiplet, BoundaryId::new("d2d0"), sides())
+                .with_capabilities(chiplet);
+        assert_eq!(decl.kind(), BoundaryKind::Chiplet);
+        assert!(decl.capabilities().contains(BoundaryCapabilities::QOS));
+        decl.arm().expect("arm");
+        decl.quiesce().expect("quiesce");
     }
 
     #[test]

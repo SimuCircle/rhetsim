@@ -19,7 +19,8 @@ use rhetsim_component::catalog::ComponentCatalog;
 use rhetsim_component::class::ComponentFactory;
 use rhetsim_component::registry::DomainPath;
 use rhetsim_component::{
-    BoundaryCapabilities, BoundaryKind, DomainPowerState, ExecutionBinding, PowerAction,
+    BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
+    PowerAction,
 };
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::{BootStep, UnitCaps};
@@ -651,9 +652,17 @@ impl Validator {
                 ));
             }
             let pcie = boundary.kind == BoundaryKind::PcieFunction;
-            if boundary.declarative && boundary.kind != BoundaryKind::Channel {
+            if boundary.declarative
+                && !matches!(
+                    boundary.kind,
+                    BoundaryKind::Channel
+                        | BoundaryKind::ExternalDomain
+                        | BoundaryKind::Cxl
+                        | BoundaryKind::Chiplet
+                )
+            {
                 report.errors.push(format!(
-                    "boundary '{}' uses declarative = true with kind '{}'; only channel boundaries support it",
+                    "boundary '{}' uses declarative = true with kind '{}'; only channel and interop boundaries support it",
                     boundary.id,
                     boundary.kind.name()
                 ));
@@ -707,6 +716,9 @@ impl Validator {
                         | BoundaryKind::TranslationDomain
                         | BoundaryKind::IrqDomain
                         | BoundaryKind::SecurityDomain
+                        | BoundaryKind::ExternalDomain
+                        | BoundaryKind::Cxl
+                        | BoundaryKind::Chiplet
                 );
                 if viewless {
                     if side.bus.is_some() || side.irq.is_some() || side.irq_sink.is_some() {
@@ -964,6 +976,17 @@ impl Validator {
                 kind == BoundaryKind::PcieFunction,
                 "pcie",
             ),
+            (
+                boundary.external.is_some(),
+                kind == BoundaryKind::ExternalDomain,
+                "external",
+            ),
+            (boundary.cxl.is_some(), kind == BoundaryKind::Cxl, "cxl"),
+            (
+                boundary.chiplet.is_some(),
+                kind == BoundaryKind::Chiplet,
+                "chiplet",
+            ),
         ] {
             if present && !allowed {
                 report.errors.push(format!(
@@ -981,6 +1004,9 @@ impl Validator {
                     | BoundaryKind::PcieFunction
                     | BoundaryKind::FabricPort
                     | BoundaryKind::TranslationDomain
+                    | BoundaryKind::ExternalDomain
+                    | BoundaryKind::Cxl
+                    | BoundaryKind::Chiplet
             )
         {
             report.errors.push(format!(
@@ -1131,6 +1157,137 @@ impl Validator {
                         boundary.id
                     ));
                 }
+            }
+            BoundaryKind::ExternalDomain => {
+                let Some(external) = &boundary.external else {
+                    report.errors.push(format!(
+                        "boundary '{}': external_domain requires an external block",
+                        boundary.id
+                    ));
+                    return;
+                };
+                let adapter = external.adapter.trim();
+                if !matches!(adapter, "qemu" | "systemc" | "rtl" | "test_double") {
+                    report.errors.push(format!(
+                        "boundary '{}': unknown external adapter '{}' (expected qemu, systemc, rtl or test_double)",
+                        boundary.id, external.adapter
+                    ));
+                }
+                if adapter != "test_double"
+                    && external
+                        .endpoint
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                {
+                    report.errors.push(format!(
+                        "boundary '{}': external adapter '{}' requires an endpoint",
+                        boundary.id, adapter
+                    ));
+                }
+                if external.protocol_version == 0 {
+                    report.errors.push(format!(
+                        "boundary '{}': external protocol_version must be non-zero",
+                        boundary.id
+                    ));
+                }
+                let windows: Vec<_> = external
+                    .windows
+                    .iter()
+                    .map(|window| (window.side, window.base, window.size, window.target_base))
+                    .collect();
+                check_declared_windows(&boundary.id, "external window", &windows, report);
+                report.warnings.push(format!(
+                    "boundary '{}': external adapter '{}' is a declaration only in A7.3b; deterministic loopback test double runtime is used",
+                    boundary.id, external.adapter
+                ));
+            }
+            BoundaryKind::Cxl => {
+                let Some(cxl) = &boundary.cxl else {
+                    report.errors.push(format!(
+                        "boundary '{}': cxl requires a cxl block",
+                        boundary.id
+                    ));
+                    return;
+                };
+                if !cxl.io && !cxl.mem && !cxl.cache {
+                    report.errors.push(format!(
+                        "boundary '{}': cxl must declare at least one of io, mem or cache",
+                        boundary.id
+                    ));
+                }
+                if cxl.mem && cxl.hdm.is_empty() {
+                    report.errors.push(format!(
+                        "boundary '{}': cxl mem requires at least one hdm decoder",
+                        boundary.id
+                    ));
+                }
+                let windows: Vec<_> = cxl
+                    .hdm
+                    .iter()
+                    .map(|window| (window.side, window.base, window.size, window.target_base))
+                    .collect();
+                check_declared_windows(&boundary.id, "cxl hdm window", &windows, report);
+                if cxl.ide || cxl.tsp {
+                    report.warnings.push(format!(
+                        "boundary '{}': CXL IDE/TSP are declarations only in A7.3b",
+                        boundary.id
+                    ));
+                }
+                if cxl.cache {
+                    report.warnings.push(format!(
+                        "boundary '{}': CXL.cache coherency is a declaration only in A7.3b",
+                        boundary.id
+                    ));
+                }
+                report.warnings.push(format!(
+                    "boundary '{}': CXL.io/mem/cache data paths are declarations only in A7.3b",
+                    boundary.id
+                ));
+            }
+            BoundaryKind::Chiplet => {
+                let Some(chiplet) = &boundary.chiplet else {
+                    report.errors.push(format!(
+                        "boundary '{}': chiplet requires a chiplet block",
+                        boundary.id
+                    ));
+                    return;
+                };
+                if chiplet.protocol.trim().is_empty() {
+                    report.errors.push(format!(
+                        "boundary '{}': chiplet protocol must not be empty",
+                        boundary.id
+                    ));
+                }
+                if chiplet.links.is_empty() {
+                    report.errors.push(format!(
+                        "boundary '{}': chiplet requires at least one link",
+                        boundary.id
+                    ));
+                }
+                let windows: Vec<_> = chiplet
+                    .links
+                    .iter()
+                    .map(|window| (window.side, window.base, window.size, window.target_base))
+                    .collect();
+                check_declared_windows(&boundary.id, "chiplet link", &windows, report);
+                if chiplet.coherency {
+                    report.warnings.push(format!(
+                        "boundary '{}': chiplet coherency is a declaration only in A7.3b",
+                        boundary.id
+                    ));
+                }
+                if chiplet.qos.is_some() {
+                    report.warnings.push(format!(
+                        "boundary '{}': chiplet QoS is a declaration only in A7.3b",
+                        boundary.id
+                    ));
+                }
+                report.warnings.push(format!(
+                    "boundary '{}': chiplet die-to-die link is a declaration only in A7.3b",
+                    boundary.id
+                ));
             }
             BoundaryKind::Channel | BoundaryKind::PcieFunction => {}
         }
@@ -2313,6 +2470,44 @@ fn strip_version(token: &str) -> &str {
 
 fn join(values: &BTreeSet<String>) -> String {
     values.iter().cloned().collect::<Vec<_>>().join(",")
+}
+
+fn check_declared_windows(
+    boundary_id: &str,
+    label: &str,
+    windows: &[(BoundarySideId, u64, u64, u64)],
+    report: &mut ValidationReport,
+) {
+    let mut ranges: HashMap<usize, Vec<(u64, u64)>> = HashMap::new();
+    for &(side, base, size, target_base) in windows {
+        if size == 0 {
+            report
+                .errors
+                .push(format!("boundary '{boundary_id}': {label} has zero size"));
+            continue;
+        }
+        let Some(end) = base.checked_add(size) else {
+            report
+                .errors
+                .push(format!("boundary '{boundary_id}': {label} overflows u64"));
+            continue;
+        };
+        if target_base.checked_add(size).is_none() {
+            report.errors.push(format!(
+                "boundary '{boundary_id}': {label} target overflows u64"
+            ));
+        }
+        let side_ranges = ranges.entry(side.index()).or_default();
+        for (other_base, other_end) in side_ranges.iter() {
+            if base < *other_end && *other_base < end {
+                report.errors.push(format!(
+                    "boundary '{boundary_id}': {label} overlaps another window on side {}",
+                    side.name()
+                ));
+            }
+        }
+        side_ranges.push((base, end));
+    }
 }
 
 #[cfg(test)]

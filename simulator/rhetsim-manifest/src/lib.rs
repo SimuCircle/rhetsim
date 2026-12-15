@@ -14,8 +14,9 @@ pub use boot_plan::{
 pub use compat::{catalog_from_registry, extend_catalog_from_registry};
 pub use composite::expand_composites;
 pub use expanded::{
-    BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, DmaPortDesc, DomainDesc,
-    DomainPlan, ExpandedManifest, ExpandedUnit, FabricPortDesc, FabricQosDesc, FabricRouteDesc,
+    BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, ChipletDesc, ChipletLinkDesc,
+    CxlDesc, CxlHdmDesc, DmaPortDesc, DomainDesc, DomainPlan, ExpandedManifest, ExpandedUnit,
+    ExternalDomainDesc, ExternalWindowDesc, FabricPortDesc, FabricQosDesc, FabricRouteDesc,
     IommuPermsDesc, IrqDomainDesc, IrqRouteDesc, PcieFunctionDesc, PowerGrantDesc,
     SecurityDomainDesc, SlotTemplateDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc,
     WakeSourceDesc, DEFAULT_BOUNDARY_WINDOW_SIZE, EXPANDED_SCHEMA_VERSION,

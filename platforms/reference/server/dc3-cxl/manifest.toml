@@ -1,0 +1,142 @@
+# DC-3 reference topology (A7.3b): Host + CXL memory/device domains plus an
+# external simulator domain declaration.
+#
+# CXL.io/mem/cache, HDM decode, coherency and IDE/TSP are declarations and
+# interfaces only; the runtime boundaries are deterministic test doubles.
+# The external domain uses the loopback test-double transport (no real
+# QEMU/SystemC/RTL process is launched). This document is validated and
+# listed, not booted as a full machine in A7.3b.
+schema_version = 2
+name = "dc3-cxl"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[domains.units.config]
+mem_base = 0x80000000
+
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+size = 67108864
+base = 0x80000000
+
+[[domains.units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+
+[[domains.buses]]
+kind = "mem"
+id = "root-sys"
+initiators = ["cpu0"]
+targets = [
+  { unit = "dram0", base = 0x80000000 },
+  { unit = "gic0", base = 0x08000000 },
+]
+
+[[domains]]
+id = "cxl-mem"
+parent = "root"
+execution = "passive"
+
+[[domains.units]]
+id = "mem0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+size = 1073741824
+base = 0
+
+[[domains]]
+id = "cxl-device"
+parent = "root"
+execution = "passive"
+
+[[domains.units]]
+id = "sram0"
+kind = "rhetsim-mem-sram"
+[domains.units.config]
+size = 1048576
+base = 0
+
+[[domains]]
+id = "ext"
+parent = "root"
+execution = "passive"
+
+[[boundaries]]
+id = "cxl-mem0"
+kind = "cxl"
+owner = "platform"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "cxl-mem"
+window_base = 0
+window_size = 0
+
+[boundaries.cxl]
+io = true
+mem = true
+cache = true
+tsp = true
+
+[[boundaries.cxl.hdm]]
+side = "a"
+base = 0x4000000000
+size = 0x40000000
+target_base = 0
+
+[[boundaries]]
+id = "cxl-dev0"
+kind = "cxl"
+owner = "platform"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "cxl-device"
+window_base = 0
+window_size = 0
+
+[boundaries.cxl]
+io = true
+mem = false
+cache = false
+ide = true
+
+[[boundaries]]
+id = "ext0"
+kind = "external_domain"
+owner = "platform"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "ext"
+window_base = 0
+window_size = 0
+
+[boundaries.external]
+adapter = "qemu"
+endpoint = "unix:/tmp/dc3-qemu.sock"
+protocol_version = 1
+
+[[boundaries.external.windows]]
+side = "a"
+base = 0x5000000000
+size = 0x100000
+target_base = 0

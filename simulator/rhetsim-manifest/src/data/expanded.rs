@@ -535,6 +535,15 @@ pub struct BoundaryDesc {
     /// PCIe function routing declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcie: Option<PcieFunctionDesc>,
+    /// External simulator domain declaration (A7.3b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalDomainDesc>,
+    /// CXL domain boundary declaration (A7.3b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cxl: Option<CxlDesc>,
+    /// Chiplet die-to-die boundary declaration (A7.3b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chiplet: Option<ChipletDesc>,
     /// Exactly two sides, in A/B order.
     #[serde(default)]
     pub sides: Vec<BoundarySideDesc>,
@@ -555,6 +564,9 @@ impl Default for BoundaryDesc {
             irq_domain: None,
             security: None,
             pcie: None,
+            external: None,
+            cxl: None,
+            chiplet: None,
             sides: Vec::new(),
         }
     }
@@ -580,8 +592,20 @@ impl BoundaryDesc {
             .fabric
             .as_ref()
             .is_some_and(|fabric| fabric.qos.is_some())
+            || self
+                .chiplet
+                .as_ref()
+                .is_some_and(|chiplet| chiplet.qos.is_some())
         {
             caps |= BoundaryCapabilities::QOS;
+        }
+        if self.cxl.as_ref().is_some_and(|cxl| cxl.cache)
+            || self
+                .chiplet
+                .as_ref()
+                .is_some_and(|chiplet| chiplet.coherency)
+        {
+            caps |= BoundaryCapabilities::COHERENCY;
         }
         caps
     }
@@ -752,6 +776,110 @@ pub struct PcieFunctionDesc {
     /// Stream/requester id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<u32>,
+}
+
+/// One external-domain address window declaration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalWindowDesc {
+    /// Side that exposes the window.
+    pub side: BoundarySideId,
+    /// Window base in that side's domain.
+    pub base: u64,
+    /// Window size in bytes.
+    pub size: u64,
+    /// Target base in the external/peer domain.
+    pub target_base: u64,
+}
+
+fn default_protocol_version() -> u32 {
+    1
+}
+
+/// External simulator domain declaration (`kind = "external_domain"`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalDomainDesc {
+    /// Adapter kind: `qemu`, `systemc`, `rtl` or `test_double`.
+    pub adapter: String,
+    /// Optional transport endpoint (`unix:...`, `stdio`, `inproc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Declared protocol version.
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u32,
+    /// Address windows exposed across the boundary.
+    #[serde(default)]
+    pub windows: Vec<ExternalWindowDesc>,
+}
+
+/// One CXL HDM decoder window declaration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CxlHdmDesc {
+    /// Side that exposes the decoder window.
+    pub side: BoundarySideId,
+    /// Window base in that side's domain.
+    pub base: u64,
+    /// Window size in bytes.
+    pub size: u64,
+    /// Target base in the peer domain.
+    pub target_base: u64,
+}
+
+/// CXL boundary declaration (`kind = "cxl"`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CxlDesc {
+    /// Declare CXL.io protocol.
+    #[serde(default)]
+    pub io: bool,
+    /// Declare CXL.mem protocol.
+    #[serde(default)]
+    pub mem: bool,
+    /// Declare CXL.cache protocol.
+    #[serde(default)]
+    pub cache: bool,
+    /// HDM decoder windows (required when `mem` is declared).
+    #[serde(default)]
+    pub hdm: Vec<CxlHdmDesc>,
+    /// IDE declaration only.
+    #[serde(default)]
+    pub ide: bool,
+    /// TSP declaration only.
+    #[serde(default)]
+    pub tsp: bool,
+}
+
+/// One chiplet die-to-die link/window declaration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChipletLinkDesc {
+    /// Side that exposes the link/window.
+    pub side: BoundarySideId,
+    /// Window base in that side's domain.
+    pub base: u64,
+    /// Window size in bytes.
+    pub size: u64,
+    /// Target base in the peer domain.
+    pub target_base: u64,
+}
+
+/// Chiplet die-to-die boundary declaration (`kind = "chiplet"`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChipletDesc {
+    /// Link protocol name (for example `ucie` or `generic`).
+    pub protocol: String,
+    /// Die-to-die link windows.
+    #[serde(default)]
+    pub links: Vec<ChipletLinkDesc>,
+    /// Coherency declaration only.
+    #[serde(default)]
+    pub coherency: bool,
+    /// Optional QoS declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<FabricQosDesc>,
 }
 
 /// One boundary-owned DMA port.

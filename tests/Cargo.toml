@@ -88,6 +88,10 @@ name = "cli-slots"
 path = "cli/slots.rs"
 
 [[test]]
+name = "cli-interop"
+path = "cli/interop.rs"
+
+[[test]]
 name = "ip-package"
 path = "ip/package.rs"
 
@@ -269,6 +273,10 @@ path = "manifest/expanded.rs"
 [[test]]
 name = "manifest-slots"
 path = "manifest/slots.rs"
+
+[[test]]
+name = "manifest-interop"
+path = "manifest/interop.rs"
 
 [[test]]
 name = "manifest-expanded_load"
