@@ -375,10 +375,6 @@ name = "runtime-linux_boot"
 path = "runtime/linux_boot.rs"
 
 [[test]]
-name = "runtime-linux_trace"
-path = "runtime/linux_trace.rs"
-
-[[test]]
 name = "runtime-npu_benchmark"
 path = "runtime/npu_benchmark.rs"
 
@@ -389,10 +385,6 @@ path = "runtime/npu_platform.rs"
 [[test]]
 name = "runtime-opensbi_boot"
 path = "runtime/opensbi_boot.rs"
-
-[[test]]
-name = "runtime-opensbi_trace"
-path = "runtime/opensbi_trace.rs"
 
 [[test]]
 name = "runtime-pcie_device_access"
