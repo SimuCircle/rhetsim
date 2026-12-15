@@ -470,7 +470,7 @@ fn dump_vcpu_state(vcpu: &VcpuFd, index: usize) {
     }
 }
 
-fn run_vcpu_thread(shared: Arc<SmpShared>, vcpu: VcpuFd, index: usize) -> VcpuFd {
+fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> VcpuFd {
     // SAFETY: pthread_self has no preconditions.
     let tid = unsafe { libc::pthread_self() };
     if let Ok(mut threads) = shared.threads.lock() {
@@ -1854,6 +1854,15 @@ impl KvmCpu {
                 "use run_smp for a multi-vCPU x86 VM",
             ));
         }
+        // kvm-ioctls 0.17+ borrows the vCPU mutably for the exit data slices;
+        // keep it outside `self` while the loop accesses the rest of the CPU.
+        let mut vcpu = self.vcpus.pop().expect("single vCPU");
+        let result = self.run_one(&mut vcpu);
+        self.vcpus.push(vcpu);
+        result
+    }
+
+    fn run_one(&mut self, vcpu: &mut VcpuFd) -> OmniResult<u64> {
         let _rx_guard = self.rx.register();
         let mut exits = 0u64;
         loop {
@@ -1861,7 +1870,7 @@ impl KvmCpu {
             if self.max_exits != 0 && exits > self.max_exits {
                 self.dump_io_ports();
                 if self.debug_io {
-                    if let Ok(regs) = self.bsp().get_regs() {
+                    if let Ok(regs) = vcpu.get_regs() {
                         eprintln!(
                             "x86 max-exits rip={:#x} rflags={:#x}",
                             regs.rip, regs.rflags
@@ -1889,7 +1898,7 @@ impl KvmCpu {
                             }
                         }
                     }
-                    if let Ok(sregs) = self.bsp().get_sregs() {
+                    if let Ok(sregs) = vcpu.get_sregs() {
                         eprintln!(
                             "x86 max-exits cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x} cs={:#x} base={:#x} l={}",
                             sregs.cr0,
@@ -1910,7 +1919,7 @@ impl KvmCpu {
             if self.rx.take_pending() {
                 self.poll_virtio_rx()?;
             }
-            let exit = match self.bsp().run() {
+            let exit = match vcpu.run() {
                 Ok(exit) => exit,
                 Err(error) if matches!(error.errno(), libc::EAGAIN | libc::EINTR) => {
                     if self.rx.take_pending() {
