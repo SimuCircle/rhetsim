@@ -84,13 +84,15 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 - `slot power <slot> on|off`
 - `slot attention <slot> assert|clear`
 
-v1 子集：
+当前命令集：
 
-- 用户 monitor：上面的 user 命令；
-- dev：`slot` 家族、`ip list|install|remove|load|unload`、`component add|del`
-  以及少量只读命令（`domain tree`/`registry`/`irq list`）；
-- `bus`/`trace`/`timeline`/`check`/`metrics`/`conformance`/`schema`
-  等扩展命令按需继续补齐。
+- 用户 monitor：`status`、`list`、`run`、`stop`、`shutdown`、`console`、
+  `evidence`、`logs`、`help`；
+- dev monitor：`metrics`、`timeline`、
+  `slot list|status|plug|unplug|power|attention`、
+  `component add|del`、`ip list|install|remove|load|unload`；
+- 其余规划命令（`bus list|map`、`irq list`、`trace`、`check`、
+  `conformance run`、`domain tree`、`registry`、`schema`）后续按需补齐。
 
 ## 6. 前端与传输（CP-F1）
 
@@ -181,12 +183,13 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 ## 13. v1 / v2 / v3 范围（CP-PH1）
 
 - **v1**：命令引擎 + Session + 用户 monitor（stdio）+ 开发者 monitor
-  （unix）+ run/stop/shutdown + status/list/console/evidence/logs/help +
-  run dir/evidence + quick/manifest/scenario source + slot/ip/component
-  dev 命令 + JSON-lines 事件流 + 本地 QMP 兼容前端 + 命令补全。
-- **v1 只读调试**：`domain tree`/`registry`/`irq list`。
-- **v2/后续**：更多 dev monitor 查询/分析命令（bus/trace/timeline/check/
-  metrics/conformance/schema 等）与扩展拓扑能力。
+  （unix）+ 生命周期命令 + status/list/console/evidence/logs/help +
+  metrics/timeline + run dir/evidence + quick/manifest/scenario source +
+  slot/ip/component dev 命令 + JSON-lines 事件流 + 本地 QMP 兼容前端 +
+  命令补全。
+- **v2/后续**：规划中的 dev monitor 查询/分析命令（`bus list|map`、
+  `irq list`、`trace`、`check`、`conformance run`、`domain tree`、
+  `registry`、`schema` 等）与扩展拓扑能力。
 - **v3**：多实例、Web、远程认证。
 
 ## 14. 命令准入矩阵（CP-A1）
@@ -247,8 +250,9 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 
 - `scenario.toml` schema 扩展（v2）；
 - `apply_at` timed command 的边界语义；
-- 更多 dev monitor 查询/分析命令（bus/trace/timeline/check/metrics/
-  conformance/schema 等）；
+- 规划中的 dev monitor 查询/分析命令（`bus list|map`、`irq list`、
+  `trace`、`check`、`conformance run`、`domain tree`、`registry`、
+  `schema` 等）；
 - 完整 QMP 兼容扩展（当前为本地 unix 兼容前端）；
 - 多实例、Web 与远程认证（v3）。
 

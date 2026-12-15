@@ -82,11 +82,16 @@ status  list  run  stop  shutdown  console  evidence  logs  help
 **开发者 monitor（opt-in）**
 
 ```text
-ip list|install|remove|load|unload
+# 当前可用
+slot list|status|plug|unplug|power|attention
 component add|del
+ip list|install|remove|load|unload
+metrics  timeline
+
+# 规划中的扩展命令
 bus list|map
 irq list
-trace  timeline  check  metrics
+trace  check
 conformance run
 domain tree
 registry  schema

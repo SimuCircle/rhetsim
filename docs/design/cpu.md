@@ -160,18 +160,15 @@ harts = 1
   语义由 `ExecutionBackend`、`MttcgHart`、`CpuProfileDesc` 与 CPU 组件内部
   实现承载。
 
-### 4.2 ExecResult
+### 4.2 执行结果与故障语义
 
-```text
-ExecResult { retired: u64, state: HartState, fault: Option<CpuFault> }
-HartState  = Running | Wfi | Halted
-```
-
-- 正常 trap/interrupt 在 CPU 内部处理，不打断 slice。
-- `exec` 只在预算耗尽、WFI、halt、fatal fault 时返回。
+- 正常 trap/interrupt 在 CPU 内部处理，不打断当前执行批次。
+- 执行后端在预算耗尽、WFI、halt 或 fatal fault 时返回；per-hart 状态
+  （Running/WFI/Halted 等）由 CPU 组件内部维护。
 - `PoweredOff` 归 domain power，不是 hart 执行状态。
-- `fault` 只表示 simulator 级 fatal（double trap、内部错误、无法表示
-  的不支持访问），不参与正常控制流。
+- 架构级异常/内存错误转成 guest trap；simulator 级 fatal（double trap、
+  内部错误、无法表示的不支持访问）作为执行错误/故障上报，不参与正常
+  控制流。
 
 ### 4.3 内存
 
@@ -184,8 +181,8 @@ HartState  = Running | Wfi | Halted
   属性；复杂 lowering 用 helper。优化器必须把这些 op 当 side-effect/
   barrier。
 - 架构级内存错误（页故障、访问故障、PMP deny、target fault）由 CPU
-  转成 guest trap；只有 simulator fatal 返回 `CpuFault { pc, cause,
-  detail }`。
+  转成 guest trap；只有 simulator fatal 作为执行错误/故障上报（含
+  pc/cause/detail 语义）。
 - **v1 cache functional/transparent**：不做 coherence；cache 是以后
   timing model 的一部分，不影响架构正确性。
 
@@ -320,15 +317,15 @@ HartState  = Running | Wfi | Halted
 | CPU-CFG-MIGRATE | 只支持 container schema；per-CPU unit 删除 |
 | CPU-EXEC-E1 | CPU container 管理 per-hart 状态；`ExecutionBackend`/scope backend 调度 |
 | CPU-EXEC-S1 | trap 内部处理；exec 在预算/WFI/halt/fatal 返回 |
-| CPU-EXEC-R1 | `ExecResult { retired, state, fault? }`；PoweredOff 归 domain |
+| CPU-EXEC-R1 | 执行在预算/WFI/halt/fatal 时返回；per-hart 状态内部维护；PoweredOff 归 domain |
 | CPU-MEM-M1 | 直接 MemBus + per-hart initiator；MMU/PMP 在 CPU 内 |
 | CPU-MEM-A1 | SC 内存模型；AMO/LL-SC 原子；fence 功能上 no-op |
 | CPU-MEM-IR1 | TCG IR first-class atomic/ordering op；helper lowering |
-| CPU-MEM-F1 | 架构内存错误 → guest trap；fatal → CpuFault |
+| CPU-MEM-F1 | 架构内存错误 → guest trap；simulator fatal → 执行错误/故障 |
 | CPU-MEM-CC1 | v1 cache functional，不做 coherence |
 | CPU-IRQ-L1 | class 稳定 LineId + 名字；role 只是元数据 |
-| CPU-IRQ-I1 | per-hart `bind_irq`；polled level source |
-| CPU-TIME-T1 | TimeSource 只给 ticks；next_deadline per-hart |
+| CPU-IRQ-I1 | per-hart 输入线绑定；polled level source |
+| CPU-TIME-T1 | TimeSource 只给 ticks；per-hart wake deadline 由 CPU 组件/`MttcgHart::wake_deadline` 提供 |
 | CPU-BACKEND-R1 | CPU 组件与设备单元共用 `ExecutionBackend`；MTTCG 使用 `MttcgHart` |
 | CPU-BACKEND-B1 | execution binding 选 backend；class 声明兼容性 |
 | CPU-BACKEND-X1 | TCG 与 host-driven 执行层分开；KVM 不伪装成 TCG `MttcgHart` |

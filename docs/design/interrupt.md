@@ -133,7 +133,7 @@ MSI 后续。
 ### timer
 
 - CLINT timer/software；GIC generic timer；
-- `TimeSource` 只给 ticks；`next_deadline` per-hart（CPU 设计 T1）。
+- `TimeSource` 只给 ticks；per-hart wake deadline 由 CPU 组件/`MttcgHart::wake_deadline` 提供（CPU 设计 T1）。
 
 ### KVM
 
