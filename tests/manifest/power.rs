@@ -69,6 +69,8 @@ fn expanded(
     power_grants: Vec<PowerGrantDesc>,
 ) -> ExpandedManifest {
     ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "power".to_string(),
         boot: Default::default(),

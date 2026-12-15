@@ -19,6 +19,7 @@ members = [
     "foundation/rhetsim-tcg",
     "simulator/rhetsim-qemu-adapter",
     "simulator/rhetsim-ip",
+    "simulator/rhetsim-hotplug",
     "components/accel/rhetsim-perf-kpu",
     "components/accel/rhetsim-perf-ai2d",
     "components/cpu/rhetsim-cpu-arm",
@@ -39,6 +40,7 @@ members = [
     "components/io/rhetsim-io-k230-media",
     "components/misc/rhetsim-misc-k230",
     "components/misc/rhetsim-misc-composite-npu",
+    "components/misc/rhetsim-misc-hotplug-endpoint",
     "components/bus/rhetsim-bus-pci",
     "components/virtio/rhetsim-virtio",
     "components/net/rhetsim-virtio-net",
@@ -72,6 +74,7 @@ rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
 rhetsim-control  = { path = "simulator/rhetsim-control" }
 rhetsim-ip       = { path = "simulator/rhetsim-ip" }
+rhetsim-hotplug  = { path = "simulator/rhetsim-hotplug" }
 rhetsim-io-i2c-dw = { path = "components/io/rhetsim-io-i2c-dw" }
 rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
 rhetsim-mem-dram = { path = "components/memory/rhetsim-mem-dram" }

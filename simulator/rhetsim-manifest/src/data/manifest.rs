@@ -4,6 +4,7 @@ use rhetsim_component::ExecutionBinding;
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::unit::BootStep;
+use rhetsim_hotplug::SlotSpec;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,6 +12,8 @@ pub struct Manifest {
     pub name: String,
     #[serde(default)]
     pub templates: Vec<UnitDesc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotSpec>,
     #[serde(default)]
     pub units: Vec<UnitDesc>,
     #[serde(default)]

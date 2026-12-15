@@ -109,6 +109,8 @@ fn manifest() -> ExpandedManifest {
         ..BoundaryDesc::default()
     };
     ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "dma-port".to_string(),
         boot: Default::default(),

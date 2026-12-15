@@ -16,6 +16,7 @@ use crate::expander::Expander;
 use crate::layers::ResolvedLayers;
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use rhetsim_component::catalog::ComponentCatalog;
+use rhetsim_component::class::ComponentFactory;
 use rhetsim_component::registry::DomainPath;
 use rhetsim_component::{
     BoundaryCapabilities, BoundaryKind, DomainPowerState, ExecutionBinding, PowerAction,
@@ -23,6 +24,7 @@ use rhetsim_component::{
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::{BootStep, UnitCaps};
 use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
+use rhetsim_hotplug::{SlotPowerState, SlotSpec};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -74,6 +76,12 @@ impl Validator {
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
         self.check_addresses(manifest, &mut report);
+        let template_ids: Vec<String> = manifest
+            .templates
+            .iter()
+            .map(|template| template.id.clone())
+            .collect();
+        self.check_slots(&manifest.slots, &template_ids, &mut report);
 
         Ok(report)
     }
@@ -219,6 +227,12 @@ impl Validator {
         self.check_boundaries(manifest, &plans, &mut report);
         self.check_power_grants(manifest, &plans, &mut report);
         self.check_boot_sequence(manifest, &plans, &mut report);
+        let template_ids: Vec<String> = manifest
+            .slot_templates
+            .iter()
+            .map(|template| template.id.clone())
+            .collect();
+        self.check_slots(&manifest.slots, &template_ids, &mut report);
 
         Ok(report)
     }
@@ -234,6 +248,37 @@ impl Validator {
         if !report.is_ok() {
             return Ok(report);
         }
+        for template in &manifest.slot_templates {
+            let Some(class) = catalog.get(&template.kind) else {
+                report.errors.push(format!(
+                    "slot template '{}' references unknown component kind '{}'",
+                    template.id, template.kind
+                ));
+                continue;
+            };
+            if class.caps.contains(UnitCaps::EXECUTABLE) {
+                report.errors.push(format!(
+                    "slot template '{}' kind '{}' must not be executable",
+                    template.id, template.kind
+                ));
+            }
+            if !matches!(
+                class.factory_for(class.default_fidelity()),
+                ComponentFactory::Unit(_)
+            ) {
+                report.errors.push(format!(
+                    "slot template '{}' kind '{}' is not a unit component",
+                    template.id, template.kind
+                ));
+            }
+            if let Err(message) = class.validate_config_value(&template.config) {
+                report.errors.push(format!(
+                    "slot template '{}' (kind '{}'): invalid config: {message}",
+                    template.id, template.kind
+                ));
+            }
+        }
+
         let plans = match manifest.domain_plan() {
             Ok(plans) => plans,
             Err(error) => {
@@ -1466,15 +1511,118 @@ impl Validator {
             }
         }
 
+        Ok(())
+    }
+
+    fn check_slots(
+        &self,
+        slots: &[SlotSpec],
+        template_ids: &[String],
+        report: &mut ValidationReport,
+    ) {
         let mut template_seen = HashSet::new();
-        for template in &manifest.templates {
-            if !template_seen.insert(template.id.clone()) {
+        for template_id in template_ids {
+            if template_id.trim().is_empty() {
                 report
                     .errors
-                    .push(format!("duplicate template id '{}'", template.id));
+                    .push("slot template id must not be empty".into());
+            }
+            if !template_seen.insert(template_id.as_str()) {
+                report
+                    .errors
+                    .push(format!("duplicate slot template id '{template_id}'"));
             }
         }
-        Ok(())
+        let mut referenced = HashSet::new();
+        let mut slot_ids = HashSet::new();
+        let mut bdfs: HashMap<(u8, u8, u8), &str> = HashMap::new();
+        let mut intx: HashMap<u32, &str> = HashMap::new();
+        let mut windows: Vec<(u64, u64, &str)> = Vec::new();
+        for slot in slots {
+            if slot.id.trim().is_empty() {
+                report.errors.push("slot id must not be empty".into());
+            }
+            if !slot_ids.insert(slot.id.as_str()) {
+                report
+                    .errors
+                    .push(format!("duplicate slot id '{}'", slot.id));
+            }
+            if template_seen.contains(slot.template.as_str()) {
+                referenced.insert(slot.template.as_str());
+            } else {
+                report.errors.push(format!(
+                    "slot '{}' references unknown template '{}'",
+                    slot.id, slot.template
+                ));
+            }
+            if let Some(bdf) = slot.bdf {
+                if bdf.device > 31 {
+                    report.errors.push(format!(
+                        "slot '{}' BDF device {} exceeds 31",
+                        slot.id, bdf.device
+                    ));
+                }
+                if bdf.function > 7 {
+                    report.errors.push(format!(
+                        "slot '{}' BDF function {} exceeds 7",
+                        slot.id, bdf.function
+                    ));
+                }
+                let key = (bdf.bus, bdf.device, bdf.function);
+                if let Some(previous) = bdfs.insert(key, slot.id.as_str()) {
+                    report.errors.push(format!(
+                        "slots '{}' and '{}' share BDF {:02x}:{:02x}.{}",
+                        previous, slot.id, bdf.bus, bdf.device, bdf.function
+                    ));
+                }
+            }
+            if let Some(line) = slot.intx {
+                if let Some(previous) = intx.insert(line, slot.id.as_str()) {
+                    report.errors.push(format!(
+                        "slots '{}' and '{}' share INTx line {line}",
+                        previous, slot.id
+                    ));
+                }
+            }
+            if let Some(window) = slot.window {
+                if window.size == 0 {
+                    report
+                        .errors
+                        .push(format!("slot '{}' MMIO window size is zero", slot.id));
+                } else {
+                    match window.base.checked_add(window.size) {
+                        None => report.errors.push(format!(
+                            "slot '{}' MMIO window overflows address space",
+                            slot.id
+                        )),
+                        Some(end) => {
+                            for (other_base, other_end, other_id) in &windows {
+                                if window.base < *other_end && *other_base < end {
+                                    report.errors.push(format!(
+                                        "slot '{}' MMIO window overlaps slot '{}'",
+                                        slot.id, other_id
+                                    ));
+                                }
+                            }
+                            windows.push((window.base, end, slot.id.as_str()));
+                        }
+                    }
+                }
+            }
+            if !slot.initial_presence && slot.initial_power == SlotPowerState::On {
+                report.errors.push(format!(
+                    "slot '{}' is initially absent but powered on",
+                    slot.id
+                ));
+            }
+        }
+        for template_id in template_ids {
+            if !referenced.contains(template_id.as_str()) {
+                report.errors.push(format!(
+                    "slot template '{template_id}' is not referenced by any slot"
+                ));
+            }
+        }
     }
 
     fn check_references(

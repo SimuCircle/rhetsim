@@ -19,6 +19,7 @@ use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_cpu_profile::CpuArch;
+use rhetsim_hotplug::SlotSpec;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,9 @@ pub struct MachineDef {
     /// `ScenarioProvider` and ignored by the layered loader.
     #[serde(default, skip_serializing)]
     pub scenario: Option<toml::Value>,
+    /// Predeclared hotplug slots owned by the machine.
+    #[serde(default)]
+    pub slots: Vec<SlotSpec>,
 }
 
 /// One declarative layer: chip (SoC) or board.
@@ -67,6 +71,8 @@ pub struct LayerDef {
     pub dts: Option<String>,
     #[serde(default)]
     pub templates: Vec<UnitDesc>,
+    #[serde(default)]
+    pub slots: Vec<SlotSpec>,
     #[serde(default)]
     pub units: Vec<UnitDesc>,
     #[serde(default)]
@@ -200,9 +206,18 @@ fn merge(
         materialize_cpu_profile(&mut units, profile);
     }
 
+    let slots: Vec<SlotSpec> = machine
+        .slots
+        .iter()
+        .chain(soc.slots.iter())
+        .chain(board.slots.iter())
+        .cloned()
+        .collect();
+
     Ok(Manifest {
         name: machine.name.clone(),
         templates,
+        slots,
         units,
         buses,
         boot: machine.boot.clone(),

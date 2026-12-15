@@ -473,6 +473,23 @@ pub(crate) fn record_start_and_topology(
             ),
         );
     }
+    if let Some(hotplug) = &built.hotplug {
+        for slot in hotplug.snapshot().slots {
+            session.record_event_correlated(
+                "topology.slot",
+                "topology",
+                format!(
+                    "id={} template={} presence={} power={} attention={} state={}",
+                    slot.id,
+                    slot.template,
+                    slot.presence.name(),
+                    slot.power.name(),
+                    slot.attention.name(),
+                    slot.state.name()
+                ),
+            );
+        }
+    }
 }
 
 pub(crate) fn manifest_digest(document: &ManifestDocument) -> Option<String> {

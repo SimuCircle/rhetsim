@@ -24,6 +24,8 @@ fn unit(id: &str, kind: &str) -> ExpandedUnit {
 
 fn manifest() -> ExpandedManifest {
     ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "composite".to_string(),
         boot: Default::default(),

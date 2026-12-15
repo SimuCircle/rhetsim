@@ -43,6 +43,8 @@ rhetsim-misc-composite-npu = { path = "../components/misc/rhetsim-misc-composite
 rhetsim-plugin-timer-fixture = { path = "fixtures/plugin-timer" }
 rhetsim-plugin-host = { path = "../foundation/rhetsim-plugin-host" }
 rhetsim-ip = { path = "../simulator/rhetsim-ip" }
+rhetsim-hotplug = { path = "../simulator/rhetsim-hotplug" }
+rhetsim-misc-hotplug-endpoint = { path = "../components/misc/rhetsim-misc-hotplug-endpoint" }
 rhetsim-plugin-abi = { path = "../foundation/rhetsim-plugin-abi" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -80,6 +82,10 @@ path = "cli/plugin.rs"
 [[test]]
 name = "cli-ip"
 path = "cli/ip.rs"
+
+[[test]]
+name = "cli-slots"
+path = "cli/slots.rs"
 
 [[test]]
 name = "ip-package"
@@ -259,6 +265,10 @@ path = "manifest/domains.rs"
 [[test]]
 name = "manifest-expanded"
 path = "manifest/expanded.rs"
+
+[[test]]
+name = "manifest-slots"
+path = "manifest/slots.rs"
 
 [[test]]
 name = "manifest-expanded_load"

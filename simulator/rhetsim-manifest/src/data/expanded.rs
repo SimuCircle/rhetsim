@@ -14,6 +14,7 @@ use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::security::MemSecurity;
+use rhetsim_hotplug::SlotSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -71,6 +72,12 @@ pub struct ExpandedManifest {
     /// Optional machine-profile data selected by the layered machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profile::ProfileDesc>,
+    /// Predeclared hotplug slots (A7.3a).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotSpec>,
+    /// Unit templates available to hotplug slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_templates: Vec<SlotTemplateDesc>,
 }
 
 impl ExpandedManifest {
@@ -261,6 +268,8 @@ impl ExpandedManifest {
             boundaries: self.boundaries.clone(),
             power_grants: self.power_grants.clone(),
             profile: self.profile.clone(),
+            slots: self.slots.clone(),
+            slot_templates: self.slot_templates.clone(),
         })
     }
 
@@ -272,7 +281,24 @@ impl ExpandedManifest {
         let root = self.root()?;
         Some(Manifest {
             name: self.name.clone(),
-            templates: Vec::new(),
+            templates: self
+                .slot_templates
+                .iter()
+                .map(|template| UnitDesc {
+                    id: template.id.clone(),
+                    kind: template.kind.clone(),
+                    template: None,
+                    backend: template.backend,
+                    timing: template.timing,
+                    fidelity: template.fidelity,
+                    config: template.config.clone(),
+                    sub_units: Vec::new(),
+                    count: None,
+                    execution: None,
+                    depends_on: Vec::new(),
+                })
+                .collect(),
+            slots: self.slots.clone(),
             units: root.units.iter().map(ExpandedUnit::to_unit_desc).collect(),
             buses: root.buses.clone(),
             boot: self.root_boot().cloned().unwrap_or_default(),
@@ -337,6 +363,28 @@ pub struct WakeSourceDesc {
 
 fn default_initial_power() -> DomainPowerState {
     DomainPowerState::On
+}
+
+/// One hotplug slot template carried in the expanded manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotTemplateDesc {
+    /// Template id.
+    pub id: String,
+    /// Component kind instantiated from the template.
+    pub kind: String,
+    /// Execution backend for the instantiated unit.
+    #[serde(default)]
+    pub backend: BackendKind,
+    /// Timing kind for the instantiated unit.
+    #[serde(default)]
+    pub timing: TimingKind,
+    /// Requested model fidelity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<FidelityRequest>,
+    /// Raw component configuration.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub config: serde_json::Value,
 }
 
 /// A unit after count expansion and reference rewriting.

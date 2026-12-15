@@ -72,6 +72,8 @@ fn boundary(id: &str, kind: BoundaryKind) -> BoundaryDesc {
 
 fn expanded(boundaries: Vec<BoundaryDesc>) -> ExpandedManifest {
     ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "cross-cutting".to_string(),
         boot: Default::default(),

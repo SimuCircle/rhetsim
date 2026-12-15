@@ -14,6 +14,7 @@ use crate::evidence::{
 use crate::metrics::MetricsBundle;
 use crate::run_dir::RunDir;
 use rhetsim_core::time::{ClockDomain, EventId, Timeline, TimelineHandle};
+use rhetsim_hotplug::{HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -146,6 +147,25 @@ pub trait SessionRuntime {
     fn checker_snapshot(&self) -> Option<CheckerBundle> {
         None
     }
+    /// Submit one mutating hotplug request.
+    fn hotplug_submit(&mut self, _request: SlotRequest) -> Result<SlotSubmit, String> {
+        Err("hotplug is not available in this session".to_string())
+    }
+    /// Advance pending hotplug operations by one platform step.
+    fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
+        Vec::new()
+    }
+    /// Snapshot declared slots.
+    fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
+        None
+    }
+}
+
+#[derive(Clone, Default)]
+struct SlotEvidenceState {
+    initial: Vec<rhetsim_hotplug::SlotSnapshot>,
+    current: Vec<rhetsim_hotplug::SlotSnapshot>,
+    history: Vec<SlotCompletion>,
 }
 
 struct AppliedCommand {
@@ -192,6 +212,7 @@ pub struct Session {
     timeline_explicit: bool,
     pub(crate) ip: Option<rhetsim_ip::IpSession>,
     active_request: Option<RequestId>,
+    slot_evidence: Option<SlotEvidenceState>,
 }
 
 fn now_unix_ns() -> u64 {
@@ -235,6 +256,7 @@ impl Session {
             timeline_explicit: false,
             ip: None,
             active_request: None,
+            slot_evidence: None,
         }
     }
 
@@ -249,8 +271,17 @@ impl Session {
         Arc::clone(&self.timeline)
     }
 
-    /// Attach a realized runtime.
+    /// Attach a realized runtime and capture the initial slot topology.
     pub fn attach_runtime(&mut self, runtime: Box<dyn SessionRuntime>) {
+        if let Some(snapshot) = runtime.hotplug_snapshot() {
+            self.slot_evidence = Some(SlotEvidenceState {
+                initial: snapshot.slots.clone(),
+                current: snapshot.slots,
+                history: Vec::new(),
+            });
+        } else {
+            self.slot_evidence = None;
+        }
         self.runtime = Some(runtime);
     }
 
@@ -574,6 +605,7 @@ impl Session {
             .collect();
         let ended_at_unix_ns = now_unix_ns();
         let ips = self.ip.as_ref().and_then(rhetsim_ip::IpSession::evidence);
+        let slots = self.slot_evidence_value();
         let input = EvidenceInput {
             label: &self.label,
             metadata: &self.metadata,
@@ -591,6 +623,7 @@ impl Session {
             checker: self.checker.as_ref(),
             timeline: Some(&timeline),
             ips,
+            slots,
         };
         match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {
@@ -658,6 +691,8 @@ impl Session {
         registry
             .register(TimelineCommand)
             .expect("built-in timeline command must register");
+        crate::slot_commands::register(&mut registry)
+            .expect("built-in slot commands must register");
         registry
     }
 
@@ -680,6 +715,84 @@ impl Session {
     pub fn emit_event(&mut self, kind: &'static str, audience: Audience, detail: Option<String>) {
         let request_id = self.active_request;
         self.push_event(kind, audience, request_id, detail);
+    }
+
+    pub(crate) fn active_request_id(&self) -> u64 {
+        self.active_request.map(|id| id.0).unwrap_or(0)
+    }
+
+    pub(crate) fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {
+        let runtime = self
+            .runtime
+            .as_mut()
+            .ok_or_else(|| "no runtime attached".to_string())?;
+        runtime.hotplug_submit(request)
+    }
+
+    pub(crate) fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
+        self.runtime
+            .as_ref()
+            .and_then(|runtime| runtime.hotplug_snapshot())
+    }
+
+    fn drain_hotplug_completions(&mut self) {
+        let completions = {
+            let Some(runtime) = self.runtime.as_mut() else {
+                return;
+            };
+            runtime.hotplug_step()
+        };
+        for completion in completions {
+            let kind = completion.event_kind();
+            let detail = format!(
+                "request_id={} slot={} action={} forced={} presence={} power={} attention={} state={} detail={}",
+                completion.request_id,
+                completion.slot,
+                completion.action,
+                completion.forced,
+                completion.state.presence.name(),
+                completion.state.power.name(),
+                completion.state.attention.name(),
+                completion.state.state.name(),
+                completion.detail
+            );
+            self.record_event_correlated(
+                kind,
+                &format!("cmd-{}", completion.request_id),
+                detail.clone(),
+            );
+            self.push_event(
+                kind,
+                Audience::Dev,
+                Some(RequestId(completion.request_id)),
+                Some(detail),
+            );
+            if let Some(evidence) = self.slot_evidence.as_mut() {
+                if let Some(slot) = evidence
+                    .current
+                    .iter_mut()
+                    .find(|slot| slot.id == completion.slot)
+                {
+                    *slot = completion.state.clone();
+                } else {
+                    evidence.current.push(completion.state.clone());
+                }
+                evidence.history.push(completion);
+            }
+        }
+    }
+
+    fn slot_evidence_value(&self) -> Option<Value> {
+        let evidence = self.slot_evidence.as_ref()?;
+        if evidence.initial.is_empty() && evidence.current.is_empty() && evidence.history.is_empty()
+        {
+            return None;
+        }
+        Some(serde_json::json!({
+            "initial": evidence.initial,
+            "current": evidence.current,
+            "history": evidence.history,
+        }))
     }
 
     /// Current lifecycle state.
@@ -739,7 +852,9 @@ impl Session {
     pub fn advance_step(&mut self) -> Vec<CommandOutcome> {
         self.step += 1;
         self.set_timeline_step();
-        self.drain_commands()
+        let outcomes = self.drain_commands();
+        self.drain_hotplug_completions();
+        outcomes
     }
 
     /// One Session tick: apply queued commands at the step boundary, then run
@@ -753,6 +868,7 @@ impl Session {
                 runtime.step(budget_ns)?;
                 self.last_sim_ns = Some(runtime.now_ns());
             }
+            self.drain_hotplug_completions();
         }
         Ok(outcomes)
     }

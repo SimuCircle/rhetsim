@@ -3,7 +3,7 @@
 //! `expand` produces the v2 runtime-facing manifest. `expand_v1` preserves the
 //! old count-only behavior used by `--flatten` and by the author validator.
 
-use crate::expanded::{DomainDesc, ExpandedManifest, ExpandedUnit};
+use crate::expanded::{DomainDesc, ExpandedManifest, ExpandedUnit, SlotTemplateDesc};
 use crate::manifest::{BusDesc, CountSpec, Manifest, UnitDesc};
 use rhetsim_component::ExecutionBinding;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -74,6 +74,19 @@ impl Expander {
             boundaries: Vec::new(),
             power_grants: Vec::new(),
             profile: manifest.profile.clone(),
+            slots: manifest.slots.clone(),
+            slot_templates: manifest
+                .templates
+                .iter()
+                .map(|template| SlotTemplateDesc {
+                    id: template.id.clone(),
+                    kind: template.kind.clone(),
+                    backend: template.backend,
+                    timing: template.timing,
+                    fidelity: template.fidelity,
+                    config: template.config.clone(),
+                })
+                .collect(),
         })
     }
 
@@ -96,13 +109,35 @@ impl Expander {
 }
 
 fn reject_unsupported(manifest: &Manifest) -> OmniResult<()> {
-    if !manifest.templates.is_empty() {
-        return Err(OmniError::NotSupported(
-            "manifest templates are not expanded in A1",
-        ));
-    }
     for unit in &manifest.units {
         reject_unit(unit)?;
+    }
+    let template_ids: HashSet<&str> = manifest
+        .templates
+        .iter()
+        .map(|template| template.id.as_str())
+        .collect();
+    let referenced: HashSet<&str> = manifest
+        .slots
+        .iter()
+        .map(|slot| slot.template.as_str())
+        .collect();
+    for template in &manifest.templates {
+        if !referenced.contains(template.id.as_str()) {
+            return Err(OmniError::InvalidConfig(format!(
+                "slot template '{}' is not referenced by any slot",
+                template.id
+            )));
+        }
+        reject_unit(template)?;
+    }
+    for slot in &manifest.slots {
+        if !template_ids.contains(slot.template.as_str()) {
+            return Err(OmniError::InvalidConfig(format!(
+                "slot '{}' references unknown template '{}'",
+                slot.id, slot.template
+            )));
+        }
     }
     Ok(())
 }

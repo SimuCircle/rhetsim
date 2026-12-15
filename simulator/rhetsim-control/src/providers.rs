@@ -244,6 +244,7 @@ fn build_riscv_manifest(machine: &str, overrides: &Overrides) -> Result<Manifest
     Ok(Manifest {
         name: name.to_string(),
         templates: Vec::new(),
+        slots: Vec::new(),
         units,
         buses,
         boot: BootDesc {
@@ -386,6 +387,7 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
     Ok(Manifest {
         name: "x86-kvm".to_string(),
         templates: Vec::new(),
+        slots: Vec::new(),
         units: vec![cpu],
         buses: Vec::new(),
         boot: BootDesc::default(),

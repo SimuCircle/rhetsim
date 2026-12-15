@@ -9,12 +9,23 @@ use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::request::ManifestSource;
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
-use rhetsim_component::{Clock, ComponentCatalog, ExecutionScopeKind, ScopeId};
+use rhetsim_component::{
+    Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
+    ScopeId,
+};
+use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
-use rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_manifest::{ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer};
+use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_hotplug::{
+    HotplugController, HotplugSnapshot, SlotChildFactory, SlotCompletion, SlotRealizeEnv,
+    SlotRequest, SlotSubmit, SlotTemplateSpec,
+};
+use rhetsim_manifest::{
+    ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer, SlotTemplateDesc,
+};
 use rhetsim_runtime::Scheduler;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -42,6 +53,8 @@ pub struct BuiltScope {
 pub struct BuiltPlatform {
     /// Realized platform graph.
     pub platform: Platform,
+    /// Container-owned hotplug slots, when the manifest declares any.
+    pub hotplug: Option<HotplugController>,
     /// Executable units, keyed by id and kind.
     pub exec_units: Vec<(String, String, UnitArc)>,
     /// Execution scopes in id order.
@@ -224,14 +237,93 @@ pub fn build_platform(
     }
 
     let scopes: Vec<BuiltScope> = scopes.into_values().collect();
+    let hotplug = build_hotplug(&platform, &catalog, manifest_dir)?;
     Ok(BuiltPlatform {
         platform,
+        hotplug,
         exec_units,
         scopes,
         checker,
         checker_mode,
         unit_models,
     })
+}
+
+fn build_hotplug(
+    platform: &Platform,
+    catalog: &Arc<ComponentCatalog>,
+    manifest_dir: &Path,
+) -> Result<Option<HotplugController>, String> {
+    let expanded = &platform.expanded;
+    if expanded.slots.is_empty() {
+        return Ok(None);
+    }
+    let templates: BTreeMap<String, SlotTemplateDesc> = expanded
+        .slot_templates
+        .iter()
+        .map(|template| (template.id.clone(), template.clone()))
+        .collect();
+    let template_specs: Vec<SlotTemplateSpec> = expanded
+        .slot_templates
+        .iter()
+        .map(|template| SlotTemplateSpec {
+            id: template.id.clone(),
+            kind: template.kind.clone(),
+        })
+        .collect();
+    let template_configs = Arc::new(templates);
+    let catalog = Arc::clone(catalog);
+    let manifest_dir = manifest_dir.to_path_buf();
+    let factory: SlotChildFactory = Box::new(move |slot, template_ref| {
+        let template = template_configs
+            .get(&template_ref.id)
+            .ok_or_else(|| format!("unknown slot template '{}'", template_ref.id))?;
+        let class = catalog
+            .get(&template.kind)
+            .ok_or_else(|| format!("unknown component kind '{}'", template.kind))?;
+        class
+            .validate_config_value(&template.config)
+            .map_err(|error| format!("invalid config: {error}"))?;
+        let level = template
+            .fidelity
+            .map(|fidelity| fidelity.level())
+            .filter(|level| class.fidelities.contains(level))
+            .unwrap_or_else(|| class.default_fidelity());
+        let ComponentFactory::Unit(factory) = class.factory_for(level) else {
+            return Err(format!(
+                "slot template '{}' kind '{}' is not a unit component",
+                template.id, template.kind
+            ));
+        };
+        let id = UnitId::new(slot.id.clone());
+        let domain = DomainPath::root();
+        let ctx = ComponentBuildCtx {
+            id: &id,
+            domain: &domain,
+            kind: &template.kind,
+            config: &template.config,
+            backend: template.backend,
+            timing: template.timing,
+            fidelity: level,
+            manifest_dir: &manifest_dir,
+            mem_bus: None,
+            function_reset: None,
+            clock: Some(Clock::manual()),
+            timeline: None,
+            trace_sink: None,
+        };
+        factory(&ctx).map_err(|error| error.to_string())
+    });
+    let mut controller =
+        HotplugController::new(expanded.slots.clone(), template_specs, factory, 4)?;
+    let mut irq_router = IrqRouter::new();
+    let registry = UnitRegistry::new();
+    let mut env = SlotRealizeEnv {
+        irq_router: &mut irq_router,
+        registry: &registry,
+    };
+    controller.initialize(&mut env)?;
+    Ok(Some(controller))
 }
 
 /// Options for the scheduler/run loop.
@@ -404,6 +496,32 @@ impl SessionRuntime for SchedulerRuntime {
             self.built.checker_mode,
             violations,
         ))
+    }
+
+    fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {
+        let controller = self
+            .built
+            .hotplug
+            .as_mut()
+            .ok_or_else(|| "no hotplug slots are declared by this manifest".to_string())?;
+        Ok(controller.submit(request))
+    }
+
+    fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
+        let Some(controller) = self.built.hotplug.as_mut() else {
+            return Vec::new();
+        };
+        let mut irq_router = IrqRouter::new();
+        let registry = UnitRegistry::new();
+        let mut env = SlotRealizeEnv {
+            irq_router: &mut irq_router,
+            registry: &registry,
+        };
+        controller.step(&mut env)
+    }
+
+    fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
+        self.built.hotplug.as_ref().map(HotplugController::snapshot)
     }
 
     fn summary(&self) -> Option<RuntimeSummary> {
@@ -746,6 +864,7 @@ mod tests {
         ManifestDocument::Author(Manifest {
             name: "route-test".to_string(),
             templates: Vec::new(),
+            slots: Vec::new(),
             units: Vec::new(),
             buses: Vec::new(),
             boot: BootDesc {

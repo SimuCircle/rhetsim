@@ -210,6 +210,52 @@ pub trait RunGate: Send + Sync {
     fn exec_slices(&self) -> u64;
 }
 
+/// Result of asking a unit to quiesce before hot-unplug.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum QuiesceStatus {
+    /// Safe to detach and unrealize.
+    Ready,
+    /// Quiesce is in progress; retry at the next platform step.
+    Pending,
+    /// Unit refuses to quiesce (busy); a `force` action may override.
+    Busy,
+}
+
+impl QuiesceStatus {
+    /// Stable lower-case name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Pending => "pending",
+            Self::Busy => "busy",
+        }
+    }
+}
+
+/// Power state passed to a hot-pluggable unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum UnitPowerState {
+    /// Slot power is off.
+    #[default]
+    Off,
+    /// Slot power is on.
+    On,
+}
+
+impl UnitPowerState {
+    /// Stable lower-case name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+}
+
 /// 所有硬件实体的统一抽象
 /// Unit trait with lifecycle, bus and host-side views.
 pub trait Unit: Send + Sync {
@@ -232,6 +278,21 @@ pub trait Unit: Send + Sync {
 
     /// 复位
     fn reset(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    /// Ask the unit to quiesce before hot-unplug (default: ready).
+    fn quiesce(&mut self) -> QuiesceStatus {
+        QuiesceStatus::Ready
+    }
+
+    /// Apply slot power state (default: no-op).
+    fn set_power(&mut self, _state: UnitPowerState) -> OmniResult<()> {
+        Ok(())
+    }
+
+    /// Final hot-unplug hook before the unit is dropped (default: no-op).
+    fn shutdown(&mut self) -> OmniResult<()> {
         Ok(())
     }
 

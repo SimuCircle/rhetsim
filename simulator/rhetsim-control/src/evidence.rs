@@ -103,6 +103,7 @@ pub(crate) struct EvidenceInput<'a> {
     pub(crate) checker: Option<&'a crate::checker::CheckerBundle>,
     pub(crate) timeline: Option<&'a TimelineEvidence>,
     pub(crate) ips: Option<Value>,
+    pub(crate) slots: Option<Value>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -238,6 +239,28 @@ pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRe
             "- ips: {packages} package(s), {loaded} loaded, {audit} audit event(s)\n"
         ));
     }
+    if let Some(slots) = &input.slots {
+        let declared = slots
+            .get("current")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let present = slots
+            .get("current")
+            .and_then(Value::as_array)
+            .map_or(0, |items| {
+                items
+                    .iter()
+                    .filter(|slot| slot.get("presence") == Some(&json!("present")))
+                    .count()
+            });
+        let history = slots
+            .get("history")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        out.push_str(&format!(
+            "- slots: {declared} declared, {present} present, {history} topology event(s)\n"
+        ));
+    }
     if !input.metadata.component_pins.is_empty() {
         out.push_str("- component_pins:\n");
         for (name, pin) in &input.metadata.component_pins {
@@ -353,6 +376,9 @@ pub(crate) fn evidence_json(
     if let Some(ips) = &input.ips {
         document["ips"] = ips.clone();
     }
+    if let Some(slots) = &input.slots {
+        document["slots"] = slots.clone();
+    }
     let digest = canonical_sha256(&document);
     let observed_artifacts: Vec<Value> = artifacts
         .iter()
@@ -440,6 +466,7 @@ mod tests {
             checker: None,
             timeline: None,
             ips: None,
+            slots: None,
         }
     }
 

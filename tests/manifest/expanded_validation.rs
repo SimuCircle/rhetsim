@@ -75,6 +75,8 @@ fn domain(
 
 fn expanded(domains: Vec<DomainDesc>) -> ExpandedManifest {
     ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "validation".to_string(),
         boot: Default::default(),

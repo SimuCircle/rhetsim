@@ -74,6 +74,7 @@ impl<'a> DomainView<'a> {
         Manifest {
             name: self.name().to_string(),
             templates: Vec::new(),
+            slots: Vec::new(),
             units: self
                 .units()
                 .iter()

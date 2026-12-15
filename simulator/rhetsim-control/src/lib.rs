@@ -14,6 +14,7 @@ pub mod request;
 pub mod run_dir;
 pub mod scenario;
 pub mod session;
+mod slot_commands;
 
 pub use checker::CheckerBundle;
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
@@ -30,6 +31,11 @@ pub use replay::{
 };
 pub use request::{
     InspectAction, MachineRef, ManifestSource, Overrides, Request, ResolvedSource, X86Overrides,
+};
+pub use rhetsim_hotplug::{
+    HotplugSnapshot, SlotAction, SlotAttention, SlotBdf, SlotCompletion, SlotLifecycle,
+    SlotOutcome, SlotPowerState, SlotPresence, SlotRequest, SlotSnapshot, SlotSpec, SlotSubmit,
+    SlotTemplateSpec, SlotWindow,
 };
 pub use run_dir::RunDir;
 pub use scenario::{ScenarioMeta, ScenarioProvider, ScenarioRunDefaults};
