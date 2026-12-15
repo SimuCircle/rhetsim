@@ -5,12 +5,15 @@
 //! written to the configured host output; host input is queued by
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
+use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::GuestMem;
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 pub mod mmio;
@@ -104,6 +107,21 @@ pub fn spawn_stdin(input: Arc<ConsoleInput>) -> JoinHandle<()> {
             }
         }
     })
+}
+
+/// Process-wide host stdin queue shared across VM rebuilds.
+///
+/// One reader thread outlives individual VMs; a newly realized console unit
+/// only replaces the kicker so input is never split between readers.
+pub fn shared_console_input() -> Arc<ConsoleInput> {
+    static INPUT: OnceLock<Arc<ConsoleInput>> = OnceLock::new();
+    INPUT
+        .get_or_init(|| {
+            let input = Arc::new(ConsoleInput::new());
+            spawn_stdin(Arc::clone(&input));
+            input
+        })
+        .clone()
 }
 
 /// virtio-console (device ID 3, single port, no multiport/control queue).
@@ -381,3 +399,106 @@ mod tests {
         assert_eq!(mem.read_guest(0x1100, 6).unwrap(), b"efghij".to_vec());
     }
 }
+
+/// Component class kind for a host-attached virtio-console PCI function.
+pub const VIRTIO_CONSOLE_PCI_KIND: &str = "rhetsim-io-virtio-console-pci";
+
+/// Typed manifest configuration for a host-attached virtio-console.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_console_pci_config")]
+pub struct VirtioConsolePciConfig {
+    /// Machine-core host unit id.
+    pub host: String,
+    /// Optional virtio-iommu unit id.
+    #[serde(default)]
+    pub iommu: Option<String>,
+}
+
+fn validate_virtio_console_pci_config(config: &VirtioConsolePciConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-console requires a non-empty host".to_string());
+    }
+    if config.iommu.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-console iommu must not be empty".to_string());
+    }
+    Ok(())
+}
+
+/// Catalog-built host-attached virtio-console function.
+pub struct VirtioConsolePciUnit {
+    id: UnitId,
+    host_id: String,
+    iommu: Option<String>,
+}
+
+impl VirtioConsolePciUnit {
+    pub fn new(id: &str, host_id: impl Into<String>, iommu: Option<String>) -> Self {
+        Self {
+            id: UnitId::new(id),
+            host_id: host_id.into(),
+            iommu,
+        }
+    }
+}
+
+impl Unit for VirtioConsolePciUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        VIRTIO_CONSOLE_PCI_KIND
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
+            rhetsim_core::error::OmniError::InvalidConfig(format!(
+                "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
+                self.id, self.host_id
+            ))
+        })?;
+        host.prepare_host_io();
+        host.claim_host_stdin();
+        let line = ctx.irq_router.get_line(&self.id, "irq")?;
+        let input = shared_console_input();
+        input.set_kicker(host.rx_kicker());
+        let backend = VirtioConsole::with_shared_stdin(input);
+        host.attach_virtio_pci(
+            self.id.as_str(),
+            Box::new(backend),
+            &VirtioPciAttach {
+                gsi: Some(line.irq_num),
+                iommu: self.iommu.clone(),
+            },
+        )?;
+        Ok(())
+    }
+}
+
+/// Component class metadata and factory for a host-attached virtio-console.
+pub fn virtio_console_pci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder(VIRTIO_CONSOLE_PCI_KIND, ComponentCategory::Char)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .config::<VirtioConsolePciConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioConsolePciConfig>()?;
+            Ok(Box::new(VirtioConsolePciUnit::new(
+                ctx.id.as_str(),
+                config.host,
+                config.iommu,
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(
+    virtio_console_pci_class,
+    VIRTIO_CONSOLE_PCI_CLASS_REGISTRATION
+);

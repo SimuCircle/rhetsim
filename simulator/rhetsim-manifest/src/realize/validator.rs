@@ -69,6 +69,19 @@ const LEGACY_X86_BOOT_KEYS: &[&str] = &[
     "max_exits",
 ];
 
+/// Device attachment fields that used to live in an x86 CPU unit config and
+/// now must be declared as separate component units.
+const LEGACY_X86_DEVICE_KEYS: &[&str] = &[
+    "virtio_blk",
+    "disk",
+    "virtio_console",
+    "virtio_rng",
+    "virtio_net",
+    "net",
+    "net_backend",
+    "virtio_iommu",
+];
+
 fn check_x86_unit_config(
     unit_id: &str,
     kind: &str,
@@ -84,7 +97,14 @@ fn check_x86_unit_config(
     for key in LEGACY_X86_BOOT_KEYS {
         if object.contains_key(*key) {
             report.errors.push(format!(
-                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu and temporary device fields)"
+                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu and temporary endpoint fields)"
+            ));
+        }
+    }
+    for key in LEGACY_X86_DEVICE_KEYS {
+        if object.contains_key(*key) {
+            report.errors.push(format!(
+                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 peripherals as separate virtio-pci component units (rhetsim-io-virtio-*-pci) with explicit IRQ routes"
             ));
         }
     }
@@ -2869,6 +2889,41 @@ mod tests {
             "{:?}",
             report.errors
         );
+    }
+
+    #[test]
+    fn rejects_legacy_x86_device_fields_in_unit_config() {
+        let report = validate(
+            r#"
+            name = "legacy-x86-devices"
+            [[units]]
+            id = "cpu0"
+            kind = "rhetsim-cpu-x86"
+            [units.config]
+            harts = 1
+            virtio_blk = ["disk.img"]
+            virtio_console = true
+            virtio_net = true
+            net_backend = "user"
+            virtio_iommu = true
+            "#,
+        );
+        for key in [
+            "virtio_blk",
+            "virtio_console",
+            "virtio_net",
+            "net_backend",
+            "virtio_iommu",
+        ] {
+            assert!(
+                report
+                    .errors
+                    .iter()
+                    .any(|error| error.contains(&format!("config.{key}"))),
+                "missing config.{key}: {:?}",
+                report.errors
+            );
+        }
     }
 
     #[test]

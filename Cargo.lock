@@ -606,8 +606,11 @@ dependencies = [
  "rhetsim-misc-sifive-test",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
+ "rhetsim-virtio",
  "rhetsim-virtio-blk",
+ "rhetsim-virtio-console",
  "rhetsim-virtio-net",
+ "rhetsim-virtio-rng",
 ]
 
 [[package]]
@@ -796,9 +799,7 @@ dependencies = [
  "rhetsim-mem-dram",
  "rhetsim-virtio",
  "rhetsim-virtio-blk",
- "rhetsim-virtio-console",
  "rhetsim-virtio-net",
- "rhetsim-virtio-rng",
  "serde",
  "serde_json",
  "tracing",
@@ -1193,7 +1194,10 @@ name = "rhetsim-virtio"
 version = "0.1.0"
 dependencies = [
  "rhetsim-bus-pci",
+ "rhetsim-component",
  "rhetsim-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1213,8 +1217,10 @@ dependencies = [
 name = "rhetsim-virtio-console"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-virtio",
+ "serde",
 ]
 
 [[package]]
@@ -1235,8 +1241,10 @@ dependencies = [
 name = "rhetsim-virtio-rng"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "rhetsim-virtio",
+ "serde",
 ]
 
 [[package]]

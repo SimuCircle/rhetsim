@@ -571,42 +571,15 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         manifest.boot.initrd = Some(path_text(initrd));
     }
 
-    let cpu = manifest
+    if x86.net_backend.is_some() && !x86.virtio_net {
+        return Err("x86-kvm: net_backend requires virtio_net".to_string());
+    }
+    let host_id = manifest
         .units
-        .iter_mut()
+        .iter()
         .find(|unit| unit.kind == "rhetsim-cpu-x86")
+        .map(|unit| unit.id.clone())
         .ok_or_else(|| "x86-kvm reference machine has no x86 CPU unit".to_string())?;
-    cpu.backend = BackendKind::Kvm;
-    let config = config_object(cpu);
-    let harts = x86.vcpus.or(overrides.smp).unwrap_or(1);
-    config.insert("harts".to_string(), json!(harts));
-    // Temporary device attachment fields; phases 2/3 move these to units.
-    let disks = if x86.virtio_blk.is_empty() {
-        &overrides.virtio_blk
-    } else {
-        &x86.virtio_blk
-    };
-    if !disks.is_empty() {
-        config.insert(
-            "virtio_blk".to_string(),
-            json!(disks.iter().map(|path| path_text(path)).collect::<Vec<_>>()),
-        );
-    }
-    if x86.virtio_console {
-        config.insert("virtio_console".to_string(), json!(true));
-    }
-    if x86.virtio_rng {
-        config.insert("virtio_rng".to_string(), json!(true));
-    }
-    if x86.virtio_net {
-        config.insert("virtio_net".to_string(), json!(true));
-    }
-    if let Some(net_backend) = &x86.net_backend {
-        config.insert("net_backend".to_string(), json!(net_backend));
-    }
-    if x86.virtio_iommu {
-        config.insert("virtio_iommu".to_string(), json!(true));
-    }
     let inner = x86.riscv_soc
         || x86.riscv_soc_inner_os.is_some()
         || x86.riscv_soc_inner_uart_log.is_some()
@@ -616,40 +589,164 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
         || x86.riscv_soc_virtio_inner
         || x86.riscv_soc_iommu
         || x86.riscv_soc_vdpa;
-    if inner {
-        config.insert("riscv_soc".to_string(), json!(true));
+    {
+        let cpu = manifest
+            .units
+            .iter_mut()
+            .find(|unit| unit.id == host_id)
+            .expect("x86 CPU unit was found above");
+        cpu.backend = BackendKind::Kvm;
+        let config = config_object(cpu);
+        let harts = x86.vcpus.or(overrides.smp).unwrap_or(1);
+        config.insert("harts".to_string(), json!(harts));
+        // Temporary inline endpoint fields; phase 3 moves these to a component unit.
+        if inner {
+            config.insert("riscv_soc".to_string(), json!(true));
+        }
+        if let Some(path) = &x86.riscv_soc_inner_os {
+            config.insert("riscv_soc_inner_os".to_string(), json!(path_text(path)));
+        }
+        if let Some(path) = &x86.riscv_soc_inner_uart_log {
+            config.insert(
+                "riscv_soc_inner_uart_log".to_string(),
+                json!(path_text(path)),
+            );
+        }
+        if let Some(path) = &x86.riscv_soc_inner_uart_input {
+            config.insert(
+                "riscv_soc_inner_uart_input".to_string(),
+                json!(path_text(path)),
+            );
+        }
+        if let Some(path) = &x86.riscv_soc_firmware {
+            config.insert("riscv_soc_firmware".to_string(), json!(path_text(path)));
+        }
+        if x86.riscv_soc_virtio_blk {
+            config.insert("riscv_soc_virtio_blk".to_string(), json!(true));
+        }
+        if x86.riscv_soc_virtio_inner {
+            config.insert("riscv_soc_virtio_inner".to_string(), json!(true));
+        }
+        if x86.riscv_soc_iommu {
+            config.insert("riscv_soc_iommu".to_string(), json!(true));
+        }
+        if x86.riscv_soc_vdpa {
+            config.insert("riscv_soc_vdpa".to_string(), json!(true));
+        }
     }
-    if let Some(path) = &x86.riscv_soc_inner_os {
-        config.insert("riscv_soc_inner_os".to_string(), json!(path_text(path)));
-    }
-    if let Some(path) = &x86.riscv_soc_inner_uart_log {
-        config.insert(
-            "riscv_soc_inner_uart_log".to_string(),
-            json!(path_text(path)),
+
+    // Peripheral devices are explicit component units wired to the machine
+    // core over an IRQ bus. Device order determines PCIe root-port order and
+    // therefore the GSI assigned to each function (ROOT_PORT_GSI_BASE + index).
+    let disks = if x86.virtio_blk.is_empty() {
+        &overrides.virtio_blk
+    } else {
+        &x86.virtio_blk
+    };
+    let iommu_id = if x86.virtio_iommu {
+        Some("virtio-iommu0".to_string())
+    } else {
+        None
+    };
+    let mut connections: Vec<IrqConnectionDesc> = Vec::new();
+    let mut next_gsi = u32::from(rhetsim_bus_pci::ROOT_PORT_GSI_BASE);
+    for (index, path) in disks.iter().enumerate() {
+        add_x86_pci_unit(
+            &mut manifest,
+            &mut connections,
+            &mut next_gsi,
+            format!("virtio-blk{index}"),
+            "rhetsim-io-virtio-blk-pci",
+            x86_pci_config(
+                &host_id,
+                None,
+                &[("backend", json!("file")), ("path", json!(path_text(path)))],
+            ),
         );
     }
-    if let Some(path) = &x86.riscv_soc_inner_uart_input {
-        config.insert(
-            "riscv_soc_inner_uart_input".to_string(),
-            json!(path_text(path)),
+    if let Some(iommu_id) = &iommu_id {
+        add_x86_pci_unit(
+            &mut manifest,
+            &mut connections,
+            &mut next_gsi,
+            iommu_id.clone(),
+            "rhetsim-io-virtio-iommu-pci",
+            x86_pci_config(&host_id, None, &[]),
         );
     }
-    if let Some(path) = &x86.riscv_soc_firmware {
-        config.insert("riscv_soc_firmware".to_string(), json!(path_text(path)));
+    let binding_iommu = iommu_id.as_deref();
+    if x86.virtio_console {
+        add_x86_pci_unit(
+            &mut manifest,
+            &mut connections,
+            &mut next_gsi,
+            "virtio-console0".to_string(),
+            "rhetsim-io-virtio-console-pci",
+            x86_pci_config(&host_id, binding_iommu, &[]),
+        );
     }
-    if x86.riscv_soc_virtio_blk {
-        config.insert("riscv_soc_virtio_blk".to_string(), json!(true));
+    if x86.virtio_rng {
+        add_x86_pci_unit(
+            &mut manifest,
+            &mut connections,
+            &mut next_gsi,
+            "virtio-rng0".to_string(),
+            "rhetsim-io-virtio-rng-pci",
+            x86_pci_config(&host_id, binding_iommu, &[]),
+        );
     }
-    if x86.riscv_soc_virtio_inner {
-        config.insert("riscv_soc_virtio_inner".to_string(), json!(true));
+    if x86.virtio_net {
+        let backend = x86.net_backend.as_deref().unwrap_or("null");
+        add_x86_pci_unit(
+            &mut manifest,
+            &mut connections,
+            &mut next_gsi,
+            "virtio-net0".to_string(),
+            "rhetsim-io-virtio-net-pci",
+            x86_pci_config(&host_id, binding_iommu, &[("backend", json!(backend))]),
+        );
     }
-    if x86.riscv_soc_iommu {
-        config.insert("riscv_soc_iommu".to_string(), json!(true));
-    }
-    if x86.riscv_soc_vdpa {
-        config.insert("riscv_soc_vdpa".to_string(), json!(true));
+    if !connections.is_empty() {
+        manifest.buses.push(BusDesc::Irq {
+            id: "pci-irq".to_string(),
+            connections,
+        });
     }
     Ok(manifest)
+}
+
+fn x86_pci_config(
+    host: &str,
+    iommu: Option<&str>,
+    extra: &[(&str, serde_json::Value)],
+) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert("host".to_string(), json!(host));
+    if let Some(iommu) = iommu {
+        object.insert("iommu".to_string(), json!(iommu));
+    }
+    for (key, value) in extra {
+        object.insert((*key).to_string(), value.clone());
+    }
+    serde_json::Value::Object(object)
+}
+
+fn add_x86_pci_unit(
+    manifest: &mut Manifest,
+    connections: &mut Vec<IrqConnectionDesc>,
+    next_gsi: &mut u32,
+    id: String,
+    kind: &str,
+    config: serde_json::Value,
+) {
+    manifest.units.push(unit(&id, kind, config));
+    connections.push(IrqConnectionDesc {
+        from: id,
+        to: "cpu0".to_string(),
+        port: Some("irq".to_string()),
+        irq: Some(*next_gsi),
+    });
+    *next_gsi += 1;
 }
 fn unit(id: &str, kind: &str, config: serde_json::Value) -> UnitDesc {
     UnitDesc {
@@ -840,6 +937,105 @@ mod tests {
         assert_eq!(unit.config["harts"].as_u64(), Some(1));
         assert!(unit.config.get("payload").is_none());
         assert!(unit.config.get("memory_size").is_none());
+    }
+
+    #[test]
+    fn x86_manifest_declares_virtio_units_and_explicit_irq_routes() {
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                virtio_blk: vec!["disk.img".into()],
+                virtio_iommu: true,
+                virtio_console: true,
+                virtio_rng: true,
+                virtio_net: true,
+                net_backend: Some("user".to_string()),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides).unwrap();
+        let units: Vec<_> = manifest
+            .units
+            .iter()
+            .map(|unit| (unit.id.as_str(), unit.kind.as_str()))
+            .collect();
+        assert_eq!(
+            units,
+            vec![
+                ("cpu0", "rhetsim-cpu-x86"),
+                ("virtio-blk0", "rhetsim-io-virtio-blk-pci"),
+                ("virtio-iommu0", "rhetsim-io-virtio-iommu-pci"),
+                ("virtio-console0", "rhetsim-io-virtio-console-pci"),
+                ("virtio-rng0", "rhetsim-io-virtio-rng-pci"),
+                ("virtio-net0", "rhetsim-io-virtio-net-pci"),
+            ]
+        );
+        let cpu = &manifest.units[0];
+        for key in [
+            "virtio_blk",
+            "virtio_console",
+            "virtio_rng",
+            "virtio_net",
+            "net_backend",
+            "virtio_iommu",
+        ] {
+            assert!(cpu.config.get(key).is_none(), "unexpected cpu config.{key}");
+        }
+        assert_eq!(manifest.units[1].config["host"], "cpu0");
+        assert_eq!(manifest.units[1].config["backend"], "file");
+        assert_eq!(manifest.units[1].config["path"], "disk.img");
+        assert_eq!(manifest.units[2].config["host"], "cpu0");
+        for unit in &manifest.units[3..] {
+            assert_eq!(unit.config["host"], "cpu0");
+            assert_eq!(unit.config["iommu"], "virtio-iommu0", "{}", unit.id);
+        }
+        assert_eq!(manifest.units[5].config["backend"], "user");
+        assert_eq!(manifest.buses.len(), 1);
+        let BusDesc::Irq { id, connections } = &manifest.buses[0] else {
+            panic!("expected an IRQ bus");
+        };
+        assert_eq!(id, "pci-irq");
+        let routes: Vec<_> = connections
+            .iter()
+            .map(|connection| {
+                (
+                    connection.from.as_str(),
+                    connection.to.as_str(),
+                    connection.port.as_deref(),
+                    connection.irq,
+                )
+            })
+            .collect();
+        assert_eq!(
+            routes,
+            vec![
+                ("virtio-blk0", "cpu0", Some("irq"), Some(16)),
+                ("virtio-iommu0", "cpu0", Some("irq"), Some(17)),
+                ("virtio-console0", "cpu0", Some("irq"), Some(18)),
+                ("virtio-rng0", "cpu0", Some("irq"), Some(19)),
+                ("virtio-net0", "cpu0", Some("irq"), Some(20)),
+            ]
+        );
+    }
+
+    #[test]
+    fn x86_manifest_defaults_virtio_net_to_null_backend() {
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                virtio_net: true,
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides).unwrap();
+        let net = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-io-virtio-net-pci")
+            .expect("virtio-net unit");
+        assert_eq!(net.config["backend"], "null");
     }
 
     #[test]

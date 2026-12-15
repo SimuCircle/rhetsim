@@ -3,8 +3,11 @@
 //! The guest submits device-writable buffers and the device fills them from
 //! the configured host entropy source (by default `/dev/urandom`).
 
+use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::GuestMem;
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::fs::File;
 use std::io::Read;
@@ -208,3 +211,100 @@ mod tests {
         assert_eq!(&*source.0.lock().unwrap(), &[0x5a; 4]);
     }
 }
+
+/// Component class kind for a host-attached virtio-rng PCI function.
+pub const VIRTIO_RNG_PCI_KIND: &str = "rhetsim-io-virtio-rng-pci";
+
+/// Typed manifest configuration for a host-attached virtio-rng.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_rng_pci_config")]
+pub struct VirtioRngPciConfig {
+    /// Machine-core host unit id.
+    pub host: String,
+    /// Optional virtio-iommu unit id.
+    #[serde(default)]
+    pub iommu: Option<String>,
+}
+
+fn validate_virtio_rng_pci_config(config: &VirtioRngPciConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-rng requires a non-empty host".to_string());
+    }
+    if config.iommu.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-rng iommu must not be empty".to_string());
+    }
+    Ok(())
+}
+
+/// Catalog-built host-attached virtio-rng function.
+pub struct VirtioRngPciUnit {
+    id: UnitId,
+    host_id: String,
+    iommu: Option<String>,
+}
+
+impl VirtioRngPciUnit {
+    pub fn new(id: &str, host_id: impl Into<String>, iommu: Option<String>) -> Self {
+        Self {
+            id: UnitId::new(id),
+            host_id: host_id.into(),
+            iommu,
+        }
+    }
+}
+
+impl Unit for VirtioRngPciUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        VIRTIO_RNG_PCI_KIND
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
+            rhetsim_core::error::OmniError::InvalidConfig(format!(
+                "virtio-rng '{}': host unit '{}' does not expose a virtio-pci host interface",
+                self.id, self.host_id
+            ))
+        })?;
+        host.prepare_host_io();
+        let line = ctx.irq_router.get_line(&self.id, "irq")?;
+        let backend = VirtioRng::new()?;
+        host.attach_virtio_pci(
+            self.id.as_str(),
+            Box::new(backend),
+            &VirtioPciAttach {
+                gsi: Some(line.irq_num),
+                iommu: self.iommu.clone(),
+            },
+        )?;
+        Ok(())
+    }
+}
+
+/// Component class metadata and factory for a host-attached virtio-rng.
+pub fn virtio_rng_pci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder(VIRTIO_RNG_PCI_KIND, ComponentCategory::Char)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .config::<VirtioRngPciConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioRngPciConfig>()?;
+            Ok(Box::new(VirtioRngPciUnit::new(
+                ctx.id.as_str(),
+                config.host,
+                config.iommu,
+            )))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_rng_pci_class, VIRTIO_RNG_PCI_CLASS_REGISTRATION);

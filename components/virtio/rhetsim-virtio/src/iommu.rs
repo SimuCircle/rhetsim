@@ -1,9 +1,12 @@
 //! virtio-iommu device model and IOVA translation for the M5-E tasks.
 
+use crate::host::{find_virtio_pci_host, VirtioPciAttach};
+use crate::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms};
 use rhetsim_core::mem::GuestMem;
-use rhetsim_virtio::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
 pub const VIRTIO_F_ACCESS_PLATFORM: u64 = 1 << 33;
@@ -23,7 +26,7 @@ fn iommu_debug() -> bool {
 /// The ACPI VIOT PCI range numbers endpoints as `endpoint_start +
 /// ((bus - range_start_bus) << 8) + device << 3 + function`; this matches the
 /// IDs Linux derives from the table.
-pub(crate) fn viot_endpoint(bdf: (u8, u8, u8), range_start_bus: u8) -> u32 {
+pub fn viot_endpoint(bdf: (u8, u8, u8), range_start_bus: u8) -> u32 {
     let bus_offset = u32::from(bdf.0.wrapping_sub(range_start_bus));
     let devfn = (u32::from(bdf.1) << 3) | u32::from(bdf.2);
     (bus_offset << 8) | devfn
@@ -31,6 +34,12 @@ pub(crate) fn viot_endpoint(bdf: (u8, u8, u8), range_start_bus: u8) -> u32 {
 
 pub struct IovaMap {
     iommu: Iommu,
+}
+
+impl Default for IovaMap {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl IovaMap {
@@ -318,6 +327,141 @@ impl VirtioBackend for VirtioIommu {
         self.map.clear();
     }
 }
+
+/// Virtio backend wrapper advertising `VIRTIO_F_ACCESS_PLATFORM`.
+///
+/// A virtio-iommu only drives DMA translation for functions that negotiate
+/// the access-platform feature; this wrapper adds the feature bit and
+/// forwards everything else to the inner backend.
+pub struct AccessPlatformBackend {
+    inner: Box<dyn VirtioBackend>,
+}
+
+impl AccessPlatformBackend {
+    pub fn new(inner: Box<dyn VirtioBackend>) -> Self {
+        Self { inner }
+    }
+}
+
+impl VirtioBackend for AccessPlatformBackend {
+    fn device_type(&self) -> u16 {
+        self.inner.device_type()
+    }
+
+    fn class_code(&self) -> u32 {
+        self.inner.class_code()
+    }
+
+    fn features(&self) -> u64 {
+        self.inner.features() | VIRTIO_F_ACCESS_PLATFORM
+    }
+
+    fn num_queues(&self) -> u16 {
+        self.inner.num_queues()
+    }
+
+    fn config_read(&self, offset: u64) -> u8 {
+        self.inner.config_read(offset)
+    }
+
+    fn handle(
+        &mut self,
+        queue: u16,
+        chain: &[VirtioDesc],
+        mem: &dyn GuestMem,
+    ) -> OmniResult<Option<u32>> {
+        self.inner.handle(queue, chain, mem)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn stats(&self) -> Option<crate::BackendStats> {
+        self.inner.stats()
+    }
+}
+
+/// Typed manifest configuration for a host-attached virtio-iommu function.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_iommu_config")]
+pub struct VirtioIommuConfig {
+    /// Machine-core host unit id.
+    pub host: String,
+}
+
+fn validate_virtio_iommu_config(config: &VirtioIommuConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-iommu requires a non-empty host".to_string());
+    }
+    Ok(())
+}
+
+/// Catalog-built virtio-iommu PCI function attached to `host`.
+pub struct VirtioIommuUnit {
+    id: UnitId,
+    host_id: String,
+}
+
+impl VirtioIommuUnit {
+    pub fn new(id: &str, host_id: impl Into<String>) -> Self {
+        Self {
+            id: UnitId::new(id),
+            host_id: host_id.into(),
+        }
+    }
+}
+
+impl Unit for VirtioIommuUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        crate::VIRTIO_IOMMU_PCI_KIND
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "virtio-iommu '{}': host unit '{}' does not expose a virtio-pci host interface",
+                self.id, self.host_id
+            ))
+        })?;
+        host.prepare_host_io();
+        let line = ctx.irq_router.get_line(&self.id, "irq")?;
+        host.attach_virtio_iommu(
+            self.id.as_str(),
+            &VirtioPciAttach {
+                gsi: Some(line.irq_num),
+                iommu: None,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+/// Component class metadata and factory for a host-attached virtio-iommu.
+pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder(crate::VIRTIO_IOMMU_PCI_KIND, ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .singleton(true)
+        .config::<VirtioIommuConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioIommuConfig>()?;
+            Ok(Box::new(VirtioIommuUnit::new(ctx.id.as_str(), config.host)))
+        })
+        .build()
+}
+
+rhetsim_component::register_component!(virtio_iommu_class, VIRTIO_IOMMU_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

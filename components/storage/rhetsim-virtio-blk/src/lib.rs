@@ -415,6 +415,9 @@ pub struct VirtioBlkPciConfig {
     /// Image size for the memory backend.
     #[serde(default)]
     pub size: Option<u64>,
+    /// Optional virtio-iommu unit id for DMA translation.
+    #[serde(default)]
+    pub iommu: Option<String>,
 }
 
 fn default_pci_bridge_host() -> String {
@@ -424,6 +427,9 @@ fn default_pci_bridge_host() -> String {
 fn validate_virtio_blk_pci_config(config: &VirtioBlkPciConfig) -> Result<(), String> {
     if config.host.is_empty() {
         return Err("virtio-blk PCI requires a non-empty host".to_string());
+    }
+    if config.iommu.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-blk PCI iommu must not be empty".to_string());
     }
     validate_virtio_blk_config(&VirtioBlkConfig {
         backend: config.backend.clone(),
@@ -449,12 +455,15 @@ pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
                 },
                 ctx.manifest_dir,
             )?;
-            Ok(Box::new(VirtioPciUnit::new(
-                ctx.id.as_str(),
-                "rhetsim-io-virtio-blk-pci",
-                config.host,
-                backend,
-            )))
+            Ok(Box::new(
+                VirtioPciUnit::new(
+                    ctx.id.as_str(),
+                    "rhetsim-io-virtio-blk-pci",
+                    config.host,
+                    backend,
+                )
+                .with_iommu(config.iommu),
+            ))
         })
         .build()
 }

@@ -5,4 +5,7 @@ edition = "2021"
 
 [dependencies]
 rhetsim-core = { workspace = true }
+rhetsim-component = { workspace = true }
 rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
+serde = { workspace = true }
+serde_json = { workspace = true }

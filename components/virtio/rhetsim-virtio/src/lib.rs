@@ -9,6 +9,9 @@
 
 pub fn register() {}
 
+/// Component class kind for a host-attached virtio-iommu PCI function.
+pub const VIRTIO_IOMMU_PCI_KIND: &str = "rhetsim-io-virtio-iommu-pci";
+
 /// Callback used by host-side readers to make a vCPU poll a receive queue.
 pub trait RxKicker: Send + Sync {
     fn kick(&self);
@@ -21,10 +24,17 @@ impl RxKicker for NullKicker {
     fn kick(&self) {}
 }
 
+pub mod host;
+pub mod iommu;
 pub mod mmio;
 pub mod pci;
 pub mod virtqueue;
 
+pub use host::{VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle};
+pub use iommu::{
+    viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VirtioIommu,
+    VIRTIO_F_ACCESS_PLATFORM,
+};
 pub use mmio::{BusGuestMem, VirtioMmio, VirtioMmioUnit, VIRTIO_MMIO_SIZE};
 pub use pci::{
     BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,

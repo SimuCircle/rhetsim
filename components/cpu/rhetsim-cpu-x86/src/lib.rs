@@ -18,8 +18,6 @@ mod console;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod fwcfg;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod iommu;
-#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod kvm;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub mod manifest;
@@ -50,8 +48,8 @@ pub fn x86_class(
     use rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
-        .roles(&[ComponentRole::Executable])
+        .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
+        .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
@@ -70,8 +68,8 @@ pub fn x86_class(
     use rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
-        .roles(&[ComponentRole::Executable])
+        .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
+        .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])

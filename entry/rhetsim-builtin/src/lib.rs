@@ -30,8 +30,11 @@ pub use rhetsim_misc_k230;
 pub use rhetsim_misc_sifive_test;
 pub use rhetsim_perf_ai2d;
 pub use rhetsim_perf_kpu;
+pub use rhetsim_virtio;
 pub use rhetsim_virtio_blk;
+pub use rhetsim_virtio_console;
 pub use rhetsim_virtio_net;
+pub use rhetsim_virtio_rng;
 
 use rhetsim_component::catalog::ComponentCatalog;
 use rhetsim_component::class::ComponentError;
@@ -55,6 +58,24 @@ mod tests {
         assert!(x86
             .roles
             .contains(&rhetsim_component::class::ComponentRole::Executable));
+    }
+
+    #[test]
+    fn virtio_pci_device_classes_are_registered() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        for kind in [
+            "rhetsim-io-virtio-blk-pci",
+            "rhetsim-io-virtio-net-pci",
+            "rhetsim-io-virtio-console-pci",
+            "rhetsim-io-virtio-rng-pci",
+            "rhetsim-io-virtio-iommu-pci",
+        ] {
+            assert!(catalog.get(kind).is_some(), "missing class {kind}");
+        }
+        let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
+        assert!(x86
+            .caps
+            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SINK));
     }
 
     #[test]

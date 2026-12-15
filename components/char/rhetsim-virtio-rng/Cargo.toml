@@ -5,4 +5,6 @@ edition = "2021"
 
 [dependencies]
 rhetsim-core = { workspace = true }
+rhetsim-component = { workspace = true }
 rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+serde = { workspace = true }

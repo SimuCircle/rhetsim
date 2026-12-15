@@ -654,11 +654,16 @@ impl MsiSender for NullMsiSender {
 /// The component class supplies the backend; `Unit::realize` resolves the
 /// host bridge handle, guest memory bus and INTx line from the generic
 /// `RealizeCtx`, allocates the next BDF and attaches the function.
+type LazyVirtioBackend =
+    Box<dyn FnOnce(Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> + Send>;
+
 pub struct VirtioPciUnit {
     id: UnitId,
     kind: &'static str,
     host_id: String,
     backend: Mutex<Option<Box<dyn VirtioBackend>>>,
+    lazy_backend: Mutex<Option<LazyVirtioBackend>>,
+    iommu: Option<String>,
 }
 
 impl VirtioPciUnit {
@@ -674,7 +679,53 @@ impl VirtioPciUnit {
             kind,
             host_id: host_id.into(),
             backend: Mutex::new(Some(backend)),
+            lazy_backend: Mutex::new(None),
+            iommu: None,
         }
+    }
+
+    /// Create a function unit whose backend is built at realize time with the
+    /// host's RX kicker (network backends need the live wake-up callback).
+    pub fn new_lazy(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        factory: impl FnOnce(Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(None),
+            lazy_backend: Mutex::new(Some(Box::new(factory))),
+            iommu: None,
+        }
+    }
+
+    /// Route DMA through the named virtio-iommu unit when the host supports it.
+    pub fn with_iommu(mut self, iommu: Option<String>) -> Self {
+        self.iommu = iommu;
+        self
+    }
+
+    fn take_backend(&self, kicker: Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> {
+        if let Some(backend) = self
+            .backend
+            .lock()
+            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
+            .take()
+        {
+            return Ok(backend);
+        }
+        let factory = self
+            .lazy_backend
+            .lock()
+            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
+            .take()
+            .ok_or_else(|| OmniError::InvalidState("virtio-pci backend already consumed".into()))?;
+        factory(kicker)
     }
 }
 
@@ -692,38 +743,48 @@ impl Unit for VirtioPciUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        let backend = self
-            .backend
-            .lock()
-            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
-            .take()
-            .ok_or_else(|| OmniError::InvalidState("virtio-pci backend already consumed".into()))?;
-        let host_unit = ctx
-            .registry
-            .get(&UnitId::new(self.host_id.clone()))
-            .ok_or_else(|| {
-                OmniError::UnitNotFound(format!(
-                    "virtio-pci host unit '{}' for '{}'",
-                    self.host_id, self.id
-                ))
-            })?;
-        let host_handle = host_unit
-            .lock()
-            .map_err(|_| OmniError::Internal("unit registry mutex poisoned".into()))?
-            .shared_handle()
-            .ok_or_else(|| {
+        let handle = {
+            let host_unit = ctx
+                .registry
+                .get(&UnitId::new(self.host_id.clone()))
+                .ok_or_else(|| {
+                    OmniError::UnitNotFound(format!(
+                        "virtio-pci host unit '{}' for '{}'",
+                        self.host_id, self.id
+                    ))
+                })?;
+            let guard = host_unit
+                .lock()
+                .map_err(|_| OmniError::Internal("unit registry mutex poisoned".into()))?;
+            guard.shared_handle().ok_or_else(|| {
                 OmniError::InvalidConfig(format!(
                     "virtio-pci host unit '{}' does not expose a PCI host handle",
                     self.host_id
                 ))
             })?
-            .downcast::<Mutex<PciHost>>()
-            .map_err(|_| {
-                OmniError::InvalidConfig(format!(
-                    "virtio-pci host unit '{}' is not a PCI host bridge",
-                    self.host_id
-                ))
-            })?;
+        };
+        if let Ok(virtio_host) = handle.clone().downcast::<crate::VirtioPciHostHandle>() {
+            virtio_host.0.prepare_host_io();
+            let kicker = virtio_host.0.rx_kicker();
+            let backend = self.take_backend(kicker)?;
+            let line = ctx.irq_router.get_line(self.id(), "irq")?;
+            virtio_host.0.attach_virtio_pci(
+                self.id.as_str(),
+                backend,
+                &crate::VirtioPciAttach {
+                    gsi: Some(line.irq_num),
+                    iommu: self.iommu.clone(),
+                },
+            )?;
+            return Ok(());
+        }
+        let backend = self.take_backend(Arc::new(crate::NullKicker))?;
+        let host_handle = handle.downcast::<Mutex<PciHost>>().map_err(|_| {
+            OmniError::InvalidConfig(format!(
+                "virtio-pci host unit '{}' is not a PCI host bridge",
+                self.host_id
+            ))
+        })?;
         let bus = ctx.mem_bus.clone().ok_or_else(|| {
             OmniError::InvalidConfig(format!(
                 "virtio-pci unit '{}' requires a memory bus for DMA",

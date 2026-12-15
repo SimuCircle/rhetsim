@@ -1,22 +1,25 @@
-//! Manifest-mode x86 KVM unit construction.
+//! Manifest-mode x86 KVM machine-core construction.
 //!
 //! The owning domain's `[boot]` description carries the firmware/payload,
-//! memory declaration and boot options; `config` only selects CPU sizing and
-//! carries the temporary device/endpoint attachment fields.
+//! memory declaration and boot options; `config` selects CPU sizing and
+//! temporarily carries the inline RISC-V endpoint attachment fields.
+//! Peripheral devices are independent component units that attach through the
+//! generic host interfaces during `Unit::realize`; the machine core defers
+//! boot loading to its own `realize` pass so all device units attach first.
 
 use crate::bzimage::{BzImage, BzImageOptions};
 use crate::config::X86CpuConfig;
 use crate::{CpuMode, InnerOsBundle, KvmCpu};
 use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
 use rhetsim_component::ComponentBuildCtx;
-use rhetsim_core::backend::execution::BackendKind;
+use rhetsim_core::backend::execution::{BackendKind, ExecutionBackend};
 use rhetsim_core::boot::BootDesc;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
+use rhetsim_core::irq::IrqSink;
 use rhetsim_core::time::TimelineHandle;
-use rhetsim_core::unit::Unit;
-use rhetsim_virtio_console::{spawn_stdin, ConsoleInput};
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -126,7 +129,7 @@ fn create_impl(
         .as_deref()
         .filter(|path| !path.is_empty())
     {
-        return create_firmware(desc, manifest_dir, bus, path, function_reset, timeline);
+        return build_firmware_unit(desc, manifest_dir, bus, path, function_reset, timeline);
     }
     let image_path = desc
         .boot
@@ -144,13 +147,14 @@ fn create_impl(
         .map_err(|error| format!("read x86 payload '{}': {error}", image_path.display()))?;
 
     if BzImage::is_bzimage(&image) {
-        create_bzimage(desc, manifest_dir, bus, &image, function_reset, timeline)
+        build_bzimage_unit(desc, manifest_dir, bus, &image, function_reset, timeline)
     } else {
-        create_flat(desc, bus, &image, function_reset, timeline)
+        build_flat_unit(desc, manifest_dir, bus, &image, timeline)
     }
 }
 
 /// RISC-V SoC endpoint options shared by bzImage and firmware boots.
+#[derive(Default)]
 struct RiscvSocOptions {
     enabled: bool,
     virtio_inner: bool,
@@ -272,7 +276,7 @@ fn resolve_flr_sink(
 
 fn attach_riscv_soc(
     cpu: &mut KvmCpu,
-    desc: &UnitSpec<'_>,
+    id: &str,
     manifest_dir: &Path,
     options: &RiscvSocOptions,
 ) -> Result<(), String> {
@@ -291,8 +295,7 @@ fn attach_riscv_soc(
     if let Some(path) = firmware_path {
         let data = std::fs::read(&path).map_err(|error| {
             format!(
-                "x86 CPU '{}': read RISC-V SoC firmware '{}': {error}",
-                desc.id,
+                "x86 CPU '{id}': read RISC-V SoC firmware '{}': {error}",
                 path.display()
             )
         })?;
@@ -302,8 +305,7 @@ fn attach_riscv_soc(
         let dir = resolve(manifest_dir, dir);
         let bundle = Arc::new(InnerOsBundle::load(&dir).map_err(|error| {
             format!(
-                "x86 CPU '{}': inner OS bundle '{}': {error}",
-                desc.id,
+                "x86 CPU '{id}': inner OS bundle '{}': {error}",
                 dir.display()
             )
         })?);
@@ -313,25 +315,226 @@ fn attach_riscv_soc(
             .map(|path| resolve(manifest_dir, path));
         if options.virtio_inner {
             cpu.add_riscv_soc_with_inner_os_and_virtio_inner(bundle, uart_log)
-                .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+                .map_err(|error| format!("x86 CPU '{id}': {error}"))?;
         } else if options.virtio_blk {
             cpu.add_riscv_soc_with_inner_os_and_virtio_blk(bundle, uart_log)
-                .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+                .map_err(|error| format!("x86 CPU '{id}': {error}"))?;
         } else {
             cpu.add_riscv_soc_with_inner_os(bundle, uart_log)
-                .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+                .map_err(|error| format!("x86 CPU '{id}': {error}"))?;
         }
     } else if options.virtio_blk {
         cpu.add_riscv_soc_with_virtio_blk()
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+            .map_err(|error| format!("x86 CPU '{id}': {error}"))?;
     } else {
         cpu.add_riscv_soc()
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+            .map_err(|error| format!("x86 CPU '{id}': {error}"))?;
     }
     Ok(())
 }
 
-fn create_bzimage(
+/// Deferred boot loading performed after peripheral units have realized.
+enum X86BootPlan {
+    Firmware {
+        image: Vec<u8>,
+    },
+    BzImage {
+        image: Vec<u8>,
+        cmdline: String,
+        initrd: Option<Vec<u8>>,
+        acpi: bool,
+    },
+    Flat {
+        image: Vec<u8>,
+        load_addr: u64,
+        entry: u64,
+        stack: u64,
+    },
+}
+
+/// Machine-core wrapper that defers boot finalization until all device units
+/// in the domain have completed `realize`.
+struct X86MachineUnit {
+    id: UnitId,
+    cpu: KvmCpu,
+    boot: Option<X86BootPlan>,
+    vcpus: usize,
+    memory: usize,
+    console: bool,
+    spawn_serial_if_unclaimed: bool,
+    riscv_soc: RiscvSocOptions,
+    manifest_dir: PathBuf,
+}
+
+fn unit_error(id: &str, error: impl std::fmt::Display) -> OmniError {
+    OmniError::InvalidConfig(format!("x86 CPU '{id}': {error}"))
+}
+
+impl X86MachineUnit {
+    fn finalize(&mut self) -> OmniResult<()> {
+        let id = self.id.as_str().to_string();
+        let plan = self.boot.take().ok_or_else(|| {
+            OmniError::Internal(format!(
+                "x86 CPU '{}': machine core realized twice",
+                self.id.as_str()
+            ))
+        })?;
+        let cpu = &mut self.cpu;
+        let host_viot_iommu_bdf = cpu.viot_iommu_bdf();
+
+        match plan {
+            X86BootPlan::Firmware { image } => {
+                let vcpus = self.vcpus;
+                cpu.load_firmware(&image)
+                    .map_err(|error| unit_error(&id, error))?;
+                let inline_iommu = if self.riscv_soc.iommu {
+                    if host_viot_iommu_bdf.is_some() {
+                        return Err(unit_error(
+                            &id,
+                            "riscv_soc_iommu and a virtio-iommu device are mutually exclusive",
+                        ));
+                    }
+                    Some(
+                        cpu.add_virtio_iommu()
+                            .map_err(|error| unit_error(&id, format!("virtio-iommu: {error}")))?,
+                    )
+                } else {
+                    None
+                };
+                cpu.enable_fw_cfg(vcpus, inline_iommu.or(host_viot_iommu_bdf))
+                    .map_err(|error| unit_error(&id, error))?;
+                attach_riscv_soc(cpu, &id, &self.manifest_dir, &self.riscv_soc)
+                    .map_err(|error| unit_error(&id, error))?;
+                info!(
+                    target: "x86-kvm",
+                    "firmware '{}': {} vCPU(s), {} MiB, reset vector, image {} bytes",
+                    id,
+                    vcpus,
+                    self.memory / (1024 * 1024),
+                    image.len()
+                );
+            }
+            X86BootPlan::BzImage {
+                image,
+                cmdline,
+                initrd,
+                acpi,
+            } => {
+                let vcpus = self.vcpus;
+                let bzimage = BzImage::parse(&image).map_err(|error| unit_error(&id, error))?;
+                let inline_iommu = if self.riscv_soc.iommu {
+                    if host_viot_iommu_bdf.is_some() {
+                        return Err(unit_error(
+                            &id,
+                            "riscv_soc_iommu and a virtio-iommu device are mutually exclusive",
+                        ));
+                    }
+                    Some(
+                        cpu.add_virtio_iommu()
+                            .map_err(|error| unit_error(&id, format!("virtio-iommu: {error}")))?,
+                    )
+                } else {
+                    None
+                };
+                let viot_iommu_bdf = inline_iommu.or(host_viot_iommu_bdf);
+                if viot_iommu_bdf.is_some() && !acpi {
+                    return Err(unit_error(&id, "virtio-iommu requires acpi = true"));
+                }
+                let boot = bzimage
+                    .load(
+                        cpu,
+                        &BzImageOptions {
+                            cmdline: &cmdline,
+                            initrd: initrd.as_deref(),
+                            cpu_count: vcpus,
+                            acpi,
+                            viot_iommu_bdf,
+                        },
+                    )
+                    .map_err(|error| unit_error(&id, error))?;
+                attach_riscv_soc(cpu, &id, &self.manifest_dir, &self.riscv_soc)
+                    .map_err(|error| unit_error(&id, error))?;
+                info!(
+                    target: "x86-kvm",
+                    "bzImage '{}': {} vCPU(s), {} MiB, entry {:#x}, acpi={}, initrd={}",
+                    id,
+                    vcpus,
+                    self.memory / (1024 * 1024),
+                    boot.entry,
+                    acpi,
+                    boot.initrd
+                        .map(|(addr, size)| format!("{addr:#x}+{size:#x}"))
+                        .unwrap_or_else(|| "none".to_string())
+                );
+            }
+            X86BootPlan::Flat {
+                image,
+                load_addr,
+                entry,
+                stack,
+            } => {
+                cpu.load(load_addr, &image)
+                    .map_err(|error| unit_error(&id, error))?;
+                cpu.set_entry(entry, stack)
+                    .map_err(|error| unit_error(&id, error))?;
+            }
+        }
+
+        cpu.set_console(self.console);
+        if self.console && self.spawn_serial_if_unclaimed && !cpu.host_stdin_claimed() {
+            cpu.spawn_serial_input();
+        }
+        Ok(())
+    }
+}
+
+impl Unit for X86MachineUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-cpu-x86"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        self.cpu.caps()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.cpu.shared_handle()
+    }
+
+    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
+        self.cpu.as_irq_sink()
+    }
+
+    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+        self.finalize()
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        <KvmCpu as Unit>::reset(&mut self.cpu)
+    }
+
+    fn reset_requested(&self) -> bool {
+        self.cpu.reset_requested()
+    }
+
+    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
+        self.cpu.execution_backend()
+    }
+
+    fn get_property(&self, key: &str) -> Option<String> {
+        self.cpu.get_property(key)
+    }
+
+    fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
+        self.cpu.set_property(key, value)
+    }
+}
+
+fn build_bzimage_unit(
     desc: &UnitSpec<'_>,
     manifest_dir: &Path,
     bus: Option<Arc<MemBus>>,
@@ -365,7 +568,8 @@ fn create_bzimage(
         .boot
         .append
         .as_deref()
-        .unwrap_or(DEFAULT_BZIMAGE_CMDLINE);
+        .unwrap_or(DEFAULT_BZIMAGE_CMDLINE)
+        .to_string();
     let initrd = match desc.boot.initrd.as_deref() {
         Some(path) => {
             let path = resolve(manifest_dir, path);
@@ -378,22 +582,7 @@ fn create_bzimage(
     let acpi = desc.boot.acpi.unwrap_or(true);
     let riscv_soc = parse_riscv_soc(desc)?;
     let flr_sink = resolve_flr_sink(desc, &riscv_soc, function_reset.as_ref())?;
-    let virtio_iommu = config_bool(desc.config, &["virtio_iommu"]).unwrap_or(false);
-    if virtio_iommu && riscv_soc.iommu {
-        return Err(format!(
-            "x86 CPU '{}': virtio_iommu and riscv_soc_iommu are mutually exclusive",
-            desc.id
-        ));
-    }
-    if virtio_iommu && !acpi {
-        return Err(format!(
-            "x86 CPU '{}': virtio_iommu requires acpi = true",
-            desc.id
-        ));
-    }
 
-    let bzimage =
-        BzImage::parse(image).map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
     let mut cpu = if vcpus > 1 {
         KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Protected32, vcpus)
     } else {
@@ -406,132 +595,30 @@ fn create_bzimage(
     }
     cpu.set_riscv_soc_flr_sink(flr_sink);
     cpu.set_io_exit_port(DEBUG_EXIT_PORT);
-    let viot_iommu_bdf = if riscv_soc.iommu {
-        Some(
-            cpu.add_virtio_iommu()
-                .map_err(|error| format!("x86 CPU '{}': virtio-iommu: {error}", desc.id))?,
-        )
-    } else if virtio_iommu {
-        // Attach the boot disks first: the firmware does not drive the
-        // IOMMU, so they must stay outside the VIOT range.
-        attach_virtio_disks(&mut cpu, desc, manifest_dir)?;
-        Some(
-            cpu.add_virtio_iommu_for_virtio()
-                .map_err(|error| format!("x86 CPU '{}': virtio-iommu: {error}", desc.id))?,
-        )
-    } else {
-        None
-    };
-    let boot = bzimage
-        .load(
-            &mut cpu,
-            &BzImageOptions {
-                cmdline,
-                initrd: initrd.as_deref(),
-                cpu_count: vcpus,
-                acpi,
-                viot_iommu_bdf,
-            },
-        )
-        .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-
-    if virtio_iommu {
-        attach_virtio_rest(&mut cpu, desc)?;
-    } else {
-        attach_virtio_devices(&mut cpu, desc, manifest_dir)?;
-    }
-    attach_riscv_soc(&mut cpu, desc, manifest_dir, &riscv_soc)?;
-
-    let console = desc.boot.console.unwrap_or(true);
-    cpu.set_console(console);
-    let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
-    if console && !virtio_console {
-        cpu.spawn_serial_input();
-    }
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    info!(
-        target: "x86-kvm",
-        "bzImage '{}': {} vCPU(s), {} MiB, entry {:#x}, acpi={}, initrd={}",
-        desc.id,
+    let console = desc.boot.console.unwrap_or(true);
+    Ok(Box::new(X86MachineUnit {
+        id: UnitId::new(desc.id.clone()),
+        cpu,
+        boot: Some(X86BootPlan::BzImage {
+            image: image.to_vec(),
+            cmdline,
+            initrd,
+            acpi,
+        }),
         vcpus,
-        memory / (1024 * 1024),
-        boot.entry,
-        acpi,
-        boot.initrd
-            .map(|(addr, size)| format!("{addr:#x}+{size:#x}"))
-            .unwrap_or_else(|| "none".to_string())
-    );
-    Ok(Box::new(cpu))
-}
-
-/// Attach the virtio block disks and apply the I/O exit budget.
-///
-/// Disks are attached before any virtio-iommu so firmware boots (which do not
-/// drive the IOMMU) keep the boot disk outside the VIOT range.
-fn attach_virtio_disks(
-    cpu: &mut KvmCpu,
-    desc: &UnitSpec<'_>,
-    manifest_dir: &Path,
-) -> Result<(), String> {
-    if let Some(paths) = config_str_list(desc.config, &["virtio_blk", "disk"])? {
-        for path in paths {
-            let path = resolve(manifest_dir, path);
-            cpu.add_virtio_blk_file(&path)
-                .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-        }
-    }
-    Ok(())
-}
-
-/// Attach the virtio console, RNG and network devices.
-fn attach_virtio_rest(cpu: &mut KvmCpu, desc: &UnitSpec<'_>) -> Result<(), String> {
-    if config_bool(desc.config, &["virtio_console"]).unwrap_or(false) {
-        cpu.add_virtio_console_with_input(shared_console_input())
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-    }
-    if config_bool(desc.config, &["virtio_rng"]).unwrap_or(false) {
-        cpu.add_virtio_rng()
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-    }
-    let net_setting = config_str(desc.config, &["virtio_net"]);
-    let net_enabled =
-        config_bool(desc.config, &["virtio_net", "net"]).unwrap_or(false) || net_setting.is_some();
-    if net_enabled {
-        let backend = config_str(desc.config, &["net_backend"])
-            .or_else(|| net_setting.filter(|value| *value != "true"))
-            .unwrap_or("null");
-        let kind = crate::NetBackendKind::parse(backend).ok_or_else(|| {
-            format!(
-                "x86 CPU '{}': unknown net backend '{backend}' (expected null, loopback, user, \
-                 socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])",
-                desc.id
-            )
-        })?;
-        cpu.add_virtio_net_with_backend(kind)
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-    } else if config_str(desc.config, &["net_backend"]).is_some() {
-        return Err(format!(
-            "x86 CPU '{}': config.net_backend requires config.virtio_net",
-            desc.id
-        ));
-    }
-    Ok(())
-}
-
-/// Attach the virtio devices shared by bzImage and firmware boots.
-fn attach_virtio_devices(
-    cpu: &mut KvmCpu,
-    desc: &UnitSpec<'_>,
-    manifest_dir: &Path,
-) -> Result<(), String> {
-    attach_virtio_disks(cpu, desc, manifest_dir)?;
-    attach_virtio_rest(cpu, desc)
+        memory,
+        console,
+        spawn_serial_if_unclaimed: true,
+        riscv_soc,
+        manifest_dir: manifest_dir.to_path_buf(),
+    }))
 }
 
 /// Build a VM that starts at the x86 reset vector with a firmware flash image.
-fn create_firmware(
+fn build_firmware_unit(
     desc: &UnitSpec<'_>,
     manifest_dir: &Path,
     bus: Option<Arc<MemBus>>,
@@ -555,68 +642,41 @@ fn create_firmware(
             path.display()
         )
     })?;
-    let virtio_iommu = config_bool(desc.config, &["virtio_iommu"]).unwrap_or(false);
     let riscv_soc = parse_riscv_soc(desc)?;
     let flr_sink = resolve_flr_sink(desc, &riscv_soc, function_reset.as_ref())?;
-    if virtio_iommu && riscv_soc.iommu {
-        return Err(format!(
-            "x86 CPU '{}': virtio_iommu and riscv_soc_iommu are mutually exclusive",
-            desc.id
-        ));
+    let mut cpu = if vcpus > 1 {
+        KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Real16, vcpus)
+    } else {
+        KvmCpu::new_with_irqchip(&desc.id, memory, CpuMode::Real16)
     }
-    let mut cpu = KvmCpu::new_with_irqchip_firmware(&desc.id, memory, vcpus, &firmware)
-        .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
+    .map_err(|error| error.to_string())?;
     attach_timeline(&mut cpu, timeline);
     if let Some(max_exits) = desc.boot.max_exits {
         cpu.set_max_exits(max_exits);
     }
     cpu.set_riscv_soc_flr_sink(flr_sink);
-    if virtio_iommu {
-        // The boot disk must stay outside the IOMMU: OVMF does not drive it.
-        attach_virtio_disks(&mut cpu, desc, manifest_dir)?;
-        let bdf = cpu
-            .add_virtio_iommu_for_virtio()
-            .map_err(|error| format!("x86 CPU '{}': virtio-iommu: {error}", desc.id))?;
-        // Republish the fw_cfg ACPI tables now that the VIOT entry has a BDF.
-        cpu.enable_fw_cfg(vcpus, Some(bdf))
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-        attach_virtio_rest(&mut cpu, desc)?;
-    } else {
-        attach_virtio_devices(&mut cpu, desc, manifest_dir)?;
-    }
-    if riscv_soc.iommu {
-        let bdf = cpu
-            .add_virtio_iommu()
-            .map_err(|error| format!("x86 CPU '{}': virtio-iommu: {error}", desc.id))?;
-        cpu.enable_fw_cfg(vcpus, Some(bdf))
-            .map_err(|error| format!("x86 CPU '{}': {error}", desc.id))?;
-    }
-    attach_riscv_soc(&mut cpu, desc, manifest_dir, &riscv_soc)?;
-    let console = desc.boot.console.unwrap_or(true);
-    cpu.set_console(console);
-    let virtio_console = config_bool(desc.config, &["virtio_console"]).unwrap_or(false);
-    if console && !virtio_console {
-        cpu.spawn_serial_input();
-    }
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    info!(
-        target: "x86-kvm",
-        "firmware '{}': {} vCPU(s), {} MiB, reset vector, image {} bytes",
-        desc.id,
+    let console = desc.boot.console.unwrap_or(true);
+    Ok(Box::new(X86MachineUnit {
+        id: UnitId::new(desc.id.clone()),
+        cpu,
+        boot: Some(X86BootPlan::Firmware { image: firmware }),
         vcpus,
-        memory / (1024 * 1024),
-        firmware.len()
-    );
-    Ok(Box::new(cpu))
+        memory,
+        console,
+        spawn_serial_if_unclaimed: true,
+        riscv_soc,
+        manifest_dir: manifest_dir.to_path_buf(),
+    }))
 }
 
-fn create_flat(
+fn build_flat_unit(
     desc: &UnitSpec<'_>,
+    manifest_dir: &Path,
     bus: Option<Arc<MemBus>>,
     image: &[u8],
-    _function_reset: Option<Arc<dyn FunctionResetLookup>>,
     timeline: Option<&TimelineHandle>,
 ) -> Result<Box<dyn Unit>, String> {
     for (key, present) in [
@@ -648,9 +708,9 @@ fn create_flat(
         Some("long64") | Some("long") | Some("lm64") => CpuMode::Long64,
         Some(other) => {
             return Err(format!(
-                "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
-                desc.id
-            ))
+            "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
+            desc.id
+        ))
         }
     };
 
@@ -733,32 +793,26 @@ fn create_flat(
     if let Some(max_exits) = desc.boot.max_exits {
         cpu.set_max_exits(max_exits);
     }
-    cpu.load(load_addr, image)
-        .map_err(|error| error.to_string())?;
-    cpu.set_entry(entry, stack)
-        .map_err(|error| error.to_string())?;
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
     let console = desc.boot.console.unwrap_or(true);
-    cpu.set_console(console);
-    Ok(Box::new(cpu))
-}
-
-/// Host stdin queue shared across VM rebuilds (guest reboots).
-///
-/// The virtio-console's stdin reader outlives one VM: rebuilding the CPU unit
-/// after a guest reset replaces the kicker instead of spawning a second reader
-/// that would split the input stream.
-fn shared_console_input() -> Arc<ConsoleInput> {
-    static INPUT: std::sync::OnceLock<Arc<ConsoleInput>> = std::sync::OnceLock::new();
-    INPUT
-        .get_or_init(|| {
-            let input = Arc::new(ConsoleInput::new());
-            spawn_stdin(Arc::clone(&input));
-            input
-        })
-        .clone()
+    Ok(Box::new(X86MachineUnit {
+        id: UnitId::new(desc.id.clone()),
+        cpu,
+        boot: Some(X86BootPlan::Flat {
+            image: image.to_vec(),
+            load_addr,
+            entry,
+            stack,
+        }),
+        vcpus,
+        memory: memory_size,
+        console,
+        spawn_serial_if_unclaimed: false,
+        riscv_soc: RiscvSocOptions::default(),
+        manifest_dir: manifest_dir.to_path_buf(),
+    }))
 }
 
 fn attach_timeline(cpu: &mut KvmCpu, timeline: Option<&TimelineHandle>) {
@@ -779,33 +833,6 @@ fn resolve(manifest_dir: &Path, path: &str) -> PathBuf {
 fn config_str<'a>(config: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|key| config.get(*key).and_then(|value| value.as_str()))
-}
-
-/// Read a string or an array of strings, for repeatable disk lists.
-fn config_str_list<'a>(
-    config: &'a serde_json::Value,
-    keys: &[&str],
-) -> Result<Option<Vec<&'a str>>, String> {
-    for key in keys {
-        let Some(value) = config.get(*key) else {
-            continue;
-        };
-        return match value {
-            serde_json::Value::String(text) => Ok(Some(vec![text.as_str()])),
-            serde_json::Value::Array(items) => items
-                .iter()
-                .map(|item| {
-                    item.as_str()
-                        .ok_or_else(|| format!("config.{key} entries must be strings"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(Some),
-            _ => Err(format!(
-                "config.{key} must be a string or an array of strings"
-            )),
-        };
-    }
-    Ok(None)
 }
 
 fn config_bool(config: &serde_json::Value, keys: &[&str]) -> Option<bool> {

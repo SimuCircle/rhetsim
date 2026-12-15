@@ -1104,6 +1104,10 @@ impl Realizer {
         // 2. 非可执行（addressable）单元。它们不依赖 MemBus，先建出来，
         //    以便把 MemTarget 句柄映射进总线。
         let mut unit_reg = UnitRegistry::new();
+        // Realize non-executable units first, in declaration order, so devices
+        // can attach to their host machine core before executable units load
+        // firmware/kernels or finish machine setup.
+        let mut realize_order: Vec<UnitId> = Vec::new();
         for desc in &domain.units {
             let id = path.qualify(&desc.id);
             let Some(class) = self.class(&desc.kind) else {
@@ -1140,7 +1144,7 @@ impl Realizer {
                 trace_sink: self.trace_sink.clone(),
             };
             let unit = factory(&ctx)?;
-            unit_reg.register(unit);
+            realize_order.push(unit_reg.register(unit));
         }
 
         // 2b. Boundary side views are runtime-only units. Register them so
@@ -1149,12 +1153,13 @@ impl Realizer {
             let Some(unit) = binding.unit.take() else {
                 continue;
             };
-            unit_reg.try_register_shared(unit).map_err(|error| {
+            let view_unit_id = unit_reg.try_register_shared(unit).map_err(|error| {
                 rhetsim_core::error::OmniError::RealizeFailed(format!(
                     "boundary view '{}': {error}",
                     binding.view_id
                 ))
             })?;
+            realize_order.push(view_unit_id);
             let unit = unit_reg.get(&binding.view_id).ok_or_else(|| {
                 rhetsim_core::error::OmniError::RealizeFailed(format!(
                     "boundary view '{}' was not registered",
@@ -1336,7 +1341,7 @@ impl Realizer {
                 trace_sink: self.trace_sink.clone(),
             };
             let unit = factory(&ctx)?;
-            unit_reg.register(unit);
+            realize_order.push(unit_reg.register(unit));
         }
 
         // 6. IRQ 接线（需要单元存在后取得 sink/source）。
@@ -1349,9 +1354,9 @@ impl Realizer {
         );
         wire_boundary_irqs(&boundary_views, &unit_reg, &mut irq_router)?;
 
-        // 7. 让本域的每个单元完成 realize。
-        let ids = unit_reg.all_ids();
-        for id in ids {
+        // 7. 让本域的每个单元完成 realize：先按声明顺序让非可执行设备完成
+        //    attach，再让可执行单元（机器核）完成启动收尾。
+        for id in realize_order {
             if let Some(unit) = unit_reg.get(&id) {
                 let mem_bus = find_bus_for_initiator(id.as_str(), &buses.mem_buses, &buses_desc);
                 let mut guard = unit.lock().map_err(|_| {

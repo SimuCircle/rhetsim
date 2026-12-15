@@ -899,6 +899,9 @@ pub struct VirtioNetPciConfig {
     /// Optional MAC address.
     #[serde(default)]
     pub mac: Option<String>,
+    /// Optional virtio-iommu unit id for DMA translation.
+    #[serde(default)]
+    pub iommu: Option<String>,
 }
 
 fn default_pci_bridge_host() -> String {
@@ -908,6 +911,9 @@ fn default_pci_bridge_host() -> String {
 fn validate_virtio_net_pci_config(config: &VirtioNetPciConfig) -> Result<(), String> {
     if config.host.is_empty() {
         return Err("virtio-net PCI requires a non-empty host".to_string());
+    }
+    if config.iommu.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-net PCI iommu must not be empty".to_string());
     }
     validate_virtio_net_config(&VirtioNetConfig {
         backend: config.backend.clone(),
@@ -924,20 +930,28 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
         .config::<VirtioNetPciConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioNetPciConfig>()?;
-            let kind = NetBackendKind::parse(&config.backend).ok_or_else(|| {
-                OmniError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
-            })?;
             let mac = match config.mac.as_deref() {
                 Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
-                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x57],
+                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
-            let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
-            Ok(Box::new(VirtioPciUnit::new(
-                ctx.id.as_str(),
-                "rhetsim-io-virtio-net-pci",
-                config.host,
-                Box::new(net),
-            )))
+            let backend = config.backend.clone();
+            Ok(Box::new(
+                VirtioPciUnit::new_lazy(
+                    ctx.id.as_str(),
+                    "rhetsim-io-virtio-net-pci",
+                    config.host,
+                    move |kicker| {
+                        let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
+                            OmniError::InvalidConfig(format!(
+                                "unknown virtio-net backend '{backend}'"
+                            ))
+                        })?;
+                        Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
+                            as Box<dyn VirtioBackend>)
+                    },
+                )
+                .with_iommu(config.iommu),
+            ))
         })
         .build()
 }

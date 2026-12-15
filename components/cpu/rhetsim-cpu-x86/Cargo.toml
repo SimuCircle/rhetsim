@@ -18,8 +18,6 @@ rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
 rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }
 rhetsim-virtio-blk = { path = "../../storage/rhetsim-virtio-blk" }
 rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }
-rhetsim-virtio-console = { path = "../../char/rhetsim-virtio-console" }
-rhetsim-virtio-rng = { path = "../../char/rhetsim-virtio-rng" }
 kvm-ioctls = { workspace = true, optional = true }
 kvm-bindings = { workspace = true, optional = true }
 libc = { workspace = true }
