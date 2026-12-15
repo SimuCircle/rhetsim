@@ -3,7 +3,10 @@
 use crate::composition::catalog::catalog_and_registry;
 use rhetsim_component::{Clock, ExecutionBinding};
 use rhetsim_cpu_profile::CpuArch;
-use rhetsim_manifest::{BootAssetPlan, ChildDomains, DomainView, ExpandedManifest, Realizer};
+use rhetsim_hotplug::SlotSpec;
+use rhetsim_manifest::{
+    BootAssetPlan, ChildDomains, DomainView, ExpandedManifest, Realizer, SlotTemplateDesc,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,6 +16,10 @@ pub(crate) struct BootPlan<'a> {
     pub(crate) child_views: Vec<DomainView<'a>>,
     pub(crate) children: ChildDomains,
     pub(crate) boot_assets: BootAssetPlan,
+    /// Predeclared hotplug slots carried into the boot path.
+    pub(crate) slots: Vec<SlotSpec>,
+    /// Slot templates available to the boot hotplug controller.
+    pub(crate) slot_templates: Vec<SlotTemplateDesc>,
 }
 
 pub(crate) fn boot_plan<'a>(
@@ -132,5 +139,7 @@ pub(crate) fn boot_plan<'a>(
         child_views,
         children,
         boot_assets,
+        slots: expanded.slots.clone(),
+        slot_templates: expanded.slot_templates.clone(),
     })
 }

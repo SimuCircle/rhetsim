@@ -1,10 +1,14 @@
 //! Root boot configuration and cross-boot runtime state.
 
+use super::hotplug::{parse_slot_actions, BootSlotAction};
 use crate::boot::console::ConsoleState;
 use crate::cli::args::ParsedArgs;
 use crate::mttcg::MttcgConfig;
 use crate::*;
-use rhetsim_manifest::{BootDesc, Boundary, DomainView, ExecutionScope, PowerManager};
+use rhetsim_hotplug::SlotSpec;
+use rhetsim_manifest::{
+    BootDesc, Boundary, DomainView, ExecutionScope, PowerManager, SlotTemplateDesc,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +20,12 @@ pub(crate) struct RootConfig<'a> {
     pub(crate) devices: Vec<VirtioBlkSpec>,
     pub(crate) net_kind: Option<NetBackendKind>,
     pub(crate) pci_devices: Vec<PciDeviceSpec>,
+    /// Predeclared hotplug slots for the boot path.
+    pub(crate) slot_specs: Vec<SlotSpec>,
+    /// Slot templates used by the boot hotplug controller.
+    pub(crate) slot_templates: Vec<SlotTemplateDesc>,
+    /// Scheduled test-only slot actions (`--slot-action-at`).
+    pub(crate) slot_actions: Vec<BootSlotAction>,
     pub(crate) net_base: u64,
     pub(crate) net_irq: u32,
     pub(crate) boot: BootDesc,
@@ -184,6 +194,37 @@ pub(crate) fn prepare<'a>(
     }
 
     let boot = view.boot().cloned().unwrap_or_default();
+    let slot_specs = plan.slots.clone();
+    let slot_templates = plan.slot_templates.clone();
+    for slot in &slot_specs {
+        match slot.domain.as_deref() {
+            Some("root") => {}
+            Some(other) => {
+                return Err(cli::CliError::runtime(format!(
+                    "boot path hotplug slot '{}' uses domain '{other}'; only the root domain is supported",
+                    slot.id
+                )));
+            }
+            None => {
+                return Err(cli::CliError::runtime(format!(
+                    "boot path hotplug slot '{}' must declare domain = \"root\"",
+                    slot.id
+                )));
+            }
+        }
+        let Some(bdf) = slot.bdf else {
+            return Err(cli::CliError::runtime(format!(
+                "boot path hotplug slot '{}' requires a fixed BDF",
+                slot.id
+            )));
+        };
+        if bdf.device != 0 || bdf.function > 7 {
+            return Err(cli::CliError::runtime(format!(
+                "boot path hotplug slot '{}' BDF {:02x}:{:02x}.{} must use device 0 and function 0..7",
+                slot.id, bdf.bus, bdf.device, bdf.function
+            )));
+        }
+    }
     let mem_dumps = parse_mem_dumps(parsed)?;
     let mem_bin_dumps = parse_mem_bin_dumps(parsed)?;
     let mttcg = mttcg::config_from_args(parsed).map_err(cli::CliError::usage)?;
@@ -257,11 +298,18 @@ pub(crate) fn prepare<'a>(
     if let Some(kind) = pci_net_kind.clone() {
         pci_devices.push(PciDeviceSpec::Net { kind });
     }
-    let pci_spec = if pci_devices.is_empty() {
+    let mut pci_ports = pci_devices.len() as u32;
+    for slot in &slot_specs {
+        if let Some(bdf) = slot.bdf {
+            pci_ports = pci_ports.max(u32::from(bdf.bus));
+        }
+    }
+    let pci_spec = if pci_ports == 0 {
         None
     } else {
-        Some(PciDtSpec::qemu_virt(pci_devices.len() as u32))
+        Some(PciDtSpec::qemu_virt(pci_ports))
     };
+    let slot_actions = parse_slot_actions(parsed, timebase_hz, &slot_specs)?;
     // Place the NIC after the block devices in the virtio-mmio window.
     let mut net_base = VIRTIO_MMIO_FIRST_BASE;
     let mut net_irq = VIRTIO_MMIO_FIRST_IRQ;
@@ -497,6 +545,8 @@ pub(crate) fn prepare<'a>(
     let mttcg_active = mttcg.enabled
         && num_harts > 1
         && active_children.is_empty()
+        && slot_specs.is_empty()
+        && slot_actions.is_empty()
         && parsed.str("--aux-uart-log").is_none()
         && parsed.str("--uart-input").is_none()
         && parsed.str("--aux-uart-input").is_none()
@@ -543,6 +593,9 @@ pub(crate) fn prepare<'a>(
         devices,
         net_kind,
         pci_devices,
+        slot_specs,
+        slot_templates,
+        slot_actions,
         net_base,
         net_irq,
         boot,

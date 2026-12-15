@@ -708,6 +708,7 @@ dependencies = [
  "rhetsim-disk-image",
  "rhetsim-dtb",
  "rhetsim-fdt",
+ "rhetsim-hotplug",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",

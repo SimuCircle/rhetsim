@@ -979,6 +979,15 @@ help_section = "test"
 help = "Write guest DRAM bytes to a file at exit (repeatable)"
 
 [[option]]
+name = "--slot-action-at"
+arg = "<ms>:<slot>:<action>"
+repeatable = true
+audience = "dev"
+binary = "rhetsim-test"
+help_section = "test"
+help = "Apply a hotplug slot action (plug|unplug|power-on|power-off|attention-on|attention-off) at guest-time ms (repeatable)"
+
+[[option]]
 name = "--dump-mem-at-ms"
 arg = "<n>"
 audience = "dev"

@@ -5,6 +5,7 @@
 
 mod child_dtb;
 mod config;
+pub(crate) mod hotplug;
 pub(crate) mod machine;
 mod run;
 

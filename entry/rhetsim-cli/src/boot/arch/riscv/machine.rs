@@ -1,10 +1,12 @@
 //! Per-boot root machine assembly (devices, CPUs and firmware loading).
 
+use super::hotplug::BootSlotService;
 use crate::boot::arch::riscv::config::{RootConfig, RootRuntime};
 use crate::boot::child::ChildMachine;
 use crate::boot::console::ConsoleState;
 use crate::mttcg::MttcgMode;
 use crate::*;
+use rhetsim_bus_pci::ROOT_PORT_GSI_BASE;
 use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
 use rhetsim_io_k230_media::{K230Isp, K230Vse};
 use rhetsim_manifest::ExpandedUnit;
@@ -22,6 +24,7 @@ pub(crate) struct RootMachine {
     pub(crate) child_machines: Vec<Option<ChildMachine>>,
     pub(crate) net_mmios: Vec<Arc<VirtioMmio>>,
     pub(crate) pci_host: Option<Arc<Mutex<PciHost>>>,
+    pub(crate) slot_service: Option<BootSlotService>,
     pub(crate) timing: TimingCoordinator,
     pub(crate) kpu_unit: Option<KpuUnit>,
     pub(crate) kpu_config: serde_json::Value,
@@ -44,6 +47,9 @@ pub(crate) fn assemble_machine<'a>(
     let devices: &[VirtioBlkSpec] = &cfg.devices;
     let net_kind = cfg.net_kind.clone();
     let pci_devices: &[PciDeviceSpec] = &cfg.pci_devices;
+    let slot_specs = &cfg.slot_specs;
+    let slot_templates = &cfg.slot_templates;
+    let slot_actions = cfg.slot_actions.clone();
     let net_base = cfg.net_base;
     let net_irq = cfg.net_irq;
     let boot = &cfg.boot;
@@ -660,7 +666,7 @@ pub(crate) fn assemble_machine<'a>(
     }
 
     let mut pci_host: Option<Arc<Mutex<PciHost>>> = None;
-    if !pci_devices.is_empty() {
+    if !pci_devices.is_empty() || !slot_specs.is_empty() {
         let pci = Arc::new(Mutex::new(PciHost::with_ecam_base(PCI_ECAM_BASE)));
         for (index, spec) in pci_devices.iter().enumerate() {
             let mut host = pci
@@ -712,6 +718,55 @@ pub(crate) fn assemble_machine<'a>(
                 target: "boot",
                 "  pci {label} @ {:02x}:{:02x}.{} (INTx IRQ {})",
                 bdf.0, bdf.1, bdf.2, irq_base
+            );
+        }
+        {
+            let mut host = pci
+                .lock()
+                .map_err(|_| cli::CliError::runtime("PCI host bridge lock poisoned"))?;
+            for slot in slot_specs {
+                let bdf = slot
+                    .bdf
+                    .ok_or_else(|| cli::CliError::runtime("slot is missing a fixed BDF"))?;
+                host.declare_slot(
+                    (bdf.bus, bdf.device, bdf.function),
+                    slot.window.map(|window| (window.base, window.size)),
+                    slot.guest_requests,
+                )
+                .map_err(|error| cli::CliError::runtime(format!("slot '{}': {error}", slot.id)))?;
+                info!(
+                    target: "boot",
+                    "  pci slot '{}' @ {:02x}:{:02x}.{} window={:?} guest_requests={}",
+                    slot.id,
+                    bdf.bus,
+                    bdf.device,
+                    bdf.function,
+                    slot.window.map(|window| (window.base, window.size)),
+                    slot.guest_requests
+                );
+            }
+            let endpoint_sink = plic.clone() as Arc<dyn IrqSink>;
+            host.set_endpoint_irq_sink(endpoint_sink);
+            let irq_sink = plic.clone() as Arc<dyn IrqSink>;
+            host.set_root_port_irq_handler(Box::new(move |gsi, level| {
+                let port = u32::from(gsi.saturating_sub(ROOT_PORT_GSI_BASE));
+                // Slot root ports advertise INTB (pin 2) so pciehp has its
+                // own PLIC source apart from endpoint INTA (pin 1).
+                let irq = PCI_INTX_IRQ_BASE + port * PCI_INTX_LINES_PER_PORT + 1;
+                let _ = if level {
+                    irq_sink.raise(irq)
+                } else {
+                    irq_sink.lower(irq)
+                };
+            }));
+        }
+        if !slot_specs.is_empty() {
+            // Slot completion service needs the root memory bus for child DMA
+            // views; those mappings are added below before boot starts.
+            info!(
+                target: "boot",
+                "  pci hotplug slots: {} (initial presence configured by manifest)",
+                slot_specs.len()
             );
         }
         bus.map(
@@ -781,6 +836,25 @@ pub(crate) fn assemble_machine<'a>(
         );
     }
     let bus = Arc::new(bus);
+    let slot_service = if slot_specs.is_empty() {
+        None
+    } else {
+        let host = pci_host
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| cli::CliError::runtime("slot controller has no PCI host"))?;
+        Some(
+            BootSlotService::new(
+                slot_specs,
+                slot_templates,
+                host,
+                Arc::clone(&bus),
+                manifest_dir,
+                slot_actions,
+            )
+            .map_err(cli::CliError::runtime)?,
+        )
+    };
     if let Some(npu) = &npu_unit {
         realize_boot_unit(
             &npu.unit,
@@ -966,6 +1040,7 @@ pub(crate) fn assemble_machine<'a>(
         child_machines,
         net_mmios,
         pci_host,
+        slot_service,
         timing,
         kpu_unit,
         kpu_config,

@@ -78,11 +78,35 @@ impl GuestMem for BusGuestMem {
     }
 }
 
-struct SlotMsiSender;
+type SharedMsiSender = Arc<Mutex<Option<Arc<dyn MsiSender>>>>;
 
-impl MsiSender for SlotMsiSender {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-        Ok(())
+struct DeferredMsiSender {
+    inner: SharedMsiSender,
+}
+
+impl MsiSender for DeferredMsiSender {
+    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+        let sender = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        match sender {
+            Some(sender) => sender.send_msi(desc),
+            None => Ok(()),
+        }
+    }
+
+    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+        let sender = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        match sender {
+            Some(sender) => sender.set_irq_line(gsi, level),
+            None => Ok(()),
+        }
     }
 }
 
@@ -135,6 +159,7 @@ impl PciFunction for SharedVirtioPci {
 pub struct HotplugVirtioPci {
     id: UnitId,
     device: Arc<Mutex<VirtioPci>>,
+    msi: SharedMsiSender,
     attached: bool,
 }
 
@@ -207,7 +232,15 @@ impl SlotEndpoint for HotplugVirtioPci {
                 device: Arc::clone(&self.device),
             }),
         )?;
+        if let Some(sender) = pci.endpoint_msi_sender_for(binding.intx) {
+            if let Ok(mut slot) = self.msi.lock() {
+                *slot = Some(sender);
+            }
+        }
         pci.set_slot_presence(bdf, true)?;
+        if pci.slot_state(bdf).is_some_and(|slot| slot.power_on) {
+            pci.set_slot_power(bdf, false)?;
+        }
         self.attached = true;
         Ok(())
     }
@@ -224,6 +257,9 @@ impl SlotEndpoint for HotplugVirtioPci {
             ))?;
         let detach = pci.detach_slot_function(bdf);
         let presence = pci.set_slot_presence(bdf, false);
+        if let Ok(mut slot) = self.msi.lock() {
+            *slot = None;
+        }
         self.attached = false;
         detach?;
         presence?;
@@ -295,10 +331,19 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
             let mem: Arc<dyn GuestMem> = Arc::new(BusGuestMem {
                 bus: ctx.mem_bus.clone(),
             });
-            let device = VirtioPci::new((0, 0, 0), backend, mem, Arc::new(SlotMsiSender));
+            let msi: SharedMsiSender = Arc::new(Mutex::new(None));
+            let device = VirtioPci::new(
+                (0, 0, 0),
+                backend,
+                mem,
+                Arc::new(DeferredMsiSender {
+                    inner: Arc::clone(&msi),
+                }),
+            );
             Ok(Box::new(HotplugVirtioPci {
                 id: ctx.id.clone(),
                 device: Arc::new(Mutex::new(device)),
+                msi,
                 attached: false,
             }))
         })

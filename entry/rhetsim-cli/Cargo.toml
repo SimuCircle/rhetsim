@@ -25,6 +25,7 @@ rhetsim-builtin = { workspace = true }
 rhetsim-fdt      = { workspace = true }
 rhetsim-manifest = { workspace = true }
 rhetsim-control  = { workspace = true }
+rhetsim-hotplug  = { workspace = true }
 rhetsim-ip       = { workspace = true }
 rhetsim-qemu-adapter = { path = "../../simulator/rhetsim-qemu-adapter" }
 rhetsim-plugin-host = { path = "../../foundation/rhetsim-plugin-host" }

@@ -2924,6 +2924,74 @@ mod options_tests {
     }
 
     #[test]
+    fn slot_action_specs_parse_and_validate() {
+        let slots = vec![rhetsim_hotplug::SlotSpec {
+            id: "slot0".to_string(),
+            template: "virtio".to_string(),
+            domain: Some("root".to_string()),
+            bdf: Some(rhetsim_hotplug::SlotBdf {
+                bus: 1,
+                device: 0,
+                function: 0,
+            }),
+            intx: Some(32),
+            window: Some(rhetsim_hotplug::SlotWindow {
+                base: 0x4000_0000,
+                size: 0x40_0000,
+            }),
+            initial_presence: false,
+            initial_power: rhetsim_hotplug::SlotPowerState::Off,
+            guest_requests: true,
+        }];
+        let parsed = super::cli::args::ParsedArgs::parse_for(
+            super::cli::Binary::Test,
+            &args(&[
+                "rhetsim-test",
+                "--slot-action-at",
+                "9000:slot0:plug",
+                "--slot-action-at",
+                "15000:slot0:power-off",
+                "--slot-action-at",
+                "21000:slot0:power-on",
+            ]),
+        )
+        .expect("parse");
+        let actions =
+            super::boot::arch::riscv::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
+                .expect("slot actions");
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions[0].at_ticks, 90_000_000);
+        assert_eq!(actions[0].slot, "slot0");
+        assert_eq!(actions[0].request_id, 1);
+        assert_eq!(actions[1].action, rhetsim_hotplug::SlotAction::PowerOff);
+        assert_eq!(actions[2].action, rhetsim_hotplug::SlotAction::PowerOn);
+
+        for (spec, needle) in [
+            ("9000:slot0", "want MS:SLOT:ACTION"),
+            ("not-a-time:slot0:plug", "invalid delay"),
+            ("9000:missing:plug", "unknown slot"),
+            ("9000:slot0:bogus", "invalid slot action"),
+        ] {
+            let parsed = super::cli::args::ParsedArgs::parse_for(
+                super::cli::Binary::Test,
+                &args(&["rhetsim-test", "--slot-action-at", spec]),
+            )
+            .expect("parse");
+            let error =
+                super::boot::arch::riscv::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
+                    .expect_err("bad slot action accepted");
+            assert!(error.to_string().contains(needle), "{error}");
+        }
+
+        let error = super::cli::args::ParsedArgs::parse_for(
+            super::cli::Binary::Cli,
+            &args(&["rhetsim-cli", "--slot-action-at", "9000:slot0:plug"]),
+        )
+        .expect_err("CLI accepted test-only option");
+        assert!(error.contains("--slot-action-at"), "{error}");
+    }
+
+    #[test]
     fn marker_matching_requires_a_complete_line() {
         assert!(!super::tail_has_marker_line(
             b"~ # echo CHILD_OK\r\n",

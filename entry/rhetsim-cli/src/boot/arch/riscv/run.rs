@@ -86,6 +86,7 @@ pub(crate) fn run_boot(
         child_machines,
         net_mmios,
         pci_host,
+        slot_service,
         timing,
         kpu_unit,
         vse_unit,
@@ -188,6 +189,15 @@ pub(crate) fn run_boot(
             && boot_steps < max_steps
             && !boot_stop.load(Ordering::Relaxed)
         {
+            if let Some(service) = slot_service.as_mut() {
+                if service.service(clint.mtime()) {
+                    for cpu in cpus.iter_mut() {
+                        if !cpu.is_halted() {
+                            let _ = cpu.wake_from_wfi();
+                        }
+                    }
+                }
+            }
             boot::power::service_power_requests(
                 boundaries.as_mut_slice(),
                 power,
@@ -298,6 +308,14 @@ pub(crate) fn run_boot(
             if all_idle {
                 let mtime_before = clint.mtime();
                 let mut idle_deadline = next_device_tick(timing);
+                if let Some(at) = slot_service
+                    .as_ref()
+                    .and_then(|service| service.next_action_tick())
+                {
+                    if at > mtime_before {
+                        idle_deadline = Some(idle_deadline.map_or(at, |current| current.min(at)));
+                    }
+                }
                 for machine in child_machines.iter().flatten() {
                     if !child_scope_runs(child_scopes.as_slice(), machine.scope) {
                         continue;

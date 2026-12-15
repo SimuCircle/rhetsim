@@ -11,6 +11,7 @@
 //! route config and MMIO accesses to the endpoint stored behind each port.
 
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 
 /// Base address of the PCIe ECAM region (bus 0 configuration space).
 pub const ECAM_BASE: u64 = 0xE000_0000;
@@ -30,8 +31,6 @@ const ROOT_PORT_FIRST_BUS: u8 = 1;
 
 // PCIe capability offsets (relative to the capability at config 0x40).
 const PCIE_CAP: usize = 0x40;
-const PCIE_DEVCAP: usize = PCIE_CAP + 0x04;
-const PCIE_DEVCAP_SLOT_IMPLEMENTED: u32 = 1 << 8;
 const PCIE_SLTCAP: usize = PCIE_CAP + 0x14;
 const PCIE_SLTCTL: usize = PCIE_CAP + 0x18;
 const PCIE_SLTSTA: usize = PCIE_CAP + 0x1a;
@@ -777,6 +776,27 @@ pub struct GuestSlotRequest {
     pub action: GuestSlotAction,
 }
 
+/// Routes legacy endpoint INTx line operations to an [`IrqSink`].
+pub struct IrqSinkMsiSender {
+    sink: std::sync::Arc<dyn IrqSink>,
+    fixed_irq: Option<u32>,
+}
+
+impl MsiSender for IrqSinkMsiSender {
+    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+        let irq = self.fixed_irq.unwrap_or(gsi);
+        if level {
+            self.sink.raise(irq)
+        } else {
+            self.sink.lower(irq)
+        }
+    }
+}
+
 /// The PCI host bridge: legacy config space, BAR routing and device MMIO.
 pub struct PciHost {
     config_address: u32,
@@ -790,6 +810,8 @@ pub struct PciHost {
     slot_irq_handler: Option<Box<dyn FnMut(u8, bool) + Send>>,
     /// Current level driven to each root port's INTx line.
     slot_irq_levels: [bool; MAX_ROOT_PORTS],
+    /// Optional interrupt sink for endpoint INTx lines.
+    endpoint_irq_sink: Option<std::sync::Arc<dyn IrqSink>>,
 }
 
 impl Default for PciHost {
@@ -830,6 +852,7 @@ impl PciHost {
             ecam_base,
             slot_irq_handler: None,
             slot_irq_levels: [false; MAX_ROOT_PORTS],
+            endpoint_irq_sink: None,
         }
     }
 
@@ -971,7 +994,9 @@ impl PciHost {
                 slot.present = present;
                 slot.pdc = true;
                 if !present {
-                    slot.power_on = false;
+                    // Keep the slot power controller state until the guest
+                    // (pciehp) removes the device and turns power off; config
+                    // and BAR visibility are already gated by `present`.
                     slot.dllsc = true;
                 }
             }
@@ -1054,6 +1079,32 @@ impl PciHost {
         }
     }
 
+    /// Install the interrupt sink used by slot endpoint INTx lines.
+    pub fn set_endpoint_irq_sink(&mut self, sink: std::sync::Arc<dyn IrqSink>) {
+        self.endpoint_irq_sink = Some(sink);
+    }
+
+    /// MsiSender adapter for slot endpoints that routes INTx to the sink
+    /// installed by [`PciHost::set_endpoint_irq_sink`].
+    pub fn endpoint_msi_sender(&self) -> Option<std::sync::Arc<dyn MsiSender>> {
+        self.endpoint_msi_sender_for(None)
+    }
+
+    /// MsiSender adapter for a slot endpoint, optionally fixing the PLIC IRQ
+    /// number instead of using the guest's Interrupt Line value (Linux writes
+    /// its virtual IRQ number there, not the platform source).
+    pub fn endpoint_msi_sender_for(
+        &self,
+        fixed_irq: Option<u32>,
+    ) -> Option<std::sync::Arc<dyn MsiSender>> {
+        self.endpoint_irq_sink.as_ref().map(|sink| {
+            std::sync::Arc::new(IrqSinkMsiSender {
+                sink: std::sync::Arc::clone(sink),
+                fixed_irq,
+            }) as std::sync::Arc<dyn MsiSender>
+        })
+    }
+
     fn slot_irq_level(&self, index: usize) -> bool {
         let Some(slot) = self
             .root_ports
@@ -1124,26 +1175,33 @@ impl PciHost {
                 let new_pcc = control & SLTCTL_PCC != 0;
                 let new_attention = control & SLTCTL_AIC == SLTCTL_ATTN_IND_ON;
                 slot.control = control & SLTCTL_ENABLE_MASK;
-                if slot.guest_requests {
-                    let desired_power_on = !new_pcc;
-                    if desired_power_on != slot.power_on {
-                        let action = if desired_power_on {
-                            GuestSlotAction::PowerOn
-                        } else {
-                            GuestSlotAction::PowerOff
-                        };
-                        let bdf = slot.bdf;
-                        slot.requests.push(GuestSlotRequest { bdf, action });
+                let desired_power_on = !new_pcc;
+                if slot.present {
+                    if slot.guest_requests {
+                        if desired_power_on != slot.power_on {
+                            let action = if desired_power_on {
+                                GuestSlotAction::PowerOn
+                            } else {
+                                GuestSlotAction::PowerOff
+                            };
+                            let bdf = slot.bdf;
+                            slot.requests.push(GuestSlotRequest { bdf, action });
+                        }
+                        if new_attention != slot.attention {
+                            let bdf = slot.bdf;
+                            slot.requests.push(GuestSlotRequest {
+                                bdf,
+                                action: GuestSlotAction::Attention {
+                                    asserted: new_attention,
+                                },
+                            });
+                        }
                     }
-                    if new_attention != slot.attention {
-                        let bdf = slot.bdf;
-                        slot.requests.push(GuestSlotRequest {
-                            bdf,
-                            action: GuestSlotAction::Attention {
-                                asserted: new_attention,
-                            },
-                        });
-                    }
+                } else if !desired_power_on && slot.power_on {
+                    // Guest cleanup after removal: accept power-off of an
+                    // absent slot directly so pciehp's disable path completes.
+                    slot.power_on = false;
+                    slot.dllsc = true;
                 }
             }
             if changed_status {
@@ -1754,14 +1812,15 @@ impl RootPort {
         self.config.data[PCIE_SLTCAP..PCIE_SLTCAP + 4].copy_from_slice(&cap.to_le_bytes());
         self.config.data[PCIE_SLTCAP + 4..PCIE_SLTCAP + 6].copy_from_slice(&0u16.to_le_bytes());
         self.config.data[PCIE_SLTCAP + 6..PCIE_SLTCAP + 8].copy_from_slice(&0u16.to_le_bytes());
-        let devcap = u32::from_le_bytes([
-            self.config.data[PCIE_DEVCAP],
-            self.config.data[PCIE_DEVCAP + 1],
-            self.config.data[PCIE_DEVCAP + 2],
-            self.config.data[PCIE_DEVCAP + 3],
-        ]);
-        self.config.data[PCIE_DEVCAP..PCIE_DEVCAP + 4]
-            .copy_from_slice(&(devcap | PCIE_DEVCAP_SLOT_IMPLEMENTED).to_le_bytes());
+        // PCIe Capabilities register bit 8 (config 0x43 bit 0): slot
+        // implemented. linux pcie_cap_has_sltctl() checks this flag before
+        // binding pciehp or exposing Slot Control/Status.
+        self.config.data[PCIE_CAP + 3] |= 0x01;
+        // Root-port hotplug uses INTB while downstream endpoint INTA (the
+        // standard swizzle from device 0) uses INTA. Linux resolves the two
+        // to separate interrupt-map entries so pciehp and virtio-pci do not
+        // share a threaded INTx line.
+        self.config.data[0x3d] = 0x02;
         Ok(())
     }
 
@@ -1770,6 +1829,14 @@ impl RootPort {
         if let Some(slot) = &self.slot {
             data[PCIE_SLTCTL..PCIE_SLTCTL + 2].copy_from_slice(&slot.control_word().to_le_bytes());
             data[PCIE_SLTSTA..PCIE_SLTSTA + 2].copy_from_slice(&slot.status_word().to_le_bytes());
+            // Link Status (config 0x52): Data Link Layer Link Active follows
+            // slot presence and power so pciehp sees link down/up transitions.
+            let link_status = if slot.present && slot.power_on {
+                0x2012u16
+            } else {
+                0
+            };
+            data[0x52..0x54].copy_from_slice(&link_status.to_le_bytes());
         }
         data
     }
@@ -2322,8 +2389,8 @@ mod tests {
 
         // Slot implemented + slot capability bits.
         let mut data = [0u8; 4];
-        assert!(host.ecam_read(root_port + 0x44, &mut data));
-        assert_ne!(u32::from_le_bytes(data) & (1 << 8), 0);
+        assert!(host.ecam_read(root_port + 0x40, &mut data));
+        assert_ne!(u32::from_le_bytes(data) & (1 << 24), 0, "slot implemented");
         assert!(host.ecam_read(root_port + 0x54, &mut data));
         let sltcap = u32::from_le_bytes(data);
         assert_ne!(sltcap & 0x40, 0, "hotplug capable");
