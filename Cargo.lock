@@ -722,6 +722,7 @@ dependencies = [
  "rhetsim-misc-sifive-test",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
+ "rhetsim-plugin-host",
  "rhetsim-qemu-adapter",
  "rhetsim-runtime",
  "rhetsim-virtio",
@@ -1079,6 +1080,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-plugin"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-plugin-abi",
+]
+
+[[package]]
+name = "rhetsim-plugin-abi"
+version = "0.1.0"
+
+[[package]]
+name = "rhetsim-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rhetsim-component",
+ "rhetsim-core",
+ "rhetsim-plugin-abi",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-plugin-timer-fixture"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-component",
+ "rhetsim-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rhetsim-qemu-adapter"
 version = "0.1.0"
 dependencies = [
@@ -1147,6 +1182,9 @@ dependencies = [
  "rhetsim-misc-composite-npu",
  "rhetsim-perf-ai2d",
  "rhetsim-perf-kpu",
+ "rhetsim-plugin-abi",
+ "rhetsim-plugin-host",
+ "rhetsim-plugin-timer-fixture",
  "rhetsim-runtime",
  "rhetsim-virtio",
  "rhetsim-virtio-console",

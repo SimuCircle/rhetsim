@@ -82,3 +82,30 @@ pub fn rhetsim_bin() -> PathBuf {
     );
     candidate
 }
+
+/// Build a workspace library package and return the produced `.so` path.
+#[allow(dead_code)]
+pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target"));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["build", "-p", package])
+        .current_dir(repo_root())
+        .status()
+        .expect("invoke cargo to build fixture cdylib");
+    assert!(status.success(), "cargo build -p {package} failed");
+    let name = if cfg!(target_os = "macos") {
+        format!("lib{lib_stem}.dylib")
+    } else {
+        format!("lib{lib_stem}.so")
+    };
+    let candidate = target_dir.join("debug").join(name);
+    assert!(
+        candidate.is_file(),
+        "fixture cdylib was not produced at {}",
+        candidate.display()
+    );
+    candidate
+}

@@ -1,0 +1,8 @@
+[package]
+name = "rhetsim-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Rust author SDK for RhetSim dynamic component plugins (ABI v1)"
+
+[dependencies]
+rhetsim-plugin-abi = { path = "../rhetsim-plugin-abi" }

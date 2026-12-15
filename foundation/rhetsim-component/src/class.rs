@@ -194,6 +194,9 @@ pub enum ComponentSource {
     External,
 }
 
+/// Dynamic configuration validator used by external plugin classes.
+pub type ConfigValidator = Arc<dyn Fn(&serde_json::Value) -> Result<(), String> + Send + Sync>;
+
 /// Plain-data view of one component class for tooling and documentation.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ComponentDescriptor {
@@ -315,6 +318,10 @@ pub struct ComponentClass {
     pub config_type: &'static str,
     /// Validates a raw manifest config object.
     pub validate_config: fn(&serde_json::Value) -> Result<(), String>,
+    /// Optional dynamic validator used by external plugin classes.
+    ///
+    /// When present it takes precedence over [`Self::validate_config`].
+    pub config_validator: Option<ConfigValidator>,
     /// Optional draft-07 JSON schema for the configuration.
     pub schema_json: Option<serde_json::Value>,
     /// Optional MMIO register map.
@@ -342,10 +349,20 @@ impl ComponentClass {
             source: ComponentSource::Builtin,
             config_type: "",
             validate_config: |_| Ok(()),
+            config_validator: None,
             schema_raw: None,
             registers: None,
             factory: None,
             composite: None,
+        }
+    }
+
+    /// Validate a manifest config object using the dynamic validator when
+    /// present, otherwise the built-in validator function.
+    pub fn validate_config_value(&self, value: &serde_json::Value) -> Result<(), String> {
+        match &self.config_validator {
+            Some(validator) => validator(value),
+            None => (self.validate_config)(value),
         }
     }
 
@@ -421,6 +438,7 @@ pub struct ComponentClassBuilder {
     source: ComponentSource,
     config_type: &'static str,
     validate_config: fn(&serde_json::Value) -> Result<(), String>,
+    config_validator: Option<ConfigValidator>,
     schema_raw: Option<String>,
     registers: Option<RegisterMap>,
     factory: Option<ComponentFactory>,
@@ -498,6 +516,15 @@ impl ComponentClassBuilder {
         self.config_type = std::any::type_name::<C>();
         self.validate_config = validate_config_impl::<C>;
         self.schema_raw = C::schema_json();
+        self
+    }
+
+    /// Use a dynamic validator closure (external plugin classes).
+    pub fn config_validator<F>(mut self, validator: F) -> Self
+    where
+        F: Fn(&serde_json::Value) -> Result<(), String> + Send + Sync + 'static,
+    {
+        self.config_validator = Some(Arc::new(validator));
         self
     }
 
@@ -666,6 +693,7 @@ impl ComponentClassBuilder {
             source: self.source,
             config_type: self.config_type,
             validate_config: self.validate_config,
+            config_validator: self.config_validator,
             schema_json,
             registers: self.registers,
             factory,

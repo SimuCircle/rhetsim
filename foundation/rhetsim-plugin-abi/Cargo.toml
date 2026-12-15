@@ -1,0 +1,7 @@
+[package]
+name = "rhetsim-plugin-abi"
+version = "0.1.0"
+edition = "2021"
+description = "Stable C ABI v1 contract for RhetSim dynamic component plugins"
+
+[dependencies]

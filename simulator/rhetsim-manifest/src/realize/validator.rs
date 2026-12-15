@@ -255,7 +255,7 @@ impl Validator {
                     class.default_execution,
                 );
                 let qualified = path.qualify(&unit.id);
-                if let Err(message) = (class.validate_config)(&unit.config) {
+                if let Err(message) = class.validate_config_value(&unit.config) {
                     report.errors.push(format!(
                         "unit '{}' (kind '{}'): invalid config: {message}",
                         qualified, unit.kind

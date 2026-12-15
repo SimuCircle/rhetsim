@@ -12,5 +12,6 @@ pub(crate) fn catalog_and_registry(
         let class = rhetsim_cpu_mock::mock_cpu_class().map_err(|error| error.to_string())?;
         catalog.insert(class).map_err(|error| error.to_string())?;
     }
+    crate::composition::plugins::insert_into(&mut catalog)?;
     Ok((catalog, Arc::new(ComponentRegistry::new())))
 }

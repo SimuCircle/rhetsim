@@ -3,3 +3,4 @@
 pub(crate) mod adapters;
 pub(crate) mod builder;
 pub(crate) mod catalog;
+pub(crate) mod plugins;

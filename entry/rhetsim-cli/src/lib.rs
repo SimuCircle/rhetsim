@@ -290,6 +290,7 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
         print!("{}", options_generated::version_text_for(binary.key()));
         return Ok(());
     }
+    composition::plugins::init_from_args(&parsed)?;
     if parsed.flag("--list-machines") {
         return frontend::list_machines(&parsed);
     }

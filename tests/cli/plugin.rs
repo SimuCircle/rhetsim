@@ -1,0 +1,138 @@
+//! A7.1 — CLI `--plugin` startup loading and manifest integration.
+
+#[path = "../support/mod.rs"]
+mod support;
+use serde_json::Value;
+use std::process::{Command, Output};
+
+fn run_cli(args: &[&str]) -> Output {
+    Command::new(support::cli_bin())
+        .args(args)
+        .output()
+        .expect("run rhetsim-cli")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn plugin_library() -> std::path::PathBuf {
+    support::build_workspace_cdylib(
+        "rhetsim-plugin-timer-fixture",
+        "rhetsim_plugin_timer_fixture",
+    )
+}
+
+const VALID_MANIFEST: &str = r#"name = "plugin-cli"
+
+[[units]]
+id = "timer0"
+kind = "fixture-plugin-timer"
+
+[units.config]
+period_ns = 1000
+
+[[units]]
+id = "dma0"
+kind = "fixture-plugin-dma"
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["dma0"]
+targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
+"#;
+
+#[test]
+fn cli_lists_loads_and_validates_plugin_classes() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-cli-plugin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let library = plugin_library();
+    let lib = library.to_str().unwrap();
+
+    let listed = run_cli(&["--plugin", lib, "--list-units", "--json"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    let units: Vec<Value> = serde_json::from_str(&stdout(&listed)).expect("list-units JSON");
+    let timer = units
+        .iter()
+        .find(|unit| unit["kind"] == "fixture-plugin-timer")
+        .unwrap_or_else(|| panic!("timer plugin class missing: {listed:?}"));
+    assert_eq!(timer["source"], "external");
+    assert_eq!(timer["category"], "io");
+    assert_eq!(timer["fidelities"], serde_json::json!(["functional"]));
+    assert_eq!(timer["caps"], 0x6); // ADDRESSABLE | IRQ_SOURCE
+    let dma = units
+        .iter()
+        .find(|unit| unit["kind"] == "fixture-plugin-dma")
+        .expect("DMA plugin class");
+    assert_eq!(dma["source"], "external");
+    assert!(dma["roles"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("dma_initiator")));
+
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(&manifest, VALID_MANIFEST).expect("write manifest");
+    let path = manifest.to_str().unwrap();
+
+    let valid = run_cli(&["--plugin", lib, "validate", path]);
+    assert_eq!(valid.status.code(), Some(0), "{}", stderr(&valid));
+    assert!(
+        stdout(&valid).contains("valid: plugin-cli"),
+        "{}",
+        stdout(&valid)
+    );
+
+    let bad = dir.join("bad.toml");
+    std::fs::write(
+        &bad,
+        VALID_MANIFEST.replace("period_ns = 1000", "period_ns = 1000\nunknown_field = 1"),
+    )
+    .expect("write bad manifest");
+    let rejected = run_cli(&[
+        "--error-json",
+        "--plugin",
+        lib,
+        "validate",
+        bad.to_str().unwrap(),
+    ]);
+    assert_eq!(rejected.status.code(), Some(1), "{}", stderr(&rejected));
+    let payload: Value = serde_json::from_str(&stderr(&rejected)).expect("error JSON");
+    assert_eq!(payload["error"]["kind"], "runtime");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unknown field")));
+
+    let inspected = run_cli(&["inspect", path, "--plugin", lib, "--print-expanded"]);
+    assert_eq!(inspected.status.code(), Some(0), "{}", stderr(&inspected));
+    assert!(stdout(&inspected).contains("fixture-plugin-timer"));
+    assert!(stdout(&inspected).contains("fixture-plugin-dma"));
+
+    let run = run_cli(&["--plugin", lib, "run", path, "--batch"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("Platform: plugin-cli"),
+        "{}",
+        stderr(&run)
+    );
+
+    let missing = run_cli(&[
+        "--error-json",
+        "--plugin",
+        dir.join("missing.so").to_str().unwrap(),
+        "validate",
+        path,
+    ]);
+    assert_eq!(missing.status.code(), Some(1));
+    let payload: Value = serde_json::from_str(&stderr(&missing)).expect("error JSON");
+    assert_eq!(payload["error"]["kind"], "runtime");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("open plugin")));
+    let _ = std::fs::remove_dir_all(dir);
+}

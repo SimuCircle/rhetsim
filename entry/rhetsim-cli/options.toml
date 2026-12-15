@@ -171,6 +171,14 @@ help_section = "general"
 help = "Expose the developer monitor on a local unix socket (JSON lines, 0600)"
 
 [[option]]
+name = "--plugin"
+arg = "<path>"
+audience = "dev"
+binary = "both"
+help_section = "general"
+help = "Load a dynamic component plugin library (repeatable)"
+
+[[option]]
 name = "--qmp"
 arg = "<unix:path>"
 audience = "dev"

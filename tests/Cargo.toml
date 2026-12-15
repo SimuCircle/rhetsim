@@ -40,6 +40,9 @@ rhetsim-virtio-net = { path = "../components/net/rhetsim-virtio-net" }
 rhetsim-virtio-console = { path = "../components/char/rhetsim-virtio-console" }
 rhetsim-bus-pci = { path = "../components/bus/rhetsim-bus-pci" }
 rhetsim-misc-composite-npu = { path = "../components/misc/rhetsim-misc-composite-npu" }
+rhetsim-plugin-timer-fixture = { path = "fixtures/plugin-timer" }
+rhetsim-plugin-host = { path = "../foundation/rhetsim-plugin-host" }
+rhetsim-plugin-abi = { path = "../foundation/rhetsim-plugin-abi" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.8"
@@ -68,6 +71,10 @@ path = "cli/monitor.rs"
 [[test]]
 name = "cli-qmp"
 path = "cli/qmp.rs"
+
+[[test]]
+name = "cli-plugin"
+path = "cli/plugin.rs"
 
 [[test]]
 name = "cli-run"
@@ -191,6 +198,10 @@ path = "components/perf-ai2d/conformance.rs"
 [[test]]
 name = "components-perf-kpu-conformance"
 path = "components/perf-kpu/conformance.rs"
+
+[[test]]
+name = "plugin-abi"
+path = "plugin/abi.rs"
 
 [[test]]
 name = "fdt-roundtrip"

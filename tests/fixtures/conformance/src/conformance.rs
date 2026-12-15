@@ -277,12 +277,14 @@ fn check_models(class: &ComponentClass) -> Result<(), String> {
 fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String> {
     let empty = Value::Object(serde_json::Map::new());
     let config = if config.is_null() { &empty } else { config };
-    (class.validate_config)(config).map_err(|error| format!("config rejected: {error}"))?;
+    class
+        .validate_config_value(config)
+        .map_err(|error| format!("config rejected: {error}"))?;
     if let Some(schema) = &class.schema_json {
         if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
             let mut unknown = config.as_object().cloned().unwrap_or_default();
             unknown.insert("conformance_unknown".to_string(), Value::from(1));
-            if (class.validate_config)(&Value::Object(unknown)).is_ok() {
+            if class.validate_config_value(&Value::Object(unknown)).is_ok() {
                 return Err("unknown config field was accepted".to_string());
             }
         }
