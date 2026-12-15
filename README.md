@@ -2,7 +2,7 @@
 
 ---
 
-# RHetSim
+# RhetSim
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)](./Cargo.toml)
@@ -54,7 +54,7 @@ rustup update stable
 **Build**
 
 ```bash
-git clone https://github.com/openfuntech/rhetsim.git
+git clone https://github.com/hetworld/rhetsim.git
 cd rhetsim
 cargo build --workspace
 ```
@@ -367,10 +367,16 @@ rhetsim/
 │   ├── rhetsim-component-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
 │   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
-│   └── rhetsim-cpu-profile/ # RISC-V CPU profiles
+│   ├── rhetsim-cpu-profile/ # generic CPU profiles
+│   ├── rhetsim-plugin-abi/  # plugin C ABI v1 headers/types
+│   ├── rhetsim-plugin-host/ # dlopen plugin loader and host adapter
+│   └── rhetsim-plugin/      # Rust plugin author SDK
 ├── simulator/               # Simulator product mechanisms
 │   ├── rhetsim-manifest/    # declarative platform description, expander, validator
 │   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
+│   ├── rhetsim-hotplug/     # hotplug controller, slots and lifecycle
+│   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
+│   ├── rhetsim-ip/          # local IP packages, library and conformance gate
 │   ├── rhetsim-dtb/         # DTB builder from platform manifests
 │   └── rhetsim-qemu-adapter/ # QEMU CLI parser and QMP server
 ├── components/              # Hardware component library
@@ -378,21 +384,22 @@ rhetsim/
 │   ├── intc/                # GICv3, PLIC, CLINT
 │   ├── memory/              # DRAM, SRAM, GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
-│   ├── io/                  # UART, DMA, Mailbox
+│   ├── io/                  # UART, DMA, Mailbox, I2C, media helpers
 │   ├── virtio/              # virtio transport
 │   ├── char/ net/ storage/  # virtio-console/rng, virtio-net/blk, disk images
-│   ├── cache/ misc/         # cache model, SiFive test finisher
-│   └── accel/               # GPGPU, heterogeneous RISC-V SoC
+│   ├── cache/ misc/         # cache model, composite/hotplug fixtures
+│   └── accel/               # AI2D, DPU, GPGPU, KPU, NPU and perf models
 ├── entry/                   # Product entry points
-│   ├── rhetsim-cli/         # CLI entry
+│   ├── rhetsim-cli/         # CLI entry (rhetsim / rhetsim-cli)
 │   └── rhetsim-builtin/     # built-in component registry
-├── tests/                   # Integration tests and fixtures
-├── platforms/                # Reference machines (embedded/server/hetero)
-├── tools/                   # Maintainer/debug tools: rhetsim-dbg (GDB stub)
+├── tests/                   # Integration tests and fixtures (rhetsim-tests)
+├── platforms/               # Reference machines (embedded/server/hetero)
+├── templates/               # component and plugin author templates
+├── tools/                   # Maintainer/debug and test front-ends (rhetsim-dbg, rhetsim-test)
 └── docs/                    # Technical documentation
 ```
 
-Here `tools/` holds the simulator's product entry points; the dev-platform
+Here `tools/` holds the simulator's debug and test front-ends; the dev-platform
 repository's `tools/` is optional maintainer tooling instead.
 
 ## Contributing

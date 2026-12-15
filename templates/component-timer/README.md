@@ -25,7 +25,9 @@ cargo test --manifest-path templates/component-timer/Cargo.toml
 ```
 
 To start a new component, copy this directory, rename the package and the
-canonical kind (`component-timer`), and keep the conformance suite. The CLI
-does not yet discover out-of-tree kinds dynamically; loading an external
-crate into `rhetsim-cli` is the A7 dynamic-plugin work. The conformance and
-manifest tests exercise the same realizer path the CLI uses.
+canonical kind (`component-timer`), and keep the conformance suite. The
+conformance and manifest tests exercise the same realizer path the CLI uses.
+For out-of-tree distribution, see `templates/plugin-timer-rs` /
+`templates/plugin-timer-c` and the dynamic plugin / IP package sections in
+`docs/guides/component-dev-guide.md`; `--plugin` loads a raw plugin library
+and `rhetsim ip install` installs a conformance-gated IP package.

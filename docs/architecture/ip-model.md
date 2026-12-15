@@ -1,6 +1,6 @@
 # IP 模型：组件即插件即 IP
 
-> 状态：定稿 · 2026-12-08
+> 状态：定稿 · 2026-12-15
 >
 > 本文件展开 `rhetsim-dev-platform:docs/reference/vision.md` 第 1 条初心（组件积木化），定义 RhetSim 的
 > 组件形态、插件加载与 IP 交付模型。配套：`rhetsim-dev-platform:docs/status/roadmap.md`
@@ -41,63 +41,69 @@ RTL 仿真/硬件仿真互补，而不是替代：
 
 ## 3. IP 交付包
 
-每个 IP 是一个自包含目录（分发时打包为 `rhetsim-ip-<kind>-<version>`）：
+每个 IP 是一个自包含目录（分发时可打包为 `rhetsim-ip-<name>-<version>`）：
 
 ```text
 my-ip/
-├── ip.toml            # 自描述元数据：kind、version、caps、schema、fidelity
-├── models/            # functional / performance / timing 模型入口
-├── regs.json          # 寄存器图（RegisterBank 规范）
-├── conformance/       # 合规测试 + golden data
-├── dts/               # 可选：设备树片段
-└── docs/              # 集成说明、寄存器手册、已知限制
+├── ip.toml            # 包元数据、class 与平台动态库声明
+├── lib/               # 按平台放置的动态库
+├── config/            # 可选：代表配置（conformance 用）
+├── conformance/       # 可选：附加合规数据
+└── docs/              # 可选：集成说明、寄存器手册、限制
 ```
 
-`ip.toml` 与运行时 `ComponentDesc` 同源（草案）：
+实际 v1 `ip.toml`（`schema_version = 1`）：
 
 ```toml
-name    = "acme-uart16550"
-kind    = "acme-io-uart16550"
+schema_version = 1
+name = "acme-uart16550"
 version = "1.2.0"
-abi     = 1
+abi = "1.0"
+license = "Apache-2.0"
+source = "local"            # 可选，默认 "local"
+description = "..."         # 可选
 
-[component]
-category = "char"
-roles    = ["serial"]
-caps     = ["mmio", "irq"]
-schema   = "schema.json"
+[[class]]
+kind = "acme-io-uart16550"
+config = "config/conformance.json"   # 可选：代表 conformance 配置
 
-[[models]]
-fidelity = "functional"
-entry    = "models/functional"
-guarantees = { io_contract = true, preserves_invariant_metrics = true,
-               latency_modeled = false, deferred_completion = false,
-               deterministic = true }
-metrics  = ["jobs", "bytes"]
-
-[[models]]
-fidelity = "loose"
-entry    = "models/performance"
-guarantees = { io_contract = true, preserves_invariant_metrics = true,
-               latency_modeled = true, deferred_completion = true,
-               deterministic = true }
-metrics  = ["jobs", "bytes", "last_duration_ns"]
-
-[conformance]
-suite = "conformance/uart16550.toml"
-
-[[dts.node]]
-compatible = ["acme,uart16550"]
+[[library]]
+platform = "linux-x86_64"           # <os>-<arch>
+path = "lib/libacme_uart16550.so"
 ```
 
-内置组件同样用这个格式描述，只是以静态注册进入二进制；外部组件以动态
-加载进入。**同一份 `ip.toml`，两种加载方式。**
+字段语义：
 
-A4 的运行时投影是 `ComponentDescriptor`（含 `ModelDesc` 的
-name/fidelity/guarantees/metrics）加 `ComponentClass.model_factories`；
-`ip.toml` 的 `entry` 动态绑定仍属 A7。`fidelity` 取值是
-`functional|analytical|loose|approximate|cycle_accurate`；预设
-`fast|balanced|accurate` 只在 manifest/CLI 中使用。
+- 顶层 `schema_version` 固定为 1；`name`/`version` 是本地库目录与引用的
+  稳定身份，`abi` 为 `major.minor`；
+- `license`/`source`/`description` 进入安装记录与 evidence，`source`
+  默认 `local`；
+- `[[class]]` 列出插件导出的每个组件 `kind`；可选 `config` 指向一个代表
+  配置 JSON，供安装时 conformance 使用；
+- `[[library]]` 按 host `<os>-<arch>` 选择动态库路径，安装时检查路径
+  安全性并选择当前平台条目。
+
+安装与加载（`simulator/rhetsim-ip`）：
+
+1. `ip install <dir>` 解析并校验包结构、ABI 与 host 库；
+2. 加载动态库，对每个声明的 class 运行 Component Kit `Conformance`；
+3. 全部通过后复制包树到本地库，写入生成的 conformance JSON/Markdown、
+   `install.json`（digest、ABI、license、platform、class 报告）并追加
+   `audit.jsonl`；失败不会安装；同 digest 重复安装幂等，同版本不同
+   digest 拒绝；
+4. `ip load` 先校验已安装包与 conformance 报告 digest，再注册插件；
+5. 本地库默认根目录为 `$RHETSIM_IP_DIR`，否则 `$XDG_DATA_HOME/rhetsim/ip`
+   或 `$HOME/.local/share/rhetsim/ip`。
+
+模型能力（`fidelity`、guarantees、metrics）由插件导出的
+`ComponentClass`/ABI 描述符声明（含 `ModelDesc` 等），不是 `ip.toml` 中
+单独的 `[[models]]` 表；`fidelity` 取值是
+`functional|analytical|loose|approximate|cycle_accurate`，预设
+`fast|balanced|accurate` 只在 manifest/CLI 中使用。v1 不做远程 registry、
+签名或在线分发；native 插件是受信任的进程内代码。
+
+内置组件同样使用同一份 `ComponentClass` 元数据，只是以静态注册进入二进制；
+外部组件以动态插件加载。**同一套 class/描述符，两种加载方式。**
 
 ## 4. 两段式生命周期
 
@@ -112,15 +118,15 @@ load（注册） → select（选择） → instantiate（实例化） → unloa
 | **instantiate** | Realizer 创建 Unit、映射地址窗口、接 IRQ/DMA、调用 `realize` | — |
 | **unload** | 引用计数为零时卸载插件；有活实例则拒绝（`busy`） | 不允许带走活实例 |
 
-对应的控制面命令（演进中）：
+对应的入口：
 
 ```text
 --plugin <path>                      启动时加载原始动态库（作者/调试）
 --ip <name[@version]>                启动时从本地 IP 库加载（可重复）
-ip list|install|remove               本地 IP 库管理（A7.2）
-ip load|unload                       当前 Session 加载/卸载（dev monitor，A7.2）
-slot list|status|plug|unplug|power|attention  预声明 slot 生命周期（A7.3a）
-component add|del                    预声明 slot/template 的拓扑别名（A7.3a）
+ip list|install|remove               本地 IP 库管理
+ip load|unload                       当前 Session 加载/卸载（dev monitor）
+slot list|status|plug|unplug|power|attention  预声明 slot 生命周期
+component add|del                    预声明 slot/template 的拓扑别名
 ```
 
 启动顺序：先加载插件/内置注册表，再解析并校验 manifest——因此 manifest
@@ -176,29 +182,9 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 - 首版不支持 CPU 核热插拔（CPU 仍是声明式；执行契约单独演进）；
 - 不要求插件用 Rust；ABI 是 C，Rust 只是首选作者语言。
 
-## 9. 与架构计划的对应
+## 9. 内置与动态加载
 
-| 阶段 | 本模型中的角色 |
-|---|---|
-| **A1** | **静态插件加载器**：自注册、ComponentClass、移除 `create_unit` 中央 match；内置组件走与插件相同的契约 |
-| **A3（完成）** | Component API + conformance；对象安全、plain-data 配置/描述符、能力位图，为 C ABI 留薄封装空间 |
-| **A7** | **动态插件加载器**：`dlopen` + C ABI v1（设备类优先）、IP 包格式、注册表/分发、控制面与拓扑事件 |
-
-A1 与 A7 共用同一个 `ComponentRegistry` 和同一份 `ComponentDesc`；差别只是
-注册发生在链接期还是加载期。A3 的运行时投影是 `ComponentDescriptor` +
-`rhetsim-component`；A7 应复用同一份描述符。
-
-## 10. 实现记录（非规范性）
-
-逐阶段实现、门禁、digest 与限制记录在 memory：
-
-- A3 Component API / 描述符 / conformance：[a3-closeout](rhetsim-dev-platform:docs/memory/a3-closeout.md)
-- A4 ModelDesc 与模型族：[a4-closeout](rhetsim-dev-platform:docs/memory/a4-closeout.md)
-- A7.1 动态插件 ABI：[a7-plugin-abi](rhetsim-dev-platform:docs/memory/a7-plugin-abi.md)
-- A7.2 IP 包与本地库：[a7-ip-package](rhetsim-dev-platform:docs/memory/a7-ip-package.md)
-- A7.3a 动态拓扑：[a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md)
-- A7.3b 外部边界：[a7-external-boundaries](rhetsim-dev-platform:docs/memory/a7-external-boundaries.md)
-- A7.4a/A7.4b slot 与 guest hotplug：[a7-slot-resources](rhetsim-dev-platform:docs/memory/a7-slot-resources.md)、
-  [a7-guest-hotplug](rhetsim-dev-platform:docs/memory/a7-guest-hotplug.md)
-
-`ip.toml` 的 `[[models]] entry` 动态绑定仍留后续增强。
+内置组件（链接期注册）与外部插件（加载期注册）共用同一个
+`ComponentRegistry` 和同一份 `ComponentClass`/描述符；差别只是注册发生在
+链接期还是加载期。运行时统一投影是 `ComponentDescriptor` +
+`rhetsim-component`，动态加载复用同一描述符。

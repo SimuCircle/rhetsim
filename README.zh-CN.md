@@ -51,7 +51,7 @@ rustup update stable
 **构建**
 
 ```bash
-git clone https://github.com/openfuntech/rhetsim.git
+git clone https://github.com/hetworld/rhetsim.git
 cd rhetsim
 cargo build --workspace
 ```
@@ -350,10 +350,16 @@ rhetsim/
 │   ├── rhetsim-component-macros/
 │   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
 │   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
-│   └── rhetsim-cpu-profile/ # RISC-V CPU profile
+│   ├── rhetsim-cpu-profile/ # 通用 CPU profile
+│   ├── rhetsim-plugin-abi/  # 插件 C ABI v1 头文件/类型
+│   ├── rhetsim-plugin-host/ # dlopen 插件 loader 与 host 适配
+│   └── rhetsim-plugin/      # Rust 插件作者 SDK
 ├── simulator/               # 模拟器产品机制
 │   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
 │   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
+│   ├── rhetsim-hotplug/     # 热插拔控制器、slot 与生命周期
+│   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
+│   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
 │   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
 │   └── rhetsim-qemu-adapter/ # QEMU CLI 解析器与 QMP Server
 ├── components/              # 硬件组件库
@@ -361,21 +367,22 @@ rhetsim/
 │   ├── intc/                # GICv3、PLIC、CLINT
 │   ├── memory/              # DRAM、SRAM、GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
-│   ├── io/                  # UART、DMA、Mailbox
+│   ├── io/                  # UART、DMA、Mailbox、I2C、媒体辅助
 │   ├── virtio/              # virtio 传输层
 │   ├── char/ net/ storage/  # virtio-console/rng、virtio-net/blk、磁盘镜像
-│   ├── cache/ misc/         # 缓存模型、SiFive test finisher
-│   └── accel/               # GPGPU、异构 RISC-V SoC
+│   ├── cache/ misc/         # 缓存模型、composite/hotplug fixtures
+│   └── accel/               # AI2D、DPU、GPGPU、KPU、NPU 与性能模型
 ├── entry/                   # 产品入口
-│   ├── rhetsim-cli/         # CLI 入口
+│   ├── rhetsim-cli/         # CLI 入口（rhetsim / rhetsim-cli）
 │   └── rhetsim-builtin/     # 内置组件注册表
-├── tests/                   # 集成测试与 fixtures
-├── platforms/                # 参考机器（embedded/server/hetero）
-├── tools/                   # 维护/调试工具：rhetsim-dbg（GDB stub）
+├── tests/                   # 集成测试与 fixtures（rhetsim-tests）
+├── platforms/               # 参考机器（embedded/server/hetero）
+├── templates/               # 组件与插件作者模板
+├── tools/                   # 调试/测试前端（rhetsim-dbg、rhetsim-test）
 └── docs/                    # 技术文档
 ```
 
-这里的 `tools/` 是模拟器产品入口；dev-platform 仓库的 `tools/` 则是可选的
+这里的 `tools/` 是调试与测试前端；dev-platform 仓库的 `tools/` 则是可选的
 维护工具。
 
 ## 参与贡献

@@ -241,13 +241,3 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 | CK-CT1 | 复用 conformance + ABI 专项 + static/dynamic parity |
 | CK-SEC1 | native plugin 受信任，无沙箱 |
 | CK-IPM1 | IP 管理是 dev 控制面子系统，v2 |
-
-## 18. 实现记录（非规范性）
-
-A7.1 动态插件 ABI/loader/SDK 与 A7.2 IP 包/本地库的实现、门禁、digest
-和限制分别记录在 [a7-plugin-abi](rhetsim-dev-platform:docs/memory/a7-plugin-abi.md) 与
-[a7-ip-package](rhetsim-dev-platform:docs/memory/a7-ip-package.md)。A7.3/A7.4 的动态拓扑、外部边界
-与 guest hotplug 记录见 [a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md)、
-[a7-external-boundaries](rhetsim-dev-platform:docs/memory/a7-external-boundaries.md)、
-[a7-slot-resources](rhetsim-dev-platform:docs/memory/a7-slot-resources.md) 与
-[a7-guest-hotplug](rhetsim-dev-platform:docs/memory/a7-guest-hotplug.md)。

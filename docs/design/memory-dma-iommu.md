@@ -72,7 +72,7 @@ v1 保持 **functional translation domain**：
   - 没有 in-flight/outstanding，不存在跨 step 的寻址竞争。
 - async DMA 需要 in-flight tracking、ordering、completion/IRQ、
   checker 归因，属于 timing/transaction engine；
-- A5 计划里的“异步留 A6”改为“**留 timing model 阶段**”。
+- async DMA 留 **timing model** 阶段。
 
 ## 6. Fabric / Interconnect（MEM-FB1）
 
@@ -85,7 +85,7 @@ v1 functional fabric：
 - `InterconnectBus`：windowed/unified 基本形状；
 - 覆盖矩阵标 `◐`。
 
-## 7. 地址空间规则（沿用现状）
+## 7. 地址空间规则
 
 - `MemBus` 默认 **strict overlap**；`overlap = true` 才允许别名；
 - `visible_to` 按 initiator 过滤；

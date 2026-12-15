@@ -352,7 +352,7 @@ riscv_soc_vdpa = true                   # 隐含 inner + iommu
 
 - `foundation/rhetsim-fdt` — 通用 FDT 树、解析、序列化、DTS 打印和 `/chosen`
   patch。
-- `simulator/rhetsim-dtb/src/builder.rs` — `DtbBuilder` 把 `Manifest` 映射成
-  FDT 树。
+- `simulator/rhetsim-dtb/src/lib.rs` — 按架构分派的 `DtbBuilder` 把
+  `Manifest` 映射成 FDT 树；`riscv.rs` 与 `aarch64.rs` 是各架构的 builder。
 - `entry/rhetsim-cli/src/quick.rs` — 参数解析、预设、DTB 来源选择和外部 DTB
   校验。

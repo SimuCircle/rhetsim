@@ -390,7 +390,8 @@ riscv_soc_vdpa = true                   # implies inner + iommu
 
 - `foundation/rhetsim-fdt` — generic FDT tree, parser, serializer, DTS printer and
   `/chosen` patcher.
-- `simulator/rhetsim-dtb/src/builder.rs` — `DtbBuilder` maps a `Manifest` to an
-  FDT tree.
+- `simulator/rhetsim-dtb/src/lib.rs` — architecture-dispatched `DtbBuilder`
+  maps a `Manifest` to an FDT tree; `riscv.rs` and `aarch64.rs` are the
+  per-architecture builders.
 - `entry/rhetsim-cli/src/quick.rs` — flag parsing, presets, DTB source
   selection and external-DTB validation.

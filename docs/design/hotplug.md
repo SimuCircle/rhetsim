@@ -7,7 +7,7 @@
 >
 > 相关文档：`docs/design/simulator-control-flow.md`、
 > `docs/architecture/domain-execution-boundary-contract.md`、
-> `docs/architecture/platform-model.md`、`docs/INDEX.md`（草稿）。
+> `docs/architecture/platform-model.md`、`docs/INDEX.md`。
 
 ## 1. 范围
 
@@ -330,19 +330,3 @@ quiesce guest 可见的 PCIe function
 | GATE-L1 | ready 是 level，平台按 generation latch |
 | GATE-M1 | 一个 domain 一个 ready 条件 |
 | RELEASE-R2/R1 | Release 后置条件；R1 为默认路径 |
-
-
-## 12. 实现记录：A7.3a（非规范性）
-
-A7.3a 动态拓扑实现、门禁、digest 与限制见
-[a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md)。
-
-## 13. 实现记录：A7.4a（非规范性）
-
-A7.4a slot 资源绑定实现、门禁、digest 与限制见
-[a7-slot-resources](rhetsim-dev-platform:docs/memory/a7-slot-resources.md)。
-
-## 14. 实现记录：A7.4b（非规范性）
-
-A7.4b guest hotplug 启动路径、门禁、digest 与限制见
-[a7-guest-hotplug](rhetsim-dev-platform:docs/memory/a7-guest-hotplug.md)。

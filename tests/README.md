@@ -5,12 +5,15 @@ tests stay inline in each crate's `src` (`#[cfg(test)]`).
 
 ```text
 tests/
-├── support/      shared helpers (repo root, CLI binary locator)
-├── manifest/     manifest/expander/validator/realizer tests
-├── runtime/      platform/runtime/boot tests
+├── support/      shared helpers (repo root, CLI/test binary locator)
+├── fixtures/     conformance harness, mock CPU and plugin-timer fixture
+├── manifest/     manifest/expander/validator/realizer/domain/boundary tests
+├── runtime/      platform/runtime/boot/CPU/device tests
 ├── fdt/          device-tree tests
-├── cli/          CLI end-to-end tests
-└── components/   component/ISA/conformance tests
+├── cli/          CLI/control-plane/hotplug/IP end-to-end tests
+├── components/   component/ISA/conformance tests
+├── ip/           IP package/library/session tests
+└── plugin/       plugin ABI/loader/static-dynamic parity tests
 ```
 
 ## Run

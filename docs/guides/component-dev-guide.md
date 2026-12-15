@@ -4,599 +4,147 @@
 
 # RhetSim — Component Development Guide
 
-> **Document ID**: DOC-03 &nbsp;&nbsp; **Version**: v1.0 &nbsp;&nbsp; **Date**: 2026-Q1 &nbsp;&nbsp; **Author**: OpenFunTech
+> **状态：当前指南（RhetSim Component Kit / RCK）· 2026-12-15**
+>
+> 本文说明如何在当前 RhetSim 中编写、测试、打包和加载组件/IP。
+> 架构与契约见 [`../architecture/ip-model.md`](../architecture/ip-model.md) 与
+> [`../architecture/component-kit-abi.md`](../architecture/component-kit-abi.md)；
+> Manifest 示例见 [`use-case-handbook.md`](./use-case-handbook.md)。
 
----
+## 1. 两种作者路径
 
-| Document ID | DOC-03 |
-| --- | --- |
-| Version | v1.0 |
-| Audience | Component developers (internal / external) · New contributors |
-| Prerequisites | DOC-01 Architecture Design · DOC-02 Interface Spec |
-| Last Updated | 2026-Q1 |
+RhetSim 中“组件 = 插件 = IP”。同一个 `ComponentClass` 同时支持：
 
-## 1  Overview
+| 路径 | 适用场景 | 入口 |
+|---|---|---|
+| **静态 Component Kit 组件** | 树内组件、调试、作为模板起点 | `ComponentClass` + `register_component!`；模板 `templates/component-timer` |
+| **动态 ABI v1 插件** | 不改模拟器/CLI、独立编译后加载与分发 | C ABI `rh_plugin_entry_v1`；模板 `templates/plugin-timer-rs`、`templates/plugin-timer-c` |
 
-This guide is for component developers and answers the question "how do I write a new component?" Please complete DOC-01 (Architecture Design) and DOC-02 (Interface Spec) before reading this guide; interface definitions are not repeated here.
+两条路径共用同一份元数据、工厂、生命周期与 conformance harness；动态插件
+额外需要 IP 包描述（`ip.toml`）才能安装进本地 IP 库。组件代码只依赖
+`foundation/` 层的契约（主要是 `rhetsim-component`），不得依赖模拟器核心或
+具体组件；依赖方向见 [`../architecture/layering.md`](../architecture/layering.md)。
 
-### 1.1  Where Components Fit in RhetSim
+## 2. 快速开始
 
-```
-rhetsim/components/         ← component library root
-  cpu/                      ← CPU-class components
-    rhetsim-cpu-arm/        ← one component = one crate
-    rhetsim-cpu-riscv/
-  accel/                    ← accelerator-class components
-    rhetsim-accel-gpgpu/    ← GPGPU Composite Unit
-  io/                       ← I/O-class components
-    rhetsim-io-uart/
-    rhetsim-io-pcie/
-  intc/                     ← interrupt controllers
-  memory/                   ← memory components
-  soc/                      ← SoC-level components
-    rhetsim-soc-core/       ← AXI Stream and other on-chip Buses
-  net/                      ← network components
-    rhetsim-dpu-core/
-    rhetsim-net-hwfwd/
-  storage/                  ← storage components
-    rhetsim-storage-nand/
+从 timer 模板创建组件 crate：
+
+```bash
+rhetsim component new my-timer --dir ./my-timer
+# 或者直接复制 templates/component-timer
+cargo test --manifest-path ./my-timer/Cargo.toml
 ```
 
-### 1.2  Component Type Quick Reference
+最小目录结构：
 
-| Component Type | Core Traits to Implement | Typical Examples | Section |
-| --- | --- | --- | --- |
-| Simple peripheral | Unit + MemTarget | UART, Timer, GPIO | §2 |
-| Executable unit | Unit + ExecutionBackend | CPU Core, DMA Engine | §3 |
-| Composite Unit | Unit (with sub_units) | GPGPU, DPU, ARM SoC | §4 |
-| SIMT execution unit | Unit + SimtHartBackend/SimtWarpBackend | GPGPU SM | §5 |
-| Fixed-function accelerator | Unit + MemTarget + MockBackend | NPU (register interface) | §6 |
-| Interconnect component | Unit + InterconnectBackend | CXL device, NVLink bridge | §7 |
-
-## 2  Simple Peripheral Development
-
-Simple peripherals are the most common component type: they have a set of MMIO registers, respond to CPU reads and writes, and may generate interrupts. A UART is used as a complete demonstration of the development workflow.
-
-### 2.1  Create the Crate
-
-```toml
-# Create a new crate under components/io/
-cargo new --lib rhetsim-io-uart
-cd rhetsim-io-uart
-# Cargo.toml
-[package]
-name    = "rhetsim-io-uart"
-version = "0.1.0"
-edition = "2021"
-[dependencies]
-rhetsim-core = { path = "../../foundation/rhetsim-core" }
-# Only rhetsim-core dependency is allowed; other component crates are forbidden
+```text
+my-timer/
+├── Cargo.toml            # 只依赖 foundation 契约（+ serde/serde_json）
+├── src/lib.rs            # 配置、寄存器、Unit/MemTarget、ComponentClass 工厂
+└── tests/
+    ├── conformance.rs    # Component Kit conformance
+    └── manifest.rs       # 经 Realizer 实例化的最小 Manifest 测试
 ```
 
-### 2.2  Implement MemTarget
+`templates/component-timer` 是独立 workspace，演示：
+
+- `#[derive(ComponentConfig)]`（带 draft-07 schema 与 `serde` 默认值）；
+- `regs!` + `RegisterBank` 寄存器存储与访问策略；
+- `Unit` / `MemTarget` / `IrqOutput` / `Clock` / `Trace`；
+- `ComponentClass::builder(...)` + `register_component!`；
+- conformance 与 manifest 测试。
+
+## 3. 组件结构
+
+### 3.1 带类型的配置
+
+组件配置是普通的 serde 数据，使用 `ComponentConfig` derive 生成 schema 并
+由 manifest validator 校验。建议：
 
 ```rust
-// src/lib.rs
-use rhetsim_core::prelude::*;
-pub struct Uart {
-// Register state
-tx_buf:  VecDeque<u8>,
-rx_buf:  VecDeque<u8>,
-ier:     u8,    // Interrupt Enable Register
-lsr:     u8,    // Line Status Register
-// Connected IrqLine (injected at realize time)
-irq:     Option<IrqLine>,
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct TimerConfig {
+    #[serde(default = "default_period")]
+    pub period_ns: u64,
 }
-impl MemTarget for Uart {
-fn read(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-match offset {
-0x00 => buf[0] = self.rx_buf.front().copied().unwrap_or(0),
-0x01 => buf[0] = self.ier,
-0x05 => buf[0] = self.lsr,
-_ => buf.fill(0),
-}
-Ok(())
-}
-fn write(&mut self, offset: u64, buf: &[u8]) -> OmniResult<()> {
-match offset {
-0x00 => {
-self.tx_buf.push_back(buf[0]);
-self.flush_tx();
-}
-0x01 => self.ier = buf[0],
-_ => {}
-}
-Ok(())
-}
-fn size(&self) -> u64 { 0x100 }
-}
+
+fn default_period() -> u64 { 1_000 }
 ```
 
-### 2.3  Implement the Unit Trait
+- 拒绝未知字段，避免静默忽略拼写错误；
+- 默认值在 schema 中可声明；
+- 配置只放设备自身属性，不放地址/IRQ/拓扑（那些归 manifest 的 domain/bus/
+  boundary）。
+
+### 3.2 寄存器与 MMIO
+
+小设备优先使用 `rhetsim_component::regs!` 定义寄存器表与
+`RegisterBank`：
 
 ```rust
-impl Unit for Uart {
-fn id(&self)   -> &UnitId  { &self.id }
-fn kind(&self) -> &str     { "uart-16550" }
-fn mem_target(&self) -> Option<Arc<dyn MemTarget>> {
-Some(Arc::new(self.clone()))  // or return an Arc of self
-}
-fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-&[IrqSourceDesc { signal: "irq_out".into() }]
-}
-fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-// Obtain the connected interrupt line from IrqRouter
-self.irq = Some(ctx.irq_router.get_line(&self.id, "irq_out")?);
-Ok(())
-}
+rhetsim_component::regs! {
+    pub mod timer_regs {
+        CTRL   = 0x00, u32, rw, 0x00;
+        STATUS = 0x04, u32, ro, 0x00, special;
+        COUNT  = 0x08, u32, ro, 0x00, special;
+        PERIOD = 0x0c, u32, rw, 0x03e8;
+    }
 }
 ```
 
-### 2.4  Register with the Factory
+特殊读/写语义（例如读时更新状态）在 `MemTarget::read/write` 中先处理，再
+回退到 `RegisterBank::read_at/write_at`。把 `RegisterMap` 挂到
+`ComponentClass` 上，validator 与工具即可知道寄存器布局。
+
+### 3.3 Unit、MemTarget 与 IRQ
+
+- `Unit::id()` / `kind()`：稳定身份与 canonical kind；
+- `Unit::caps()`：声明能力（如 `UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE`）；
+- `Unit::as_mem_target()`：返回 MMIO 目标；
+- `Unit::irq_source_descs()`：命名 IRQ 源端口（名字与类型）；
+- `MemTarget`：`target_id()`、`base()`、`size()`、`read(offset, size)`、
+  `write(offset, size, value)`，访问大小用 `MemAccessSize`；
+- `Unit::realize(ctx)`：从 `RealizeCtx` 解析资源句柄，例如
+  `IrqOutput::resolve(ctx.irq_router, self.id(), "irq")`；
+- `Unit::reset()`：恢复上电默认状态，并降下电平 IRQ。
+
+组件不直接持有其他域或具体总线的句柄；跨域/跨边界资源通过
+`RealizeCtx` 与 host 提供的句柄访问。
+
+### 3.4 ComponentClass 与注册
 
 ```rust
-// src/lib.rs
-pub fn register(registry: &mut ComponentRegistry) {
-registry.register_unit("uart-16550", |config| {
-Box::new(Uart::from_config(config)?) as Box<dyn Unit>
-});
+pub fn timer_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("component-timer", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
+        .config::<TimerConfig>()
+        .registers(RegisterMap { registers: timer_regs::REGS.to_vec(), arrays: Vec::new() })
+        .unit_factory(|ctx| {
+            let config = ctx.config::<TimerConfig>()?;
+            Ok(Box::new(Timer::new(
+                ctx.id.as_str(),
+                config.period_ns,
+                ctx.clock(),
+                ctx.trace("component-timer"),
+            )))
+        })
+        .build()
 }
+
+rhetsim_component::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
 ```
 
-### 2.5  Unit Tests
+`ComponentClass` 的元数据是 manifest 校验、工具发现与 conformance 的单一
+来源；内置组件和外部插件走同一个注册路径。
 
-```rust
-#[cfg(test)]
-mod tests {
-use super::*;
-use rhetsim_core::test_utils::MockIrqLine;
-#[test]
-fn test_uart_tx() {
-let mut uart = Uart::new("uart0");
-uart.irq = Some(MockIrqLine::new());
-// Write TX register
-uart.write(0x00, &[b'H']).unwrap();
-assert_eq!(uart.tx_buf.len(), 1);
-}
-#[test]
-fn test_uart_rx_irq() {
-let mut uart = Uart::new("uart0");
-let irq = MockIrqLine::new();
-uart.ier = 0x01;  // Enable RX interrupt
-uart.irq = Some(irq.clone());
-uart.inject_rx(b'A');
-assert!(irq.was_asserted());
-}
-}
-```
+## 4. 模型族（ModelDesc）
 
-## 3  Executable Unit Development
-
-An executable unit implements ExecutionBackend and is periodically driven by the RhetSim scheduler. A typical example is a DMA Engine (no full CPU TCG required, but it must actively transfer data).
-
-### 3.1  Implement ExecutionBackend
-
-```rust
-pub struct DmaEngine {
-id:       UnitId,
-// Control registers
-src_addr: u64,
-dst_addr: u64,
-length:   u64,
-ctrl:     u8,
-// Injected at runtime
-mem_bus:  Option<Arc<MemBus>>,
-irq:      Option<IrqLine>,
-}
-impl ExecutionBackend for DmaEngine {
-fn exec(&mut self, max_cycles: u64) -> ExecResult {
-if self.ctrl & 0x01 == 0 {
-return ExecResult { cycles: 1, stop: false };
-}
-// Execute one DMA transfer
-let mem = self.mem_bus.as_ref().unwrap();
-let mut buf = vec![0u8; self.length as usize];
-mem.read_bulk(self.src_addr, &mut buf).unwrap();
-mem.write_bulk(self.dst_addr, &buf).unwrap();
-// Transfer complete, trigger interrupt
-self.ctrl &= !0x01;
-if let Some(irq) = &self.irq { irq.assert(); }
-ExecResult { cycles: self.length, stop: false }
-}
-fn backend_kind(&self) -> BackendKind { BackendKind::Functional }
-}
-```
-
-### 3.2  Obtain MemBus Reference at realize Time
-
-```rust
-impl Unit for DmaEngine {
-fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-self.mem_bus = Some(ctx.mem_bus("main-mem-bus")?);
-self.irq     = Some(ctx.irq_router.get_line(&self.id, "irq_done")?);
-Ok(())
-}
-}
-```
-
-## 4  Composite Unit Development
-
-A Composite Unit contains multiple child Units internally and presents as a single whole externally (e.g., a GPGPU card appears as a single PCIe EP to the Host).
-
-### 4.1  Structural Design Principles
-
-```
-Three Elements of a Composite Unit
-Child Unit list (sub_units): all internal constituent units
-Internal Buses: connections between child Units, not visible externally
-Boundary interfaces (Ports): externally-exposed MemTarget / IrqSource / ResetSink, etc.
-```
-
-### 4.2  DPU Example Skeleton
-
-```rust
-pub struct Dpu {
-id:       UnitId,
-// Child Units
-arm_ctrl:    ArmCore,
-virtio_net:  VirtioNet,
-virtio_blk:  VirtioBlk,
-nvmeof:      NvmeOfInitiator,
-net_switch:  NetSwitch,
-dma_engine:  DmaEngine,
-// Internal Buses
-internal_mem_bus: MemBus,
-packet_bus:       PacketBus,    // rhetsim-dpu-core component layer
-// External interface (PCIe EP)
-bars:     Vec<BarDesc>,
-}
-impl Unit for Dpu {
-fn sub_units(&self) -> Vec<&dyn Unit> {
-vec![&self.arm_ctrl, &self.virtio_net,
-&self.virtio_blk, &self.nvmeof,
-&self.net_switch, &self.dma_engine]
-}
-fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-// 1. Realize internal MemBus
-self.internal_mem_bus.realize()?;
-// 2. Realize child Units in order, injecting internal Bus references
-self.arm_ctrl.realize_with_bus(&self.internal_mem_bus)?;
-self.virtio_net.realize_with_bus(&self.internal_mem_bus)?;
-// 3. Register with external PcieBus
-ctx.pcie_bus.register_endpoint(self.id.clone(), self)?;
-Ok(())
-}
-}
-impl PcieEndpoint for Dpu {
-fn bar_descs(&self) -> &[BarDesc] { &self.bars }
-fn on_bar_write(&self, bar_idx: u8, offset: u64, data: &[u8]) -> OmniResult<()> {
-// Host writes DPU control registers
-self.internal_mem_bus.write(offset, data)
-}
-// Reverse DMA: DPU proactively reads Host vring
-fn dma_read(&self, host_addr: u64, buf: &mut [u8]) -> OmniResult<()> {
-self.pcie_bus_ref.ep_dma_read(&self.id, host_addr, buf)
-}
-}
-```
-
-## 5  SIMT Execution Unit Development (GPGPU SM)
-
-A GPGPU's SM (Streaming Multiprocessor) is a special executable unit that must implement SIMT parallel execution semantics. RhetSim provides two routes; component developers choose based on their needs.
-
-### 5.1  Route A: SimtHartBackend (RISC-V Hart Array)
-
-Simulates threads within an SM using a RISC-V hart array, leveraging TCG's existing RVV extension. Suitable for scenarios that require executable RISC-V binaries.
-
-```rust
-pub struct SmUnitHart {
-id:              UnitId,
-threads_per_warp: u32,     // configurable: 32 / 64 / custom
-warp_count:      u32,
-// Each thread corresponds to one RISC-V hart
-harts:           Vec<RiscvHart>,
-// Shared memory (visible to all warps in the same SM)
-shared_mem:      SharedSram,
-}
-impl ExecutionBackend for SmUnitHart {
-fn backend_kind(&self) -> BackendKind { BackendKind::SimtHart }
-fn exec(&mut self, max_cycles: u64) -> ExecResult {
-// Schedule one warp: all threads execute the same instruction
-let warp = self.next_warp();
-let instr = warp.fetch_instruction();
-// RVV vector instruction → execute all active threads in parallel
-for hart in warp.active_threads() {
-hart.exec_one(instr);
-}
-ExecResult { cycles: 1, stop: false }
-}
-}
-```
-
-### 5.2  Route B: SimtWarpBackend (Warp Scheduler)
-
-Directly simulates SIMT semantics using a Warp scheduler + vector execution unit; supports custom ISAs (independent of RISC-V) via the pluggable GpuFrontend trait.
-
-```rust
-/// GPU ISA frontend interface: pluggable ISA decoder
-pub trait GpuFrontend: Send + Sync {
-fn decode(&self, pc: u64, mem: &[u8]) -> GpuInstr;
-fn isa_name(&self) -> &'static str;
-}
-pub struct SmUnitWarp {
-id:              UnitId,
-threads_per_warp: u32,
-warp_count:      u32,
-frontend:        Box<dyn GpuFrontend>,  // pluggable ISA
-warps:           Vec<WarpState>,
-vec_exec:        VectorExecUnit,
-tensor_exec:     TensorExecUnit,
-}
-impl ExecutionBackend for SmUnitWarp {
-fn backend_kind(&self) -> BackendKind { BackendKind::SimtWarp }
-fn exec(&mut self, _max_cycles: u64) -> ExecResult {
-let warp = self.scheduler.pick_warp(&self.warps);
-let instr = self.frontend.decode(warp.pc, &warp.instr_cache);
-match instr.kind {
-GpuInstrKind::Vec    => self.vec_exec.execute(warp, &instr),
-GpuInstrKind::Tensor => self.tensor_exec.execute(warp, &instr),
-GpuInstrKind::Mem    => self.exec_mem(warp, &instr),
-GpuInstrKind::Ctrl   => self.exec_ctrl(warp, &instr),
-}
-ExecResult { cycles: 1, stop: false }
-}
-}
-```
-
-## 6  Common Integration Patterns
-
-### 6.1  Connecting to ResetBus
-
-```rust
-// Component needs to accept an external reset signal
-impl ResetSink for MyUnit {
-fn assert_reset(&self) -> OmniResult<()> {
-// Stop execution, save/clear register state
-self.state.lock().reset();
-Ok(())
-}
-fn deassert_reset(&self) -> OmniResult<()> {
-// Resume execution
-self.start_execution();
-Ok(())
-}
-fn is_in_reset(&self) -> bool { self.state.lock().in_reset }
-}
-impl Unit for MyUnit {
-fn reset_sink(&self) -> Option<Arc<dyn ResetSink>> {
-Some(Arc::new(self.reset_sink_impl.clone()))
-}
-// If this component can also control downstream resets
-fn reset_source_descs(&self) -> &[ResetSourceDesc] {
-&[ResetSourceDesc { signal_name: "sub_reset".into() }]
-}
-}
-```
-
-### 6.2  Connecting to PowerBus (Embedded SoC)
-
-```rust
-impl PowerSink for MyUnit {
-fn power_on(&self)        -> OmniResult<()> { self.resume();  Ok(()) }
-fn power_off(&self)       -> OmniResult<()> { self.suspend(); Ok(()) }
-fn enter_retention(&self) -> OmniResult<()> { self.freeze();  Ok(()) }
-fn power_state(&self)     -> PowerState     { self.current_power_state }
-}
-impl Unit for MyUnit {
-fn power_sink(&self) -> Option<Arc<dyn PowerSink>> {
-Some(Arc::new(self.power_sink_impl.clone()))
-}
-}
-```
-
-### 6.3  Implementing PCIe EP (with Reverse DMA)
-
-```rust
-// BAR descriptor: exposes control register region externally
-impl PcieEndpoint for MyDevice {
-fn bar_descs(&self) -> &[BarDesc] {
-&[BarDesc { index: 0, size: 0x10000, kind: BarKind::Mem64 }]
-}
-fn on_bar_write(&self, _bar: u8, offset: u64, data: &[u8]) -> OmniResult<()> {
-self.regs.write(offset, data)
-}
-fn on_bar_read(&self, _bar: u8, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-self.regs.read(offset, buf)
-}
-// Reverse DMA: device proactively accesses Host memory
-fn dma_read(&self, host_addr: u64, buf: &mut [u8]) -> OmniResult<()> {
-// Routed through PcieBus, subject to IOMMU check
-self.pcie_bus.ep_dma_read(&self.id, host_addr, buf)
-}
-fn dma_write(&self, host_addr: u64, buf: &[u8]) -> OmniResult<()> {
-self.pcie_bus.ep_dma_write(&self.id, host_addr, buf)
-}
-}
-```
-
-### 6.4  Connecting to InterconnectBus (Card-to-Card Interconnect)
-
-```rust
-// Register with InterconnectBus to allow access from other nodes
-impl Unit for MyAccel {
-fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-// Declare this node's address window on the InterconnectBus
-if let Some(ic_bus) = ctx.interconnect_bus("gpu-fabric") {
-ic_bus.register_node(InterconnectNode {
-unit_id:   self.id.clone(),
-node_kind: NodeKind::Accelerator,
-base_addr: self.vram_base,
-size:      self.vram_size,
-accessible_from: None,  // accessible from all nodes
-})?;
-}
-Ok(())
-}
-}
-// Access another node's memory across cards
-fn peer_read(ic_bus: &InterconnectBus, peer: &UnitId, addr: u64) -> Vec<u8> {
-let mut buf = vec![0u8; 64];
-ic_bus.backend.read(&my_id, peer, addr, &mut buf).unwrap();
-buf
-}
-```
-
-### 6.5  Connecting to NetworkBackend
-
-```rust
-// DPU's nvme-of initiator uses NetworkBackend to access remote storage
-pub struct NvmeOfInitiator {
-backend: Box<dyn NetworkBackend>,
-}
-impl NvmeOfInitiator {
-pub fn read_block(&self, lba: u64, buf: &mut [u8]) -> OmniResult<()> {
-// RDMA read: directly read block data from remote storage server
-let remote_addr = lba * 512;
-self.backend.rdma_read(remote_addr, buf)
-}
-}
-```
-
-## 7  Testing Framework and Release Conventions
-
-### 7.1  Three-Tier Testing Strategy
-
-| Tier | Scope | Tools | When to Run |
-| --- | --- | --- | --- |
-| Unit tests | Single Unit internal logic | MockBus + MockIrqLine + MockResetBus | cargo test (every commit) |
-| Integration tests | Multiple Units + Bus connections | RealizeCtx + MockBackend + minimal Manifest | CI before PR merge |
-| Scenario tests | Full Manifest load and run | rhetsim-runtime + test fixture Manifest | Nightly / before Release |
-
-### 7.2  Unit Test Template
-
-```rust
-#[cfg(test)]
-mod tests {
-use rhetsim_core::test_utils::*;
-fn make_unit() -> MyUnit {
-MyUnit::new("test-unit-0")
-}
-#[test]
-fn test_realize() {
-let mut unit = make_unit();
-let mut ctx  = MockRealizeCtx::new();
-unit.realize(&mut ctx).expect("realize should succeed");
-}
-#[test]
-fn test_reset_cycle() {
-let mut unit = make_unit();
-let reset_sink = unit.reset_sink().unwrap();
-reset_sink.assert_reset().unwrap();
-assert!(reset_sink.is_in_reset());
-reset_sink.deassert_reset().unwrap();
-assert!(!reset_sink.is_in_reset());
-}
-#[test]
-fn test_mem_read_write() {
-let unit = make_unit();
-let target = unit.mem_target().unwrap();
-let mut buf = [0u8; 4];
-target.read(0x00, &mut buf).unwrap();
-// assert expected reset value
-assert_eq!(buf, [0x00, 0x00, 0x00, 0x00]);
-}
-}
-```
-
-### 7.3  Manifest Integration Test
-
-```rust
-// components/<category>/rhetsim-<component>/tests/uart_irq.rs
-#[test]
-fn test_uart_triggers_irq_to_gic() {
-let manifest = Manifest::from_toml(r#"
-[[units]]
-id = "uart0"; kind = "uart-16550"; backend = "functional"
-[[units]]
-id = "gicv3"; kind = "arm-gicv3"; backend = "functional"
-[[buses]]
-kind = "irq"; id = "irq-bus"
-[[buses.connections]]
-from = "uart0.irq_out"
-to   = "gicv3.spi[33]"
-"#).unwrap();
-let mut platform = Realizer::new().realize(manifest).unwrap();
-// Inject RX data into UART, expect GIC SPI 33 to be asserted
-let uart = platform.unit_mut("uart0").unwrap();
-uart.inject_rx(b'A');
-let gic = platform.unit("gicv3").unwrap();
-assert!(gic.spi_pending(33));
-}
-```
-
-### 7.4  Release Conventions
-
-```
-Component Release Rules
-Version numbers follow SemVer: breaking interface changes → bump Major, new interfaces → Minor, fixes → Patch
-Each component crate has an independent version, not tied to the framework version
-Components may only depend on rhetsim-core; cross-component-crate dependencies are forbidden (enforced via Cargo.toml tooling)
-All public APIs must have doc comments (/// doc comment); CI checks with rustdoc --deny=missing_docs
-Every PR must include corresponding tests; coverage must not drop below the current level
-```
-
-### 7.5  Component Naming Conventions
-
-| Type | Naming Pattern | Examples |
-| --- | --- | --- |
-| CPU-class | rhetsim-cpu-{isa} | rhetsim-cpu-arm, rhetsim-cpu-riscv |
-| Interrupt controller | rhetsim-intc-{name} | rhetsim-intc-gicv3, rhetsim-intc-plic |
-| Memory-class | rhetsim-mem-{type} | rhetsim-mem-dram, rhetsim-mem-sram |
-| IO-class | rhetsim-io-{name} | rhetsim-io-uart, rhetsim-io-pcie |
-| Accelerator-class | rhetsim-accel-{name} | rhetsim-accel-gpgpu |
-| SoC-level | rhetsim-soc-{name} | rhetsim-soc-core |
-| Network-class | rhetsim-net-{name} | rhetsim-net-hwfwd |
-| Storage-class | rhetsim-storage-{name} | rhetsim-storage-nand |
-| Security-class | rhetsim-security-{name} | rhetsim-security-psp, rhetsim-security-rmm |
-
-## 8  CLI Quick Reference
-
-RhetSim's primary configuration method is the Manifest file (see DOC-04 Use Case Handbook for details). The CLI is merely the startup entry point and has few options.
-
-### 8.1  Basic Usage
-
-```shell
-# Start from a Manifest file
-rhetsim-cli --manifest platform.toml
-# Specify a Profile (overrides the default Profile in the Manifest)
-rhetsim-cli --manifest platform.toml --profile server
-# QEMU compatibility mode (libvirt invocation path)
-rhetsim-aarch64 -machine virt -cpu cortex-a57 -m 4096 \
--device virtio-blk-pci,drive=d0 \
--qmp unix:/var/run/rhetsim.sock,server
-# Debug mode: print the full topology after realize
-rhetsim-cli --manifest platform.toml --dump-topology
-# Validate Manifest without running
-rhetsim-cli --manifest platform.toml --validate-only
-```
-
-### 8.2  Common Options
-
-| Option | Description | Default |
-| --- | --- | --- |
-| --manifest \<path\> | Manifest file path (TOML or JSON) | None (required) |
-| --profile \<n\> | Override the profile selection in the Manifest | Default profile declared in Manifest |
-| --log-level \<lvl\> | Log level: error/warn/info/debug/trace | info |
-| --qmp \<path\> | QMP socket path | Disabled |
-| --dump-topology | Print the Unit/Bus topology after realize and exit | Disabled |
-| --validate-only | Perform only Manifest syntax and semantic validation, do not start simulation | Disabled |
-
-## 9  Model Families (A4)
-
-A component exposes one `ModelDesc` per supported fidelity level. The model
-declares the guarantees the platform and tooling may rely on and the metrics it
-samples; the factory for that level is registered separately, so the
-descriptor stays plain data.
+每个组件在每种支持的 fidelity 上提供一个 `ModelDesc`，工厂按级别注册：
 
 ```rust
 use rhetsim_component::class::{ModelDesc, ModelGuarantees};
@@ -622,36 +170,186 @@ let models = [
 ComponentClass::builder("acme-accel", ComponentCategory::Accelerator)
     .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
     .models(&models)
-    .unit_factory(build_functional)                 // default/fallback
+    .unit_factory(build_functional)
     .unit_model_factory(FidelityLevel::Loose, build_timed)
     .build()
 ```
 
-Notes:
+- `factory_for(level)` 选择对应级别工厂，缺失级别回退到主工厂；
+- 标为 `invariant` 的 metrics 必须在所有模型上产生相同值；
+- `EVENT_TIMED` 表示完成延迟到 `TimingModel` 事件；`ACCOUNTING` 同步完成但
+  记录时长；
+- 用 `--fidelity` / `--fidelity-for kind=level` 选择模型。
 
-- `factory_for(level)` picks the per-level factory; missing levels fall back to
-  `unit_factory`/`memory_factory`.
-- Metrics marked `invariant` must produce identical values across models on the
-  same workload. `MetricsSource::sample_metrics` is the runtime view;
-  `Unit::metrics_source()` exposes it.
-- `ModelGuarantees::EVENT_TIMED` means completion is deferred to the
-  `TimingModel` (time must advance); `ACCOUNTING` means the model reports
-  duration but completes synchronously.
-- Conformance `cross_model(name, exercise)` runs one workload at every declared
-  level, compares invariant metrics and checks the latency guarantee:
+## 5. 测试与 Conformance
+
+复制模板时保留 conformance 与 manifest 测试：
 
 ```rust
-Conformance::new(class)
-    .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
-    .cross_model("run_job", |level, platform| {
-        // program the device through MMIO, then, for deferred models:
-        while platform.advance_to_next_event()?.is_some() {}
-        Ok(())
-    })
-    .run()
-    .assert_ok();
+#[test]
+fn timer_conformance() {
+    Conformance::new(timer_class().expect("timer class"))
+        .config(serde_json::json!({"period_ns": 1000}))
+        .case("timer_expires", |platform| {
+            platform.mmio_write(timer_regs::CTRL, MemAccessSize::U32, 1)
+                .map_err(|error| error.to_string())?;
+            platform.clock().advance_by(2000);
+            let status = platform
+                .mmio_read(timer_regs::STATUS, MemAccessSize::U32)
+                .map_err(|error| error.to_string())?;
+            if status & 1 == 0 {
+                return Err("timer did not expire".to_string());
+            }
+            Ok(())
+        })
+        .run()
+        .assert_ok();
+}
 ```
 
-- Select models with `fidelity` in the manifest or `--fidelity`; use
-  `--fidelity-for kind=level` for one kind. `config.model` and
-  `timing_profile` still work but warn.
+`tests/manifest.rs` 再用 `Realizer::with_catalog(...)` 实例化一个最小
+manifest，确保 kind、配置和总线映射在真实 Realizer 路径上可解析。
+
+常用命令：
+
+```bash
+cargo test --manifest-path templates/component-timer/Cargo.toml
+rhetsim conformance ./my-timer
+rhetsim validate manifest.toml
+rhetsim inspect manifest.toml --list-domains
+```
+
+Conformance 覆盖 realize、MMIO、IRQ、reset、fidelity/multi-instance 等
+通用行为；新增组件时补上设备特定的 case，并保证 `reset()` 后状态与上电
+默认一致、IRQ 正确撤销。
+
+## 6. 动态插件（ABI v1）
+
+需要独立编译、分发而不修改模拟器链接时，使用 ABI v1 插件：
+
+- **Rust**：`rhetsim-plugin` + 模板 `templates/plugin-timer-rs`；
+  `export_plugin_entry!` 导出 `rh_plugin_entry_v1`，提供 panic 安全 guard
+  与 host callback 封装；
+- **C**：直接实现 `foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h`；
+  模板 `templates/plugin-timer-c`。
+
+构建与调试加载：
+
+```bash
+cargo build --manifest-path templates/plugin-timer-rs/Cargo.toml
+rhetsim-cli --plugin <target>/libplugin_timer_rs.so --list-units --json
+rhetsim-cli --plugin <target>/libplugin_timer_rs.so validate manifest.toml
+
+cc -shared -fPIC -std=c11 -I foundation/rhetsim-plugin-abi/include \
+   templates/plugin-timer-c/timer_plugin.c -o /tmp/librhetsim-timer-c.so
+rhetsim-cli --plugin /tmp/librhetsim-timer-c.so --list-units --json
+```
+
+ABI v1 的关键约定（详见
+[`../architecture/component-kit-abi.md`](../architecture/component-kit-abi.md)）：
+
+- unit 是 opaque handle + vtable；config 走 JSON schema，不映射 C struct；
+- host 注入 MemBus/IRQ/Clock/Trace/DMA 的 opaque handle 与 callback；
+- 所有 `extern "C"` 入口不得 unwind；Rust 侧用 `catch_unwind` 转成错误码；
+- 所有权不跨 allocator；插件分配的对象由插件 destroy；
+- 版本协商：ABI major 必须匹配，plugin minor ≤ host minor；C struct 只
+  追加字段；
+- 声明线程安全级别（`thread_safe` / `host_locked` / `single_thread`）；
+- 动态插件是受信任的进程内 native 代码，没有沙箱；conformance 是质量门禁
+  而非安全边界。
+
+同一个模型应可同时构建为静态 `ComponentClass` 与 cdylib，并跑同一套
+conformance（static/dynamic parity）。
+
+## 7. IP 交付包
+
+要把动态插件放进本地 IP 库并通过 conformance 门禁安装，打包成目录：
+
+```text
+my-ip/
+├── ip.toml                 # 包元数据、class 与平台库声明
+├── lib/                    # 当前平台动态库
+├── config/                 # 可选：代表配置（供 conformance）
+└── docs/                   # 可选：集成说明与限制
+```
+
+实际 v1 `ip.toml` 形状（schema_version = 1）：
+
+```toml
+schema_version = 1
+name = "acme-uart16550"
+version = "1.2.0"
+abi = "1.0"
+license = "Apache-2.0"
+source = "local"            # 可选，默认 "local"
+description = "..."         # 可选
+
+[[class]]
+kind = "acme-io-uart16550"
+config = "config/conformance.json"   # 可选：conformance 代表配置
+
+[[library]]
+platform = "linux-x86_64"           # <os>-<arch>
+path = "lib/libacme_uart16550.so"
+```
+
+安装与管理：
+
+```bash
+rhetsim ip install ./my-ip
+rhetsim ip list --json
+rhetsim ip remove acme-uart16550@1.2.0
+rhetsim run manifest.toml --ip acme-uart16550
+```
+
+- 本地库根目录由 `RHETSIM_IP_DIR` 指定，否则用 XDG 数据目录
+  （`~/.local/share/rhetsim/ip`）；
+- `install` 验证包结构、ABI、host 平台库，对每个声明的 class 运行
+  conformance，成功后写入 `install.json`、conformance 报告与
+  `audit.jsonl`；失败不会安装；
+- `--ip <name[@version]>` 在启动时校验已安装包 digest 与报告后加载；
+  `--plugin <path>` 直接加载原始动态库（作者/调试用）；
+- 开发者 monitor 提供 `ip list|install|remove|load|unload`；卸载时存在
+  活跃实例会被拒绝（`busy`）。
+
+生命周期与包格式细节见 [`../architecture/ip-model.md`](../architecture/ip-model.md)
+§3–§4。
+
+## 8. 在 Manifest 中使用组件
+
+最小 flat manifest 示例（来自 template 测试）：
+
+```toml
+name = "my-timer-platform"
+
+[[units]]
+id = "timer0"
+kind = "component-timer"
+[units.config]
+period_ns = 1000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
+```
+
+多域、boundary、boot sequence 等用法见
+[`use-case-handbook.md`](./use-case-handbook.md) 和 `platforms/reference/`
+下的参考 manifest。
+
+## 9. 检查清单
+
+- 组件只依赖 foundation 契约；不依赖 simulator/entry/其他组件；
+- 配置拒绝未知字段，默认值明确；
+- `reset()` 恢复默认状态并清理 IRQ/内部定时器；
+- MMIO 访问大小与寄存器宽度匹配，只读/保留位行为确定；
+- IRQ 源端口命名稳定，`realize()` 解析失败时不静默成功；
+- 保留并扩展 conformance 与 manifest 测试；
+- 需要分发时提供 `ip.toml`、对应平台动态库与代表配置，跑通
+  `rhetsim ip install`；
+- 改动同步更新本指南与相关契约文档。
+
+实现、门禁与历史收口记录在 dev-platform `rhetsim-dev-platform:docs/memory/`；组件开发套件正式名
+为 **RhetSim Component Kit（RCK）**，接口称 **Component API**。

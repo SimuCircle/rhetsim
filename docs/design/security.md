@@ -64,9 +64,8 @@ per-arch 映射：
 
 - **MemBus 统一强制**：每次 read/write 携带 initiator context
   （initiator id + world）；MemBus 按 mapping 的 `security` 检查。
-  CPU、DMA、设备 MMIO 走同一套检查。
-- 现状差异：当前 `MemBus::read/write` 不检查 security，只有 `DmaPort`
-  显式调用 `check_security`；本决策要求改成统一检查。
+  CPU、DMA、设备 MMIO 走同一套检查；`DmaPort` 的显式检查保留，
+  但 MemBus 检查为权威。
 - 拒绝的两种表现：
   - **CPU 发起者**（hart）：映射为架构 fault（RISC-V access fault /
     ARM abort），guest 可处理；

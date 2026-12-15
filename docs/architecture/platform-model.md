@@ -3,8 +3,8 @@
 > 状态：定稿（v1 方向）· 2026-12-08
 >
 > 本文件定义 RhetSim 作为**平台产品**的用户模型、对象模型和控制面，
-> 是 `docs/architecture/ip-model.md` 的产品面补充。配套：`rhetsim-dev-platform:docs/reference/vision.md`、
-> `rhetsim-dev-platform:docs/status/roadmap.md`。实现与收口记录见 §9。
+> 是 `docs/architecture/ip-model.md` 的产品面补充。配套：
+> `rhetsim-dev-platform:docs/reference/vision.md`。
 
 ## 1. 两类用户
 
@@ -152,22 +152,11 @@ Session 运行时状态机与命令边界语义见
 - 不做 GUI/Web 控制台优先；
 - 不在软件用户路径上提供动态拓扑变更；
 - 首版不支持 CPU 核热插拔；
-- 不做场景市场/在线 IP 商店（A7 之后再议）。
+- 不做场景市场/在线 IP 商店。
 
-## 7. 与架构计划的对应
+## 7. 评估与试金石
 
-| 阶段 | 平台模型中的角色 |
-|---|---|
-| **A1** | 注册表 + ComponentClass：两个 monitor 的 `list`/`schema` 数据来源 |
-| **A2** | Domain/Boundary 运行时与实例生命周期（run/stop/shutdown 的底座） |
-| **A3** | Component API + conformance：开发者入口与证据门禁 |
-| **A6** | 可观测/证据：monitor 的 trace/timeline/check 面 |
-| **A7** | IP 安装/分发、动态加载、控制面与开发者 monitor |
-| **CLI-UX** | 用户入口的 help/version/发现/退出码/monitor 体验见 `docs/design/cli-ux.md` |
-
-## 8. 评估、分期与试金石
-
-### 8.1 合理性：有成熟先例
+### 7.1 合理性：有成熟先例
 
 | 构想 | 先例 |
 |---|---|
@@ -178,10 +167,10 @@ Session 运行时状态机与命令边界语义见
 | 外设即插件、平台描述文件 | Renode |
 | 证据优先 | 芯片验证签核文化 |
 
-现有 `Unit` / `ComponentRegistry` / `Realizer` / 分层 manifest 与 A1–A7
-计划已经覆盖技术路径；本模型是把架构语言翻译成产品语言，不是另起炉灶。
+现有 `Unit` / `ComponentRegistry` / `Realizer` / 分层 manifest 已经覆盖
+技术路径；本模型是把架构语言翻译成产品语言，不是另起炉灶。
 
-### 8.2 人性化：两个试金石
+### 7.2 人性化：两个试金石
 
 1. **软件用户**：没看过 RhetSim，只读 README，10 分钟内跑起一个 demo 场景；
 2. **组件开发者**：只读 Component API 文档，一天内写出 UART IP 并通过
@@ -194,47 +183,17 @@ Session 运行时状态机与命令边界语义见
 CLI 侧的落地方案见 `docs/design/cli-ux.md`：audience/help、`--version`/
 `--list-machines`、退出码与 monitor v1。
 
-### 8.3 需要收敛的部分
+### 7.3 需要收敛的部分
 
 | 想法 | 判断 |
 |---|---|
 | 任意组件动态加到运行中的机器 | 只有预声明槽位（PCIe function / virtio-mmio）对 guest 可见；任意拓扑只给开发者通道 |
 | CPU 核热插拔/插件化 | 远比设备难（DT/ACPI、CLINT/PLIC context、SMP）；首版不承诺 |
 | 运行时组件库做成"应用商店" | 本地安装可早做；注册表、签名、授权、分发是多年工程 |
-| 多实例 daemon / Web 控制台 / GUI | 外层，A6 之后；v1 单实例 QEMU 式足够 |
+| 多实例 daemon / Web 控制台 / GUI | 外层，以后再做；v1 单实例 QEMU 式足够 |
 | AI agent API / MCP | 等控制 API 稳定、证据 JSON 定型后再做 |
 | C ABI 长期维护 | 等外部作者出现再承诺；先做静态插件 |
 
 **最大风险不是技术，是生态冷启动**：IP 化的价值取决于有人写 IP，而写
 IP 的前提是平台已经有用户。只能靠参考 IP + demo 场景 + 外部作者 trial
 打破，不能靠设计解决。
-
-### 8.4 分期
-
-在 §6 的 v1 范围之上，完整分期为：
-
-- **v1（A1–A3）**：静态插件 + 场景/实例 + `run/stop/shutdown` + 用户
-  monitor + 证据报告；
-- **v2（A4–A6）**：IP 包格式 + 本地安装/load、开发者 monitor、槽位级
-  动态 `add`、时间线可视化、静态 HTML 证据；
-- **v3（A7）**：C ABI 动态插件、IP 分发/注册表、多实例管理、Web 控制台、
-  agent API。
-
-分期不是砍功能；愿景保留，用 §6 的非目标和本节试金石保护焦点。
-
-## 9. 实现记录（非规范性）
-
-本文的实现、门禁、digest 与限制记录在 memory：
-
-- A2 Domain/ExecutionScope/Boundary 运行时：[a2-closeout](rhetsim-dev-platform:docs/memory/a2-closeout.md)
-- A5 横切能力 / A6 证据门禁：[a5-closeout](rhetsim-dev-platform:docs/memory/a5-closeout.md)、
-  [a6-closeout](rhetsim-dev-platform:docs/memory/a6-closeout.md)
-- A7.2 IP 库与控制面：[a7-ip-package](rhetsim-dev-platform:docs/memory/a7-ip-package.md)
-- A7.3a 动态拓扑：[a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md)
-- A7.3b 外部边界：[a7-external-boundaries](rhetsim-dev-platform:docs/memory/a7-external-boundaries.md)
-- A7.4a/A7.4b slot 资源绑定与 guest hotplug：
-  [a7-slot-resources](rhetsim-dev-platform:docs/memory/a7-slot-resources.md)、
-  [a7-guest-hotplug](rhetsim-dev-platform:docs/memory/a7-guest-hotplug.md)
-
-注：dev-platform 的 `workspace/instances/<name>/run/lock` 是构建实例锁，
-不等同于这里的实例生命周期。

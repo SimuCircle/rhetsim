@@ -37,12 +37,12 @@
 
 | 文档 | 说明 |
 |---|---|
-| [`guides/component-dev-guide.md`](./guides/component-dev-guide.md) / [中文](./guides/component-dev-guide.zh-CN.md) | 组件开发指南 |
-| [`guides/use-case-handbook.md`](./guides/use-case-handbook.md) / [中文](./guides/use-case-handbook.zh-CN.md) | 应用场景与 Manifest 示例手册 |
+| [`guides/component-dev-guide.md`](./guides/component-dev-guide.md) / [中文](./guides/component-dev-guide.zh-CN.md) | Component Kit / 插件 / IP 包开发指南 |
+| [`guides/use-case-handbook.md`](./guides/use-case-handbook.md) / [中文](./guides/use-case-handbook.zh-CN.md) | 当前 Manifest / 场景用法与参考拓扑入口 |
 | [`guides/quick-mode.md`](./guides/quick-mode.md) / [中文](./guides/quick-mode.zh-CN.md) | Quick mode、DTB 生成与 CLI 运行路径 |
 
-> 指南类文档保留英文/中文对照；较早的架构/接口文档已归档，当前契约以
-> `architecture/` 与 `design/` 下文档为准。
+> 指南类文档保留英文/中文对照；较早的架构/接口/指南稿已归档，当前契约
+> 以 `architecture/` 与 `design/` 下文档为准。
 
 ### Archive — 历史设计稿
 
@@ -50,6 +50,9 @@
 |---|---|
 | [`archive/legacy/01-architecture.md`](./archive/legacy/01-architecture.md) / [中文](./archive/legacy/01-architecture.zh-CN.md) | 旧四层架构设计稿（历史，已由 architecture/ 取代） |
 | [`archive/legacy/02-interface-spec.md`](./archive/legacy/02-interface-spec.md) / [中文](./archive/legacy/02-interface-spec.zh-CN.md) | 旧接口规范（历史，已由 layering/component-kit-abi 取代） |
+| [`archive/legacy/03-component-dev-guide.md`](./archive/legacy/03-component-dev-guide.md) / [中文](./archive/legacy/03-component-dev-guide.zh-CN.md) | 旧组件开发指南（A1–A7 Component Kit 之前） |
+| [`archive/legacy/04-use-case-handbook.md`](./archive/legacy/04-use-case-handbook.md) / [中文](./archive/legacy/04-use-case-handbook.zh-CN.md) | 旧应用场景手册（v2 manifest 之前） |
+| [`archive/legacy/ip-model-plugin-abi-v0.1-draft.md`](./archive/legacy/ip-model-plugin-abi-v0.1-draft.md) | 早期插件 ABI v0.1 草案 |
 
 旧 roadmap 文档已归档到
 `rhetsim-dev-platform:docs/memory/archive/sim-legacy/`；当前计划与 live

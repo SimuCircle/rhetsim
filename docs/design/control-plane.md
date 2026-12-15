@@ -12,7 +12,6 @@
 > 相关文档：`docs/architecture/platform-model.md`、`docs/architecture/layering.md`、
 > `docs/design/hotplug.md`、`docs/design/evidence.md`、
 > `docs/architecture/component-kit-abi.md`、`docs/design/simulator-control-flow.md`。
-> 实现记录见 §19。
 
 ## 1. 范围与目标
 
@@ -251,8 +250,8 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - JSON-lines command/event schema；
 - `Ctrl-a c` 与 console 多路复用细节；
 - `scenario.toml` schema（v2）；
-- evidence/日志字段与 A6 对齐细节；
-- QMP 子集接线时间与事件映射细节；
+- evidence/日志字段对齐细节；
+- QMP 子集事件映射细节；
 - 多实例/Web/远程认证（v3）；
 - 命令补全/help 的具体渲染：见 `docs/design/cli-ux.md` CLI-UX-AUD；
 - `apply_at` timed command 的边界语义。
@@ -276,12 +275,3 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 | CP-PH1 | v1/v2/v3 范围 |
 | CP-A1 | 显式命令准入矩阵；状态/幂等/Abort |
 | CP-SEC1 | local-only + OS 权限；Session 强制 audience |
-
-## 19. 实现记录（非规范性）
-
-控制面实现、门禁、digest 与限制记录在 memory：
-
-- A7.2 IP 控制面 / 事件与 evidence：[a7-ip-package](rhetsim-dev-platform:docs/memory/a7-ip-package.md)
-- A7.3a 动态拓扑与 slot 命令：[a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md)
-- CLI-UX P2.B 子命令与结构化错误：[cli-ux-p2b](rhetsim-dev-platform:docs/memory/cli-ux-p2b.md)
-- CLI-UX P2.C JSON 事件流 / completion / QMP：[cli-ux-p2c](rhetsim-dev-platform:docs/memory/cli-ux-p2c.md)

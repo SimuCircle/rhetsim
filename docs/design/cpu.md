@@ -7,7 +7,7 @@
 >
 > 相关文档：`docs/design/hotplug.md`、`docs/design/simulator-control-flow.md`、
 > `docs/architecture/domain-execution-boundary-contract.md`、`docs/architecture/ip-model.md`、
-> `docs/INDEX.md`（草稿）。
+> `docs/INDEX.md`。
 
 ## 1. 范围与目标
 
@@ -252,12 +252,8 @@ HartState  = Running | Wfi | Halted
 - CPU 相关 crate 的最终落点（分层问题）：见 §7 CPU-MOD-P/C；
 - timing/CPI/cache coherence 模型。
 
-## 7. CPU 模块化收口（CPU-MOD，2026-12-14）
+## 7. CPU 模块化设计（CPU-MOD）
 
-> 状态：CPU-MOD 完成（`fdb0d1f`…`cea38af`）；H/P/C/B/T 与
-> `./run.sh test cpu-mod-closeout` 门禁已落地。AArch64 boot/DTB 与 active child
-> 执行机器仍是预留/RISC-V 先行边界。
->
 > 目标：让 **新增 CPU type**、**新增 guest ISA**、**新增宿主 ISA（JIT 后端）**
 > 三条轴可以独立开发、独立验证，互不阻塞。
 >
@@ -275,73 +271,31 @@ HartState  = Running | Wfi | Halted
 理想分层：guest 前端只做“guest 指令 → Cranelift IR”，宿主后端只做
 “IR → 宿主机器码”，两者通过 Cranelift IR 解耦。
 
-### 7.2 收口对象（当前耦合）
+### 7.2 模块化契约
 
-1. **CPU 组件直接依赖 x86_64 宿主后端**：
-   `components/cpu/rhetsim-cpu-riscv/src/frontend/jit.rs` 与
-   `components/cpu/rhetsim-cpu-arm/src/frontend/jit.rs` 直接
-   `use rhetsim_tcg::host_backends::x86_64::CraneliftJitBackend`。
-2. **`CallConv::SystemV` 泄漏**：guest JIT（RISC-V/ARM）与宿主后端
-   （`foundation/rhetsim-tcg/src/host_backends/x86_64/mod.rs`）都写死
-   SystemV；aarch64 需要 `Aapcs64`。
-3. **CPU profile 只有 RISC-V**：`foundation/rhetsim-cpu-profile/src/lib.rs`
-   只有 `IsaExtensions`/`RiscvCpuType`。
-4. **CPU 未 CK 化 + boot/DTB 是 RISC-V 专用**：RISC-V/ARM 的
-   `register()` 为空，由 `entry/rhetsim-cli/src/composition/catalog.rs`、
-   `boot/root.rs`、`boot/child.rs` 和 DPU 组件直接构造；`rhetsim-dtb`
-   只生成 RISC-V virt。
+- **宿主后端接缝（CPU-MOD-H）**：`TcgHostBackend::call_conv()` 与
+  `native_backend()` 按 target 选择宿主后端；`CraneliftJitBackend` 参数化
+  target triple/call conv；CPU 组件只依赖 trait，不直接 import
+  `host_backends::x86_64`。
+- **profile 泛化（CPU-MOD-P）**：引入 `CpuProfileDesc` 与 per-arch 模块
+  （`riscv` 先行为主，`arm`/`aarch64` 预留）；manifest/validator/DTB 走通用
+  profile 接口，RISC-V 行为不变。
+- **CPU CK 化（CPU-MOD-C）**：RISC-V/ARM 通过 `ComponentClass`（或等价 CPU
+  factory registry）进入 catalog；entry/boot 与 DPU 组件不直接
+  `RiscvCpu::new`/`ArmCpu::new`。
+- **boot/DTB 按 arch 分派（CPU-MOD-B）**：RISC-V boot/DTB 保持行为；按 arch
+  分模块，新增 ISA 不改 RISC-V 路径。
+- **接缝契约测试（CPU-MOD-T）**：`TcgFrontend` 固定 guest block → IR 在
+  x86_64 与 aarch64 后端分别执行并比对；`TcgHostBackend` 固定 IR 程序 →
+  宿主执行比对；profile ISA 字符串/misa/DTB 一致性；CPU CK conformance
+  覆盖多实例、reset、错误路径。
 
-### 7.3 工作项
+### 7.3 非目标
 
-**CPU-MOD-H — 宿主后端接缝（2–4 周）**
-- `TcgHostBackend::call_conv()`；`CraneliftJitBackend` 参数化
-  target triple / call conv；`native_backend()` 按 target 选择。
-- 新增 `host_backends/aarch64`（先做正确性，不做性能调优）。
-- CPU 组件只依赖 `TcgHostBackend`/`native_backend()`，删除对
-  `host_backends::x86_64` 的直接 import。
-
-**CPU-MOD-P — profile 泛化（1–2 周）**
-- 引入 `CpuProfileDesc` + per-arch 模块（`riscv` 先行，arm/aarch64 预留）。
-- manifest/validator/DTB 走通用 profile 接口；RISC-V 行为不变。
-
-**CPU-MOD-C — CPU CK 化（2–3 周）**
-- RISC-V/ARM 迁成 ComponentClass（或等价的 CPU factory registry）。
-- `entry/boot` 与 DPU 组件不再直接 `RiscvCpu::new`/`ArmCpu::new`；
-  CPU class 进 catalog，child/DPU 复用同一路径。
-
-**CPU-MOD-B — boot/DTB 按 arch 分派（1–2 周，按需）**
-- RISC-V boot/DTB 保持行为；按 arch 分模块，新增 ISA 不改 RISC-V 路径。
-
-**CPU-MOD-T — 接缝契约测试**
-- `TcgFrontend`：固定 guest block → IR，在 x86_64 与 aarch64 后端分别
-  执行并比对。
-- `TcgHostBackend`：固定 IR 程序 → 宿主执行，比对结果。
-- profile：ISA 字符串/misa/DTB 一致性。
-- CPU CK conformance（迁移后）：多实例、reset、错误路径。
-
-### 7.4 退出标准
-
-- `components/cpu/*` 无 `host_backends::x86_64`；guest JIT 无
-  `CallConv::SystemV`；`entry/` 与 `components/accel` 无直接
-  `RiscvCpu::new`/`ArmCpu::new`（CPU class 工厂除外）。
-- `rhetsim-cpu-profile` 有 per-arch 模块；新增一个 profile 不改 entry。
-- aarch64 后端通过 `TcgHostBackend` 契约测试；x86_64 现有 JIT 行为不变。
-- 现有 boot matrix、K230、x86 KVM、DPU 回归全绿。
-- 新增 `./run.sh test cpu-mod-closeout`（脚本随工作项落地）：fmt/clippy/
-  workspace tests、契约测试、grep 门禁、boot matrix；输出 steps.tsv、
-  JSON/Markdown 与 digest。
-
-### 7.5 非目标
-
-- 动态 CPU 插件（dlopen/C ABI）；CPU 仍是编译期组件。
-- x86 TCG；x86 guest 跑在 aarch64 宿主上。
-- 新 ISA 的具体实现；本收口只保证它有一条不碰 RISC-V 的路。
-- aarch64 宿主整机移植/CI；本收口只做 JIT 后端正确性。
-
-### 7.6 顺序
-
-5A 控制面收口之后、K230 垂直之前启动；H → P/C → B → T，预计 **4–8 周**。
-aarch64 后端正确性（3–6 周）可与 profile/CK 工作并行。
+- 动态 CPU 插件（dlopen/C ABI）；CPU 仍是编译期组件；
+- x86 TCG；x86 guest 跑在 aarch64 宿主上；
+- 新 ISA 的具体实现；模块边界只保证它有一条不碰 RISC-V 的路；
+- aarch64 宿主整机移植/CI；只做 JIT 后端正确性。
 
 ## 8. 决策索引
 
@@ -386,5 +340,4 @@ aarch64 后端正确性（3–6 周）可与 profile/CK 工作并行。
 | CPU-MOD-P | CPU profile 泛化：CpuProfileDesc + per-arch 模块 |
 | CPU-MOD-C | CPU CK 化：RISC-V/ARM 进 catalog，entry/boot 不直接构造 |
 | CPU-MOD-B | boot/DTB 按 arch 分派，新增 ISA 不改 RISC-V 路径 |
-| CPU-MOD-T | 接缝契约测试 + cpu-mod-closeout 门禁 |
-| CPU-MOD-S | 顺序：5A 后、K230 前；4–8 周；H → P/C → B → T |
+| CPU-MOD-T | 接缝契约测试与门禁 |

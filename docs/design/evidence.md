@@ -1,8 +1,8 @@
 # Evidence / 可观测 / 门禁（A6）
 
-> 状态：设计决策与实现契约（A6 收口）· 2026-12-15
+> 状态：设计决策与契约 · 2026-12-15
 >
-> 本文记录 A6 的决策与实现契约；实现记录与限制见 §14。
+> 本文记录 A6 的证据、可观测与门禁契约。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/hotplug.md`、
 > `docs/architecture/layering.md`、`docs/design/simulator-control-flow.md`、
@@ -180,7 +180,7 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 
 ## 10. 可观测范围（O1）
 
-A6 v1 落地：
+A6 v1 范围：
 
 - domain 树内省（`--list-domains --tree`）；
 - 逐组件 metrics（MT1）；
@@ -207,21 +207,7 @@ A6 v1 落地：
 | `multi_instance` | 参考实例集能启动并产出可校验 evidence；缺资产 `skipped + partial` |
 | `closeout` | `./run.sh test a6-closeout` 结果 `passed` + digest + steps.tsv/exit_criteria |
 
-## 12. 未定项（实现时再定）
-
-- `evidence.json` schema v1 的精确字段；
-- canonical JSON 的数字/字符串规范化细节；
-- timeline 事件分类与 correlation id 命名空间；
-- replay CLI/命令形态与 diff 输出；
-- metrics canonical 标记 vs ModelGuarantees 推导；
-- checker violation code 注册表；
-- coverage matrix 解析器；
-- multi-instance 参考集与资产缺失策略；
-- PMU/RAS/error injection 接口声明；
-- a6-closeout 脚本与 gate 实现；
-- FNV → SHA-256 迁移节奏。
-
-## 13. 决策索引
+## 12. 决策索引
 
 | ID | 决策 |
 |---|---|
@@ -235,11 +221,3 @@ A6 v1 落地：
 | A6-G1 | 独立 gate + a6-closeout；CI 分层 |
 | A6-O1 | domain tree/metrics/causal trace 落地；PMU/RAS/error injection 声明 `◐` |
 | A6-EXIT | 第 11 节 exit criteria |
-
-## 14. 实现记录（非规范性）
-
-A6 的实现、门禁、digest 与已知限制见
-[a6-closeout](rhetsim-dev-platform:docs/memory/a6-closeout.md)。A7.2/A7.3a/A7.3b 追加的 IP / slot /
-边界声明证据分别见 [a7-ip-package](rhetsim-dev-platform:docs/memory/a7-ip-package.md)、
-[a7-dynamic-topology](rhetsim-dev-platform:docs/memory/a7-dynamic-topology.md) 与
-[a7-external-boundaries](rhetsim-dev-platform:docs/memory/a7-external-boundaries.md)。

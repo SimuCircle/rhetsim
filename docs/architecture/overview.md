@@ -77,7 +77,7 @@ platforms/      # 声明式平台数据（TOML）
 - 覆盖矩阵与缺口：`rhetsim-dev-platform:docs/status/coverage.md`；
 - 收口 evidence、digest、commit 与调试经验：
   `rhetsim-dev-platform:docs/memory/`（历史记录，非规范性）；
-- 历史设计稿：`docs/archive/legacy/`（如旧四层架构与旧接口规范）。
+- 历史设计稿与旧指南：`docs/archive/legacy/`（旧四层架构、旧接口规范、旧组件开发指南、旧应用场景手册）。
 
 ## 6. 文档组织约定
 
