@@ -5,6 +5,7 @@ pub mod checker;
 pub mod command;
 pub mod evidence;
 pub mod execute;
+mod ip_commands;
 pub mod metrics;
 pub mod provider;
 pub mod providers;

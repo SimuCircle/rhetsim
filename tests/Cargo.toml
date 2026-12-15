@@ -42,6 +42,7 @@ rhetsim-bus-pci = { path = "../components/bus/rhetsim-bus-pci" }
 rhetsim-misc-composite-npu = { path = "../components/misc/rhetsim-misc-composite-npu" }
 rhetsim-plugin-timer-fixture = { path = "fixtures/plugin-timer" }
 rhetsim-plugin-host = { path = "../foundation/rhetsim-plugin-host" }
+rhetsim-ip = { path = "../simulator/rhetsim-ip" }
 rhetsim-plugin-abi = { path = "../foundation/rhetsim-plugin-abi" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -75,6 +76,14 @@ path = "cli/qmp.rs"
 [[test]]
 name = "cli-plugin"
 path = "cli/plugin.rs"
+
+[[test]]
+name = "cli-ip"
+path = "cli/ip.rs"
+
+[[test]]
+name = "ip-package"
+path = "ip/package.rs"
 
 [[test]]
 name = "cli-run"

@@ -60,6 +60,7 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
         "--child-stop-marker",
         "--print-expanded",
         "--dev-monitor",
+        "--ip",
     ] {
         assert!(!text.contains(hidden), "user help leaks {hidden:?}");
     }
@@ -77,6 +78,7 @@ fn help_is_user_focused_and_help_all_includes_dev_options() {
         "--print-expanded",
         "--print-boot-plan",
         "--dev-monitor",
+        "--ip <name[@version]>",
     ] {
         assert!(all_text.contains(needle), "help-all is missing {needle:?}");
     }

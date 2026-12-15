@@ -12,6 +12,7 @@ const SUBCOMMANDS: &[&str] = &[
     "completion",
     "component",
     "conformance",
+    "ip",
 ];
 
 fn program_name() -> String {
@@ -114,6 +115,10 @@ fn bash_script(program: &str, binary: Binary) -> String {
             COMPREPLY=( $(compgen -W "new" -- "$cur") )
             return 0
             ;;
+        ip)
+            COMPREPLY=( $(compgen -W "install remove list" -- "$cur") )
+            return 0
+            ;;
     esac
     if [[ "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "$options" -- "$cur") )
@@ -153,6 +158,9 @@ fn zsh_script(program: &str, binary: Binary) -> String {
         component)
             compadd -- new
             ;;
+        ip)
+            compadd -- install remove list
+            ;;
         *)
             if [[ ${{words[CURRENT-1]}} == "-machine" || ${{words[CURRENT-1]}} == "--machine" ]]; then
                 compadd -- $machines
@@ -188,6 +196,7 @@ fn fish_script(program: &str, binary: Binary) -> String {
         ("completion", "Generate shell completion"),
         ("component", "Component authoring commands"),
         ("conformance", "Run a component crate conformance test"),
+        ("ip", "Local IP library management"),
     ] {
         out.push_str(&format!(
             "complete -c {} -n '__fish_use_subcommand' -a {} -d {}\n",
@@ -200,6 +209,7 @@ fn fish_script(program: &str, binary: Binary) -> String {
         ("completion", "bash zsh fish"),
         ("evidence", "show"),
         ("component", "new"),
+        ("ip", "install remove list"),
     ] {
         out.push_str(&format!(
             "complete -c {} -n '__fish_seen_subcommand_from {}' -a {}\n",

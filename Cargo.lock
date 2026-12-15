@@ -714,6 +714,7 @@ dependencies = [
  "rhetsim-io-mailbox",
  "rhetsim-io-rng",
  "rhetsim-io-sdhci",
+ "rhetsim-ip",
  "rhetsim-manifest",
  "rhetsim-mem-dram",
  "rhetsim-mem-gddr",
@@ -774,6 +775,7 @@ dependencies = [
  "rhetsim-component",
  "rhetsim-core",
  "rhetsim-cpu-profile",
+ "rhetsim-ip",
  "rhetsim-manifest",
  "rhetsim-runtime",
  "serde",
@@ -980,6 +982,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-ip"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-component",
+ "rhetsim-component-test",
+ "rhetsim-core",
+ "rhetsim-plugin-host",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "rhetsim-manifest"
 version = "0.1.0"
 dependencies = [
@@ -1175,6 +1191,7 @@ dependencies = [
  "rhetsim-intc-plic",
  "rhetsim-io-dma",
  "rhetsim-io-uart",
+ "rhetsim-ip",
  "rhetsim-manifest",
  "rhetsim-mem-dram",
  "rhetsim-mem-gddr",

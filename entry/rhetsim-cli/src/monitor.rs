@@ -103,7 +103,13 @@ pub(crate) fn run(
         Some(path) => RunDir::new(path),
         None => RunDir::for_session(&session_id),
     };
-    let mut session = Session::with_builtins();
+    let live_kinds = live_unit_kinds(&built.platform);
+    let reserved_kinds = crate::composition::catalog::base_known_kinds()
+        .map_err(|error| format!("build IP reservation set: {error}"))?;
+    let ip_session = crate::composition::plugins::build_ip_session(live_kinds, reserved_kinds)
+        .map_err(|error| format!("open IP library: {error}"))?;
+    let preloaded_ips = ip_session.preloaded_records();
+    let mut session = Session::with_builtins_and_ip(ip_session);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
     let metadata = evidence_metadata(
@@ -128,6 +134,11 @@ pub(crate) fn run(
         run_dir.root().display()
     );
     record_start_and_topology(&mut session, document, &metadata, &built);
+    for record in &preloaded_ips {
+        let detail = format!("{} origin=startup", record.event_detail());
+        session.record_event_correlated("ip.loaded", "ip", detail.clone());
+        session.emit_event("ip.loaded", Audience::Dev, Some(detail));
+    }
 
     let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
         Ok(file) => Some(file),
@@ -393,6 +404,16 @@ pub(crate) fn run(
         Some(error) => Err(error),
         None => Ok(executed),
     }
+}
+
+fn live_unit_kinds(platform: &Platform) -> BTreeMap<String, usize> {
+    let mut kinds = BTreeMap::new();
+    for unit in platform.all_units() {
+        if let Ok(guard) = unit.lock() {
+            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
+        }
+    }
+    kinds
 }
 
 /// Record the deterministic run-start and topology timeline events.

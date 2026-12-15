@@ -34,6 +34,8 @@ pub enum CommandClass {
     Lifecycle,
     /// Topology/power mutation.
     Mutating,
+    /// Local IP library mutation (independent of session state).
+    Library,
     /// Guest console data path.
     Console,
 }

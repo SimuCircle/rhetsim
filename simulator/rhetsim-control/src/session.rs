@@ -190,6 +190,8 @@ pub struct Session {
     timeline_checker_recorded: bool,
     timeline_metrics_recorded: bool,
     timeline_explicit: bool,
+    pub(crate) ip: Option<rhetsim_ip::IpSession>,
+    active_request: Option<RequestId>,
 }
 
 fn now_unix_ns() -> u64 {
@@ -231,6 +233,8 @@ impl Session {
             timeline_checker_recorded: false,
             timeline_metrics_recorded: false,
             timeline_explicit: false,
+            ip: None,
+            active_request: None,
         }
     }
 
@@ -569,6 +573,7 @@ impl Session {
             })
             .collect();
         let ended_at_unix_ns = now_unix_ns();
+        let ips = self.ip.as_ref().and_then(rhetsim_ip::IpSession::evidence);
         let input = EvidenceInput {
             label: &self.label,
             metadata: &self.metadata,
@@ -585,6 +590,7 @@ impl Session {
             metrics: self.metrics.as_ref(),
             checker: self.checker.as_ref(),
             timeline: Some(&timeline),
+            ips,
         };
         match run_dir.write_evidence_bundle(&input) {
             Ok(path) => {
@@ -617,8 +623,7 @@ impl Session {
         self.channel
     }
 
-    /// Create a session with the built-in lifecycle/query commands.
-    pub fn with_builtins() -> Self {
+    fn builtin_registry() -> CommandRegistry {
         let mut registry = CommandRegistry::new();
         registry
             .register(StopCommand)
@@ -653,7 +658,28 @@ impl Session {
         registry
             .register(TimelineCommand)
             .expect("built-in timeline command must register");
-        Self::new(registry)
+        registry
+    }
+
+    /// Create a session with the built-in lifecycle/query commands.
+    pub fn with_builtins() -> Self {
+        Self::new(Self::builtin_registry())
+    }
+
+    /// Create a session with the built-in commands plus developer `ip`
+    /// commands backed by `ip`.
+    pub fn with_builtins_and_ip(ip: rhetsim_ip::IpSession) -> Self {
+        let mut registry = Self::builtin_registry();
+        crate::ip_commands::register(&mut registry).expect("built-in ip commands must register");
+        let mut session = Self::new(registry);
+        session.ip = Some(ip);
+        session
+    }
+
+    /// Emit a control-plane session event associated with the active command.
+    pub fn emit_event(&mut self, kind: &'static str, audience: Audience, detail: Option<String>) {
+        let request_id = self.active_request;
+        self.push_event(kind, audience, request_id, detail);
     }
 
     /// Current lifecycle state.
@@ -906,7 +932,9 @@ impl Session {
         }
         self.admit(entry.as_ref())?;
         self.channel = pending.channel;
+        self.active_request = Some(pending.id);
         let result = entry.execute(self, pending.args.clone());
+        self.active_request = None;
         self.channel = Audience::User;
         result
     }
@@ -920,10 +948,12 @@ impl Session {
                 !matches!(class, CommandClass::Mutating | CommandClass::Console)
             }
             SessionState::ShuttingDown => {
-                class == CommandClass::Query
+                matches!(class, CommandClass::Query | CommandClass::Library)
                     || (class == CommandClass::Lifecycle && matches!(name, "stop" | "shutdown"))
             }
-            SessionState::Created | SessionState::Destroyed => class == CommandClass::Query,
+            SessionState::Created | SessionState::Destroyed => {
+                matches!(class, CommandClass::Query | CommandClass::Library)
+            }
         };
         if allowed {
             Ok(())
@@ -1080,6 +1110,7 @@ fn class_name(class: CommandClass) -> &'static str {
         CommandClass::Query => "query",
         CommandClass::Lifecycle => "lifecycle",
         CommandClass::Mutating => "mutating",
+        CommandClass::Library => "library",
         CommandClass::Console => "console",
     }
 }

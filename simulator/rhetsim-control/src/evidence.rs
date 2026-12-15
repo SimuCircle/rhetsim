@@ -102,6 +102,7 @@ pub(crate) struct EvidenceInput<'a> {
     pub(crate) metrics: Option<&'a crate::metrics::MetricsBundle>,
     pub(crate) checker: Option<&'a crate::checker::CheckerBundle>,
     pub(crate) timeline: Option<&'a TimelineEvidence>,
+    pub(crate) ips: Option<Value>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -220,6 +221,23 @@ pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRe
     ));
     out.push_str(&format!("- exit: {status} (code {})\n", input.exit_code));
     out.push_str(&format!("- commands: {}\n", input.command_count));
+    if let Some(ips) = &input.ips {
+        let loaded = ips
+            .get("loaded")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let packages = ips
+            .get("packages")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let audit = ips
+            .get("audit")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        out.push_str(&format!(
+            "- ips: {packages} package(s), {loaded} loaded, {audit} audit event(s)\n"
+        ));
+    }
     if !input.metadata.component_pins.is_empty() {
         out.push_str("- component_pins:\n");
         for (name, pin) in &input.metadata.component_pins {
@@ -332,6 +350,9 @@ pub(crate) fn evidence_json(
             "observed": timeline.observed,
         });
     }
+    if let Some(ips) = &input.ips {
+        document["ips"] = ips.clone();
+    }
     let digest = canonical_sha256(&document);
     let observed_artifacts: Vec<Value> = artifacts
         .iter()
@@ -418,6 +439,7 @@ mod tests {
             metrics: None,
             checker: None,
             timeline: None,
+            ips: None,
         }
     }
 

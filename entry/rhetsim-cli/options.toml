@@ -15,6 +15,9 @@ lines = [
     "  rhetsim completion <shell>                  Generate shell completion (bash|zsh|fish)",
     "  rhetsim component new <name> [--dir <path>] Create a component crate from the timer template",
     "  rhetsim conformance <path> [--json]         Run a component crate's conformance test",
+    "  rhetsim ip install <dir> [--json]           Install a conformance-gated IP package",
+    "  rhetsim ip remove <name[@version]> [--json] Remove an installed IP package",
+    "  rhetsim ip list [--json]                    List installed IP packages",
     "  rhetsim-cli <manifest.toml> [options]       Manifest / topology mode",
     "  rhetsim-cli -machine virt -cpu rv64imac ... Quick mode (QEMU-style)",
     "  rhetsim-cli --help [<topic>] | --help-all | --version",
@@ -32,6 +35,9 @@ lines = [
     "  rhetsim-test completion <shell>                  Generate shell completion (bash|zsh|fish)",
     "  rhetsim-test component new <name> [--dir <path>] Create a component crate from the timer template",
     "  rhetsim-test conformance <path> [--json]         Run a component crate's conformance test",
+    "  rhetsim-test ip install <dir> [--json]           Install a conformance-gated IP package",
+    "  rhetsim-test ip remove <name[@version]> [--json] Remove an installed IP package",
+    "  rhetsim-test ip list [--json]                    List installed IP packages",
     "  rhetsim-test <manifest.toml> [options]           Manifest / topology mode",
     "  rhetsim-test -machine virt -cpu rv64imac ...     Quick mode (QEMU-style)",
     "  rhetsim-test --help [<topic>] | --help-all | --version",
@@ -177,6 +183,14 @@ audience = "dev"
 binary = "both"
 help_section = "general"
 help = "Load a dynamic component plugin library (repeatable)"
+
+[[option]]
+name = "--ip"
+arg = "<name[@version]>"
+audience = "dev"
+binary = "both"
+help_section = "general"
+help = "Load an installed IP package from the local IP library (repeatable)"
 
 [[option]]
 name = "--qmp"

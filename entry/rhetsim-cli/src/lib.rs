@@ -8,6 +8,7 @@ mod composition;
 mod dev_monitor;
 mod frontend;
 mod inspect;
+mod ip;
 
 pub(crate) use boot::plan::{boot_plan, BootPlan};
 pub(crate) use composition::builder::build_platform;
@@ -314,6 +315,7 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
         Some("completion") => return subcommands::completion_command(&parsed, binary),
         Some("component") => return authoring::component_command(&parsed, binary),
         Some("conformance") => return authoring::conformance_command(&parsed, binary),
+        Some("ip") => return ip::ip_command(&parsed, binary),
         _ => {}
     }
     if quick::is_quick_flag_for(binary, &args[1]) {
