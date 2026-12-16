@@ -3,14 +3,22 @@
 //! All machine differences are data from the manifest's [`ProfileDesc`]:
 //! console defaults, completion markers and report labels. This module only
 //! interprets that data with generic boot hooks; there is no per-machine
-//! handler registry.
+//! handler registry. Device summaries and reports come from component
+//! [`ProfileHook`] implementations, and composed reports from
+//! [`ProfileComposer`] implementations.
 
 use crate::cli::args::ParsedArgs;
-use crate::{Ai2dUnit, KpuUnit};
+use rhetsim_core::profile::{
+    CompositeReportRequest, CompositeStage, ProfileHook, ProfileReportRequest,
+};
+use rhetsim_core::unit::Unit;
 use rhetsim_manifest::ProfileDesc;
 use serde_json::Value;
+use std::any::Any;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tracing::{error, info};
 
 const DEFAULT_INIT_MARKER: &[u8] = b"as init process";
@@ -103,12 +111,87 @@ pub(crate) struct MediaStats {
     pub(crate) first_checksum: u32,
 }
 
+/// A realized unit exposing a component profile hook.
+pub(crate) struct ProfileDevice {
+    key: &'static str,
+    label: &'static str,
+    unit: Arc<Mutex<Box<dyn Unit>>>,
+    config_json: String,
+}
+
+impl ProfileDevice {
+    /// Wrap a realized unit when it exposes a profile hook.
+    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>, config: &Value) -> Option<Self> {
+        let (key, label) = {
+            let guard = unit.lock().ok()?;
+            let hook = guard.profile_hook()?;
+            (hook.profile_key(), hook.profile_label())
+        };
+        let config_json = serde_json::to_string(config).unwrap_or_else(|_| "null".to_string());
+        Some(Self {
+            key,
+            label,
+            unit,
+            config_json,
+        })
+    }
+
+    fn with_hook<R>(&self, f: impl FnOnce(&dyn ProfileHook) -> R) -> Option<R> {
+        let guard = self.unit.lock().ok()?;
+        let hook = guard.profile_hook()?;
+        Some(f(hook))
+    }
+
+    /// Profile key (`kpu`, `ai2d`, ...).
+    pub(crate) fn key(&self) -> &'static str {
+        self.key
+    }
+
+    /// Display label (`KPU`, `AI2D`, ...).
+    pub(crate) fn label(&self) -> &'static str {
+        self.label
+    }
+
+    /// Active model name.
+    pub(crate) fn model(&self) -> &'static str {
+        self.with_hook(|hook| hook.model_name())
+            .unwrap_or("unknown")
+    }
+
+    /// Completed job count.
+    pub(crate) fn jobs(&self) -> u64 {
+        self.with_hook(|hook| hook.jobs()).unwrap_or(0)
+    }
+
+    /// Component-owned summary fields.
+    pub(crate) fn summary(&self) -> String {
+        self.with_hook(|hook| hook.summary()).unwrap_or_default()
+    }
+
+    fn supports_report(&self) -> bool {
+        self.with_hook(|hook| hook.supports_report())
+            .unwrap_or(false)
+    }
+
+    fn write_report(&self, dir: &Path, label: &str) -> Result<(), String> {
+        self.with_hook(|hook| {
+            hook.write_report(&ProfileReportRequest {
+                dir,
+                label,
+                config_json: &self.config_json,
+            })
+        })
+        .unwrap_or_else(|| Err("unit no longer exposes a profile hook".to_string()))
+    }
+
+    fn snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        self.with_hook(|hook| hook.report_snapshot()).flatten()
+    }
+}
+
 /// End-of-run device state exposed to [`BootHooks::finish`].
 pub(crate) struct Finish<'a> {
-    pub(crate) kpu: Option<&'a KpuUnit>,
-    pub(crate) kpu_config: &'a Value,
-    pub(crate) ai2d: Option<&'a Ai2dUnit>,
-    pub(crate) ai2d_config: &'a Value,
+    pub(crate) devices: &'a [ProfileDevice],
     pub(crate) media: Option<MediaStats>,
 }
 
@@ -120,12 +203,9 @@ pub(crate) fn resolve(data: Option<&ProfileDesc>) -> Profile {
 }
 
 struct PerfOptions {
-    kpu_report: Option<String>,
-    kpu_label: String,
-    ai2d_report: Option<String>,
-    ai2d_label: String,
-    pipeline_report: Option<String>,
-    pipeline_label: String,
+    reports: BTreeMap<String, String>,
+    labels: BTreeMap<String, String>,
+    profile_labels: BTreeMap<String, String>,
     pipeline_frames: u64,
 }
 
@@ -176,23 +256,28 @@ impl ConfiguredHooks {
             .and_then(|profile| profile.stop.ai_done_marker.clone())
             .map(String::into_bytes)
             .unwrap_or_else(|| DEFAULT_AI_DONE_MARKER.to_vec());
-        let perf_data = data.map(|profile| &profile.perf);
+        let profile_labels = data
+            .map(|profile| profile.perf.labels.clone())
+            .unwrap_or_default();
+        let mut reports = BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        for (name, value) in parsed.valued() {
+            if let Some(key) = name
+                .strip_prefix("--")
+                .and_then(|rest| rest.strip_suffix("-perf-report"))
+            {
+                reports.entry(key.to_string()).or_insert(value);
+            } else if let Some(key) = name
+                .strip_prefix("--")
+                .and_then(|rest| rest.strip_suffix("-perf-label"))
+            {
+                labels.entry(key.to_string()).or_insert(value);
+            }
+        }
         let perf = PerfOptions {
-            kpu_report: parsed.str("--kpu-perf-report"),
-            kpu_label: parsed
-                .str("--kpu-perf-label")
-                .or_else(|| perf_data.and_then(|perf| perf.kpu.clone()))
-                .unwrap_or_else(|| profile_name.clone()),
-            ai2d_report: parsed.str("--ai2d-perf-report"),
-            ai2d_label: parsed
-                .str("--ai2d-perf-label")
-                .or_else(|| perf_data.and_then(|perf| perf.ai2d.clone()))
-                .unwrap_or_else(|| format!("{profile_name}-ai2d")),
-            pipeline_report: parsed.str("--pipeline-perf-report"),
-            pipeline_label: parsed
-                .str("--pipeline-perf-label")
-                .or_else(|| perf_data.and_then(|perf| perf.pipeline.clone()))
-                .unwrap_or_else(|| format!("{profile_name}-pipeline")),
+            reports,
+            labels,
+            profile_labels,
             pipeline_frames,
         };
         Ok(Self {
@@ -209,6 +294,20 @@ impl ConfiguredHooks {
             aux_tail: Vec::new(),
             perf,
         })
+    }
+
+    fn report_label(&self, key: &str, devices: &[ProfileDevice]) -> String {
+        if let Some(label) = self.perf.labels.get(key) {
+            return label.clone();
+        }
+        if let Some(label) = self.perf.profile_labels.get(key) {
+            return label.clone();
+        }
+        if devices.first().map(ProfileDevice::key) == Some(key) {
+            self.profile_name.clone()
+        } else {
+            format!("{}-{}", self.profile_name, key)
+        }
     }
 }
 
@@ -306,137 +405,81 @@ impl BootHooks for ConfiguredHooks {
                 media.first_checksum
             );
         }
-        if let Some(kpu) = ctx.kpu {
+        let composers = rhetsim_builtin::profile_composers();
+        for device in ctx.devices {
             info!(
                 target: "boot",
-                "{}-kpu: model={} jobs={} failed_jobs={} kpu_steps={} last_duration_ns={}",
+                "{}-{}: {}",
                 self.profile_name,
-                kpu.model_name(),
-                kpu.jobs(),
-                kpu.failed_jobs(),
-                kpu.kpu_steps(),
-                kpu.snapshot()
-                    .map(|snapshot| snapshot.last_duration_ns)
-                    .unwrap_or(0)
+                device.key(),
+                device.summary()
             );
-        }
-        if let Some(report_dir) = self.perf.kpu_report.as_deref() {
-            match ctx.kpu.and_then(|kpu| kpu.snapshot()) {
-                Some(snapshot) => {
-                    let analysis = rhetsim_perf_kpu::Analysis {
-                        work: snapshot.work,
-                        functional_steps: 0,
-                        replay_steps: snapshot.replay_steps,
-                        jobs: snapshot.jobs as usize,
-                    };
-                    let inputs = rhetsim_perf_kpu::report::Inputs {
-                        label: &self.perf.kpu_label,
-                        config: ctx.kpu_config,
-                        analysis: &analysis,
-                        source: rhetsim_perf_kpu::report::ReportSource::Performance,
-                        failed_jobs: snapshot.failed_jobs,
-                    };
-                    if let Err(error) =
-                        rhetsim_perf_kpu::report::write_report(Path::new(report_dir), &inputs)
-                    {
+            if let Some(report_dir) = self.perf.reports.get(device.key()) {
+                let label = self.report_label(device.key(), ctx.devices);
+                if device.supports_report() {
+                    if let Err(error) = device.write_report(Path::new(report_dir), &label) {
                         error!(
                             target: "boot",
-                            "{}: failed to write the KPU perf report: {error}",
-                            self.profile_name
-                        );
-                    }
-                }
-                None => error!(
-                    target: "boot",
-                    "--kpu-perf-report requires the performance KPU model"
-                ),
-            }
-        }
-        if let Some(ai2d) = ctx.ai2d {
-            let work = ai2d.work();
-            info!(
-                target: "boot",
-                "{}-ai2d: model={} jobs={} failed_jobs={} output_pixels={} pad_pixels={} taps={} src_bytes={} dst_bytes={} dma_reads={} dma_writes={} last_duration_ns={}",
-                self.profile_name,
-                ai2d.model_name(),
-                ai2d.jobs(),
-                ai2d.failed_jobs(),
-                work.output_pixels,
-                work.pad_pixels,
-                work.taps,
-                work.src_bytes,
-                work.dst_bytes,
-                work.dma_reads,
-                work.dma_writes,
-                ai2d.last_duration_ns()
-            );
-        }
-        if let Some(report_dir) = self.perf.ai2d_report.as_deref() {
-            match ctx.ai2d.and_then(|ai2d| ai2d.snapshot()) {
-                Some(snapshot) => {
-                    let inputs = rhetsim_perf_ai2d::report::Inputs {
-                        label: &self.perf.ai2d_label,
-                        config: ctx.ai2d_config,
-                        snapshot: &snapshot,
-                    };
-                    if let Err(error) =
-                        rhetsim_perf_ai2d::report::write_report(Path::new(report_dir), &inputs)
-                    {
-                        error!(
-                            target: "boot",
-                            "{}: failed to write the AI2D perf report: {error}",
-                            self.profile_name
-                        );
-                    }
-                }
-                None => error!(
-                    target: "boot",
-                    "--ai2d-perf-report requires the performance AI2D model"
-                ),
-            }
-        }
-        if let Some(report_dir) = self.perf.pipeline_report.as_deref() {
-            match (
-                ctx.kpu.and_then(|kpu| kpu.snapshot()),
-                ctx.ai2d.and_then(|ai2d| ai2d.snapshot()),
-            ) {
-                (Some(kpu), Some(ai2d)) => {
-                    let inputs = crate::report::pipeline::Inputs {
-                        label: &self.perf.pipeline_label,
-                        frames: self.perf.pipeline_frames,
-                        kpu_config: ctx.kpu_config,
-                        ai2d_config: ctx.ai2d_config,
-                        kpu: &kpu,
-                        ai2d: &ai2d,
-                    };
-                    match crate::report::pipeline::write_report(Path::new(report_dir), &inputs) {
-                        Ok(summary) => info!(
-                            target: "boot",
-                            "{}-pipeline: model=performance frames={} ai2d_jobs={} kpu_jobs={} balanced_ns={} accurate_ns={} balanced_fps_milli={} accurate_fps_milli={} balanced_overlapped_ns={} accurate_overlapped_ns={}",
+                            "{}: failed to write the {} perf report: {error}",
                             self.profile_name,
-                            summary.frames,
-                            summary.ai2d_jobs,
-                            summary.kpu_jobs,
-                            summary.balanced_ns,
-                            summary.accurate_ns,
-                            summary.balanced_fps_milli,
-                            summary.accurate_fps_milli,
-                            summary.balanced_overlapped_ns,
-                            summary.accurate_overlapped_ns
-                        ),
-                        Err(error) => error!(
-                            target: "boot",
-                            "{}: failed to write the pipeline perf report: {error}",
-                            self.profile_name
-                        ),
+                            device.label()
+                        );
                     }
+                } else {
+                    error!(
+                        target: "boot",
+                        "--{}-perf-report requires the performance {} model",
+                        device.key(),
+                        device.label()
+                    );
                 }
-                (kpu, ai2d) => error!(
+            }
+        }
+        for key in self.perf.reports.keys() {
+            if ctx.devices.iter().any(|device| device.key() == key)
+                || composers
+                    .iter()
+                    .any(|composer| composer.profile_key() == key.as_str())
+            {
+                continue;
+            }
+            error!(
+                target: "boot",
+                "--{}-perf-report requires the performance {} model",
+                key,
+                key.to_ascii_uppercase()
+            );
+        }
+        for composer in composers {
+            let key = composer.profile_key();
+            let Some(report_dir) = self.perf.reports.get(key) else {
+                continue;
+            };
+            let label = self.report_label(key, ctx.devices);
+            let stages: Vec<CompositeStage> = ctx
+                .devices
+                .iter()
+                .map(|device| CompositeStage {
+                    key: device.key(),
+                    config_json: device.config_json.clone(),
+                    snapshot: device.snapshot(),
+                })
+                .collect();
+            match composer.write_report(&CompositeReportRequest {
+                dir: Path::new(report_dir),
+                label: &label,
+                profile_name: &self.profile_name,
+                frames: self.perf.pipeline_frames,
+                stages: &stages,
+            }) {
+                Ok(summary) => info!(
                     target: "boot",
-                    "--pipeline-perf-report requires both performance devices (kpu={}, ai2d={})",
-                    if kpu.is_some() { "performance" } else { "functional/missing" },
-                    if ai2d.is_some() { "performance" } else { "functional/missing" }
+                    "{}-{}: {}",
+                    self.profile_name,
+                    key,
+                    summary
                 ),
+                Err(error) => error!(target: "boot", "{error}"),
             }
         }
     }
@@ -457,7 +500,143 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rhetsim_component::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
+    use rhetsim_core::backend::execution::BackendKind;
+    use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
+    use rhetsim_core::unit::UnitId;
     use rhetsim_manifest::ProfileDesc;
+    use serde_json::json;
+
+    fn build_unit(kind: &str, fidelity: FidelityLevel) -> Arc<Mutex<Box<dyn Unit>>> {
+        let catalog = crate::composition::catalog::catalog().expect("catalog");
+        let class = catalog.get(kind).expect("component class");
+        let ComponentFactory::Unit(factory) = class.factory_for(fidelity) else {
+            panic!("{kind} is not a unit component");
+        };
+        let unit_id = UnitId::new("unit0");
+        let domain = DomainPath::root();
+        let config = json!({});
+        let ctx = ComponentBuildCtx {
+            id: &unit_id,
+            domain: &domain,
+            kind,
+            config: &config,
+            backend: BackendKind::Functional,
+            timing: TimingKind::Untimed,
+            fidelity,
+            manifest_dir: Path::new("."),
+            boot: None,
+            mem_bus: None,
+            function_reset: None,
+            clock: Some(Clock::manual()),
+            timeline: None,
+            trace_sink: None,
+        };
+        let unit = factory(&ctx).expect("build component");
+        Arc::new(Mutex::new(unit))
+    }
+
+    #[test]
+    fn profile_hooks_summarize_and_write_component_reports() {
+        let kpu = ProfileDevice::from_unit(
+            build_unit("rhetsim-accel-kpu", FidelityLevel::Functional),
+            &json!({}),
+        )
+        .expect("functional KPU hook");
+        assert_eq!(kpu.key(), "kpu");
+        assert_eq!(kpu.label(), "KPU");
+        assert_eq!(kpu.model(), "functional");
+        assert_eq!(
+            kpu.summary(),
+            "model=functional jobs=0 failed_jobs=0 kpu_steps=0 last_duration_ns=0"
+        );
+        assert!(!kpu.supports_report());
+
+        let ai2d = ProfileDevice::from_unit(
+            build_unit("rhetsim-accel-ai2d", FidelityLevel::Functional),
+            &json!({}),
+        )
+        .expect("functional AI2D hook");
+        assert_eq!(ai2d.key(), "ai2d");
+        assert_eq!(ai2d.label(), "AI2D");
+        assert_eq!(
+            ai2d.summary(),
+            "model=functional jobs=0 failed_jobs=0 output_pixels=0 pad_pixels=0 taps=0 \
+             src_bytes=0 dst_bytes=0 dma_reads=0 dma_writes=0 last_duration_ns=0"
+        );
+        assert!(!ai2d.supports_report());
+
+        let perf_kpu = ProfileDevice::from_unit(
+            build_unit("rhetsim-accel-kpu", FidelityLevel::Loose),
+            &json!({}),
+        )
+        .expect("performance KPU hook");
+        assert_eq!(perf_kpu.model(), "performance");
+        assert_eq!(
+            perf_kpu.summary(),
+            "model=performance jobs=0 failed_jobs=0 kpu_steps=0 last_duration_ns=0"
+        );
+        assert!(perf_kpu.supports_report());
+
+        let perf_ai2d = ProfileDevice::from_unit(
+            build_unit("rhetsim-accel-ai2d", FidelityLevel::Loose),
+            &json!({}),
+        )
+        .expect("performance AI2D hook");
+        assert_eq!(perf_ai2d.model(), "performance");
+        assert_eq!(
+            perf_ai2d.summary(),
+            "model=performance jobs=0 failed_jobs=0 output_pixels=0 pad_pixels=0 taps=0 \
+             src_bytes=0 dst_bytes=0 dma_reads=0 dma_writes=0 last_duration_ns=0"
+        );
+        assert!(perf_ai2d.supports_report());
+
+        let dir =
+            std::env::temp_dir().join(format!("rhetsim-profile-hooks-{}", std::process::id()));
+        let kpu_dir = dir.join("kpu");
+        let ai2d_dir = dir.join("ai2d");
+        let pipeline_dir = dir.join("pipeline");
+        let mut labeled = profile();
+        labeled
+            .perf
+            .labels
+            .insert("kpu".to_string(), "k230".to_string());
+        labeled
+            .perf
+            .labels
+            .insert("ai2d".to_string(), "k230-ai2d".to_string());
+        labeled
+            .perf
+            .labels
+            .insert("pipeline".to_string(), "k230-pipeline".to_string());
+        let mut hooks = ConfiguredHooks::new(
+            Some(&labeled),
+            &args(&[
+                "--kpu-perf-report",
+                kpu_dir.to_str().expect("path"),
+                "--ai2d-perf-report",
+                ai2d_dir.to_str().expect("path"),
+                "--pipeline-perf-report",
+                pipeline_dir.to_str().expect("path"),
+            ]),
+        )
+        .expect("hooks");
+        hooks.finish(&Finish {
+            devices: &[perf_kpu, perf_ai2d],
+            media: None,
+        });
+        for path in [
+            kpu_dir.join("k230-perf.json"),
+            kpu_dir.join("k230-perf.md"),
+            ai2d_dir.join("k230-ai2d-perf.json"),
+            ai2d_dir.join("k230-ai2d-perf.md"),
+            pipeline_dir.join("k230-pipeline-perf.json"),
+            pipeline_dir.join("k230-pipeline-perf.md"),
+        ] {
+            assert!(path.is_file(), "missing report {}", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn args(extra: &[&str]) -> ParsedArgs {
         let mut argv = vec!["rhetsim-test".to_string()];
@@ -495,7 +674,16 @@ mod tests {
         let hooks =
             ConfiguredHooks::new(Some(&profile()), &args(&["--media-frames", "3"])).expect("hooks");
         assert_eq!(hooks.frame_limit(), Some(3));
-        assert_eq!(hooks.perf.kpu_label, "workload");
+        assert_eq!(hooks.report_label("kpu", &[]), "workload-kpu");
+        assert_eq!(hooks.report_label("pipeline", &[]), "workload-pipeline");
+
+        let mut labeled = profile();
+        labeled
+            .perf
+            .labels
+            .insert("kpu".to_string(), "k230".to_string());
+        let hooks = ConfiguredHooks::new(Some(&labeled), &args(&[])).expect("hooks");
+        assert_eq!(hooks.report_label("kpu", &[]), "k230");
     }
 
     #[test]
@@ -506,6 +694,9 @@ mod tests {
         )
         .expect("hooks");
         assert_eq!(hooks.frame_limit(), Some(2));
-        assert_eq!(hooks.perf.kpu_label, "legacy");
+        assert_eq!(
+            hooks.perf.labels.get("kpu").map(String::as_str),
+            Some("legacy")
+        );
     }
 }

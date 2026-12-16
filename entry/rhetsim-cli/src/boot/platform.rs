@@ -17,19 +17,19 @@ use crate::cli::logging::Options as DiagOptions;
 use crate::composition::adapters::em1::Em1Binding;
 use crate::composition::catalog::catalog;
 use crate::mttcg::{self, MttcgConfig, MttcgMode};
-use crate::profiles::{self, BootHooks};
+use crate::profiles::{self, BootHooks, ProfileDevice};
 use crate::{
-    clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, Ai2dUnit, KpuUnit,
-    IDLE_BATCH_JUMP, IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER,
-    TIMEBASE_HZ,
+    clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
+    IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
 use rhetsim_component::{DomainPath, ExecutionScopeState, ScopeId};
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
     RuntimeContext,
 };
+use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::boot::BootProtocol;
-use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
+use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_intc_clint::Clint;
@@ -125,10 +125,7 @@ pub(crate) struct BootPlatformHooks {
     finisher: Option<Arc<SiFiveTest>>,
     timing: Arc<TimingCoordinator>,
     metrics_units: Vec<Arc<Mutex<Box<dyn Unit>>>>,
-    kpu_unit: Option<KpuUnit>,
-    kpu_config: serde_json::Value,
-    ai2d_unit: Option<Ai2dUnit>,
-    ai2d_config: serde_json::Value,
+    profile_devices: Vec<ProfileDevice>,
     dump_dram: Option<Arc<dyn HostMemory>>,
     dump_base: u64,
     slots_next_action: usize,
@@ -995,6 +992,14 @@ fn first_unit_metric(units: &[Arc<Mutex<Box<dyn Unit>>>], name: &str) -> u64 {
         .unwrap_or(0)
 }
 
+fn profile_jobs(devices: &[ProfileDevice], key: &str) -> u64 {
+    devices
+        .iter()
+        .find(|device| device.key() == key)
+        .map(ProfileDevice::jobs)
+        .unwrap_or(0)
+}
+
 fn view_unit_config(view: &DomainView<'_>, id: &UnitId) -> serde_json::Value {
     view.units()
         .iter()
@@ -1081,60 +1086,71 @@ fn attach_boot(
         }
     }
 
-    // Metrics and media profile handles.
+    // Metrics, component profile hooks and timing models.
     let mut metrics_units = Vec::new();
-    let mut kpu_unit: Option<KpuUnit> = None;
-    let mut kpu_config = serde_json::Value::Null;
-    let mut ai2d_unit: Option<Ai2dUnit> = None;
-    let mut ai2d_config = serde_json::Value::Null;
+    let mut profile_devices: Vec<ProfileDevice> = Vec::new();
+    type TimedUnit = (UnitId, &'static str, Arc<Mutex<Box<dyn Unit>>>);
+    let mut timed_units: Vec<TimedUnit> = Vec::new();
+    let mut unit_ids: Vec<UnitId> = root_view
+        .units()
+        .iter()
+        .map(|unit| UnitId::new(unit.id.clone()))
+        .collect();
     for id in root_domain.units.all_ids() {
+        if !unit_ids.contains(&id) {
+            unit_ids.push(id);
+        }
+    }
+    for id in unit_ids {
         let Some(handle) = root_domain.units.get(&id) else {
             continue;
         };
-        let has_metrics = handle
-            .lock()
-            .map(|guard| guard.metrics_source().is_some())
-            .unwrap_or(false);
-        if !has_metrics {
-            continue;
+        let (has_metrics, timed, unit_kind) = {
+            let mut guard = handle
+                .lock()
+                .map_err(|_| "unit registry mutex poisoned".to_string())?;
+            let has_metrics = guard.metrics_source().is_some();
+            let timed = guard
+                .timing_model()
+                .map(|model| model.timing_kind() != TimingKind::Untimed)
+                .unwrap_or(false);
+            (has_metrics, timed, guard.kind())
+        };
+        if has_metrics {
+            metrics_units.push(Arc::clone(&handle));
         }
-        metrics_units.push(Arc::clone(&handle));
-        if unit_has_metric(&handle, "kpu_steps") && kpu_unit.is_none() {
-            kpu_config = view_unit_config(&root_view, &id);
-            let unit = KpuUnit::from_unit(Arc::clone(&handle))?;
-            let base = root_view.target_base(id.as_str()).unwrap_or(0);
-            let irq = root_view.irq_number(id.as_str()).unwrap_or(0);
-            info!(
-                target: "boot",
-                "  KPU     @ 0x{:08X}  (IRQ {}, model={})",
-                base,
-                irq,
-                unit.model_name()
-            );
-            kpu_unit = Some(unit);
-        } else if unit_has_metric(&handle, "output_pixels") && ai2d_unit.is_none() {
-            ai2d_config = view_unit_config(&root_view, &id);
-            let unit = Ai2dUnit::from_unit(Arc::clone(&handle))?;
-            let base = root_view.target_base(id.as_str()).unwrap_or(0);
-            let irq = root_view.irq_number(id.as_str()).unwrap_or(0);
-            info!(
-                target: "boot",
-                "  AI2D    @ 0x{:08X}  (IRQ {}, model={})",
-                base,
-                irq,
-                unit.model_name()
-            );
-            ai2d_unit = Some(unit);
+        if timed {
+            timed_units.push((id.clone(), unit_kind, Arc::clone(&handle)));
+        }
+        let config = view_unit_config(&root_view, &id);
+        if let Some(device) = ProfileDevice::from_unit(Arc::clone(&handle), &config) {
+            if !profile_devices
+                .iter()
+                .any(|existing| existing.key() == device.key())
+            {
+                let base = root_view.target_base(id.as_str()).unwrap_or(0);
+                let irq = root_view.irq_number(id.as_str()).unwrap_or(0);
+                info!(
+                    target: "boot",
+                    "  {:<8}@ 0x{:08X}  (IRQ {}, model={})",
+                    device.label(),
+                    base,
+                    irq,
+                    device.model()
+                );
+                profile_devices.push(device);
+            }
         }
     }
     let timing = Arc::new(TimingCoordinator::new("boot-timing"));
-    if let Some(kpu) = &kpu_unit {
-        kpu.add_timing(&timing)
-            .map_err(|error| format!("cannot register KPU timing: {error}"))?;
-    }
-    if let Some(ai2d) = &ai2d_unit {
-        ai2d.add_timing(&timing)
-            .map_err(|error| format!("cannot register AI2D timing: {error}"))?;
+    for (id, kind, handle) in timed_units {
+        timing
+            .add_model(
+                id,
+                kind,
+                Arc::new(crate::UnitTimingModel::new(handle)) as Arc<dyn SharedTimingModel>,
+            )
+            .map_err(|error| format!("cannot register timing for {kind}: {error}"))?;
     }
 
     // PCI host IRQ routing (shared with the hotplug slot controller).
@@ -1524,10 +1540,7 @@ fn attach_boot(
         finisher,
         timing,
         metrics_units,
-        kpu_unit,
-        kpu_config,
-        ai2d_unit,
-        ai2d_config,
+        profile_devices,
         dump_dram: Some(root_dram_host),
         dump_base: root_dram_base,
         slots_next_action: 0,
@@ -2090,7 +2103,7 @@ impl PlatformHooks for BootPlatformHooks {
             .and_then(|spec| spec.last_stats.as_ref().map(|stats| stats.steps))
             .unwrap_or(0);
         let frames = sum_unit_metric(&self.metrics_units, "frames");
-        let kpu_jobs = self.kpu_unit.as_ref().map(|kpu| kpu.jobs()).unwrap_or(0);
+        let kpu_jobs = profile_jobs(&self.profile_devices, "kpu");
         let output_snapshot = self
             .buffers
             .lock()
@@ -2180,7 +2193,7 @@ impl PlatformHooks for BootPlatformHooks {
         {
             Some(profiles::MediaStats {
                 frames: sum_unit_metric(&self.metrics_units, "frames"),
-                kpu_jobs: self.kpu_unit.as_ref().map(|kpu| kpu.jobs()).unwrap_or(0),
+                kpu_jobs: profile_jobs(&self.profile_devices, "kpu"),
                 first_checksum: first_unit_metric(&self.metrics_units, "first_checksum") as u32,
             })
         } else {
@@ -2188,10 +2201,7 @@ impl PlatformHooks for BootPlatformHooks {
         };
         let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         shared.hooks.finish(&profiles::Finish {
-            kpu: self.kpu_unit.as_ref(),
-            kpu_config: &self.kpu_config,
-            ai2d: self.ai2d_unit.as_ref(),
-            ai2d_config: &self.ai2d_config,
+            devices: &self.profile_devices,
             media,
         });
         shared.steps_total = shared.steps_total.saturating_add(stats.0);

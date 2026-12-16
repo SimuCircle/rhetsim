@@ -40,6 +40,18 @@ pub trait MachineProvider: Send + Sync {
     fn boot_dtb(&self) -> Option<&'static [u8]> {
         None
     }
+
+    /// Whether quick mode prepares and validates a device tree built from
+    /// the manifest for this machine.
+    fn prepares_dtb(&self) -> bool {
+        false
+    }
+
+    /// Validate quick-mode boot assets after inspection/print handling.
+    fn validate_quick_boot(&self, manifest: &Manifest) -> Result<(), String> {
+        let _ = manifest;
+        Ok(())
+    }
 }
 
 /// Registry of machine providers keyed by [`MachineProvider::name`].

@@ -589,6 +589,7 @@ dependencies = [
  "rhetsim-accel-npu",
  "rhetsim-bus-pci",
  "rhetsim-component",
+ "rhetsim-core",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
@@ -616,6 +617,7 @@ dependencies = [
  "rhetsim-virtio-console",
  "rhetsim-virtio-net",
  "rhetsim-virtio-rng",
+ "serde_json",
 ]
 
 [[package]]
@@ -639,9 +641,7 @@ version = "0.1.0"
 dependencies = [
  "goblin",
  "libc",
- "rhetsim-accel-ai2d",
  "rhetsim-accel-gpgpu",
- "rhetsim-accel-kpu",
  "rhetsim-builtin",
  "rhetsim-bus-pci",
  "rhetsim-component",
@@ -651,7 +651,6 @@ dependencies = [
  "rhetsim-cpu-mock",
  "rhetsim-cpu-profile",
  "rhetsim-cpu-riscv",
- "rhetsim-cpu-x86",
  "rhetsim-disk-image",
  "rhetsim-dtb",
  "rhetsim-fdt",
@@ -671,8 +670,6 @@ dependencies = [
  "rhetsim-mem-sram",
  "rhetsim-misc-k230",
  "rhetsim-misc-sifive-test",
- "rhetsim-perf-ai2d",
- "rhetsim-perf-kpu",
  "rhetsim-plugin-host",
  "rhetsim-qemu-adapter",
  "rhetsim-realizer",

@@ -304,23 +304,6 @@ fn validate_external_dtb(
     Ok(())
 }
 
-fn manifest_has_riscv_cpu(document: &ManifestDocument) -> bool {
-    match document {
-        ManifestDocument::Author(manifest) => manifest.units.iter().any(|unit| {
-            rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind)
-                == Some(rhetsim_cpu_profile::CpuArch::Riscv)
-        }),
-        ManifestDocument::Expanded(expanded) => expanded
-            .domains
-            .iter()
-            .flat_map(|domain| domain.units.iter())
-            .any(|unit| {
-                rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind)
-                    == Some(rhetsim_cpu_profile::CpuArch::Riscv)
-            }),
-    }
-}
-
 fn manifest_cpu_count(manifest: &Manifest) -> usize {
     manifest
         .units
@@ -423,37 +406,12 @@ fn x86_overrides(
 ) -> Result<rhetsim_control::X86Overrides, CliError> {
     let payload = config.kernel.as_ref().map(PathBuf::from);
     let firmware = config.firmware.as_ref().map(PathBuf::from);
-    let bzimage = match &payload {
-        Some(path) => {
-            let bytes = std::fs::read(path).map_err(|error| {
-                quick_runtime(format!("read x86 payload '{}': {error}", path.display()))
-            })?;
-            rhetsim_cpu_x86::bzimage::BzImage::is_bzimage(&bytes)
-        }
-        None => false,
-    };
-    let vcpus = if bzimage && parsed.flag("-smp") {
-        config.smp.unwrap_or(2)
-    } else {
-        1
-    };
-    let memory = if bzimage && !parsed.flag("-m") {
-        rhetsim_cpu_x86::DEFAULT_BZIMAGE_MEMORY
-    } else {
-        config.memory.unwrap_or(64 * 1024 * 1024)
-    };
-    let (mode, load_addr, entry, stack) = if bzimage {
-        (None, None, None, None)
-    } else {
-        let mode = parsed
-            .str("--mode")
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "real16".to_string());
-        let load_addr = parse_addr(parsed, "--load-addr", 0x1000).map_err(quick_usage)?;
-        let entry = parse_addr(parsed, "--entry", load_addr).map_err(quick_usage)?;
-        let stack = parse_addr(parsed, "--stack", 0x8000).map_err(quick_usage)?;
-        (Some(mode), Some(load_addr), Some(entry), Some(stack))
-    };
+    // x86 payload classification and bzImage defaults belong to the x86
+    // provider/BootProtocol; quick mode only forwards explicit user options.
+    let mode = parsed.str("--mode").map(|value| value.to_string());
+    let load_addr = parse_opt_addr(parsed, "--load-addr").map_err(quick_usage)?;
+    let entry = parse_opt_addr(parsed, "--entry").map_err(quick_usage)?;
+    let stack = parse_opt_addr(parsed, "--stack").map_err(quick_usage)?;
     let virtio_blk = parsed
         .str_all("--virtio-blk")
         .into_iter()
@@ -466,8 +424,8 @@ fn x86_overrides(
         load_addr,
         entry,
         stack,
-        vcpus: Some(vcpus),
-        memory_size: Some(memory),
+        vcpus: None,
+        memory_size: None,
         cmdline: config.append.clone(),
         initrd: config.initrd.as_ref().map(PathBuf::from),
         virtio_blk,
@@ -490,9 +448,9 @@ fn x86_overrides(
     })
 }
 
-fn parse_addr(parsed: &ParsedArgs, flag: &str, default: u64) -> Result<u64, String> {
+fn parse_opt_addr(parsed: &ParsedArgs, flag: &str) -> Result<Option<u64>, String> {
     let Some(value) = parsed.str(flag) else {
-        return Ok(default);
+        return Ok(None);
     };
     let parsed = match value
         .strip_prefix("0x")
@@ -501,7 +459,9 @@ fn parse_addr(parsed: &ParsedArgs, flag: &str, default: u64) -> Result<u64, Stri
         Some(hex) => u64::from_str_radix(hex, 16),
         None => value.parse::<u64>(),
     };
-    parsed.map_err(|_| format!("{flag}: invalid address '{value}'"))
+    parsed
+        .map(Some)
+        .map_err(|_| format!("{flag}: invalid address '{value}'"))
 }
 
 pub fn run(
@@ -534,20 +494,24 @@ fn try_run(
         machine: machine.clone(),
         overrides: Box::new(overrides.clone()),
     };
+    let registry = rhetsim_control::providers::default_registry();
+    let provider = registry
+        .resolve(&machine)
+        .map_err(|error| quick_usage(error.to_string()))?;
     let request = rhetsim_control::Request::Quick {
         machine,
         overrides: Box::new(overrides),
     };
-    let registry = rhetsim_control::providers::default_registry();
-    let mut resolved = request
-        .resolve(&registry)
-        .map_err(|error| quick_usage(error.to_string()))?;
+    let mut resolved = request.resolve(&registry).map_err(|error| match error {
+        rhetsim_core::error::OmniError::Io(_) => quick_runtime(error.to_string()),
+        _ => quick_usage(error.to_string()),
+    })?;
     let manifest_dir = resolved.manifest_dir.clone();
     let boot_dtb = resolved.boot_dtb;
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
 
-    if manifest_has_riscv_cpu(&resolved.document) {
+    if provider.prepares_dtb() {
         let ManifestDocument::Author(manifest) = &mut resolved.document else {
             return Err(quick_runtime("quick manifest must be an author manifest"));
         };
@@ -587,15 +551,12 @@ fn try_run(
         return Ok(());
     }
 
-    if manifest_has_riscv_cpu(&resolved.document) {
-        let boot = resolved.document.boot();
-        if boot.and_then(|boot| boot.firmware.as_deref()).is_none() {
-            return Err(quick_usage("quick mode requires -bios/-firmware"));
-        }
-        if boot.and_then(|boot| boot.kernel.as_deref()).is_none() {
-            return Err(quick_usage("quick mode requires -kernel"));
-        }
-    }
+    let ManifestDocument::Author(manifest) = &resolved.document else {
+        return Err(quick_runtime("quick manifest must be an author manifest"));
+    };
+    provider
+        .validate_quick_boot(manifest)
+        .map_err(quick_usage)?;
     crate::run_document(
         &resolved.document,
         &manifest_dir,

@@ -34,7 +34,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
+use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -497,6 +499,76 @@ impl Unit for Ai2dPerf {
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
         Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for Ai2dPerf {
+    fn profile_key(&self) -> &'static str {
+        "ai2d"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "AI2D"
+    }
+
+    fn model_name(&self) -> &'static str {
+        self.model()
+    }
+
+    fn jobs(&self) -> u64 {
+        Ai2dPerf::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        let snapshot = self.snapshot();
+        let work = snapshot.work;
+        format!(
+            "model={} jobs={} failed_jobs={} output_pixels={} pad_pixels={} taps={} \
+             src_bytes={} dst_bytes={} dma_reads={} dma_writes={} last_duration_ns={}",
+            self.model(),
+            snapshot.jobs,
+            snapshot.failed_jobs,
+            work.output_pixels,
+            work.pad_pixels,
+            work.taps,
+            work.src_bytes,
+            work.dst_bytes,
+            work.dma_reads,
+            work.dma_writes,
+            snapshot.last_duration_ns
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        true
+    }
+
+    fn write_report(&self, request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        let config: serde_json::Value = serde_json::from_str(request.config_json)
+            .map_err(|error| format!("invalid AI2D config JSON: {error}"))?;
+        let snapshot = self.profile_snapshot();
+        let inputs = crate::report::Inputs {
+            label: request.label,
+            config: &config,
+            snapshot: &snapshot,
+        };
+        crate::report::write_report(request.dir, &inputs).map_err(|error| error.to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        Some(Box::new(self.profile_snapshot()))
+    }
+}
+
+impl Ai2dPerf {
+    fn profile_snapshot(&self) -> PerfSnapshot {
+        let mut snapshot = self.snapshot();
+        snapshot.pending = self.next_event_tick().is_some();
+        snapshot
     }
 }
 

@@ -31,7 +31,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
+use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tracing::warn;
@@ -586,6 +588,68 @@ impl Unit for KpuPerf {
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
         Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for KpuPerf {
+    fn profile_key(&self) -> &'static str {
+        "kpu"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "KPU"
+    }
+
+    fn model_name(&self) -> &'static str {
+        self.model()
+    }
+
+    fn jobs(&self) -> u64 {
+        KpuPerf::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        let snapshot = self.snapshot();
+        format!(
+            "model={} jobs={} failed_jobs={} kpu_steps={} last_duration_ns={}",
+            self.model(),
+            snapshot.jobs,
+            snapshot.failed_jobs,
+            snapshot.replay_steps,
+            snapshot.last_duration_ns
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        true
+    }
+
+    fn write_report(&self, request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        let config: serde_json::Value = serde_json::from_str(request.config_json)
+            .map_err(|error| format!("invalid KPU config JSON: {error}"))?;
+        let snapshot = self.snapshot();
+        let analysis = crate::analyze::Analysis {
+            work: snapshot.work,
+            functional_steps: 0,
+            replay_steps: snapshot.replay_steps,
+            jobs: snapshot.jobs as usize,
+        };
+        let inputs = crate::report::Inputs {
+            label: request.label,
+            config: &config,
+            analysis: &analysis,
+            source: crate::report::ReportSource::Performance,
+            failed_jobs: snapshot.failed_jobs,
+        };
+        crate::report::write_report(request.dir, &inputs).map_err(|error| error.to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        Some(Box::new(self.snapshot()))
     }
 }
 

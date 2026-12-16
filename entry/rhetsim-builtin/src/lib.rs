@@ -37,6 +37,10 @@ pub use rhetsim_virtio_console;
 pub use rhetsim_virtio_net;
 pub use rhetsim_virtio_rng;
 
+mod pipeline;
+pub mod profile;
+pub use profile::profile_composers;
+
 use rhetsim_component::catalog::ComponentCatalog;
 use rhetsim_component::class::ComponentError;
 

@@ -24,7 +24,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
+use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
 /// MMIO window size.
@@ -224,6 +226,57 @@ impl Unit for Ai2d {
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
         Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for Ai2d {
+    fn profile_key(&self) -> &'static str {
+        "ai2d"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "AI2D"
+    }
+
+    fn model_name(&self) -> &'static str {
+        "functional"
+    }
+
+    fn jobs(&self) -> u64 {
+        Ai2d::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        let work = self.work();
+        format!(
+            "model=functional jobs={} failed_jobs={} output_pixels={} pad_pixels={} taps={} \
+             src_bytes={} dst_bytes={} dma_reads={} dma_writes={} last_duration_ns=0",
+            Ai2d::jobs(self),
+            self.failed_jobs(),
+            work.output_pixels,
+            work.pad_pixels,
+            work.taps,
+            work.src_bytes,
+            work.dst_bytes,
+            work.dma_reads,
+            work.dma_writes
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        false
+    }
+
+    fn write_report(&self, _request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        Err("the functional AI2D model has no performance report".to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        None
     }
 }
 

@@ -31,8 +31,9 @@ struct UnitSpec<'a> {
 /// Whether one loaded boot context boots Linux (a firmware image or a
 /// bzImage).
 ///
-/// The CLI uses this to pick scheduler defaults suitable for a Linux boot
-/// (a bzImage needs seconds of guest time, not the flat-payload defaults).
+/// The x86 component class registers this as its boot classifier; callers
+/// use it to pick scheduler defaults suitable for a Linux boot (a bzImage
+/// needs seconds of guest time, not the flat-payload defaults).
 pub fn boot_boots_linux(ctx: &BootContext) -> bool {
     if ctx.asset(BootAssetKind::Firmware).is_some() {
         return true;

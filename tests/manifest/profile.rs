@@ -59,6 +59,8 @@ ai_done_marker = "AI_DONE"
 
 [perf]
 kpu = "k230"
+ai2d = "k230-ai2d"
+custom = "custom-report"
 "#,
     )
     .expect("profile");
@@ -71,7 +73,9 @@ kpu = "k230"
         profile.stop.media_init_marker.as_deref(),
         Some("as init process")
     );
-    assert_eq!(profile.perf.kpu.as_deref(), Some("k230"));
+    assert_eq!(profile.perf.label("kpu"), Some("k230"));
+    assert_eq!(profile.perf.label("ai2d"), Some("k230-ai2d"));
+    assert_eq!(profile.perf.label("custom"), Some("custom-report"));
 
     let expanded = Expander::new().expand(&manifest).expect("expand");
     let expanded_profile = expanded.profile.as_ref().expect("expanded profile");

@@ -79,6 +79,10 @@ pub trait MachineProvider: Send + Sync {
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
     /// 可选的 machine 预置 DTB 字节（与 manifest 模式共享同一机器配置）。
     fn boot_dtb(&self) -> Option<&'static [u8]> { None }
+    /// quick 模式是否按 manifest 准备/校验 DTB。
+    fn prepares_dtb(&self) -> bool { false }
+    /// 检查/打印处理后校验 quick 启动资产。
+    fn validate_quick_boot(&self, manifest: &Manifest) -> Result<(), String> { Ok(()) }
 }
 ```
 
@@ -127,7 +131,7 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/options.toml` + `build.rs` | CLI 选项、help、audience 的单一事实源 |
 | `entry/rhetsim-cli/src/cli/args.rs` | `ParsedArgs`；不解析 machine 语义 |
 | `entry/rhetsim-cli/src/main.rs` / `lib.rs` | argv → Request；`Inspect` 与 `execute` 分发；统一退出码 |
-| `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；machine 配置/DTB 选择与外部 DTB 校验 |
+| `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；DTB 准备/校验与 boot 资产检查由 provider 能力驱动，不在 CLI 里按 CPU 架构特判 |
 | `entry/rhetsim-cli/src/inspect.rs` | 只读检查动作渲染 |
 | `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |

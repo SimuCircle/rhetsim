@@ -7,6 +7,7 @@
 //! generic boot runtime interprets these fields without machine-specific code.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Machine-profile data selected by a layered machine.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -58,23 +59,22 @@ impl ProfileStopDesc {
     }
 }
 
-/// Report labels for a machine profile.
+/// Report labels for a machine profile, keyed by profile hook/report key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProfilePerfDesc {
-    /// KPU report label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kpu: Option<String>,
-    /// AI2D report label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ai2d: Option<String>,
-    /// Combined pipeline report label.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline: Option<String>,
+    /// Labels keyed by the component hook or composed report key
+    /// (`kpu`, `ai2d`, `pipeline`, ...).
+    #[serde(flatten)]
+    pub labels: BTreeMap<String, String>,
 }
 
 impl ProfilePerfDesc {
+    /// Label for one profile hook/report key, when the profile sets one.
+    pub fn label(&self, key: &str) -> Option<&str> {
+        self.labels.get(key).map(String::as_str)
+    }
+
     fn is_empty(&self) -> bool {
-        self.kpu.is_none() && self.ai2d.is_none() && self.pipeline.is_none()
+        self.labels.is_empty()
     }
 }

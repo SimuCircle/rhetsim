@@ -6,6 +6,7 @@ use crate::execution::{ExecutionBinding, ResolvedExecution};
 use crate::registry::DomainPath;
 use crate::regs::RegisterMap;
 use rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_core::boot::BootContext;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::mem::MemTarget;
@@ -330,6 +331,10 @@ pub struct ComponentClass {
     pub registers: Option<RegisterMap>,
     /// Component factory.
     pub factory: ComponentFactory,
+    /// Optional machine-core boot classifier: whether a loaded boot context
+    /// boots Linux. Machine-core classes register their architecture's
+    /// classification here so callers never depend on concrete CPU crates.
+    pub boots_linux: Option<fn(&BootContext) -> bool>,
     /// Composite child-domain and port declaration, if any.
     pub composite: Option<CompositeClassDesc>,
 }
@@ -355,6 +360,7 @@ impl ComponentClass {
             schema_raw: None,
             registers: None,
             factory: None,
+            boots_linux: None,
             composite: None,
         }
     }
@@ -444,6 +450,7 @@ pub struct ComponentClassBuilder {
     schema_raw: Option<String>,
     registers: Option<RegisterMap>,
     factory: Option<ComponentFactory>,
+    boots_linux: Option<fn(&BootContext) -> bool>,
     composite: Option<CompositeClassDesc>,
 }
 
@@ -537,6 +544,13 @@ impl ComponentClassBuilder {
 
     pub fn registers(mut self, registers: RegisterMap) -> Self {
         self.registers = Some(registers);
+        self
+    }
+
+    /// Register the machine-core classifier for Linux boots (firmware or
+    /// architecture kernel image).
+    pub fn boots_linux(mut self, classifier: fn(&BootContext) -> bool) -> Self {
+        self.boots_linux = Some(classifier);
         self
     }
 
@@ -699,6 +713,7 @@ impl ComponentClassBuilder {
             schema_json,
             registers: self.registers,
             factory,
+            boots_linux: self.boots_linux,
             composite: self.composite,
         })
     }

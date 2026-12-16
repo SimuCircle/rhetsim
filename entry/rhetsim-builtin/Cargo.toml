@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
-rhetsim-cpu-x86 = { path = "../../components/cpu/rhetsim-cpu-x86" }
+serde_json = { workspace = true }
+rhetsim-cpu-x86 = { path = "../../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
 rhetsim-io-uart = { workspace = true }
 rhetsim-mem-dram = { workspace = true }
 rhetsim-mem-sram = { workspace = true }

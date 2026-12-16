@@ -27,7 +27,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
 /// MMIO window: KPU configuration + FFT window (the AI2D has its own target).
@@ -425,6 +427,48 @@ impl Unit for Kpu {
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
         Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for Kpu {
+    fn profile_key(&self) -> &'static str {
+        "kpu"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "KPU"
+    }
+
+    fn model_name(&self) -> &'static str {
+        "functional"
+    }
+
+    fn jobs(&self) -> u64 {
+        Kpu::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "model=functional jobs={} failed_jobs=0 kpu_steps={} last_duration_ns=0",
+            Kpu::jobs(self),
+            self.kpu_steps()
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        false
+    }
+
+    fn write_report(&self, _request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        Err("the functional KPU model has no performance report".to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        None
     }
 }
 

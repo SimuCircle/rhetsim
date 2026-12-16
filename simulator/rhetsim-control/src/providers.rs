@@ -20,6 +20,7 @@ use std::sync::Arc;
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 const DEFAULT_X86_MEMORY: u64 = 64 * 1024 * 1024;
+const DEFAULT_X86_BZIMAGE_MEMORY: u64 = 512 * 1024 * 1024;
 
 /// One of the built-in RISC-V quick machines.
 #[derive(Clone, Copy)]
@@ -128,6 +129,20 @@ impl MachineProvider for RiscvQuickProvider {
     fn boot_dtb(&self) -> Option<&'static [u8]> {
         Some(self.dtb)
     }
+
+    fn prepares_dtb(&self) -> bool {
+        true
+    }
+
+    fn validate_quick_boot(&self, manifest: &Manifest) -> Result<(), String> {
+        if manifest.boot.firmware.is_none() {
+            return Err("quick mode requires -bios/-firmware".to_string());
+        }
+        if manifest.boot.kernel.is_none() {
+            return Err("quick mode requires -kernel".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// x86 KVM quick-mode provider.
@@ -147,8 +162,41 @@ impl MachineProvider for X86QuickProvider {
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
-        build_x86_manifest(overrides).map_err(OmniError::InvalidConfig)
+        let bzimage = x86_payload_is_bzimage(overrides)?;
+        build_x86_manifest(overrides, bzimage).map_err(OmniError::InvalidConfig)
     }
+}
+
+/// Whether the x86 payload bytes use the Linux bzImage boot-protocol header.
+/// The x86 BootProtocol remains the authority during asset loading; the
+/// provider only needs the classification to choose quick-manifest defaults.
+fn is_x86_bzimage(data: &[u8]) -> bool {
+    const HEADER_MAGIC_OFFSET: usize = 0x202;
+    const BOOT_FLAG_OFFSET: usize = 0x1fe;
+    data.len() > HEADER_MAGIC_OFFSET + 4
+        && data[BOOT_FLAG_OFFSET..BOOT_FLAG_OFFSET + 2] == [0x55, 0xaa]
+        && data[HEADER_MAGIC_OFFSET..HEADER_MAGIC_OFFSET + 4] == *b"HdrS"
+}
+
+fn x86_payload_path(overrides: &Overrides) -> Option<&std::path::Path> {
+    overrides
+        .x86
+        .as_ref()
+        .and_then(|x86| x86.payload.as_deref())
+        .or(overrides.kernel.as_deref())
+}
+
+fn x86_payload_is_bzimage(overrides: &Overrides) -> OmniResult<bool> {
+    let Some(path) = x86_payload_path(overrides) else {
+        return Ok(false);
+    };
+    let bytes = std::fs::read(path).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("read x86 payload '{}': {error}", path.display()),
+        )
+    })?;
+    Ok(is_x86_bzimage(&bytes))
 }
 
 /// Registry with all built-in quick providers.
@@ -515,7 +563,7 @@ fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
+fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manifest, String> {
     let x86 = overrides
         .x86
         .as_ref()
@@ -529,10 +577,11 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
     let mut manifest = load_layered_from_strs(X86_MACHINE, X86_BOARD, X86_SOC, None)
         .map_err(|error| format!("x86-kvm reference machine: {error}"))?;
     manifest.boot.route = Some(BootRoute::Platform);
-    let memory = x86
-        .memory_size
-        .or(overrides.memory)
-        .unwrap_or(DEFAULT_X86_MEMORY);
+    let memory = x86.memory_size.or(overrides.memory).unwrap_or(if bzimage {
+        DEFAULT_X86_BZIMAGE_MEMORY
+    } else {
+        DEFAULT_X86_MEMORY
+    });
     if memory == 0 {
         return Err("x86-kvm memory size must be greater than zero".to_string());
     }
@@ -552,16 +601,14 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
     if let Some(payload) = payload {
         manifest.boot.kernel = Some(path_text(payload));
     }
-    if let Some(mode) = &x86.mode {
-        manifest.boot.mode = Some(mode.clone());
-    }
-    if let Some(load_addr) = x86.load_addr {
+    if !bzimage {
+        let mode = x86.mode.clone().unwrap_or_else(|| "real16".to_string());
+        let load_addr = x86.load_addr.unwrap_or(0x1000);
+        let entry = x86.entry.unwrap_or(load_addr);
+        let stack = x86.stack.unwrap_or(0x8000);
+        manifest.boot.mode = Some(mode);
         manifest.boot.load_addr = Some(load_addr);
-    }
-    if let Some(entry) = x86.entry {
         manifest.boot.entry = Some(entry);
-    }
-    if let Some(stack) = x86.stack {
         manifest.boot.stack = Some(stack);
     }
     if let Some(cmdline) = x86.cmdline.as_ref().or(overrides.append.as_ref()) {
@@ -588,7 +635,11 @@ fn build_x86_manifest(overrides: &Overrides) -> Result<Manifest, String> {
             .expect("x86 CPU unit was found above");
         cpu.backend = BackendKind::Kvm;
         let config = config_object(cpu);
-        let harts = x86.vcpus.or(overrides.smp).unwrap_or(1);
+        let harts = if bzimage {
+            x86.vcpus.or(overrides.smp).unwrap_or(1)
+        } else {
+            x86.vcpus.unwrap_or(1)
+        };
         config.insert("harts".to_string(), json!(harts));
     }
 
@@ -927,7 +978,7 @@ mod tests {
             }),
             ..Overrides::default()
         };
-        let manifest = build_x86_manifest(&overrides).unwrap();
+        let manifest = build_x86_manifest(&overrides, false).unwrap();
         assert_eq!(manifest.name, "x86-kvm");
         assert_eq!(manifest.units.len(), 1);
         assert_eq!(manifest.boot.route, Some(BootRoute::Platform));
@@ -960,7 +1011,7 @@ mod tests {
             }),
             ..Overrides::default()
         };
-        let manifest = build_x86_manifest(&overrides).unwrap();
+        let manifest = build_x86_manifest(&overrides, false).unwrap();
         let units: Vec<_> = manifest
             .units
             .iter()
@@ -1035,7 +1086,7 @@ mod tests {
             }),
             ..Overrides::default()
         };
-        let manifest = build_x86_manifest(&overrides).unwrap();
+        let manifest = build_x86_manifest(&overrides, false).unwrap();
         let net = manifest
             .units
             .iter()
@@ -1058,7 +1109,7 @@ mod tests {
             }),
             ..Overrides::default()
         };
-        let manifest = build_x86_manifest(&overrides).unwrap();
+        let manifest = build_x86_manifest(&overrides, false).unwrap();
         let dpu = manifest
             .units
             .iter()
@@ -1101,7 +1152,102 @@ mod tests {
             x86: Some(X86Overrides::default()),
             ..Overrides::default()
         };
-        assert!(build_x86_manifest(&overrides).is_err());
+        assert!(build_x86_manifest(&overrides, false).is_err());
+    }
+
+    #[test]
+    fn x86_manifest_uses_bzimage_defaults_and_ignores_flat_fields() {
+        let overrides = Overrides {
+            smp: Some(2),
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                mode: Some("long64".to_string()),
+                load_addr: Some(0x2000),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides, true).unwrap();
+        assert_eq!(
+            manifest.boot.memory.map(|memory| memory.size),
+            Some(DEFAULT_X86_BZIMAGE_MEMORY)
+        );
+        assert!(manifest.boot.mode.is_none());
+        assert!(manifest.boot.load_addr.is_none());
+        assert!(manifest.boot.entry.is_none());
+        assert!(manifest.boot.stack.is_none());
+        let cpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-cpu-x86")
+            .expect("CPU unit");
+        assert_eq!(cpu.config["harts"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn x86_manifest_flat_uses_flat_defaults_and_one_vcpu() {
+        let overrides = Overrides {
+            smp: Some(4),
+            x86: Some(X86Overrides {
+                payload: Some("/tmp/hello.bin".into()),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = build_x86_manifest(&overrides, false).unwrap();
+        assert_eq!(
+            manifest.boot.memory.map(|memory| memory.size),
+            Some(DEFAULT_X86_MEMORY)
+        );
+        assert_eq!(manifest.boot.mode.as_deref(), Some("real16"));
+        assert_eq!(manifest.boot.load_addr, Some(0x1000));
+        assert_eq!(manifest.boot.entry, Some(0x1000));
+        assert_eq!(manifest.boot.stack, Some(0x8000));
+        let cpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-cpu-x86")
+            .expect("CPU unit");
+        assert_eq!(cpu.config["harts"].as_u64(), Some(1));
+    }
+
+    #[test]
+    fn x86_provider_classifies_bzimage_payload_and_reports_io_errors() {
+        let dir = std::env::temp_dir().join(format!("rhetsim-x86-provider-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let payload = dir.join("bzimage.bin");
+        let mut image = vec![0u8; 0x1000];
+        image[0x1fe..0x200].copy_from_slice(&[0x55, 0xaa]);
+        image[0x202..0x206].copy_from_slice(b"HdrS");
+        std::fs::write(&payload, image).expect("write bzImage header");
+
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some(payload),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let manifest = X86QuickProvider.build(&overrides).expect("manifest");
+        assert_eq!(
+            manifest.boot.memory.map(|memory| memory.size),
+            Some(DEFAULT_X86_BZIMAGE_MEMORY)
+        );
+
+        let missing = dir.join("missing.bin");
+        let overrides = Overrides {
+            x86: Some(X86Overrides {
+                payload: Some(missing),
+                ..X86Overrides::default()
+            }),
+            ..Overrides::default()
+        };
+        let error = X86QuickProvider
+            .build(&overrides)
+            .expect_err("missing payload accepted");
+        assert!(matches!(error, OmniError::Io(_)), "{error}");
+        assert!(error.to_string().contains("read x86 payload"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn quick_topology_matches_reference_machines() {

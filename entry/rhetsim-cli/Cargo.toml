@@ -35,7 +35,6 @@ rhetsim-cpu-profile = { workspace = true }
 rhetsim-runtime  = { workspace = true }
 rhetsim-cpu-arm  = { path = "../../components/cpu/rhetsim-cpu-arm" }
 rhetsim-cpu-riscv = { path = "../../components/cpu/rhetsim-cpu-riscv" }
-rhetsim-cpu-x86  = { path = "../../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
 rhetsim-virtio-console = { path = "../../components/char/rhetsim-virtio-console" }
 rhetsim-virtio       = { path = "../../components/virtio/rhetsim-virtio" }
 rhetsim-virtio-blk   = { path = "../../components/storage/rhetsim-virtio-blk" }
@@ -57,10 +56,6 @@ rhetsim-mem-sram   = { path = "../../components/memory/rhetsim-mem-sram" }
 rhetsim-mem-gddr   = { path = "../../components/memory/rhetsim-mem-gddr" }
 rhetsim-misc-sifive-test = { path = "../../components/misc/rhetsim-misc-sifive-test" }
 rhetsim-accel-gpgpu = { path = "../../components/accel/rhetsim-accel-gpgpu" }
-rhetsim-accel-kpu = { path = "../../components/accel/rhetsim-accel-kpu" }
-rhetsim-accel-ai2d = { path = "../../components/accel/rhetsim-accel-ai2d" }
-rhetsim-perf-kpu = { workspace = true }
-rhetsim-perf-ai2d = { workspace = true }
 serde_json         = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = "0.3"

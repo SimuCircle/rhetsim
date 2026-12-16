@@ -84,6 +84,10 @@ foundation/
   override 以后再加。
 - `rhetsim-cpu-profile` 不依赖其他 foundation crate；CPU 组件、
   `rhetsim-manifest`、`rhetsim-dtb` 都依赖它。
+- `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
+  报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
+  `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
+  驱动，不引用具体加速器/性能模型类型。
 - 插件三 crate 只依赖 foundation 契约；`rhetsim-plugin-host` 把加载的动态库
   转成 `ComponentClass`，`rhetsim-plugin` 是作者侧封装。
 

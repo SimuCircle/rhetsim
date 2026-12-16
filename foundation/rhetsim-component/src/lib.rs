@@ -53,6 +53,9 @@ pub use power::{DomainPowerState, PowerAction, PowerGrant};
 pub use registry::{DomainPath, ScopedUnitRegistry};
 pub use regs::{Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome};
 pub use rhetsim_core::boot::BootProtocol;
+pub use rhetsim_core::profile::{
+    CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook, ProfileReportRequest,
+};
 pub use scope::{ExecutionScope, ExecutionScopeState, ScopeId, ScopeOrigin};
 pub use trace::{Trace, TraceEvent, TraceSink};
 
@@ -86,6 +89,7 @@ pub mod prelude {
     pub use rhetsim_core::metrics::{
         MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
     };
+    pub use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
     pub use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 }
 

@@ -434,6 +434,11 @@ pub trait Unit: Send + Sync {
         None
     }
 
+    /// Optional profile summary/report hook for host-side profile tooling.
+    fn profile_hook(&self) -> Option<&dyn crate::profile::ProfileHook> {
+        None
+    }
+
     /// Poll a component that receives host-side data (for example a NIC).
     fn poll_host(&self) {}
 

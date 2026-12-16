@@ -23,6 +23,7 @@ pub mod memory_model;
 pub mod metrics;
 pub mod network;
 pub mod observability;
+pub mod profile;
 pub mod registry;
 pub mod security;
 pub mod snapshot;
@@ -51,6 +52,9 @@ pub mod prelude {
     pub use crate::observability::{
         ErrorInjection, ErrorInjector, ObservabilityDeclaration, ObservabilitySupport, Pmu,
         PmuEventDesc, Ras, RasEvent, RasSeverity, TestErrorInjector, TestPmu, TestRas,
+    };
+    pub use crate::profile::{
+        CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook,
     };
     pub use crate::registry::UnitRegistry;
     pub use crate::snapshot::UnitSnapshot;

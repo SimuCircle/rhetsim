@@ -108,6 +108,14 @@ impl ParsedArgs {
             .and_then(|(_, value)| value.clone())
     }
 
+    /// Every canonical option that took a value, in occurrence order.
+    pub fn valued(&self) -> Vec<(&'static str, String)> {
+        self.entries
+            .iter()
+            .filter_map(|(name, value)| value.clone().map(|value| (*name, value)))
+            .collect()
+    }
+
     /// Every value of a repeatable option, in order.
     pub fn str_all(&self, name: &str) -> Vec<String> {
         let Some(option) = def(name) else {

@@ -35,7 +35,7 @@ use rhetsim_component::ExecutionBinding;
 #[cfg(test)]
 use rhetsim_component::ScopeId;
 use rhetsim_core::backend::timing::TimingKind;
-use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
+use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::OmniResult;
@@ -176,25 +176,47 @@ fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
     !parsed.flag("--batch") && !parsed.flag("-nographic")
 }
 
-/// Whether the document's boot description boots Linux (firmware or bzImage).
+/// Whether the document's boot description boots Linux. Machine-core
+/// component classes register their own boot-image classifier; firmware
+/// assets are treated as Linux boots for the current platforms.
 #[cfg(target_arch = "x86_64")]
 fn document_boots_linux(document: &ManifestDocument, manifest_dir: &Path) -> bool {
-    document.boot().is_some_and(|boot| {
-        if boot
-            .firmware
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-        {
-            return true;
-        }
-        if boot.kernel.as_deref().is_none_or(|path| path.is_empty()) {
-            return false;
-        }
-        let Ok(ctx) = rhetsim_realizer::load_boot_context(boot, manifest_dir, 0) else {
-            return false;
-        };
-        rhetsim_cpu_x86::boot_boots_linux(&ctx)
-    })
+    let Some(boot) = document.boot() else {
+        return false;
+    };
+    if boot
+        .firmware
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+    {
+        return true;
+    }
+    if boot.kernel.as_deref().is_none_or(|path| path.is_empty()) {
+        return false;
+    }
+    let Ok(ctx) = rhetsim_realizer::load_boot_context(boot, manifest_dir, 0) else {
+        return false;
+    };
+    let Ok(component_catalog) = crate::composition::catalog::catalog() else {
+        return false;
+    };
+    let class_boots_linux = |kind: &str| {
+        component_catalog
+            .get(kind)
+            .and_then(|class| class.boots_linux)
+            .is_some_and(|classify| classify(&ctx))
+    };
+    match document {
+        ManifestDocument::Author(manifest) => manifest
+            .units
+            .iter()
+            .any(|unit| class_boots_linux(&unit.kind)),
+        ManifestDocument::Expanded(expanded) => expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| class_boots_linux(&unit.kind)),
+    }
 }
 
 /// Whether any unit in the document declares the KVM execution backend.
@@ -712,8 +734,14 @@ fn memory_override_size(parsed: &ParsedArgs) -> Result<Option<u64>, cli::CliErro
 }
 
 /// Shared timing adapter over a realized unit's `TimingModel` view.
-struct UnitTimingModel {
+pub(crate) struct UnitTimingModel {
     unit: Arc<Mutex<Box<dyn Unit>>>,
+}
+
+impl UnitTimingModel {
+    pub(crate) fn new(unit: Arc<Mutex<Box<dyn Unit>>>) -> Self {
+        Self { unit }
+    }
 }
 
 impl SharedTimingModel for UnitTimingModel {
@@ -753,203 +781,6 @@ impl SharedTimingModel for UnitTimingModel {
             .timing_model()
             .map(|model| model.take_events())
             .unwrap_or(0)
-    }
-}
-
-/// Metrics/timing view over a realized KPU unit.
-pub(crate) struct KpuUnit {
-    unit: Arc<Mutex<Box<dyn Unit>>>,
-    model_name: &'static str,
-}
-
-impl KpuUnit {
-    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>) -> Result<Self, String> {
-        let model_name = {
-            let mut guard = unit
-                .lock()
-                .map_err(|_| "unit registry mutex poisoned".to_string())?;
-            if guard.timing_model().is_some() {
-                "performance"
-            } else {
-                "functional"
-            }
-        };
-        Ok(Self { unit, model_name })
-    }
-
-    fn metrics(&self) -> Vec<rhetsim_core::metrics::MetricSample> {
-        let guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Vec::new(),
-        };
-        guard
-            .metrics_source()
-            .map(|source| source.sample_metrics())
-            .unwrap_or_default()
-    }
-
-    fn metric(&self, name: &str) -> u64 {
-        rhetsim_core::metrics::sample(&self.metrics(), name).unwrap_or(0)
-    }
-
-    pub(crate) fn jobs(&self) -> u64 {
-        self.metric("jobs")
-    }
-
-    pub(crate) fn failed_jobs(&self) -> u64 {
-        self.metric("failed_jobs")
-    }
-
-    pub(crate) fn kpu_steps(&self) -> u64 {
-        self.metric("kpu_steps")
-    }
-
-    pub(crate) fn model_name(&self) -> &'static str {
-        self.model_name
-    }
-
-    pub(crate) fn add_timing(&self, timing: &TimingCoordinator) -> OmniResult<()> {
-        if self.model_name == "functional" {
-            return Ok(());
-        }
-        let (id, kind) = {
-            let guard = self.unit.lock().map_err(|_| {
-                rhetsim_core::error::OmniError::Internal("unit lock poisoned".into())
-            })?;
-            (guard.id().clone(), guard.kind())
-        };
-        timing.add_model(
-            id,
-            kind,
-            Arc::new(UnitTimingModel {
-                unit: Arc::clone(&self.unit),
-            }) as Arc<dyn SharedTimingModel>,
-        )
-    }
-
-    fn pending(&self) -> bool {
-        let mut guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return false,
-        };
-        guard
-            .timing_model()
-            .and_then(|model| model.next_event_ns())
-            .is_some()
-    }
-
-    pub(crate) fn snapshot(&self) -> Option<rhetsim_perf_kpu::PerfSnapshot> {
-        if self.model_name == "functional" {
-            return None;
-        }
-        let mut snapshot = rhetsim_perf_kpu::PerfSnapshot::from_metric_samples(&self.metrics())?;
-        snapshot.pending = self.pending();
-        Some(snapshot)
-    }
-}
-
-/// Metrics/timing view over a realized AI2D unit.
-pub(crate) struct Ai2dUnit {
-    unit: Arc<Mutex<Box<dyn Unit>>>,
-    model_name: &'static str,
-}
-
-impl Ai2dUnit {
-    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>) -> Result<Self, String> {
-        let model_name = {
-            let mut guard = unit
-                .lock()
-                .map_err(|_| "unit registry mutex poisoned".to_string())?;
-            if guard.timing_model().is_some() {
-                "performance"
-            } else {
-                "functional"
-            }
-        };
-        Ok(Self { unit, model_name })
-    }
-
-    fn metrics(&self) -> Vec<rhetsim_core::metrics::MetricSample> {
-        let guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Vec::new(),
-        };
-        guard
-            .metrics_source()
-            .map(|source| source.sample_metrics())
-            .unwrap_or_default()
-    }
-
-    fn metric(&self, name: &str) -> u64 {
-        rhetsim_core::metrics::sample(&self.metrics(), name).unwrap_or(0)
-    }
-
-    pub(crate) fn jobs(&self) -> u64 {
-        self.metric("jobs")
-    }
-
-    pub(crate) fn failed_jobs(&self) -> u64 {
-        self.metric("failed_jobs")
-    }
-
-    fn work(&self) -> rhetsim_accel_ai2d::Ai2dWork {
-        rhetsim_accel_ai2d::Ai2dWork {
-            jobs: self.metric("jobs"),
-            output_pixels: self.metric("output_pixels"),
-            pad_pixels: self.metric("pad_pixels"),
-            taps: self.metric("taps"),
-            src_bytes: self.metric("src_bytes"),
-            dst_bytes: self.metric("dst_bytes"),
-            dma_reads: self.metric("dma_reads"),
-            dma_writes: self.metric("dma_writes"),
-        }
-    }
-
-    pub(crate) fn model_name(&self) -> &'static str {
-        self.model_name
-    }
-
-    pub(crate) fn add_timing(&self, timing: &TimingCoordinator) -> OmniResult<()> {
-        if self.model_name == "functional" {
-            return Ok(());
-        }
-        let (id, kind) = {
-            let guard = self.unit.lock().map_err(|_| {
-                rhetsim_core::error::OmniError::Internal("unit lock poisoned".into())
-            })?;
-            (guard.id().clone(), guard.kind())
-        };
-        timing.add_model(
-            id,
-            kind,
-            Arc::new(UnitTimingModel {
-                unit: Arc::clone(&self.unit),
-            }) as Arc<dyn SharedTimingModel>,
-        )
-    }
-
-    fn pending(&self) -> bool {
-        let mut guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return false,
-        };
-        guard
-            .timing_model()
-            .and_then(|model| model.next_event_ns())
-            .is_some()
-    }
-
-    pub(crate) fn snapshot(&self) -> Option<rhetsim_perf_ai2d::PerfSnapshot> {
-        if self.model_name == "functional" {
-            return None;
-        }
-        let mut snapshot = rhetsim_perf_ai2d::PerfSnapshot::from_metric_samples(&self.metrics())?;
-        snapshot.pending = self.pending();
-        Some(snapshot)
-    }
-
-    pub(crate) fn last_duration_ns(&self) -> u64 {
-        self.metric("last_duration_ns")
     }
 }
 

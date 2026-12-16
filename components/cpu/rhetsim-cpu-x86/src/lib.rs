@@ -3,8 +3,6 @@
 /// Default Linux command line for a bzImage boot.
 pub const DEFAULT_BZIMAGE_CMDLINE: &str =
     "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr";
-/// Default guest memory for a bzImage boot.
-pub const DEFAULT_BZIMAGE_MEMORY: u64 = 512 * 1024 * 1024;
 /// I/O port used by test payloads to request a clean exit.
 pub const DEBUG_EXIT_PORT: u16 = 0xf4;
 
@@ -50,6 +48,7 @@ pub fn x86_class(
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
         .unit_factory(manifest::create)
+        .boots_linux(manifest::boot_boots_linux)
         .build()
 }
 
