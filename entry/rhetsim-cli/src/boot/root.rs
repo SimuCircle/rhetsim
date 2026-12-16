@@ -29,7 +29,7 @@ pub(crate) struct RootPlatform {
     pub(crate) child_machines: Vec<Option<ChildMachine>>,
     pub(crate) poll_units: Vec<Arc<Mutex<Box<dyn Unit>>>>,
     pub(crate) slot_service: Option<BootSlotService>,
-    pub(crate) timing: TimingCoordinator,
+    pub(crate) timing: Arc<TimingCoordinator>,
     pub(crate) kpu_unit: Option<KpuUnit>,
     pub(crate) kpu_config: serde_json::Value,
     pub(crate) ai2d_unit: Option<Ai2dUnit>,
@@ -305,7 +305,7 @@ pub(crate) fn prepare_root_platform<'a>(
             ai2d_unit = Some(unit);
         }
     }
-    let timing = TimingCoordinator::new("boot-timing");
+    let timing = Arc::new(TimingCoordinator::new("boot-timing"));
     if let Some(kpu) = &kpu_unit {
         kpu.add_timing(&timing).map_err(|error| {
             cli::CliError::runtime(format!("cannot register KPU timing: {error}"))

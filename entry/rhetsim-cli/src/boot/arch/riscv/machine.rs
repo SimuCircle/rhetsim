@@ -33,7 +33,7 @@ pub(crate) struct RootMachine {
     pub(crate) child_machines: Vec<Option<ChildMachine>>,
     pub(crate) poll_units: Vec<Arc<Mutex<Box<dyn Unit>>>>,
     pub(crate) slot_service: Option<BootSlotService>,
-    pub(crate) timing: TimingCoordinator,
+    pub(crate) timing: Arc<TimingCoordinator>,
     pub(crate) kpu_unit: Option<KpuUnit>,
     pub(crate) kpu_config: serde_json::Value,
     pub(crate) ai2d_unit: Option<Ai2dUnit>,

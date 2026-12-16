@@ -10,4 +10,4 @@ pub use mttcg::{
     run_mttcg_boot, MttcgClock, MttcgConfig, MttcgHart, MttcgMode, MttcgPlatform, MttcgStats,
     MttcgTuning, DEFAULT_SLICE,
 };
-pub use scheduler::{Scheduler, SchedulerState, SchedulerStats};
+pub use scheduler::{FreeRunningScope, Scheduler, SchedulerState, SchedulerStats};

@@ -105,6 +105,8 @@ pub struct FreeRunningScope {
     pub device_next_event: Option<Box<dyn Fn() -> Option<u64>>>,
     /// Optional timeline handle for MTTCG events.
     pub timeline: Option<rhetsim_core::time::TimelineHandle>,
+    /// Stats of the most recent engine run, if any.
+    pub last_stats: Option<crate::mttcg::MttcgStats>,
 }
 
 pub struct Scheduler {
@@ -145,6 +147,12 @@ impl Scheduler {
     /// Whether the scope is driven by the MTTCG engine.
     pub fn is_free_running(&self, scope: u32) -> bool {
         self.free_running.contains_key(&scope)
+    }
+
+    /// Remove and return a free-running scope spec (harts, console sinks and
+    /// stats) so the composition root can recover concrete harts after a run.
+    pub fn take_free_running(&mut self, scope: u32) -> Option<FreeRunningScope> {
+        self.free_running.remove(&scope)
     }
 
     /// Register a scope in the `Created` state.
@@ -338,7 +346,8 @@ impl Scheduler {
                 spec.timeline.clone(),
             );
             spec.harts = restored;
-            result.map_err(OmniError::Internal)?;
+            let stats = result.map_err(OmniError::Internal)?;
+            spec.last_stats = Some(stats);
         }
 
         for scoped in &self.units {

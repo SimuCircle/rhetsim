@@ -5,6 +5,7 @@ use crate::boot::arch::riscv::machine::RootMachine;
 use crate::boot::console::ConsoleState;
 use crate::*;
 use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
+use rhetsim_cpu_riscv::RiscvCpu;
 
 /// Execution totals for one boot.
 pub(crate) struct BootRun {
@@ -92,7 +93,7 @@ pub(crate) fn run_boot(
         mttcg_mode,
         ..
     } = machine;
-    let timing: &TimingCoordinator = timing;
+    let timing: &Arc<TimingCoordinator> = timing;
     let mode = *mttcg_mode;
 
     if !interactive {
@@ -107,55 +108,112 @@ pub(crate) fn run_boot(
     let mut boot_idle_ticks = 0u64;
 
     if mttcg_active {
-        let mut boot_output = Vec::new();
-        let poll_net = || {
-            for unit in poll_units.iter() {
-                if let Ok(guard) = unit.lock() {
-                    guard.poll_host();
-                }
-            }
-        };
-        let poll_io: Option<&dyn Fn()> = if poll_units.is_empty() {
+        // The scheduler's free-running scope needs 'static hooks: capture
+        // owned handles for the device/input polls.
+        let poll_units_owned: Vec<Arc<Mutex<Box<dyn Unit>>>> = poll_units.to_vec();
+        let poll_io: Option<Box<dyn Fn()>> = if poll_units_owned.is_empty() {
             None
         } else {
-            Some(&poll_net)
+            let units = poll_units_owned.clone();
+            Some(Box::new(move || {
+                for unit in &units {
+                    if let Ok(guard) = unit.lock() {
+                        guard.poll_host();
+                    }
+                }
+            }))
         };
-        let device_error = std::cell::RefCell::new(None);
-        let device_poll = || {
-            if let Err(error) = advance_devices(timing, clint.mtime()) {
-                let mut slot = device_error.borrow_mut();
+        let device_error = Arc::new(Mutex::new(None));
+        let device_timing = Arc::clone(timing);
+        let device_clint = Arc::clone(&*clint);
+        let device_error_slot = Arc::clone(&device_error);
+        let device_poll = move || {
+            if let Err(error) = advance_devices(&device_timing, device_clint.mtime()) {
+                let mut slot = device_error_slot.lock().expect("device error slot");
                 if slot.is_none() {
                     *slot = Some(error);
                 }
             }
         };
-        let device_next = || next_device_tick(timing);
-        let stats = match mttcg::run_mttcg_boot(
+        let device_timing_next = Arc::clone(timing);
+        let device_next = move || next_device_tick(&device_timing_next);
+        // The root machine runs as a free-running MTTCG scope on the generic
+        // scheduler: the engine consumes the step budget (or runs until the
+        // guest stops), and the scheduler hands the concrete harts back
+        // through the scope spec.
+        let (harts, platform) = mttcg::prepare_harts_and_platform(
             cpus,
             Arc::clone(&*clint),
             Arc::clone(&*plic),
             Arc::clone(&*uart),
-            Arc::clone(&*boot_stop),
-            max_steps,
-            interactive,
-            mttcg,
-            mode,
-            console_out,
-            &mut boot_output,
-            poll_io,
-            Some(&device_poll),
-            Some(&device_next),
-            timeline_output.map(|output| Arc::clone(&output.handle)),
-        ) {
-            Ok(stats) => stats,
-            Err(err) => {
-                return Err(cli::CliError::runtime(format!("MTTCG failed: {err}")));
-            }
-        };
-        if let Some(error) = device_error.into_inner() {
+        );
+        let mut scheduler = rhetsim_runtime::Scheduler::new(1_000_000);
+        scheduler.attach_free_running(
+            0,
+            rhetsim_runtime::FreeRunningScope {
+                harts,
+                platform,
+                config: rhetsim_runtime::MttcgConfig {
+                    enabled: mttcg.enabled,
+                    mode: mttcg.mode,
+                    clock: mttcg.clock,
+                    slice: mttcg.slice,
+                },
+                mode,
+                tuning: rhetsim_runtime::mttcg::MttcgTuning {
+                    timebase_hz: TIMEBASE_HZ,
+                    idle_slice_ticks: IDLE_SLICE_TICKS,
+                    idle_batch_jump: IDLE_BATCH_JUMP,
+                    idle_horizon_ticks: IDLE_HORIZON_TICKS,
+                    idle_batch_rounds: IDLE_BATCH_ROUNDS,
+                    init_marker: INIT_OK_MARKER.to_vec(),
+                    early_stop_on_init: true,
+                },
+                stop: Arc::clone(&*boot_stop),
+                max_steps,
+                interactive,
+                console_out: console_out.take(),
+                all_output: Vec::new(),
+                poll_io,
+                device_poll: Some(Box::new(device_poll)),
+                device_next_event: Some(Box::new(device_next)),
+                timeline: timeline_output.map(|output| Arc::clone(&output.handle)),
+                last_stats: None,
+            },
+        );
+        scheduler
+            .start_scope(0)
+            .map_err(|error| cli::CliError::runtime(format!("MTTCG failed: {error}")))?;
+        scheduler
+            .run_default(1_000_000)
+            .map_err(|error| cli::CliError::runtime(format!("MTTCG failed: {error}")))?;
+        let spec = scheduler
+            .take_free_running(0)
+            .expect("free-running scope attached above");
+        *console_out = spec.console_out;
+        all_output.extend_from_slice(&spec.all_output);
+        let restored: Vec<RiscvCpu> = spec
+            .harts
+            .into_iter()
+            .map(|hart| {
+                let boxed = hart.into_any();
+                let downcast = boxed
+                    .downcast::<mttcg::RiscvMttcgHart>()
+                    .expect("scheduler returned a non-RISC-V hart");
+                downcast.cpu
+            })
+            .collect();
+        *cpus = restored;
+        let stats = spec
+            .last_stats
+            .ok_or_else(|| cli::CliError::runtime("MTTCG engine produced no stats"))?;
+        if let Some(error) = Arc::try_unwrap(device_error)
+            .ok()
+            .and_then(|mutex| mutex.into_inner().ok())
+            .flatten()
+        {
             return Err(error);
         }
-        all_output.extend_from_slice(&boot_output);
         boot_steps = stats.steps;
         boot_idle_ticks = stats.idle_ticks;
     } else {

@@ -5,27 +5,20 @@
 //! CLINT/PLIC/UART to [`MttcgPlatform`].
 
 use crate::cli::args::ParsedArgs;
-use crate::{
-    IDLE_BATCH_JUMP, IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER,
-    TIMEBASE_HZ,
-};
+
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::host::ConsoleIo;
-use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::wake::WakeHook;
 use rhetsim_cpu_riscv::{csr, AtomicMonitor, RiscvCpu};
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
-use rhetsim_runtime::mttcg::{run_mttcg_boot as run_engine, MttcgTuning};
+
 use std::env;
-use std::io::Write as IoWrite;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-pub(crate) use rhetsim_runtime::mttcg::{
-    MttcgClock, MttcgConfig, MttcgMode, MttcgStats, DEFAULT_SLICE,
-};
+pub(crate) use rhetsim_runtime::mttcg::{MttcgClock, MttcgConfig, MttcgMode, DEFAULT_SLICE};
 
 /// Parse the MTTCG CLI/environment knobs into runtime configuration.
 pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, String> {
@@ -81,8 +74,8 @@ pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, Strin
 }
 
 /// One `RiscvCpu` and the timer view its worker needs.
-struct RiscvMttcgHart {
-    cpu: RiscvCpu,
+pub(crate) struct RiscvMttcgHart {
+    pub(crate) cpu: RiscvCpu,
     clint: Arc<Clint>,
     hart: usize,
     monitor: Arc<AtomicMonitor>,
@@ -187,25 +180,14 @@ impl MttcgPlatform for CliMttcgPlatform {
     }
 }
 
-/// Run the runtime MTTCG engine over the CLI's RISC-V hart/device set.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_mttcg_boot(
+/// Build the boxed harts and the shared device platform for one RISC-V
+/// machine, for the engine or the scheduler's free-running scope.
+pub(crate) fn prepare_harts_and_platform(
     cpus: &mut Vec<RiscvCpu>,
     clint: Arc<Clint>,
     plic: Arc<Plic>,
     uart: Arc<dyn ConsoleIo>,
-    stop: Arc<AtomicBool>,
-    max_steps: u64,
-    interactive: bool,
-    config: &MttcgConfig,
-    mode: MttcgMode,
-    console_out: &mut Option<Box<dyn IoWrite>>,
-    all_output: &mut Vec<u8>,
-    poll_io: Option<&dyn Fn()>,
-    device_poll: Option<&dyn Fn()>,
-    device_next_event: Option<&dyn Fn() -> Option<u64>>,
-    timeline: Option<TimelineHandle>,
-) -> Result<MttcgStats, String> {
+) -> (Vec<Box<dyn MttcgHart>>, Arc<dyn MttcgPlatform>) {
     let platform: Arc<dyn MttcgPlatform> = Arc::new(CliMttcgPlatform {
         num_harts: cpus.len(),
         clint: clint.clone(),
@@ -225,40 +207,5 @@ pub(crate) fn run_mttcg_boot(
             }) as Box<dyn MttcgHart>
         })
         .collect();
-    let tuning = MttcgTuning {
-        timebase_hz: TIMEBASE_HZ,
-        idle_slice_ticks: IDLE_SLICE_TICKS,
-        idle_batch_jump: IDLE_BATCH_JUMP,
-        idle_horizon_ticks: IDLE_HORIZON_TICKS,
-        idle_batch_rounds: IDLE_BATCH_ROUNDS,
-        init_marker: INIT_OK_MARKER.to_vec(),
-        early_stop_on_init: true,
-    };
-    let (restored, result) = run_engine(
-        harts,
-        platform,
-        stop,
-        max_steps,
-        interactive,
-        config,
-        mode,
-        &tuning,
-        console_out,
-        all_output,
-        poll_io,
-        device_poll,
-        device_next_event,
-        timeline,
-    );
-    *cpus = restored
-        .into_iter()
-        .map(|hart| {
-            let boxed = hart.into_any();
-            let downcast = boxed
-                .downcast::<RiscvMttcgHart>()
-                .expect("engine returned a non-RISC-V hart");
-            downcast.cpu
-        })
-        .collect();
-    result
+    (harts, platform)
 }
