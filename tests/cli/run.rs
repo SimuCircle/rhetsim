@@ -181,7 +181,7 @@ fn run_rejects_invalid_time_budgets_as_usage() {
         ),
         (
             &["--boot-timeout", "1"][..],
-            "--boot-timeout applies only to x86 KVM platform runs",
+            "--boot-timeout applies only to KVM platform runs",
         ),
     ] {
         let mut args = vec!["run", scenario.to_str().unwrap(), "--batch"];

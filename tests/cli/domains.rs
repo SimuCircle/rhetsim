@@ -708,7 +708,7 @@ fn active_child_boot_reaches_asset_loading() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(!stderr.contains("not implemented until F1.9.2"), "{stderr}");
-    assert!(stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(stderr.contains("read firmware asset"), "{stderr}");
 }
 
 #[test]
@@ -760,7 +760,7 @@ fn active_child_without_boot_reports_policy_before_assets() {
             && stderr.contains("requires a local execution scope"),
         "{stderr}"
     );
-    assert!(!stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(!stderr.contains("read firmware asset"), "{stderr}");
 }
 
 #[test]
@@ -774,7 +774,7 @@ fn passive_child_boot_reaches_asset_loading() {
         !stderr.contains("Passive but contains executable unit"),
         "{stderr}"
     );
-    assert!(stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(stderr.contains("read firmware asset"), "{stderr}");
 }
 
 #[test]
@@ -787,7 +787,7 @@ fn passive_child_with_executable_unit_fails_before_assets() {
         stderr.contains("is Passive but contains executable unit"),
         "{stderr}"
     );
-    assert!(!stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(!stderr.contains("read firmware asset"), "{stderr}");
 }
 
 #[test]
@@ -851,7 +851,7 @@ fn single_domain_boot_preflights_required_units_before_assets() {
         stderr.contains("boot requires a rhetsim-mem-dram unit"),
         "{stderr}"
     );
-    assert!(!stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(!stderr.contains("read firmware asset"), "{stderr}");
 }
 
 #[test]
@@ -864,9 +864,9 @@ fn single_domain_boot_reaches_asset_loading_after_preflight() {
         !stderr.contains("boot requires a rhetsim-mem-dram unit"),
         "{stderr}"
     );
-    assert!(stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(stderr.contains("read firmware asset"), "{stderr}");
     assert!(
-        stderr.contains("rhetsim-cli: error: Failed to read firmware"),
+        stderr.contains("rhetsim-cli: error: invalid config: read firmware asset"),
         "{stderr}"
     );
 }
@@ -1046,7 +1046,7 @@ fn boot_wires_boundaries_before_assets() {
         "{stderr}"
     );
     assert!(stderr.contains("Power: 1 grants, 1 always_on"), "{stderr}");
-    assert!(stderr.contains("Failed to read firmware"), "{stderr}");
+    assert!(stderr.contains("read firmware asset"), "{stderr}");
     assert!(
         !stderr.contains("boundaries require the generic platform path"),
         "{stderr}"

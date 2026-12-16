@@ -331,7 +331,7 @@ fn runtime_failure_writes_failed_report_usage_does_not_and_report_errors_exit_1(
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let text = stderr(&output);
     assert!(
-        text.contains("rhetsim-test: error: Failed to read firmware"),
+        text.contains("rhetsim-test: error: invalid config: read firmware asset"),
         "{text}"
     );
     let payload: serde_json::Value = serde_json::from_str(
