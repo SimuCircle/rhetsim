@@ -388,6 +388,12 @@ pub trait Unit: Send + Sync {
     fn as_boot_protocol(&mut self) -> Option<&mut dyn crate::boot::BootProtocol> {
         None
     }
+
+    /// Optional per-hart interrupt/timer provider (interrupt controllers and
+    /// timers), so machine cores can self-wire their hart lines at realize.
+    fn as_hart_irq_provider(&self) -> Option<Arc<dyn crate::irq::HartIrqProvider>> {
+        None
+    }
     /// 以事务引擎视图访问此 Unit
     fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
         None

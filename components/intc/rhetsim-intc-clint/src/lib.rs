@@ -14,7 +14,7 @@
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{IrqLineSource, IrqSink};
+use rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
@@ -786,6 +786,50 @@ impl Unit for ClintUnit {
 
     fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn as_hart_irq_provider(&self) -> Option<Arc<dyn HartIrqProvider>> {
+        Some(Arc::new(ClintProvider {
+            clint: Arc::clone(&self.inner),
+        }))
+    }
+}
+
+/// Per-hart timer/software lines and the shared time source backed by one
+/// CLINT, exposed through the foundation contract.
+struct ClintProvider {
+    clint: Arc<Clint>,
+}
+
+impl HartIrqProvider for ClintProvider {
+    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>> {
+        let hart = hart as usize;
+        match line {
+            HartIrqLine::Timer => Some(Arc::new(ClintLine::new(
+                Arc::clone(&self.clint),
+                hart,
+                true,
+            ))),
+            HartIrqLine::Soft => Some(Arc::new(ClintLine::new(
+                Arc::clone(&self.clint),
+                hart,
+                false,
+            ))),
+            HartIrqLine::SupervisorSoft => Some(Arc::new(ClintLine::new_supervisor_soft(
+                Arc::clone(&self.clint),
+                hart,
+            ))),
+            HartIrqLine::SupervisorTimer => Some(Arc::new(ClintLine::new_supervisor_timer(
+                Arc::clone(&self.clint),
+                hart,
+            ))),
+            HartIrqLine::External | HartIrqLine::SupervisorExternal => None,
+        }
+    }
+
+    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
+        let clint = Arc::clone(&self.clint);
+        Some(Arc::new(move || clint.mtime()))
     }
 }
 

@@ -106,3 +106,33 @@ pub trait MsiSender: Send + Sync {
         Ok(())
     }
 }
+
+/// Named per-hart interrupt lines a machine core expects from the domain's
+/// interrupt controller and timer device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HartIrqLine {
+    /// Machine timer interrupt.
+    Timer,
+    /// Machine software interrupt.
+    Soft,
+    /// Machine external interrupt.
+    External,
+    /// Supervisor software interrupt.
+    SupervisorSoft,
+    /// Supervisor timer interrupt.
+    SupervisorTimer,
+    /// Supervisor external interrupt.
+    SupervisorExternal,
+}
+
+/// Exposed by interrupt controllers and timers so machine cores can wire
+/// their per-hart lines during realize without depending on the concrete
+/// device implementation.
+pub trait HartIrqProvider: Send + Sync {
+    /// The per-hart interrupt line of `hart` for `line`, if the provider
+    /// implements it.
+    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>>;
+
+    /// The shared time source, if the provider also owns the platform timer.
+    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>>;
+}

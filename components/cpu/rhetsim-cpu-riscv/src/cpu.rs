@@ -15,6 +15,7 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqLineSource;
+use rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
 use rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
@@ -5546,6 +5547,60 @@ impl Drop for RiscvCpu {
     }
 }
 
+impl RiscvCpu {
+    /// Wire the per-hart interrupt lines and the shared time source from the
+    /// domain's timer/interrupt controllers through the foundation contract.
+    /// Wire the per-hart interrupt lines and the shared time source from the
+    /// domain's timer/interrupt controllers through the foundation contract.
+    ///
+    /// The unit being realized is skipped: the realizer already holds its
+    /// registry lock while calling `realize`, and `Mutex` is not reentrant.
+    fn wire_hart_providers(&mut self, ctx: &RealizeCtx<'_>, hart: u32) {
+        let own = ctx.registry.get(self.id());
+        let providers: Vec<Arc<dyn HartIrqProvider>> = ctx
+            .registry
+            .all_units()
+            .into_iter()
+            .filter(|unit| {
+                own.as_ref()
+                    .is_none_or(|own_arc| !Arc::ptr_eq(own_arc, unit))
+            })
+            .filter_map(|unit| {
+                unit.lock()
+                    .ok()
+                    .and_then(|guard| guard.as_hart_irq_provider())
+            })
+            .collect();
+
+        let line = |providers: &[Arc<dyn HartIrqProvider>], kind: HartIrqLine| {
+            providers
+                .iter()
+                .find_map(|provider| provider.hart_irq_line(hart, kind))
+        };
+        if let Some(source) = line(&providers, HartIrqLine::Timer) {
+            self.set_irq_line(RiscvIrqLine::MTimer, source);
+        }
+        if let Some(source) = line(&providers, HartIrqLine::Soft) {
+            self.set_irq_line(RiscvIrqLine::MSoft, source);
+        }
+        if let Some(source) = line(&providers, HartIrqLine::External) {
+            self.set_irq_line(RiscvIrqLine::MExt, source);
+        }
+        if let Some(source) = line(&providers, HartIrqLine::SupervisorSoft) {
+            self.set_irq_line(RiscvIrqLine::SSoft, source);
+        }
+        if let Some(source) = line(&providers, HartIrqLine::SupervisorTimer) {
+            self.set_irq_line(RiscvIrqLine::STimer, source);
+        }
+        if let Some(source) = line(&providers, HartIrqLine::SupervisorExternal) {
+            self.set_irq_line(RiscvIrqLine::SExt, source);
+        }
+        if let Some(source) = providers.iter().find_map(|provider| provider.time_source()) {
+            self.set_time_source(source);
+        }
+    }
+}
+
 impl BootProtocol for RiscvCpu {
     /// A RISC-V domain boots bare-metal firmware, optionally with a kernel
     /// image the firmware (OpenSBI) loads and a device tree blob. Validate
@@ -5602,6 +5657,7 @@ impl Unit for RiscvCpu {
         if let Some(hart) = ctx.hart_id {
             self.set_hartid(hart as u64);
             self.set_initiator(hart);
+            self.wire_hart_providers(ctx, hart);
         }
         Ok(())
     }

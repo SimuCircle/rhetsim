@@ -41,10 +41,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::unit::Unit;
-use rhetsim_cpu_riscv::{csr, RiscvIrqLine};
+use rhetsim_cpu_riscv::csr;
 use rhetsim_fdt::{Fdt, Node, Property};
-use rhetsim_intc_clint::{Clint, ClintLine};
-use rhetsim_intc_plic::PlicContextLine;
+use rhetsim_intc_clint::Clint;
 use rhetsim_manifest::manifest::Manifest;
 use rhetsim_manifest::{
     Boundary, BoundaryState, DomainView, ExpandedUnit, FidelityRequest, ManifestDocument,

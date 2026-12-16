@@ -94,7 +94,7 @@ pub(crate) fn assemble_machine<'a>(
     // hart ids. CPUs were constructed by the RISC-V ComponentClass.
     let cpu_descs: Vec<_> = view.units_of_kind("rhetsim-cpu-riscv").collect();
     let mut cpus: Vec<rhetsim_cpu_riscv::RiscvCpu> = Vec::with_capacity(num_harts);
-    for (hart, desc) in cpu_descs.iter().enumerate() {
+    for desc in cpu_descs.iter() {
         let mut cpu = {
             let unit = root
                 .units
@@ -113,35 +113,11 @@ pub(crate) fn assemble_machine<'a>(
             })?;
             *boxed
         };
-        let time_clint = clint.clone();
-        cpu.set_time_source(Arc::new(move || time_clint.mtime()));
+        // Per-hart interrupt lines and the time source are wired by the CPU
+        // during realize through the HartIrqProvider contract.
         if local_core_view {
             cpu.set_hartid(0);
         }
-        cpu.set_irq_line(
-            RiscvIrqLine::MTimer,
-            Arc::new(ClintLine::new(clint.clone(), hart, true)),
-        );
-        cpu.set_irq_line(
-            RiscvIrqLine::MSoft,
-            Arc::new(ClintLine::new(clint.clone(), hart, false)),
-        );
-        cpu.set_irq_line(
-            RiscvIrqLine::MExt,
-            Arc::new(PlicContextLine::new(plic.clone(), hart * 2)),
-        );
-        cpu.set_irq_line(
-            RiscvIrqLine::SExt,
-            Arc::new(PlicContextLine::new(plic.clone(), hart * 2 + 1)),
-        );
-        cpu.set_irq_line(
-            RiscvIrqLine::SSoft,
-            Arc::new(ClintLine::new_supervisor_soft(clint.clone(), hart)),
-        );
-        cpu.set_irq_line(
-            RiscvIrqLine::STimer,
-            Arc::new(ClintLine::new_supervisor_timer(clint.clone(), hart)),
-        );
         cpus.push(cpu);
     }
 

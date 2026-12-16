@@ -16,7 +16,7 @@ use rhetsim_component::class::{
 use rhetsim_component::regs::{Access, RegSpec, RegisterArray, RegisterMap};
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::{IrqLineSource, IrqSink};
+use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
 use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::rhetsim_core::wake::WakeHook;
@@ -652,6 +652,39 @@ impl Unit for PlicUnit {
 
     fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn as_hart_irq_provider(&self) -> Option<Arc<dyn HartIrqProvider>> {
+        Some(Arc::new(PlicProvider {
+            plic: Arc::clone(&self.inner),
+        }))
+    }
+}
+
+/// Per-hart external lines backed by one PLIC (context 2*hart/2*hart+1),
+/// exposed through the foundation contract.
+struct PlicProvider {
+    plic: Arc<Plic>,
+}
+
+impl HartIrqProvider for PlicProvider {
+    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>> {
+        let hart = hart as usize;
+        match line {
+            HartIrqLine::External => Some(Arc::new(PlicContextLine::new(
+                Arc::clone(&self.plic),
+                hart * 2,
+            ))),
+            HartIrqLine::SupervisorExternal => Some(Arc::new(PlicContextLine::new(
+                Arc::clone(&self.plic),
+                hart * 2 + 1,
+            ))),
+            _ => None,
+        }
+    }
+
+    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
+        None
     }
 }
 
