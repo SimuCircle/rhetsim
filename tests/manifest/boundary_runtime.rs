@@ -8,8 +8,9 @@ use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_manifest::{
     load_document_from_str, BoundaryCapabilities, BoundaryKind, BoundarySideId, BoundaryState,
-    ManifestDocument, Platform, Realizer,
+    ManifestDocument,
 };
+use rhetsim_realizer::{Platform, Realizer};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 

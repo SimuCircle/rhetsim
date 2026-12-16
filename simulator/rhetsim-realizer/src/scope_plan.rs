@@ -1,13 +1,13 @@
 //! Execution-scope allocation from an expanded manifest (F1.4).
 
-use crate::expanded::ExpandedManifest;
-use crate::manifest::BusDesc;
 use rhetsim_component::{
     ComponentCatalog, DomainPath, ExecutionBinding, ExecutionScope, ExecutionScopeKind, ScopeId,
     ScopeOrigin,
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::{UnitCaps, UnitId};
+use rhetsim_manifest::expanded::ExpandedManifest;
+use rhetsim_manifest::manifest::BusDesc;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Default mode for a root domain that declares `inherit`.

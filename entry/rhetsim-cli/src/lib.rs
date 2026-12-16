@@ -47,10 +47,10 @@ use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::PlicContextLine;
 use rhetsim_manifest::manifest::Manifest;
 use rhetsim_manifest::{
-    BootBoundaryView, Boundary, BoundaryState, DomainView, ExpandedUnit, FidelityRequest,
-    ManifestDocument,
+    Boundary, BoundaryState, DomainView, ExpandedUnit, FidelityRequest, ManifestDocument,
 };
 use rhetsim_misc_sifive_test::{SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
+use rhetsim_realizer::BootBoundaryView;
 use rhetsim_virtio::VIRTIO_MMIO_SIZE;
 use rhetsim_virtio_net::NetBackendKind;
 use std::io::{Read as IoRead, Write as IoWrite};
@@ -3334,7 +3334,7 @@ actions = ["on", "reset"]
         let views = std::mem::take(&mut plan.children.root_views);
         let (catalog, registry) = catalog_and_registry().expect("catalog");
         let realizer =
-            rhetsim_manifest::Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
+            rhetsim_realizer::Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
                 .with_clock(rhetsim_component::Clock::manual());
         let root = realizer
             .realize_root_domain_with_views(&expanded, Path::new(""), views)

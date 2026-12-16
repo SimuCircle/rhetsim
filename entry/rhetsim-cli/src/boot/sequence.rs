@@ -13,7 +13,7 @@ use rhetsim_component::{
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::BootSide;
-use rhetsim_manifest::power_runtime::apply_scope_power;
+use rhetsim_realizer::apply_scope_power;
 use rhetsim_runtime::BootBackend;
 use std::io::Write as IoWrite;
 use std::path::Path;

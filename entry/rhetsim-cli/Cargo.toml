@@ -24,6 +24,7 @@ rhetsim-component = { workspace = true }
 rhetsim-builtin = { workspace = true }
 rhetsim-fdt      = { workspace = true }
 rhetsim-manifest = { workspace = true }
+rhetsim-realizer = { workspace = true }
 rhetsim-control  = { workspace = true }
 rhetsim-hotplug  = { workspace = true }
 rhetsim-ip       = { workspace = true }

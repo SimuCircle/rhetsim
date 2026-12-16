@@ -2,7 +2,8 @@
 
 use rhetsim_core::unit::UnitCaps;
 use rhetsim_cpu_mock::MockCpu;
-use rhetsim_manifest::{load_from_str, ComponentDesc, ComponentRegistry, Realizer};
+use rhetsim_manifest::load_from_str;
+use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer};
 use rhetsim_runtime::Scheduler;
 use std::sync::Arc;
 

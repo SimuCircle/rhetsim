@@ -6,10 +6,10 @@
 //! requested rank and record a warning, so a platform-wide `--fidelity` can be
 //! applied to functional-only peripherals without failing the whole run.
 
-use crate::loader::ManifestDocument;
-use crate::manifest::FidelityRequest;
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_manifest::loader::ManifestDocument;
+use rhetsim_manifest::manifest::FidelityRequest;
 use serde_json::Value;
 
 /// Kinds that historically selected a model through `config.model`.
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn legacy_selector_is_only_consulted_when_fidelity_is_absent() {
-        let mut loaded = crate::loader::load_document_from_str(
+        let mut loaded = rhetsim_manifest::loader::load_document_from_str(
             r#"
 name = "legacy"
 [[units]]
@@ -335,7 +335,7 @@ model = "performance"
 
     #[test]
     fn legacy_selector_fills_absent_fidelity() {
-        let mut loaded = crate::loader::load_document_from_str(
+        let mut loaded = rhetsim_manifest::loader::load_document_from_str(
             r#"
 name = "legacy"
 [[units]]

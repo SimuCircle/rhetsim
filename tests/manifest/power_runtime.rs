@@ -10,8 +10,8 @@ use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{RunGate, RunGatePhase, Unit, UnitCaps, UnitId};
 use rhetsim_manifest::{
     load_document_from_str, BoundarySideId, BoundaryState, DomainPowerState, ManifestDocument,
-    Platform, Realizer,
 };
+use rhetsim_realizer::{Platform, Realizer};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

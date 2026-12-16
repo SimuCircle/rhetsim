@@ -144,7 +144,7 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs, binary: Binary) -> Result<(),
     let plans = expanded
         .domain_plan()
         .map_err(|error| runtime_error(format!("Invalid domain tree: {error}")))?;
-    let scope_plan = rhetsim_manifest::plan_scopes(&expanded, &catalog)
+    let scope_plan = rhetsim_realizer::plan_scopes(&expanded, &catalog)
         .map_err(|error| runtime_error(format!("Invalid execution scopes: {error}")))?;
     let asset_plan = rhetsim_manifest::plan_boot_assets(&expanded, &resolved.manifest_dir)
         .map_err(|error| runtime_error(format!("Error planning boot assets: {error}")))?;

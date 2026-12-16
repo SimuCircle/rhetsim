@@ -5,8 +5,9 @@ use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_manifest::{
     expand_composites, BoundaryKind, BoundaryOwner, BusDesc, DomainDesc, ExpandedManifest,
-    ExpandedUnit, Realizer, EXPANDED_SCHEMA_VERSION,
+    ExpandedUnit, EXPANDED_SCHEMA_VERSION,
 };
+use rhetsim_realizer::Realizer;
 use std::sync::Arc;
 
 fn unit(id: &str, kind: &str) -> ExpandedUnit {

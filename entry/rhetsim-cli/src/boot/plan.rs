@@ -4,9 +4,8 @@ use crate::composition::catalog::catalog_and_registry;
 use rhetsim_component::{Clock, ExecutionBinding};
 use rhetsim_cpu_profile::CpuArch;
 use rhetsim_hotplug::SlotSpec;
-use rhetsim_manifest::{
-    BootAssetPlan, ChildDomains, DomainView, ExpandedManifest, Realizer, SlotTemplateDesc,
-};
+use rhetsim_manifest::{BootAssetPlan, DomainView, ExpandedManifest, SlotTemplateDesc};
+use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;
 use std::sync::Arc;
 

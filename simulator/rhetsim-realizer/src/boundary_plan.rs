@@ -5,9 +5,6 @@
 //! expanded manifest, so `DomainView`, boot preflight and `--list-domains`
 //! keep describing the authored topology.
 
-use crate::expanded::{
-    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
-};
 use crate::realizer::DomainRuntime;
 use rhetsim_component::registry::DomainPath;
 use rhetsim_component::{
@@ -23,6 +20,9 @@ use rhetsim_core::iommu::{DomainId, IommuPerms};
 use rhetsim_core::irq::MsiDesc;
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::unit::{Unit, UnitId};
+use rhetsim_manifest::expanded::{
+    BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
+};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -587,7 +587,7 @@ fn resolve_mem_bus(
         .buses
         .iter()
         .filter_map(|bus| match bus {
-            crate::manifest::BusDesc::Mem { id, .. } => Some(id.as_str()),
+            rhetsim_manifest::manifest::BusDesc::Mem { id, .. } => Some(id.as_str()),
             _ => None,
         })
         .collect();

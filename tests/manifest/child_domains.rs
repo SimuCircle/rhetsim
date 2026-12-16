@@ -7,9 +7,8 @@ use rhetsim_component::{
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_manifest::{
-    BootDesc, ChildDomains, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest, Realizer,
-};
+use rhetsim_manifest::{BootDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest};
+use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;

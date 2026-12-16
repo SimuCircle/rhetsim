@@ -5,7 +5,7 @@ use rhetsim_component::ExecutionBinding;
 pub(crate) fn print_domains(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
     tree: bool,
 ) {
     println!("Domains ({}) for '{}':", plans.len(), expanded.name);
@@ -33,7 +33,7 @@ fn print_domain_tree_node(
     is_last: bool,
     is_root: bool,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
 ) {
     let line = domain_line(plan, scope_plan);
     if is_root {
@@ -70,7 +70,7 @@ fn print_domain_tree_node(
 
 fn domain_line(
     plan: &rhetsim_manifest::DomainPlan<'_>,
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
 ) -> String {
     let parent = plan
         .parent
@@ -109,7 +109,7 @@ fn domain_line(
 pub(crate) fn print_scopes(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
 ) {
     println!(
         "Execution scopes ({}) for '{}':",
@@ -290,7 +290,7 @@ pub(crate) fn print_boundaries(
 pub(crate) fn print_power_domains(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
 ) {
     println!("Power domains ({}) for '{}':", plans.len(), expanded.name);
     for plan in plans {
@@ -325,7 +325,7 @@ pub(crate) fn print_power_domains(
 pub(crate) fn print_power(
     expanded: &rhetsim_manifest::ExpandedManifest,
     plans: &[rhetsim_manifest::DomainPlan<'_>],
-    scope_plan: &rhetsim_manifest::ScopePlan,
+    scope_plan: &rhetsim_realizer::ScopePlan,
 ) {
     print_power_domains(expanded, plans, scope_plan);
     let steps = expanded

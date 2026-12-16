@@ -16,7 +16,7 @@ use std::sync::Arc;
 pub(crate) struct RootConfig<'a> {
     pub(crate) expanded: &'a rhetsim_manifest::ExpandedManifest,
     pub(crate) view: DomainView<'a>,
-    pub(crate) root_views: Vec<rhetsim_manifest::BootBoundaryView>,
+    pub(crate) root_views: Vec<rhetsim_realizer::BootBoundaryView>,
     pub(crate) manifest_dir: PathBuf,
     /// Predeclared hotplug slots for the boot path.
     pub(crate) slot_specs: Vec<SlotSpec>,

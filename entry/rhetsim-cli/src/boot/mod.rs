@@ -12,7 +12,7 @@ pub(crate) mod sequence;
 
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::unit::UnitId;
-use rhetsim_manifest::DomainRuntime;
+use rhetsim_realizer::DomainRuntime;
 use std::any::Any;
 use std::sync::Arc;
 

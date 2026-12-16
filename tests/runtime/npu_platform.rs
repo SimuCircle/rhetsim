@@ -10,7 +10,8 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_manifest::{load_from_str, ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
+use rhetsim_manifest::load_from_str;
+use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
 use std::sync::Arc;
 
 const NPU_BASE: u64 = 0x1000_1000;

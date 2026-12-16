@@ -7,7 +7,8 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_manifest::{load_from_str, ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
+use rhetsim_manifest::load_from_str;
+use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 

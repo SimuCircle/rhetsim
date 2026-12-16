@@ -4,9 +4,9 @@
 //! module only resolves domain ids to canonical `DomainPath`s and boundary
 //! sides to runtime grants.
 
-use crate::expanded::{DomainPlan, ExpandedManifest};
 use rhetsim_component::{BoundaryId, PowerGrant, PowerManager};
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest};
 
 /// Resolve `always_on` and `power_grants` into a runtime manager.
 pub(crate) fn build_power_manager(

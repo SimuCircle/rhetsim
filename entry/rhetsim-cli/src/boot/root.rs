@@ -14,7 +14,8 @@ use crate::*;
 use rhetsim_component::Clock;
 use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
 use rhetsim_core::unit::UnitId;
-use rhetsim_manifest::{BusDesc, DomainRuntime, DomainView, Realizer};
+use rhetsim_manifest::{BusDesc, DomainView};
+use rhetsim_realizer::{DomainRuntime, Realizer};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 

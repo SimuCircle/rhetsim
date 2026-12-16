@@ -10,14 +10,15 @@ use rhetsim_cpu_mock::MockCpu;
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
 use rhetsim_io_uart::Uart;
-use rhetsim_manifest::{load_from_str, ComponentDesc, ComponentRegistry, Platform, Realizer};
+use rhetsim_manifest::load_from_str;
 use rhetsim_mem_dram::Dram;
 use rhetsim_mem_gddr::Gddr;
 use rhetsim_mem_sram::Sram;
+use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Platform, Realizer};
 use rhetsim_runtime::{Scheduler, SchedulerStats};
 use std::sync::Arc;
 
-fn memory_factory(ctx: &rhetsim_manifest::UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
+fn memory_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
     let desc = ctx.desc;
     let size_mb = desc
         .config
@@ -44,7 +45,7 @@ fn memory_factory(ctx: &rhetsim_manifest::UnitBuildCtx<'_>) -> OmniResult<Arc<dy
     }
 }
 
-fn unit_factory(ctx: &rhetsim_manifest::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn unit_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let desc = ctx.desc;
     match desc.kind.as_str() {
         "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(&desc.id))),

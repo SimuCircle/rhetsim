@@ -13,8 +13,8 @@ use rhetsim_core::bus::timing_coordinator::TimingCoordinator;
 use rhetsim_core::unit::UnitId;
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
-use rhetsim_manifest::DomainRuntime;
 use rhetsim_misc_sifive_test::SiFiveTest;
+use rhetsim_realizer::DomainRuntime;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 

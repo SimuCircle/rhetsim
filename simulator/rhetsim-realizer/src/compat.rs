@@ -7,13 +7,13 @@
 //! calls the original factory. This keeps every existing registration and test
 //! working while the catalog becomes the single lookup path.
 
-use crate::manifest::UnitDesc;
 use crate::realizer::{ComponentRegistry, UnitBuildCtx};
 use rhetsim_component::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentSource,
 };
 use rhetsim_component::{ComponentBuildCtx, ComponentCatalog};
 use rhetsim_core::error::OmniError;
+use rhetsim_manifest::manifest::UnitDesc;
 use std::sync::Arc;
 
 fn legacy_desc(ctx: &ComponentBuildCtx<'_>) -> UnitDesc {

@@ -11,8 +11,9 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_manifest::{
-    load_document_from_str, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument, Realizer,
+    load_document_from_str, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument,
 };
+use rhetsim_realizer::Realizer;
 use std::path::Path;
 use std::sync::Arc;
 

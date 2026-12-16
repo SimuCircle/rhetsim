@@ -19,8 +19,9 @@ use rhetsim_component::{
 };
 use rhetsim_manifest::{
     BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest, IrqConnectionDesc,
-    MemTargetDesc, Platform, Realizer, EXPANDED_SCHEMA_VERSION,
+    MemTargetDesc, EXPANDED_SCHEMA_VERSION,
 };
+use rhetsim_realizer::{Platform, Realizer};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 

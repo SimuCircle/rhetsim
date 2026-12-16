@@ -14,6 +14,7 @@ rhetsim-core = { path = "../foundation/rhetsim-core" }
 rhetsim-component = { path = "../foundation/rhetsim-component" }
 rhetsim-component-test = { path = "fixtures/conformance" }
 rhetsim-manifest = { path = "../simulator/rhetsim-manifest" }
+rhetsim-realizer = { path = "../simulator/rhetsim-realizer" }
 rhetsim-runtime = { path = "../simulator/rhetsim-runtime" }
 rhetsim-control = { path = "../simulator/rhetsim-control" }
 rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }

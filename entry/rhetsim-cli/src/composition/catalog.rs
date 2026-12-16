@@ -1,6 +1,6 @@
 //! Component catalog composition root.
 
-use rhetsim_manifest::ComponentRegistry;
+use rhetsim_realizer::ComponentRegistry;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

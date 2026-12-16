@@ -7,9 +7,8 @@ use rhetsim_component::{
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_manifest::{
-    plan_scopes, BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, DEFAULT_ROOT_SCOPE_MODE,
-};
+use rhetsim_manifest::{BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit};
+use rhetsim_realizer::{plan_scopes, DEFAULT_ROOT_SCOPE_MODE};
 
 struct DummyUnit {
     id: UnitId,

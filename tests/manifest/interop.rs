@@ -308,7 +308,7 @@ target_base = 0
 "#;
     let expanded = parse_expanded(text);
     let catalog = rhetsim_component::ComponentCatalog::new();
-    let realizer = rhetsim_manifest::Realizer::with_catalog(Arc::new(catalog))
+    let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
         .with_clock(rhetsim_component::Clock::manual());
     let platform = realizer
         .realize_expanded(&expanded, Path::new("."))

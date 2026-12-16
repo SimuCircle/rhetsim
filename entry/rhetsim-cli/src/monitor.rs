@@ -16,7 +16,8 @@ use rhetsim_control::{
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::time::Timeline;
-use rhetsim_manifest::{ManifestDocument, Platform};
+use rhetsim_manifest::ManifestDocument;
+use rhetsim_realizer::Platform;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};

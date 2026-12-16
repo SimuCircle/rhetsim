@@ -100,7 +100,7 @@ pub(crate) struct BootSlotService {
     next_action: usize,
 }
 
-fn find_pci_host(root: &rhetsim_manifest::DomainRuntime) -> Option<Arc<Mutex<PciHost>>> {
+fn find_pci_host(root: &rhetsim_realizer::DomainRuntime) -> Option<Arc<Mutex<PciHost>>> {
     for id in root.units.all_ids() {
         let unit = root.units.get(&id)?;
         let guard = unit.lock().ok()?;
@@ -119,7 +119,7 @@ fn find_pci_host(root: &rhetsim_manifest::DomainRuntime) -> Option<Arc<Mutex<Pci
 /// code only supplies manifest slots and the primary IRQ sink.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_root_slots(
-    root: &rhetsim_manifest::DomainRuntime,
+    root: &rhetsim_realizer::DomainRuntime,
     slot_specs: &[SlotSpec],
     slot_templates: &[SlotTemplateDesc],
     slot_actions: Vec<BootSlotAction>,

@@ -9,9 +9,10 @@ use rhetsim_core::security::SecurityWorld;
 use rhetsim_manifest::{
     BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
     BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, IommuPermsDesc,
-    MemTargetDesc, PcieFunctionDesc, Realizer, StreamDesc, TranslationDomainDesc,
-    TranslationMapDesc, EXPANDED_SCHEMA_VERSION,
+    MemTargetDesc, PcieFunctionDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc,
+    EXPANDED_SCHEMA_VERSION,
 };
+use rhetsim_realizer::Realizer;
 use std::sync::Arc;
 
 fn unit(id: &str, kind: &str, config: serde_json::Value) -> ExpandedUnit {
@@ -203,7 +204,7 @@ fn catalog() -> ComponentCatalog {
     catalog
 }
 
-fn platform() -> rhetsim_manifest::Platform {
+fn platform() -> rhetsim_realizer::Platform {
     Realizer::with_catalog(Arc::new(catalog()))
         .realize_expanded(&manifest(), std::path::Path::new("."))
         .expect("realize platform")

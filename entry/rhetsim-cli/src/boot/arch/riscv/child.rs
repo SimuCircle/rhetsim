@@ -18,9 +18,8 @@ use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::{Plic, PlicContextLine};
 use rhetsim_manifest::boot_plan::domain_dram;
-use rhetsim_manifest::{
-    BootAssetKind, BootBoundaryView, BootDesc, DomainBootPlan, DomainView, Realizer,
-};
+use rhetsim_manifest::{BootAssetKind, BootDesc, DomainBootPlan, DomainView};
+use rhetsim_realizer::{BootBoundaryView, Realizer};
 use std::path::Path;
 use std::sync::Arc;
 use tracing::info;

@@ -8,7 +8,8 @@ use rhetsim_component::{ComponentCatalog, ComponentCategory, ComponentClass, Com
 use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_manifest::{load_from_str, Realizer};
+use rhetsim_manifest::load_from_str;
+use rhetsim_realizer::Realizer;
 use std::sync::{Arc, OnceLock};
 
 const GIC_BASE: u64 = 0x0800_0000;

@@ -9,7 +9,7 @@
 use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_component::ComponentCatalog;
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
-use rhetsim_manifest::Platform;
+use rhetsim_realizer::Platform;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

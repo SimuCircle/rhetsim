@@ -109,7 +109,7 @@ pub(crate) fn run(
                 .domain_plan()
                 .map_err(|error| format!("Invalid domain tree: {error}"))?;
             let (catalog, _) = crate::catalog_and_registry()?;
-            let scope_plan = rhetsim_manifest::plan_scopes(&expanded, &catalog)
+            let scope_plan = rhetsim_realizer::plan_scopes(&expanded, &catalog)
                 .map_err(|error| format!("Invalid execution scopes: {error}"))?;
             crate::print_domains(&expanded, &plans, &scope_plan, tree);
         }
@@ -119,7 +119,7 @@ pub(crate) fn run(
                 .domain_plan()
                 .map_err(|error| format!("Invalid domain tree: {error}"))?;
             let (catalog, _) = crate::catalog_and_registry()?;
-            let scope_plan = rhetsim_manifest::plan_scopes(&expanded, &catalog)
+            let scope_plan = rhetsim_realizer::plan_scopes(&expanded, &catalog)
                 .map_err(|error| format!("Invalid execution scopes: {error}"))?;
             crate::print_scopes(&expanded, &plans, &scope_plan);
         }
@@ -136,7 +136,7 @@ pub(crate) fn run(
                 .domain_plan()
                 .map_err(|error| format!("Invalid domain tree: {error}"))?;
             let (catalog, _) = crate::catalog_and_registry()?;
-            let scope_plan = rhetsim_manifest::plan_scopes(&expanded, &catalog)
+            let scope_plan = rhetsim_realizer::plan_scopes(&expanded, &catalog)
                 .map_err(|error| format!("Invalid execution scopes: {error}"))?;
             crate::print_power(&expanded, &plans, &scope_plan);
         }

@@ -6,14 +6,10 @@
 //! registered by the composition root (the CLI), so this crate stays free of
 //! component dependencies.
 
+use crate::boundary_plan::{BoundarySet, BoundaryViewBinding};
 use crate::compat::catalog_from_registry;
-use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
-use crate::expander::Expander;
-use crate::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, PcieEndpointDesc, UnitDesc};
-use crate::plans::boundary_plan::{BoundarySet, BoundaryViewBinding};
-use crate::plans::power_plan::build_power_manager;
+use crate::power_plan::build_power_manager;
 use crate::scope_plan::{plan_scopes, ScopePlan};
-use crate::validator::Validator;
 use rhetsim_component::class::{ComponentClass, ComponentFactory};
 use rhetsim_component::{
     Boundary, BoundaryCapabilities, BoundarySideId, Clock, Component, ComponentBuildCtx,
@@ -41,6 +37,12 @@ use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::snapshot::PlatformSnapshot;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
+use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
+use rhetsim_manifest::expander::Expander;
+use rhetsim_manifest::manifest::{
+    BootDesc, BusDesc, FidelityRequest, Manifest, PcieEndpointDesc, UnitDesc,
+};
+use rhetsim_manifest::validator::Validator;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -951,7 +953,7 @@ impl Realizer {
         manifest_dir: &Path,
         author: Option<&Manifest>,
     ) -> OmniResult<Platform> {
-        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
@@ -1421,7 +1423,7 @@ impl Realizer {
                 "realize_child_domain_with_views requires a non-root domain".to_string(),
             ));
         }
-        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
@@ -1479,7 +1481,7 @@ impl Realizer {
         manifest_dir: &Path,
         reserved: &[DomainPath],
     ) -> OmniResult<Platform> {
-        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
@@ -1578,7 +1580,7 @@ impl Realizer {
         manifest_dir: &Path,
         views: Vec<BootBoundaryView>,
     ) -> OmniResult<DomainRuntime> {
-        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
@@ -1629,7 +1631,7 @@ impl Realizer {
     /// The whole expanded document is validated against this realizer's
     /// catalog first, so Passive domains with executable units and
     /// cross-domain references fail here. Root units are never built; the
-    /// boot path owns the root runtime through [`crate::DomainView`].
+    /// boot path owns the root runtime through [`rhetsim_manifest::DomainView`].
     /// Boundary side views in child domains are registered normally; root
     /// side views and the boundary/PowerManager metadata are returned for
     /// the boot machine to install.
@@ -1654,7 +1656,7 @@ impl Realizer {
         manifest_dir: &Path,
         booted: &[DomainPath],
     ) -> OmniResult<ChildDomains> {
-        let expanded = crate::composite::expand_composites(expanded, &self.catalog)?;
+        let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;

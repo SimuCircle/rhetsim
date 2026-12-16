@@ -515,7 +515,7 @@ pub(crate) fn apply_document_overrides(
         );
     }
     if let Err(error) =
-        rhetsim_manifest::fidelity::normalize_legacy_fidelity(document, &mut fidelity_warnings)
+        rhetsim_realizer::normalize_legacy_fidelity(document, &mut fidelity_warnings)
     {
         return Err(runtime_error(format!(
             "Error normalizing fidelity: {error}"

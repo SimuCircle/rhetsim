@@ -675,6 +675,7 @@ dependencies = [
  "rhetsim-perf-kpu",
  "rhetsim-plugin-host",
  "rhetsim-qemu-adapter",
+ "rhetsim-realizer",
  "rhetsim-runtime",
  "rhetsim-virtio",
  "rhetsim-virtio-blk",
@@ -715,6 +716,7 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-component",
  "rhetsim-manifest",
+ "rhetsim-realizer",
  "serde_json",
 ]
 
@@ -729,6 +731,7 @@ dependencies = [
  "rhetsim-hotplug",
  "rhetsim-ip",
  "rhetsim-manifest",
+ "rhetsim-realizer",
  "rhetsim-runtime",
  "serde",
  "serde_json",
@@ -1119,6 +1122,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-realizer"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-component",
+ "rhetsim-core",
+ "rhetsim-manifest",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "rhetsim-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1181,6 +1195,7 @@ dependencies = [
  "rhetsim-plugin-abi",
  "rhetsim-plugin-host",
  "rhetsim-plugin-timer-fixture",
+ "rhetsim-realizer",
  "rhetsim-runtime",
  "rhetsim-virtio",
  "rhetsim-virtio-console",

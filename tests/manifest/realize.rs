@@ -8,14 +8,13 @@ use rhetsim_core::irq::{IrqKind, IrqLine, IrqSink, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_cpu_mock::MockCpu;
-use rhetsim_manifest::{
-    load_from_str, ComponentDesc, ComponentRegistry, FidelityRequest, Realizer,
-};
+use rhetsim_manifest::{load_from_str, FidelityRequest};
+use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 fn dram_factory(
-    ctx: &rhetsim_manifest::UnitBuildCtx<'_>,
+    ctx: &rhetsim_realizer::UnitBuildCtx<'_>,
 ) -> OmniResult<Arc<dyn rhetsim_core::mem::MemTarget>> {
     let desc = ctx.desc;
     let size = desc
@@ -33,7 +32,7 @@ fn dram_factory(
     )))
 }
 
-fn mock_factory(ctx: &rhetsim_manifest::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn mock_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     Ok(Box::new(MockCpu::new(&ctx.desc.id)))
 }
 
@@ -726,7 +725,7 @@ irq = 10
         .realize_expanded(&expanded, std::path::Path::new(""))
         .expect("expanded realize");
 
-    let ids = |platform: &rhetsim_manifest::Platform| {
+    let ids = |platform: &rhetsim_realizer::Platform| {
         platform
             .all_units()
             .into_iter()

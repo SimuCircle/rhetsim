@@ -4,7 +4,7 @@ use crate::boot::plan::BootPlan;
 use crate::cli;
 use crate::cli::args::ParsedArgs;
 use crate::ActiveChildSpec;
-use rhetsim_manifest::ChildBootDomain;
+use rhetsim_realizer::ChildBootDomain;
 use tracing::info;
 
 /// Prepared active child machines plus their optional UART log files.

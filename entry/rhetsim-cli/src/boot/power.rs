@@ -12,7 +12,7 @@ use rhetsim_component::{
     PowerManager, ScopeId,
 };
 use rhetsim_core::error::OmniError;
-use rhetsim_manifest::power_runtime::{apply_scope_power, reset_boundaries_touching};
+use rhetsim_realizer::{apply_scope_power, reset_boundaries_touching};
 use std::path::Path;
 use tracing::{info, warn};
 

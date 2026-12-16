@@ -25,9 +25,8 @@ use rhetsim_hotplug::{
     HotplugController, HotplugSnapshot, SlotChildFactory, SlotCompletion, SlotRealizeEnv,
     SlotRequest, SlotSubmit, SlotTemplateSpec,
 };
-use rhetsim_manifest::{
-    ComponentRegistry, FidelityRequest, ManifestDocument, Platform, Realizer, SlotTemplateDesc,
-};
+use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
+use rhetsim_realizer::{ComponentRegistry, Platform, Realizer};
 use rhetsim_runtime::Scheduler;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
