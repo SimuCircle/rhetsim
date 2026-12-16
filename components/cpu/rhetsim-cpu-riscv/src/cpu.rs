@@ -9,6 +9,8 @@ use crate::pmp;
 use crate::profile::RiscvCpuType;
 use crate::rvv_census;
 use crate::smp::AtomicMonitor;
+use goblin::elf::program_header::PT_LOAD;
+use goblin::elf::Elf;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
 use rhetsim_core::bus::mem_bus::MemBus;
@@ -172,6 +174,9 @@ pub struct RiscvCpu {
     pc: u64,
     halted: bool,
     mem_base: u64,
+    /// Boot handoff state set by prepare_boot and applied at realize.
+    boot_entry: Option<u64>,
+    boot_dtb_addr: Option<u64>,
     insn_count: u64,
     /// Bus initiator id for this hart (distinct from `mhartid`). Platforms
     /// with per-core local CLINT/PLIC views route MMIO by this id.
@@ -238,6 +243,8 @@ impl RiscvCpu {
             fregs: [0; 32],
             pc: mem_base,
             halted: false,
+            boot_entry: None,
+            boot_dtb_addr: None,
             mem_base,
             insn_count: 0,
             initiator: 0,
@@ -291,6 +298,8 @@ impl RiscvCpu {
             fregs: [0; 32],
             pc: mem_base,
             halted: false,
+            boot_entry: None,
+            boot_dtb_addr: None,
             mem_base,
             insn_count: 0,
             initiator: 0,
@@ -5555,6 +5564,53 @@ impl RiscvCpu {
     ///
     /// The unit being realized is skipped: the realizer already holds its
     /// registry lock while calling `realize`, and `Mutex` is not reentrant.
+    /// Guest-address to memory-offset conversion for asset materialization.
+    fn mem_offset(&self, addr: u64, label: &str) -> OmniResult<u64> {
+        addr.checked_sub(self.mem_base).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{}': {} address 0x{addr:x} is below mem_base 0x{:x}",
+                self.id.as_str(),
+                label,
+                self.mem_base
+            ))
+        })
+    }
+
+    /// Load a raw or ELF image at `addr`; returns `(entry, is_elf)`.
+    fn load_image_bytes(&mut self, data: &[u8], addr: u64) -> OmniResult<(u64, bool)> {
+        if data.len() >= 4 && &data[..4] == b"\x7fELF" {
+            let elf = Elf::parse(data).map_err(|error| {
+                OmniError::InvalidConfig(format!(
+                    "RISC-V CPU '{}': parse firmware ELF: {error}",
+                    self.id.as_str()
+                ))
+            })?;
+            for phdr in &elf.program_headers {
+                if phdr.p_type != PT_LOAD || phdr.p_filesz == 0 {
+                    continue;
+                }
+                let file_end = (phdr.p_offset as usize)
+                    .checked_add(phdr.p_filesz as usize)
+                    .ok_or_else(|| {
+                        OmniError::InvalidConfig("ELF segment offset overflows".to_string())
+                    })?;
+                if file_end > data.len() {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': ELF PT_LOAD segment exceeds file size",
+                        self.id.as_str()
+                    )));
+                }
+                let offset = self.mem_offset(phdr.p_vaddr, "ELF segment")?;
+                self.load_binary(&data[phdr.p_offset as usize..file_end], offset);
+            }
+            Ok((elf.entry, true))
+        } else {
+            let offset = self.mem_offset(addr, "firmware")?;
+            self.load_binary(data, offset);
+            Ok((addr, false))
+        }
+    }
+
     fn wire_hart_providers(&mut self, ctx: &RealizeCtx<'_>, hart: u32) {
         let own = ctx.registry.get(self.id());
         let providers: Vec<Arc<dyn HartIrqProvider>> = ctx
@@ -5603,9 +5659,10 @@ impl RiscvCpu {
 
 impl BootProtocol for RiscvCpu {
     /// A RISC-V domain boots bare-metal firmware, optionally with a kernel
-    /// image the firmware (OpenSBI) loads and a device tree blob. Validate
-    /// that every declared asset is present and non-empty; the boot path
-    /// materializes them into the domain memory bus.
+    /// image the firmware (OpenSBI) loads and a device tree blob. The
+    /// protocol validates every declared asset, materializes it into this
+    /// hart's memory view and records the entry PC and DTB address for the
+    /// realize-time handoff.
     fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
         let firmware = ctx.asset(BootAssetKind::Firmware).ok_or_else(|| {
             OmniError::InvalidConfig(format!(
@@ -5613,14 +5670,8 @@ impl BootProtocol for RiscvCpu {
                 self.id.as_str()
             ))
         })?;
-        if firmware.data.is_empty() {
-            return Err(OmniError::InvalidConfig(format!(
-                "RISC-V CPU '{}': firmware asset '{}' is empty",
-                self.id.as_str(),
-                firmware.path.display()
-            )));
-        }
         for kind in [
+            BootAssetKind::Firmware,
             BootAssetKind::Kernel,
             BootAssetKind::Initrd,
             BootAssetKind::Dtb,
@@ -5636,6 +5687,21 @@ impl BootProtocol for RiscvCpu {
                 }
             }
         }
+
+        // Firmware (and the kernel image OpenSBI loads) may be raw or ELF;
+        // the entry comes from the ELF header when present.
+        let (entry, _) = self.load_image_bytes(&firmware.data, firmware.addr)?;
+        if let Some(kernel) = ctx.asset(BootAssetKind::Kernel) {
+            let _ = self.load_image_bytes(&kernel.data, kernel.addr)?;
+        }
+        if let Some(dtb) = ctx.asset(BootAssetKind::Dtb) {
+            self.load_binary(&dtb.data, self.mem_offset(dtb.addr, "dtb")?);
+            self.boot_dtb_addr = Some(dtb.addr);
+        }
+        if let Some(initrd) = ctx.asset(BootAssetKind::Initrd) {
+            self.load_binary(&initrd.data, self.mem_offset(initrd.addr, "initrd")?);
+        }
+        self.boot_entry = Some(entry);
         Ok(())
     }
 }
@@ -5658,6 +5724,15 @@ impl Unit for RiscvCpu {
             self.set_hartid(hart as u64);
             self.set_initiator(hart);
             self.wire_hart_providers(ctx, hart);
+            // Architecture handoff recorded by prepare_boot: a0 = hartid,
+            // a1 = DTB address, pc = firmware entry.
+            self.set_reg(10, hart as u64);
+            if let Some(dtb) = self.boot_dtb_addr {
+                self.set_reg(11, dtb);
+            }
+            if let Some(entry) = self.boot_entry {
+                self.pc = entry;
+            }
         }
         Ok(())
     }

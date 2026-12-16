@@ -14,9 +14,9 @@ use rhetsim_component::{Clock, ScopeId};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::unit::UnitId;
-use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
-use rhetsim_intc_clint::{Clint, ClintLine};
-use rhetsim_intc_plic::{Plic, PlicContextLine};
+use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuConfig};
+use rhetsim_intc_clint::Clint;
+use rhetsim_intc_plic::Plic;
 use rhetsim_manifest::boot_plan::domain_dram;
 use rhetsim_manifest::{BootAssetKind, BootDesc, DomainBootPlan, DomainView};
 use rhetsim_realizer::{BootBoundaryView, Realizer};
@@ -109,7 +109,7 @@ impl ChildMachine {
             .map_err(|error| format!("child '{}': {error}", path.as_str()))?;
         let clint: Arc<Clint> = find_shared(&domain)
             .ok_or_else(|| format!("child '{}' has no CLINT", path.as_str()))?;
-        let plic: Arc<Plic> =
+        let _plic: Arc<Plic> =
             find_shared(&domain).ok_or_else(|| format!("child '{}' has no PLIC", path.as_str()))?;
         let uart = find_console(&domain, None)
             .ok_or_else(|| format!("child '{}' has no console UART", path.as_str()))?;
@@ -124,7 +124,7 @@ impl ChildMachine {
 
         let mut cpus = Vec::with_capacity(cpu_descs.len());
         let mut shared_mem_base = None;
-        for (hart, desc) in cpu_descs.iter().enumerate() {
+        for desc in cpu_descs.iter() {
             let cpu_config = RiscvCpuConfig::from_json(&desc.config)?;
             let hart_mem_base = cpu_config.resolved_mem_base(dram_base);
             match shared_mem_base {
@@ -163,34 +163,8 @@ impl ChildMachine {
                     unit_id
                 )
             })?;
-            let time_clint = Arc::clone(&clint);
-            cpu.set_time_source(Arc::new(move || time_clint.mtime()));
-            cpu.set_hartid(hart as u64);
-            cpu.set_initiator(hart as u32);
-            cpu.set_irq_line(
-                RiscvIrqLine::MTimer,
-                Arc::new(ClintLine::new(Arc::clone(&clint), hart, true)),
-            );
-            cpu.set_irq_line(
-                RiscvIrqLine::MSoft,
-                Arc::new(ClintLine::new(Arc::clone(&clint), hart, false)),
-            );
-            cpu.set_irq_line(
-                RiscvIrqLine::MExt,
-                Arc::new(PlicContextLine::new(Arc::clone(&plic), hart * 2)),
-            );
-            cpu.set_irq_line(
-                RiscvIrqLine::SExt,
-                Arc::new(PlicContextLine::new(Arc::clone(&plic), hart * 2 + 1)),
-            );
-            cpu.set_irq_line(
-                RiscvIrqLine::SSoft,
-                Arc::new(ClintLine::new_supervisor_soft(Arc::clone(&clint), hart)),
-            );
-            cpu.set_irq_line(
-                RiscvIrqLine::STimer,
-                Arc::new(ClintLine::new_supervisor_timer(Arc::clone(&clint), hart)),
-            );
+            // Per-hart interrupt lines, the time source and hart ids are
+            // wired by the CPU during realize through HartIrqProvider.
             if !jit {
                 cpu.set_jit_enabled(false);
             }
@@ -975,8 +949,10 @@ mem_base = 0x90000000
             Ok(_) => panic!("mixed CPU mem_base was accepted"),
             Err(error) => error,
         };
+        // Rejected at realize time by the CPU's boot materialization: the
+        // second hart's mem_base cannot cover the declared firmware address.
         assert!(
-            error.contains("differs from the first CPU mem_base"),
+            error.contains("firmware address 0x90000000 is below mem_base 0x91000000"),
             "{error}"
         );
     }

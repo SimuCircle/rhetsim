@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Static configuration for the root machine, resolved once before the reboot loop.
+///
+/// `fw_data`/`kernel_data`/`initrd_data` and their addresses are only consumed
+/// by the legacy loader removed from the machine assembly; the fields stay
+/// until the unified boot path dismantles this struct (4c-3).
+#[allow(dead_code)]
 pub(crate) struct RootConfig<'a> {
     pub(crate) expanded: &'a rhetsim_manifest::ExpandedManifest,
     pub(crate) view: DomainView<'a>,

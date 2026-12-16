@@ -48,19 +48,13 @@ pub(crate) fn assemble_machine<'a>(
     rt: &mut RootRuntime<'a>,
 ) -> Result<RootMachine, cli::CliError> {
     let view = &cfg.view;
-    let fw_data: &[u8] = &cfg.fw_data;
-    let kernel_data: &[u8] = &cfg.kernel_data;
-    let dtb_data: &[u8] = &cfg.dtb_data;
-    let initrd_data = cfg.initrd_data.as_ref();
     let big_core_data = cfg.big_core_data.as_deref();
-    let fw_addr = cfg.fw_addr;
-    let kernel_addr = cfg.kernel_addr;
-    let dtb_addr = cfg.dtb_addr;
-    let initrd_addr = cfg.initrd_addr;
     let big_core_addr = cfg.big_core_addr;
-    let dram_base = cfg.dram_base;
+    let dtb_data: &[u8] = &cfg.dtb_data;
+    let dtb_addr = cfg.dtb_addr;
     let local_core_view = cfg.local_core_view;
     let num_harts = cfg.num_harts;
+    let dram_base = cfg.dram_base;
     let jit_disabled = cfg.jit_disabled;
     let mttcg_active = cfg.mttcg_active;
     let mttcg = &cfg.mttcg;
@@ -148,20 +142,13 @@ pub(crate) fn assemble_machine<'a>(
         mttcg_mode = MttcgMode::Safe;
     }
 
-    // Firmware, kernel and DTB are shared in DRAM; load them through hart 0.
-    let fw_result = load_image(&mut cpus[0], fw_data, fw_addr, dram_base, "Firmware")?;
-    let _kernel_result = load_image(&mut cpus[0], kernel_data, kernel_addr, dram_base, "Kernel")?;
+    // Firmware, kernel, DTB and initrd are materialized and the standard
+    // a0/a1/pc handoff applied by the CPU itself during realize (BootProtocol
+    // prepare_boot). The CLI-composed big-core image and the patched DTB
+    // (bootargs/initrd/board nodes) are still loaded here: the realizer reads
+    // the raw file, and DTB patching moves into the platform in a later step.
     cpus[0].load_binary(dtb_data, dtb_addr - dram_base);
     info!(target: "loader", "  DTB       {:>8} bytes -> 0x{:08X} (raw)", dtb_data.len(), dtb_addr);
-    trace!(target: trace_cat::LOADER, addr = format_args!("0x{:08X}", dtb_addr), size = dtb_data.len(), "load dtb raw");
-
-    if let Some(data) = initrd_data {
-        cpus[0].load_binary(data, initrd_addr - dram_base);
-        info!(target: "loader", "  Initrd    {:>8} bytes -> 0x{:08X} (raw)", data.len(), initrd_addr);
-        trace!(target: trace_cat::LOADER, addr = format_args!("0x{:08X}", initrd_addr), size = data.len(), "load initrd raw");
-    }
-
-    let entry_pc = fw_result.entry.unwrap_or(fw_addr);
 
     // Optional big-core firmware: loaded next to the primary image and started
     // on the harts the primary DTB does not cover.
@@ -202,17 +189,16 @@ pub(crate) fn assemble_machine<'a>(
         if let Some((dram_ptr, dram_host_base, dram_sz)) = direct_dram {
             cpu.set_dram_direct(dram_ptr, dram_host_base, dram_sz);
         }
-        cpu.set_reg(10, if local_core_view { 0 } else { hart as u64 }); // a0 = hartid
+        if local_core_view {
+            cpu.set_reg(10, 0); // a0 = 0 in the shared hart-id namespace
+        }
         if hart > 0 && big_core_data.is_some() {
             // The big-core image carries its own FW_FDT; a1 is unused.
             cpu.set_reg(11, 0);
             cpu.set_pc(big_entry);
-        } else {
-            cpu.set_reg(11, dtb_addr); // a1 = DTB
-            cpu.set_pc(entry_pc);
         }
     }
-    info!(target: "boot", "  Entry PC  0x{:08X} ({} harts)", entry_pc, num_harts);
+    info!(target: "boot", "  {} hart(s) wired; entry set at realize", num_harts);
     if big_core_data.is_some() {
         info!(
             target: "boot",

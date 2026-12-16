@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+goblin = { workspace = true }
 rhetsim-component = { workspace = true }
 rhetsim-core = { workspace = true }
 serde = { workspace = true }
