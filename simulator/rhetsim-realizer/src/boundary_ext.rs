@@ -7,11 +7,10 @@
 //! reset. None of them models SMMU command queues, ITS/LPI/vGIC, NoC
 //! arbitration or TrustZone world switching.
 
-use crate::boundary::{
+use rhetsim_component::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
-    BoundarySideId, BoundaryState,
+    BoundarySideId, BoundaryState, DomainPowerState,
 };
-use crate::power::DomainPowerState;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
@@ -809,8 +808,8 @@ impl Boundary for ExternalDomainBoundary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boundary::{BoundaryProbe, DeclarativeBoundary};
-    use crate::registry::DomainPath;
+    use crate::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
+    use rhetsim_component::{BoundaryProbe, DomainPath};
     use rhetsim_core::irq::IrqSink;
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1051,7 +1050,7 @@ mod tests {
 
     #[test]
     fn channel_probe_reads_shared_data() {
-        let build = crate::boundary::ChannelBoundary::build(BoundaryId::new("mhu0"), sides());
+        let build = ChannelBoundary::build(BoundaryId::new("mhu0"), sides());
         let mut boundary = build.boundary;
         boundary.arm().expect("arm");
         // The shared data register is written by the view; probing it here

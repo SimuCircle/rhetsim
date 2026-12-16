@@ -12,10 +12,9 @@ use rhetsim_component::rhetsim_core::iommu::{DomainId, IommuPerms};
 use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_component::rhetsim_core::registry::UnitRegistry;
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
-use rhetsim_component::{
-    BoundarySideId, DmaPort, DmaPortRegistry, DmaRequester, DomainPath, TranslationState,
-};
+use rhetsim_component::{BoundarySideId, DmaRequester, DomainPath};
 use rhetsim_mem_dram::Dram;
+use rhetsim_realizer::{DmaPort, DmaPortRegistry, TranslationState};
 use std::sync::Arc;
 
 const NPU_BASE: u64 = 0x1000_0000;

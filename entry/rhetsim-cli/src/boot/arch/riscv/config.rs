@@ -6,9 +6,8 @@ use crate::cli::args::ParsedArgs;
 use crate::mttcg::MttcgConfig;
 use crate::*;
 use rhetsim_hotplug::SlotSpec;
-use rhetsim_manifest::{
-    BootDesc, Boundary, DomainView, ExecutionScope, PowerManager, SlotTemplateDesc,
-};
+use rhetsim_manifest::{BootDesc, Boundary, DomainView, ExecutionScope, SlotTemplateDesc};
+use rhetsim_realizer::PowerManager;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

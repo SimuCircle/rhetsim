@@ -9,9 +9,10 @@ use crate::ActiveChildSpec;
 use rhetsim_component::{
     Boundary, BoundaryCapabilities, BoundaryPowerCompletion, BoundaryPowerRequest,
     BoundaryPowerResult, DomainPowerState, ExecutionScope, ExecutionScopeState, PowerAction,
-    PowerManager, ScopeId,
+    ScopeId,
 };
 use rhetsim_core::error::OmniError;
+use rhetsim_realizer::PowerManager;
 use rhetsim_realizer::{apply_scope_power, reset_boundaries_touching};
 use std::path::Path;
 use tracing::{info, warn};
@@ -596,8 +597,8 @@ targets = [
         }
     }
 
-    fn boundary() -> (rhetsim_component::ChannelBoundary, [Box<dyn Unit>; 2]) {
-        let build = rhetsim_component::ChannelBoundary::build(
+    fn boundary() -> (rhetsim_realizer::ChannelBoundary, [Box<dyn Unit>; 2]) {
+        let build = rhetsim_realizer::ChannelBoundary::build(
             BoundaryId::new("mbox0"),
             [
                 BoundarySide {

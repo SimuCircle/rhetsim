@@ -5,14 +5,17 @@
 //! expanded manifest, so `DomainView`, boot preflight and `--list-domains`
 //! keep describing the authored topology.
 
-use crate::realizer::DomainRuntime;
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::{
-    Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, ChannelBoundary,
-    ChannelBuild, DeclarativeBoundary, DmaPort, DmaPortRegistry, DmaRequester,
+use crate::boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
+use crate::boundary_ext::{
     ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
     LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, SecurityBoundary,
     TranslationDomainBoundary, TranslationState,
+};
+use crate::dma_port::{DmaPort, DmaPortRegistry};
+use crate::realizer::DomainRuntime;
+use rhetsim_component::registry::DomainPath;
+use rhetsim_component::{
+    Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester,
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};

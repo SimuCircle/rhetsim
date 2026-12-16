@@ -9,7 +9,6 @@
 extern crate self as rhetsim_component;
 
 pub mod boundary;
-pub mod boundary_ext;
 pub mod catalog;
 pub mod class;
 pub mod clock;
@@ -31,15 +30,9 @@ pub use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit
 pub use boundary::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
     BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
-    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, ChannelBoundary, ChannelBuild,
-    DeclarativeBoundary, CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
-    CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE,
-};
-pub use boundary_ext::{
-    ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,
-    IrqDomainBoundary, IrqDomainState, IrqRoute, LoopbackTransport, PcieFunctionBoundary,
-    PcieFunctionRouting, RemapMsiSender, SecurityBoundary, TranslationDomainBoundary,
-    TranslationState,
+    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, CHANNEL_REG_POWER_ACK,
+    CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE, CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN,
+    CHANNEL_WINDOW_SIZE,
 };
 pub use catalog::{ClassFactory, ComponentCatalog, COMPONENT_CLASSES};
 pub use class::{
@@ -52,12 +45,11 @@ pub use config::ComponentConfig;
 pub use context::ComponentBuildCtx;
 pub use dma::DmaClient;
 pub use dma_port::{
-    DmaCompletion, DmaDirection, DmaPort, DmaPortClient, DmaPortRegistry, DmaPortStats, DmaRequest,
-    DmaRequester, DmaStatus,
+    DmaCompletion, DmaDirection, DmaPortClient, DmaPortStats, DmaRequest, DmaRequester, DmaStatus,
 };
 pub use execution::{ExecutionBinding, ExecutionScopeKind, ResolvedExecution};
 pub use irq::IrqOutput;
-pub use power::{DomainPowerState, PowerAction, PowerGrant, PowerManager, PowerTransition};
+pub use power::{DomainPowerState, PowerAction, PowerGrant};
 pub use registry::{DomainPath, ScopedUnitRegistry};
 pub use regs::{Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome};
 pub use scope::{ExecutionScope, ExecutionScopeState, ScopeId, ScopeOrigin};

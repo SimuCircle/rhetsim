@@ -7,14 +7,15 @@
 //! component dependencies.
 
 use crate::boundary_plan::{BoundarySet, BoundaryViewBinding};
+use crate::dma_port::DmaPortRegistry;
+use crate::power_manager::PowerManager;
 use crate::power_plan::build_power_manager;
 use crate::scope_plan::{plan_scopes, ScopePlan};
 use rhetsim_component::class::{ComponentClass, ComponentFactory};
 use rhetsim_component::{
     Boundary, BoundaryCapabilities, BoundarySideId, Clock, Component, ComponentBuildCtx,
-    ComponentCatalog, DmaPortRegistry, DomainPath, DomainPowerState, ExecutionBinding,
-    ExecutionScope, PowerAction, PowerGrant, PowerManager, ResolvedExecution, ScopeId, ScopeOrigin,
-    ScopedUnitRegistry, TraceSink,
+    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScope, PowerAction,
+    PowerGrant, ResolvedExecution, ScopeId, ScopeOrigin, ScopedUnitRegistry, TraceSink,
 };
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::{

@@ -38,7 +38,7 @@ pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopD
 pub use rhetsim_component::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,
     BoundaryState, DomainPowerState, ExecutionScope, ExecutionScopeState, PowerAction, PowerGrant,
-    PowerManager, PowerTransition, ScopeId, ScopeOrigin,
+    ScopeId, ScopeOrigin,
 };
 pub use validator::{ValidationReport, Validator};
 pub use view::DomainView;

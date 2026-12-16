@@ -9,11 +9,10 @@ use crate::boot::arch::riscv::child::ChildMachine;
 use crate::ActiveChildSpec;
 use rhetsim_component::{
     Boundary, BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, PowerAction,
-    PowerManager,
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::BootSide;
-use rhetsim_realizer::apply_scope_power;
+use rhetsim_realizer::{apply_scope_power, PowerManager};
 use rhetsim_runtime::BootBackend;
 use std::io::Write as IoWrite;
 use std::path::Path;
