@@ -1,17 +1,24 @@
-//! Console, serial input and raw-terminal setup for the root boot.
+//! Console, serial input and raw-terminal setup for the unified boot path.
 
 use crate::cli::args::ParsedArgs;
 use crate::*;
-use std::path::Path;
+use std::path::PathBuf;
 
-/// Serial/console state prepared before the root machine runs.
+/// Shared host-side UART sink slot (file, stdout or child log).
+pub(crate) type SharedSink = Arc<Mutex<Option<Box<dyn IoWrite + Send>>>>;
+
+/// Serial/console state prepared once per run and reused across boots.
 pub(crate) struct ConsoleState {
-    /// Per-boot console handle installed by the root Realizer-assembled UART.
+    /// Per-boot primary console handle installed by the realized UART.
     pub(crate) uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>,
     pub(crate) uart_log_path: Option<String>,
-    pub(crate) console_out: Option<Box<dyn IoWrite>>,
+    /// Batch-mode primary output destination (stdout or `--uart-log`).
+    pub(crate) root_sink: SharedSink,
     pub(crate) aux_uart_id: String,
-    pub(crate) aux_console_out: Option<Box<dyn IoWrite>>,
+    /// Auxiliary UART output destination (`--aux-uart-log`).
+    pub(crate) aux_sink: SharedSink,
+    /// Per-active-child UART log destinations (`--child-uart-log`).
+    pub(crate) child_sinks: Vec<SharedSink>,
     pub(crate) uart_input: Option<Vec<u8>>,
     pub(crate) aux_uart_input: Option<Vec<u8>>,
     pub(crate) uart_input_at: u64,
@@ -21,43 +28,37 @@ pub(crate) struct ConsoleState {
     pub(crate) child_uart_inputs: Vec<(usize, u64, Vec<u8>)>,
     pub(crate) child_stop_markers: Vec<(usize, Vec<u8>)>,
     pub(crate) dump_at_ticks: Option<u64>,
-    pub(crate) raw_guard: Option<RawTermGuard>,
+    /// Kept alive for the run so raw mode is restored on drop.
+    pub(crate) _raw_guard: Option<RawTermGuard>,
     pub(crate) stop_slot: Arc<Mutex<Arc<AtomicBool>>>,
-    pub(crate) stdin_thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) _stdin_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) aux_uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>,
-    pub(crate) aux_input_thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) _aux_input_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_console(
     parsed: &ParsedArgs,
-    interactive: bool,
+    interactive_console: bool,
+    root_capture: bool,
     timebase_hz: u64,
-    active_children: &[ActiveChildSpec<'_>],
-    _manifest_dir: &Path,
+    active_children: &[rhetsim_component::DomainPath],
     aux_uart_default: Option<&str>,
 ) -> Result<ConsoleState, cli::CliError> {
-    // The root Realizer builds the console-capable unit from the manifest;
-    // the console layer owns only the host-side data path.
     let uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));
 
-    // Guest console: a data path, separate from simulator logs. In batch mode
-    // stream UART bytes as they are produced (stdout or --uart-log file);
-    // interactive mode writes them straight to the terminal from the device.
     let uart_log_path = parsed.str("--uart-log");
-    let console_out: Option<Box<dyn IoWrite>> = if interactive {
-        None
+    let root_sink: SharedSink = if !root_capture {
+        Arc::new(Mutex::new(None))
     } else if let Some(path) = uart_log_path.as_deref() {
         let file = std::fs::File::create(path).map_err(|e| {
             cli::CliError::runtime(format!("Failed to create UART log '{path}': {e}"))
         })?;
-        Some(Box::new(file))
+        Arc::new(Mutex::new(Some(Box::new(file))))
     } else {
-        Some(Box::new(std::io::stdout()))
+        Arc::new(Mutex::new(Some(Box::new(std::io::stdout()))))
     };
 
-    // Optional second UART from the machine profile (for example the big-core
-    // console). Its output is drained to a separate file; the primary console
-    // is selected from the manifest's console-capable units.
     let aux_uart_id = match parsed.str("--aux-uart") {
         Some(id) => id,
         None => match aux_uart_default {
@@ -74,19 +75,55 @@ pub(crate) fn prepare_console(
         },
     };
     let aux_uart_log_path = parsed.str("--aux-uart-log");
-    let aux_console_out: Option<Box<dyn IoWrite>> = match aux_uart_log_path.as_deref() {
+    let aux_sink: SharedSink = match aux_uart_log_path.as_deref() {
         Some(path) => {
             let file = std::fs::File::create(path).map_err(|e| {
                 cli::CliError::runtime(format!("Failed to create aux UART log '{path}': {e}"))
             })?;
-            Some(Box::new(file))
+            Arc::new(Mutex::new(Some(Box::new(file))))
         }
-        None => None,
+        None => Arc::new(Mutex::new(None)),
     };
 
-    // Batch-mode scripted input: push the file bytes into a UART's receive
-    // FIFO once virtual time reaches the requested delay. Used to drive guest
-    // consoles without an interactive stdin.
+    // Child UART logs (`--child-uart-log DIR`).
+    let child_uart_log_dir = parsed.str("--child-uart-log").map(PathBuf::from);
+    if let Some(dir) = &child_uart_log_dir {
+        std::fs::create_dir_all(dir).map_err(|error| {
+            cli::CliError::runtime(format!(
+                "cannot create --child-uart-log dir '{}': {error}",
+                dir.display()
+            ))
+        })?;
+    }
+    let mut child_sinks = Vec::with_capacity(active_children.len());
+    for path in active_children {
+        if let Some(dir) = &child_uart_log_dir {
+            let name = path.as_str().replace('.', "_");
+            let log_path = dir.join(format!("{name}.log"));
+            match std::fs::File::create(&log_path) {
+                Ok(file) => {
+                    info!(
+                        target: "boot",
+                        "child {} UART log: {}",
+                        path.as_str(),
+                        log_path.display()
+                    );
+                    child_sinks.push(Arc::new(Mutex::new(Some(
+                        Box::new(file) as Box<dyn IoWrite + Send>
+                    ))));
+                }
+                Err(error) => {
+                    return Err(cli::CliError::runtime(format!(
+                        "cannot create child UART log '{}': {error}",
+                        log_path.display()
+                    )));
+                }
+            }
+        } else {
+            child_sinks.push(Arc::new(Mutex::new(None)));
+        }
+    }
+
     let read_input = |path: &str| -> Result<Vec<u8>, cli::CliError> {
         std::fs::read(path)
             .map_err(|e| cli::CliError::runtime(format!("Failed to read UART input '{path}': {e}")))
@@ -100,7 +137,7 @@ pub(crate) fn prepare_console(
         None => None,
     };
     let aux_uart_input_fifo = parsed.str("--aux-uart-input-fifo");
-    if aux_uart_input_fifo.is_some() && aux_console_out.is_none() {
+    if aux_uart_input_fifo.is_some() && parsed.str("--aux-uart-log").is_none() {
         return Err(cli::CliError::usage(
             "--aux-uart-input-fifo requires --aux-uart-log (the aux UART is only \
              instantiated when its output is captured)",
@@ -112,15 +149,9 @@ pub(crate) fn prepare_console(
     let aux_input_at = parsed
         .num_checked("--aux-uart-input-delay-ms", 0)?
         .saturating_mul(timebase_hz / 1000);
-    // Extra timed chunks: a login prompt flushes pending console input when it
-    // hands the tty to the shell, so login and commands must arrive separately.
     let timed_uart_inputs = parse_timed_uart_inputs(parsed, "--uart-input-at", timebase_hz)?;
     let timed_aux_inputs = parse_timed_uart_inputs(parsed, "--aux-uart-input-at", timebase_hz)?;
-    let child_paths: Vec<rhetsim_component::DomainPath> = active_children
-        .iter()
-        .map(|child| child.path.clone())
-        .collect();
-    let child_uart_inputs = parse_child_uart_inputs(parsed, timebase_hz, &child_paths)
+    let child_uart_inputs = parse_child_uart_inputs(parsed, timebase_hz, active_children)
         .map_err(cli::CliError::usage)?
         .into_iter()
         .map(|spec| {
@@ -129,7 +160,7 @@ pub(crate) fn prepare_console(
         })
         .collect::<Result<Vec<_>, cli::CliError>>()?;
     let child_stop_markers =
-        parse_child_stop_markers(parsed, &child_paths).map_err(cli::CliError::usage)?;
+        parse_child_stop_markers(parsed, active_children).map_err(cli::CliError::usage)?;
     let dump_at_ticks = match parsed.str("--dump-mem-at-ms") {
         Some(value) => {
             let millis: u64 = value
@@ -141,18 +172,16 @@ pub(crate) fn prepare_console(
         None => None,
     };
 
-    let _raw_guard = if interactive {
+    let raw_guard = if interactive_console {
         info!(target: "boot", "Booting interactive (Ctrl-A X to quit)...");
         Some(RawTermGuard::enter())
     } else {
         None
     };
 
-    // The stdin reader outlives individual boots. Ctrl-A X raises the current
-    // boot's stop flag, so a rebooted guest keeps its console.
     let stop_slot: Arc<Mutex<Arc<AtomicBool>>> =
         Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
-    let stdin_thread = if interactive {
+    let stdin_thread = if interactive_console {
         let uart_slot_ref = Arc::clone(&uart_slot);
         let slot_ref = stop_slot.clone();
         Some(std::thread::spawn(move || {
@@ -197,11 +226,8 @@ pub(crate) fn prepare_console(
         None
     };
 
-    // Live keyboard input for the auxiliary UART. The reader opens a FIFO and
-    // pushes bytes into whichever aux UART the current boot instantiated; the
-    // slot is replaced on every reboot.
     let aux_uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));
-    let _aux_input_thread = match aux_uart_input_fifo.as_deref() {
+    let aux_input_thread = match aux_uart_input_fifo.as_deref() {
         Some(path) => {
             require_fifo(path, "--aux-uart-input-fifo")?;
             let slot = Arc::clone(&aux_uart_slot);
@@ -214,9 +240,10 @@ pub(crate) fn prepare_console(
     Ok(ConsoleState {
         uart_slot,
         uart_log_path,
-        console_out,
+        root_sink,
         aux_uart_id,
-        aux_console_out,
+        aux_sink,
+        child_sinks,
         uart_input,
         aux_uart_input,
         uart_input_at,
@@ -226,10 +253,10 @@ pub(crate) fn prepare_console(
         child_uart_inputs,
         child_stop_markers,
         dump_at_ticks,
-        raw_guard: _raw_guard,
+        _raw_guard: raw_guard,
         stop_slot,
-        stdin_thread,
+        _stdin_thread: stdin_thread,
         aux_uart_slot,
-        aux_input_thread: _aux_input_thread,
+        _aux_input_thread: aux_input_thread,
     })
 }

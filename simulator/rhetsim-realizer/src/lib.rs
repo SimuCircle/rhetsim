@@ -7,6 +7,7 @@
 //! the `rhetsim-component` author/contract API only.
 
 mod boot;
+mod boot_prepare;
 mod boundary_channel;
 mod boundary_ext;
 mod boundary_plan;
@@ -22,6 +23,7 @@ pub use boot::{
     default_offset as default_boot_offset, load_boot_context, patch_chosen, resolve_asset_path,
     timebase_from_dtb, write_asset_to_bus,
 };
+pub use boot_prepare::{prepare_boot_context, BoundaryDtNode};
 pub use boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 pub use boundary_ext::{
     ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,

@@ -9,10 +9,16 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitId};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 /// Scope used by the legacy `add_unit`/`attach_sync_bus` API.
 pub const DEFAULT_SCOPE: u32 = 0;
+
+/// Instructions a free-running scope may execute per scheduler quantum.
+/// Bounds each engine call so the scheduler can service platform hooks
+/// (scripted input, power requests, boot sequence, console) between slices.
+pub const FREE_RUNNING_SLICE_STEPS: u64 = 100_000;
 
 type UnitArc = Arc<Mutex<Box<dyn Unit>>>;
 
@@ -94,19 +100,41 @@ pub struct FreeRunningScope {
     /// Interactive console mode.
     pub interactive: bool,
     /// Console output sink.
-    pub console_out: Option<Box<dyn std::io::Write>>,
+    pub console_out: Option<Box<dyn std::io::Write + Send>>,
     /// Accumulated console bytes for evidence/dumps.
     pub all_output: Vec<u8>,
     /// Host input poll hook (keyboard/stdin).
-    pub poll_io: Option<Box<dyn Fn()>>,
+    pub poll_io: Option<Box<dyn Fn() + Send + Sync>>,
     /// Device poll hook (net/child slots).
-    pub device_poll: Option<Box<dyn Fn()>>,
+    pub device_poll: Option<Box<dyn Fn() + Send + Sync>>,
     /// Next device event deadline in ticks, if any.
-    pub device_next_event: Option<Box<dyn Fn() -> Option<u64>>>,
+    pub device_next_event: Option<Box<dyn Fn() -> Option<u64> + Send + Sync>>,
     /// Optional timeline handle for MTTCG events.
     pub timeline: Option<rhetsim_core::time::TimelineHandle>,
     /// Stats of the most recent engine run, if any.
     pub last_stats: Option<crate::mttcg::MttcgStats>,
+}
+
+/// Scheduler-owned progress state of one free-running scope.
+struct FreeRunningState {
+    spec: FreeRunningScope,
+    /// Cumulative instruction limit handed to the engine so far.
+    issued_limit: u64,
+    /// The scope finished (halted, stopped, early marker or budget spent).
+    completed: bool,
+    /// Startup log emitted once per scope.
+    logged_start: bool,
+}
+
+impl FreeRunningState {
+    fn new(spec: FreeRunningScope) -> Self {
+        Self {
+            spec,
+            issued_limit: 0,
+            completed: false,
+            logged_start: false,
+        }
+    }
 }
 
 pub struct Scheduler {
@@ -118,7 +146,38 @@ pub struct Scheduler {
     auto_sync_buses: BTreeMap<u32, SyncBus>,
     timeline: Option<TimelineHandle>,
     scopes: BTreeMap<u32, ScopeRunState>,
-    free_running: BTreeMap<u32, FreeRunningScope>,
+    free_running: BTreeMap<u32, FreeRunningState>,
+}
+
+fn run_free_running_slice(
+    spec: &mut FreeRunningScope,
+    limit: u64,
+) -> Result<crate::mttcg::MttcgStats, String> {
+    let harts = std::mem::take(&mut spec.harts);
+    let (restored, result) = run_mttcg_boot(
+        harts,
+        Arc::clone(&spec.platform),
+        spec.stop.clone(),
+        limit,
+        spec.interactive,
+        &spec.config,
+        spec.mode,
+        &spec.tuning,
+        &mut spec.console_out,
+        &mut spec.all_output,
+        spec.poll_io.as_deref(),
+        spec.device_poll.as_deref(),
+        spec.device_next_event.as_deref(),
+        spec.timeline.clone(),
+    );
+    spec.harts = restored;
+    let stats = result?;
+    spec.last_stats = Some(crate::mttcg::MttcgStats {
+        steps: stats.steps,
+        idle_ticks: stats.idle_ticks,
+        paused: stats.paused,
+    });
+    Ok(stats)
 }
 
 impl Scheduler {
@@ -141,7 +200,7 @@ impl Scheduler {
     /// per-quantum unit loop.
     pub fn attach_free_running(&mut self, scope: u32, spec: FreeRunningScope) {
         self.scopes.entry(scope).or_insert(ScopeRunState::Created);
-        self.free_running.insert(scope, spec);
+        self.free_running.insert(scope, FreeRunningState::new(spec));
     }
 
     /// Whether the scope is driven by the MTTCG engine.
@@ -149,10 +208,58 @@ impl Scheduler {
         self.free_running.contains_key(&scope)
     }
 
+    /// Whether any scope is driven by the free-running engine.
+    pub fn has_free_running(&self) -> bool {
+        !self.free_running.is_empty()
+    }
+
+    /// Whether any running free-running scope still has work to do.
+    pub fn has_active_free_running(&self) -> bool {
+        self.free_running.iter().any(|(scope, state)| {
+            !state.completed
+                && !state.spec.stop.load(Ordering::Acquire)
+                && self
+                    .scopes
+                    .get(scope)
+                    .is_some_and(|scope_state| scope_state.is_executing())
+        })
+    }
+
+    /// Whether a free-running scope finished its run.
+    pub fn is_free_running_completed(&self, scope: u32) -> bool {
+        self.free_running
+            .get(&scope)
+            .is_some_and(|state| state.completed)
+    }
+
+    /// Borrow a free-running scope spec (harts, console sinks, stop flag).
+    pub fn free_running_scope(&self, scope: u32) -> Option<&FreeRunningScope> {
+        self.free_running.get(&scope).map(|state| &state.spec)
+    }
+
+    /// Mutably borrow a free-running scope spec.
+    pub fn free_running_scope_mut(&mut self, scope: u32) -> Option<&mut FreeRunningScope> {
+        self.free_running
+            .get_mut(&scope)
+            .map(|state| &mut state.spec)
+    }
+
+    /// Clear completion and slice progress of a free-running scope (cold
+    /// boot after a power cycle).
+    pub fn reset_free_running_progress(&mut self, scope: u32) {
+        if let Some(state) = self.free_running.get_mut(&scope) {
+            state.issued_limit = 0;
+            state.completed = false;
+            state.logged_start = false;
+            state.spec.stop.store(false, Ordering::Release);
+            state.spec.last_stats = None;
+        }
+    }
+
     /// Remove and return a free-running scope spec (harts, console sinks and
     /// stats) so the composition root can recover concrete harts after a run.
     pub fn take_free_running(&mut self, scope: u32) -> Option<FreeRunningScope> {
-        self.free_running.remove(&scope)
+        self.free_running.remove(&scope).map(|state| state.spec)
     }
 
     /// Register a scope in the `Created` state.
@@ -262,6 +369,22 @@ impl Scheduler {
         self.transition_scope(scope, ScopeRunState::Running, &[ScopeRunState::Paused])
     }
 
+    /// Restart a Created/Stopped/Paused scope into Running (power-on after a
+    /// power cycle or reset). Free-running progress is cleared.
+    pub fn restart_scope(&mut self, scope: u32) -> OmniResult<()> {
+        self.transition_scope(
+            scope,
+            ScopeRunState::Running,
+            &[
+                ScopeRunState::Created,
+                ScopeRunState::Stopped,
+                ScopeRunState::Paused,
+            ],
+        )?;
+        self.reset_free_running_progress(scope);
+        Ok(())
+    }
+
     /// Any non-stopped state -> Stopped.
     pub fn stop_scope(&mut self, scope: u32) -> OmniResult<()> {
         self.transition_scope(
@@ -305,6 +428,15 @@ impl Scheduler {
 
     /// Execute one quantum on every unit in a running scope.
     pub fn run_quantum(&mut self, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+        self.run_quantum_with_slice(quantum_ns, FREE_RUNNING_SLICE_STEPS)
+    }
+
+    /// Execute one quantum with an explicit free-running instruction slice.
+    pub fn run_quantum_with_slice(
+        &mut self,
+        quantum_ns: u64,
+        slice_steps: u64,
+    ) -> OmniResult<SchedulerStats> {
         if !self.any_scope_running() {
             return Ok(SchedulerStats {
                 units_count: self.units.len(),
@@ -317,37 +449,111 @@ impl Scheduler {
             ..Default::default()
         };
 
-        // Free-running scopes run the MTTCG engine once; the engine consumes
-        // its whole instruction budget or returns when the guest stops.
-        let scopes: Vec<u32> = self.free_running.keys().copied().collect();
-        for scope in scopes {
-            if !self.scope_is_executing(scope) {
-                continue;
+        // Free-running scopes execute one bounded engine slice per quantum,
+        // concurrently across scopes. Every slice returns the harts to its
+        // spec, so the scheduler and platform hooks can inspect or power
+        // cycle scopes between quanta.
+        let executing: Vec<u32> = self
+            .free_running
+            .iter()
+            .filter(|(scope, state)| {
+                !state.completed
+                    && self
+                        .scopes
+                        .get(scope)
+                        .is_some_and(|scope_state| scope_state.is_executing())
+            })
+            .map(|(scope, _)| *scope)
+            .collect();
+        let mut first_error: Option<String> = None;
+        if !executing.is_empty() {
+            let results: Vec<(
+                u32,
+                std::thread::Result<Result<crate::mttcg::MttcgStats, String>>,
+            )> = std::thread::scope(|threads| {
+                let mut handles = Vec::new();
+                for (scope, state) in self.free_running.iter_mut() {
+                    if !executing.contains(scope) || state.completed {
+                        continue;
+                    }
+                    let limit = state
+                        .issued_limit
+                        .saturating_add(slice_steps.max(1))
+                        .min(state.spec.max_steps)
+                        .max(state.issued_limit);
+                    state.issued_limit = limit;
+                    if !state.logged_start {
+                        state.logged_start = true;
+                        tracing::info!(
+                            target: "boot",
+                            "MTTCG: {} free-running harts, mode={}, clock={}, slice={} instructions",
+                            state.spec.platform.num_harts(),
+                            state.spec.mode.as_str(),
+                            state.spec.config.clock.as_str(),
+                            state.spec.config.slice
+                        );
+                    }
+                    let spec = &mut state.spec;
+                    handles.push((
+                        *scope,
+                        threads.spawn(move || run_free_running_slice(spec, limit)),
+                    ));
+                }
+                handles
+                    .into_iter()
+                    .map(|(scope, handle)| (scope, handle.join()))
+                    .collect()
+            });
+            let mut machine_stop = false;
+            for (scope, joined) in results {
+                let Some(state) = self.free_running.get_mut(&scope) else {
+                    continue;
+                };
+                match joined {
+                    Ok(Ok(stats)) => {
+                        let stop_set = state.spec.stop.load(Ordering::Acquire);
+                        let all_halted = !state.spec.harts.is_empty()
+                            && state.spec.harts.iter().all(|hart| hart.is_halted());
+                        let budget_spent = state.issued_limit >= state.spec.max_steps;
+                        let reached_limit = stats.steps >= state.issued_limit;
+                        if all_halted {
+                            state.completed = true;
+                        } else if stop_set || budget_spent {
+                            state.completed = true;
+                            machine_stop = true;
+                        } else if stats.paused || reached_limit {
+                            // Slice/idle budget reached; continue in the next
+                            // quantum so platform hooks stay responsive.
+                        } else {
+                            // The engine returned early (init marker, no wake
+                            // source, ...): the machine is done.
+                            state.completed = true;
+                            machine_stop = true;
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        state.completed = true;
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
+                    }
+                    Err(_) => {
+                        state.completed = true;
+                        if first_error.is_none() {
+                            first_error = Some("free-running scope thread panicked".to_string());
+                        }
+                    }
+                }
             }
-            let spec = self
-                .free_running
-                .get_mut(&scope)
-                .expect("scope listed above");
-            let harts = std::mem::take(&mut spec.harts);
-            let (restored, result) = run_mttcg_boot(
-                harts,
-                Arc::clone(&spec.platform),
-                spec.stop.clone(),
-                spec.max_steps,
-                spec.interactive,
-                &spec.config,
-                spec.mode,
-                &spec.tuning,
-                &mut spec.console_out,
-                &mut spec.all_output,
-                spec.poll_io.as_deref(),
-                spec.device_poll.as_deref(),
-                spec.device_next_event.as_deref(),
-                spec.timeline.clone(),
-            );
-            spec.harts = restored;
-            let stats = result.map_err(OmniError::Internal)?;
-            spec.last_stats = Some(stats);
+            if machine_stop {
+                for state in self.free_running.values_mut() {
+                    state.spec.stop.store(true, Ordering::Release);
+                    state.completed = true;
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(OmniError::Internal(error));
         }
 
         for scoped in &self.units {
@@ -394,8 +600,17 @@ impl Scheduler {
             return Ok(stats);
         }
 
-        let bus_timed = self.any_clocked_bus_timed();
-        let timed = bus_timed || self.has_timed_units()?;
+        let bus_timed = if self.free_running.is_empty() {
+            self.any_clocked_bus_timed()
+        } else {
+            false
+        };
+        let timed = bus_timed
+            || if self.free_running.is_empty() {
+                self.has_timed_units()?
+            } else {
+                false
+            };
         let mode = if timed { "event" } else { "quantum" };
         self.record(
             "scheduler.start",

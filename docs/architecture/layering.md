@@ -91,8 +91,8 @@ foundation/
 
 ```text
 simulator/
-├── rhetsim-manifest/             # data/expand/validate/realize
-├── rhetsim-realizer/             # future（从 manifest 抽出）
+├── rhetsim-manifest/             # data/expand/validate/loader
+├── rhetsim-realizer/             # 平台实现：Realizer/Platform/boot 准备
 ├── rhetsim-runtime/              # 通用执行引擎
 ├── rhetsim-hotplug/              # 热插拔控制面
 ├── rhetsim-dtb/                  # DTB builder
@@ -104,10 +104,9 @@ simulator/
 ### 4.1 manifest / realizer
 
 - `rhetsim-manifest`：flat/expanded schema、expander、validator、loader、
-  view；目标是把 Realizer/Platform 逻辑抽成 `rhetsim-realizer`。
-- `rhetsim-realizer`：future；等 CPU/hotplug 边界稳定后再抽。目标结构下
-  `rhetsim-manifest` 只负责数据，`rhetsim-realizer` 负责 expanded manifest
-  → units/buses/boundaries/domains/power。
+  view；只负责声明数据。
+- `rhetsim-realizer`：expanded manifest → units/buses/boundaries/domains/
+  power，以及 boot 资产加载与 DTB 准备（`BootContext`/`BootProtocol`）。
 
 ### 4.2 runtime
 
@@ -160,12 +159,12 @@ simulator/
 
 - `rhetsim-exec-*`：不建。per-arch 执行适配在 CPU 组件；runtime 保持
   ISA-agnostic。
-- `rhetsim-platform`：改名 `rhetsim-realizer`，且是 future。
+- `rhetsim-platform`：已改名并迁入 `rhetsim-realizer`。
 
 ### 4.9 simulator 内部依赖顺序
 
 ```text
-manifest ──→ realizer*        (* future)
+manifest ──→ realizer
    ↑            ↑
   dtb         control ← runtime
    ↑            ↑     ← hotplug / ip
@@ -260,7 +259,6 @@ tests/
 
 ## 8. 后续扩展
 
-- `rhetsim-realizer` 的抽取时机与边界；
 - `rhetsim-cpu-profile` 的 `platforms/` TOML override（future）；
 - QMP 兼容子集扩展（slot/`device_add`/`device_del`）；
 - `rhetsim-cpu-aarch64` 独立组件的时间点；
@@ -273,10 +271,10 @@ tests/
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
 | LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation；components→foundation |
 | LAYER-FOUNDATION | core、component、component-macros、fdt、tcg、cpu-profile、plugin-abi/host/plugin |
-| LAYER-SIMULATOR | manifest、realizer(future)、runtime、hotplug、dtb、control、ip、qemu-adapter |
+| LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 |
 | LAYER-ENTRY | cli、builtin |
 | LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
 | LAYER-FIXTURES | tests/fixtures（conformance、mock_cpu、plugin-timer）横切 |
-| LAYER-REMOVED | exec-* 不建；platform→realizer(future)；cpu-mock/component-test→tests/fixtures |
+| LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock/component-test→tests/fixtures |
 | LAYER-OPEN | 第 8 节后续扩展 |

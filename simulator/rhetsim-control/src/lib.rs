@@ -7,6 +7,7 @@ pub mod evidence;
 pub mod execute;
 mod ip_commands;
 pub mod metrics;
+pub mod platform_boot;
 pub mod provider;
 pub mod providers;
 pub mod replay;
@@ -22,8 +23,14 @@ pub use evidence::{
     canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
     EVIDENCE_SCHEMA_VERSION,
 };
-pub use execute::{BuiltPlatform, ExecuteError, ExecuteReport, RunOptions, SchedulerRuntime};
+pub use execute::{
+    BuiltPlatform, ExecuteError, ExecuteReport, PlatformHooks, RunOptions, RuntimeContext,
+    SchedulerRuntime,
+};
 pub use metrics::{MetricsBundle, UnitModelInfo};
+pub use platform_boot::{
+    initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
+};
 pub use provider::{MachineProvider, MachineRegistry};
 pub use replay::{
     compare as compare_replay, ReplayCommand, ReplayComparison, ReplayDiff, ReplayError,

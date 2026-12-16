@@ -340,7 +340,7 @@ fn runtime_failure_writes_failed_report_usage_does_not_and_report_errors_exit_1(
     .expect("parse failed report");
     assert_eq!(payload["manifest"], "test-boot-missing");
     assert_eq!(payload["source"], "manifest");
-    assert_eq!(payload["route"], "firmware_boot");
+    assert_eq!(payload["route"], "platform");
     assert_eq!(payload["status"], "failed");
     assert_eq!(payload["exit_code"], 1);
     assert_eq!(payload["executed"], false);

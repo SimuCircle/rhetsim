@@ -1128,6 +1128,7 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-component",
  "rhetsim-core",
+ "rhetsim-dtb",
  "rhetsim-fdt",
  "rhetsim-manifest",
  "serde_json",

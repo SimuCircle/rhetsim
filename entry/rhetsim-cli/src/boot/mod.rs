@@ -1,14 +1,10 @@
-//! Boot orchestration: child machines, power transitions and sequences.
+//! Boot orchestration: configuration preflight, console, platform hooks.
 
-pub(crate) mod arch;
-pub(crate) mod assets;
-pub(crate) mod children;
 pub(crate) mod console;
 pub(crate) mod hotplug;
 pub(crate) mod plan;
+pub(crate) mod platform;
 pub(crate) mod power;
-pub(crate) mod root;
-pub(crate) mod sequence;
 
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::unit::UnitId;

@@ -490,10 +490,8 @@ impl Platform {
             }
             Ok(())
         })();
-        if result.is_ok() {
-            self.publish_power_states();
-        }
         self.power.finish(&transition, result.is_ok());
+        self.publish_power_states();
         result
     }
 
@@ -649,6 +647,7 @@ impl Realizer {
         &self,
         plans: &[DomainPlan<'_>],
         root_boot: Option<&BootDesc>,
+        expanded: &ExpandedManifest,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -666,6 +665,7 @@ impl Realizer {
             domains.push(self.realize_domain(
                 plan,
                 boot,
+                expanded,
                 manifest_dir,
                 fidelity,
                 requested_fidelity,
@@ -695,6 +695,7 @@ impl Realizer {
         let domains = self.realize_plans(
             &plans,
             root_boot,
+            &expanded,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -738,6 +739,7 @@ impl Realizer {
         &self,
         plan: &DomainPlan<'_>,
         boot: Option<&BootDesc>,
+        expanded: &ExpandedManifest,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -749,6 +751,7 @@ impl Realizer {
         self.realize_domain_with_bindings(
             plan,
             boot,
+            expanded,
             manifest_dir,
             fidelity,
             requested_fidelity,
@@ -764,6 +767,7 @@ impl Realizer {
         &self,
         plan: &DomainPlan<'_>,
         domain_boot: Option<&BootDesc>,
+        expanded: &ExpandedManifest,
         manifest_dir: &Path,
         fidelity: &mut BTreeMap<String, FidelityLevel>,
         requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
@@ -780,8 +784,31 @@ impl Realizer {
             .find(|unit| unit.kind == "rhetsim-mem-dram")
             .and_then(|unit| unit.config.get("base").and_then(|value| value.as_u64()))
             .unwrap_or(rhetsim_manifest::boot_plan::DEFAULT_DRAM_BASE);
+        let boundary_nodes: Vec<crate::boot_prepare::BoundaryDtNode<'_>> = if path.is_root() {
+            boundary_views
+                .iter()
+                .map(|view| crate::boot_prepare::BoundaryDtNode {
+                    base: view.window_base,
+                    size: view.window_size,
+                    irq: view.irq,
+                    boundary_id: &view.boundary_id,
+                    side: view.side.name(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let boot_ctx = domain_boot
-            .map(|desc| crate::boot::load_boot_context(desc, manifest_dir, dram_base))
+            .map(|desc| {
+                crate::boot_prepare::prepare_boot_context(
+                    expanded,
+                    path,
+                    desc,
+                    manifest_dir,
+                    dram_base,
+                    &boundary_nodes,
+                )
+            })
             .transpose()?;
         let buses_desc = domain
             .buses
@@ -1161,6 +1188,7 @@ impl Realizer {
         let domain = self.realize_domain_with_bindings(
             plan,
             boot,
+            &expanded,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -1232,6 +1260,7 @@ impl Realizer {
             domains.push(self.realize_domain(
                 plan,
                 boot,
+                &expanded,
                 manifest_dir,
                 &mut fidelity,
                 &mut requested_fidelity,
@@ -1326,6 +1355,7 @@ impl Realizer {
         let domain = self.realize_domain_with_bindings(
             &root,
             boot,
+            &expanded,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,
@@ -1392,6 +1422,7 @@ impl Realizer {
         let domains = self.realize_plans(
             &realized,
             None,
+            &expanded,
             manifest_dir,
             &mut fidelity,
             &mut requested_fidelity,

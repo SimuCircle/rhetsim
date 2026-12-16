@@ -542,13 +542,12 @@ fn try_run(
     let mut resolved = request
         .resolve(&registry)
         .map_err(|error| quick_usage(error.to_string()))?;
-    let route = rhetsim_control::execute::document_route(&resolved.document, false);
     let manifest_dir = resolved.manifest_dir.clone();
     let boot_dtb = resolved.boot_dtb;
     let mut temp_dtb: Option<TempDtb> = None;
     let mut runtime_dtb = false;
 
-    if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+    if manifest_has_riscv_cpu(&resolved.document) {
         let ManifestDocument::Author(manifest) = &mut resolved.document else {
             return Err(quick_runtime("quick manifest must be an author manifest"));
         };

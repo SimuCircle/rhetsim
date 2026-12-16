@@ -10,7 +10,9 @@ mod frontend;
 mod inspect;
 mod ip;
 
-pub(crate) use boot::plan::{boot_plan, BootPlan};
+#[cfg(test)]
+pub(crate) use boot::plan::boot_plan;
+#[cfg(test)]
 pub(crate) use composition::builder::build_platform;
 pub(crate) use composition::catalog::catalog;
 pub(crate) use report::listing::{
@@ -29,27 +31,21 @@ mod report;
 mod subcommands;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
-use rhetsim_bus_pci::PciHost;
-use rhetsim_component::{ExecutionBinding, ScopeId};
-use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_component::ExecutionBinding;
+#[cfg(test)]
+use rhetsim_component::ScopeId;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
-use rhetsim_core::diag::{trace as trace_cat, TraceCategory};
+use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::OmniResult;
 
 use rhetsim_core::host::{ConsoleIo, HostMemory};
-use rhetsim_core::irq::IrqSink;
 use rhetsim_core::unit::Unit;
-use rhetsim_cpu_riscv::csr;
-use rhetsim_fdt::{Fdt, Node, Property};
-use rhetsim_intc_clint::Clint;
 use rhetsim_manifest::manifest::Manifest;
-use rhetsim_manifest::{
-    Boundary, BoundaryState, DomainView, ExpandedUnit, FidelityRequest, ManifestDocument,
-};
-use rhetsim_misc_sifive_test::{SIFIVE_TEST_BASE, SIFIVE_TEST_SIZE};
-use rhetsim_realizer::BootBoundaryView;
+#[cfg(test)]
+use rhetsim_manifest::BoundaryState;
+use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use rhetsim_virtio::VIRTIO_MMIO_SIZE;
 use rhetsim_virtio_net::NetBackendKind;
 use std::io::{Read as IoRead, Write as IoWrite};
@@ -78,7 +74,7 @@ const IDLE_BATCH_ROUNDS: u64 = 10_000;
 const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
-use tracing::{debug, error, info, trace, warn};
+use tracing::{error, info, trace, warn};
 
 struct LoadedImage {
     entry: Option<u64>,
@@ -428,13 +424,6 @@ fn source_kind(source: &rhetsim_control::ManifestSource) -> &'static str {
     }
 }
 
-fn route_kind(route: rhetsim_control::execute::DocumentRoute) -> &'static str {
-    match route {
-        rhetsim_control::execute::DocumentRoute::Platform => "platform",
-        rhetsim_control::execute::DocumentRoute::FirmwareBoot => "firmware_boot",
-    }
-}
-
 fn checker_kind(mode: CheckerMode) -> &'static str {
     match mode {
         CheckerMode::Off => "off",
@@ -550,22 +539,10 @@ fn run_document_inner(
             "--monitor/--dev-monitor cannot be combined with --batch",
         ));
     }
-
-    // The EM-1 adapter folds the K230 soc/little/big description into the
-    // single dual-core machine `boot_riscv_linux` boots. Preflight listings
-    // above keep showing the authored document.
-    let (document, em1) = composition::adapters::em1::fold(manifest_dir, document)
-        .map_err(|error| cli::CliError::runtime(format!("EM-1 adapter: {error}")))?;
-
-    let route =
-        rhetsim_control::execute::document_route(&document, parsed.str("--firmware").is_some());
-    report_context.route = Some(route_kind(route));
-    report_context.checker = Some(checker_kind(checker_mode));
     if context.auto_monitor
         && !explicit_monitor
         && !parsed.flag("--batch")
         && !parsed.flag("-nographic")
-        && route == rhetsim_control::execute::DocumentRoute::Platform
     {
         stdio_monitor = true;
     }
@@ -580,16 +557,32 @@ fn run_document_inner(
             "--monitor-json requires --monitor stdio",
         ));
     }
-    if session_mode && route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
-        return Err(cli::CliError::usage(
-            "--monitor/--dev-monitor/--qmp are not available on the firmware boot path yet",
-        ));
-    }
+
+    let scenario_run = context.scenario.as_ref().map(|scenario| &scenario.run);
+    let max_reboots = if parsed.flag("--max-reboots") {
+        parsed.num_checked("--max-reboots", 0)?
+    } else {
+        scenario_run.and_then(|run| run.max_reboots).unwrap_or(0)
+    };
+    let boot_interactive = !context.auto_batch && interactive_enabled(parsed);
+    let preparation = boot::platform::RunPreparation::new(
+        document,
+        manifest_dir,
+        parsed,
+        diag,
+        boot_interactive,
+        session_mode,
+        max_reboots,
+    )?;
+    let document = &preparation.document;
+    let manifest_dir = preparation.manifest_dir.as_path();
+    report_context.route = Some("platform");
+    report_context.checker = Some(checker_kind(checker_mode));
 
     // A Linux bzImage/firmware boot needs seconds of guest time, unlike flat
     // payloads.
     #[cfg(target_arch = "x86_64")]
-    let bzimage_manifest = document_boots_linux(&document, manifest_dir);
+    let bzimage_manifest = document_boots_linux(document, manifest_dir);
     #[cfg(not(target_arch = "x86_64"))]
     let bzimage_manifest = false;
     let default_run_time = if bzimage_manifest {
@@ -602,9 +595,7 @@ fn run_document_inner(
     } else {
         1_000_000
     };
-    let scenario_run = context.scenario.as_ref().map(|scenario| &scenario.run);
-    let kvm_platform = route == rhetsim_control::execute::DocumentRoute::Platform
-        && document_uses_kvm_backend(&document);
+    let kvm_platform = document_uses_kvm_backend(document);
     let budget = resolve_time_budget(
         parsed,
         default_run_time,
@@ -614,30 +605,10 @@ fn run_document_inner(
     )?;
     report_context.run_time_ns = Some(budget.run_time_ns);
     report_context.quantum_ns = Some(budget.quantum_ns);
-    let max_reboots = if parsed.flag("--max-reboots") {
-        parsed.num_checked("--max-reboots", 0)?
-    } else {
-        scenario_run.and_then(|run| run.max_reboots).unwrap_or(0)
-    };
-    let boot_interactive = !context.auto_batch && interactive_enabled(parsed);
-    let steps = if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
-        let requested = if parsed.flag("--steps") {
-            Some(parsed.num_checked("--steps", 100_000_000u64)?)
-        } else {
-            None
-        };
-        Some(if boot_interactive {
-            u64::MAX
-        } else {
-            requested.unwrap_or(100_000_000u64)
-        })
-    } else {
-        None
-    };
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: budget.run_time_ns,
         quantum_ns: budget.quantum_ns,
-        steps,
+        steps: preparation.boot_steps(),
         max_reboots,
         checker_mode,
         timeline: timeline_output
@@ -646,8 +617,7 @@ fn run_document_inner(
     };
     if session_mode {
         match monitor::run(
-            &document,
-            manifest_dir,
+            &preparation,
             parsed,
             checker_mode,
             &options,
@@ -680,73 +650,22 @@ fn run_document_inner(
         return Ok(());
     }
     let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
-    let build =
-        |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline);
-    let boot = |document: &ManifestDocument,
-                manifest_dir: &Path,
-                options: &rhetsim_control::execute::RunOptions|
-     -> Result<bool, rhetsim_control::execute::ExecuteError> {
-        let mut expanded = expand_document(document).map_err(|error| {
-            rhetsim_control::execute::ExecuteError::Boot(format!(
-                "Error expanding manifest: {error}"
-            ))
-        })?;
-        apply_boot_overrides(&mut expanded, parsed, manifest_dir).map_err(|error| match error {
-            cli::CliError::Usage(message) => {
-                rhetsim_control::execute::ExecuteError::InvalidInput(message)
-            }
-            cli::CliError::Runtime(message) => {
-                rhetsim_control::execute::ExecuteError::Boot(message)
-            }
-            cli::CliError::Skip(message) => rhetsim_control::execute::ExecuteError::Boot(message),
-        })?;
-        let mut plan = boot_plan(&expanded, manifest_dir)
-            .map_err(rhetsim_control::execute::ExecuteError::Boot)?;
-        let interactive = !context.auto_batch && interactive_enabled(parsed);
-        let max_steps = options.steps.unwrap_or(100_000_000u64);
-        boot::arch::boot_firmware(
-            &mut plan,
-            manifest_dir,
-            parsed,
-            max_steps,
-            interactive,
-            diag,
-            timeline_output.as_ref(),
-            em1.as_ref(),
-        )
-        .map_err(|error| match error {
-            cli::CliError::Usage(message) => {
-                rhetsim_control::execute::ExecuteError::InvalidInput(message)
-            }
-            cli::CliError::Runtime(message) => {
-                rhetsim_control::execute::ExecuteError::Boot(message)
-            }
-            cli::CliError::Skip(message) => rhetsim_control::execute::ExecuteError::Boot(message),
-        })?;
-        Ok(true)
-    };
-    let result = rhetsim_control::execute::execute_document(
-        route,
-        &document,
-        manifest_dir,
-        &options,
-        build,
-        boot,
-        &mut on_checker,
-    );
+    let build = |checker_mode, timeline| preparation.build_platform(checker_mode, timeline);
+    let result = rhetsim_control::execute::execute(&options, build, &mut on_checker);
     match result {
         Ok(report) => {
             report_context.executed = report.executed;
-            if report.executed && route == rhetsim_control::execute::DocumentRoute::Platform {
+            let finish_result = preparation.finish(timeline_output.as_ref());
+            if report.executed {
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
                 }
             }
-            Ok(())
+            finish_result
         }
-        Err(rhetsim_control::execute::ExecuteError::Build(error)) => Err(cli::CliError::runtime(
-            format!("Error building platform: {error}"),
-        )),
+        Err(rhetsim_control::execute::ExecuteError::Build(error)) => {
+            Err(cli::CliError::runtime(error))
+        }
         Err(rhetsim_control::execute::ExecuteError::StartScope(error)) => {
             Err(cli::CliError::runtime(error))
         }
@@ -765,120 +684,6 @@ fn run_document_inner(
     }
 }
 
-// ── Boot path: firmware + kernel direct execution ─────────────
-
-enum IdleOutcome {
-    /// At least one parked hart woke on a pending interrupt.
-    Woke,
-    /// Virtual time advanced but the next deadline is still ahead.
-    Continue,
-    /// No enabled wake source exists; WFI must behave as a NOP.
-    NoSource,
-}
-
-/// Earliest enabled timer deadline across the parked harts. `Some(0)` means a
-/// timer is already due; deadlines beyond [`IDLE_HORIZON_TICKS`] are ignored.
-pub(crate) fn next_idle_delta(
-    clint: &Clint,
-    cpus: &[rhetsim_cpu_riscv::RiscvCpu],
-    device_deadline: Option<u64>,
-) -> Option<u64> {
-    let mtime = clint.mtime();
-    let mut best: Option<u64> = None;
-    for (hart, cpu) in cpus.iter().enumerate() {
-        if cpu.is_halted() {
-            continue;
-        }
-        let mie = cpu.csr().mie;
-        if mie & csr::MIP_MTIP != 0 {
-            let deadline = clint.mtimecmp(hart);
-            if deadline <= mtime {
-                return Some(0);
-            }
-            let delta = deadline - mtime;
-            if delta <= IDLE_HORIZON_TICKS {
-                best = Some(best.map_or(delta, |b| b.min(delta)));
-            }
-        }
-        if cpu.csr().sstc_active && mie & csr::MIP_STIP != 0 {
-            let now = cpu.time();
-            let deadline = cpu.csr().stimecmp;
-            if deadline <= now {
-                return Some(0);
-            }
-            let delta = deadline - now;
-            if delta <= IDLE_HORIZON_TICKS {
-                best = Some(best.map_or(delta, |b| b.min(delta)));
-            }
-        }
-    }
-    if let Some(deadline) = device_deadline {
-        if deadline <= mtime {
-            return Some(0);
-        }
-        let delta = deadline - mtime;
-        best = Some(best.map_or(delta, |b| b.min(delta)));
-    }
-    best
-}
-
-/// Advance virtual time while every non-halted hart is parked in WFI.
-///
-/// Batch runs jump straight to the next timer deadline (or a capped slice).
-/// Interactive runs pace the jump to real time in 10 ms slices and sleep
-/// between them, so the host stops spinning while the guest idles and typed
-/// input is still polled regularly.
-fn idle_wait(
-    clint: &Clint,
-    cpus: &mut [rhetsim_cpu_riscv::RiscvCpu],
-    interactive: bool,
-    device_deadline: Option<u64>,
-) -> IdleOutcome {
-    if cpus
-        .iter_mut()
-        .any(|cpu| !cpu.is_halted() && cpu.wake_from_wfi())
-    {
-        return IdleOutcome::Woke;
-    }
-
-    let delta = next_idle_delta(clint, cpus, device_deadline);
-    let advance = match delta {
-        Some(delta) if delta > 0 => delta.min(if interactive {
-            IDLE_SLICE_TICKS
-        } else {
-            IDLE_BATCH_JUMP
-        }),
-        // No timer: keep the guest clock and input polling moving.
-        None if interactive => IDLE_SLICE_TICKS,
-        _ => 0,
-    };
-
-    if advance > 0 {
-        if interactive {
-            let seconds = advance as f64 / TIMEBASE_HZ as f64;
-            std::thread::sleep(Duration::from_secs_f64(seconds));
-        }
-        clint.tick(advance);
-        for cpu in cpus.iter_mut() {
-            if !cpu.is_halted() {
-                cpu.advance_idle_time(advance);
-            }
-        }
-        if cpus
-            .iter_mut()
-            .any(|cpu| !cpu.is_halted() && cpu.wake_from_wfi())
-        {
-            return IdleOutcome::Woke;
-        }
-    }
-
-    match delta {
-        Some(delta) if delta > advance => IdleOutcome::Continue,
-        None if interactive => IdleOutcome::Continue,
-        _ => IdleOutcome::NoSource,
-    }
-}
-
 /// First virtio-mmio window and PLIC source used by `--virtio-blk`.
 const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
 /// UART0 occupies PLIC source 10; virtio-mmio devices start at source 1.
@@ -887,27 +692,12 @@ const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
 /// QEMU-virt PCIe host bridge layout: ECAM at 0x3000_0000 (16 buses) and a
 /// 1 GiB 32-bit memory window at 0x4000_0000.
 const PCI_ECAM_BASE: u64 = 0x3000_0000;
-const PCI_ECAM_SIZE: u64 = 0x0100_0000;
 const PCI_MMIO_BASE: u64 = 0x4000_0000;
 const PCI_MMIO_SIZE: u64 = 0x4000_0000;
 /// First PLIC source used for the root ports' INTA#..INTD# lines. Each used
 /// root port reserves four consecutive sources.
 const PCI_INTX_IRQ_BASE: u32 = 32;
 const PCI_INTX_LINES_PER_PORT: u32 = 4;
-/// Root ports are 00:04.0, 00:08.0, ... as created by `PciHost::next_bdf`.
-const PCI_ROOT_PORT_FIRST_DEV: u32 = 4;
-const PCI_ROOT_PORT_STRIDE: u32 = 4;
-/// Device-tree description of the QEMU-virt PCIe host bridge.
-#[derive(Clone, Copy)]
-struct PciDtSpec {
-    ecam_base: u64,
-    ecam_size: u64,
-    mmio_base: u64,
-    mmio_size: u64,
-    /// Number of used root ports; one function per port.
-    devices: u32,
-}
-
 /// Parse a `--memory` override for manifest-mode boots.
 fn memory_override_size(parsed: &ParsedArgs) -> Result<Option<u64>, cli::CliError> {
     let Some(value) = parsed.str("-m") else {
@@ -919,215 +709,6 @@ fn memory_override_size(parsed: &ParsedArgs) -> Result<Option<u64>, cli::CliErro
             "invalid memory size '{value}'"
         ))),
     }
-}
-
-/// Patch `/chosen`, the memory size, virtio-mmio nodes and the reset finisher
-/// into a DTB.
-struct BoundaryDtSpec<'a> {
-    base: u64,
-    size: u64,
-    irq: Option<u32>,
-    boundary_id: &'a str,
-    side: &'a str,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn patch_boot_dtb(
-    data: &[u8],
-    bootargs: Option<&str>,
-    initrd: Option<(u64, u64)>,
-    memory_size: Option<u64>,
-    virtio_nodes: &[(u64, u64, u32)],
-    boundary_nodes: &[BoundaryDtSpec<'_>],
-    pci: Option<&PciDtSpec>,
-    reset_mmio: Option<u64>,
-) -> Result<Vec<u8>, String> {
-    let mut fdt = Fdt::parse(&rhetsim_realizer::patch_chosen(data, bootargs, initrd)?)
-        .map_err(|error| error.to_string())?;
-    if let Some(size) = memory_size {
-        let node = find_node_with_device_type(&mut fdt.root, "memory")
-            .ok_or_else(|| "DTB has no memory node".to_string())?;
-        let base = node
-            .cells("reg")
-            .and_then(|cells| match cells.as_slice() {
-                [high, low, ..] => Some((u64::from(*high) << 32) | u64::from(*low)),
-                _ => None,
-            })
-            .ok_or_else(|| "memory node has no usable reg property".to_string())?;
-        node.set_property(Property::cells("reg", &address_size_cells(base, size)));
-    }
-    if let Some(base) = reset_mmio {
-        if let Some(node) = find_test_node(&mut fdt.root) {
-            node.name = format!("test@{base:x}");
-            node.set_property(Property::cells(
-                "reg",
-                &address_size_cells(base, SIFIVE_TEST_SIZE),
-            ));
-        }
-    }
-    if !virtio_nodes.is_empty() {
-        let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
-        let nodes: Vec<Node> = virtio_nodes
-            .iter()
-            .map(|(base, size, irq)| {
-                let mut node = Node::new(format!("virtio_mmio@{base:x}"));
-                node.set_property(Property::strings("compatible", &["virtio,mmio"]));
-                node.set_property(Property::cells("reg", &address_size_cells(*base, *size)));
-                node.set_property(Property::cells("interrupt-parent", &[plic]));
-                node.set_property(Property::cells("interrupts", &[*irq]));
-                node
-            })
-            .collect();
-        let parent = match fdt
-            .root
-            .children
-            .iter()
-            .position(|child| child.name == "soc")
-        {
-            Some(index) => &mut fdt.root.children[index],
-            None => &mut fdt.root,
-        };
-        for node in nodes {
-            // Generated DTBs already carry the nodes; only add missing ones.
-            if parent.child(&node.name).is_none() {
-                parent.add_child(node);
-            }
-        }
-    }
-    if !boundary_nodes.is_empty() {
-        let plic = if boundary_nodes.iter().any(|node| node.irq.is_some()) {
-            Some(plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?)
-        } else {
-            None
-        };
-        let nodes: Vec<Node> = boundary_nodes
-            .iter()
-            .map(|spec| {
-                let mut node = Node::new(format!("channel@{:x}", spec.base));
-                node.set_property(Property::strings(
-                    "compatible",
-                    &["rhetsim,boundary-channel"],
-                ));
-                node.set_property(Property::cells(
-                    "reg",
-                    &address_size_cells(spec.base, spec.size),
-                ));
-                if let (Some(irq), Some(plic)) = (spec.irq, plic) {
-                    node.set_property(Property::cells("interrupt-parent", &[plic]));
-                    node.set_property(Property::cells("interrupts", &[irq]));
-                }
-                node.set_property(Property::string("rhetsim,boundary-id", spec.boundary_id));
-                node.set_property(Property::string("rhetsim,side", spec.side));
-                node.set_property(Property::string("status", "okay"));
-                node
-            })
-            .collect();
-        let parent = match fdt
-            .root
-            .children
-            .iter()
-            .position(|child| child.name == "soc")
-        {
-            Some(index) => &mut fdt.root.children[index],
-            None => &mut fdt.root,
-        };
-        for node in nodes {
-            if parent.child(&node.name).is_none() {
-                parent.add_child(node);
-            }
-        }
-    }
-    if let Some(pci) = pci {
-        let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
-        let mut node = Node::new(format!("pci@{:x}", pci.ecam_base));
-        node.set_property(Property::strings("compatible", &["pci-host-ecam-generic"]));
-        node.set_property(Property::string("device_type", "pci"));
-        node.set_property(Property::cells("#address-cells", &[3]));
-        node.set_property(Property::cells("#size-cells", &[2]));
-        node.set_property(Property::cells("#interrupt-cells", &[1]));
-        node.set_property(Property::cells(
-            "reg",
-            &address_size_cells(pci.ecam_base, pci.ecam_size),
-        ));
-        let last_bus = (pci.ecam_size / 0x10_0000).saturating_sub(1) as u32;
-        node.set_property(Property::cells("bus-range", &[0, last_bus]));
-        // One 32-bit memory window mapped 1:1 into CPU physical space.
-        node.set_property(Property::cells(
-            "ranges",
-            &[
-                0x0200_0000,
-                (pci.mmio_base >> 32) as u32,
-                pci.mmio_base as u32,
-                (pci.mmio_base >> 32) as u32,
-                pci.mmio_base as u32,
-                (pci.mmio_size >> 32) as u32,
-                pci.mmio_size as u32,
-            ],
-        ));
-        node.set_property(Property::cells("interrupt-map-mask", &[0xffff, 0, 0, 7]));
-        let mut map = Vec::with_capacity(pci.devices as usize * 4 * 6);
-        for port in 0..pci.devices {
-            let devfn = (PCI_ROOT_PORT_FIRST_DEV + port * PCI_ROOT_PORT_STRIDE) << 11;
-            let irq_base = PCI_INTX_IRQ_BASE + port * PCI_INTX_LINES_PER_PORT;
-            for pin in 1..=4u32 {
-                map.extend_from_slice(&[devfn, 0, 0, pin, plic, irq_base + pin - 1]);
-            }
-        }
-        node.set_property(Property::cells("interrupt-map", &map));
-        if fdt.root.child(&node.name).is_none() {
-            fdt.root.add_child(node);
-        }
-    }
-    fdt.to_bytes().map_err(|error| error.to_string())
-}
-
-fn address_size_cells(base: u64, size: u64) -> Vec<u32> {
-    vec![
-        (base >> 32) as u32,
-        base as u32,
-        (size >> 32) as u32,
-        size as u32,
-    ]
-}
-
-fn find_node_with_device_type<'a>(node: &'a mut Node, kind: &str) -> Option<&'a mut Node> {
-    if node.string("device_type") == Some(kind) {
-        return Some(node);
-    }
-    for child in &mut node.children {
-        if let Some(found) = find_node_with_device_type(child, kind) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// Find the SiFive test finisher node (the syscon used by poweroff/reboot).
-fn find_test_node(node: &mut Node) -> Option<&mut Node> {
-    if node.name.starts_with("test@") {
-        return Some(node);
-    }
-    for child in &mut node.children {
-        if let Some(found) = find_test_node(child) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn plic_phandle(node: &Node) -> Option<u32> {
-    if let Some(compatible) = node.property("compatible") {
-        let is_plic = compatible
-            .as_strings()
-            .is_some_and(|values| values.contains(&"riscv,plic0"))
-            || compatible.as_str() == Some("riscv,plic0");
-        if is_plic {
-            return node
-                .cells("phandle")
-                .and_then(|cells| cells.first().copied());
-        }
-    }
-    node.children.iter().find_map(plic_phandle)
 }
 
 /// Shared timing adapter over a realized unit's `TimingModel` view.
@@ -1372,37 +953,8 @@ impl Ai2dUnit {
     }
 }
 
-/// An active child domain prepared once before the reboot loop.
-pub(crate) struct ActiveChildSpec<'a> {
-    pub(crate) path: rhetsim_component::DomainPath,
-    pub(crate) view: DomainView<'a>,
-    pub(crate) boot: rhetsim_manifest::BootDesc,
-    pub(crate) scope: ScopeId,
-    pub(crate) assets: boot::arch::riscv::child::ChildBootAssets,
-    pub(crate) views: Vec<BootBoundaryView>,
-}
-
-fn reset_boot_boundaries(boundaries: &mut [Box<dyn Boundary>]) -> Result<(), String> {
-    for boundary in boundaries {
-        boundary
-            .reset()
-            .map_err(|error| format!("boundary '{}': {error}", boundary.id()))?;
-    }
-    Ok(())
-}
-
-fn arm_boot_boundaries(boundaries: &mut [Box<dyn Boundary>]) -> Result<(), String> {
-    for boundary in boundaries {
-        if boundary.state() == BoundaryState::Created {
-            boundary
-                .arm()
-                .map_err(|error| format!("boundary '{}': {error}", boundary.id()))?;
-        }
-    }
-    Ok(())
-}
-
 /// Whether the child's dedicated scope is currently executing.
+#[cfg(test)]
 fn child_scope_runs(scopes: &[rhetsim_component::ExecutionScope], id: ScopeId) -> bool {
     scopes
         .iter()
@@ -1508,12 +1060,6 @@ fn parse_child_stop_markers(
         markers.push((child, marker.as_bytes().to_vec()));
     }
     Ok(markers)
-}
-
-/// Whether the tail contains `marker` as a complete line (ignoring `\r`).
-fn tail_has_marker_line(tail: &[u8], marker: &[u8]) -> bool {
-    tail.split(|byte| *byte == b'\n')
-        .any(|line| line.strip_suffix(b"\r".as_slice()).unwrap_or(line) == marker)
 }
 
 /// Parse repeatable `--uart-input-at MS:PATH` chunks; `MS` is guest time in
@@ -2233,7 +1779,85 @@ fn apply_boot_overrides(
         }
     }
 
+    apply_cli_boot_overrides(expanded, parsed)?;
     let _ = manifest_dir;
+    Ok(())
+}
+
+fn apply_cli_boot_overrides(
+    expanded: &mut rhetsim_manifest::ExpandedManifest,
+    parsed: &ParsedArgs,
+) -> Result<(), cli::CliError> {
+    use rhetsim_manifest::manifest::BootDesc;
+    let has_flag = |flag: &str| parsed.str(flag).is_some();
+    let has_asset_override = has_flag("--firmware")
+        || has_flag("--kernel")
+        || has_flag("--initrd")
+        || has_flag("--dtb")
+        || has_flag("--kernel-addr")
+        || has_flag("--dtb-addr")
+        || has_flag("--initrd-addr")
+        || has_flag("--append")
+        || has_flag("-append");
+    if !has_asset_override {
+        return Ok(());
+    }
+    let root_idx = expanded
+        .domains
+        .iter()
+        .position(|domain| domain.parent.is_none());
+    let root_has_boot = root_idx
+        .map(|index| expanded.domains[index].boot.is_some())
+        .unwrap_or(false);
+    if !root_has_boot && expanded.boot.is_empty() {
+        expanded.boot = BootDesc::default();
+    }
+    match root_idx {
+        Some(index) if root_has_boot => {
+            let boot = expanded.domains[index]
+                .boot
+                .as_mut()
+                .expect("checked above");
+            apply_overrides_to_boot(boot, parsed)
+        }
+        _ => apply_overrides_to_boot(&mut expanded.boot, parsed),
+    }
+}
+
+fn apply_overrides_to_boot(
+    boot: &mut rhetsim_manifest::manifest::BootDesc,
+    parsed: &ParsedArgs,
+) -> Result<(), cli::CliError> {
+    for (flag, slot) in [
+        ("--firmware", &mut boot.firmware),
+        ("--kernel", &mut boot.kernel),
+        ("--initrd", &mut boot.initrd),
+        ("--dtb", &mut boot.dtb),
+    ] {
+        if let Some(value) = parsed.str(flag) {
+            *slot = Some(
+                std::path::absolute(&value)
+                    .map_err(|error| cli::CliError::runtime(format!("resolve {flag}: {error}")))?
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    if let Some(append) = parsed.str("--append").or_else(|| parsed.str("-append")) {
+        boot.append = Some(append);
+    }
+    if parsed.str("--kernel-addr").is_some() {
+        let default = boot.kernel_addr.unwrap_or(0);
+        boot.kernel_addr = Some(parsed.addr_checked("--kernel-addr", default)?);
+    }
+    if parsed.str("--dtb-addr").is_some() {
+        let default = boot.dtb_addr.unwrap_or(0);
+        boot.dtb_addr = Some(parsed.addr_checked("--dtb-addr", default)?);
+    }
+    if parsed.str("--initrd-addr").is_some() {
+        let default = boot.initrd_addr.unwrap_or(0);
+        boot.initrd_addr = Some(parsed.addr_checked("--initrd-addr", default)?);
+    }
     Ok(())
 }
 
@@ -2317,10 +1941,6 @@ fn parse_fidelity_for(value: &str) -> Option<Vec<(String, FidelityRequest)>> {
     }
 }
 
-pub(crate) fn cfg_u64(config: &serde_json::Value, key: &str, default: u64) -> u64 {
-    config.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
-}
-
 pub(crate) fn cfg_bool(config: &serde_json::Value, key: &str, default: bool) -> bool {
     config.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
@@ -2343,19 +1963,6 @@ fn model_guarantees_text(guarantees: &rhetsim_component::class::ModelGuarantees)
         flags.push("deterministic");
     }
     flags.join(",")
-}
-
-#[allow(dead_code)]
-fn cfg_str<'a>(config: &'a serde_json::Value, key: &str, default: &'a str) -> &'a str {
-    config.get(key).and_then(|v| v.as_str()).unwrap_or(default)
-}
-
-pub(crate) fn cfg_usize(config: &serde_json::Value, key: &str, default: usize) -> usize {
-    config
-        .get(key)
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
-        .unwrap_or(default)
 }
 
 // ── Raw terminal mode ─────────────────────────────────────────
@@ -2867,16 +2474,22 @@ mod options_tests {
 
     #[test]
     fn marker_matching_requires_a_complete_line() {
-        assert!(!super::tail_has_marker_line(
+        assert!(!super::boot::platform::tail_has_marker_line(
             b"~ # echo CHILD_OK\r\n",
             b"CHILD_OK"
         ));
-        assert!(super::tail_has_marker_line(
+        assert!(super::boot::platform::tail_has_marker_line(
             b"boot\r\nCHILD_OK\r\n",
             b"CHILD_OK"
         ));
-        assert!(super::tail_has_marker_line(b"CHILD_OK", b"CHILD_OK"));
-        assert!(!super::tail_has_marker_line(b"CHILD_O", b"CHILD_OK"));
+        assert!(super::boot::platform::tail_has_marker_line(
+            b"CHILD_OK",
+            b"CHILD_OK"
+        ));
+        assert!(!super::boot::platform::tail_has_marker_line(
+            b"CHILD_O",
+            b"CHILD_OK"
+        ));
     }
 
     #[test]
@@ -3467,28 +3080,22 @@ kind = "rhetsim-cpu-riscv"
 
     #[test]
     fn child_scope_starts_then_restarts_across_reboots() {
-        let mut scope = rhetsim_component::ExecutionScope::new(
+        let scope = rhetsim_component::ExecutionScope::new(
             3,
             rhetsim_component::ExecutionScopeKind::Deterministic,
             rhetsim_component::ScopeOrigin::Domain(rhetsim_component::DomainPath::new("dpu0")),
         );
-        assert!(!child_scope_runs(std::slice::from_ref(&scope), 3));
-        boot::power::prepare_child_scope(
-            &mut scope,
-            rhetsim_component::DomainPowerState::On,
-            false,
-        )
-        .expect("first start");
-        assert!(child_scope_runs(std::slice::from_ref(&scope), 3));
-
-        boot::power::prepare_child_scope(&mut scope, rhetsim_component::DomainPowerState::On, true)
-            .expect("restart from running");
-        assert!(child_scope_runs(std::slice::from_ref(&scope), 3));
-
-        scope.stop().expect("stop");
-        boot::power::prepare_child_scope(&mut scope, rhetsim_component::DomainPowerState::On, true)
+        let mut scopes = vec![scope];
+        assert!(!child_scope_runs(&scopes, 3));
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::On)
+            .expect("first start");
+        assert!(child_scope_runs(&scopes, 3));
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::Off)
+            .expect("off");
+        assert!(!child_scope_runs(&scopes, 3));
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::On)
             .expect("restart from stopped");
-        assert!(child_scope_runs(std::slice::from_ref(&scope), 3));
+        assert!(child_scope_runs(&scopes, 3));
     }
 
     #[test]
@@ -3554,72 +3161,5 @@ kind = "rhetsim-cpu-mock"
         assert_eq!(built.scopes[1].exec_units, 1);
         assert_eq!(built.platform.scopes().len(), 2);
         assert_eq!(built.exec_units.len(), 2);
-    }
-}
-
-#[cfg(test)]
-mod dtb_tests {
-    use super::*;
-
-    fn base_dtb() -> Vec<u8> {
-        let mut plic = Node::new("plic@c000000");
-        plic.set_property(Property::strings("compatible", &["riscv,plic0"]));
-        plic.set_property(Property::cells("phandle", &[7]));
-        let mut soc = Node::new("soc");
-        soc.add_child(plic);
-        let mut root = Node::new("");
-        root.add_child(soc);
-        Fdt { root }.to_bytes().expect("build base DTB")
-    }
-
-    #[test]
-    fn boundary_boot_dtb_node_is_generated() {
-        let base = Fdt::parse(&base_dtb()).expect("parse base");
-        assert!(plic_phandle(&base.root).is_some());
-        let specs = [BoundaryDtSpec {
-            base: 0x3000_0000,
-            size: 0x1000,
-            irq: Some(5),
-            boundary_id: "mbox0",
-            side: "a",
-        }];
-        let patched = patch_boot_dtb(&base_dtb(), None, None, None, &[], &specs, None, None)
-            .expect("patch DTB");
-        let fdt = Fdt::parse(&patched).expect("parse patched DTB");
-        let node = fdt.find("/soc/channel@30000000").expect("channel node");
-        assert_eq!(
-            node.property("compatible")
-                .and_then(|property| property.as_strings()),
-            Some(vec!["rhetsim,boundary-channel"])
-        );
-        assert_eq!(node.cells("reg"), Some(vec![0, 0x3000_0000, 0, 0x1000]));
-        assert_eq!(node.cells("interrupt-parent"), Some(vec![7]));
-        assert_eq!(node.cells("interrupts"), Some(vec![5]));
-        assert_eq!(node.string("rhetsim,boundary-id"), Some("mbox0"));
-        assert_eq!(node.string("rhetsim,side"), Some("a"));
-        assert_eq!(node.string("status"), Some("okay"));
-    }
-
-    #[test]
-    fn boundary_dtb_without_irq_omits_interrupts() {
-        let specs = [BoundaryDtSpec {
-            base: 0x3000_1000,
-            size: 0x1000,
-            irq: None,
-            boundary_id: "mbox1",
-            side: "b",
-        }];
-        let patched = patch_boot_dtb(&base_dtb(), None, None, None, &[], &specs, None, None)
-            .expect("patch DTB");
-        let fdt = Fdt::parse(&patched).expect("parse patched DTB");
-        let node = fdt.find("/soc/channel@30001000").expect("channel node");
-        assert_eq!(
-            node.property("compatible")
-                .and_then(|property| property.as_strings()),
-            Some(vec!["rhetsim,boundary-channel"])
-        );
-        assert!(node.property("interrupt-parent").is_none());
-        assert!(node.property("interrupts").is_none());
-        assert_eq!(node.string("rhetsim,side"), Some("b"));
     }
 }

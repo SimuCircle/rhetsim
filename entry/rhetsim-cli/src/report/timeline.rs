@@ -8,21 +8,11 @@
 
 use rhetsim_core::time::{ClockDomain, Timeline, TimelineHandle};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
 use tracing::{info, warn};
-
-/// Process-wide active timeline so deeply constructed units (KVM, inner SoC)
-/// can attach to the recorder without threading a handle through every layer.
-static ACTIVE: OnceLock<TimelineHandle> = OnceLock::new();
 
 pub(crate) struct TimelineOutput {
     pub handle: TimelineHandle,
     pub path: PathBuf,
-}
-
-/// The active timeline handle, if `--timeline` was requested.
-pub(crate) fn active() -> Option<TimelineHandle> {
-    ACTIVE.get().cloned()
 }
 
 /// Build a timeline when `--timeline <path>` is given.
@@ -30,7 +20,6 @@ pub(crate) fn from_args(parsed: &crate::cli::args::ParsedArgs) -> Option<Timelin
     let path = parsed.str("--timeline")?;
     let seed = parsed.num("--seed", 0);
     let handle = Timeline::handle(seed);
-    let _ = ACTIVE.set(Arc::clone(&handle));
     Some(TimelineOutput {
         handle,
         path: PathBuf::from(path),

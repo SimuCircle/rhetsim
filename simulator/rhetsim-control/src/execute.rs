@@ -27,7 +27,7 @@ use rhetsim_hotplug::{
 };
 use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
 use rhetsim_realizer::{Platform, Realizer};
-use rhetsim_runtime::Scheduler;
+use rhetsim_runtime::{FreeRunningScope, Scheduler};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,92 @@ pub struct BuiltScope {
     pub exec_units: usize,
 }
 
+impl BuiltPlatform {
+    /// Mediate guest slot-control requests and advance the hotplug
+    /// controller by one deterministic step.
+    pub fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
+        let BuiltPlatform {
+            hotplug,
+            hotplug_host,
+            ..
+        } = self;
+        let Some(controller) = hotplug.as_mut() else {
+            return Vec::new();
+        };
+        let mut host_guard = hotplug_host.as_ref().map(|host| match host.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        });
+        let mut irq_router = IrqRouter::new();
+        let registry = UnitRegistry::new();
+        let completions = {
+            let mut env = SlotRealizeEnv {
+                irq_router: &mut irq_router,
+                registry: &registry,
+                host: host_guard
+                    .as_deref_mut()
+                    .map(|guard| guard as &mut dyn std::any::Any),
+            };
+            controller.step(&mut env)
+        };
+        if let Some(host) = host_guard.as_deref_mut() {
+            for request in host.take_guest_slot_requests() {
+                let Some(slot) = controller.slot_for_bdf(request.bdf).map(str::to_string) else {
+                    continue;
+                };
+                let action = match request.action {
+                    rhetsim_bus_pci::GuestSlotAction::PowerOn => {
+                        rhetsim_hotplug::SlotAction::PowerOn
+                    }
+                    rhetsim_bus_pci::GuestSlotAction::PowerOff => {
+                        rhetsim_hotplug::SlotAction::PowerOff
+                    }
+                    rhetsim_bus_pci::GuestSlotAction::Attention { asserted } => {
+                        rhetsim_hotplug::SlotAction::Attention { asserted }
+                    }
+                };
+                let _ = controller.submit_guest(&slot, action);
+            }
+        }
+        completions
+    }
+}
+
+/// Runtime context handed to platform hooks between quanta.
+pub struct RuntimeContext<'a> {
+    /// The realized platform being driven.
+    pub built: &'a mut BuiltPlatform,
+    /// The scheduler driving it.
+    pub scheduler: &'a mut Scheduler,
+}
+
+/// Platform-level run hooks invoked by the scheduler loop.
+///
+/// The composition root installs one for boot platforms (console, scripted
+/// input, power control, boot sequence, hotplug slots); plain platform runs
+/// leave it unset and keep the generic scheduler behavior.
+pub trait PlatformHooks {
+    /// Start the run: apply initial power states and run any boot sequence.
+    fn start(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Service platform work at a scheduler step boundary.
+    fn after_quantum(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Finalize the run (summaries, reports, dumps) after the last quantum.
+    fn finish(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the platform requested a guest reboot.
+    fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
+        false
+    }
+}
+
 /// A realized platform plus the lookup/grouping data the scheduler needs.
 pub struct BuiltPlatform {
     /// Realized platform graph.
@@ -68,6 +154,10 @@ pub struct BuiltPlatform {
     pub checker_mode: CheckerMode,
     /// Resolved model metadata keyed by qualified unit id.
     pub unit_models: BTreeMap<String, UnitModelInfo>,
+    /// Free-running scope specs to attach to the scheduler, keyed by scope.
+    pub free_running: Vec<(ScopeId, FreeRunningScope)>,
+    /// Optional platform run hooks (boot services).
+    pub hooks: Option<Box<dyn PlatformHooks>>,
 }
 
 /// Forwards component MMIO/IRQ trace events into the canonical timeline.
@@ -238,6 +328,8 @@ pub fn build_platform(
         checker,
         checker_mode,
         unit_models,
+        free_running: Vec::new(),
+        hooks: None,
     })
 }
 
@@ -484,6 +576,7 @@ pub struct SchedulerRuntime {
     scope_ids: Vec<ScopeId>,
     started: bool,
     paused: bool,
+    hooks: Option<Box<dyn PlatformHooks>>,
 }
 
 impl SchedulerRuntime {
@@ -502,6 +595,11 @@ impl SchedulerRuntime {
                 scheduler.attach_sync_bus_in_scope(scope.id, bus);
             }
         }
+        for (scope, spec) in std::mem::take(&mut built.free_running) {
+            scheduler.add_scope(scope);
+            scheduler.attach_free_running(scope, spec);
+        }
+        let hooks = built.hooks.take();
         scheduler.set_now_ns(sim_now);
         let scope_ids = built.scopes.iter().map(|scope| scope.id).collect();
         Self {
@@ -510,6 +608,7 @@ impl SchedulerRuntime {
             scope_ids,
             started: false,
             paused: false,
+            hooks,
         }
     }
 
@@ -537,14 +636,22 @@ impl SchedulerRuntime {
 impl SessionRuntime for SchedulerRuntime {
     fn start(&mut self) -> Result<(), String> {
         if !self.started {
-            for id in &self.scope_ids {
-                self.built
-                    .platform
-                    .start_scope(*id)
-                    .map_err(|error| format!("start scope {id}: {error}"))?;
-                self.scheduler
-                    .start_scope(*id)
-                    .map_err(|error| format!("start scope {id}: {error}"))?;
+            if let Some(hooks) = self.hooks.as_mut() {
+                let mut ctx = RuntimeContext {
+                    built: &mut self.built,
+                    scheduler: &mut self.scheduler,
+                };
+                hooks.start(&mut ctx)?;
+            } else {
+                for id in &self.scope_ids {
+                    self.built
+                        .platform
+                        .start_scope(*id)
+                        .map_err(|error| format!("start scope {id}: {error}"))?;
+                    self.scheduler
+                        .start_scope(*id)
+                        .map_err(|error| format!("start scope {id}: {error}"))?;
+                }
             }
             self.started = true;
         } else if self.paused {
@@ -580,9 +687,24 @@ impl SessionRuntime for SchedulerRuntime {
 
     fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
         let before = self.scheduler.now_ns();
-        self.scheduler
-            .run_default(budget_ns)
-            .map_err(|error| error.to_string())?;
+        if self.scheduler.has_free_running() {
+            if self.scheduler.has_active_free_running() {
+                self.scheduler
+                    .run_quantum(budget_ns.max(1))
+                    .map_err(|error| error.to_string())?;
+            }
+        } else {
+            self.scheduler
+                .run_default(budget_ns)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(hooks) = self.hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut self.built,
+                scheduler: &mut self.scheduler,
+            };
+            hooks.after_quantum(&mut ctx)?;
+        }
         Ok(self.scheduler.now_ns().saturating_sub(before))
     }
 
@@ -590,7 +712,12 @@ impl SessionRuntime for SchedulerRuntime {
         self.scheduler.now_ns()
     }
 
-    fn reset_requested(&self) -> bool {
+    fn reset_requested(&mut self) -> bool {
+        if let Some(hooks) = self.hooks.as_mut() {
+            if hooks.reset_requested(&self.built) {
+                return true;
+            }
+        }
         self.built.exec_units.iter().any(|(_, _, unit)| {
             unit.lock()
                 .map(|unit| unit.reset_requested())
@@ -628,52 +755,7 @@ impl SessionRuntime for SchedulerRuntime {
     }
 
     fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
-        let BuiltPlatform {
-            hotplug,
-            hotplug_host,
-            ..
-        } = &mut self.built;
-        let Some(controller) = hotplug.as_mut() else {
-            return Vec::new();
-        };
-        let mut host_guard = hotplug_host.as_ref().map(|host| match host.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        });
-        let mut irq_router = IrqRouter::new();
-        let registry = UnitRegistry::new();
-        let completions = {
-            let mut env = SlotRealizeEnv {
-                irq_router: &mut irq_router,
-                registry: &registry,
-                host: host_guard
-                    .as_deref_mut()
-                    .map(|guard| guard as &mut dyn std::any::Any),
-            };
-            controller.step(&mut env)
-        };
-        // Mediated guest Slot Control writes become ordinary queued slot
-        // actions; they are accepted or denied by the controller policy.
-        if let Some(host) = host_guard.as_deref_mut() {
-            for request in host.take_guest_slot_requests() {
-                let Some(slot) = controller.slot_for_bdf(request.bdf).map(str::to_string) else {
-                    continue;
-                };
-                let action = match request.action {
-                    rhetsim_bus_pci::GuestSlotAction::PowerOn => {
-                        rhetsim_hotplug::SlotAction::PowerOn
-                    }
-                    rhetsim_bus_pci::GuestSlotAction::PowerOff => {
-                        rhetsim_hotplug::SlotAction::PowerOff
-                    }
-                    rhetsim_bus_pci::GuestSlotAction::Attention { asserted } => {
-                        rhetsim_hotplug::SlotAction::Attention { asserted }
-                    }
-                };
-                let _ = controller.submit_guest(&slot, action);
-            }
-        }
-        completions
+        self.built.hotplug_step()
     }
 
     fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
@@ -782,7 +864,7 @@ where
             built.platform.power_grants().len()
         );
 
-        if built.exec_units.is_empty() {
+        if built.exec_units.is_empty() && built.free_running.is_empty() {
             info!(target: "sched", "No executable units found. Nothing to simulate.");
             return Ok(ExecuteReport {
                 built,
@@ -805,7 +887,12 @@ where
                 scheduler.attach_sync_bus_in_scope(scope.id, bus);
             }
         }
+        for (scope, spec) in std::mem::take(&mut built.free_running) {
+            scheduler.add_scope(scope);
+            scheduler.attach_free_running(scope, spec);
+        }
         scheduler.set_now_ns(sim_now);
+        let mut hooks = built.hooks.take();
 
         let scope_ids: Vec<ScopeId> = built.scopes.iter().map(|scope| scope.id).collect();
         info!(target: "sched", "Execution scopes: {}", built.scopes.len());
@@ -824,14 +911,22 @@ where
                 scope.sync_buses.len()
             );
         }
-        for id in &scope_ids {
-            built
-                .platform
-                .start_scope(*id)
-                .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
-            scheduler
-                .start_scope(*id)
-                .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+        if let Some(hooks) = hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut built,
+                scheduler: &mut scheduler,
+            };
+            hooks.start(&mut ctx).map_err(ExecuteError::StartScope)?;
+        } else {
+            for id in &scope_ids {
+                built
+                    .platform
+                    .start_scope(*id)
+                    .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+                scheduler
+                    .start_scope(*id)
+                    .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+            }
         }
         for (id, kind, _) in &built.exec_units {
             info!(target: "sched", "  [exec] {id} ({kind})");
@@ -845,32 +940,68 @@ where
             built.exec_units.len()
         );
 
-        let host_bridge = options
-            .timeline
-            .as_ref()
-            .map(|_| HostTimeBridge::new(scheduler.now_ns()));
-
-        match scheduler.run_default(options.run_time_ns) {
-            Ok(stats) => {
-                info!(target: "sched", "Simulation complete:");
-                info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
-                info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
-                if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
-                    let (host_ns, sim_ns) = bridge.observe();
-                    if let Ok(mut timeline) = timeline.lock() {
-                        let _ = timeline.record_observed_domain_sample(
-                            sim_ns,
-                            ClockDomain::KvmHost,
-                            sim_ns,
-                            "kvm.host_sample",
-                            format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
-                        );
+        if scheduler.has_free_running() {
+            let mut slices = 0u64;
+            loop {
+                if !scheduler.has_active_free_running() {
+                    break;
+                }
+                if let Err(error) = scheduler.run_quantum(options.quantum_ns.max(1)) {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error.to_string()));
+                }
+                slices += 1;
+                if let Some(hooks) = hooks.as_mut() {
+                    let mut ctx = RuntimeContext {
+                        built: &mut built,
+                        scheduler: &mut scheduler,
+                    };
+                    if let Err(error) = hooks.after_quantum(&mut ctx) {
+                        on_checker(built.checker.as_ref());
+                        return Err(ExecuteError::Run(error));
                     }
                 }
             }
-            Err(error) => {
+            info!(target: "sched", "Simulation complete:");
+            info!(target: "sched", "  Slices executed: {slices}");
+            info!(target: "sched", "  Total ns elapsed: {}", scheduler.now_ns().saturating_sub(sim_now));
+        } else {
+            let host_bridge = options
+                .timeline
+                .as_ref()
+                .map(|_| HostTimeBridge::new(scheduler.now_ns()));
+            match scheduler.run_default(options.run_time_ns) {
+                Ok(stats) => {
+                    info!(target: "sched", "Simulation complete:");
+                    info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
+                    info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
+                    if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
+                        let (host_ns, sim_ns) = bridge.observe();
+                        if let Ok(mut timeline) = timeline.lock() {
+                            let _ = timeline.record_observed_domain_sample(
+                                sim_ns,
+                                ClockDomain::KvmHost,
+                                sim_ns,
+                                "kvm.host_sample",
+                                format!("host_elapsed_ns={host_ns} sim_ns={sim_ns}"),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    on_checker(built.checker.as_ref());
+                    return Err(ExecuteError::Run(error.to_string()));
+                }
+            }
+        }
+        if let Some(hooks) = hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut built,
+                scheduler: &mut scheduler,
+            };
+            if let Err(error) = hooks.finish(&mut ctx) {
                 on_checker(built.checker.as_ref());
-                return Err(ExecuteError::Run(error.to_string()));
+                return Err(ExecuteError::Run(error));
             }
         }
         on_checker(built.checker.as_ref());
@@ -879,11 +1010,14 @@ where
             let _ = built.platform.stop_scope(*id);
             let _ = scheduler.stop_scope(*id);
         }
-        let reset = built.exec_units.iter().any(|(_, _, unit)| {
-            unit.lock()
-                .map(|unit| unit.reset_requested())
-                .unwrap_or(false)
-        });
+        let reset = hooks
+            .as_mut()
+            .is_some_and(|hooks| hooks.reset_requested(&built))
+            || built.exec_units.iter().any(|(_, _, unit)| {
+                unit.lock()
+                    .map(|unit| unit.reset_requested())
+                    .unwrap_or(false)
+            });
         sim_now = scheduler.now_ns();
         if !reset {
             return Ok(ExecuteReport {
@@ -923,224 +1057,5 @@ where
             }
         }
         drop(scheduler);
-    }
-}
-
-/// Top-level execution route for a manifest source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DocumentRoute {
-    /// Realize the manifest into a platform and drive it with the scheduler.
-    Platform,
-    /// Boot firmware/kernel assets through the frontend's firmware runner.
-    FirmwareBoot,
-}
-
-/// Decide how a manifest document runs from its declarations, not from its
-/// source or machine name.
-pub fn document_route(document: &ManifestDocument, firmware_override: bool) -> DocumentRoute {
-    let boot = document.boot();
-    if let Some(route) = boot.and_then(|boot| boot.route) {
-        return match route {
-            rhetsim_manifest::manifest::BootRoute::Firmware => DocumentRoute::FirmwareBoot,
-            rhetsim_manifest::manifest::BootRoute::Platform => DocumentRoute::Platform,
-        };
-    }
-    let has_firmware = firmware_override || boot.is_some_and(|boot| boot.firmware.is_some());
-    if has_firmware {
-        DocumentRoute::FirmwareBoot
-    } else {
-        DocumentRoute::Platform
-    }
-}
-
-/// Result of executing a document through its selected route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DocumentReport {
-    /// Whether executable work ran.
-    pub executed: bool,
-}
-
-/// Single entry point for running a manifest document.
-///
-/// Platform documents use the realized platform and scheduler loop;
-/// firmware-boot documents delegate to the frontend-supplied boot runner.
-#[allow(clippy::too_many_arguments)]
-pub fn execute_document<F, B>(
-    route: DocumentRoute,
-    document: &ManifestDocument,
-    manifest_dir: &Path,
-    options: &RunOptions,
-    build: F,
-    mut boot: B,
-    on_checker: &mut dyn FnMut(Option<&Arc<MemChecker>>),
-) -> Result<DocumentReport, ExecuteError>
-where
-    F: FnMut(CheckerMode, Option<TimelineHandle>) -> Result<BuiltPlatform, String>,
-    B: FnMut(&ManifestDocument, &Path, &RunOptions) -> Result<bool, ExecuteError>,
-{
-    match route {
-        DocumentRoute::Platform => {
-            execute(options, build, on_checker).map(|report| DocumentReport {
-                executed: report.executed,
-            })
-        }
-        DocumentRoute::FirmwareBoot => {
-            boot(document, manifest_dir, options).map(|executed| DocumentReport { executed })
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::providers;
-    use crate::request::{MachineRef, Overrides, X86Overrides};
-    use rhetsim_manifest::manifest::{BootDesc, Manifest};
-
-    fn document_with_firmware(firmware: Option<&str>) -> ManifestDocument {
-        ManifestDocument::Author(Manifest {
-            name: "route-test".to_string(),
-            templates: Vec::new(),
-            slots: Vec::new(),
-            units: Vec::new(),
-            buses: Vec::new(),
-            boot: BootDesc {
-                firmware: firmware.map(str::to_string),
-                ..BootDesc::default()
-            },
-            profile: None,
-        })
-    }
-
-    fn options() -> RunOptions {
-        RunOptions {
-            run_time_ns: 0,
-            quantum_ns: 1,
-            steps: None,
-            max_reboots: 0,
-            checker_mode: CheckerMode::Off,
-            timeline: None,
-        }
-    }
-
-    #[test]
-    fn quick_machine_route_follows_manifest_config() {
-        let registry = providers::default_registry();
-        let riscv_default = registry
-            .resolve(&MachineRef::new("virt"))
-            .unwrap()
-            .build(&Overrides::default())
-            .unwrap();
-        assert_eq!(
-            document_route(&ManifestDocument::Author(riscv_default), false),
-            DocumentRoute::FirmwareBoot
-        );
-        let riscv = registry
-            .resolve(&MachineRef::new("virt"))
-            .unwrap()
-            .build(&Overrides {
-                firmware: Some("/tmp/fw.bin".into()),
-                ..Overrides::default()
-            })
-            .unwrap();
-        assert_eq!(
-            document_route(&ManifestDocument::Author(riscv), false),
-            DocumentRoute::FirmwareBoot
-        );
-
-        let x86 = registry
-            .resolve(&MachineRef::new("x86-kvm"))
-            .unwrap()
-            .build(&Overrides {
-                x86: Some(X86Overrides {
-                    payload: Some("/tmp/x86-payload.bin".into()),
-                    ..X86Overrides::default()
-                }),
-                ..Overrides::default()
-            })
-            .unwrap();
-        assert_eq!(
-            document_route(&ManifestDocument::Author(x86), false),
-            DocumentRoute::Platform
-        );
-    }
-
-    #[test]
-    fn file_route_follows_firmware_declaration() {
-        assert_eq!(
-            document_route(&document_with_firmware(None), false),
-            DocumentRoute::Platform
-        );
-        assert_eq!(
-            document_route(&document_with_firmware(None), true),
-            DocumentRoute::FirmwareBoot
-        );
-        assert_eq!(
-            document_route(&document_with_firmware(Some("fw.bin")), false),
-            DocumentRoute::FirmwareBoot
-        );
-    }
-
-    #[test]
-    fn explicit_route_overrides_firmware_inference() {
-        let route_doc = |route, firmware: Option<&str>| {
-            ManifestDocument::Author(Manifest {
-                name: "route-test".to_string(),
-                templates: Vec::new(),
-                slots: Vec::new(),
-                units: Vec::new(),
-                buses: Vec::new(),
-                boot: BootDesc {
-                    route: Some(route),
-                    firmware: firmware.map(str::to_string),
-                    ..BootDesc::default()
-                },
-                profile: None,
-            })
-        };
-        let platform = route_doc(
-            rhetsim_manifest::manifest::BootRoute::Platform,
-            Some("OVMF.fd"),
-        );
-        assert_eq!(document_route(&platform, false), DocumentRoute::Platform);
-        assert_eq!(document_route(&platform, true), DocumentRoute::Platform);
-
-        let firmware = route_doc(rhetsim_manifest::manifest::BootRoute::Firmware, None);
-        assert_eq!(
-            document_route(&firmware, false),
-            DocumentRoute::FirmwareBoot
-        );
-    }
-
-    #[test]
-    fn execute_document_dispatches_each_route() {
-        let mut on_checker = |_checker: Option<&Arc<MemChecker>>| {};
-        let booted = std::cell::Cell::new(false);
-        let report = execute_document(
-            DocumentRoute::FirmwareBoot,
-            &document_with_firmware(Some("fw.bin")),
-            Path::new("."),
-            &options(),
-            |_, _| Err("platform route must not run".to_string()),
-            |_, _, _| {
-                booted.set(true);
-                Ok(true)
-            },
-            &mut on_checker,
-        )
-        .unwrap();
-        assert!(booted.get());
-        assert!(report.executed);
-
-        let result = execute_document(
-            DocumentRoute::Platform,
-            &document_with_firmware(None),
-            Path::new("."),
-            &options(),
-            |_, _| Err("intentional build failure".to_string()),
-            |_, _, _| panic!("firmware route must not run"),
-            &mut on_checker,
-        );
-        assert!(matches!(result, Err(ExecuteError::Build(_))));
     }
 }

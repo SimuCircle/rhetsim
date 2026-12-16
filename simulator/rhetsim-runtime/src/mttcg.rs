@@ -112,6 +112,9 @@ pub use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 pub struct MttcgStats {
     pub steps: u64,
     pub idle_ticks: u64,
+    /// The engine returned early for a platform hook deadline or idle slice;
+    /// guest execution can resume in the next scheduler quantum.
+    pub paused: bool,
 }
 
 const HART_RUNNING: u8 = 0;
@@ -358,20 +361,26 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
         }
         if cpu.is_waiting_for_interrupt() {
             let deadline = cpu.wake_deadline(idle_horizon);
-            status.publish(&*cpu, true);
-            match hub.park(hart, deadline) {
-                ParkResult::Stop | ParkResult::Failed => break,
-                ParkResult::ForceResume => cpu.resume_from_wfi(),
-                ParkResult::Woke => {
-                    cpu.sync_interrupts();
-                    let _ = cpu.wake_from_wfi();
+            if deadline == u64::MAX {
+                // No enabled wake source: WFI is architecturally a NOP, so
+                // resume and keep executing (a device IRQ may arrive later).
+                cpu.resume_from_wfi();
+            } else {
+                status.publish(&*cpu, true);
+                match hub.park(hart, deadline) {
+                    ParkResult::Stop | ParkResult::Failed => break,
+                    ParkResult::ForceResume => cpu.resume_from_wfi(),
+                    ParkResult::Woke => {
+                        cpu.sync_interrupts();
+                        let _ = cpu.wake_from_wfi();
+                    }
                 }
-            }
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            if cpu.is_waiting_for_interrupt() {
-                continue;
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                if cpu.is_waiting_for_interrupt() {
+                    continue;
+                }
             }
         }
 
@@ -416,16 +425,19 @@ pub fn run_mttcg_boot(
     config: &MttcgConfig,
     mode: MttcgMode,
     tuning: &MttcgTuning,
-    console_out: &mut Option<Box<dyn IoWrite>>,
+    console_out: &mut Option<Box<dyn IoWrite + Send>>,
     all_output: &mut Vec<u8>,
-    poll_io: Option<&dyn Fn()>,
-    device_poll: Option<&dyn Fn()>,
-    device_next_event: Option<&dyn Fn() -> Option<u64>>,
+    poll_io: Option<&(dyn Fn() + Send + Sync)>,
+    device_poll: Option<&(dyn Fn() + Send + Sync)>,
+    device_next_event: Option<&(dyn Fn() -> Option<u64> + Send + Sync)>,
     timeline: Option<TimelineHandle>,
 ) -> (Vec<Box<dyn MttcgHart>>, Result<MttcgStats, String>) {
     let num_harts = platform.num_harts();
-    if num_harts < 2 || cpus.len() != num_harts {
-        return (cpus, Err("MTTCG requires at least two harts".to_string()));
+    if num_harts == 0 || cpus.len() != num_harts {
+        return (
+            cpus,
+            Err("MTTCG requires at least one hart matching the platform".to_string()),
+        );
     }
 
     let clock = platform.shared_clock();
@@ -433,19 +445,26 @@ pub fn run_mttcg_boot(
     let fence_epoch = Arc::new(AtomicU64::new(0));
     let failed = Arc::new(AtomicBool::new(false));
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    // Internal worker stop flag: the caller's `stop` is an input only (the
+    // guest finisher, console or a hook may set it). Returning from a sliced
+    // engine call must not latch the external stop flag, or a resumed slice
+    // would terminate immediately.
+    let call_stop = Arc::new(AtomicBool::new(false));
     let hub = Arc::new(WakeHub::new(
         num_harts,
         clock.clone(),
         clock_mode,
-        stop.clone(),
+        call_stop.clone(),
         failed.clone(),
     ));
     let statuses: Vec<Arc<HartStatus>> = (0..num_harts)
         .map(|_| Arc::new(HartStatus::new()))
         .collect();
 
-    for cpu in cpus.iter_mut() {
-        cpu.enable_mttcg(clock.clone(), fence_epoch.clone());
+    if config.enabled {
+        for cpu in cpus.iter_mut() {
+            cpu.enable_mttcg(clock.clone(), fence_epoch.clone());
+        }
     }
 
     platform.set_smp_claim(true);
@@ -455,9 +474,9 @@ pub fn run_mttcg_boot(
     };
     platform.set_wake_hook(Some(hook));
 
-    info!(
+    debug!(
         target: "boot",
-        "MTTCG: {} free-running harts, mode={}, clock={}, slice={} instructions",
+        "MTTCG slice: {} harts, mode={}, clock={}, slice={} instructions",
         num_harts,
         mode.as_str(),
         clock_mode.as_str(),
@@ -481,7 +500,7 @@ pub fn run_mttcg_boot(
         let platform = platform.clone();
         let status = statuses[hart].clone();
         let hub = hub.clone();
-        let stop = stop.clone();
+        let stop = call_stop.clone();
         let failed = failed.clone();
         let failure = failure.clone();
         let slice = config.slice;
@@ -513,12 +532,21 @@ pub fn run_mttcg_boot(
     }
 
     let mut idle_ticks = 0u64;
+    let mut slice_idle_ticks = 0u64;
+    let mut slice_pause = false;
     let mut no_source_rounds = 0u64;
     let mut next_progress = 10_000_000u64;
     let mut last_kick = Instant::now();
-    let loop_result: Result<(), String> = (|| {
+    // Return from idle after one interactive slice of virtual time even in
+    // batch mode so concurrent free-running scopes stay roughly in step and
+    // scheduler hooks observe input/device deadlines at a fine granularity.
+    let idle_slice_cap = tuning.idle_slice_ticks.max(1);
+    let mut loop_result: Result<(), String> = (|| {
         loop {
-            if stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire) {
+            if stop.load(Ordering::Acquire)
+                || failed.load(Ordering::Acquire)
+                || call_stop.load(Ordering::Acquire)
+            {
                 break;
             }
             // Host-side device queues (virtio-net RX) are polled here because
@@ -529,12 +557,6 @@ pub fn run_mttcg_boot(
             if let Some(poll) = device_poll {
                 poll();
             }
-            if statuses
-                .iter()
-                .all(|status| status.state.load(Ordering::Acquire) == HART_HALTED)
-            {
-                break;
-            }
             let active = statuses
                 .iter()
                 .filter(|status| status.state.load(Ordering::Acquire) == HART_RUNNING)
@@ -544,7 +566,7 @@ pub fn run_mttcg_boot(
                 .iter()
                 .map(|status| status.steps.load(Ordering::Relaxed))
                 .sum();
-            if !interactive && steps >= max_steps {
+            if steps >= max_steps {
                 break;
             }
             if steps >= next_progress {
@@ -582,6 +604,12 @@ pub fn run_mttcg_boot(
                     break;
                 }
             }
+            if statuses
+                .iter()
+                .all(|status| status.state.load(Ordering::Acquire) == HART_HALTED)
+            {
+                break;
+            }
 
             let (all_parked, hub_deadline) = hub.snapshot(&statuses);
             let device_deadline = device_next_event
@@ -606,6 +634,11 @@ pub fn run_mttcg_boot(
                         if let Some(poll) = device_poll {
                             poll();
                         }
+                        slice_idle_ticks = slice_idle_ticks.saturating_add(advance);
+                        if slice_idle_ticks >= idle_slice_cap {
+                            slice_pause = true;
+                            break;
+                        }
                     } else {
                         hub.force_resume_all();
                         no_source_rounds += 1;
@@ -621,6 +654,12 @@ pub fn run_mttcg_boot(
                 } else {
                     no_source_rounds = 0;
                     let now = clock.load(Ordering::Acquire);
+                    if device_deadline <= now {
+                        // A device or platform hook deadline is due; return to
+                        // the scheduler so its hooks can service it.
+                        slice_pause = true;
+                        break;
+                    }
                     if min_deadline <= now {
                         hub.notify();
                         std::thread::sleep(Duration::from_micros(200));
@@ -647,6 +686,11 @@ pub fn run_mttcg_boot(
                         if let Some(poll) = device_poll {
                             poll();
                         }
+                        slice_idle_ticks = slice_idle_ticks.saturating_add(advance);
+                        if slice_idle_ticks >= idle_slice_cap {
+                            slice_pause = true;
+                            break;
+                        }
                     }
                 }
             } else {
@@ -664,7 +708,7 @@ pub fn run_mttcg_boot(
         Ok(())
     })();
 
-    stop.store(true, Ordering::Release);
+    call_stop.store(true, Ordering::Release);
     hub.notify();
 
     let mut restored = Vec::with_capacity(num_harts);
@@ -687,6 +731,26 @@ pub fn run_mttcg_boot(
 
     platform.set_wake_hook(None);
     platform.set_smp_claim(false);
+
+    // Flush any bytes a hart emitted immediately before halting or before the
+    // slice budget ended; the loop may exit before its next drain pass.
+    if !interactive {
+        let out = platform.take_uart_output();
+        if !out.is_empty() {
+            if let Some(writer) = console_out.as_mut() {
+                if let Err(error) = writer
+                    .write_all(&out)
+                    .and_then(|()| writer.flush())
+                    .map_err(|e| format!("failed to write UART output: {e}"))
+                {
+                    if loop_result.is_ok() {
+                        loop_result = Err(error);
+                    }
+                }
+            }
+            all_output.extend_from_slice(&out);
+        }
+    }
 
     if let Err(error) = &loop_result {
         let now = clock.load(Ordering::Acquire);
@@ -720,7 +784,11 @@ pub fn run_mttcg_boot(
             "mttcg.stop",
             format!("steps={steps} idle_ticks={idle_ticks} clock={final_clock}"),
         );
-        Ok(MttcgStats { steps, idle_ticks })
+        Ok(MttcgStats {
+            steps,
+            idle_ticks,
+            paused: slice_pause,
+        })
     } else {
         Err(result.err().unwrap_or_default())
     };
@@ -798,6 +866,7 @@ mod tests {
     }
 
     struct TestPlatform {
+        num_harts: usize,
         clock: Arc<AtomicU64>,
         wake_hooks: AtomicUsize,
         smp_claim: AtomicBool,
@@ -805,7 +874,12 @@ mod tests {
 
     impl TestPlatform {
         fn new() -> Self {
+            Self::with_harts(2)
+        }
+
+        fn with_harts(num_harts: usize) -> Self {
             Self {
+                num_harts,
                 clock: Arc::new(AtomicU64::new(0)),
                 wake_hooks: AtomicUsize::new(0),
                 smp_claim: AtomicBool::new(false),
@@ -815,7 +889,7 @@ mod tests {
 
     impl MttcgPlatform for TestPlatform {
         fn num_harts(&self) -> usize {
-            2
+            self.num_harts
         }
 
         fn shared_clock(&self) -> Arc<AtomicU64> {
@@ -920,9 +994,9 @@ mod tests {
     }
 
     #[test]
-    fn run_rejects_fewer_than_two_harts() {
-        let platform = Arc::new(TestPlatform::new());
-        let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(HaltHart { pc: 0 })];
+    fn run_accepts_a_single_hart() {
+        let platform = Arc::new(TestPlatform::with_harts(1));
+        let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(HaltHart { pc: 0x1000 })];
         let (restored, result) = run_mttcg_boot(
             harts,
             platform,
@@ -940,9 +1014,48 @@ mod tests {
             None,
         );
         assert_eq!(restored.len(), 1);
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[test]
+    fn run_rejects_zero_harts() {
+        struct ZeroPlatform;
+        impl MttcgPlatform for ZeroPlatform {
+            fn num_harts(&self) -> usize {
+                0
+            }
+            fn shared_clock(&self) -> Arc<AtomicU64> {
+                Arc::new(AtomicU64::new(0))
+            }
+            fn mtime(&self) -> u64 {
+                0
+            }
+            fn tick(&self, _steps: u64) {}
+            fn set_wake_hook(&self, _hook: Option<WakeHook>) {}
+            fn set_smp_claim(&self, _enabled: bool) {}
+            fn take_uart_output(&self) -> Vec<u8> {
+                Vec::new()
+            }
+        }
+        let (_, result) = run_mttcg_boot(
+            Vec::new(),
+            Arc::new(ZeroPlatform),
+            Arc::new(AtomicBool::new(false)),
+            1000,
+            false,
+            &config(),
+            MttcgMode::Safe,
+            &tuning(),
+            &mut None,
+            &mut Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        );
         let Err(error) = result else {
-            panic!("one hart must fail");
+            panic!("zero harts must fail");
         };
-        assert!(error.contains("two harts"), "{error}");
+        assert!(error.contains("at least one hart"), "{error}");
     }
 }

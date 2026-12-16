@@ -152,6 +152,7 @@ pub(crate) fn run(
     manifest_dir: &Path,
     source: &rhetsim_control::ManifestSource,
     parsed: &ParsedArgs,
+    diag: &crate::cli::logging::Options,
     evidence_path: &Path,
     markers: &[String],
     binary: crate::cli::Binary,
@@ -268,6 +269,16 @@ pub(crate) fn run(
         }
     }
 
+    let preparation = crate::boot::platform::RunPreparation::new(
+        document,
+        manifest_dir,
+        parsed,
+        diag,
+        true,
+        true,
+        0,
+    )?;
+    let document = &preparation.document;
     let actual_manifest_digest = monitor::manifest_digest(document);
     if expected.manifest_digest != actual_manifest_digest {
         let comparison = error_comparison(
@@ -305,17 +316,12 @@ pub(crate) fn run(
     let options = RunOptions {
         run_time_ns,
         quantum_ns,
-        steps: None,
+        steps: preparation.boot_steps(),
         max_reboots: 0,
         checker_mode,
         timeline: Some(Arc::clone(&timeline)),
     };
-    let built = match crate::build_platform(
-        document,
-        manifest_dir,
-        checker_mode,
-        options.timeline.clone(),
-    ) {
+    let built = match preparation.build_platform(checker_mode, options.timeline.clone()) {
         Ok(built) => built,
         Err(error) => {
             let message = format!("replay: platform build failed: {error}");

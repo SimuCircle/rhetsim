@@ -134,7 +134,7 @@ pub trait SessionRuntime {
     /// Current simulated time.
     fn now_ns(&self) -> u64;
     /// Whether a guest reset was requested.
-    fn reset_requested(&self) -> bool;
+    fn reset_requested(&mut self) -> bool;
     /// Describe the realized platform for control queries.
     fn summary(&self) -> Option<RuntimeSummary> {
         None
@@ -296,9 +296,9 @@ impl Session {
     }
 
     /// Whether the guest requested a reset.
-    pub fn reset_requested(&self) -> bool {
+    pub fn reset_requested(&mut self) -> bool {
         self.runtime
-            .as_ref()
+            .as_mut()
             .is_some_and(|runtime| runtime.reset_requested())
     }
 
@@ -1802,7 +1802,7 @@ mod tests {
             self.now
         }
 
-        fn reset_requested(&self) -> bool {
+        fn reset_requested(&mut self) -> bool {
             false
         }
 
@@ -2195,7 +2195,7 @@ mod tests {
             self.now
         }
 
-        fn reset_requested(&self) -> bool {
+        fn reset_requested(&mut self) -> bool {
             false
         }
 

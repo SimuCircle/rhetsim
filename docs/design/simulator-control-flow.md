@@ -111,8 +111,8 @@ Manifest（+ RunOptions）
 
 | Manifest 内容 | 后端 |
 |---|---|
-| `rhetsim-cpu-riscv`，deterministic scope | Deterministic（顺序 quantum 循环） |
-| `rhetsim-cpu-riscv`，free-running scope | FreeRunning（MTTCG） |
+| `rhetsim-cpu-riscv`，deterministic scope（非启动平台文档） | Deterministic（顺序 quantum 循环） |
+| `rhetsim-cpu-riscv`，启动文档 / free-running scope | FreeRunning（MTTCG + PlatformHooks） |
 | `rhetsim-cpu-x86`，`backend = "kvm"` | HostDriven（KVM） |
 | Passive Domain | 无执行，仅 Boundary 同步 |
 
@@ -129,7 +129,7 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/src/main.rs` / `lib.rs` | argv → Request；`Inspect` 与 `execute` 分发；统一退出码 |
 | `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；machine 配置/DTB 选择与外部 DTB 校验 |
 | `entry/rhetsim-cli/src/inspect.rs` | 只读检查动作渲染 |
-| `entry/rhetsim-cli/src/boot/` | 启动资产、child domain、BootSequencer 与执行 runner |
+| `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
 | `simulator/rhetsim-control/src/request.rs` | `Request` / `ManifestSource` / `Overrides` |
 | `simulator/rhetsim-control/src/provider.rs` | `MachineProvider` / `MachineRegistry` |
@@ -138,12 +138,13 @@ Manifest（+ RunOptions）
 | `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
 | `simulator/rhetsim-ip` | 本地 IP 包、conformance 门禁与 session 加载 |
 | `simulator/rhetsim-manifest` | manifest 文档、expander、validator、boot asset plan |
+| `simulator/rhetsim-realizer` | Realizer/Platform、boot 资产与 DTB 准备（`BootProtocol`）、scope/power 运行时 |
 | `simulator/rhetsim-runtime` | scheduler、boot sequencer、MTTCG 引擎（trait 在 foundation） |
 | `components/cpu/rhetsim-cpu-*` | per-arch CPU 组件与执行适配；trait 在 foundation |
 | `foundation/rhetsim-plugin*` | 动态插件 ABI、loader 与作者 SDK |
 
-`rhetsim-realizer` 仍是从 manifest 抽出的 future crate；边界稳定后，当前
-`rhetsim-manifest` 中的 Realizer/Platform 逻辑再迁出。
+`rhetsim-realizer` 持有 Realizer/Platform 实现与 boot 资产/DTB 准备；
+`rhetsim-manifest` 只保留声明数据、展开、校验与 loader。
 
 ## 6. 不变量（进 CI）
 
@@ -161,7 +162,7 @@ CI/门禁包含相应的 grep 与来源等价检查（脚本在 dev-platform）�
 ## 7. 相关设计决策
 
 1. `MachineProvider` 注册表：`rhetsim-control`（LAYER / CP-P1）。
-2. `rhetsim-platform` → `rhetsim-realizer`（future；LAYER）。
+2. `rhetsim-platform` → `rhetsim-realizer`（已完成；LAYER）。
 3. x86 flat payload：domain boot，不是 unit config（X86-BOOT-A）。
 4. scenario 作为 Provider：`ScenarioProvider` 在 control（CP-SC1）。
 5. `rhetsim-exec-*`：不建；per-arch adapter 在 CPU 组件（LAYER-REMOVED）。

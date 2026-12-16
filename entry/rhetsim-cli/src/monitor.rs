@@ -21,7 +21,6 @@ use rhetsim_realizer::Platform;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
 
@@ -53,8 +52,7 @@ type SharedInput = Arc<Mutex<InputState>>;
 /// units.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
-    document: &ManifestDocument,
-    manifest_dir: &Path,
+    preparation: &crate::boot::platform::RunPreparation,
     parsed: &ParsedArgs,
     checker_mode: CheckerMode,
     options: &RunOptions,
@@ -65,6 +63,7 @@ pub(crate) fn run(
     source: Option<&'static str>,
     markers: &[String],
 ) -> Result<bool, String> {
+    let document = &preparation.document;
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
         None => None,
@@ -89,13 +88,8 @@ pub(crate) fn run(
         .unwrap_or_else(|| Timeline::handle(parsed.num("--seed", 0)));
     let mut runtime_options = options.clone();
     runtime_options.timeline = Some(Arc::clone(&timeline));
-    let built = crate::build_platform(
-        document,
-        manifest_dir,
-        checker_mode,
-        runtime_options.timeline.clone(),
-    )?;
-    let executed = !built.exec_units.is_empty();
+    let built = preparation.build_platform(checker_mode, runtime_options.timeline.clone())?;
+    let executed = !built.exec_units.is_empty() || !built.free_running.is_empty();
     let checker = built.checker.clone();
     let console = find_console(&built.platform);
 

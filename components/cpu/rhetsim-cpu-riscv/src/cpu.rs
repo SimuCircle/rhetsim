@@ -364,6 +364,18 @@ impl RiscvCpu {
         self.csr.mhartid = hartid;
     }
 
+    /// Apply the architecture boot handoff recorded by `prepare_boot`:
+    /// a0 = hart id, a1 = DTB address (when declared), pc = entry.
+    pub fn apply_boot_handoff(&mut self, hart: u32) {
+        self.set_reg(10, u64::from(hart));
+        if let Some(dtb) = self.boot_dtb_addr {
+            self.set_reg(11, dtb);
+        }
+        if let Some(entry) = self.boot_entry {
+            self.pc = entry;
+        }
+    }
+
     /// Set the bus initiator id used for this hart's memory accesses.
     pub fn set_initiator(&mut self, initiator: u32) {
         self.initiator = initiator;
@@ -5724,15 +5736,8 @@ impl Unit for RiscvCpu {
             self.set_hartid(hart as u64);
             self.set_initiator(hart);
             self.wire_hart_providers(ctx, hart);
-            // Architecture handoff recorded by prepare_boot: a0 = hartid,
-            // a1 = DTB address, pc = firmware entry.
-            self.set_reg(10, hart as u64);
-            if let Some(dtb) = self.boot_dtb_addr {
-                self.set_reg(11, dtb);
-            }
-            if let Some(entry) = self.boot_entry {
-                self.pc = entry;
-            }
+            // Architecture handoff recorded by prepare_boot.
+            self.apply_boot_handoff(hart);
         }
         Ok(())
     }

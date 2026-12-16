@@ -3,23 +3,75 @@
 use crate::composition::catalog::catalog;
 use rhetsim_component::{Clock, ExecutionBinding};
 use rhetsim_cpu_profile::CpuArch;
-use rhetsim_hotplug::SlotSpec;
-use rhetsim_manifest::{BootAssetPlan, DomainView, ExpandedManifest, SlotTemplateDesc};
+use rhetsim_manifest::{BootAssetPlan, DomainView, ExpandedManifest};
 use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;
 use std::sync::Arc;
 
+/// Detect the CPU architecture of the root domain, if it declares CPU units.
+pub(crate) fn detect_root_arch(view: &DomainView<'_>) -> Result<Option<CpuArch>, String> {
+    let mut found: Option<CpuArch> = None;
+    for unit in view.units() {
+        let Some(arch) = CpuArch::from_unit_kind(&unit.kind) else {
+            continue;
+        };
+        match found {
+            None => found = Some(arch),
+            Some(existing) if existing != arch => {
+                return Err(format!(
+                    "boot domain mixes CPU architectures '{}' and '{}'",
+                    existing.name(),
+                    arch.name()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(found)
+}
+
+/// Validate root requirements and resolve the boot architecture.
+pub(crate) fn validate_root(
+    view: &DomainView<'_>,
+    arch: Option<CpuArch>,
+) -> Result<CpuArch, String> {
+    match arch {
+        Some(CpuArch::Riscv) | None => {
+            validate_riscv_root(view)?;
+            Ok(CpuArch::Riscv)
+        }
+        Some(other) => Err(format!(
+            "boot for CPU architecture '{}' is not implemented yet",
+            other.name()
+        )),
+    }
+}
+
+fn validate_riscv_root(view: &DomainView<'_>) -> Result<(), String> {
+    for kind in [
+        "rhetsim-mem-dram",
+        "rhetsim-intc-clint",
+        "rhetsim-intc-plic",
+    ] {
+        if view.first_of_kind(kind).is_none() {
+            return Err(format!("boot requires a {kind} unit"));
+        }
+    }
+    if view.units_of_kind("rhetsim-cpu-riscv").next().is_none() {
+        return Err("boot requires at least one rhetsim-cpu-riscv unit".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) struct BootPlan<'a> {
-    pub(crate) expanded: &'a ExpandedManifest,
     pub(crate) root: DomainView<'a>,
-    pub(crate) arch: CpuArch,
+    /// Kept for preflight tests.
+    #[allow(dead_code)]
     pub(crate) child_views: Vec<DomainView<'a>>,
+    /// Kept for preflight tests.
+    #[allow(dead_code)]
     pub(crate) children: ChildDomains,
     pub(crate) boot_assets: BootAssetPlan,
-    /// Predeclared hotplug slots carried into the boot path.
-    pub(crate) slots: Vec<SlotSpec>,
-    /// Slot templates available to the boot hotplug controller.
-    pub(crate) slot_templates: Vec<SlotTemplateDesc>,
 }
 
 pub(crate) fn boot_plan<'a>(
@@ -48,8 +100,8 @@ pub(crate) fn boot_plan<'a>(
         }
     }
 
-    let detected_arch = crate::boot::arch::detect_root_arch(&root)?;
-    let arch = crate::boot::arch::validate_root(&root, detected_arch)?;
+    let detected_arch = detect_root_arch(&root)?;
+    validate_root(&root, detected_arch)?;
 
     let boot_assets = rhetsim_manifest::plan_boot_assets(expanded, manifest_dir)
         .map_err(|error| format!("invalid boot assets: {error}"))?;
@@ -133,13 +185,9 @@ pub(crate) fn boot_plan<'a>(
         .extend(boot_assets.warnings.iter().cloned());
 
     Ok(BootPlan {
-        expanded,
         root,
-        arch,
         child_views,
         children,
         boot_assets,
-        slots: expanded.slots.clone(),
-        slot_templates: expanded.slot_templates.clone(),
     })
 }
