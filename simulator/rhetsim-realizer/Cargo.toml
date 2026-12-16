@@ -8,5 +8,6 @@ description = "Expanded manifest to runtime platform: realizer, platform, plans 
 rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
 rhetsim-manifest = { workspace = true }
+rhetsim-fdt = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

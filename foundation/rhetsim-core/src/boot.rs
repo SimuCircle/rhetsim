@@ -5,6 +5,7 @@
 //! architecture machine cores.
 
 use crate::unit::BootStep;
+use std::path::PathBuf;
 
 /// One boot asset a [`BootDesc`] can declare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,45 @@ impl BootAssetKind {
             Self::Initrd => "initrd",
             Self::Dtb => "dtb",
         }
+    }
+}
+
+/// One boot asset after path resolution and loading.
+///
+/// The platform loads assets once, records their digest and hands the bytes
+/// to the architecture boot protocol; components never perform file I/O on
+/// boot assets themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedBootAsset {
+    /// Asset kind.
+    pub kind: BootAssetKind,
+    /// Resolved path the bytes were read from.
+    pub path: PathBuf,
+    /// Effective load address (explicit or DRAM-relative default).
+    pub addr: u64,
+    /// Raw asset bytes.
+    pub data: Vec<u8>,
+    /// SHA-256 digest of the asset bytes.
+    pub digest: [u8; 32],
+}
+
+/// Effective boot description plus every loaded asset for one domain.
+///
+/// Built by the platform/realizer from a [`BootDesc`]; carried into component
+/// build contexts so architecture machine cores consume resolved bytes
+/// instead of reading files.
+#[derive(Debug, Clone, Default)]
+pub struct BootContext {
+    /// Declarative boot description of the domain.
+    pub desc: BootDesc,
+    /// Loaded assets in firmware/kernel/initrd/dtb declaration order.
+    pub assets: Vec<LoadedBootAsset>,
+}
+
+impl BootContext {
+    /// Find the loaded asset of one kind.
+    pub fn asset(&self, kind: BootAssetKind) -> Option<&LoadedBootAsset> {
+        self.assets.iter().find(|asset| asset.kind == kind)
     }
 }
 
