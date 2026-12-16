@@ -1,8 +1,10 @@
 //! Composition and lifecycle tests: instantiate -> realize -> connect ->
-//! reset -> run -> snapshot, across components from different classes.
+//! reset -> run, across components from different classes.
 
 use rhetsim_accel_gpgpu::Gpgpu;
-use rhetsim_core::bus::pcie_bus::{BarDesc, PcieEndpoint, PcieRootComplex};
+use rhetsim_component::class::{BuiltMemory, ComponentCategory};
+use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
+use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps};
@@ -14,81 +16,82 @@ use rhetsim_manifest::load_from_str;
 use rhetsim_mem_dram::Dram;
 use rhetsim_mem_gddr::Gddr;
 use rhetsim_mem_sram::Sram;
-use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Platform, Realizer};
+use rhetsim_realizer::{Platform, Realizer};
 use rhetsim_runtime::{Scheduler, SchedulerStats};
 use std::sync::Arc;
 
-fn memory_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
-    let desc = ctx.desc;
-    let size_mb = desc
+fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+    let size_mb = ctx
         .config
         .get("size_mb")
         .and_then(|value| value.as_u64())
         .unwrap_or(64) as usize;
-    let size = desc
+    let size = ctx
         .config
         .get("size")
         .and_then(|value| value.as_u64())
         .unwrap_or((size_mb * 1024 * 1024) as u64) as usize;
-    let base = desc
+    let base = ctx
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
-    match desc.kind.as_str() {
-        "rhetsim-mem-dram" => Ok(Arc::new(Dram::with_base(&desc.id, size, base))),
-        "rhetsim-mem-sram" => Ok(Arc::new(Sram::with_base(&desc.id, size, base))),
-        "rhetsim-mem-gddr" => Ok(Arc::new(Gddr::with_base(&desc.id, size, base))),
-        other => Err(OmniError::InvalidConfig(format!(
-            "'{other}' is not a memory kind"
-        ))),
-    }
+    let target: Arc<dyn MemTarget> = match ctx.kind {
+        "rhetsim-mem-dram" => Arc::new(Dram::with_base(ctx.id.as_str(), size, base)),
+        "rhetsim-mem-sram" => Arc::new(Sram::with_base(ctx.id.as_str(), size, base)),
+        "rhetsim-mem-gddr" => Arc::new(Gddr::with_base(ctx.id.as_str(), size, base)),
+        other => {
+            return Err(OmniError::InvalidConfig(format!(
+                "'{other}' is not a memory kind"
+            )));
+        }
+    };
+    Ok(BuiltMemory { target, host: None })
 }
 
-fn unit_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
-    let desc = ctx.desc;
-    match desc.kind.as_str() {
-        "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(&desc.id))),
+fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+    match ctx.kind {
+        "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(ctx.id.as_str()))),
         "rhetsim-accel-gpgpu" => {
-            let vram_size = desc
+            let vram_size = ctx
                 .config
                 .get("vram_size")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(64 * 1024) as usize;
-            Ok(Box::new(Gpgpu::new(&desc.id, vram_size)))
+            Ok(Box::new(Gpgpu::new(ctx.id.as_str(), vram_size)))
         }
-        "rhetsim-io-uart" => Ok(Box::new(Uart::new(&desc.id))),
+        "rhetsim-io-uart" => Ok(Box::new(Uart::new(ctx.id.as_str()))),
         "rhetsim-intc-clint" => {
-            let num_harts = desc
+            let num_harts = ctx
                 .config
                 .get("num_harts")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(1) as usize;
-            let base = desc
+            let base = ctx
                 .config
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0200_0000);
-            Ok(Box::new(Clint::new(&desc.id, num_harts, base)))
+            Ok(Box::new(Clint::new(ctx.id.as_str(), num_harts, base)))
         }
         "rhetsim-intc-plic" => {
-            let num_sources = desc
+            let num_sources = ctx
                 .config
                 .get("num_sources")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(64) as usize;
-            let num_contexts = desc
+            let num_contexts = ctx
                 .config
                 .get("num_contexts")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(2) as usize;
-            let base = desc
+            let base = ctx
                 .config
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0c00_0000);
             Ok(Box::new(Plic::new(
-                &desc.id,
+                ctx.id.as_str(),
                 num_sources,
                 num_contexts,
                 base,
@@ -100,92 +103,46 @@ fn unit_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Box<dyn 
     }
 }
 
-struct ProbeEndpoint {
-    bdf: (u8, u8, u8),
-}
-
-impl PcieEndpoint for ProbeEndpoint {
-    fn bdf(&self) -> (u8, u8, u8) {
-        self.bdf
-    }
-
-    fn bars(&self) -> &[BarDesc] {
-        &[]
-    }
-
-    fn config_read(&self, _offset: u16, _size: MemAccessSize) -> OmniResult<u32> {
-        Ok(0)
-    }
-
-    fn config_write(&self, _offset: u16, _size: MemAccessSize, _val: u32) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dma_read_host(&self, _host_addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dma_write_host(&self, _host_addr: u64, _buf: &[u8]) -> OmniResult<()> {
-        Ok(())
-    }
-}
-
-struct ProbeRootComplex;
-
-impl PcieRootComplex for ProbeRootComplex {
-    fn host_mem_read(&self, _addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn host_mem_write(&self, _addr: u64, _buf: &[u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dispatch_msi(&self, _addr: u64, _data: u32) -> OmniResult<()> {
-        Ok(())
-    }
-}
-
-fn registry() -> ComponentRegistry {
+fn catalog() -> ComponentCatalog {
     let version = env!("CARGO_PKG_VERSION");
-    let mut registry = ComponentRegistry::new();
+    let mut catalog = ComponentCatalog::new();
 
     for kind in ["rhetsim-mem-dram", "rhetsim-mem-sram", "rhetsim-mem-gddr"] {
-        registry.register_memory(
-            ComponentDesc::new(kind, version, UnitCaps::ADDRESSABLE),
-            Box::new(memory_factory),
-        );
+        let class = ComponentClass::builder(kind, ComponentCategory::Misc)
+            .version(version)
+            .caps(UnitCaps::ADDRESSABLE)
+            .fidelities(&[FidelityLevel::Functional])
+            .memory_factory(memory_factory)
+            .build()
+            .expect("memory class");
+        catalog.insert(class).expect("insert memory class");
     }
     for kind in ["rhetsim-cpu-mock", "rhetsim-accel-gpgpu"] {
-        registry.register_unit(
-            ComponentDesc::new(kind, version, UnitCaps::EXECUTABLE),
-            Box::new(unit_factory),
-        );
+        let class = ComponentClass::builder(kind, ComponentCategory::Misc)
+            .version(version)
+            .caps(UnitCaps::EXECUTABLE)
+            .fidelities(&[FidelityLevel::Functional])
+            .unit_factory(unit_factory)
+            .build()
+            .expect("executable class");
+        catalog.insert(class).expect("insert executable class");
     }
     for kind in ["rhetsim-io-uart", "rhetsim-intc-clint", "rhetsim-intc-plic"] {
-        registry.register_unit(
-            ComponentDesc::new(kind, version, UnitCaps::ADDRESSABLE),
-            Box::new(unit_factory),
-        );
+        let class = ComponentClass::builder(kind, ComponentCategory::Misc)
+            .version(version)
+            .caps(UnitCaps::ADDRESSABLE)
+            .fidelities(&[FidelityLevel::Functional])
+            .unit_factory(unit_factory)
+            .build()
+            .expect("device class");
+        catalog.insert(class).expect("insert device class");
     }
-    registry.register_pcie_endpoint(
-        ComponentDesc::new("probe-ep", version, UnitCaps::ADDRESSABLE),
-        Box::new(|_unit, endpoint| {
-            Ok(Arc::new(ProbeEndpoint {
-                bdf: (endpoint.bus, endpoint.device, endpoint.function),
-            }) as Arc<dyn PcieEndpoint>)
-        }),
-    );
-    registry.register_pcie_root_complex(
-        ComponentDesc::new("probe-rc", version, UnitCaps::ADDRESSABLE),
-        Box::new(|_unit| Ok(Arc::new(ProbeRootComplex) as Arc<dyn PcieRootComplex>)),
-    );
-    registry
+    catalog
 }
 
 fn realize(toml: &str) -> Platform {
     let manifest = load_from_str(toml).expect("parse manifest");
-    Realizer::new(Arc::new(registry()))
+    Realizer::with_catalog(Arc::new(catalog()))
         .realize(&manifest)
         .expect("realize")
 }
@@ -358,10 +315,10 @@ irq = 10
 }
 
 #[test]
-fn accel_mem_pcie_lifecycle() {
+fn accel_mem_lifecycle() {
     let platform = realize(
         r#"
-name = "compose-accel-mem-pcie"
+name = "compose-accel-mem"
 
 [[units]]
 id = "gpgpu0"
@@ -376,14 +333,6 @@ kind = "rhetsim-mem-gddr"
 size = 0x100000
 base = 0
 
-[[units]]
-id = "rc0"
-kind = "probe-rc"
-
-[[units]]
-id = "ep0"
-kind = "probe-ep"
-
 [[buses]]
 kind = "mem"
 id = "fb-bus"
@@ -393,25 +342,12 @@ initiators = ["gpgpu0"]
 unit = "gddr0"
 base = 0
 size = 0x100000
-
-[[buses]]
-kind = "pcie"
-id = "pcie0"
-root_complex = "rc0"
-
-[[buses.endpoints]]
-unit = "ep0"
-bus = 1
-device = 0
-function = 0
 "#,
     );
 
     assert_eq!(platform.unit_reg().executable_units().len(), 1);
-    let bus = platform.buses().pcie_buses.get("pcie0").expect("pcie0");
-    assert!(bus.root_complex.is_some());
-    assert_eq!(bus.endpoints.len(), 1);
-    assert_eq!(bus.endpoints[0].bdf(), (1, 0, 0));
+    let bus = platform.buses().mem_buses.get("fb-bus").expect("fb-bus");
+    assert!(bus.read(0, MemAccessSize::U32, 0).is_ok());
 
     reset(&platform);
     let stats = run(&platform, 5_000_000);

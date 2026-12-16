@@ -1,6 +1,7 @@
-# Heterogeneous SoC layer: ARM and RISC-V cores plus the on-chip GPGPU
-# function exposed through the SoC's PCIe root complex. DRAM lives on the
-# board layer.
+# Heterogeneous SoC layer: ARM and RISC-V cores plus the on-chip GPGPU.
+# DRAM lives on the board layer. The GPGPU's PCIe function topology is
+# declared through explicit pcie_function boundaries in machine manifests
+# that attach it; the SoC layer only declares the cores and the device.
 name = "arm-riscv-gpgpu-soc"
 
 [[units]]
@@ -14,13 +15,3 @@ kind = "rhetsim-cpu-riscv"
 [[units]]
 id   = "gpgpu0"
 kind = "rhetsim-accel-gpgpu"
-
-[[buses]]
-kind         = "pcie"
-id           = "pcie-bus0"
-root_complex = "arm-core0"
-[[buses.endpoints]]
-unit = "gpgpu0"
-bus  = 1
-device = 0
-function = 0

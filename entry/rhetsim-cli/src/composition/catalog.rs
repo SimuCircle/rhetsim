@@ -1,8 +1,6 @@
 //! Component catalog composition root.
 
-use rhetsim_realizer::ComponentRegistry;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 fn base_catalog() -> Result<rhetsim_component::ComponentCatalog, String> {
     let mut catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
@@ -27,9 +25,8 @@ pub(crate) fn base_known_kinds() -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-pub(crate) fn catalog_and_registry(
-) -> Result<(rhetsim_component::ComponentCatalog, Arc<ComponentRegistry>), String> {
+pub(crate) fn catalog() -> Result<rhetsim_component::ComponentCatalog, String> {
     let mut catalog = base_catalog()?;
     crate::composition::plugins::insert_ip_into(&mut catalog)?;
-    Ok((catalog, Arc::new(ComponentRegistry::new())))
+    Ok(catalog)
 }

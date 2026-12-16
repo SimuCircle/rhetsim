@@ -1,19 +1,28 @@
 //! End-to-end test: load Manifest → realize Platform → schedule execution
 
+use rhetsim_component::class::ComponentCategory;
+use rhetsim_component::{ComponentCatalog, ComponentClass};
+use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::unit::UnitCaps;
 use rhetsim_cpu_mock::MockCpu;
 use rhetsim_manifest::load_from_str;
-use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer};
+use rhetsim_realizer::Realizer;
 use rhetsim_runtime::Scheduler;
 use std::sync::Arc;
 
-fn mock_registry() -> Arc<ComponentRegistry> {
-    let mut reg = ComponentRegistry::new();
-    reg.register_unit(
-        ComponentDesc::new("mock-cpu", env!("CARGO_PKG_VERSION"), UnitCaps::EXECUTABLE),
-        Box::new(|ctx| Ok(Box::new(MockCpu::new(&ctx.desc.id)))),
-    );
-    Arc::new(reg)
+fn mock_catalog() -> Arc<ComponentCatalog> {
+    let mut catalog = ComponentCatalog::new();
+    let class = ComponentClass::builder("mock-cpu", ComponentCategory::Cpu)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::EXECUTABLE)
+        .fidelities(&[FidelityLevel::Functional])
+        .unit_factory(|ctx| {
+            Ok(Box::new(MockCpu::new(ctx.id.as_str())) as Box<dyn rhetsim_core::unit::Unit>)
+        })
+        .build()
+        .expect("mock cpu class");
+    catalog.insert(class).expect("insert mock cpu class");
+    Arc::new(catalog)
 }
 
 #[test]
@@ -32,8 +41,7 @@ fn load_manifest_and_realize() {
     assert_eq!(manifest.name, "test-platform");
     assert_eq!(manifest.units.len(), 2);
 
-    let registry = mock_registry();
-    let realizer = Realizer::new(registry);
+    let realizer = Realizer::with_catalog(mock_catalog());
     let platform = realizer.realize(&manifest).expect("realize platform");
 
     assert_eq!(platform.unit_reg().all_ids().len(), 2);
@@ -52,8 +60,7 @@ fn schedule_two_mock_cpus() {
     "#;
 
     let manifest = load_from_str(toml).expect("parse manifest");
-    let registry = mock_registry();
-    let realizer = Realizer::new(registry);
+    let realizer = Realizer::with_catalog(mock_catalog());
     let platform = realizer.realize(&manifest).expect("realize platform");
 
     let executable = platform.unit_reg().find_by_caps(UnitCaps::EXECUTABLE);
@@ -82,8 +89,7 @@ fn load_minimal_toml_fixture() {
     assert_eq!(manifest.units.len(), 2);
     assert_eq!(manifest.units[0].kind, "mock-cpu");
 
-    let registry = mock_registry();
-    let realizer = Realizer::new(registry);
+    let realizer = Realizer::with_catalog(mock_catalog());
     let platform = realizer.realize(&manifest).expect("realize from fixture");
 
     let mut scheduler = Scheduler::new(1_000_000);

@@ -1,6 +1,6 @@
 //! Boot plan: resolve root/child views, assets and reserved child runtimes.
 
-use crate::composition::catalog::catalog_and_registry;
+use crate::composition::catalog::catalog;
 use rhetsim_component::{Clock, ExecutionBinding};
 use rhetsim_cpu_profile::CpuArch;
 use rhetsim_hotplug::SlotSpec;
@@ -88,9 +88,8 @@ pub(crate) fn boot_plan<'a>(
     let mut children = if child_views.is_empty() {
         ChildDomains::default()
     } else {
-        let (catalog, registry) = catalog_and_registry()?;
-        let realizer = Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
-            .with_clock(Clock::manual());
+        let catalog = catalog()?;
+        let realizer = Realizer::with_catalog(Arc::new(catalog)).with_clock(Clock::manual());
         realizer
             .realize_child_domains_for_boot(expanded, manifest_dir, &booted)
             .map_err(|error| error.to_string())?

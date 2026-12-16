@@ -6,7 +6,7 @@
 //! deterministically at boot-loop step boundaries.
 
 use crate::cli::args::ParsedArgs;
-use crate::composition::catalog::catalog_and_registry;
+use crate::composition::catalog::catalog;
 use crate::*;
 use rhetsim_bus_pci::{GuestSlotAction, ROOT_PORT_GSI_BASE};
 use rhetsim_component::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
@@ -201,8 +201,7 @@ impl BootSlotService {
         manifest_dir: &Path,
         actions: Vec<BootSlotAction>,
     ) -> Result<Self, String> {
-        let (catalog, _registry) =
-            catalog_and_registry().map_err(|error| format!("slot catalog: {error}"))?;
+        let catalog = catalog().map_err(|error| format!("slot catalog: {error}"))?;
         let catalog = Arc::new(catalog);
         let template_map: Arc<BTreeMap<String, SlotTemplateDesc>> = Arc::new(
             templates

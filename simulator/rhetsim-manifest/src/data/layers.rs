@@ -424,26 +424,6 @@ fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> OmniResult<()> {
             *time_quantum_ns = (*time_quantum_ns).max(*new_quantum);
         }
         (
-            BusDesc::Pcie {
-                root_complex,
-                endpoints,
-                ..
-            },
-            BusDesc::Pcie {
-                root_complex: new_root,
-                endpoints: new_endpoints,
-                ..
-            },
-        ) => {
-            if root_complex != new_root {
-                return Err(OmniError::InvalidConfig(format!(
-                    "bus '{}' has conflicting PCIe root complexes: '{root_complex}' vs '{new_root}'",
-                    incoming.id()
-                )));
-            }
-            endpoints.extend(new_endpoints.iter().cloned());
-        }
-        (
             BusDesc::Interconnect {
                 addr_mode, nodes, ..
             },

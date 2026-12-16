@@ -287,16 +287,6 @@ fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniRe
         BusDesc::Sync { participants, .. } => {
             *participants = rewrite_list(participants, aliases)?;
         }
-        BusDesc::Pcie {
-            root_complex,
-            endpoints,
-            ..
-        } => {
-            *root_complex = rewrite_singular(root_complex, aliases)?;
-            for endpoint in endpoints {
-                endpoint.unit = rewrite_singular(&endpoint.unit, aliases)?;
-            }
-        }
         BusDesc::Reset { connections, .. } => {
             for connection in connections {
                 connection.from = rewrite_singular(&connection.from, aliases)?;

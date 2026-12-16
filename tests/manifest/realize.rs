@@ -1,62 +1,92 @@
 //! Generic Realizer assembly tests: descriptors, buses, units and realize().
 
-use rhetsim_component::ComponentCatalog;
+use rhetsim_component::class::{BuiltMemory, ComponentCategory};
+use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::bus::pcie_bus::{BarDesc, PcieEndpoint, PcieRootComplex};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSink, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_cpu_mock::MockCpu;
 use rhetsim_manifest::{load_from_str, FidelityRequest};
-use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer};
+use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-fn dram_factory(
-    ctx: &rhetsim_realizer::UnitBuildCtx<'_>,
-) -> OmniResult<Arc<dyn rhetsim_core::mem::MemTarget>> {
-    let desc = ctx.desc;
-    let size = desc
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+    let size = ctx
         .config
         .get("size")
         .and_then(|value| value.as_u64())
         .unwrap_or(4096) as usize;
-    let base = desc
+    let base = ctx
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
-    Ok(Arc::new(rhetsim_mem_dram::Dram::with_base(
-        &desc.id, size, base,
-    )))
+    let target: Arc<dyn rhetsim_core::mem::MemTarget> = Arc::new(
+        rhetsim_mem_dram::Dram::with_base(ctx.id.as_str(), size, base),
+    );
+    Ok(BuiltMemory { target, host: None })
 }
 
-fn mock_factory(ctx: &rhetsim_realizer::UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
-    Ok(Box::new(MockCpu::new(&ctx.desc.id)))
+fn mock_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+    Ok(Box::new(MockCpu::new(ctx.id.as_str())))
 }
 
-fn registry() -> ComponentRegistry {
-    let mut registry = ComponentRegistry::new();
-    registry.register_memory(
-        ComponentDesc::new("mem", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(dram_factory),
+fn insert_unit(
+    catalog: &mut ComponentCatalog,
+    kind: &str,
+    caps: UnitCaps,
+    fidelities: &[FidelityLevel],
+    factory: impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static,
+) {
+    let class = ComponentClass::builder(kind, ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(caps)
+        .fidelities(fidelities)
+        .unit_factory(factory)
+        .build()
+        .expect("unit class");
+    catalog.insert(class).expect("insert unit class");
+}
+
+fn insert_memory(
+    catalog: &mut ComponentCatalog,
+    kind: &str,
+    factory: impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync + 'static,
+) {
+    let class = ComponentClass::builder(kind, ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE)
+        .fidelities(&[FidelityLevel::Functional])
+        .memory_factory(factory)
+        .build()
+        .expect("memory class");
+    catalog.insert(class).expect("insert memory class");
+}
+
+fn catalog() -> ComponentCatalog {
+    let mut catalog = ComponentCatalog::new();
+    insert_memory(&mut catalog, "mem", dram_factory);
+    insert_unit(
+        &mut catalog,
+        "cpu",
+        UnitCaps::EXECUTABLE,
+        &[FidelityLevel::Functional],
+        mock_factory,
     );
-    registry.register_unit(
-        ComponentDesc::new("cpu", "0.1.0", UnitCaps::EXECUTABLE),
-        Box::new(mock_factory),
-    );
-    registry
+    catalog
 }
 
 #[test]
-fn descriptors_and_known_kinds() {
-    let registry = registry();
-    assert_eq!(registry.known_kinds(), vec!["cpu", "mem"]);
-    let cpu = registry.describe("cpu").expect("cpu descriptor");
+fn catalog_classes_are_listed() {
+    let catalog = catalog();
+    assert_eq!(catalog.known_kinds(), vec!["cpu", "mem"]);
+    let cpu = catalog.get("cpu").expect("cpu class");
     assert_eq!(cpu.version, "0.1.0");
     assert_eq!(cpu.default_fidelity(), FidelityLevel::Functional);
-    assert!(registry.describe("missing").is_none());
+    assert!(catalog.get("missing").is_none());
 }
 
 #[test]
@@ -117,7 +147,7 @@ base = 0x80000000
     )
     .expect("parse manifest");
 
-    let platform = Realizer::new(Arc::new(registry()))
+    let platform = Realizer::with_catalog(Arc::new(catalog()))
         .realize(&manifest)
         .expect("realize");
 
@@ -158,15 +188,18 @@ impl Unit for Probe {
 fn realize_calls_unit_realize() {
     let realized = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&realized);
-    let mut registry = ComponentRegistry::new();
-    registry.register_unit(
-        ComponentDesc::new("probe", "0.1.0", UnitCaps::EXECUTABLE),
-        Box::new(move |ctx| {
+    let mut catalog = ComponentCatalog::new();
+    insert_unit(
+        &mut catalog,
+        "probe",
+        UnitCaps::EXECUTABLE,
+        &[FidelityLevel::Functional],
+        move |ctx| {
             Ok(Box::new(Probe {
-                id: UnitId::new(ctx.desc.id.clone()),
+                id: UnitId::new(ctx.id.as_str()),
                 realized: Arc::clone(&flag),
             }) as Box<dyn Unit>)
-        }),
+        },
     );
 
     let manifest = load_from_str(
@@ -179,7 +212,7 @@ kind = "probe"
     )
     .expect("parse manifest");
 
-    Realizer::new(Arc::new(registry))
+    Realizer::with_catalog(Arc::new(catalog))
         .realize(&manifest)
         .expect("realize");
     assert!(realized.load(Ordering::SeqCst));
@@ -197,7 +230,7 @@ kind = "missing-kind"
     )
     .expect("parse manifest");
 
-    let platform = Realizer::new(Arc::new(registry()))
+    let platform = Realizer::with_catalog(Arc::new(catalog()))
         .realize(&manifest)
         .expect("realize");
     assert!(platform.unit_reg().executable_units().is_empty());
@@ -229,7 +262,7 @@ time_quantum_ns = 1000
     )
     .expect("parse manifest");
 
-    let platform = Realizer::new(Arc::new(registry()))
+    let platform = Realizer::with_catalog(Arc::new(catalog()))
         .realize(&manifest)
         .expect("realize");
     let bus = platform.buses().sync_buses.get("sync0").expect("sync0");
@@ -326,26 +359,32 @@ fn realize_wires_irq_lines() {
     let sink_state = Arc::new(SinkState::default());
     let source_line: Arc<Mutex<Option<IrqLine>>> = Arc::new(Mutex::new(None));
 
-    let mut registry = ComponentRegistry::new();
+    let mut catalog = ComponentCatalog::new();
     let state = Arc::clone(&sink_state);
-    registry.register_unit(
-        ComponentDesc::new("probe-sink", "0.1.0", UnitCaps::IRQ_SINK),
-        Box::new(move |ctx| {
+    insert_unit(
+        &mut catalog,
+        "probe-sink",
+        UnitCaps::IRQ_SINK,
+        &[FidelityLevel::Functional],
+        move |ctx| {
             Ok(Box::new(SinkUnit {
-                id: UnitId::new(ctx.desc.id.clone()),
+                id: UnitId::new(ctx.id.as_str()),
                 state: Arc::clone(&state),
             }) as Box<dyn Unit>)
-        }),
+        },
     );
     let line_slot = Arc::clone(&source_line);
-    registry.register_unit(
-        ComponentDesc::new("probe-src", "0.1.0", UnitCaps::IRQ_SOURCE),
-        Box::new(move |ctx| {
+    insert_unit(
+        &mut catalog,
+        "probe-src",
+        UnitCaps::IRQ_SOURCE,
+        &[FidelityLevel::Functional],
+        move |ctx| {
             Ok(Box::new(SourceUnit {
-                id: UnitId::new(ctx.desc.id.clone()),
+                id: UnitId::new(ctx.id.as_str()),
                 line: Arc::clone(&line_slot),
             }) as Box<dyn Unit>)
-        }),
+        },
     );
 
     let manifest = load_from_str(
@@ -373,8 +412,8 @@ irq = 7
     )
     .expect("parse manifest");
 
-    let registry = Arc::new(registry);
-    let platform = Realizer::new(Arc::clone(&registry))
+    let catalog = Arc::new(catalog);
+    let platform = Realizer::with_catalog(Arc::clone(&catalog))
         .realize(&manifest)
         .expect("realize");
 
@@ -399,132 +438,24 @@ irq = 7
     router_line.raise().expect("raise via router");
 }
 
-struct ProbeEndpoint {
-    bdf: (u8, u8, u8),
-}
-
-impl PcieEndpoint for ProbeEndpoint {
-    fn bdf(&self) -> (u8, u8, u8) {
-        self.bdf
-    }
-
-    fn bars(&self) -> &[BarDesc] {
-        &[]
-    }
-
-    fn config_read(&self, _offset: u16, _size: MemAccessSize) -> OmniResult<u32> {
-        Ok(0)
-    }
-
-    fn config_write(&self, _offset: u16, _size: MemAccessSize, _val: u32) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dma_read_host(&self, _host_addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dma_write_host(&self, _host_addr: u64, _buf: &[u8]) -> OmniResult<()> {
-        Ok(())
-    }
-}
-
-struct ProbeRootComplex {
-    msi: Arc<AtomicBool>,
-}
-
-impl PcieRootComplex for ProbeRootComplex {
-    fn host_mem_read(&self, _addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn host_mem_write(&self, _addr: u64, _buf: &[u8]) -> OmniResult<()> {
-        Ok(())
-    }
-
-    fn dispatch_msi(&self, _addr: u64, _data: u32) -> OmniResult<()> {
-        self.msi.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-#[test]
-fn realize_attaches_pcie_root_complex_and_endpoints() {
-    let msi = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&msi);
-    let mut registry = ComponentRegistry::new();
-    registry.register_pcie_root_complex(
-        ComponentDesc::new("probe-rc", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(move |_unit| {
-            Ok(Arc::new(ProbeRootComplex {
-                msi: Arc::clone(&flag),
-            }) as Arc<dyn PcieRootComplex>)
-        }),
-    );
-    registry.register_pcie_endpoint(
-        ComponentDesc::new("probe-ep", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(|_unit, endpoint| {
-            Ok(Arc::new(ProbeEndpoint {
-                bdf: (endpoint.bus, endpoint.device, endpoint.function),
-            }) as Arc<dyn PcieEndpoint>)
-        }),
-    );
-
-    let manifest = load_from_str(
-        r#"
-name = "pcie-wiring"
-
-[[units]]
-id = "rc0"
-kind = "probe-rc"
-
-[[units]]
-id = "ep0"
-kind = "probe-ep"
-
-[[buses]]
-kind = "pcie"
-id = "pcie0"
-root_complex = "rc0"
-
-[[buses.endpoints]]
-unit = "ep0"
-bus = 1
-device = 2
-function = 3
-"#,
-    )
-    .expect("parse manifest");
-
-    let platform = Realizer::new(Arc::new(registry))
-        .realize(&manifest)
-        .expect("realize");
-
-    let bus = platform.buses().pcie_buses.get("pcie0").expect("pcie0");
-    let root_complex = bus.root_complex.as_ref().expect("root complex");
-    root_complex.dispatch_msi(0, 0).expect("dispatch msi");
-    assert!(msi.load(Ordering::SeqCst));
-
-    assert_eq!(bus.endpoints.len(), 1);
-    assert_eq!(bus.endpoints[0].bdf(), (1, 2, 3));
-    assert!(platform.warnings.is_empty(), "{:?}", platform.warnings);
-}
-
 #[test]
 fn realize_reference_machine_wires_uart_to_plic() {
-    let mut registry = ComponentRegistry::new();
-    registry.register_memory(
-        ComponentDesc::new("rhetsim-mem-dram", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(dram_factory),
+    let mut catalog = ComponentCatalog::new();
+    insert_memory(&mut catalog, "rhetsim-mem-dram", dram_factory);
+    insert_unit(
+        &mut catalog,
+        "rhetsim-io-uart",
+        UnitCaps::ADDRESSABLE,
+        &[FidelityLevel::Functional],
+        |ctx| Ok(Box::new(rhetsim_io_uart::Uart::new(ctx.id.as_str())) as Box<dyn Unit>),
     );
-    registry.register_unit(
-        ComponentDesc::new("rhetsim-io-uart", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(|ctx| Ok(Box::new(rhetsim_io_uart::Uart::new(&ctx.desc.id)) as Box<dyn Unit>)),
-    );
-    registry.register_unit(
-        ComponentDesc::new("rhetsim-intc-plic", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(|ctx| {
-            let config = &ctx.desc.config;
+    insert_unit(
+        &mut catalog,
+        "rhetsim-intc-plic",
+        UnitCaps::ADDRESSABLE,
+        &[FidelityLevel::Functional],
+        |ctx| {
+            let config = ctx.config;
             let num_sources = config
                 .get("num_sources")
                 .and_then(|value| value.as_u64())
@@ -538,18 +469,18 @@ fn realize_reference_machine_wires_uart_to_plic() {
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0c00_0000);
             Ok(Box::new(rhetsim_intc_plic::Plic::new(
-                &ctx.desc.id,
+                ctx.id.as_str(),
                 num_sources,
                 num_contexts,
                 base,
             )) as Box<dyn Unit>)
-        }),
+        },
     );
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../platforms/reference/embedded/riscv-virt/machine.toml");
     let manifest = rhetsim_manifest::load_from_file(&path).expect("load machine");
-    let platform = Realizer::new(Arc::new(registry))
+    let platform = Realizer::with_catalog(Arc::new(catalog))
         .realize(&manifest)
         .expect("realize");
 
@@ -576,11 +507,13 @@ fn realize_reference_machine_wires_uart_to_plic() {
 
 #[test]
 fn realize_selects_and_rejects_fidelity() {
-    let mut registry = ComponentRegistry::new();
-    registry.register_unit(
-        ComponentDesc::new("probe", "0.1.0", UnitCaps::EXECUTABLE)
-            .with_fidelity(&[FidelityLevel::Functional, FidelityLevel::Loose]),
-        Box::new(mock_factory),
+    let mut catalog = ComponentCatalog::new();
+    insert_unit(
+        &mut catalog,
+        "probe",
+        UnitCaps::EXECUTABLE,
+        &[FidelityLevel::Functional, FidelityLevel::Loose],
+        mock_factory,
     );
 
     let manifest = load_from_str(
@@ -595,8 +528,8 @@ fidelity = "loose"
     .expect("parse manifest");
     assert_eq!(manifest.units[0].fidelity, Some(FidelityRequest::Loose));
 
-    let registry = Arc::new(registry);
-    let platform = Realizer::new(Arc::clone(&registry))
+    let catalog = Arc::new(catalog);
+    let platform = Realizer::with_catalog(Arc::clone(&catalog))
         .realize(&manifest)
         .expect("realize");
     assert_eq!(platform.fidelity.get("cpu0"), Some(&FidelityLevel::Loose));
@@ -615,7 +548,7 @@ fidelity = "cycle_accurate"
 "#,
     )
     .expect("parse manifest");
-    let error = match Realizer::new(Arc::clone(&registry)).realize(&manifest) {
+    let error = match Realizer::with_catalog(Arc::clone(&catalog)).realize(&manifest) {
         Ok(_) => panic!("unsupported fidelity should fail"),
         Err(error) => error.to_string(),
     };
@@ -624,16 +557,19 @@ fidelity = "cycle_accurate"
 
 #[test]
 fn realize_resolves_fidelity_presets() {
-    let mut registry = ComponentRegistry::new();
-    registry.register_unit(
-        ComponentDesc::new("probe", "0.1.0", UnitCaps::EXECUTABLE).with_fidelity(&[
+    let mut catalog = ComponentCatalog::new();
+    insert_unit(
+        &mut catalog,
+        "probe",
+        UnitCaps::EXECUTABLE,
+        &[
             FidelityLevel::Functional,
             FidelityLevel::Loose,
             FidelityLevel::Approximate,
-        ]),
-        Box::new(mock_factory),
+        ],
+        mock_factory,
     );
-    let registry = Arc::new(registry);
+    let catalog = Arc::new(catalog);
 
     for (request, expected) in [
         (FidelityRequest::Fast, FidelityLevel::Functional),
@@ -645,7 +581,7 @@ fn realize_resolves_fidelity_presets() {
             request.name()
         ))
         .expect("parse preset manifest");
-        let platform = Realizer::new(Arc::clone(&registry))
+        let platform = Realizer::with_catalog(Arc::clone(&catalog))
             .realize(&manifest)
             .expect("realize preset");
         assert_eq!(platform.fidelity.get("cpu0"), Some(&expected));
@@ -660,14 +596,16 @@ fn realize_resolves_fidelity_presets() {
 fn realize_passes_selected_fidelity_to_factories() {
     let seen = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&seen);
-    let mut registry = ComponentRegistry::new();
-    registry.register_unit(
-        ComponentDesc::new("probe", "0.1.0", UnitCaps::EXECUTABLE)
-            .with_fidelity(&[FidelityLevel::Functional, FidelityLevel::Loose]),
-        Box::new(move |ctx| {
+    let mut catalog = ComponentCatalog::new();
+    insert_unit(
+        &mut catalog,
+        "probe",
+        UnitCaps::EXECUTABLE,
+        &[FidelityLevel::Functional, FidelityLevel::Loose],
+        move |ctx| {
             *slot.lock().expect("fidelity slot") = Some(ctx.fidelity);
-            Ok(Box::new(MockCpu::new(&ctx.desc.id)) as Box<dyn Unit>)
-        }),
+            Ok(Box::new(MockCpu::new(ctx.id.as_str())) as Box<dyn Unit>)
+        },
     );
 
     let manifest = load_from_str(
@@ -680,7 +618,7 @@ fidelity = "balanced"
 "#,
     )
     .expect("parse manifest");
-    Realizer::new(Arc::new(registry))
+    Realizer::with_catalog(Arc::new(catalog))
         .realize(&manifest)
         .expect("realize");
 

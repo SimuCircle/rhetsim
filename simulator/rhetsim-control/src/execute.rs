@@ -26,7 +26,7 @@ use rhetsim_hotplug::{
     SlotRequest, SlotSubmit, SlotTemplateSpec,
 };
 use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
-use rhetsim_realizer::{ComponentRegistry, Platform, Realizer};
+use rhetsim_realizer::{Platform, Realizer};
 use rhetsim_runtime::Scheduler;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -105,11 +105,9 @@ pub fn build_platform(
     checker_mode: CheckerMode,
     timeline: Option<TimelineHandle>,
     catalog: ComponentCatalog,
-    registry: Arc<ComponentRegistry>,
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
-    let mut realizer = Realizer::with_catalog_and_registry(Arc::clone(&catalog), registry)
-        .with_clock(Clock::manual());
+    let mut realizer = Realizer::with_catalog(Arc::clone(&catalog)).with_clock(Clock::manual());
     if let Some(timeline) = timeline {
         realizer = realizer
             .with_timeline(timeline.clone())

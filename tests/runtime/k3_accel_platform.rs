@@ -3,12 +3,15 @@
 
 use rhetsim_accel_ai2d::{Ai2d, REG_CALC_ENABLE_WORD};
 use rhetsim_accel_kpu::{Kpu, REG_CTRL, REG_STATUS, STATUS_INTR};
+use rhetsim_component::class::{BuiltMemory, ComponentCategory};
+use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
+use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_manifest::load_from_str;
-use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
+use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -56,64 +59,60 @@ impl Unit for MockSink {
     }
 }
 
-fn dram_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     let size = ctx
-        .desc
         .config
         .get("size")
         .and_then(|value| value.as_u64())
         .unwrap_or(0x1_0000) as usize;
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
-    Ok(Arc::new(rhetsim_mem_dram::Dram::with_base(
-        &ctx.desc.id,
+    let target: Arc<dyn MemTarget> = Arc::new(rhetsim_mem_dram::Dram::with_base(
+        ctx.id.as_str(),
         size,
         base,
-    )))
+    ));
+    Ok(BuiltMemory { target, host: None })
 }
 
-fn sram_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
+fn sram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     let size = ctx
-        .desc
         .config
         .get("size")
         .and_then(|value| value.as_u64())
         .unwrap_or(0x1000) as usize;
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
-    Ok(Arc::new(rhetsim_mem_sram::Sram::with_base(
-        &ctx.desc.id,
+    let target: Arc<dyn MemTarget> = Arc::new(rhetsim_mem_sram::Sram::with_base(
+        ctx.id.as_str(),
         size,
         base,
-    )))
+    ));
+    Ok(BuiltMemory { target, host: None })
 }
 
-fn kpu_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn kpu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0x8040_0000);
-    Ok(Box::new(Kpu::new(&ctx.desc.id, base)))
+    Ok(Box::new(Kpu::new(ctx.id.as_str(), base)))
 }
 
-fn ai2d_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn ai2d_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0x8040_0C00);
-    Ok(Box::new(Ai2d::new(&ctx.desc.id, base)))
+    Ok(Box::new(Ai2d::new(ctx.id.as_str(), base)))
 }
 
 #[test]
@@ -124,43 +123,55 @@ fn realized_accelerators_are_addressable_and_wired() {
     });
     let sink_factory = {
         let core = Arc::clone(&sink_core);
-        move |ctx: &UnitBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
+        move |ctx: &ComponentBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
             Ok(Box::new(MockSink {
-                id: UnitId::new(&ctx.desc.id),
+                id: UnitId::new(ctx.id.as_str()),
                 core: Arc::clone(&core),
             }))
         }
     };
 
-    let mut registry = ComponentRegistry::new();
-    registry.register_memory(
-        ComponentDesc::new("rhetsim-mem-dram", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(dram_factory),
-    );
-    registry.register_memory(
-        ComponentDesc::new("rhetsim-mem-sram", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(sram_factory),
-    );
-    registry.register_unit(
-        ComponentDesc::new(
-            "rhetsim-accel-kpu",
-            "0.1.0",
-            UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE,
-        ),
-        Box::new(kpu_factory),
-    );
-    registry.register_unit(
-        ComponentDesc::new(
-            "rhetsim-accel-ai2d",
-            "0.1.0",
-            UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE,
-        ),
-        Box::new(ai2d_factory),
-    );
-    registry.register_unit(
-        ComponentDesc::new("mock-irq-sink", "0.1.0", UnitCaps::IRQ_SINK),
-        Box::new(sink_factory),
-    );
+    let mut catalog = ComponentCatalog::new();
+    let dram_class = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE)
+        .fidelities(&[FidelityLevel::Functional])
+        .memory_factory(dram_factory)
+        .build()
+        .expect("dram class");
+    catalog.insert(dram_class).expect("insert dram class");
+    let sram_class = ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE)
+        .fidelities(&[FidelityLevel::Functional])
+        .memory_factory(sram_factory)
+        .build()
+        .expect("sram class");
+    catalog.insert(sram_class).expect("insert sram class");
+    let kpu_class = ComponentClass::builder("rhetsim-accel-kpu", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .fidelities(&[FidelityLevel::Functional])
+        .unit_factory(kpu_factory)
+        .build()
+        .expect("kpu class");
+    catalog.insert(kpu_class).expect("insert kpu class");
+    let ai2d_class = ComponentClass::builder("rhetsim-accel-ai2d", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .fidelities(&[FidelityLevel::Functional])
+        .unit_factory(ai2d_factory)
+        .build()
+        .expect("ai2d class");
+    catalog.insert(ai2d_class).expect("insert ai2d class");
+    let sink_class = ComponentClass::builder("mock-irq-sink", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::IRQ_SINK)
+        .fidelities(&[FidelityLevel::Functional])
+        .unit_factory(sink_factory)
+        .build()
+        .expect("sink class");
+    catalog.insert(sink_class).expect("insert sink class");
 
     let manifest = load_from_str(
         r#"
@@ -236,7 +247,7 @@ irq = 191
     )
     .expect("parse manifest");
 
-    let platform = Realizer::new(Arc::new(registry))
+    let platform = Realizer::with_catalog(Arc::new(catalog))
         .realize(&manifest)
         .expect("realize");
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");

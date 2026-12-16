@@ -139,11 +139,6 @@ pub enum BusDesc {
         #[serde(default = "default_quantum")]
         time_quantum_ns: u64,
     },
-    Pcie {
-        id: String,
-        root_complex: String,
-        endpoints: Vec<PcieEndpointDesc>,
-    },
     Reset {
         id: String,
         connections: Vec<ResetConnectionDesc>,
@@ -166,7 +161,6 @@ impl BusDesc {
             | BusDesc::Irq { id, .. }
             | BusDesc::Data { id, .. }
             | BusDesc::Sync { id, .. }
-            | BusDesc::Pcie { id, .. }
             | BusDesc::Reset { id, .. }
             | BusDesc::Power { id, .. }
             | BusDesc::Interconnect { id, .. } => id,
@@ -179,7 +173,6 @@ impl BusDesc {
             BusDesc::Irq { .. } => "irq",
             BusDesc::Data { .. } => "data",
             BusDesc::Sync { .. } => "sync",
-            BusDesc::Pcie { .. } => "pcie",
             BusDesc::Reset { .. } => "reset",
             BusDesc::Power { .. } => "power",
             BusDesc::Interconnect { .. } => "interconnect",
@@ -211,14 +204,6 @@ pub struct IrqConnectionDesc {
     /// Sink line number. Required to wire the connection.
     #[serde(default)]
     pub irq: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PcieEndpointDesc {
-    pub unit: String,
-    pub bus: u8,
-    pub device: u8,
-    pub function: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

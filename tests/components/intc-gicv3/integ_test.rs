@@ -126,13 +126,13 @@ irq = 32
         .expect("GICD_TYPER");
     assert_eq!(typer, 2);
     assert_eq!(
-        bus.read(GIC_BASE + 0x0000, MemAccessSize::U32, 0)
+        bus.read(GIC_BASE, MemAccessSize::U32, 0)
             .expect("GICD_CTLR"),
         0
     );
 
     // Program distributor and SPI 32 entirely through the platform bus.
-    bus.write(GIC_BASE + 0x0000, MemAccessSize::U32, 1, 0)
+    bus.write(GIC_BASE, MemAccessSize::U32, 1, 0)
         .expect("enable distributor");
     bus.write(GIC_BASE + 0x0104, MemAccessSize::U32, 1, 0)
         .expect("enable SPI 32");
@@ -142,7 +142,7 @@ irq = 32
         .expect("route SPI 32 to CPU 0");
 
     assert_eq!(
-        bus.read(GIC_BASE + 0x0000, MemAccessSize::U32, 0)
+        bus.read(GIC_BASE, MemAccessSize::U32, 0)
             .expect("GICD_CTLR"),
         1
     );

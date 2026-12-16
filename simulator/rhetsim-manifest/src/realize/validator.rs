@@ -2021,25 +2021,6 @@ impl Validator {
                         }
                     }
                 }
-                BusDesc::Pcie {
-                    id,
-                    root_complex,
-                    endpoints,
-                } => {
-                    if !ids.contains(root_complex) {
-                        report.errors.push(format!(
-                            "bus '{id}' references unknown root complex '{root_complex}'"
-                        ));
-                    }
-                    for endpoint in endpoints {
-                        if !ids.contains(&endpoint.unit) {
-                            report.errors.push(format!(
-                                "bus '{id}' references unknown endpoint unit '{}'",
-                                endpoint.unit
-                            ));
-                        }
-                    }
-                }
                 BusDesc::Reset { id, connections } => {
                     for connection in connections {
                         check_signal_ref(id, "from", &connection.from, ids, report);
@@ -2312,16 +2293,6 @@ fn visit_bus_refs(bus: &BusDesc, mut visit: impl FnMut(&str, &str, bool)) {
         BusDesc::Sync { participants, .. } => {
             for participant in participants {
                 visit("participant", participant, false);
-            }
-        }
-        BusDesc::Pcie {
-            root_complex,
-            endpoints,
-            ..
-        } => {
-            visit("root complex", root_complex, false);
-            for endpoint in endpoints {
-                visit("endpoint unit", &endpoint.unit, false);
             }
         }
         BusDesc::Reset { connections, .. } => {

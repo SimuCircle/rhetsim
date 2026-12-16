@@ -102,9 +102,8 @@ impl ChildMachine {
             ));
         }
         let (dram_base, dram_size) = domain_dram(view);
-        let (catalog, registry) = crate::catalog_and_registry()?;
-        let realizer = Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
-            .with_clock(Clock::manual());
+        let catalog = crate::catalog()?;
+        let realizer = Realizer::with_catalog(Arc::new(catalog)).with_clock(Clock::manual());
         let mut domain = realizer
             .realize_child_domain_with_views(view.expanded(), &path, manifest_dir, views)
             .map_err(|error| format!("child '{}': {error}", path.as_str()))?;

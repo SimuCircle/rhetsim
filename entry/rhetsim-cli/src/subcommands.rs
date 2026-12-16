@@ -140,7 +140,7 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs, binary: Binary) -> Result<(),
     }
 
     let expanded = expand_source(&resolved.document)?;
-    let (catalog, _) = crate::catalog_and_registry()?;
+    let catalog = crate::catalog()?;
     let plans = expanded
         .domain_plan()
         .map_err(|error| runtime_error(format!("Invalid domain tree: {error}")))?;
@@ -298,7 +298,7 @@ pub(crate) fn validate_command(parsed: &ParsedArgs, binary: Binary) -> Result<()
     let mut resolved = load_source(source_arg)?;
     crate::frontend::apply_document_overrides(&mut resolved.document, parsed)?;
     let expanded = expand_source(&resolved.document)?;
-    let (catalog, _) = crate::catalog_and_registry()?;
+    let catalog = crate::catalog()?;
     let report = rhetsim_manifest::Validator::new()
         .validate_expanded_with_catalog(&expanded, &catalog)
         .map_err(|error| runtime_error(format!("Validation failed: {error}")))?;

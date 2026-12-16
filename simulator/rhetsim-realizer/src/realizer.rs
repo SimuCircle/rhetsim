@@ -1,4 +1,4 @@
-//! Realizer / ComponentRegistry / Platform — Manifest → 运行时平台
+//! Realizer / Platform — Manifest → 运行时平台
 //!
 //! The realizer is the generic assembly path: memory targets are created
 //! first, mapped into their `MemBus`es, then executable units are built from
@@ -7,7 +7,6 @@
 //! component dependencies.
 
 use crate::boundary_plan::{BoundarySet, BoundaryViewBinding};
-use crate::compat::catalog_from_registry;
 use crate::power_plan::build_power_manager;
 use crate::scope_plan::{plan_scopes, ScopePlan};
 use rhetsim_component::class::{ComponentClass, ComponentFactory};
@@ -23,7 +22,6 @@ use rhetsim_core::bus::{
     interconnect_bus::InterconnectBus,
     irq_bus::{IrqBus, IrqRouter},
     mem_bus::MemBus,
-    pcie_bus::{PcieBus, PcieEndpoint, PcieRootComplex},
     power_bus::PowerBus,
     reset_bus::ResetBus,
     sync_bus::SyncBus,
@@ -39,217 +37,11 @@ use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use rhetsim_manifest::expander::Expander;
-use rhetsim_manifest::manifest::{
-    BootDesc, BusDesc, FidelityRequest, Manifest, PcieEndpointDesc, UnitDesc,
-};
+use rhetsim_manifest::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, UnitDesc};
 use rhetsim_manifest::validator::Validator;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
-/// 组件描述符：注册表向 Realizer、CLI 和测试暴露的元数据。
-#[derive(Debug, Clone)]
-pub struct ComponentDesc {
-    /// Manifest `kind` 字符串。
-    pub kind: String,
-    /// 组件版本（SemVer）。
-    pub version: String,
-    /// 组件提供的能力。
-    pub caps: UnitCaps,
-    /// 支持的保真等级，第一个是默认等级。
-    pub fidelity: Vec<FidelityLevel>,
-    /// 可选的配置 schema。
-    pub schema: Option<serde_json::Value>,
-}
-
-impl ComponentDesc {
-    pub fn new(kind: impl Into<String>, version: impl Into<String>, caps: UnitCaps) -> Self {
-        Self {
-            kind: kind.into(),
-            version: version.into(),
-            caps,
-            fidelity: vec![FidelityLevel::Functional],
-            schema: None,
-        }
-    }
-
-    pub fn with_fidelity(mut self, levels: &[FidelityLevel]) -> Self {
-        self.fidelity = levels.to_vec();
-        self
-    }
-
-    pub fn with_schema(mut self, schema: serde_json::Value) -> Self {
-        self.schema = Some(schema);
-        self
-    }
-
-    /// 默认保真等级。
-    pub fn default_fidelity(&self) -> FidelityLevel {
-        self.fidelity
-            .first()
-            .copied()
-            .unwrap_or(FidelityLevel::Functional)
-    }
-}
-
-/// 单元工厂的构建上下文。
-pub struct UnitBuildCtx<'a> {
-    /// 正在构建的 unit 描述。
-    pub desc: &'a UnitDesc,
-    /// Manifest 所在目录（解析相对路径）。
-    pub manifest_dir: &'a Path,
-    /// 该单元作为 initiator 的 MemBus（若参与内存总线）。
-    pub mem_bus: Option<Arc<MemBus>>,
-    /// Function-reset routing for `pcie_function` consumers.
-    pub function_reset: Option<Arc<dyn rhetsim_core::function_reset::FunctionResetLookup>>,
-    /// Realizer 为该单元解析出的实际模型保真等级。
-    pub fidelity: FidelityLevel,
-}
-
-/// 可执行/可寻址单元的工厂。
-pub type UnitFactory = Box<dyn Fn(&UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync>;
-
-/// 内存目标的工厂（DRAM/SRAM/GDDR 等）。
-pub type MemoryFactory =
-    Box<dyn Fn(&UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> + Send + Sync>;
-
-/// PCIe Endpoint 的工厂。
-pub type PcieEndpointFactory =
-    Box<dyn Fn(&UnitDesc, &PcieEndpointDesc) -> OmniResult<Arc<dyn PcieEndpoint>> + Send + Sync>;
-
-/// PCIe Root Complex 的工厂。
-pub type PcieRootComplexFactory =
-    Box<dyn Fn(&UnitDesc) -> OmniResult<Arc<dyn PcieRootComplex>> + Send + Sync>;
-
-/// 已注册单元组件。
-pub struct RegisteredUnit {
-    pub desc: ComponentDesc,
-    pub factory: UnitFactory,
-}
-
-/// 已注册内存组件。
-pub struct RegisteredMemory {
-    pub desc: ComponentDesc,
-    pub factory: MemoryFactory,
-}
-
-/// 已注册 PCIe Endpoint 组件。
-pub struct RegisteredPcieEndpoint {
-    pub desc: ComponentDesc,
-    pub factory: PcieEndpointFactory,
-}
-
-/// 已注册 PCIe Root Complex 组件。
-pub struct RegisteredPcieRootComplex {
-    pub desc: ComponentDesc,
-    pub factory: PcieRootComplexFactory,
-}
-
-/// 组件注册表
-pub struct ComponentRegistry {
-    units: HashMap<String, RegisteredUnit>,
-    memories: HashMap<String, RegisteredMemory>,
-    pcie_endpoints: HashMap<String, RegisteredPcieEndpoint>,
-    pcie_root_complexes: HashMap<String, RegisteredPcieRootComplex>,
-}
-
-impl ComponentRegistry {
-    pub fn new() -> Self {
-        Self {
-            units: HashMap::new(),
-            memories: HashMap::new(),
-            pcie_endpoints: HashMap::new(),
-            pcie_root_complexes: HashMap::new(),
-        }
-    }
-
-    /// 注册一个可执行/可寻址单元组件。
-    pub fn register_unit(&mut self, desc: ComponentDesc, factory: UnitFactory) {
-        self.units
-            .insert(desc.kind.clone(), RegisteredUnit { desc, factory });
-    }
-
-    /// 注册一个内存目标组件。
-    pub fn register_memory(&mut self, desc: ComponentDesc, factory: MemoryFactory) {
-        self.memories
-            .insert(desc.kind.clone(), RegisteredMemory { desc, factory });
-    }
-
-    /// 注册一个 PCIe Endpoint 组件。
-    pub fn register_pcie_endpoint(&mut self, desc: ComponentDesc, factory: PcieEndpointFactory) {
-        self.pcie_endpoints
-            .insert(desc.kind.clone(), RegisteredPcieEndpoint { desc, factory });
-    }
-
-    /// 注册一个 PCIe Root Complex 组件。
-    pub fn register_pcie_root_complex(
-        &mut self,
-        desc: ComponentDesc,
-        factory: PcieRootComplexFactory,
-    ) {
-        self.pcie_root_complexes.insert(
-            desc.kind.clone(),
-            RegisteredPcieRootComplex { desc, factory },
-        );
-    }
-
-    pub fn unit(&self, kind: &str) -> Option<&RegisteredUnit> {
-        self.units.get(kind)
-    }
-
-    pub fn memory(&self, kind: &str) -> Option<&RegisteredMemory> {
-        self.memories.get(kind)
-    }
-
-    pub fn pcie_endpoint(&self, kind: &str) -> Option<&RegisteredPcieEndpoint> {
-        self.pcie_endpoints.get(kind)
-    }
-
-    pub fn pcie_root_complex(&self, kind: &str) -> Option<&RegisteredPcieRootComplex> {
-        self.pcie_root_complexes.get(kind)
-    }
-
-    /// 按 kind 查找描述符（单元或内存）。
-    pub fn describe(&self, kind: &str) -> Option<&ComponentDesc> {
-        self.units
-            .get(kind)
-            .map(|entry| &entry.desc)
-            .or_else(|| self.memories.get(kind).map(|entry| &entry.desc))
-            .or_else(|| self.pcie_endpoints.get(kind).map(|entry| &entry.desc))
-            .or_else(|| self.pcie_root_complexes.get(kind).map(|entry| &entry.desc))
-    }
-
-    /// 已注册的 kind 列表（已排序）。
-    pub fn known_kinds(&self) -> Vec<&str> {
-        let mut kinds: Vec<&str> = self
-            .units
-            .keys()
-            .chain(self.memories.keys())
-            .chain(self.pcie_endpoints.keys())
-            .chain(self.pcie_root_complexes.keys())
-            .map(|kind| kind.as_str())
-            .collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        kinds
-    }
-
-    /// Iterate over registered unit classes (legacy compatibility adapter).
-    pub fn iter_units(&self) -> impl Iterator<Item = &RegisteredUnit> {
-        self.units.values()
-    }
-
-    /// Iterate over registered memory classes (legacy compatibility adapter).
-    pub fn iter_memories(&self) -> impl Iterator<Item = &RegisteredMemory> {
-        self.memories.values()
-    }
-}
-
-impl Default for ComponentRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// 运行时 Bus 集合
 pub struct BusSet {
@@ -257,7 +49,6 @@ pub struct BusSet {
     pub irq_buses: HashMap<String, IrqBus>,
     pub data_buses: HashMap<String, DataBus>,
     pub sync_buses: HashMap<String, SyncBus>,
-    pub pcie_buses: HashMap<String, PcieBus>,
     pub reset_buses: HashMap<String, ResetBus>,
     pub power_buses: HashMap<String, PowerBus>,
     pub interconnect_buses: HashMap<String, InterconnectBus>,
@@ -270,7 +61,6 @@ impl BusSet {
             irq_buses: HashMap::new(),
             data_buses: HashMap::new(),
             sync_buses: HashMap::new(),
-            pcie_buses: HashMap::new(),
             reset_buses: HashMap::new(),
             power_buses: HashMap::new(),
             interconnect_buses: HashMap::new(),
@@ -805,8 +595,6 @@ impl Platform {
 
 /// Realizer — 把 Manifest 转换为运行时 Platform
 pub struct Realizer {
-    /// PCIe endpoint/root-complex sidecar until A3 class factories cover them.
-    registry: Arc<ComponentRegistry>,
     /// Authoritative unit/memory class catalog.
     catalog: Arc<ComponentCatalog>,
     /// Deterministic clock injected into component build contexts.
@@ -818,23 +606,10 @@ pub struct Realizer {
 }
 
 impl Realizer {
-    pub fn new(registry: Arc<ComponentRegistry>) -> Self {
-        let catalog = catalog_from_registry(Arc::clone(&registry))
-            .expect("legacy component registry should convert to a catalog");
-        Self {
-            registry,
-            catalog: Arc::new(catalog),
-            clock: None,
-            timeline: None,
-            trace_sink: None,
-        }
-    }
-
-    /// Build a realizer from an explicit catalog; only catalog classes are
-    /// available (the PCIe sidecar is empty).
+    /// Build a realizer from a component catalog; only catalog classes are
+    /// available.
     pub fn with_catalog(catalog: Arc<ComponentCatalog>) -> Self {
         Self {
-            registry: Arc::new(ComponentRegistry::new()),
             catalog,
             clock: None,
             timeline: None,
@@ -858,21 +633,6 @@ impl Realizer {
     pub fn with_trace_sink(mut self, sink: Arc<dyn TraceSink>) -> Self {
         self.trace_sink = Some(sink);
         self
-    }
-
-    /// Build a realizer from a catalog plus a legacy registry sidecar for
-    /// PCIe endpoint/root-complex factories.
-    pub fn with_catalog_and_registry(
-        catalog: Arc<ComponentCatalog>,
-        registry: Arc<ComponentRegistry>,
-    ) -> Self {
-        Self {
-            registry,
-            catalog,
-            clock: None,
-            timeline: None,
-            trace_sink: None,
-        }
     }
 
     fn class(&self, kind: &str) -> Option<&ComponentClass> {
@@ -1114,13 +874,7 @@ impl Realizer {
         for desc in &domain.units {
             let id = path.qualify(&desc.id);
             let Some(class) = self.class(&desc.kind) else {
-                // Endpoint-only components are not executable units.
-                let pcie_sidecar = path.is_root()
-                    && (self.registry.pcie_endpoint(&desc.kind).is_some()
-                        || self.registry.pcie_root_complex(&desc.kind).is_some());
-                if !pcie_sidecar {
-                    warnings.push(format!("unknown unit kind '{}' for '{}'", desc.kind, id));
-                }
+                warnings.push(format!("unknown unit kind '{}' for '{}'", desc.kind, id));
                 continue;
             };
             let level = fidelity.get(id.as_str()).copied().unwrap_or_default();
@@ -1264,51 +1018,6 @@ impl Realizer {
                         _ => InterconnectBus::new_unified(id.clone()),
                     };
                     buses.interconnect_buses.insert(id.clone(), bus);
-                }
-                BusDesc::Pcie {
-                    id,
-                    root_complex,
-                    endpoints,
-                } => {
-                    let mut bus = PcieBus::new(id.clone());
-                    if path.is_root() {
-                        let rc_unit = domain
-                            .units
-                            .iter()
-                            .find(|unit| unit.id.as_str() == root_complex.as_str());
-                        match rc_unit.and_then(|unit| {
-                            let desc = unit.to_unit_desc();
-                            self.registry
-                                .pcie_root_complex(&unit.kind)
-                                .map(|provider| (desc, provider))
-                        }) {
-                            Some((desc, provider)) => {
-                                bus.root_complex = Some((provider.factory)(&desc)?);
-                            }
-                            None => warnings.push(format!(
-                                "pcie bus '{id}': no root complex provider for '{root_complex}'"
-                            )),
-                        }
-                        for endpoint in endpoints {
-                            let unit = domain.units.iter().find(|unit| unit.id == endpoint.unit);
-                            match unit.and_then(|unit| {
-                                let desc = unit.to_unit_desc();
-                                self.registry
-                                    .pcie_endpoint(&unit.kind)
-                                    .map(|provider| (desc, provider))
-                            }) {
-                                Some((desc, provider)) => {
-                                    let ep = (provider.factory)(&desc, endpoint)?;
-                                    bus.add_endpoint(ep);
-                                }
-                                None => warnings.push(format!(
-                                    "pcie bus '{id}': no endpoint provider for '{}'",
-                                    endpoint.unit
-                                )),
-                            }
-                        }
-                    }
-                    buses.pcie_buses.insert(id.clone(), bus);
                 }
             }
         }
@@ -1594,9 +1303,7 @@ impl Realizer {
             })?
             .clone();
         for desc in &root.domain.units {
-            let pcie_sidecar = self.registry.pcie_endpoint(&desc.kind).is_some()
-                || self.registry.pcie_root_complex(&desc.kind).is_some();
-            if self.class(&desc.kind).is_none() && !pcie_sidecar {
+            if self.class(&desc.kind).is_none() {
                 return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "unknown unit kind '{}' for root unit '{}'",
                     desc.kind, desc.id
@@ -1779,16 +1486,6 @@ fn qualify_bus(bus: &BusDesc, path: &DomainPath) -> BusDesc {
         }
         BusDesc::Sync { participants, .. } => {
             *participants = qualify_list(path, participants);
-        }
-        BusDesc::Pcie {
-            root_complex,
-            endpoints,
-            ..
-        } => {
-            *root_complex = qualify_ref(path, root_complex);
-            for endpoint in endpoints {
-                endpoint.unit = qualify_ref(path, &endpoint.unit);
-            }
         }
         BusDesc::Reset { connections, .. } => {
             for connection in connections {

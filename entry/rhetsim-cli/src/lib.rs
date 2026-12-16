@@ -12,7 +12,7 @@ mod ip;
 
 pub(crate) use boot::plan::{boot_plan, BootPlan};
 pub(crate) use composition::builder::build_platform;
-pub(crate) use composition::catalog::catalog_and_registry;
+pub(crate) use composition::catalog::catalog;
 pub(crate) use report::listing::{
     print_boot_plan, print_boundaries, print_domains, print_power, print_scopes,
 };
@@ -2275,7 +2275,7 @@ fn apply_boot_overrides(
 fn expand_document(
     document: &ManifestDocument,
 ) -> Result<rhetsim_manifest::ExpandedManifest, String> {
-    let (catalog, _) = catalog_and_registry()?;
+    let catalog = catalog()?;
     document
         .to_expanded_with_catalog(&catalog)
         .map_err(|error| error.to_string())
@@ -3332,10 +3332,9 @@ actions = ["on", "reset"]
         assert_eq!(plan.children.boundaries[0].state(), BoundaryState::Created);
 
         let views = std::mem::take(&mut plan.children.root_views);
-        let (catalog, registry) = catalog_and_registry().expect("catalog");
-        let realizer =
-            rhetsim_realizer::Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
-                .with_clock(rhetsim_component::Clock::manual());
+        let catalog = catalog().expect("catalog");
+        let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
+            .with_clock(rhetsim_component::Clock::manual());
         let root = realizer
             .realize_root_domain_with_views(&expanded, Path::new(""), views)
             .expect("realize root with boundary views");

@@ -68,7 +68,7 @@ pub(crate) fn list_machines(parsed: &ParsedArgs) -> Result<(), CliError> {
 
 /// Handle the catalog-wide `--list-units` discovery flag.
 pub(crate) fn list_units(parsed: &ParsedArgs) -> Result<(), CliError> {
-    let (catalog, registry) = match crate::catalog_and_registry() {
+    let catalog = match crate::catalog() {
         Ok(value) => value,
         Err(error) => return Err(runtime_error(error)),
     };
@@ -112,12 +112,13 @@ pub(crate) fn list_units(parsed: &ParsedArgs) -> Result<(), CliError> {
             .unwrap_or_default();
         kinds.insert(kind.to_string(), detail);
     }
-    for kind in registry.known_kinds() {
+    for kind in catalog.known_kinds() {
         kinds.entry(kind.to_string()).or_insert_with(|| {
-            let levels = registry
-                .describe(kind)
-                .map(|desc| {
-                    desc.fidelity
+            let levels = catalog
+                .get(kind)
+                .map(|class| {
+                    class
+                        .fidelities
                         .iter()
                         .map(|level| level.name())
                         .collect::<Vec<_>>()
@@ -136,7 +137,7 @@ pub(crate) fn list_units(parsed: &ParsedArgs) -> Result<(), CliError> {
 
 /// Handle the catalog-wide `--print-models` discovery flag.
 pub(crate) fn print_models(parsed: &ParsedArgs) -> Result<(), CliError> {
-    let (catalog, _registry) = match crate::catalog_and_registry() {
+    let catalog = match crate::catalog() {
         Ok(value) => value,
         Err(error) => return Err(runtime_error(error)),
     };

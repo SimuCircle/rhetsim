@@ -6,12 +6,15 @@ use rhetsim_accel_npu::{
     Npu, IRQ_DONE, REG_CONTROL, REG_DOORBELL, REG_IRQ_ENABLE, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
     REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
 };
+use rhetsim_component::class::{BuiltMemory, ComponentCategory};
+use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
+use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_manifest::load_from_str;
-use rhetsim_realizer::{ComponentDesc, ComponentRegistry, Realizer, UnitBuildCtx};
+use rhetsim_realizer::Realizer;
 use std::sync::Arc;
 
 const NPU_BASE: u64 = 0x1000_1000;
@@ -19,34 +22,32 @@ const QUEUE_BASE: u64 = 0x2000;
 const INPUT_BASE: u64 = 0x3000;
 const OUTPUT_BASE: u64 = 0x4000;
 
-fn dram_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Arc<dyn MemTarget>> {
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     let size = ctx
-        .desc
         .config
         .get("size")
         .and_then(|value| value.as_u64())
         .unwrap_or(0x1_0000) as usize;
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(0);
-    Ok(Arc::new(rhetsim_mem_dram::Dram::with_base(
-        &ctx.desc.id,
+    let target: Arc<dyn MemTarget> = Arc::new(rhetsim_mem_dram::Dram::with_base(
+        ctx.id.as_str(),
         size,
         base,
-    )))
+    ));
+    Ok(BuiltMemory { target, host: None })
 }
 
-fn npu_factory(ctx: &UnitBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn npu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let base = ctx
-        .desc
         .config
         .get("base")
         .and_then(|value| value.as_u64())
         .unwrap_or(NPU_BASE);
-    Ok(Box::new(Npu::new(&ctx.desc.id, base)))
+    Ok(Box::new(Npu::new(ctx.id.as_str(), base)))
 }
 
 fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
@@ -58,19 +59,23 @@ fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
 
 #[test]
 fn realized_npu_is_addressable_and_dma_capable() {
-    let mut registry = ComponentRegistry::new();
-    registry.register_memory(
-        ComponentDesc::new("rhetsim-mem-dram", "0.1.0", UnitCaps::ADDRESSABLE),
-        Box::new(dram_factory),
-    );
-    registry.register_unit(
-        ComponentDesc::new(
-            "rhetsim-accel-npu",
-            "0.1.0",
-            UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE,
-        ),
-        Box::new(npu_factory),
-    );
+    let mut catalog = ComponentCatalog::new();
+    let dram_class = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE)
+        .fidelities(&[FidelityLevel::Functional])
+        .memory_factory(dram_factory)
+        .build()
+        .expect("dram class");
+    catalog.insert(dram_class).expect("insert dram class");
+    let npu_class = ComponentClass::builder("rhetsim-accel-npu", ComponentCategory::Misc)
+        .version("0.1.0")
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .fidelities(&[FidelityLevel::Functional])
+        .unit_factory(npu_factory)
+        .build()
+        .expect("npu class");
+    catalog.insert(npu_class).expect("insert npu class");
 
     let manifest = load_from_str(
         r#"
@@ -105,7 +110,7 @@ base = 0x10001000
     )
     .expect("parse manifest");
 
-    let platform = Realizer::new(Arc::new(registry))
+    let platform = Realizer::with_catalog(Arc::new(catalog))
         .realize(&manifest)
         .expect("realize");
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");

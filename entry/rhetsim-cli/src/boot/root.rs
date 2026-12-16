@@ -199,9 +199,8 @@ pub(crate) fn prepare_root_platform<'a>(
         }
     }
 
-    let (catalog, registry) = catalog_and_registry().map_err(cli::CliError::runtime)?;
-    let mut realizer = Realizer::with_catalog_and_registry(Arc::new(catalog), registry)
-        .with_clock(Clock::manual());
+    let catalog = catalog().map_err(cli::CliError::runtime)?;
+    let mut realizer = Realizer::with_catalog(Arc::new(catalog)).with_clock(Clock::manual());
     if let Some(timeline) = report::timeline::active() {
         realizer = realizer.with_timeline(timeline);
     }
