@@ -480,8 +480,9 @@ fn realize_reference_machine_wires_uart_to_plic() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../platforms/reference/embedded/riscv-virt/machine.toml");
     let manifest = rhetsim_manifest::load_from_file(&path).expect("load machine");
+    let machine_dir = path.parent().expect("machine directory");
     let platform = Realizer::with_catalog(Arc::new(catalog))
-        .realize(&manifest)
+        .realize_with_dir(&manifest, machine_dir)
         .expect("realize");
 
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
