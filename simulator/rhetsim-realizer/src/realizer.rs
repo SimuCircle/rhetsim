@@ -33,12 +33,11 @@ use rhetsim_core::irq::IrqLine;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
-use rhetsim_core::snapshot::PlatformSnapshot;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use rhetsim_manifest::expander::Expander;
-use rhetsim_manifest::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, UnitDesc};
+use rhetsim_manifest::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest};
 use rhetsim_manifest::validator::Validator;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -561,36 +560,6 @@ impl Platform {
             .iter()
             .flat_map(|domain| domain.units.inner().executable_units())
             .collect()
-    }
-
-    pub fn hot_add(
-        &mut self,
-        _unit: UnitDesc,
-        _buses: Vec<BusDesc>,
-        _realizer: &Realizer,
-    ) -> OmniResult<UnitId> {
-        Err(rhetsim_core::error::OmniError::NotSupported("hot_add"))
-    }
-
-    pub fn hot_remove(&mut self, _unit_id: &UnitId) -> OmniResult<()> {
-        Err(rhetsim_core::error::OmniError::NotSupported("hot_remove"))
-    }
-
-    /// Capture platform state.
-    ///
-    /// Unit-level snapshot capture is not wired through `Platform` yet; return
-    /// an explicit error instead of an empty snapshot that looks successful.
-    pub fn snapshot(&self) -> OmniResult<PlatformSnapshot> {
-        Err(rhetsim_core::error::OmniError::NotSupported(
-            "platform snapshot",
-        ))
-    }
-
-    /// Restore a previously captured platform snapshot.
-    pub fn restore(_snap: PlatformSnapshot, _realizer: &Realizer) -> OmniResult<Platform> {
-        Err(rhetsim_core::error::OmniError::NotSupported(
-            "platform restore",
-        ))
     }
 }
 

@@ -162,16 +162,6 @@ fn run(platform: &Platform, total_ns: u64) -> SchedulerStats {
     scheduler.run_default(total_ns).expect("run")
 }
 
-fn snapshot(platform: &Platform) {
-    let error = platform
-        .snapshot()
-        .expect_err("platform snapshot should be explicitly unsupported");
-    assert!(
-        matches!(error, OmniError::NotSupported(_)),
-        "unexpected snapshot error: {error:?}"
-    );
-}
-
 #[test]
 fn cpu_mem_io_lifecycle() {
     let platform = realize(
@@ -221,7 +211,6 @@ size = 0x100
     let stats = run(&platform, 5_000_000);
     assert_eq!(stats.units_count, 1);
     assert_eq!(stats.quanta_executed, 5);
-    snapshot(&platform);
 }
 
 #[test]
@@ -311,7 +300,6 @@ irq = 10
     reset(&platform);
     let stats = run(&platform, 5_000_000);
     assert_eq!(stats.units_count, 1);
-    snapshot(&platform);
 }
 
 #[test]
@@ -352,5 +340,4 @@ size = 0x100000
     reset(&platform);
     let stats = run(&platform, 5_000_000);
     assert_eq!(stats.units_count, 1);
-    snapshot(&platform);
 }

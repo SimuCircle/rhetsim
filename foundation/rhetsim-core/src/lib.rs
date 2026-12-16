@@ -53,7 +53,7 @@ pub mod prelude {
         PmuEventDesc, Ras, RasEvent, RasSeverity, TestErrorInjector, TestPmu, TestRas,
     };
     pub use crate::registry::UnitRegistry;
-    pub use crate::snapshot::{PlatformSnapshot, UnitSnapshot};
+    pub use crate::snapshot::UnitSnapshot;
     pub use crate::time::{
         ClockDomain, EventId, HostTimeBridge, Timeline, TimelineEvent, TimelineHandle,
         TimelineSummary, VirtualClock,
