@@ -4,6 +4,7 @@
 //! the owning domain's boot description into component build contexts) and
 //! architecture machine cores.
 
+use crate::error::OmniResult;
 use crate::unit::BootStep;
 use std::path::PathBuf;
 
@@ -69,6 +70,17 @@ impl BootContext {
     pub fn asset(&self, kind: BootAssetKind) -> Option<&LoadedBootAsset> {
         self.assets.iter().find(|asset| asset.kind == kind)
     }
+}
+
+/// Architecture boot protocol implemented by machine-core components.
+///
+/// The platform loads every declared asset once (see [`BootContext`]) and
+/// calls [`BootProtocol::prepare_boot`] before realization; the protocol owns
+/// image-format parsing, validation and the architecture handoff (RISC-V
+/// OpenSBI/Linux, x86 bzImage/flat/firmware reset).
+pub trait BootProtocol: Send {
+    /// Validate `ctx` against this architecture and prepare the machine core.
+    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()>;
 }
 
 /// Borrowed declaration of one boot asset.

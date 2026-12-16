@@ -774,6 +774,15 @@ impl Realizer {
     ) -> OmniResult<DomainRuntime> {
         let domain = plan.domain;
         let path = &plan.path;
+        let dram_base = domain
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-mem-dram")
+            .and_then(|unit| unit.config.get("base").and_then(|value| value.as_u64()))
+            .unwrap_or(rhetsim_manifest::boot_plan::DEFAULT_DRAM_BASE);
+        let boot_ctx = domain_boot
+            .map(|desc| crate::boot::load_boot_context(desc, manifest_dir, dram_base))
+            .transpose()?;
         let buses_desc = domain
             .buses
             .iter()
@@ -820,7 +829,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
-                boot: domain_boot,
+                boot: boot_ctx.as_ref(),
                 mem_bus: None,
                 function_reset: None,
                 clock: self.clock.clone(),
@@ -863,7 +872,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
-                boot: domain_boot,
+                boot: boot_ctx.as_ref(),
                 mem_bus: None,
                 function_reset: Some(boundary_set.function_reset_registry()),
                 clock: self.clock.clone(),
@@ -1015,7 +1024,7 @@ impl Realizer {
                 timing: desc.timing,
                 fidelity: level,
                 manifest_dir,
-                boot: domain_boot,
+                boot: boot_ctx.as_ref(),
                 mem_bus,
                 function_reset: Some(boundary_set.function_reset_registry()),
                 clock: self.clock.clone(),

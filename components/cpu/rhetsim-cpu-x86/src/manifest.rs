@@ -2,24 +2,21 @@
 //!
 //! The owning domain's `[boot]` description carries the firmware/payload,
 //! memory declaration and boot options; `config` only selects CPU sizing.
-//! Peripheral devices (including PCIe endpoints) are independent component
-//! units that attach through the generic host interfaces during
-//! `Unit::realize`; the machine core defers boot loading to its own `realize`
-//! pass so all device units attach first.
+//! The platform loads every asset once into a [`BootContext`]; this module
+//! owns the x86 side: format classification, validation and the deferred
+//! boot plan consumed by `Unit::realize`, so all device units attach first.
 
 use crate::bzimage::{BzImage, BzImageOptions};
 use crate::config::X86CpuConfig;
 use crate::{CpuMode, KvmCpu};
 use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
-use rhetsim_component::ComponentBuildCtx;
+use rhetsim_component::{BootProtocol, ComponentBuildCtx};
 use rhetsim_core::backend::execution::{BackendKind, ExecutionBackend};
-use rhetsim_core::boot::BootDesc;
+use rhetsim_core::boot::{BootAssetKind, BootContext};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use std::io::Read;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::info;
 
@@ -28,34 +25,24 @@ struct UnitSpec<'a> {
     id: String,
     backend: BackendKind,
     harts: usize,
-    boot: &'a BootDesc,
+    boot: &'a BootContext,
 }
 
-/// Whether one domain boot description boots Linux (a firmware image or a
+/// Whether one loaded boot context boots Linux (a firmware image or a
 /// bzImage).
 ///
 /// The CLI uses this to pick scheduler defaults suitable for a Linux boot
 /// (a bzImage needs seconds of guest time, not the flat-payload defaults).
-pub fn boot_boots_linux(boot: &BootDesc, manifest_dir: &Path) -> bool {
-    if boot
-        .firmware
-        .as_deref()
-        .is_some_and(|path| !path.is_empty())
-    {
+pub fn boot_boots_linux(ctx: &BootContext) -> bool {
+    if ctx.asset(BootAssetKind::Firmware).is_some() {
         return true;
     }
-    let Some(path) = boot.kernel.as_deref().filter(|path| !path.is_empty()) else {
-        return false;
-    };
-    let mut header = [0u8; 0x210];
-    std::fs::File::open(resolve(manifest_dir, path))
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map(|()| BzImage::is_bzimage(&header))
-        .unwrap_or(false)
+    ctx.asset(BootAssetKind::Kernel)
+        .is_some_and(|kernel| BzImage::is_bzimage(&kernel.data))
 }
 
 fn boot_memory(desc: &UnitSpec<'_>) -> Result<usize, String> {
-    let memory = desc.boot.memory.ok_or_else(|| {
+    let memory = desc.boot.desc.memory.ok_or_else(|| {
         format!(
             "x86 CPU '{}': domain boot must declare boot.memory = {{ size = ... }}",
             desc.id
@@ -96,47 +83,29 @@ pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
         harts: config.harts,
         boot,
     };
-    create_impl(&desc, ctx.manifest_dir, ctx.mem_bus.clone()).map_err(OmniError::InvalidConfig)
+    create_impl(&desc, ctx.mem_bus.clone()).map_err(OmniError::InvalidConfig)
 }
 
-fn create_impl(
-    desc: &UnitSpec<'_>,
-    manifest_dir: &Path,
-    bus: Option<Arc<MemBus>>,
-) -> Result<Box<dyn Unit>, String> {
+fn create_impl(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn Unit>, String> {
     if desc.backend != BackendKind::Kvm {
         return Err(format!("x86 CPU '{}' requires backend = \"kvm\"", desc.id));
     }
     if !KvmCpu::available() {
         return Err(format!("x86 CPU '{}': /dev/kvm is not available", desc.id));
     }
-    if let Some(path) = desc
-        .boot
-        .firmware
-        .as_deref()
-        .filter(|path| !path.is_empty())
-    {
-        return build_firmware_unit(desc, manifest_dir, bus, path);
+    if desc.boot.asset(BootAssetKind::Firmware).is_some() {
+        return build_firmware_unit(desc, bus);
     }
-    let image_path = desc
-        .boot
-        .kernel
-        .as_deref()
-        .filter(|path| !path.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "x86 CPU '{}': domain boot requires boot.kernel (flat image or bzImage) or boot.firmware",
-                desc.id
-            )
-        })?;
-    let image_path = resolve(manifest_dir, image_path);
-    let image = std::fs::read(&image_path)
-        .map_err(|error| format!("read x86 payload '{}': {error}", image_path.display()))?;
-
-    if BzImage::is_bzimage(&image) {
-        build_bzimage_unit(desc, manifest_dir, bus, &image)
+    let Some(kernel) = desc.boot.asset(BootAssetKind::Kernel) else {
+        return Err(format!(
+            "x86 CPU '{}': domain boot requires boot.kernel (flat image or bzImage) or boot.firmware",
+            desc.id
+        ));
+    };
+    if BzImage::is_bzimage(&kernel.data) {
+        build_bzimage_unit(desc, bus)
     } else {
-        build_flat_unit(desc, bus, &image)
+        build_flat_unit(desc, bus)
     }
 }
 
@@ -304,28 +273,190 @@ impl Unit for X86MachineUnit {
     fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
         self.cpu.set_property(key, value)
     }
+
+    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
+        Some(self)
+    }
 }
 
-fn build_bzimage_unit(
-    desc: &UnitSpec<'_>,
-    manifest_dir: &Path,
-    bus: Option<Arc<MemBus>>,
-    image: &[u8],
-) -> Result<Box<dyn Unit>, String> {
-    for (key, present) in [
-        ("mode", desc.boot.mode.is_some()),
-        ("load_addr", desc.boot.load_addr.is_some()),
-        ("entry", desc.boot.entry.is_some()),
-        ("stack", desc.boot.stack.is_some()),
-    ] {
-        if present {
-            return Err(format!(
-                "x86 CPU '{}': boot.{key} is not applicable to bzImage boot",
-                desc.id
+impl BootProtocol for X86MachineUnit {
+    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+        if let Some(firmware) = ctx.asset(BootAssetKind::Firmware) {
+            self.boot = Some(X86BootPlan::Firmware {
+                image: firmware.data.clone(),
+            });
+            return Ok(());
+        }
+        let Some(kernel) = ctx.asset(BootAssetKind::Kernel) else {
+            return Err(OmniError::InvalidConfig(
+                "x86 boot requires a firmware or kernel asset".to_string(),
             ));
+        };
+        if BzImage::is_bzimage(&kernel.data) {
+            self.prepare_bzimage(ctx)
+        } else {
+            self.prepare_flat(ctx, &kernel.data)
         }
     }
+}
 
+impl X86MachineUnit {
+    /// bzImage validation and plan creation from the loaded boot context.
+    fn prepare_bzimage(&mut self, ctx: &BootContext) -> OmniResult<()> {
+        let kernel = ctx
+            .asset(BootAssetKind::Kernel)
+            .expect("kernel asset was classified above");
+        for (key, present) in [
+            ("mode", ctx.desc.mode.is_some()),
+            ("load_addr", ctx.desc.load_addr.is_some()),
+            ("entry", ctx.desc.entry.is_some()),
+            ("stack", ctx.desc.stack.is_some()),
+        ] {
+            if present {
+                return Err(OmniError::InvalidConfig(format!(
+                    "x86 CPU '{}': boot.{key} is not applicable to bzImage boot",
+                    self.id.as_str()
+                )));
+            }
+        }
+        let cmdline = ctx
+            .desc
+            .append
+            .as_deref()
+            .unwrap_or(DEFAULT_BZIMAGE_CMDLINE)
+            .to_string();
+        let initrd = ctx
+            .asset(BootAssetKind::Initrd)
+            .map(|asset| asset.data.clone());
+        let acpi = ctx.desc.acpi.unwrap_or(true);
+        self.boot = Some(X86BootPlan::BzImage {
+            image: kernel.data.clone(),
+            cmdline,
+            initrd,
+            acpi,
+        });
+        Ok(())
+    }
+
+    /// Flat-payload validation and plan creation from the loaded boot context.
+    fn prepare_flat(&mut self, ctx: &BootContext, image: &[u8]) -> OmniResult<()> {
+        for (key, present) in [
+            ("initrd", ctx.desc.initrd.is_some()),
+            ("append", ctx.desc.append.is_some()),
+        ] {
+            if present {
+                return Err(OmniError::InvalidConfig(format!(
+                    "x86 CPU '{}': boot.{key} is only valid for a bzImage",
+                    self.id.as_str()
+                )));
+            }
+        }
+        let load_addr = ctx.desc.load_addr.unwrap_or(0x1000);
+        let entry = ctx.desc.entry.unwrap_or(load_addr);
+        let stack = ctx.desc.stack.unwrap_or(0x8000);
+        let mode = match ctx.desc.mode.as_deref() {
+            None | Some("real16") | Some("real") => CpuMode::Real16,
+            Some("protected32") | Some("prot32") | Some("p32") => CpuMode::Protected32,
+            Some("long64") | Some("long") | Some("lm64") => CpuMode::Long64,
+            Some(other) => {
+                return Err(OmniError::InvalidConfig(format!(
+                    "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
+                    self.id.as_str()
+                )));
+            }
+        };
+        let memory_size = self.memory;
+        let load_end = load_addr.checked_add(image.len() as u64).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "x86 CPU '{}': payload range overflows",
+                self.id.as_str()
+            ))
+        })?;
+        match mode {
+            CpuMode::Real16 => {
+                if load_addr >= 0x1_0000
+                    || entry >= 0x1_0000
+                    || stack >= 0x1_0000
+                    || load_end > 0x1_0000
+                {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': real-mode addresses must stay below 0x10000",
+                        self.id.as_str()
+                    )));
+                }
+            }
+            CpuMode::Protected32 => {
+                if load_addr >= 0x1_0000_0000 || entry >= 0x1_0000_0000 || stack >= 0x1_0000_0000 {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': protected32 addresses must fit in 32 bits",
+                        self.id.as_str()
+                    )));
+                }
+                if load_end > memory_size as u64 {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': payload exceeds guest memory",
+                        self.id.as_str()
+                    )));
+                }
+                if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': payload overlaps the protected-mode GDT at {:#x}",
+                        self.id.as_str(),
+                        crate::GDT_ADDR
+                    )));
+                }
+            }
+            CpuMode::Long64 => {
+                if memory_size as u64 > 1 << 30 {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': long64 identity map supports at most 1 GiB",
+                        self.id.as_str()
+                    )));
+                }
+                let reserved = crate::long_mode_reserved_start(memory_size);
+                if load_addr >= reserved || entry >= reserved || stack >= reserved {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': addresses must stay below {reserved:#x}; the top of guest memory holds the long-mode page tables",
+                        self.id.as_str()
+                    )));
+                }
+                if load_end > reserved {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': payload overlaps the long-mode page tables at {reserved:#x}",
+                        self.id.as_str()
+                    )));
+                }
+                if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "x86 CPU '{}': payload overlaps the long-mode GDT at {:#x}",
+                        self.id.as_str(),
+                        crate::GDT_ADDR
+                    )));
+                }
+            }
+        }
+        if entry as usize >= memory_size || stack as usize >= memory_size {
+            return Err(OmniError::InvalidConfig(format!(
+                "x86 CPU '{}': entry/stack lie outside guest memory",
+                self.id.as_str()
+            )));
+        }
+        self.boot = Some(X86BootPlan::Flat {
+            image: image.to_vec(),
+            load_addr,
+            entry,
+            stack,
+        });
+        Ok(())
+    }
+}
+
+/// Construct the KVM machine core for a bzImage boot; the boot plan is filled
+/// by the boot protocol before realization.
+fn build_bzimage_unit(
+    desc: &UnitSpec<'_>,
+    bus: Option<Arc<MemBus>>,
+) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
         return Err(format!(
@@ -334,22 +465,6 @@ fn build_bzimage_unit(
         ));
     }
     let memory = boot_memory(desc)?;
-    let cmdline = desc
-        .boot
-        .append
-        .as_deref()
-        .unwrap_or(DEFAULT_BZIMAGE_CMDLINE)
-        .to_string();
-    let initrd = match desc.boot.initrd.as_deref() {
-        Some(path) => {
-            let path = resolve(manifest_dir, path);
-            let data = std::fs::read(&path)
-                .map_err(|error| format!("read x86 initrd '{}': {error}", path.display()))?;
-            Some(data)
-        }
-        None => None,
-    };
-    let acpi = desc.boot.acpi.unwrap_or(true);
 
     let mut cpu = if vcpus > 1 {
         KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Protected32, vcpus)
@@ -357,36 +472,35 @@ fn build_bzimage_unit(
         KvmCpu::new_with_irqchip(&desc.id, memory, CpuMode::Protected32)
     }
     .map_err(|error| error.to_string())?;
-    if let Some(max_exits) = desc.boot.max_exits {
+    if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }
     cpu.set_io_exit_port(DEBUG_EXIT_PORT);
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    let console = desc.boot.console.unwrap_or(true);
-    Ok(Box::new(X86MachineUnit {
+    let console = desc.boot.desc.console.unwrap_or(true);
+    let mut unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
-        boot: Some(X86BootPlan::BzImage {
-            image: image.to_vec(),
-            cmdline,
-            initrd,
-            acpi,
-        }),
+        boot: None,
         vcpus,
         memory,
         console,
         spawn_serial_if_unclaimed: true,
-    }))
+    };
+    unit.as_boot_protocol()
+        .expect("x86 boot protocol")
+        .prepare_boot(desc.boot)
+        .map_err(|error| error.to_string())?;
+    Ok(Box::new(unit))
 }
 
-/// Build a VM that starts at the x86 reset vector with a firmware flash image.
+/// Construct the KVM machine core that starts at the x86 reset vector with a
+/// firmware flash image; the boot plan is filled by the boot protocol.
 fn build_firmware_unit(
     desc: &UnitSpec<'_>,
-    manifest_dir: &Path,
     bus: Option<Arc<MemBus>>,
-    path: &str,
 ) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
@@ -396,54 +510,38 @@ fn build_firmware_unit(
         ));
     }
     let memory = boot_memory(desc)?;
-    let path = resolve(manifest_dir, path);
-    let firmware = std::fs::read(&path).map_err(|error| {
-        format!(
-            "x86 CPU '{}': read firmware '{}': {error}",
-            desc.id,
-            path.display()
-        )
-    })?;
     let mut cpu = if vcpus > 1 {
         KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Real16, vcpus)
     } else {
         KvmCpu::new_with_irqchip(&desc.id, memory, CpuMode::Real16)
     }
     .map_err(|error| error.to_string())?;
-    if let Some(max_exits) = desc.boot.max_exits {
+    if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    let console = desc.boot.console.unwrap_or(true);
-    Ok(Box::new(X86MachineUnit {
+    let console = desc.boot.desc.console.unwrap_or(true);
+    let mut unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
-        boot: Some(X86BootPlan::Firmware { image: firmware }),
+        boot: None,
         vcpus,
         memory,
         console,
         spawn_serial_if_unclaimed: true,
-    }))
+    };
+    unit.as_boot_protocol()
+        .expect("x86 boot protocol")
+        .prepare_boot(desc.boot)
+        .map_err(|error| error.to_string())?;
+    Ok(Box::new(unit))
 }
 
-fn build_flat_unit(
-    desc: &UnitSpec<'_>,
-    bus: Option<Arc<MemBus>>,
-    image: &[u8],
-) -> Result<Box<dyn Unit>, String> {
-    for (key, present) in [
-        ("initrd", desc.boot.initrd.is_some()),
-        ("append", desc.boot.append.is_some()),
-    ] {
-        if present {
-            return Err(format!(
-                "x86 CPU '{}': boot.{key} is only valid for a bzImage",
-                desc.id
-            ));
-        }
-    }
+/// Construct the KVM machine core for a flat payload; the boot plan is filled
+/// by the boot protocol before realization.
+fn build_flat_unit(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if vcpus != 1 {
         return Err(format!(
@@ -451,126 +549,40 @@ fn build_flat_unit(
             desc.id
         ));
     }
-
     let memory_size = boot_memory(desc)?;
-    let load_addr = desc.boot.load_addr.unwrap_or(0x1000);
-    let entry = desc.boot.entry.unwrap_or(load_addr);
-    let stack = desc.boot.stack.unwrap_or(0x8000);
-    let mode = match desc.boot.mode.as_deref() {
+    let mode = match desc.boot.desc.mode.as_deref() {
         None | Some("real16") | Some("real") => CpuMode::Real16,
         Some("protected32") | Some("prot32") | Some("p32") => CpuMode::Protected32,
         Some("long64") | Some("long") | Some("lm64") => CpuMode::Long64,
         Some(other) => {
             return Err(format!(
-            "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
-            desc.id
-        ))
+                "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
+                desc.id
+            ));
         }
     };
 
-    let load_end = load_addr
-        .checked_add(image.len() as u64)
-        .ok_or_else(|| format!("x86 CPU '{}': payload range overflows", desc.id))?;
-    match mode {
-        CpuMode::Real16 => {
-            if load_addr >= 0x1_0000
-                || entry >= 0x1_0000
-                || stack >= 0x1_0000
-                || load_end > 0x1_0000
-            {
-                return Err(format!(
-                    "x86 CPU '{}': real-mode addresses must stay below 0x10000",
-                    desc.id
-                ));
-            }
-        }
-        CpuMode::Protected32 => {
-            if load_addr >= 0x1_0000_0000 || entry >= 0x1_0000_0000 || stack >= 0x1_0000_0000 {
-                return Err(format!(
-                    "x86 CPU '{}': protected32 addresses must fit in 32 bits",
-                    desc.id
-                ));
-            }
-            if load_end > memory_size as u64 {
-                return Err(format!(
-                    "x86 CPU '{}': payload exceeds guest memory",
-                    desc.id
-                ));
-            }
-            if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
-                return Err(format!(
-                    "x86 CPU '{}': payload overlaps the protected-mode GDT at {:#x}",
-                    desc.id,
-                    crate::GDT_ADDR
-                ));
-            }
-        }
-        CpuMode::Long64 => {
-            if memory_size as u64 > 1 << 30 {
-                return Err(format!(
-                    "x86 CPU '{}': long64 identity map supports at most 1 GiB",
-                    desc.id
-                ));
-            }
-            let reserved = crate::long_mode_reserved_start(memory_size);
-            if load_addr >= reserved || entry >= reserved || stack >= reserved {
-                return Err(format!(
-                    "x86 CPU '{}': addresses must stay below {reserved:#x}; the top of guest memory holds the long-mode page tables",
-                    desc.id
-                ));
-            }
-            if load_end > reserved {
-                return Err(format!(
-                    "x86 CPU '{}': payload overlaps the long-mode page tables at {reserved:#x}",
-                    desc.id
-                ));
-            }
-            if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
-                return Err(format!(
-                    "x86 CPU '{}': payload overlaps the long-mode GDT at {:#x}",
-                    desc.id,
-                    crate::GDT_ADDR
-                ));
-            }
-        }
-    }
-    if entry as usize >= memory_size || stack as usize >= memory_size {
-        return Err(format!(
-            "x86 CPU '{}': entry/stack lie outside guest memory",
-            desc.id
-        ));
-    }
-
     let mut cpu =
         KvmCpu::new_with_mode(&desc.id, memory_size, mode).map_err(|error| error.to_string())?;
-    if let Some(max_exits) = desc.boot.max_exits {
+    if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }
     if let Some(bus) = bus {
         cpu.set_bus(bus);
     }
-    let console = desc.boot.console.unwrap_or(true);
-    Ok(Box::new(X86MachineUnit {
+    let console = desc.boot.desc.console.unwrap_or(true);
+    let mut unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
-        boot: Some(X86BootPlan::Flat {
-            image: image.to_vec(),
-            load_addr,
-            entry,
-            stack,
-        }),
+        boot: None,
         vcpus,
         memory: memory_size,
         console,
         spawn_serial_if_unclaimed: false,
-    }))
-}
-
-fn resolve(manifest_dir: &Path, path: &str) -> PathBuf {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        manifest_dir.join(path)
-    }
+    };
+    unit.as_boot_protocol()
+        .expect("x86 boot protocol")
+        .prepare_boot(desc.boot)
+        .map_err(|error| error.to_string())?;
+    Ok(Box::new(unit))
 }

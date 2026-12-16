@@ -52,6 +52,7 @@ pub use irq::IrqOutput;
 pub use power::{DomainPowerState, PowerAction, PowerGrant};
 pub use registry::{DomainPath, ScopedUnitRegistry};
 pub use regs::{Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome};
+pub use rhetsim_core::boot::BootProtocol;
 pub use scope::{ExecutionScope, ExecutionScopeState, ScopeId, ScopeOrigin};
 pub use trace::{Trace, TraceEvent, TraceSink};
 

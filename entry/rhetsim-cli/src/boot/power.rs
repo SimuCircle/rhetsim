@@ -516,6 +516,30 @@ mod tests {
     use rhetsim_manifest::loader::load_document_from_str;
     use rhetsim_manifest::{DomainView, ManifestDocument};
     use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Temp manifest directory with a real `child.bin`; the realizer loads
+    /// every declared asset, so boot-path tests must ship one.
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn child_dir() -> TestDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rhetsim-boot-power-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("child.bin"), vec![0u8; 64]).expect("child firmware");
+        TestDir(dir)
+    }
 
     fn hello_program() -> Vec<u8> {
         let mut program: Vec<u32> = Vec::new();
@@ -695,7 +719,7 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Off, PowerAction::On]);
         let mut machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                 .expect("prepare");
         assert!(machines[0].is_some());
         let (channel, views) = boundary();
@@ -708,7 +732,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::Off));
@@ -726,7 +750,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::On));
@@ -766,7 +790,7 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Suspend, PowerAction::Resume]);
         let mut machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                 .expect("prepare");
         let (channel, views) = boundary();
         let mut boundaries: Vec<Box<dyn Boundary>> = vec![Box::new(channel)];
@@ -778,7 +802,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::Suspended));
@@ -792,7 +816,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::On));
@@ -833,7 +857,7 @@ targets = [
                 manager(false, &[PowerAction::On])
             };
             let mut machines =
-                prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+                prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                     .expect("prepare");
             let (channel, views) = boundary();
             let mut boundaries: Vec<Box<dyn Boundary>> = vec![Box::new(channel)];
@@ -845,7 +869,7 @@ targets = [
                 &children,
                 &mut machines,
                 &mut scopes,
-                Path::new("."),
+                &child_dir().0,
                 true,
             );
             assert_eq!(
@@ -892,7 +916,7 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Off]);
         let mut machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                 .expect("prepare");
         let (channel, views) = boundary();
         let mut boundaries: Vec<Box<dyn Boundary>> = vec![Box::new(channel)];
@@ -904,7 +928,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         write_request(views[0].as_ref(), PowerAction::Off, 2);
@@ -914,7 +938,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::Off));
@@ -954,7 +978,7 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Reset]);
         let mut machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                 .expect("prepare");
         let (channel, views) = boundary();
         let mut boundaries: Vec<Box<dyn Boundary>> = vec![Box::new(channel)];
@@ -971,7 +995,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(power.state(&path), Some(DomainPowerState::On));
@@ -1016,7 +1040,7 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Off]);
         let mut machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
                 .expect("prepare");
         let (channel, views) = boundary();
         let mut boundaries: Vec<Box<dyn Boundary>> = vec![Box::new(channel)];
@@ -1028,7 +1052,7 @@ targets = [
             &children,
             &mut machines,
             &mut scopes,
-            Path::new("."),
+            &child_dir().0,
             true,
         );
         assert_eq!(
@@ -1071,13 +1095,13 @@ targets = [
         )];
         let mut power = manager(false, &[PowerAction::Off, PowerAction::Suspend]);
 
-        prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, false)
+        prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, false)
             .expect("first boot");
 
         let transition = power.begin(&path, PowerAction::Off).expect("off");
         power.finish(&transition, true);
         let machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, true)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, true)
                 .expect("off reboot");
         assert!(machines[0].is_none());
         assert_eq!(scopes[0].state(), ExecutionScopeState::Stopped);
@@ -1087,7 +1111,7 @@ targets = [
         let transition = power.begin(&path, PowerAction::Suspend).expect("suspend");
         power.finish(&transition, true);
         let machines =
-            prepare_boot_children(&children, &mut scopes, &power, Path::new("."), true, true)
+            prepare_boot_children(&children, &mut scopes, &power, &child_dir().0, true, true)
                 .expect("suspend reboot");
         assert!(machines[0].is_some());
         assert_eq!(scopes[0].state(), ExecutionScopeState::Paused);

@@ -49,7 +49,7 @@ pub fn load_boot_context(
 ) -> OmniResult<BootContext> {
     let mut assets = Vec::new();
     for asset in boot.assets() {
-        let Some(path) = asset.path else {
+        let Some(path) = asset.path.filter(|path| !path.is_empty()) else {
             if asset.addr.is_some() {
                 return Err(OmniError::InvalidConfig(format!(
                     "{} load address declared without a path",

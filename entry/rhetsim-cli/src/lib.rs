@@ -184,9 +184,22 @@ fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
 /// Whether the document's boot description boots Linux (firmware or bzImage).
 #[cfg(target_arch = "x86_64")]
 fn document_boots_linux(document: &ManifestDocument, manifest_dir: &Path) -> bool {
-    document
-        .boot()
-        .is_some_and(|boot| rhetsim_cpu_x86::boot_boots_linux(boot, manifest_dir))
+    document.boot().is_some_and(|boot| {
+        if boot
+            .firmware
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
+        {
+            return true;
+        }
+        if boot.kernel.as_deref().is_none_or(|path| path.is_empty()) {
+            return false;
+        }
+        let Ok(ctx) = rhetsim_realizer::load_boot_context(boot, manifest_dir, 0) else {
+            return false;
+        };
+        rhetsim_cpu_x86::boot_boots_linux(&ctx)
+    })
 }
 
 /// Whether any unit in the document declares the KVM execution backend.

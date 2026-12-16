@@ -376,6 +376,14 @@ pub trait Unit: Send + Sync {
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
         None
     }
+
+    /// Optional architecture boot protocol for machine-core units.
+    ///
+    /// The platform calls this before realization to let the unit parse and
+    /// validate the loaded boot assets.
+    fn as_boot_protocol(&mut self) -> Option<&mut dyn crate::boot::BootProtocol> {
+        None
+    }
     /// 以事务引擎视图访问此 Unit
     fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
         None

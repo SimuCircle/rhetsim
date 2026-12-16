@@ -648,6 +648,30 @@ mod tests {
     use rhetsim_fdt::Fdt;
     use rhetsim_manifest::loader::load_document_from_str;
     use rhetsim_manifest::ManifestDocument;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Temp manifest directory with a real `child.bin`; the realizer loads
+    /// every declared asset, so child-machine tests must ship one.
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn child_dir() -> TestDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rhetsim-child-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("child.bin"), vec![0u8; 64]).expect("child firmware");
+        TestDir(dir)
+    }
 
     fn hello_program() -> Vec<u8> {
         let mut program: Vec<u32> = Vec::new();
@@ -768,7 +792,7 @@ mem_base = 0x90000000
         let (expanded, path) = child_view();
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let mut machine = ChildMachine::build(&view, &boot, vec![], 7, Path::new("."), true)
+        let mut machine = ChildMachine::build(&view, &boot, vec![], 7, &child_dir().0, true)
             .expect("child machine");
         assert_eq!(machine.scope, 7);
         assert_eq!(machine.path.as_str(), "dpu0");
@@ -795,7 +819,7 @@ mem_base = 0x90000000
         let (expanded, path) = child_view();
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let mut machine = ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true)
+        let mut machine = ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true)
             .expect("child machine");
         let error = machine
             .load_firmware(&[0x13, 0, 0, 0], Some(0x1000_0000))
@@ -867,7 +891,7 @@ mem_base = 0x90000000
             initrd_addr: Some(0x900E_0000),
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true).expect("machine");
         let entry = machine.boot(&assets).expect("boot assets");
         assert_eq!(entry, 0x9000_0000);
         assert_eq!(machine.cpus[0].pc(), 0x9000_0000);
@@ -881,7 +905,7 @@ mem_base = 0x90000000
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
         let mut machine =
-            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true).expect("machine");
         assert_eq!(machine.cpus.len(), 2);
         let assets = ChildBootAssets::bare_metal(hello_program(), 0x9000_0000);
         let entry = machine.boot(&assets).expect("boot assets");
@@ -922,7 +946,7 @@ mem_base = 0x90000000
             initrd_addr: None,
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true).expect("machine");
         assert_eq!(machine.cpus.len(), 2);
         let entry = machine.boot(&assets).expect("boot assets");
         for (hart, cpu) in machine.cpus.iter().enumerate() {
@@ -947,7 +971,7 @@ mem_base = 0x90000000
         }
         let view = DomainView::at(&expanded, &path).expect("child view");
         let boot = view.boot().expect("child boot").clone();
-        let error = match ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true) {
+        let error = match ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true) {
             Ok(_) => panic!("mixed CPU mem_base was accepted"),
             Err(error) => error,
         };
@@ -982,7 +1006,7 @@ mem_base = 0x90000000
             initrd_addr: None,
         };
         let mut machine =
-            ChildMachine::build(&view, &boot, vec![], 0, Path::new("."), true).expect("machine");
+            ChildMachine::build(&view, &boot, vec![], 0, &child_dir().0, true).expect("machine");
         let error = machine.boot(&assets).expect_err("outside DRAM");
         assert!(error.contains("outside child DRAM"), "{error}");
     }
