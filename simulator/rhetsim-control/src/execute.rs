@@ -450,6 +450,9 @@ pub struct RunOptions {
     pub run_time_ns: u64,
     /// Scheduler quantum, in ns.
     pub quantum_ns: u64,
+    /// Instruction/step budget for firmware and free-running runs;
+    /// `None` means the mode default applies.
+    pub steps: Option<u64>,
     /// Maximum guest reboot count.
     pub max_reboots: u64,
     /// Checker mode used by the platform builder.
@@ -1013,6 +1016,7 @@ mod tests {
         RunOptions {
             run_time_ns: 0,
             quantum_ns: 1,
+            steps: None,
             max_reboots: 0,
             checker_mode: CheckerMode::Off,
             timeline: None,

@@ -620,9 +620,25 @@ fn run_document_inner(
     } else {
         scenario_run.and_then(|run| run.max_reboots).unwrap_or(0)
     };
+    let boot_interactive = !context.auto_batch && interactive_enabled(parsed);
+    let steps = if route == rhetsim_control::execute::DocumentRoute::FirmwareBoot {
+        let requested = if parsed.flag("--steps") {
+            Some(parsed.num_checked("--steps", 100_000_000u64)?)
+        } else {
+            None
+        };
+        Some(if boot_interactive {
+            u64::MAX
+        } else {
+            requested.unwrap_or(100_000_000u64)
+        })
+    } else {
+        None
+    };
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: budget.run_time_ns,
         quantum_ns: budget.quantum_ns,
+        steps,
         max_reboots,
         checker_mode,
         timeline: timeline_output
@@ -669,7 +685,7 @@ fn run_document_inner(
         |checker_mode, timeline| build_platform(&document, manifest_dir, checker_mode, timeline);
     let boot = |document: &ManifestDocument,
                 manifest_dir: &Path,
-                _options: &rhetsim_control::execute::RunOptions|
+                options: &rhetsim_control::execute::RunOptions|
      -> Result<bool, rhetsim_control::execute::ExecuteError> {
         let mut expanded = expand_document(document).map_err(|error| {
             rhetsim_control::execute::ExecuteError::Boot(format!(
@@ -688,29 +704,7 @@ fn run_document_inner(
         let mut plan = boot_plan(&expanded, manifest_dir)
             .map_err(rhetsim_control::execute::ExecuteError::Boot)?;
         let interactive = !context.auto_batch && interactive_enabled(parsed);
-        let requested_steps =
-            if parsed.flag("--steps") {
-                Some(parsed.num_checked("--steps", 100_000_000u64).map_err(
-                    |error| match error {
-                        cli::CliError::Usage(message) => {
-                            rhetsim_control::execute::ExecuteError::InvalidInput(message)
-                        }
-                        cli::CliError::Runtime(message) => {
-                            rhetsim_control::execute::ExecuteError::Boot(message)
-                        }
-                        cli::CliError::Skip(message) => {
-                            rhetsim_control::execute::ExecuteError::Boot(message)
-                        }
-                    },
-                )?)
-            } else {
-                None
-            };
-        let max_steps = if interactive {
-            u64::MAX
-        } else {
-            requested_steps.unwrap_or(100_000_000u64)
-        };
+        let max_steps = options.steps.unwrap_or(100_000_000u64);
         boot::arch::boot_firmware(
             &mut plan,
             manifest_dir,

@@ -305,6 +305,7 @@ pub(crate) fn run(
     let options = RunOptions {
         run_time_ns,
         quantum_ns,
+        steps: None,
         max_reboots: 0,
         checker_mode,
         timeline: Some(Arc::clone(&timeline)),
