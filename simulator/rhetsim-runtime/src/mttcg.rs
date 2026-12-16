@@ -135,7 +135,7 @@ impl HartStatus {
         }
     }
 
-    fn publish<H: MttcgHart>(&self, hart: &H, parked: bool) {
+    fn publish<H: MttcgHart + ?Sized>(&self, hart: &H, parked: bool) {
         self.pc.store(hart.pc(), Ordering::Relaxed);
         self.steps.store(hart.insn_count(), Ordering::Relaxed);
         let state = if hart.is_halted() {
@@ -336,8 +336,8 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
-    mut cpu: H,
+fn worker_loop<P: MttcgPlatform + ?Sized>(
+    mut cpu: Box<dyn MttcgHart>,
     hart: usize,
     slice: u64,
     platform: &P,
@@ -347,8 +347,8 @@ fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
     stop: &AtomicBool,
     failed: &AtomicBool,
     failure: &Mutex<Option<String>>,
-) -> H {
-    status.publish(&cpu, false);
+) -> Box<dyn MttcgHart> {
+    status.publish(&*cpu, false);
     loop {
         if stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire) {
             break;
@@ -358,7 +358,7 @@ fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
         }
         if cpu.is_waiting_for_interrupt() {
             let deadline = cpu.wake_deadline(idle_horizon);
-            status.publish(&cpu, true);
+            status.publish(&*cpu, true);
             match hub.park(hart, deadline) {
                 ParkResult::Stop | ParkResult::Failed => break,
                 ParkResult::ForceResume => cpu.resume_from_wfi(),
@@ -375,7 +375,7 @@ fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
             }
         }
 
-        status.publish(&cpu, false);
+        status.publish(&*cpu, false);
         match cpu.exec(slice) {
             Ok(steps) => {
                 // Work-driven virtual time. Aggregate adds every retired
@@ -394,12 +394,12 @@ fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
                 break;
             }
         }
-        status.publish(&cpu, cpu.is_waiting_for_interrupt());
+        status.publish(&*cpu, cpu.is_waiting_for_interrupt());
         if platform.mtime() >= hub.min_deadline() {
             hub.notify();
         }
     }
-    status.publish(&cpu, cpu.is_waiting_for_interrupt());
+    status.publish(&*cpu, cpu.is_waiting_for_interrupt());
     cpu
 }
 
@@ -407,9 +407,9 @@ fn worker_loop<H: MttcgHart, P: MttcgPlatform>(
 /// platform hook requests a stop. Returns the harts even when the run fails so
 /// the caller can restore or inspect their final state.
 #[allow(clippy::too_many_arguments)]
-pub fn run_mttcg_boot<H, P>(
-    mut cpus: Vec<H>,
-    platform: Arc<P>,
+pub fn run_mttcg_boot(
+    mut cpus: Vec<Box<dyn MttcgHart>>,
+    platform: Arc<dyn MttcgPlatform>,
     stop: Arc<AtomicBool>,
     max_steps: u64,
     interactive: bool,
@@ -422,11 +422,7 @@ pub fn run_mttcg_boot<H, P>(
     device_poll: Option<&dyn Fn()>,
     device_next_event: Option<&dyn Fn() -> Option<u64>>,
     timeline: Option<TimelineHandle>,
-) -> (Vec<H>, Result<MttcgStats, String>)
-where
-    H: MttcgHart + 'static,
-    P: MttcgPlatform + 'static,
-{
+) -> (Vec<Box<dyn MttcgHart>>, Result<MttcgStats, String>) {
     let num_harts = platform.num_harts();
     if num_harts < 2 || cpus.len() != num_harts {
         return (cpus, Err("MTTCG requires at least two harts".to_string()));
@@ -795,6 +791,10 @@ mod tests {
         }
 
         fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
+
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+            self
+        }
     }
 
     struct TestPlatform {
@@ -887,7 +887,10 @@ mod tests {
     #[test]
     fn run_restores_harts_and_clears_platform_hooks() {
         let platform = Arc::new(TestPlatform::new());
-        let harts = vec![HaltHart { pc: 0x1000 }, HaltHart { pc: 0x2000 }];
+        let harts: Vec<Box<dyn MttcgHart>> = vec![
+            Box::new(HaltHart { pc: 0x1000 }),
+            Box::new(HaltHart { pc: 0x2000 }),
+        ];
         let (restored, result) = run_mttcg_boot(
             harts,
             platform.clone(),
@@ -905,8 +908,16 @@ mod tests {
             None,
         );
         assert_eq!(restored.len(), 2);
-        assert_eq!(restored[0].pc, 0x1000);
-        assert_eq!(restored[1].pc, 0x2000);
+        let pcs: Vec<u64> = restored
+            .into_iter()
+            .map(|hart| {
+                hart.into_any()
+                    .downcast::<HaltHart>()
+                    .expect("HaltHart")
+                    .pc
+            })
+            .collect();
+        assert_eq!(pcs, vec![0x1000, 0x2000]);
         let stats = result.expect("stats");
         assert_eq!(stats.steps, 0);
         assert!(!platform.smp_claim.load(Ordering::Relaxed));
@@ -916,7 +927,7 @@ mod tests {
     #[test]
     fn run_rejects_fewer_than_two_harts() {
         let platform = Arc::new(TestPlatform::new());
-        let harts = vec![HaltHart { pc: 0 }];
+        let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(HaltHart { pc: 0 })];
         let (restored, result) = run_mttcg_boot(
             harts,
             platform,

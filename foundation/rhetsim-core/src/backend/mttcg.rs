@@ -4,11 +4,12 @@
 //! foundation so per-arch CPU adapters do not depend on the simulator.
 
 use crate::wake::WakeHook;
+use std::any::Any;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 /// One guest hart driven by the MTTCG engine.
-pub trait MttcgHart: Send {
+pub trait MttcgHart: Send + 'static {
     /// Execute up to `slice` instructions; returns the retired count.
     fn exec(&mut self, slice: u64) -> Result<u64, String>;
     /// Whether the hart has halted.
@@ -30,10 +31,14 @@ pub trait MttcgHart: Send {
     fn wake_deadline(&self, horizon: u64) -> u64;
     /// Wire this hart into the shared clock and the host fence epoch.
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>);
+
+    /// Recover the concrete hart after an engine run (Box<Self> receiver keeps
+    /// the method object-safe).
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
 }
 
 /// Shared timer, interrupt controller and console hooks used by the engine.
-pub trait MttcgPlatform: Send + Sync {
+pub trait MttcgPlatform: Send + Sync + 'static {
     /// Number of guest harts.
     fn num_harts(&self) -> usize;
     /// Shared virtual clock.

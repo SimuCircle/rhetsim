@@ -141,6 +141,10 @@ impl MttcgHart for RiscvMttcgHart {
         self.cpu
             .enable_mttcg(clock, fence_epoch, self.monitor.clone());
     }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
 }
 
 /// The concrete timer/interrupt/console set of a RISC-V boot.
@@ -202,21 +206,23 @@ pub(crate) fn run_mttcg_boot(
     device_next_event: Option<&dyn Fn() -> Option<u64>>,
     timeline: Option<TimelineHandle>,
 ) -> Result<MttcgStats, String> {
-    let platform = Arc::new(CliMttcgPlatform {
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(CliMttcgPlatform {
         num_harts: cpus.len(),
         clint: clint.clone(),
         plic,
         uart,
     });
     let monitor = Arc::new(AtomicMonitor::new());
-    let harts = std::mem::take(cpus)
+    let harts: Vec<Box<dyn MttcgHart>> = std::mem::take(cpus)
         .into_iter()
         .enumerate()
-        .map(|(hart, cpu)| RiscvMttcgHart {
-            cpu,
-            clint: clint.clone(),
-            hart,
-            monitor: monitor.clone(),
+        .map(|(hart, cpu)| {
+            Box::new(RiscvMttcgHart {
+                cpu,
+                clint: clint.clone(),
+                hart,
+                monitor: monitor.clone(),
+            }) as Box<dyn MttcgHart>
         })
         .collect();
     let tuning = MttcgTuning {
@@ -244,6 +250,15 @@ pub(crate) fn run_mttcg_boot(
         device_next_event,
         timeline,
     );
-    *cpus = restored.into_iter().map(|hart| hart.cpu).collect();
+    *cpus = restored
+        .into_iter()
+        .map(|hart| {
+            let boxed = hart.into_any();
+            let downcast = boxed
+                .downcast::<RiscvMttcgHart>()
+                .expect("engine returned a non-RISC-V hart");
+            downcast.cpu
+        })
+        .collect();
     result
 }

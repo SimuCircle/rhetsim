@@ -1,6 +1,8 @@
 //! Scheduler — scope-gated round-robin execution driver for executable Units,
 //! with an event-driven mode for timed participants.
 
+use crate::mttcg::{run_mttcg_boot, MttcgConfig, MttcgMode, MttcgTuning};
+use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -70,6 +72,41 @@ struct ScopedSyncBus {
     bus: SyncBus,
 }
 
+/// One free-running (MTTCG) scope: the harts, shared device hooks and run
+/// knobs the runtime engine consumes. The composition root assembles these;
+/// the scheduler runs each one through the MTTCG engine instead of stepping
+/// its units per quantum.
+pub struct FreeRunningScope {
+    /// Guest harts in hart order.
+    pub harts: Vec<Box<dyn MttcgHart>>,
+    /// Timer/interrupt/console device set shared by the harts.
+    pub platform: Arc<dyn MttcgPlatform>,
+    /// MTTCG engine configuration.
+    pub config: MttcgConfig,
+    /// Effective MTTCG mode.
+    pub mode: MttcgMode,
+    /// Idle/init tuning constants.
+    pub tuning: MttcgTuning,
+    /// Stop flag shared with the guest finisher and the console.
+    pub stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Instruction budget for the whole run (0 = unlimited).
+    pub max_steps: u64,
+    /// Interactive console mode.
+    pub interactive: bool,
+    /// Console output sink.
+    pub console_out: Option<Box<dyn std::io::Write>>,
+    /// Accumulated console bytes for evidence/dumps.
+    pub all_output: Vec<u8>,
+    /// Host input poll hook (keyboard/stdin).
+    pub poll_io: Option<Box<dyn Fn()>>,
+    /// Device poll hook (net/child slots).
+    pub device_poll: Option<Box<dyn Fn()>>,
+    /// Next device event deadline in ticks, if any.
+    pub device_next_event: Option<Box<dyn Fn() -> Option<u64>>>,
+    /// Optional timeline handle for MTTCG events.
+    pub timeline: Option<rhetsim_core::time::TimelineHandle>,
+}
+
 pub struct Scheduler {
     units: Vec<ScopedUnit>,
     state: SchedulerState,
@@ -79,6 +116,7 @@ pub struct Scheduler {
     auto_sync_buses: BTreeMap<u32, SyncBus>,
     timeline: Option<TimelineHandle>,
     scopes: BTreeMap<u32, ScopeRunState>,
+    free_running: BTreeMap<u32, FreeRunningScope>,
 }
 
 impl Scheduler {
@@ -92,7 +130,21 @@ impl Scheduler {
             auto_sync_buses: BTreeMap::new(),
             timeline: None,
             scopes: BTreeMap::new(),
+            free_running: BTreeMap::new(),
         }
+    }
+
+    /// Attach a free-running MTTCG scope. The scope is registered in the
+    /// `Created` state like any other and its units are skipped by the
+    /// per-quantum unit loop.
+    pub fn attach_free_running(&mut self, scope: u32, spec: FreeRunningScope) {
+        self.scopes.entry(scope).or_insert(ScopeRunState::Created);
+        self.free_running.insert(scope, spec);
+    }
+
+    /// Whether the scope is driven by the MTTCG engine.
+    pub fn is_free_running(&self, scope: u32) -> bool {
+        self.free_running.contains_key(&scope)
     }
 
     /// Register a scope in the `Created` state.
@@ -257,8 +309,43 @@ impl Scheduler {
             ..Default::default()
         };
 
+        // Free-running scopes run the MTTCG engine once; the engine consumes
+        // its whole instruction budget or returns when the guest stops.
+        let scopes: Vec<u32> = self.free_running.keys().copied().collect();
+        for scope in scopes {
+            if !self.scope_is_executing(scope) {
+                continue;
+            }
+            let spec = self
+                .free_running
+                .get_mut(&scope)
+                .expect("scope listed above");
+            let harts = std::mem::take(&mut spec.harts);
+            let (restored, result) = run_mttcg_boot(
+                harts,
+                Arc::clone(&spec.platform),
+                spec.stop.clone(),
+                spec.max_steps,
+                spec.interactive,
+                &spec.config,
+                spec.mode,
+                &spec.tuning,
+                &mut spec.console_out,
+                &mut spec.all_output,
+                spec.poll_io.as_deref(),
+                spec.device_poll.as_deref(),
+                spec.device_next_event.as_deref(),
+                spec.timeline.clone(),
+            );
+            spec.harts = restored;
+            result.map_err(OmniError::Internal)?;
+        }
+
         for scoped in &self.units {
             if !self.scope_is_executing(scoped.scope) {
+                continue;
+            }
+            if self.free_running.contains_key(&scoped.scope) {
                 continue;
             }
             let mut unit = scoped
