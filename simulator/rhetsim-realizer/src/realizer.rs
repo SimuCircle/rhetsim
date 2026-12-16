@@ -879,7 +879,12 @@ impl Realizer {
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
             };
-            let unit = factory(&ctx)?;
+            let mut unit = factory(&ctx)?;
+            if let Some(protocol) = unit.as_boot_protocol() {
+                if let Some(boot_ctx) = boot_ctx.as_ref() {
+                    protocol.prepare_boot(boot_ctx)?;
+                }
+            }
             realize_order.push(unit_reg.register(unit));
         }
 
@@ -1031,7 +1036,12 @@ impl Realizer {
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
             };
-            let unit = factory(&ctx)?;
+            let mut unit = factory(&ctx)?;
+            if let Some(protocol) = unit.as_boot_protocol() {
+                if let Some(boot_ctx) = boot_ctx.as_ref() {
+                    protocol.prepare_boot(boot_ctx)?;
+                }
+            }
             realize_order.push(unit_reg.register(unit));
         }
 

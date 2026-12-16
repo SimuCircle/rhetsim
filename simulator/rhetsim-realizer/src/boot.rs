@@ -10,7 +10,7 @@ use rhetsim_core::boot::{BootAssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_fdt::Fdt;
+use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::boot_plan::{
     DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
 };
@@ -86,6 +86,23 @@ pub fn load_boot_context(
 /// Materialize one asset into a domain memory bus at its load address.
 pub fn write_asset_to_bus(bus: &MemBus, asset: &LoadedBootAsset) -> OmniResult<()> {
     bus.write_bytes(asset.addr, &asset.data, 0)
+}
+
+/// Patch the DTB `/chosen` node with the kernel command line and the initrd
+/// address/size region. Machine-specific node patching stays with the boot
+/// path; this is the shared chosen-args step.
+pub fn patch_chosen(
+    data: &[u8],
+    bootargs: Option<&str>,
+    initrd: Option<(u64, u64)>,
+) -> Result<Vec<u8>, String> {
+    let mut fdt = Fdt::parse(data).map_err(|error| error.to_string())?;
+    fdt.patch_chosen(&ChosenPatch {
+        bootargs: bootargs.map(str::to_string),
+        initrd,
+    })
+    .map_err(|error| error.to_string())?;
+    fdt.to_bytes().map_err(|error| error.to_string())
 }
 
 /// Read the DTB `/cpus/timebase-frequency`, if the tree declares one.

@@ -10,6 +10,7 @@ use crate::profile::RiscvCpuType;
 use crate::rvv_census;
 use crate::smp::AtomicMonitor;
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -5545,6 +5546,45 @@ impl Drop for RiscvCpu {
     }
 }
 
+impl BootProtocol for RiscvCpu {
+    /// A RISC-V domain boots bare-metal firmware, optionally with a kernel
+    /// image the firmware (OpenSBI) loads and a device tree blob. Validate
+    /// that every declared asset is present and non-empty; the boot path
+    /// materializes them into the domain memory bus.
+    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+        let firmware = ctx.asset(BootAssetKind::Firmware).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{}': boot requires a firmware asset",
+                self.id.as_str()
+            ))
+        })?;
+        if firmware.data.is_empty() {
+            return Err(OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{}': firmware asset '{}' is empty",
+                self.id.as_str(),
+                firmware.path.display()
+            )));
+        }
+        for kind in [
+            BootAssetKind::Kernel,
+            BootAssetKind::Initrd,
+            BootAssetKind::Dtb,
+        ] {
+            if let Some(asset) = ctx.asset(kind) {
+                if asset.data.is_empty() {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': {} asset '{}' is empty",
+                        self.id.as_str(),
+                        kind.name(),
+                        asset.path.display()
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Unit for RiscvCpu {
     fn id(&self) -> &UnitId {
         &self.id
@@ -5588,6 +5628,10 @@ impl Unit for RiscvCpu {
     }
 
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
+        Some(self)
+    }
+
+    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
         Some(self)
     }
 

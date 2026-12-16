@@ -42,7 +42,7 @@ use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::unit::Unit;
 use rhetsim_cpu_riscv::{csr, RiscvIrqLine};
-use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
+use rhetsim_fdt::{Fdt, Node, Property};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::PlicContextLine;
 use rhetsim_manifest::manifest::Manifest;
@@ -949,12 +949,8 @@ fn patch_boot_dtb(
     pci: Option<&PciDtSpec>,
     reset_mmio: Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    let mut fdt = Fdt::parse(data).map_err(|error| error.to_string())?;
-    fdt.patch_chosen(&ChosenPatch {
-        bootargs: bootargs.map(str::to_string),
-        initrd,
-    })
-    .map_err(|error| error.to_string())?;
+    let mut fdt = Fdt::parse(&rhetsim_realizer::patch_chosen(data, bootargs, initrd)?)
+        .map_err(|error| error.to_string())?;
     if let Some(size) = memory_size {
         let node = find_node_with_device_type(&mut fdt.root, "memory")
             .ok_or_else(|| "DTB has no memory node".to_string())?;
@@ -1419,43 +1415,6 @@ fn child_scope_runs(scopes: &[rhetsim_component::ExecutionScope], id: ScopeId) -
         .iter()
         .find(|scope| scope.id() == id)
         .is_some_and(|scope| scope.is_running())
-}
-
-/// Validate an expanded document for multi-domain boot and realize passive
-/// child domains. Runs before any firmware/kernel/DTB/initrd read.
-fn resolve_opt_path(
-    parsed: &ParsedArgs,
-    flag: &str,
-    manifest_val: Option<&str>,
-    manifest_dir: &Path,
-) -> Option<String> {
-    if let Some(cli_val) = parsed.str(flag) {
-        return Some(cli_val);
-    }
-    manifest_val.map(|name| manifest_dir.join(name).to_string_lossy().into_owned())
-}
-
-fn resolve_path(
-    parsed: &ParsedArgs,
-    flag: &str,
-    manifest_val: Option<&str>,
-    manifest_dir: &Path,
-) -> Result<String, cli::CliError> {
-    if let Some(cli_val) = parsed.str(flag) {
-        return Ok(cli_val);
-    }
-    let Some(name) = manifest_val else {
-        return Err(cli::CliError::runtime(format!(
-            "Missing {flag} in manifest [boot] section and no {flag} CLI override"
-        )));
-    };
-    let p = manifest_dir.join(name);
-    Ok(p.to_string_lossy().into_owned())
-}
-
-fn read_required(path: &str, label: &str) -> Result<Vec<u8>, cli::CliError> {
-    std::fs::read(path)
-        .map_err(|e| cli::CliError::runtime(format!("Failed to read {label} at '{path}': {e}")))
 }
 
 // ── Generic scheduler path ────────────────────────────────────

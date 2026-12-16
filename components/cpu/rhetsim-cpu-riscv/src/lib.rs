@@ -30,7 +30,7 @@ pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE)
-        .roles(&[ComponentRole::Executable])
+        .roles(&[ComponentRole::Executable, ComponentRole::BootProtocol])
         .config::<RiscvCpuConfig>()
         .unit_factory(|ctx| {
             let config: RiscvCpuConfig = ctx.config()?;

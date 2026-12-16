@@ -19,7 +19,7 @@ mod realizer;
 mod scope_plan;
 
 pub use boot::{
-    default_offset as default_boot_offset, load_boot_context, resolve_asset_path,
+    default_offset as default_boot_offset, load_boot_context, patch_chosen, resolve_asset_path,
     timebase_from_dtb, write_asset_to_bus,
 };
 pub use boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};

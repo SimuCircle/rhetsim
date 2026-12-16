@@ -480,7 +480,7 @@ fn build_bzimage_unit(
         cpu.set_bus(bus);
     }
     let console = desc.boot.desc.console.unwrap_or(true);
-    let mut unit = X86MachineUnit {
+    let unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
         boot: None,
@@ -489,10 +489,6 @@ fn build_bzimage_unit(
         console,
         spawn_serial_if_unclaimed: true,
     };
-    unit.as_boot_protocol()
-        .expect("x86 boot protocol")
-        .prepare_boot(desc.boot)
-        .map_err(|error| error.to_string())?;
     Ok(Box::new(unit))
 }
 
@@ -523,7 +519,7 @@ fn build_firmware_unit(
         cpu.set_bus(bus);
     }
     let console = desc.boot.desc.console.unwrap_or(true);
-    let mut unit = X86MachineUnit {
+    let unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
         boot: None,
@@ -532,10 +528,6 @@ fn build_firmware_unit(
         console,
         spawn_serial_if_unclaimed: true,
     };
-    unit.as_boot_protocol()
-        .expect("x86 boot protocol")
-        .prepare_boot(desc.boot)
-        .map_err(|error| error.to_string())?;
     Ok(Box::new(unit))
 }
 
@@ -571,7 +563,7 @@ fn build_flat_unit(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<
         cpu.set_bus(bus);
     }
     let console = desc.boot.desc.console.unwrap_or(true);
-    let mut unit = X86MachineUnit {
+    let unit = X86MachineUnit {
         id: UnitId::new(desc.id.clone()),
         cpu,
         boot: None,
@@ -580,9 +572,5 @@ fn build_flat_unit(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<
         console,
         spawn_serial_if_unclaimed: false,
     };
-    unit.as_boot_protocol()
-        .expect("x86 boot protocol")
-        .prepare_boot(desc.boot)
-        .map_err(|error| error.to_string())?;
     Ok(Box::new(unit))
 }
