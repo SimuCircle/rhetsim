@@ -1057,6 +1057,20 @@ impl Realizer {
 
         // 7. 让本域的每个单元完成 realize：先按声明顺序让非可执行设备完成
         //    attach，再让可执行单元（机器核）完成启动收尾。
+        let mut hart_ids: BTreeMap<String, u32> = BTreeMap::new();
+        {
+            let mut next_hart = 0u32;
+            for desc in &domain.units {
+                let qualified = path.qualify(&desc.id).to_string();
+                if self
+                    .class(&desc.kind)
+                    .is_some_and(|class| class.caps.contains(UnitCaps::EXECUTABLE))
+                {
+                    hart_ids.insert(qualified, next_hart);
+                    next_hart += 1;
+                }
+            }
+        }
         for id in realize_order {
             if let Some(unit) = unit_reg.get(&id) {
                 let mem_bus = find_bus_for_initiator(id.as_str(), &buses.mem_buses, &buses_desc);
@@ -1067,6 +1081,7 @@ impl Realizer {
                 })?;
                 let mut ctx = RealizeCtx {
                     mem_space: None,
+                    hart_id: hart_ids.get(id.as_str()).copied(),
                     mem_bus,
                     dma_ports: Some(boundary_set.dma_registry()),
                     irq_router: &mut irq_router,

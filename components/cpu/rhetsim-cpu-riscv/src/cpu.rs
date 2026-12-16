@@ -16,7 +16,7 @@ use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqLineSource;
 use rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -5594,6 +5594,16 @@ impl Unit for RiscvCpu {
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::EXECUTABLE
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        // The platform assigns executable-unit indices; use it as the guest
+        // hart id and bus initiator.
+        if let Some(hart) = ctx.hart_id {
+            self.set_hartid(hart as u64);
+            self.set_initiator(hart);
+        }
+        Ok(())
     }
 
     fn reset(&mut self) -> OmniResult<()> {

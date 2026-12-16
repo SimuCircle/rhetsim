@@ -584,6 +584,7 @@ impl HotplugController {
             let mut ctx = RealizeCtx {
                 mem_space: None,
                 mem_bus: None,
+                hart_id: None,
                 dma_ports: None,
                 irq_router: &mut *env.irq_router,
                 registry: env.registry,
@@ -805,6 +806,7 @@ impl HotplugController {
                     let mut ctx = RealizeCtx {
                         mem_space: None,
                         mem_bus: None,
+                        hart_id: None,
                         dma_ports: None,
                         irq_router: &mut *env.irq_router,
                         registry: env.registry,

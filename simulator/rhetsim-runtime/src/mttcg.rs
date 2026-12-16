@@ -910,12 +910,7 @@ mod tests {
         assert_eq!(restored.len(), 2);
         let pcs: Vec<u64> = restored
             .into_iter()
-            .map(|hart| {
-                hart.into_any()
-                    .downcast::<HaltHart>()
-                    .expect("HaltHart")
-                    .pc
-            })
+            .map(|hart| hart.into_any().downcast::<HaltHart>().expect("HaltHart").pc)
             .collect();
         assert_eq!(pcs, vec![0x1000, 0x2000]);
         let stats = result.expect("stats");

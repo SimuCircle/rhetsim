@@ -66,6 +66,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
     let mut ctx = RealizeCtx {
         mem_space: None,
         mem_bus: None,
+        hart_id: None,
         dma_ports: Some(lookup),
         irq_router: &mut irq_router,
         registry: &unit_registry,

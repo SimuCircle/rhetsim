@@ -115,8 +115,9 @@ pub(crate) fn assemble_machine<'a>(
         };
         let time_clint = clint.clone();
         cpu.set_time_source(Arc::new(move || time_clint.mtime()));
-        cpu.set_hartid(if local_core_view { 0 } else { hart as u64 });
-        cpu.set_initiator(hart as u32);
+        if local_core_view {
+            cpu.set_hartid(0);
+        }
         cpu.set_irq_line(
             RiscvIrqLine::MTimer,
             Arc::new(ClintLine::new(clint.clone(), hart, true)),

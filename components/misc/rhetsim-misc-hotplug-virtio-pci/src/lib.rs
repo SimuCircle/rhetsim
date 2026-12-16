@@ -399,6 +399,7 @@ mod tests {
         let mut ctx = RealizeCtx {
             mem_space: None,
             mem_bus: None,
+            hart_id: None,
             dma_ports: None,
             irq_router: &mut irq,
             registry: &registry,
