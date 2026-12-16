@@ -17,13 +17,12 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::UnitCaps;
-use rhetsim_virtio::{
-    BackendStats, VirtioBackend, VirtioDesc, VirtioMmioUnit, VirtioPciUnit, VIRTIO_F_VERSION_1,
-    VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
+use rhetsim_virtio_api::{
+    BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
 };
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -43,7 +42,7 @@ const MAX_FRAME_LEN: usize = 65535;
 const LOOPBACK_QUEUE_LEN: usize = 256;
 const SOCKET_SLEEP: Duration = Duration::from_millis(20);
 
-pub use rhetsim_virtio::{NullKicker, RxKicker};
+pub use rhetsim_virtio_api::{NullKicker, RxKicker};
 
 mod user;
 pub use user::UserBackend;
@@ -872,13 +871,13 @@ pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
             let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
-            Ok(Box::new(VirtioMmioUnit::new(
+            rhetsim_virtio_api::mmio_unit(
                 ctx.id.as_str(),
                 "rhetsim-io-virtio-net",
                 0,
                 VIRTIO_MMIO_SIZE,
                 Box::new(net),
-            )))
+            )
         })
         .build()
 }
@@ -935,23 +934,19 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
             let backend = config.backend.clone();
-            Ok(Box::new(
-                VirtioPciUnit::new_lazy(
-                    ctx.id.as_str(),
-                    "rhetsim-io-virtio-net-pci",
-                    config.host,
-                    move |kicker| {
-                        let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
-                            OmniError::InvalidConfig(format!(
-                                "unknown virtio-net backend '{backend}'"
-                            ))
-                        })?;
-                        Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
-                            as Box<dyn VirtioBackend>)
-                    },
-                )
-                .with_iommu(config.iommu),
-            ))
+            rhetsim_virtio_api::pci_unit_lazy(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-net-pci",
+                config.host,
+                Box::new(move |kicker| {
+                    let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!("unknown virtio-net backend '{backend}'"))
+                    })?;
+                    Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
+                        as Box<dyn VirtioBackend>)
+                }),
+                config.iommu,
+            )
         })
         .build()
 }

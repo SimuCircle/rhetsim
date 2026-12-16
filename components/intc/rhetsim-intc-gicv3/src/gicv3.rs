@@ -13,10 +13,10 @@
 use crate::gicc::Gicc;
 use crate::gicd::Gicd;
 use crate::gicr::Gicr;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqSink;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::IrqSink;
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 const GICD_SIZE: u64 = 0x10000;
@@ -30,6 +30,20 @@ pub struct Gicv3 {
     gicd: Arc<RwLock<Gicd>>,
     gicrs: Vec<Gicr>,
     giccs: RwLock<Vec<Gicc>>,
+}
+
+impl rhetsim_arm_intc_api::ArmGic for Gicv3 {
+    fn pending_irq(&self, cpu: usize) -> Option<u32> {
+        Gicv3::pending_irq(self, cpu)
+    }
+
+    fn read_icc_reg(&self, cpu: usize, reg: u16) -> u64 {
+        Gicv3::read_icc_reg(self, cpu, reg)
+    }
+
+    fn write_icc_reg(&self, cpu: usize, reg: u16, val: u64) {
+        Gicv3::write_icc_reg(self, cpu, reg, val)
+    }
 }
 
 impl Gicv3 {

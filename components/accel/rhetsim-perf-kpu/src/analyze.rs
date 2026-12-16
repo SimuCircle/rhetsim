@@ -12,8 +12,10 @@
 //! results from different execution paths.
 
 use crate::work::KpuWork;
-use rhetsim_accel_kpu::isa::{self, Decoded};
-use rhetsim_accel_kpu::vm::{ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides};
+use rhetsim_kpu_model_api::isa::{self, Decoded};
+use rhetsim_kpu_model_api::vm::{
+    ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
+};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -1297,7 +1299,7 @@ fn sign_extend(value: u32, bits: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_accel_kpu::isa;
+    use rhetsim_kpu_model_api::isa;
 
     fn program(instructions: &[(&str, &[(&str, u32)])]) -> Vec<u8> {
         let mut bytes = Vec::new();

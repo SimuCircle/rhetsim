@@ -20,22 +20,24 @@
 //! decoder rejects fails immediately with `intr_num = 2` and an IRQ (the
 //! probe's empty window), without touching the queue.
 
-use crate::class::AI2D_METRICS;
 use crate::timing::Ai2dTiming;
 use crate::work::{prepare, Ai2dWork};
-use rhetsim_accel_ai2d::{
+use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
+use rhetsim_ai2d_model_api::{
     INTR_EXCEPTION, INTR_OK, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
 };
+use rhetsim_component::rhetsim_core::backend::timing::{TimingKind, TimingModel};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::metrics::{
+    sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
+};
+use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::Clock;
-use rhetsim_core::backend::timing::{TimingKind, TimingModel};
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
-use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -736,8 +738,8 @@ impl MemTarget for Ai2dPerf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::irq::IrqSink;
-    use rhetsim_core::mem::MemAttrs;
+    use rhetsim_component::rhetsim_core::irq::IrqSink;
+    use rhetsim_component::rhetsim_core::mem::MemAttrs;
     use std::sync::atomic::AtomicU32;
 
     struct Ram {
@@ -1000,7 +1002,7 @@ mod tests {
 
     #[test]
     fn reset_clears_jobs_work_and_lowers_the_line() {
-        use rhetsim_core::unit::Unit;
+        use rhetsim_component::rhetsim_core::unit::Unit;
         let (perf, sink, _clock) = build(None);
         write_words(&perf, &valid_words());
         let deadline = perf.next_event_tick().expect("deadline");

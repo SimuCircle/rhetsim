@@ -11,13 +11,13 @@
 //! K230 vendors use from S-mode (the RT-Smart BSP programs stimecmp directly
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
+use rhetsim_component::rhetsim_core::diag::trace as trace_cat;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::wake::WakeHook;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::diag::trace as trace_cat;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_core::wake::WakeHook;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -776,7 +776,10 @@ impl Unit for ClintUnit {
         Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
     }
 
-    fn realize(&mut self, _ctx: &mut rhetsim_core::unit::RealizeCtx) -> OmniResult<()> {
+    fn realize(
+        &mut self,
+        _ctx: &mut rhetsim_component::rhetsim_core::unit::RealizeCtx,
+    ) -> OmniResult<()> {
         Ok(())
     }
 

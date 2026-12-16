@@ -27,20 +27,18 @@ use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY,
 };
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
-use rhetsim_bus_pci::{PciHost, ROOT_PORT_GSI_BASE};
-use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
-use rhetsim_core::mem::{GuestMem, MemAccessSize};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_virtio::iommu::{
-    viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VirtioIommu,
-};
-use rhetsim_virtio::{
+use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
+use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap};
+use rhetsim_virtio_api::{
     PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
-    PcieEndpointIommu, RxKicker, VirtioBackend, VirtioPci, VirtioPciAttach, VirtioPciAttached,
-    VirtioPciHost, VirtioPciHostHandle,
+    PcieEndpointIommu, RxKicker, VirtioBackend, VirtioPciAttach, VirtioPciAttached, VirtioPciHost,
+    VirtioPciHostHandle,
 };
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::io::Write as IoWrite;
@@ -956,21 +954,18 @@ impl KvmHostServices {
             .and_then(|routing| routing.first_iommu_bdf)
     }
 
-    fn attach_backend(
+    fn allocate_virtio_slot(
         &self,
         id: &str,
-        backend: Box<dyn VirtioBackend>,
         attach: &VirtioPciAttach,
         require_gsi: bool,
-    ) -> OmniResult<VirtioPciAttached> {
-        let mut backend = backend;
-        let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
-            vm: Arc::clone(&self.vm),
-        });
-        let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        let bdf = bus.next_bdf().ok_or_else(|| {
-            OmniError::InvalidConfig(format!("no free PCIe root port for virtio device '{id}'"))
-        })?;
+    ) -> OmniResult<((u8, u8, u8), u32)> {
+        let bdf = {
+            let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+            bus.next_bdf().ok_or_else(|| {
+                OmniError::InvalidConfig(format!("no free PCIe root port for virtio device '{id}'"))
+            })?
+        };
         let root_gsi = u32::from(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0.wrapping_sub(1)));
         let gsi = match attach.gsi {
             Some(gsi) => {
@@ -989,6 +984,24 @@ impl KvmHostServices {
                 )))
             }
         };
+        u8::try_from(gsi).map_err(|_| {
+            OmniError::InvalidConfig(format!("virtio device '{id}': GSI {gsi} exceeds 255"))
+        })?;
+        Ok((bdf, gsi))
+    }
+
+    fn attach_backend(
+        &self,
+        id: &str,
+        backend: Box<dyn VirtioBackend>,
+        attach: &VirtioPciAttach,
+        require_gsi: bool,
+    ) -> OmniResult<VirtioPciAttached> {
+        let mut backend = backend;
+        let (bdf, gsi) = self.allocate_virtio_slot(id, attach, require_gsi)?;
+        let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
+            vm: Arc::clone(&self.vm),
+        });
         let routing = self
             .iommu
             .lock()
@@ -1016,11 +1029,9 @@ impl KvmHostServices {
             Arc::clone(&self.mem) as Arc<dyn GuestMem>
         };
         drop(routing);
-        let mut device = VirtioPci::new(bdf, backend, mem, msi);
-        device.set_interrupt_line(u8::try_from(gsi).map_err(|_| {
-            OmniError::InvalidConfig(format!("virtio device '{id}': GSI {gsi} exceeds 255"))
-        })?);
-        bus.add_device(Box::new(device))?;
+        let function = rhetsim_virtio_api::pci_function(bdf, gsi, backend, mem, msi)?;
+        let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        bus.add_device(function)?;
         Ok(VirtioPciAttached {
             bus: bdf.0,
             device: bdf.1,
@@ -1057,13 +1068,28 @@ impl VirtioPciHost for KvmHostServices {
         id: &str,
         attach: &VirtioPciAttach,
     ) -> OmniResult<VirtioPciAttached> {
+        let (bdf, gsi) = self.allocate_virtio_slot(id, attach, true)?;
         let map = Arc::new(IovaMap::new());
-        let attached = self.attach_backend(
-            id,
-            Box::new(VirtioIommu::new(Arc::clone(&map))),
-            attach,
-            true,
+        let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
+            vm: Arc::clone(&self.vm),
+        });
+        let function = rhetsim_virtio_api::iommu_function(
+            bdf,
+            gsi,
+            Arc::clone(&map),
+            Arc::clone(&self.mem) as Arc<dyn GuestMem>,
+            msi,
         )?;
+        {
+            let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+            bus.add_device(function)?;
+        }
+        let attached = VirtioPciAttached {
+            bus: bdf.0,
+            device: bdf.1,
+            function: bdf.2,
+            gsi,
+        };
         let mut routing = self
             .iommu
             .lock()

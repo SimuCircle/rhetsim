@@ -34,7 +34,10 @@ pub use boundary::{
     CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE, CHANNEL_REG_POWER_STATUS, CHANNEL_WINDOW_MIN,
     CHANNEL_WINDOW_SIZE,
 };
-pub use catalog::{ClassFactory, ComponentCatalog, COMPONENT_CLASSES};
+pub use catalog::{
+    ClassFactory, ComponentCatalog, ModelProvider, ModelProviderFactory, COMPONENT_CLASSES,
+    MODEL_PROVIDERS,
+};
 pub use class::{
     BuiltMemory, Component, ComponentCategory, ComponentClass, ComponentClassBuilder,
     ComponentDescriptor, ComponentError, ComponentFactory, ComponentRole, ComponentSource,
@@ -106,5 +109,18 @@ macro_rules! register_component {
         #[$crate::linkme::distributed_slice($crate::catalog::COMPONENT_CLASSES)]
         #[linkme(crate = $crate::linkme)]
         static $name: $crate::catalog::ClassFactory = $factory;
+    };
+}
+
+/// Register a model provider (descriptor + factory) for an existing class.
+///
+/// Model crates depend only on the component façade/model API and plug into a
+/// class owned by the IP class crate.
+#[macro_export]
+macro_rules! register_model_provider {
+    ($factory:path, $name:ident) => {
+        #[$crate::linkme::distributed_slice($crate::catalog::MODEL_PROVIDERS)]
+        #[linkme(crate = $crate::linkme)]
+        static $name: $crate::catalog::ModelProviderFactory = $factory;
     };
 }

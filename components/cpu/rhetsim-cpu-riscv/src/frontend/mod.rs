@@ -4,7 +4,7 @@
 //! definitions it lowers: instruction decoding, CPU profiles and the shared
 //! floating-point semantics used by the interpreter and the JIT helpers.
 
-pub mod decode;
+pub use rhetsim_riscv_isa as decode;
 pub mod fp;
 pub mod jit;
 pub mod profile;

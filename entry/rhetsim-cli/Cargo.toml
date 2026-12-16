@@ -46,7 +46,7 @@ rhetsim-io-k230-media = { workspace = true }
 rhetsim-misc-k230   = { workspace = true }
 rhetsim-io-mailbox  = { path = "../../components/io/rhetsim-io-mailbox" }
 rhetsim-virtio-net   = { path = "../../components/net/rhetsim-virtio-net" }
-rhetsim-bus-pci      = { path = "../../components/bus/rhetsim-bus-pci" }
+rhetsim-pci          = { workspace = true }
 rhetsim-cpu-mock = { path = "../../tests/fixtures/mock_cpu" }
 rhetsim-intc-gicv3 = { path = "../../components/intc/rhetsim-intc-gicv3" }
 rhetsim-intc-plic  = { path = "../../components/intc/rhetsim-intc-plic" }

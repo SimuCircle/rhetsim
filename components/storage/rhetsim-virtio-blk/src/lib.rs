@@ -4,13 +4,11 @@
 //! formats (in-memory, raw file, qcow2 + COW overlay) live in
 //! `rhetsim-disk-image` so other block transports can share them.
 
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::UnitCaps;
-use rhetsim_virtio::{
-    VirtioBackend, VirtioDesc, VirtioMmioUnit, VirtioPciUnit, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE,
-};
+use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE};
 use std::path::{Path, PathBuf};
 
 pub use rhetsim_disk_image::{
@@ -149,7 +147,7 @@ impl VirtioBackend for VirtioBlk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::error::OmniError;
+    use rhetsim_component::rhetsim_core::error::OmniError;
     use std::sync::Mutex;
 
     struct TestMem {
@@ -384,13 +382,13 @@ pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioBlkConfig>()?;
             let backend = build_virtio_blk_backend(&config, ctx.manifest_dir)?;
-            Ok(Box::new(VirtioMmioUnit::new(
+            rhetsim_virtio_api::mmio_unit(
                 ctx.id.as_str(),
                 "rhetsim-io-virtio-blk",
                 0,
                 VIRTIO_MMIO_SIZE,
                 backend,
-            )))
+            )
         })
         .build()
 }
@@ -455,15 +453,13 @@ pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
                 },
                 ctx.manifest_dir,
             )?;
-            Ok(Box::new(
-                VirtioPciUnit::new(
-                    ctx.id.as_str(),
-                    "rhetsim-io-virtio-blk-pci",
-                    config.host,
-                    backend,
-                )
-                .with_iommu(config.iommu),
-            ))
+            rhetsim_virtio_api::pci_unit(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-blk-pci",
+                config.host,
+                backend,
+                config.iommu,
+            )
         })
         .build()
 }

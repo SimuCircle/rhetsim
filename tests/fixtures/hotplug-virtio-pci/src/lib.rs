@@ -5,7 +5,6 @@
 //! [`PciHost`] at the slot's fixed BDF. Guest visibility and power gating are
 //! controlled by the root-port slot model.
 
-use rhetsim_bus_pci::{PciFunction, PciHost};
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
@@ -17,6 +16,7 @@ use rhetsim_component::rhetsim_core::unit::{
 use rhetsim_component::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
+use rhetsim_pci::{PciFunction, PciHost};
 use rhetsim_virtio::{NullKicker, VirtioBackend, VirtioPci};
 use rhetsim_virtio_blk::VirtioBlk;
 use rhetsim_virtio_net::{NetBackendKind, VirtioNet};
@@ -349,11 +349,6 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
         })
         .build()
 }
-
-rhetsim_component::register_component!(
-    hotplug_virtio_pci_class,
-    HOTPLUG_VIRTIO_PCI_CLASS_REGISTRATION
-);
 
 #[cfg(test)]
 mod tests {

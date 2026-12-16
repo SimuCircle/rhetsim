@@ -11,15 +11,15 @@ use crate::rvv_census;
 use crate::smp::AtomicMonitor;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
-use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::diag::trace as trace_cat;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqLineSource;
-use rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
-use rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_component::rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::diag::trace as trace_cat;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::IrqLineSource;
+use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
+use rhetsim_component::rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -6113,12 +6113,12 @@ mod tests {
 
     #[test]
     fn test_bus_backed_read_write() {
-        use rhetsim_core::mem::MemAttrs;
+        use rhetsim_component::rhetsim_core::mem::MemAttrs;
 
         let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram0", 64 * 1024, 0));
         let mut bus = MemBus::new("sys-bus");
         bus.map(
-            dram.clone() as Arc<dyn rhetsim_core::mem::MemTarget>,
+            dram.clone() as Arc<dyn rhetsim_component::rhetsim_core::mem::MemTarget>,
             0,
             MemAttrs::rw(),
             None,

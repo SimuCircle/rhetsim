@@ -241,12 +241,29 @@ fn document_uses_kvm_backend(document: &ManifestDocument) -> bool {
 /// Shared by the `rhetsim-cli` and `rhetsim` entry points (and available as a
 /// library for other frontends).
 pub fn run_cli() {
-    run_cli_for(cli::Binary::Cli);
+    run_cli_for(cli::Binary::Cli, std::env::args().collect());
 }
 
 /// Run the `rhetsim-test` test/CI frontend with the process arguments.
 pub fn run_test_cli() {
-    run_cli_for(cli::Binary::Test);
+    run_cli_for(cli::Binary::Test, std::env::args().collect());
+}
+
+/// Run the CLI frontend with explicit arguments including argv[0].
+///
+/// Used by fixture/test frontends that register extra component classes
+/// before entering the standard CLI flow.
+#[doc(hidden)]
+pub fn run_cli_with_args(args: Vec<String>) {
+    run_cli_for(cli::Binary::Cli, args);
+}
+
+/// Register an extra component class for this process (fixture/test hook).
+#[doc(hidden)]
+pub fn register_extra_component_class(
+    class: rhetsim_component::ComponentClass,
+) -> Result<(), String> {
+    crate::composition::catalog::register_extra_class(class)
 }
 
 fn raw_args_request_error_json(args: &[String]) -> bool {
@@ -254,10 +271,10 @@ fn raw_args_request_error_json(args: &[String]) -> bool {
         .any(|arg| arg == "--error-json" || arg.starts_with("--error-json="))
 }
 
-fn run_cli_for(binary: cli::Binary) {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+fn run_cli_for(binary: cli::Binary, args: Vec<String>) {
+    let raw_args: Vec<String> = args.iter().skip(1).cloned().collect();
     let error_json = raw_args_request_error_json(&raw_args);
-    if let Err(error) = run_cli_inner(binary) {
+    if let Err(error) = run_cli_inner(binary, &args) {
         if error_json {
             let kind = match error {
                 cli::CliError::Usage(_) => "usage",
@@ -293,18 +310,17 @@ fn run_cli_for(binary: cli::Binary) {
     }
 }
 
-fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
-    let args: Vec<String> = std::env::args().collect();
+fn run_cli_inner(binary: cli::Binary, args: &[String]) -> Result<(), cli::CliError> {
     if args.len() < 2 {
         options_generated::print_usage_for(binary.key());
         return Err(cli::CliError::usage(""));
     }
 
-    let parsed = ParsedArgs::parse_for(binary, &args).map_err(cli::usage_error)?;
+    let parsed = ParsedArgs::parse_for(binary, args).map_err(cli::usage_error)?;
 
     if parsed.flag("--help") || parsed.flag("--help-all") {
         let include_dev = parsed.flag("--help-all") || binary.includes_dev_help_by_default();
-        let topic = help_topic(&args);
+        let topic = help_topic(args);
         if topic.is_some() && args.len() > 3 {
             return Err(cli::usage_error("help accepts at most one topic"));
         }
@@ -328,7 +344,7 @@ fn run_cli_inner(binary: cli::Binary) -> Result<(), cli::CliError> {
         return frontend::list_observability(&parsed);
     }
 
-    let diag = cli::logging::init(&args)?;
+    let diag = cli::logging::init(args)?;
 
     match parsed.positionals().first().map(String::as_str) {
         Some("run") => return frontend::run_command(&parsed, &diag, binary),

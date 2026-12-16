@@ -1,6 +1,6 @@
 //! Small helpers for 32-bit register files with byte-lane access.
 
-use rhetsim_core::mem::MemAccessSize;
+use rhetsim_component::rhetsim_core::mem::MemAccessSize;
 use std::collections::HashMap;
 
 /// Merge an access value into the 32-bit word holding `offset`.

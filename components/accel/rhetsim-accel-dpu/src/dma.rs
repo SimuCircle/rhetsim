@@ -4,8 +4,8 @@
 use crate::msix::queue_msi;
 use crate::regs::*;
 use crate::State;
-use rhetsim_core::checker::{Checker, Violation};
-use rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::checker::{Checker, Violation};
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize, MemTarget};
 use rhetsim_mem_dram::Dram;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};

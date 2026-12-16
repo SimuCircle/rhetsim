@@ -21,9 +21,13 @@ RhetSim 中“组件 = 插件 = IP”。同一个 `ComponentClass` 同时支持�
 | **动态 ABI v1 插件** | 不改模拟器/CLI、独立编译后加载与分发 | C ABI `rh_plugin_entry_v1`；模板 `templates/plugin-timer-rs`、`templates/plugin-timer-c` |
 
 两条路径共用同一份元数据、工厂、生命周期与 conformance harness；动态插件
-额外需要 IP 包描述（`ip.toml`）才能安装进本地 IP 库。组件代码只依赖
-`foundation/` 层的契约（主要是 `rhetsim-component`），不得依赖模拟器核心或
-具体组件；依赖方向见 [`../architecture/layering.md`](../architecture/layering.md)。
+额外需要 IP 包描述（`ip.toml`）才能安装进本地 IP 库。IP class crate 只依赖
+`rhetsim-component` façade 与 allowlist foundation 契约（`rhetsim-pci`、
+`rhetsim-virtio-api`、架构基础 crate 等；详见
+[`../architecture/layering.md`](../architecture/layering.md)），不得直接依赖
+`rhetsim-core`、`linkme` 或兄弟组件；独立模型 crate 通过
+`register_model_provider!` 接入 class crate，而不是反向依赖功能模型。
+`scripts/check-component-deps.sh` 覆盖全部 class/model crate。
 
 ## 2. 快速开始
 

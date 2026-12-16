@@ -5,4 +5,4 @@ edition = "2021"
 
 [dependencies]
 rhetsim-component = { workspace = true }
-rhetsim-core = { workspace = true }
+rhetsim-arm-intc-api = { workspace = true }

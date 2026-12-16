@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
-rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
+rhetsim-virtio-api = { workspace = true }
 rhetsim-disk-image = { path = "../rhetsim-disk-image" }
+
+[dev-dependencies]
+rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }

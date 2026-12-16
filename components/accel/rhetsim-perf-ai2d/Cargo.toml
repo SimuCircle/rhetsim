@@ -4,9 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
+rhetsim-ai2d-model-api = { workspace = true }
 rhetsim-component = { workspace = true }
-rhetsim-accel-ai2d = { path = "../rhetsim-accel-ai2d" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

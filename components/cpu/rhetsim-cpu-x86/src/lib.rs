@@ -38,8 +38,8 @@ pub use manifest::{boot_boots_linux, create as create_unit};
 pub fn x86_class(
 ) -> Result<rhetsim_component::class::ComponentClass, rhetsim_component::class::ComponentError> {
     use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
-    use rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_core::unit::UnitCaps;
+    use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
+    use rhetsim_component::rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
@@ -58,9 +58,9 @@ pub fn x86_class(
 pub fn x86_class(
 ) -> Result<rhetsim_component::class::ComponentClass, rhetsim_component::class::ComponentError> {
     use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
-    use rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_core::error::OmniError;
-    use rhetsim_core::unit::UnitCaps;
+    use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
+    use rhetsim_component::rhetsim_core::error::OmniError;
+    use rhetsim_component::rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)

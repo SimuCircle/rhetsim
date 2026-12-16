@@ -6,7 +6,16 @@ use rhetsim_accel_kpu::{
 use rhetsim_component::prelude::MemAccessSize;
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component_test::{Conformance, TestPlatform, DUT_BASE};
-use rhetsim_perf_kpu::kpu_class;
+
+fn kpu_class() -> rhetsim_component::ComponentClass {
+    // Force the independent model-provider crate into the test link set.
+    let _ = rhetsim_perf_kpu::kpu_model_provider();
+    rhetsim_component::ComponentCatalog::builtin()
+        .expect("built-in catalog")
+        .get("rhetsim-accel-kpu")
+        .map(|class| (**class).clone())
+        .expect("KPU class")
+}
 
 const PROGRAM_OFFSET: u64 = 0x100;
 const PROGRAM_ADDR: u64 = 0x8000_0000 + PROGRAM_OFFSET;
@@ -35,7 +44,6 @@ fn run_program(level: FidelityLevel, platform: &TestPlatform) -> Result<(), Stri
         .map_err(|error| error.to_string())?;
 
     let model = kpu_class()
-        .map_err(|error| error.to_string())?
         .model_for(level)
         .cloned()
         .ok_or_else(|| format!("no model for {}", level.name()))?;
@@ -57,7 +65,7 @@ fn run_program(level: FidelityLevel, platform: &TestPlatform) -> Result<(), Stri
 
 #[test]
 fn kpu_conformance() {
-    Conformance::new(kpu_class().expect("KPU class"))
+    Conformance::new(kpu_class())
         .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
         .case("register_roundtrip", |platform| {
             if MMIO_SIZE == 0 {

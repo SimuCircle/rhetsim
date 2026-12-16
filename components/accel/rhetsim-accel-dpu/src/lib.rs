@@ -18,24 +18,27 @@
 //!   source 5 and echoes the host doorbell value;
 //! - job completions and DMA completions share MSI-X vector 1.
 
-use rhetsim_bus_pci::{PciConfig, PciFunction, MAX_VFS};
-use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::function_reset::FunctionResetSink;
-use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable};
-use rhetsim_core::irq::{IrqLine, IrqSink, MsiDesc, MsiSender};
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
-use rhetsim_core::unit::{RunGate, RunGatePhase};
+use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::function_reset::FunctionResetSink;
+use rhetsim_component::rhetsim_core::iommu::{
+    DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable,
+};
+use rhetsim_component::rhetsim_core::irq::{IrqLine, IrqSink, MsiDesc, MsiSender};
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_component::rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
+use rhetsim_component::rhetsim_core::unit::{RunGate, RunGatePhase};
 use rhetsim_cpu_riscv::{AtomicMonitor, RiscvCpu, RiscvCpuConfig, RiscvIrqLine};
 use rhetsim_fdt::{patch_chosen_bytes, ChosenPatch};
 use rhetsim_intc_clint::{Clint, ClintLine};
 use rhetsim_intc_plic::{Plic, PlicContextLine};
 use rhetsim_io_uart::Uart;
 use rhetsim_mem_dram::Dram;
-use rhetsim_virtio::{BackendStats, VirtioPci};
+use rhetsim_pci::{PciConfig, PciFunction, MAX_VFS};
+use rhetsim_virtio::VirtioPci;
+use rhetsim_virtio_api::BackendStats;
 use rhetsim_virtio_net::{NetBackendKind, NullKicker, RxKicker, VirtioNet};
 use std::ffi::CString;
 use std::fs::File;
@@ -1539,9 +1542,9 @@ fn hart_loop(context: Arc<HartContext>, hart: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_bus_pci::PciHost;
-    use rhetsim_core::irq::MsiDesc;
-    use rhetsim_core::time::{ClockDomain, Timeline};
+    use rhetsim_component::rhetsim_core::irq::MsiDesc;
+    use rhetsim_component::rhetsim_core::time::{ClockDomain, Timeline};
+    use rhetsim_pci::PciHost;
     use std::time::{Duration, Instant};
 
     #[derive(Default)]

@@ -67,6 +67,37 @@ pub fn test_bin() -> PathBuf {
     candidate
 }
 
+/// Build a workspace package's binary target and return its path.
+#[allow(dead_code)]
+pub fn build_workspace_bin(package: &str, bin_stem: &str) -> PathBuf {
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target"));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = Command::new(cargo)
+        .args(["build", "-p", package, "--bin", bin_stem])
+        .current_dir(repo_root())
+        .status()
+        .expect("invoke cargo to build workspace binary");
+    assert!(
+        status.success(),
+        "cargo build -p {package} --bin {bin_stem} failed"
+    );
+    let candidate = target_dir.join("debug").join(bin_stem);
+    assert!(
+        candidate.is_file(),
+        "binary was not produced at {}",
+        candidate.display()
+    );
+    candidate
+}
+
+/// CLI fixture frontend with the hotplug virtio-pci class registered.
+#[allow(dead_code)]
+pub fn hotplug_fixture_cli_bin() -> PathBuf {
+    build_workspace_bin("rhetsim-hotplug-fixture-cli", "rhetsim-hotplug-fixture-cli")
+}
+
 /// Path to the unified `rhetsim` binary (built alongside `rhetsim-cli`).
 #[allow(dead_code)]
 pub fn rhetsim_bin() -> PathBuf {

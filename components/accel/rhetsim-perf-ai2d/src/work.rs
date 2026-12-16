@@ -3,7 +3,7 @@
 //! The device snapshot is the 36-word register window; decoding it and
 //! deriving the tile work never touches guest memory.
 
-pub use rhetsim_accel_ai2d::Ai2dWork;
+pub use rhetsim_ai2d_model_api::Ai2dWork;
 
 /// A decoded tile ready for the delayed-completion device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,9 +18,9 @@ pub struct PreparedJob {
 
 /// Decode a register window and derive its work.
 pub fn prepare(words: &[u32; 36]) -> Result<PreparedJob, &'static str> {
-    let cfg = rhetsim_accel_ai2d::decode(words)?;
+    let cfg = rhetsim_ai2d_model_api::decode(words)?;
     Ok(PreparedJob {
-        work: rhetsim_accel_ai2d::measure(&cfg),
+        work: rhetsim_ai2d_model_api::measure(&cfg),
         cmd_id: cfg.cmd_id,
         intr_mask: cfg.intr_mask,
     })

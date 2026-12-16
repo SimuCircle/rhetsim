@@ -670,7 +670,7 @@ fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manifest, 
         None
     };
     let mut connections: Vec<IrqConnectionDesc> = Vec::new();
-    let mut next_gsi = u32::from(rhetsim_bus_pci::ROOT_PORT_GSI_BASE);
+    let mut next_gsi = u32::from(rhetsim_pci::ROOT_PORT_GSI_BASE);
     for (index, path) in disks.iter().enumerate() {
         add_x86_pci_unit(
             &mut manifest,

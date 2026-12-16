@@ -14,11 +14,11 @@ mod device;
 
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
 
-use rhetsim_core::diag::trace;
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::diag::trace;
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 

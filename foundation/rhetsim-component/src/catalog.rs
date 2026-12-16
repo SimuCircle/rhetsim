@@ -1,6 +1,8 @@
 //! Built-in component catalog and self-registration.
 
-use crate::class::{ComponentCategory, ComponentClass, ComponentError};
+use crate::class::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentFactory, ModelDesc,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -10,6 +12,21 @@ pub type ClassFactory = fn() -> Result<ComponentClass, ComponentError>;
 /// Distributed slice populated by `register_component!`.
 #[linkme::distributed_slice]
 pub static COMPONENT_CLASSES: [ClassFactory] = [..];
+
+/// One model contribution from an independent model crate.
+pub struct ModelProvider {
+    /// Canonical component kind this model plugs into.
+    pub kind: &'static str,
+    /// Model descriptors paired with their factories.
+    pub entries: Vec<(ModelDesc, ComponentFactory)>,
+}
+
+/// A function that constructs one model provider registration.
+pub type ModelProviderFactory = fn() -> Result<ModelProvider, ComponentError>;
+
+/// Distributed slice populated by `register_model_provider!`.
+#[linkme::distributed_slice]
+pub static MODEL_PROVIDERS: [ModelProviderFactory] = [..];
 
 /// Immutable catalog of component classes, keyed by canonical kind.
 #[derive(Default)]
@@ -23,11 +40,43 @@ impl ComponentCatalog {
         Self::default()
     }
 
-    /// Build the catalog from all linked component registrations.
+    /// Build the catalog from all linked component and model-provider
+    /// registrations.
     pub fn builtin() -> Result<Self, ComponentError> {
-        let mut catalog = Self::new();
+        let mut classes: BTreeMap<String, ComponentClass> = BTreeMap::new();
         for factory in COMPONENT_CLASSES.iter() {
-            catalog.insert(factory()?)?;
+            let class = factory()?;
+            if classes.contains_key(&class.kind) {
+                return Err(ComponentError::DuplicateKind(class.kind));
+            }
+            classes.insert(class.kind.clone(), class);
+        }
+        for factory in MODEL_PROVIDERS.iter() {
+            let provider = factory()?;
+            let class =
+                classes
+                    .get_mut(provider.kind)
+                    .ok_or_else(|| ComponentError::InvalidClass {
+                        kind: provider.kind.to_string(),
+                        message: "model provider references an unknown component kind".to_string(),
+                    })?;
+            for (model, model_factory) in provider.entries {
+                class
+                    .add_model_provider(model, model_factory)
+                    .map_err(|error| match error {
+                        ComponentError::InvalidClass { message, .. } => {
+                            ComponentError::InvalidClass {
+                                kind: provider.kind.to_string(),
+                                message,
+                            }
+                        }
+                        other => other,
+                    })?;
+            }
+        }
+        let mut catalog = Self::new();
+        for (_, class) in classes {
+            catalog.insert(class)?;
         }
         Ok(catalog)
     }

@@ -6,12 +6,12 @@ use crate::frontend::sysreg::{
     SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
 };
 use crate::frontend::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
-use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::MemAccessSize;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_intc_gicv3::Gicv3;
+use rhetsim_arm_intc_api::ArmGic;
+use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::MemAccessSize;
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
 enum MemBackend {
@@ -33,7 +33,7 @@ pub struct ArmCpu {
     mem_base: u64,
     insn_count: u64,
     backend: MemBackend,
-    gic: Option<Arc<Gicv3>>,
+    gic: Option<Arc<dyn ArmGic>>,
     cpu_id: usize,
     jit: Option<ArmJitEngine>,
 }
@@ -93,7 +93,7 @@ impl ArmCpu {
         }
     }
 
-    pub fn attach_gic(&mut self, gic: Arc<Gicv3>, cpu_id: usize) {
+    pub fn attach_gic(&mut self, gic: Arc<dyn ArmGic>, cpu_id: usize) {
         self.gic = Some(gic);
         self.cpu_id = cpu_id;
     }

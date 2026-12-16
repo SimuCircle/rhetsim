@@ -5,13 +5,13 @@
 //! [`GuestMem`]. Completions assert a level-triggered interrupt line until the
 //! guest acknowledges them through `InterruptACK`.
 
-use crate::pci::VirtioBackend;
 use crate::virtqueue;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -20,9 +20,6 @@ const VERSION: u32 = 2;
 const VENDOR_ID: u32 = 0;
 const CONFIG_SPACE: u64 = 0x100;
 const DEFAULT_QUEUE_SIZE: u16 = 128;
-
-/// Standard virtio-mmio window size.
-pub const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 
 struct Queue {
     num_max: u16,
@@ -592,8 +589,9 @@ impl MemTarget for VirtioMmio {
 mod tests {
     use super::*;
     use crate::pci::VirtioDesc;
-    use rhetsim_core::irq::IrqSink;
-    use rhetsim_core::mem::MemTarget;
+    use rhetsim_component::rhetsim_core::irq::IrqSink;
+    use rhetsim_component::rhetsim_core::mem::MemTarget;
+    use rhetsim_virtio_api::VIRTIO_MMIO_SIZE;
     use std::sync::atomic::AtomicUsize;
 
     struct TestMem {

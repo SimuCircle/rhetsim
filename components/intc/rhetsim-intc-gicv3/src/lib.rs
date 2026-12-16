@@ -6,8 +6,8 @@ pub mod gicv3;
 
 pub use gicv3::Gicv3;
 
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::unit::UnitCaps;
 
 /// Component class metadata and factory for the GICv3.
 pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {

@@ -7,10 +7,10 @@
 //! vendor PHY window at `0x9158_5000` is folded into the same bus target so
 //! the Kendryte driver's `ioremap(0x91585000, 0x400)` finds a writable block.
 
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
 use std::sync::{Mutex, OnceLock};
 
@@ -317,7 +317,7 @@ impl State {
         let transfer_mode = u16_at(&self.regs, 0x0C);
         // The block-size register also carries the SDMA boundary in bits
         // 12-14; only bits 0-11 are the transfer block size.
-        let block_size = (block_size & 0x0FFF) as usize;
+        let block_size = block_size & 0x0FFF;
         let block_size = if block_size == 0 {
             SECTOR_SIZE
         } else {
@@ -373,7 +373,7 @@ impl State {
                     .as_ref()
                     .map(|disk| disk.sector_count())
                     .unwrap_or(1024 * 1024);
-                let c_size = (((sectors + 1023) / 1024).saturating_sub(1)).min(0x3F_FFFF);
+                let c_size = sectors.div_ceil(1024).saturating_sub(1).min(0x3F_FFFF);
                 response_long = Some(csd_words(c_size as u32));
             }
             10 => response_long = Some(cid_words()),
@@ -667,7 +667,7 @@ pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
                         ctx.manifest_dir.join(path)
                     };
                     let data = std::fs::read(&resolved).map_err(|error| {
-                        rhetsim_core::error::OmniError::InvalidConfig(format!(
+                        rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
                             "read SD card image '{}': {error}",
                             resolved.display()
                         ))

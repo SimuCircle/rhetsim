@@ -4,9 +4,9 @@ use rhetsim_component::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ModelDesc, ModelGuarantees,
 };
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub struct Sram {

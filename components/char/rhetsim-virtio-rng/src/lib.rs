@@ -4,11 +4,11 @@
 //! the configured host entropy source (by default `/dev/urandom`).
 
 use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_virtio::host::{find_virtio_pci_host, VirtioPciAttach};
-use rhetsim_virtio::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
+use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::fs::File;
 use std::io::Read;
 
@@ -269,7 +269,7 @@ impl Unit for VirtioRngPciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
                 "virtio-rng '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))

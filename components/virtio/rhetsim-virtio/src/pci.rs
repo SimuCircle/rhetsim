@@ -5,11 +5,15 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
-use rhetsim_bus_pci::{PciConfig, PciFunction, PciHost};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
-use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
+use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_pci::{PciConfig, PciFunction, PciHost};
+pub use rhetsim_virtio_api::{
+    BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VIRTIO_F_VERSION_1,
+    VIRTIO_NET_F_MAC,
+};
 use std::sync::{Arc, Mutex};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1af4;
@@ -24,64 +28,8 @@ const MSIX_TABLE_OFFSET: u64 = 0x3000;
 const MSIX_PBA_OFFSET: u64 = 0x3800;
 const MSIX_TABLE_ENTRIES: usize = 4;
 
-pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
-pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
-
 const VIRTIO_MSI_NO_VECTOR: u16 = 0xffff;
 const QUEUE_SIZE: u16 = 128;
-
-#[derive(Clone, Copy)]
-pub struct VirtioDesc {
-    pub addr: u64,
-    pub len: u32,
-    pub flags: u16,
-}
-
-/// Backend counters for benchmarks and evidence harnesses.
-///
-/// Transports never consume these; a device that wants to expose statistics
-/// overrides [`VirtioBackend::stats`] and reports the counters of successful
-/// data-plane operations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BackendStats {
-    pub frames_tx: u64,
-    pub bytes_tx: u64,
-    pub frames_rx: u64,
-    pub bytes_rx: u64,
-}
-
-pub trait VirtioBackend: Send {
-    fn device_type(&self) -> u16;
-    fn class_code(&self) -> u32;
-    fn features(&self) -> u64;
-    fn num_queues(&self) -> u16;
-    fn config_read(&self, offset: u64) -> u8;
-    fn handles_queue(&self, _queue: u16) -> bool {
-        true
-    }
-
-    /// Queue that receives host-side packets, if this device has one.
-    fn rx_queue(&self) -> Option<u16> {
-        None
-    }
-    /// Process one available descriptor chain.
-    ///
-    /// `Some(len)` consumes the chain and reports the number of bytes written
-    /// to the used ring; `None` leaves it available (for example an RX queue
-    /// with no packet ready).
-    fn handle(
-        &mut self,
-        queue: u16,
-        chain: &[VirtioDesc],
-        mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>>;
-    fn reset(&mut self);
-
-    /// Optional data-plane counters (benchmarks and evidence harnesses).
-    fn stats(&self) -> Option<BackendStats> {
-        None
-    }
-}
 
 struct Queue {
     size: u16,
@@ -654,8 +602,7 @@ impl MsiSender for NullMsiSender {
 /// The component class supplies the backend; `Unit::realize` resolves the
 /// host bridge handle, guest memory bus and INTx line from the generic
 /// `RealizeCtx`, allocates the next BDF and attaches the function.
-type LazyVirtioBackend =
-    Box<dyn FnOnce(Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> + Send>;
+type LazyVirtioBackend = VirtioBackendFactory;
 
 pub struct VirtioPciUnit {
     id: UnitId,
@@ -700,6 +647,23 @@ impl VirtioPciUnit {
             host_id: host_id.into(),
             backend: Mutex::new(None),
             lazy_backend: Mutex::new(Some(Box::new(factory))),
+            iommu: None,
+        }
+    }
+
+    /// Create a lazy-backend unit from an already boxed factory.
+    pub fn new_lazy_boxed(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        factory: VirtioBackendFactory,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(None),
+            lazy_backend: Mutex::new(Some(factory)),
             iommu: None,
         }
     }
@@ -812,8 +776,8 @@ impl Unit for VirtioPciUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_bus_pci::PciHost;
-    use rhetsim_core::error::OmniError;
+    use rhetsim_component::rhetsim_core::error::OmniError;
+    use rhetsim_pci::PciHost;
     use std::sync::Mutex;
 
     struct TestMem {

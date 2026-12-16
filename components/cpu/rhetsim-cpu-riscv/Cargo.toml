@@ -6,10 +6,10 @@ edition = "2021"
 [dependencies]
 goblin = { workspace = true }
 rhetsim-component = { workspace = true }
-rhetsim-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rhetsim-cpu-profile = { workspace = true }
+rhetsim-riscv-isa = { workspace = true }
 rhetsim-tcg = { workspace = true }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"

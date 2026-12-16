@@ -5,11 +5,10 @@ edition = "2021"
 
 [dependencies]
 rhetsim-component = { workspace = true }
-rhetsim-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rhetsim-tcg = { workspace = true }
-rhetsim-intc-gicv3 = { path = "../../intc/rhetsim-intc-gicv3" }
+rhetsim-arm-intc-api = { workspace = true }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 

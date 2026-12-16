@@ -11,44 +11,26 @@
 //! enable path, and unsupported configurations report `intr_num = 2`
 //! instead of hanging.
 
-pub mod job;
-pub mod metrics;
-pub mod work;
+pub mod class;
 
-pub use job::{decode, execute, Config, Outcome};
-pub use work::{measure, Ai2dWork};
+pub use class::ai2d_class;
+pub use rhetsim_ai2d_model_api::{decode, execute, measure};
+pub use rhetsim_ai2d_model_api::{
+    job, metrics, work, Ai2dConfig, Ai2dWork, Config, Outcome, INTR_EXCEPTION, INTR_OK,
+    INTR_TIMEOUT, KIND, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
+    REG_STOP_BUSY, REG_WCD,
+};
 
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::diag::trace;
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
-use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::diag::trace;
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
+use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
-
-/// MMIO window size.
-pub const MMIO_SIZE: u64 = 0x400;
-
-/// Last 32-bit word of the `calc_enable` group; bit 31 triggers the job.
-pub const REG_CALC_ENABLE_WORD: u64 = 0x8C;
-/// Interrupt number (u16): 0 ok, 1 timeout, 2 write exception.
-pub const REG_INTR_NUM: u64 = 0x90;
-/// Interrupt clear: bit 0 write-one-to-clear.
-pub const REG_INTR_CLEAR: u64 = 0xA0;
-/// Busy/stop control.
-pub const REG_STOP_BUSY: u64 = 0xB0;
-/// Watchdog configuration.
-pub const REG_WCD: u64 = 0xC0;
-
-/// Interrupt status: job completed normally.
-pub const INTR_OK: u16 = 0;
-/// Interrupt status: watchdog timeout.
-pub const INTR_TIMEOUT: u16 = 1;
-/// Interrupt status: write exception.
-pub const INTR_EXCEPTION: u16 = 2;
 
 #[derive(Debug, Clone)]
 struct Ai2dState {
@@ -490,3 +472,5 @@ mod tests {
         assert_eq!(ai2d.read(0x01, MemAccessSize::U8).expect("byte"), 0x56);
     }
 }
+
+rhetsim_component::register_component!(class::ai2d_class, AI2D_CLASS_REGISTRATION);

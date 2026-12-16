@@ -8,7 +8,6 @@
 use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
-use rhetsim_bus_pci::{PciEcamTarget, PciHost, PciMmioTarget};
 use rhetsim_component::{
     Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
     ScopeId,
@@ -26,6 +25,7 @@ use rhetsim_hotplug::{
     SlotRequest, SlotSubmit, SlotTemplateSpec,
 };
 use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
+use rhetsim_pci::{PciEcamTarget, PciHost, PciMmioTarget};
 use rhetsim_realizer::{Platform, Realizer};
 use rhetsim_runtime::{FreeRunningScope, Scheduler};
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,13 +84,9 @@ impl BuiltPlatform {
                     continue;
                 };
                 let action = match request.action {
-                    rhetsim_bus_pci::GuestSlotAction::PowerOn => {
-                        rhetsim_hotplug::SlotAction::PowerOn
-                    }
-                    rhetsim_bus_pci::GuestSlotAction::PowerOff => {
-                        rhetsim_hotplug::SlotAction::PowerOff
-                    }
-                    rhetsim_bus_pci::GuestSlotAction::Attention { asserted } => {
+                    rhetsim_pci::GuestSlotAction::PowerOn => rhetsim_hotplug::SlotAction::PowerOn,
+                    rhetsim_pci::GuestSlotAction::PowerOff => rhetsim_hotplug::SlotAction::PowerOff,
+                    rhetsim_pci::GuestSlotAction::Attention { asserted } => {
                         rhetsim_hotplug::SlotAction::Attention { asserted }
                     }
                 };

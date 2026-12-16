@@ -39,6 +39,7 @@ rhetsim-perf-ai2d = { path = "../components/accel/rhetsim-perf-ai2d" }
 rhetsim-virtio = { path = "../components/virtio/rhetsim-virtio" }
 rhetsim-virtio-net = { path = "../components/net/rhetsim-virtio-net" }
 rhetsim-virtio-console = { path = "../components/char/rhetsim-virtio-console" }
+rhetsim-pci = { workspace = true }
 rhetsim-bus-pci = { path = "../components/bus/rhetsim-bus-pci" }
 rhetsim-misc-composite-npu = { path = "../components/misc/rhetsim-misc-composite-npu" }
 rhetsim-plugin-timer-fixture = { path = "fixtures/plugin-timer" }

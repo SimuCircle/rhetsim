@@ -15,24 +15,26 @@
 //! outputs, so they run unchanged against this device.
 
 use crate::analyze::{replay_job, AnalyzeError};
-use crate::class::KPU_METRICS;
 use crate::timing::KpuTiming;
 use crate::work::{KpuInstructionCounts, KpuWork};
-use rhetsim_accel_kpu::{
+use rhetsim_component::rhetsim_core::backend::timing::{TimingKind, TimingModel};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::metrics::{
+    sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
+};
+use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::Clock;
+use rhetsim_kpu_model_api::KPU_METRICS;
+use rhetsim_kpu_model_api::{
     CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
     REG_END_PC, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT,
     WORK_ERROR, WORK_IDLE, WORK_RUNNING,
 };
-use rhetsim_component::Clock;
-use rhetsim_core::backend::timing::{TimingKind, TimingModel};
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
-use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -846,11 +848,11 @@ impl MemTarget for KpuPerf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_accel_kpu::isa;
-    use rhetsim_accel_kpu::STATUS_INTR;
-    use rhetsim_core::error::OmniResult;
-    use rhetsim_core::irq::IrqSink;
-    use rhetsim_core::mem::{MemAttrs, MemTarget};
+    use rhetsim_component::rhetsim_core::error::OmniResult;
+    use rhetsim_component::rhetsim_core::irq::IrqSink;
+    use rhetsim_component::rhetsim_core::mem::{MemAttrs, MemTarget};
+    use rhetsim_kpu_model_api::isa;
+    use rhetsim_kpu_model_api::STATUS_INTR;
     use std::sync::atomic::AtomicU32;
 
     struct Ram {
@@ -1163,7 +1165,7 @@ mod tests {
 
     #[test]
     fn reset_clears_jobs_and_lowers_the_line() {
-        use rhetsim_core::unit::Unit;
+        use rhetsim_component::rhetsim_core::unit::Unit;
         let clock = Arc::new(AtomicU64::new(0));
         let mut bus = MemBus::new("kpu-perf-reset");
         let ddr = Arc::new(Ram::new(0x1_0000));

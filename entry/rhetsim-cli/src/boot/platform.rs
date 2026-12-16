@@ -944,14 +944,14 @@ fn primary_irq_sink(
 
 fn find_pci_host(
     root: &rhetsim_realizer::DomainRuntime,
-) -> Option<Arc<Mutex<rhetsim_bus_pci::PciHost>>> {
+) -> Option<Arc<Mutex<rhetsim_pci::PciHost>>> {
     for id in root.units.all_ids() {
         let unit = root.units.get(&id)?;
         let guard = unit.lock().ok()?;
         let Some(handle) = guard.shared_handle() else {
             continue;
         };
-        if let Ok(host) = handle.downcast::<Mutex<rhetsim_bus_pci::PciHost>>() {
+        if let Ok(host) = handle.downcast::<Mutex<rhetsim_pci::PciHost>>() {
             return Some(host);
         }
     }
@@ -1163,7 +1163,7 @@ fn attach_boot(
             let irq_base = crate::PCI_INTX_IRQ_BASE;
             let lines = crate::PCI_INTX_LINES_PER_PORT;
             host_guard.set_root_port_irq_handler(Box::new(move |gsi: u8, level: bool| {
-                let port = u32::from(gsi.saturating_sub(rhetsim_bus_pci::ROOT_PORT_GSI_BASE));
+                let port = u32::from(gsi.saturating_sub(rhetsim_pci::ROOT_PORT_GSI_BASE));
                 let irq = irq_base + port * lines + 1;
                 let _ = if level {
                     sink.raise(irq)

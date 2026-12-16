@@ -1,6 +1,6 @@
 //! Metric contract shared by the functional and performance AI2D models.
 
-use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
+use rhetsim_component::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
 
 pub const AI2D_METRICS: &[MetricDesc] = &[
     MetricDesc {

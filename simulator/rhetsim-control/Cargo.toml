@@ -12,7 +12,7 @@ rhetsim-realizer = { workspace = true }
 rhetsim-runtime = { workspace = true }
 rhetsim-ip = { workspace = true }
 rhetsim-hotplug = { workspace = true }
-rhetsim-bus-pci = { path = "../../components/bus/rhetsim-bus-pci" }
+rhetsim-pci = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

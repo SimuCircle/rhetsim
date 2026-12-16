@@ -17,13 +17,13 @@
 use rhetsim_accel_dpu::{
     RiscvSocDevice, RiscvSocOptions, VfNetConfig, DMA_INNER_BASE, DMA_OP_COPY_H2D,
 };
-use rhetsim_bus_pci::PciFunction;
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::checker::Violation;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::IommuPerms;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
+use rhetsim_pci::PciFunction;
 use rhetsim_virtio_net::{NetBackendKind, NetTiming, NullKicker};
 use std::fmt::Write as _;
 use std::path::PathBuf;

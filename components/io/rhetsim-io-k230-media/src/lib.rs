@@ -17,8 +17,8 @@ pub use dsi::K230Dsi;
 pub use isp::{K230Isp, K230IspUnit};
 pub use vse::{K230Vse, K230VseUnit};
 
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::unit::UnitCaps;
 use std::sync::Arc;
 pub fn register() {}
 

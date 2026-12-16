@@ -17,76 +17,36 @@
 //! model exposes plain MMIO at `0x8040_0000` with the register file starting
 //! at `0xF0`.
 
-pub mod isa;
+pub mod class;
+pub use rhetsim_kpu_model_api::isa;
 pub mod vm;
 
+pub use class::kpu_class;
+pub use rhetsim_kpu_model_api::{
+    KpuConfig, CTRL_CPU_INTR_CLEAR, CTRL_DEBUG_MODE, CTRL_ENABLE, KIND, KPU_METRICS,
+    L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_AI2D_PC, REG_BREAKPOINT_PC, REG_CLK_GATE,
+    REG_CTRL, REG_END_PC, REG_ICACHE_CFG, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_INTR,
+    STATUS_RESET_SHIFT, STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE, WORK_PENDING, WORK_RUNNING,
+};
+
 use crate::vm::{Stop, Vm, L2_BANKS, L2_BANK_SIZE};
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::diag::trace;
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
-use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::diag::trace;
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::metrics::{
+    MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
+};
+use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
-/// MMIO window: KPU configuration + FFT window (the AI2D has its own target).
-pub const MMIO_SIZE: u64 = 0xC00;
-
-/// Vector instruction cache configuration (unused by the demo runtime).
-pub const REG_ICACHE_CFG: u64 = 0x0F0;
-/// Program start PC (u32).
-pub const REG_START_PC: u64 = 0x100;
-/// Program end PC (u32).
-pub const REG_END_PC: u64 = 0x104;
-/// Breakpoint PC (u32).
-pub const REG_BREAKPOINT_PC: u64 = 0x108;
-/// Control register: value bits [31:0], write mask bits [63:32].
-pub const REG_CTRL: u64 = 0x128;
-/// Status word 0; word 1 holds the per-unit status.
-pub const REG_STATUS: u64 = 0x130;
-/// AI2D PC handshake (written by the GNNE when it drives AI2D).
-pub const REG_AI2D_PC: u64 = 0x180;
-/// Watchdog timeout in microseconds.
-pub const REG_TIME_OUT: u64 = 0x190;
-/// Clock-gate switch.
-pub const REG_CLK_GATE: u64 = 0x200;
-
-/// Enable the KPU.
-pub const CTRL_ENABLE: u32 = 1 << 0;
-/// Clear the CPU interrupt.
-pub const CTRL_CPU_INTR_CLEAR: u32 = 1 << 2;
-/// Enter debug mode.
-pub const CTRL_DEBUG_MODE: u32 = 1 << 3;
-
-/// CPU-visible KPU L2 window.  The nncase runtime maps 512 bytes at this
-/// physical address and writes the tensor address table there; the program
-/// reads the same bytes from internal L2 bank 0 with `LW rd, x0, offset`.
-pub const L2_WINDOW_BASE: u64 = 0x8000_0000;
-/// Size of the tensor address table window.
-pub const L2_WINDOW_LEN: usize = 512;
 /// Instruction budget used when the timeout register is zero.
 const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
 /// Hard cap on the per-job instruction budget.
 const MAX_STEP_BUDGET: u64 = 200_000_000;
-
-/// `kpu_work_status` field shift in status word 0.
-pub const STATUS_WORK_SHIFT: u32 = 14;
-/// `reset_status` field shift in status word 0.
-pub const STATUS_RESET_SHIFT: u32 = 24;
-/// CPU interrupt status bit.
-pub const STATUS_INTR: u64 = 1 << 31;
-
-/// Work status: idle.
-pub const WORK_IDLE: u64 = 0;
-/// Work status: running.
-pub const WORK_RUNNING: u64 = 1;
-/// Work status: pending.
-pub const WORK_PENDING: u64 = 2;
-/// Work status: error.
-pub const WORK_ERROR: u64 = 3;
 
 #[derive(Debug, Clone)]
 struct KpuState {
@@ -622,3 +582,5 @@ mod tests {
         assert_eq!(status & STATUS_INTR, 0);
     }
 }
+
+rhetsim_component::register_component!(class::kpu_class, KPU_CLASS_REGISTRATION);

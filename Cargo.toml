@@ -11,6 +11,10 @@ members = [
     "tests/fixtures/conformance",
     "entry/rhetsim-builtin",
     "foundation/rhetsim-fdt",
+    "foundation/rhetsim-arm-intc-api",
+    "foundation/rhetsim-riscv-isa",
+    "foundation/rhetsim-pci",
+    "foundation/rhetsim-virtio-api",
     "foundation/rhetsim-cpu-profile",
     "simulator/rhetsim-manifest",
     "simulator/rhetsim-realizer",
@@ -21,12 +25,16 @@ members = [
     "simulator/rhetsim-qemu-adapter",
     "simulator/rhetsim-ip",
     "simulator/rhetsim-hotplug",
+    "components/accel/rhetsim-ai2d-model-api",
+    "components/accel/rhetsim-kpu-model-api",
     "components/accel/rhetsim-perf-kpu",
     "components/accel/rhetsim-perf-ai2d",
     "components/cpu/rhetsim-cpu-arm",
     "components/cpu/rhetsim-cpu-riscv",
     "components/cpu/rhetsim-cpu-x86",
     "tests/fixtures/mock_cpu",
+    "tests/fixtures/hotplug-virtio-pci",
+    "tests/fixtures/hotplug-fixture-cli",
     "tests/fixtures/plugin-timer",
     "components/intc/rhetsim-intc-gicv3",
     "components/intc/rhetsim-intc-plic",
@@ -42,7 +50,6 @@ members = [
     "components/misc/rhetsim-misc-k230",
     "components/misc/rhetsim-misc-composite-npu",
     "components/misc/rhetsim-misc-hotplug-endpoint",
-    "components/misc/rhetsim-misc-hotplug-virtio-pci",
     "components/bus/rhetsim-bus-pci",
     "components/virtio/rhetsim-virtio",
     "components/net/rhetsim-virtio-net",
@@ -72,6 +79,10 @@ rhetsim-component-macros = { path = "foundation/rhetsim-component-macros" }
 rhetsim-component-test = { path = "tests/fixtures/conformance" }
 rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
+rhetsim-arm-intc-api = { path = "foundation/rhetsim-arm-intc-api" }
+rhetsim-riscv-isa = { path = "foundation/rhetsim-riscv-isa" }
+rhetsim-pci      = { path = "foundation/rhetsim-pci" }
+rhetsim-virtio-api = { path = "foundation/rhetsim-virtio-api" }
 rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
 rhetsim-realizer = { path = "simulator/rhetsim-realizer" }
@@ -89,6 +100,8 @@ rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
 rhetsim-dtb      = { path = "simulator/rhetsim-dtb" }
 rhetsim-runtime  = { path = "simulator/rhetsim-runtime" }
 rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
+rhetsim-ai2d-model-api = { path = "components/accel/rhetsim-ai2d-model-api" }
+rhetsim-kpu-model-api = { path = "components/accel/rhetsim-kpu-model-api" }
 rhetsim-perf-kpu = { path = "components/accel/rhetsim-perf-kpu" }
 rhetsim-perf-ai2d = { path = "components/accel/rhetsim-perf-ai2d" }
 serde            = { version = "1", features = ["derive"] }

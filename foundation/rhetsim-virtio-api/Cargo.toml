@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-virtio-api"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+linkme = { workspace = true }
+rhetsim-core = { workspace = true }
+rhetsim-pci = { workspace = true }

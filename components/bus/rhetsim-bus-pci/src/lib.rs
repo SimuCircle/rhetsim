@@ -17,18 +17,16 @@ pub use class::{
     pci_host_class, PciHostConfig, PciHostUnit, DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE,
     DEFAULT_MMIO_BASE, DEFAULT_MMIO_SIZE,
 };
-pub mod legacy;
-
-pub use legacy::{
+pub use rhetsim_pci::{
     GuestSlotAction, GuestSlotRequest, IrqSinkMsiSender, PciConfig, PciEcamTarget, PciFunction,
     PciHost, PciMmioTarget, PciSlotState, ECAM_BASE, ECAM_BUSES, ECAM_SIZE, MAX_ROOT_PORTS,
     MAX_VFS, ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE,
 };
 
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 const CONFIG_SPACE_SIZE: usize = 256;

@@ -397,6 +397,50 @@ impl ComponentClass {
         self.model_for(level).map(|model| model.name.as_str())
     }
 
+    /// Add a model supplied by a model-provider crate.
+    ///
+    /// Model crates stay independent of the IP class crate and contribute
+    /// their model descriptor and factory through this contract. Duplicate
+    /// fidelities and factory-shape mismatches are rejected.
+    pub fn add_model_provider(
+        &mut self,
+        model: ModelDesc,
+        factory: ComponentFactory,
+    ) -> Result<(), ComponentError> {
+        let fidelity = model.fidelity;
+        if self
+            .models
+            .iter()
+            .any(|existing| existing.fidelity == fidelity)
+        {
+            return Err(ComponentError::InvalidClass {
+                kind: self.kind.clone(),
+                message: format!("duplicate model for fidelity '{}'", fidelity.name()),
+            });
+        }
+        let default_is_unit = matches!(&self.factory, ComponentFactory::Unit(_));
+        let is_unit = matches!(&factory, ComponentFactory::Unit(_));
+        if is_unit != default_is_unit {
+            return Err(ComponentError::InvalidClass {
+                kind: self.kind.clone(),
+                message: format!(
+                    "model factory for '{}' has a different shape than the default factory",
+                    fidelity.name()
+                ),
+            });
+        }
+        self.models.push(model);
+        self.models
+            .sort_by_key(|entry| fidelity_rank(entry.fidelity));
+        if !self.fidelities.contains(&fidelity) {
+            self.fidelities.push(fidelity);
+            self.fidelities.sort_by_key(|level| fidelity_rank(*level));
+        }
+        self.model_factories.insert(fidelity, factory);
+        validate_model_class(self)?;
+        Ok(())
+    }
+
     /// Plain-data descriptor for tooling and documentation.
     pub fn descriptor(&self) -> ComponentDescriptor {
         ComponentDescriptor {
@@ -429,6 +473,79 @@ pub struct Component {
     pub singleton: bool,
     /// Resolved execution binding.
     pub execution: ResolvedExecution,
+}
+
+fn fidelity_rank(level: FidelityLevel) -> u8 {
+    match level {
+        FidelityLevel::Functional => 0,
+        FidelityLevel::Analytical => 1,
+        FidelityLevel::Loose => 2,
+        FidelityLevel::Approximate => 3,
+        FidelityLevel::CycleAccurate => 4,
+    }
+}
+
+fn validate_model_class(class: &ComponentClass) -> Result<(), ComponentError> {
+    let mut model_levels: Vec<FidelityLevel> = Vec::new();
+    for model in &class.models {
+        if !class.fidelities.contains(&model.fidelity) {
+            return Err(ComponentError::InvalidClass {
+                kind: class.kind.clone(),
+                message: format!(
+                    "model '{}' uses undeclared fidelity '{}'",
+                    model.name,
+                    model.fidelity.name()
+                ),
+            });
+        }
+        if model_levels.contains(&model.fidelity) {
+            return Err(ComponentError::InvalidClass {
+                kind: class.kind.clone(),
+                message: format!("duplicate model for fidelity '{}'", model.fidelity.name()),
+            });
+        }
+        model_levels.push(model.fidelity);
+    }
+    if !class.models.is_empty() {
+        for level in &class.fidelities {
+            if !model_levels.contains(level) {
+                return Err(ComponentError::InvalidClass {
+                    kind: class.kind.clone(),
+                    message: format!("models do not cover declared fidelity '{}'", level.name()),
+                });
+            }
+        }
+    }
+    let mut invariant_metrics: BTreeMap<
+        &'static str,
+        (
+            rhetsim_core::metrics::MetricUnit,
+            rhetsim_core::metrics::MetricKind,
+        ),
+    > = BTreeMap::new();
+    for model in &class.models {
+        for metric in &model.metrics {
+            if !metric.invariant {
+                continue;
+            }
+            match invariant_metrics.get(metric.name) {
+                Some(&(unit, kind)) if unit == metric.unit && kind == metric.kind => {}
+                Some(_) => {
+                    return Err(ComponentError::InvalidClass {
+                        kind: class.kind.clone(),
+                        message: format!(
+                            "invariant metric '{}' has conflicting definitions across models",
+                            metric.name
+                        ),
+                    });
+                }
+                None => {
+                    invariant_metrics.insert(metric.name, (metric.unit, metric.kind));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Builder for [`ComponentClass`].

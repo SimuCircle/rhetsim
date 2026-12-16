@@ -4,9 +4,9 @@
 //! `DATA_OUTPUT` and reads the pin state back from `DATA_INPUT`.  Outputs
 //! reflect their programmed level; inputs read 0.
 
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 const DATA_OUTPUT: u64 = 0x00;

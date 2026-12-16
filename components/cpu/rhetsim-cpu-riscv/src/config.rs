@@ -1,7 +1,7 @@
 //! Typed configuration for the RISC-V CPU component.
 
 use crate::{RiscvCpu, RiscvCpuType};
-use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use std::sync::Arc;
 
 /// Default memory base when a CPU unit omits `mem_base`.
@@ -98,7 +98,7 @@ impl RiscvCpuConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::unit::Unit;
+    use rhetsim_component::rhetsim_core::unit::Unit;
 
     #[test]
     fn reset_restores_boot_state_without_touching_other_instances() {

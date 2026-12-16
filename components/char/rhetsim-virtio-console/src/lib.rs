@@ -6,11 +6,11 @@
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
 use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::mem::GuestMem;
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_virtio::host::{find_virtio_pci_host, VirtioPciAttach};
-use rhetsim_virtio::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use rhetsim_component::rhetsim_core::error::OmniResult;
+use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
+use rhetsim_virtio_api::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -257,7 +257,7 @@ impl VirtioBackend for VirtioConsole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::error::OmniError;
+    use rhetsim_component::rhetsim_core::error::OmniError;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -457,7 +457,7 @@ impl Unit for VirtioConsolePciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
                 "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))

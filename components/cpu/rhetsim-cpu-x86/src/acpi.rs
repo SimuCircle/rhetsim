@@ -8,8 +8,8 @@
 //! enable the ACPI interpreter.
 
 use crate::KvmCpu;
-use rhetsim_bus_pci::{ECAM_BASE, ECAM_BUSES};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_pci::{ECAM_BASE, ECAM_BUSES};
 
 /// RSDP location (inside the reserved 0xa0000-0xfffff window).
 pub const RSDP_ADDR: u64 = 0x000e_0000;

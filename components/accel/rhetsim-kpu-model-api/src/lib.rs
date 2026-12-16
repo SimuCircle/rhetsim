@@ -1,23 +1,67 @@
-//! Component class and model family for the K230 KPU.
+//! Model API shared by the functional and performance K230 KPU models.
 //!
-//! Both the functional golden model and the count-only performance model
-//! implement the same MMIO/IRQ contract under one manifest kind. The class
-//! selects the implementation by resolved fidelity, so switching models never
-//! changes the manifest beyond `fidelity`.
+//! The GNNE ISA table, shared configuration state, register contract,
+//! metric descriptors and typed component configuration are model semantics
+//! shared by every KPU implementation. Model crates depend on this API (and
+//! foundation) without depending on the functional class crate.
 
-use crate::timing::KpuTiming;
-use crate::KpuPerf;
-use rhetsim_accel_kpu::Kpu;
-use rhetsim_component::class::{
-    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
-};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_component::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
+pub mod isa;
+pub mod vm;
 
-/// Canonical manifest kind.
+use rhetsim_component::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
+
+/// Canonical manifest kind of the KPU component class.
 pub const KIND: &str = "rhetsim-accel-kpu";
+
+/// MMIO window: KPU configuration + FFT window.
+pub const MMIO_SIZE: u64 = 0xC00;
+
+/// Vector instruction cache configuration (unused by the demo runtime).
+pub const REG_ICACHE_CFG: u64 = 0x0F0;
+/// Program start PC (u32).
+pub const REG_START_PC: u64 = 0x100;
+/// Program end PC (u32).
+pub const REG_END_PC: u64 = 0x104;
+/// Breakpoint PC (u32).
+pub const REG_BREAKPOINT_PC: u64 = 0x108;
+/// Control register: value bits [31:0], write mask bits [63:32].
+pub const REG_CTRL: u64 = 0x128;
+/// Status word 0; word 1 holds the per-unit status.
+pub const REG_STATUS: u64 = 0x130;
+/// AI2D PC handshake (written by the GNNE when it drives AI2D).
+pub const REG_AI2D_PC: u64 = 0x180;
+/// Watchdog timeout in microseconds.
+pub const REG_TIME_OUT: u64 = 0x190;
+/// Clock-gate switch.
+pub const REG_CLK_GATE: u64 = 0x200;
+
+/// Enable the KPU.
+pub const CTRL_ENABLE: u32 = 1 << 0;
+/// Clear the CPU interrupt.
+pub const CTRL_CPU_INTR_CLEAR: u32 = 1 << 2;
+/// Enter debug mode.
+pub const CTRL_DEBUG_MODE: u32 = 1 << 3;
+
+/// CPU-visible KPU L2 window.
+pub const L2_WINDOW_BASE: u64 = 0x8000_0000;
+/// Size of the tensor address table window.
+pub const L2_WINDOW_LEN: usize = 512;
+
+/// `kpu_work_status` field shift in status word 0.
+pub const STATUS_WORK_SHIFT: u32 = 14;
+/// `reset_status` field shift in status word 0.
+pub const STATUS_RESET_SHIFT: u32 = 24;
+/// CPU interrupt status bit.
+pub const STATUS_INTR: u64 = 1 << 31;
+
+/// Work status: idle.
+pub const WORK_IDLE: u64 = 0;
+/// Work status: running.
+pub const WORK_RUNNING: u64 = 1;
+/// Work status: pending.
+pub const WORK_PENDING: u64 = 2;
+/// Work status: error.
+pub const WORK_ERROR: u64 = 3;
 
 /// Metrics exposed by every KPU model.
 pub const KPU_METRICS: &[MetricDesc] = &[
@@ -174,74 +218,4 @@ pub struct KpuConfig {
     /// DMA initiator id.
     #[serde(default)]
     pub initiator_id: Option<u32>,
-}
-
-fn build_kpu(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<Box<dyn Unit>> {
-    let config = ctx.config::<KpuConfig>()?;
-    let base = config.base.unwrap_or(0x8040_0000);
-    let initiator = config.initiator_id.unwrap_or(2);
-    if level == FidelityLevel::Functional {
-        let mut kpu = Kpu::new(ctx.id.as_str(), base);
-        kpu.set_initiator(initiator);
-        return Ok(Box::new(kpu));
-    }
-    let timing = KpuTiming::for_fidelity(level)
-        .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
-                "KPU has no timing model for fidelity '{}'",
-                level.name()
-            ))
-        })?
-        .with_config(ctx.config);
-    let mut kpu = KpuPerf::with_clock(
-        ctx.id.as_str(),
-        base,
-        timing,
-        ctx.clock(),
-        100,
-        rhetsim_component::rhetsim_core::backend::timing::TimingKind::Loose,
-    );
-    kpu.set_initiator(initiator);
-    Ok(Box::new(kpu))
-}
-
-/// Component class for both KPU models.
-pub fn kpu_class() -> Result<ComponentClass, ComponentError> {
-    let models = [
-        ModelDesc::new("functional", FidelityLevel::Functional)
-            .guarantees(ModelGuarantees::FUNCTIONAL)
-            .metrics(KPU_METRICS),
-        ModelDesc::new("performance-analytical", FidelityLevel::Analytical)
-            .guarantees(ModelGuarantees::EVENT_TIMED)
-            .metrics(KPU_METRICS),
-        ModelDesc::new("performance", FidelityLevel::Loose)
-            .guarantees(ModelGuarantees::EVENT_TIMED)
-            .metrics(KPU_METRICS),
-        ModelDesc::new("performance-accurate", FidelityLevel::Approximate)
-            .guarantees(ModelGuarantees::EVENT_TIMED)
-            .metrics(KPU_METRICS),
-    ];
-    ComponentClass::builder(KIND, ComponentCategory::Accelerator)
-        .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
-        .fidelities(&[
-            FidelityLevel::Functional,
-            FidelityLevel::Analytical,
-            FidelityLevel::Loose,
-            FidelityLevel::Approximate,
-        ])
-        .models(&models)
-        .config::<KpuConfig>()
-        .unit_factory(|ctx| build_kpu(ctx, FidelityLevel::Functional))
-        .unit_model_factory(FidelityLevel::Analytical, |ctx| {
-            build_kpu(ctx, FidelityLevel::Analytical)
-        })
-        .unit_model_factory(FidelityLevel::Loose, |ctx| {
-            build_kpu(ctx, FidelityLevel::Loose)
-        })
-        .unit_model_factory(FidelityLevel::Approximate, |ctx| {
-            build_kpu(ctx, FidelityLevel::Approximate)
-        })
-        .build()
 }

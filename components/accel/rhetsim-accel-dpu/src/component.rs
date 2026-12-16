@@ -8,7 +8,6 @@
 //! child side is anchored by a passive `rhetsim-accel-dpu-soc` unit.
 
 use crate::{DpuRunGate, InnerOsBundle, RiscvSocDevice, RiscvSocOptions, VfNetConfig};
-use rhetsim_bus_pci::PciFunction;
 use rhetsim_component::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, CompositeClassDesc,
     CompositePortDesc, ModelDesc,
@@ -21,11 +20,13 @@ use rhetsim_component::rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps,
 use rhetsim_component::BoundaryKind;
 use rhetsim_component::ComponentBuildCtx;
 use rhetsim_mem_dram::Dram;
-use rhetsim_virtio::host::{
+use rhetsim_pci::PciFunction;
+use rhetsim_virtio::VirtioPci;
+use rhetsim_virtio_api::host::{
     find_virtio_pci_host, PcieEndpointAttach, PcieEndpointBuilder, PcieEndpointContext,
 };
-use rhetsim_virtio::iommu::{AccessPlatformBackend, IovaMap};
-use rhetsim_virtio::{VirtioBackend, VirtioDesc, VirtioPci};
+use rhetsim_virtio_api::iommu::{AccessPlatformBackend, IovaMap};
+use rhetsim_virtio_api::{VirtioBackend, VirtioDesc};
 use rhetsim_virtio_blk::{BlockDevice, VirtioBlk, SECTOR_SIZE};
 use rhetsim_virtio_net::NetBackendKind;
 use std::path::{Path, PathBuf};

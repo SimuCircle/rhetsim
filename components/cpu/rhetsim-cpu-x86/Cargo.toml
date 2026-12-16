@@ -8,12 +8,11 @@ default = []
 kvm = ["dep:kvm-ioctls", "dep:kvm-bindings"]
 
 [dependencies]
-rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rhetsim-bus-pci = { path = "../../bus/rhetsim-bus-pci" }
-rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+rhetsim-pci = { workspace = true }
+rhetsim-virtio-api = { workspace = true }
 kvm-ioctls = { workspace = true, optional = true }
 kvm-bindings = { workspace = true, optional = true }
 libc = { workspace = true }

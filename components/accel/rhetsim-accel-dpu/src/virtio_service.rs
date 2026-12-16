@@ -3,8 +3,8 @@
 use crate::regs::{
     M5D_CMD_OFFSET, M5D_CMP_OFFSET, M5D_MAX_DESCS, M5D_READY_MAGIC, M5D_READY_OFFSET, M5D_VERSION,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::MemTarget;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::MemTarget;
 use rhetsim_mem_dram::Dram;
 use std::sync::{Arc, Mutex};
 use std::thread;

@@ -1,28 +1,13 @@
 //! VirtIO device framework.
 //!
-//! `pci` contains the virtio-pci (modern, MSI-X) transport, `mmio` the modern
+//! The device API and host-attach contract live in `rhetsim-virtio-api`.
+//! This component crate owns the concrete transports and device models:
+//! `pci` is the virtio-pci (modern, MSI-X) transport, `mmio` the modern
 //! virtio-mmio (version 2) transport, and `virtqueue` the split virtqueue
-//! engine they share. Device backends live in `rhetsim-virtio-net`,
-//! `rhetsim-virtio-blk`, `rhetsim-virtio-console` and `rhetsim-virtio-rng`;
-//! `rhetsim-virtio-console` also keeps the legacy MMIO console device used by
-//! the heterogeneous reference platforms.
+//! engine they share. Device backends live in backend components that depend
+//! only on the API crate; host machine cores implement [`VirtioPciHost`].
 
 pub fn register() {}
-
-/// Component class kind for a host-attached virtio-iommu PCI function.
-pub const VIRTIO_IOMMU_PCI_KIND: &str = "rhetsim-io-virtio-iommu-pci";
-
-/// Callback used by host-side readers to make a vCPU poll a receive queue.
-pub trait RxKicker: Send + Sync {
-    fn kick(&self);
-}
-
-/// A kicker for devices whose receive queue is fed synchronously.
-pub struct NullKicker;
-
-impl RxKicker for NullKicker {
-    fn kick(&self) {}
-}
 
 pub mod host;
 pub mod iommu;
@@ -31,15 +16,73 @@ pub mod pci;
 pub mod virtqueue;
 
 pub use host::{
-    PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
-    PcieEndpointIommu, VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
+    find_virtio_pci_host, PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder,
+    PcieEndpointContext, PcieEndpointIommu, VirtioPciAttach, VirtioPciAttached, VirtioPciHost,
+    VirtioPciHostHandle,
 };
-pub use iommu::{
-    viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VirtioIommu,
-    VIRTIO_F_ACCESS_PLATFORM,
-};
-pub use mmio::{BusGuestMem, VirtioMmio, VirtioMmioUnit, VIRTIO_MMIO_SIZE};
+pub use iommu::VirtioIommu;
+pub use mmio::{BusGuestMem, VirtioMmio, VirtioMmioUnit};
 pub use pci::{
     BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,
     VIRTIO_NET_F_MAC,
 };
+pub use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap};
+pub use rhetsim_virtio_api::{
+    NullKicker, RxKicker, VirtioBackendFactory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_IOMMU_PCI_KIND,
+    VIRTIO_MMIO_SIZE,
+};
+
+use rhetsim_component::rhetsim_core::error::OmniError;
+
+static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
+    rhetsim_virtio_api::VirtioTransportOps {
+        mmio_unit: |id, kind, base, size, backend| {
+            Box::new(mmio::VirtioMmioUnit::new(id, kind, base, size, backend))
+        },
+        pci_unit: |id, kind, host, backend, iommu| {
+            Box::new(pci::VirtioPciUnit::new(id, kind, host, backend).with_iommu(iommu))
+        },
+        pci_unit_lazy: |id, kind, host, factory, iommu| {
+            Box::new(pci::VirtioPciUnit::new_lazy_boxed(id, kind, host, factory).with_iommu(iommu))
+        },
+        pci_function: make_pci_function,
+        iommu_function: make_iommu_function,
+    };
+
+fn make_pci_function(
+    bdf: (u8, u8, u8),
+    gsi: u32,
+    backend: Box<dyn VirtioBackend>,
+    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_component::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+    let mut device = pci::VirtioPci::new(bdf, backend, guest_mem, msi);
+    device.set_interrupt_line(
+        u8::try_from(gsi).map_err(|_| {
+            OmniError::InvalidConfig(format!("virtio device GSI {gsi} exceeds 255"))
+        })?,
+    );
+    Ok(Box::new(device))
+}
+
+fn make_iommu_function(
+    bdf: (u8, u8, u8),
+    gsi: u32,
+    map: std::sync::Arc<IovaMap>,
+    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_component::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+    make_pci_function(
+        bdf,
+        gsi,
+        Box::new(iommu::VirtioIommu::new(map)),
+        guest_mem,
+        msi,
+    )
+}
+
+fn transport_ops() -> &'static rhetsim_virtio_api::VirtioTransportOps {
+    &TRANSPORT_OPS
+}
+
+rhetsim_virtio_api::register_virtio_transport!(transport_ops, VIRTIO_TRANSPORT_REGISTRATION);

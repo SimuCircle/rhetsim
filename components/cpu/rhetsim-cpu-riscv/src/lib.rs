@@ -14,9 +14,9 @@ pub mod smp;
 // stay stable.
 pub use frontend::{decode, fp, jit, profile};
 
+use rhetsim_component::rhetsim_core::error::OmniError;
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::OmniError;
-use rhetsim_core::unit::UnitCaps;
 
 pub use config::RiscvCpuConfig;
 pub use cpu::{RiscvCpu, RiscvIrqLine};

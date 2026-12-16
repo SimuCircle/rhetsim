@@ -11,9 +11,9 @@
 
 use rhetsim_accel_kpu::isa::{self, FieldKind};
 use rhetsim_accel_kpu::vm::Vm;
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use std::env;
 use std::fs;
 use std::process::ExitCode;

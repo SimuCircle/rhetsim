@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
 rhetsim-component = { workspace = true }
-rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+rhetsim-virtio-api = { workspace = true }
 serde = { workspace = true }

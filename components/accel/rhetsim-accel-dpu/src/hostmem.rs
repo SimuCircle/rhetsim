@@ -5,8 +5,8 @@
 //! mode; the inner Linux `/dev/mem` service uses it to walk virtqueues.
 
 use crate::regs::HOST_WINDOW_BASE;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
 use std::sync::Arc;
 
 pub(crate) struct HostMemWindow {
@@ -86,7 +86,7 @@ impl MemTarget for HostMemWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::error::OmniError;
+    use rhetsim_component::rhetsim_core::error::OmniError;
     use std::sync::Mutex;
 
     struct TestGuest {

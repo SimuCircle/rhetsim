@@ -4,7 +4,16 @@ use rhetsim_accel_ai2d::REG_CALC_ENABLE_WORD;
 use rhetsim_component::prelude::MemAccessSize;
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component_test::{Conformance, TestPlatform, DUT_BASE};
-use rhetsim_perf_ai2d::ai2d_class;
+
+fn ai2d_class() -> rhetsim_component::ComponentClass {
+    // Force the independent model-provider crate into the test link set.
+    let _ = rhetsim_perf_ai2d::ai2d_model_provider();
+    rhetsim_component::ComponentCatalog::builtin()
+        .expect("built-in catalog")
+        .get("rhetsim-accel-ai2d")
+        .map(|class| (**class).clone())
+        .expect("AI2D class")
+}
 
 fn valid_words() -> [u32; 36] {
     let mut w = [0u32; 36];
@@ -34,7 +43,6 @@ fn run_tile(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String>
             .map_err(|error| error.to_string())?;
     }
     let model = ai2d_class()
-        .map_err(|error| error.to_string())?
         .model_for(level)
         .cloned()
         .ok_or_else(|| format!("no model for {}", level.name()))?;
@@ -56,7 +64,7 @@ fn run_tile(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String>
 
 #[test]
 fn ai2d_conformance() {
-    Conformance::new(ai2d_class().expect("AI2D class"))
+    Conformance::new(ai2d_class())
         .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
         .case("register_window", |platform| {
             platform

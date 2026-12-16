@@ -54,11 +54,21 @@ tests/       -> 所有层
 约束：
 
 - `simulator/` 通过 `ComponentClass` / `ComponentCatalog` / registry 使用
-  组件，不直接依赖具体设备实现；`rhetsim-control` 目前使用
-  `rhetsim-bus-pci` 的 PCI host/slot 契约类型处理 hotplug，后续可再抽象到
-  foundation 契约。
+  组件，不直接依赖具体设备实现；`rhetsim-control` 使用 foundation
+  `rhetsim-pci` 的 PCI host/slot 契约类型处理 hotplug。
 - `entry/` 负责把具体组件链接进来（`rhetsim-builtin`）。
-- `components/` 只依赖 foundation，不依赖 simulator。
+- `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
+  `rhetsim-component` façade + allowlist foundation（架构基础
+  `rhetsim-tcg`/`rhetsim-cpu-profile`/`rhetsim-fdt`/`rhetsim-riscv-isa`/
+  `rhetsim-arm-intc-api` 与契约 `rhetsim-pci`/`rhetsim-virtio-api`）+
+  模型 API crate（`*-model-api`）+ 共享支持库 `rhetsim-disk-image`；禁止直接
+  依赖 `rhetsim-core`、`linkme` 或兄弟组件。模型 crate（`rhetsim-perf-*`）
+  保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
+  class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
+  `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
+- 复合组件 `rhetsim-accel-dpu` 在 step 6 之前仍直接实例化内嵌 inner SoC，
+  其冻结的 inner-SoC 兄弟依赖在门禁表 `COMPOSITE_INNER_SOC_DEPS` 中显式列出；
+  step 6 改为真实 child-domain units 后删除该例外。
 - `foundation/` 保持依赖倒置的底座地位。
 
 ## 3. foundation
@@ -72,6 +82,10 @@ foundation/
 ├── rhetsim-fdt/                  # 通用 FDT 解析/构建
 ├── rhetsim-tcg/                  # 公共 IR/优化/codegen
 ├── rhetsim-cpu-profile/          # generic CPU profile 与 per-arch profile
+├── rhetsim-pci/                  # PCI/PCIe 契约与通用 root complex 机制
+├── rhetsim-virtio-api/           # virtio backend/host/IOMMU 契约
+├── rhetsim-riscv-isa/            # RISC-V 指令解码基础
+├── rhetsim-arm-intc-api/         # AArch64 CPU 与 GIC 的契约
 ├── rhetsim-plugin-abi/           # C ABI v1 头文件与描述符/回调类型
 ├── rhetsim-plugin-host/          # dlopen 插件 loader 与 host 适配
 └── rhetsim-plugin/               # Rust 插件作者 SDK（ABI 封装）
@@ -84,10 +98,22 @@ foundation/
   override 以后再加。
 - `rhetsim-cpu-profile` 不依赖其他 foundation crate；CPU 组件、
   `rhetsim-manifest`、`rhetsim-dtb` 都依赖它。
+- `rhetsim-pci` 提供 `PciFunction`/`PciConfig`/slot/MSI-X 契约与通用 PCI
+  host bridge 机制；`rhetsim-bus-pci` 组件保留 `PciHostUnit` class/unit
+  适配与注册。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
+  `VirtioPciHost`、IOMMU translation 与 transport provider 契约；virtio-pci/
+  virtio-mmio/virtio-iommu 实现留在 `rhetsim-virtio` 组件，通过
+  `register_virtio_transport!` 绑定。
+- `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
+  `rhetsim-accel-gpgpu` 共用；`rhetsim-arm-intc-api` 定义 AArch64 CPU 使用的
+  `ArmGic` trait，`rhetsim-intc-gicv3` 实现它。
 - `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
   报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
   `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
   驱动，不引用具体加速器/性能模型类型。
+- `rhetsim-component` 的 `register_model_provider!`/`ModelProvider` 是独立
+  模型 crate 接入 class 的契约：`ComponentCatalog::builtin()` 把 provider
+  提供的 `ModelDesc` + factory 合并进已有 `ComponentClass`。
 - 插件三 crate 只依赖 foundation 契约；`rhetsim-plugin-host` 把加载的动态库
   转成 `ComponentClass`，`rhetsim-plugin` 是作者侧封装。
 
@@ -186,22 +212,30 @@ manifest ──→ realizer
 ```text
 components/
 ├── cpu/      arm / riscv / x86
-├── accel/    ai2d / dpu / gpgpu / kpu / npu / perf-ai2d / perf-kpu
+├── accel/    ai2d / ai2d-model-api / dpu / gpgpu / kpu / kpu-model-api /
+│             npu / perf-ai2d / perf-kpu
 ├── bus/      pci
 ├── cache/    cache
 ├── char/     virtio-console / virtio-rng
 ├── intc/     clint / gicv3 / plic
 ├── io/       dma / i2c-dw / k230-media / mailbox / rng / uart
 ├── memory/   dram / gddr / sram
-├── misc/     composite-npu / hotplug-endpoint / hotplug-virtio-pci /
-│             k230 / sifive-test
+├── misc/     composite-npu / hotplug-endpoint / k230 / sifive-test
 ├── net/      virtio-net
 ├── storage/  disk-image / io-sdhci / virtio-blk
 └── virtio/   rhetsim-virtio
 ```
 
-- `rhetsim-cpu-mock` 不在 components；在 `tests/fixtures/mock_cpu`。
-- CPU frontend（decode/fp/jit）随 CPU 组件走；TCG 只留公共 IR。
+- `rhetsim-cpu-mock`、`rhetsim-misc-hotplug-virtio-pci` 不在 components；
+  在 `tests/fixtures/mock_cpu`、`tests/fixtures/hotplug-virtio-pci`，后者只
+  由 `cli-hotplug` fixture CLI harness 显式注册。
+- `rhetsim-accel-ai2d`/`rhetsim-accel-kpu` 是 IP class crate，注册类与功能
+  模型；共享模型语义在 `*-model-api`；`rhetsim-perf-ai2d`/`rhetsim-perf-kpu`
+  是独立模型 crate，经 model-provider 契约注入性能模型。
+- `rhetsim-disk-image` 是共享支持库（block transport 共用镜像格式），不是 IP
+  class crate。
+- CPU frontend（decode/fp/jit）随 CPU 组件走；RISC-V 通用解码器在
+  foundation `rhetsim-riscv-isa`，TCG 只留公共 IR。
 - 新组件应通过 Component API 注册（见 `docs/guides/component-dev-guide.md`）。
 
 ## 6. entry 与 tools
@@ -241,6 +275,8 @@ tests/
 ├── support/              # repo_root/cli_bin 等共享 helper
 ├── fixtures/             # 横切 fixture/harness（不是测试等级）
 │   ├── conformance/      # rhetsim-component-test
+│   ├── hotplug-fixture-cli/ # 注册 hotplug fixture class 的 CLI harness
+│   ├── hotplug-virtio-pci/  # slot-owned virtio-pci 测试 fixture
 │   ├── mock_cpu/
 │   └── plugin-timer/
 ├── manifest/             # manifest/expander/validator/realizer/domain/boundary
@@ -273,12 +309,12 @@ tests/
 | ID | 决策 |
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
-| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation；components→foundation |
-| LAYER-FOUNDATION | core、component、component-macros、fdt、tcg、cpu-profile、plugin-abi/host/plugin |
+| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation；components→foundation（class crate 仅 façade+allowlist foundation/model API/support；model crate 独立经 model-provider 接入） |
+| LAYER-FOUNDATION | core、component、component-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、qemu-adapter |
-| LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 |
+| LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |
 | LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
-| LAYER-FIXTURES | tests/fixtures（conformance、mock_cpu、plugin-timer）横切 |
+| LAYER-FIXTURES | tests/fixtures（conformance、mock_cpu、plugin-timer、hotplug-virtio-pci）横切 |
 | LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock/component-test→tests/fixtures |
 | LAYER-OPEN | 第 8 节后续扩展 |

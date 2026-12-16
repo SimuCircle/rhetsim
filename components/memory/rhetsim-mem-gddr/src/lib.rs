@@ -1,12 +1,12 @@
 //! GDDR memory component — Vec<u8> backed, implements Unit + MemTarget.
 //! Adds channel count and bandwidth parameters for future timing simulation.
 
+use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_component::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub struct Gddr {

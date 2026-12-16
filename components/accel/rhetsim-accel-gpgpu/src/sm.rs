@@ -1,8 +1,8 @@
 //! Streaming Multiprocessor — SIMT execution with RV64I hart array.
 
 use crate::vram_ctrl::GpgpuVram;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_cpu_riscv::decode::{decode, Instruction};
+use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_riscv_isa::{decode, Instruction};
 use std::sync::Arc;
 
 pub const DEFAULT_WARP_SIZE: usize = 4;

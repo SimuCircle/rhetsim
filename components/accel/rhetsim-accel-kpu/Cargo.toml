@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
+rhetsim-component = { workspace = true }
+rhetsim-kpu-model-api = { workspace = true }
 tracing = { workspace = true }

@@ -1,8 +1,8 @@
 //! AArch64 CPU component
 
+use rhetsim_component::rhetsim_core::error::OmniError;
+use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_core::error::OmniError;
-use rhetsim_core::unit::UnitCaps;
 
 pub mod config;
 pub mod cpu;
