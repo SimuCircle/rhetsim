@@ -231,34 +231,72 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
   驱动才能看到 `/dev/hwrng`。
 - `--uart-log` 把 COM1 输出写入文件；`--max-exits` 用于扁平负载的退出上限。
 
-manifest 模式使用 `rhetsim-cpu-x86` 单元：
+manifest 模式声明一个 `rhetsim-cpu-x86` machine-core 单元，其 config 只保留
+CPU 规格（`harts`）；启动资产与客户机内存放在 domain 的 `[boot]` 描述里，
+virtio 外设是独立的 `*-pci` 组件单元，通过 IRQ bus 挂到 machine core：
 
 ```toml
+name = "x86-kvm"
+
+[boot]
+route = "platform"
+memory = { size = 536870912 }
+kernel = "vmlinuz"          # bzImage，或扁平负载镜像
+initrd = "initramfs.cpio"
+append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr"
+acpi = true
+console = true
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 536870912
-payload = "vmlinuz"        # 别名：kernel；也可放扁平镜像
-initrd = "initramfs.cpio"
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr"
-vcpus = 2
-acpi = true
-virtio_blk = ["disk.img"]  # 别名：disk；字符串或 raw/qcow2 镜像数组
-virtio_net = true          # 别名：net；字符串 "loopback" 可直接选择后端
-net_backend = "loopback"   # null、loopback、socket-* 或 tap[:NAME]
-virtio_console = true      # 单端口 hvc0，stdin/stdout
-virtio_rng = true          # 基于 /dev/urandom 的 virtio-rng
-console = true
+harts = 2
+
+[[units]]
+id = "virtio-blk0"
+kind = "rhetsim-io-virtio-blk-pci"
+
+[units.config]
+host = "cpu0"
+backend = "auto"            # file/auto 按 magic 区分 raw/qcow2；或 memory
+path = "disk.img"
+
+[[units]]
+id = "virtio-net0"
+kind = "rhetsim-io-virtio-net-pci"
+
+[units.config]
+host = "cpu0"
+backend = "loopback"        # null、loopback、socket-* 或 tap[:NAME]
+
+[[buses]]
+kind = "irq"
+id = "pci-irq"
+[[buses.connections]]
+from = "virtio-blk0"
+to = "cpu0"
+port = "irq"
+irq = 16
+[[buses.connections]]
+from = "virtio-net0"
+to = "cpu0"
+port = "irq"
+irq = 17
 ```
 
+参考 machine（`platforms/reference/x86/x86-kvm` 的 machine/board/SoC 分层）
+或 `x86-kvm` quick provider 生成同构的形态。其他单元 kind 还有
+`rhetsim-io-virtio-console-pci`、`rhetsim-io-virtio-rng-pci` 和
+`rhetsim-io-virtio-iommu-pci`；iommu 单元由其他设备的 `iommu` 配置引用。
 相对路径按 manifest 所在目录解析。含 bzImage 的 manifest 默认使用
 `--run-time 10000000000 --quantum 100000000`（10 s 和 100 ms，单位为纳秒），
 让调度器给客户机连续的运行时间片。其他 manifest/Platform 运行保持
 `--run-time 10000`（10 µs）和 `--quantum 1000000`（1 ms）默认值，除非显式覆盖。
-`mode/load_addr/entry/stack` 只适用于扁平负载，`vcpus` 只适用于 bzImage。
+`mode/load_addr/entry/stack` 只适用于扁平负载；`harts` 决定 bzImage 的
+vCPU 数（扁平负载固定单 vCPU）。
 
 当前模型覆盖 COM1（16550 + IRQ4）、内核内 PIC/IOAPIC/LAPIC 和 PIT、ACPI
 PM timer/SMI_CMD、S5 关机以及 FADT 复位寄存器（0xCF9）。PCI host bridge

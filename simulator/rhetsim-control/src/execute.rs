@@ -751,8 +751,9 @@ impl std::error::Error for ExecuteError {}
 /// Realize and run a document, including scheduler setup and guest reboots.
 ///
 /// `build` is called on every reboot and must return a fresh platform; the
-/// entry crate keeps the DC-1 adapter behind it. `on_checker` runs after every
-/// completed scheduler iteration so the entry can report checker state.
+/// entry layer provides the build closure (composition, adapters and
+/// catalog). `on_checker` runs after every completed scheduler iteration so
+/// the entry can report checker state.
 pub fn execute<F>(
     options: &RunOptions,
     mut build: F,

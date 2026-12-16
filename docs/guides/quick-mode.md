@@ -252,35 +252,75 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
 - `--uart-log` captures COM1 instead of stdout; `--max-exits` guards flat
   payloads.
 
-Manifest mode uses a `rhetsim-cpu-x86` unit:
+Manifest mode declares a `rhetsim-cpu-x86` machine-core unit whose config only
+carries CPU sizing (`harts`); boot assets and guest memory live in the domain
+`[boot]` description, and virtio peripherals are separate `*-pci` component
+units wired to the core over an IRQ bus:
 
 ```toml
+name = "x86-kvm"
+
+[boot]
+route = "platform"
+memory = { size = 536870912 }
+kernel = "vmlinuz"          # bzImage, or a flat payload image
+initrd = "initramfs.cpio"
+append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr"
+acpi = true
+console = true
+
 [[units]]
 id = "cpu0"
 kind = "rhetsim-cpu-x86"
 backend = "kvm"
 
 [units.config]
-memory_size = 536870912
-payload = "vmlinuz"        # alias: kernel; flat images also accepted
-initrd = "initramfs.cpio"
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr"
-vcpus = 2
-acpi = true
-virtio_blk = ["disk.img"]  # alias: disk; string or array of raw/qcow2 images
-virtio_net = true          # alias: net; string "loopback" selects the backend
-net_backend = "loopback"   # null, loopback, socket-*, or tap[:NAME]
-virtio_console = true      # single-port hvc0, stdin/stdout
-virtio_rng = true          # /dev/urandom-backed virtio-rng
-console = true
+harts = 2
+
+[[units]]
+id = "virtio-blk0"
+kind = "rhetsim-io-virtio-blk-pci"
+
+[units.config]
+host = "cpu0"
+backend = "auto"            # file/auto detect raw vs qcow2 by magic; or memory
+path = "disk.img"
+
+[[units]]
+id = "virtio-net0"
+kind = "rhetsim-io-virtio-net-pci"
+
+[units.config]
+host = "cpu0"
+backend = "loopback"        # null, loopback, socket-*, or tap[:NAME]
+
+[[buses]]
+kind = "irq"
+id = "pci-irq"
+[[buses.connections]]
+from = "virtio-blk0"
+to = "cpu0"
+port = "irq"
+irq = 16
+[[buses.connections]]
+from = "virtio-net0"
+to = "cpu0"
+port = "irq"
+irq = 17
 ```
 
-Relative paths resolve against the manifest directory. bzImage manifests
-default to `--run-time 10000000000 --quantum 100000000` (10 s and 100 ms,
-in nanoseconds), so the scheduler hands the guest uninterrupted execution
-slices. Other manifest/Platform runs keep the `--run-time 10000` (10 µs) and
-`--quantum 1000000` (1 ms) defaults unless overridden. `mode/load_addr/entry/stack` are flat-payload
-only; `vcpus` is bzImage-only.
+The same shape comes from the reference machine
+(`platforms/reference/x86/x86-kvm` machine/board/SoC layers) or the
+`x86-kvm` quick provider. Additional unit kinds are
+`rhetsim-io-virtio-console-pci`, `rhetsim-io-virtio-rng-pci` and
+`rhetsim-io-virtio-iommu-pci`; the iommu unit is named by the other
+devices' `iommu` config. Relative paths resolve against the manifest
+directory. bzImage manifests default to `--run-time 10000000000 --quantum
+100000000` (10 s and 100 ms, in nanoseconds), so the scheduler hands the
+guest uninterrupted execution slices. Other manifest/Platform runs keep the
+`--run-time 10000` (10 µs) and `--quantum 1000000` (1 ms) defaults unless
+overridden. `mode/load_addr/entry/stack` are flat-payload only; `harts`
+sizes the bzImage guest (flat payloads run a single vCPU).
 
 The model covers COM1 (16550 with IRQ4), the in-kernel PIC/IOAPIC/LAPIC and
 PIT, the ACPI PM timer/SMI_CMD, S5 poweroff and the FADT reset register

@@ -54,8 +54,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
     沿用 `check_boot_selection`）；
   - x86 host-driven 域必须有 image；
   - mode/entry 按 format 校验；
-  - unit config 中旧的 `payload` / `kernel` / `firmware` 字段在迁移完成后
-    拒绝（当前仍兼容解析）。
+  - unit config 中旧的 `payload` / `kernel` / `firmware` 字段已拒绝
+    （`X86CpuConfig` 为 `deny_unknown_fields`，只保留 `harts` / `cpu`）。
 - quick provider 把 `--kernel/--mode/--load-addr/--entry/--append/
   --initrd` 映射为 domain boot；manifest 同构。
 
