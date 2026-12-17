@@ -32,6 +32,7 @@
 | [`design/evidence.md`](./design/evidence.md) | Evidence / 可观测 / 门禁契约 |
 | [`design/simulator-control-flow.md`](./design/simulator-control-flow.md) | Request → MachineProvider → execute 控制流 |
 | [`design/cli-ux.md`](./design/cli-ux.md) | CLI 人机接口设计与决策 |
+| [`design/runtime-safety.md`](./design/runtime-safety.md) | 锁 poisoning 策略、ABI unsafe 验证与热点拆分 |
 
 ### Guides — 开发与使用指南
 

@@ -11,6 +11,7 @@ use crate::host::HostMemory;
 use crate::iommu::TranslationDomainLookup;
 use crate::mem::MemTarget;
 use crate::pio::PioHost;
+use crate::sync::MutexExt;
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -34,9 +35,7 @@ impl SharedServices {
         value: Arc<dyn Any + Send + Sync>,
     ) -> OmniResult<()> {
         let key = key.into();
-        let mut services = self
-            .lock()
-            .map_err(|_| OmniError::Internal("shared services lock poisoned".into()))?;
+        let mut services = self.inner.lock_or_recover();
         if services.contains_key(&key) {
             return Err(OmniError::InvalidConfig(format!(
                 "shared service '{key}' is already registered"
@@ -62,9 +61,7 @@ impl SharedServices {
         value: Arc<dyn Any + Send + Sync>,
     ) -> OmniResult<()> {
         let key = key.into();
-        let mut services = self
-            .lock()
-            .map_err(|_| OmniError::Internal("shared services lock poisoned".into()))?;
+        let mut services = self.inner.lock_or_recover();
         services.insert(key, value);
         Ok(())
     }
@@ -80,29 +77,19 @@ impl SharedServices {
 
     /// Look up a type-erased value.
     pub fn get(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>> {
-        let services = self.lock().ok()?;
+        let services = self.inner.lock_or_recover();
         services.get(key).cloned()
     }
 
     /// Snapshot of registered service keys.
     pub fn keys(&self) -> Vec<String> {
-        self.lock()
-            .map(|services| services.keys().cloned().collect())
-            .unwrap_or_default()
+        self.inner.lock_or_recover().keys().cloned().collect()
     }
 
     /// Look up a typed value, returning `None` when missing or of another type.
     pub fn get_typed<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
         let value = self.get(key)?;
         value.downcast::<T>().ok()
-    }
-
-    fn lock(
-        &self,
-    ) -> std::sync::LockResult<
-        std::sync::MutexGuard<'_, BTreeMap<String, Arc<dyn Any + Send + Sync>>>,
-    > {
-        self.inner.lock()
     }
 }
 

@@ -2,6 +2,7 @@
 
 use crate::error::{OmniError, OmniResult};
 use crate::mem::{AtomicOp, MemAccessSize, MemTarget};
+use crate::sync::MutexExt;
 use crate::unit::Unit;
 use std::sync::{Arc, Mutex};
 
@@ -20,10 +21,7 @@ impl UnitMemTarget {
     }
 
     fn with_target<R>(&self, f: impl FnOnce(&dyn MemTarget) -> R) -> OmniResult<R> {
-        let guard = self
-            .unit
-            .lock()
-            .map_err(|_| OmniError::Internal("unit registry mutex poisoned".into()))?;
+        let guard = self.unit.lock_or_recover();
         let target = guard.as_mem_target().ok_or_else(|| {
             OmniError::Internal(format!("unit '{}' is not addressable", guard.id()))
         })?;
@@ -105,7 +103,6 @@ mod tests {
     use crate::mem::{MemAccessSize, MemTarget};
     use crate::unit::{Unit, UnitCaps, UnitId};
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
 
     struct InitiatorTarget {
         last_initiator: AtomicU32,

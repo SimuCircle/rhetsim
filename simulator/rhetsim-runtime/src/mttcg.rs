@@ -6,6 +6,7 @@
 //! The CLI (or another host) implements the traits for its concrete CPU and
 //! device models.
 
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::wake::WakeHook;
 use std::any::Any;
@@ -242,18 +243,18 @@ impl WakeHub {
     fn notify(&self) {
         // Hold the mutex while notifying; waiters use the same mutex for their
         // predicate check, which rules out a lost wakeup.
-        let _state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _state = self.state.lock_or_recover();
         self.cv.notify_all();
     }
 
     fn min_deadline(&self) -> u64 {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state.lock_or_recover();
         state.min_deadline
     }
 
     /// (all non-halted harts parked, earliest parked deadline)
     fn snapshot(&self, statuses: &[Arc<HartStatus>]) -> (bool, u64) {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state.lock_or_recover();
         (all_parked_locked(&state, statuses), state.min_deadline)
     }
 
@@ -261,7 +262,7 @@ impl WakeHub {
     /// The check and the increment happen under the hub lock, so a hart cannot
     /// unpark and start running between them.
     fn idle_advance(&self, advance: u64, statuses: &[Arc<HartStatus>]) -> bool {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state.lock_or_recover();
         if !all_parked_locked(&state, statuses) {
             return false;
         }
@@ -271,7 +272,7 @@ impl WakeHub {
     }
 
     fn park(&self, hart: usize, deadline: u64) -> ParkResult {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock_or_recover();
         state.parked[hart] = true;
         state.deadlines[hart] = deadline;
         state.recompute_min();
@@ -301,7 +302,7 @@ impl WakeHub {
     }
 
     fn force_resume_all(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock_or_recover();
         for hart in 0..state.parked.len() {
             if state.parked[hart] {
                 state.force_resume[hart] = true;
@@ -318,7 +319,8 @@ fn record_failure(
     hub: &WakeHub,
     msg: &str,
 ) {
-    if let Ok(mut slot) = failure.lock() {
+    {
+        let mut slot = failure.lock_or_recover();
         if slot.is_none() {
             *slot = Some(msg.to_string());
         }
@@ -780,7 +782,7 @@ pub fn run_mttcg_boot(
         Some(msg) => Err(msg),
         None => Ok(()),
     };
-    let shared_result = match failure.lock().ok().and_then(|slot| slot.clone()) {
+    let shared_result = match failure.lock_or_recover().clone() {
         Some(msg) => Err(msg),
         None => Ok(()),
     };
@@ -811,7 +813,8 @@ pub fn run_mttcg_boot(
 
 fn record_mttcg(timeline: &Option<TimelineHandle>, time_ns: u64, kind: &str, detail: String) {
     if let Some(timeline) = timeline {
-        if let Ok(mut timeline) = timeline.lock() {
+        {
+            let mut timeline = timeline.lock_or_recover();
             timeline.record(time_ns, ClockDomain::Mttcg, kind, detail);
         }
     }
@@ -824,7 +827,8 @@ fn record_mttcg_observed(
     detail: String,
 ) {
     if let Some(timeline) = timeline {
-        if let Ok(mut timeline) = timeline.lock() {
+        {
+            let mut timeline = timeline.lock_or_recover();
             timeline.record_observed(time_ns, ClockDomain::Mttcg, kind, detail);
         }
     }

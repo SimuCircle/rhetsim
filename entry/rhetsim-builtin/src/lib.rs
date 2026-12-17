@@ -268,4 +268,37 @@ mod tests {
     fn gpgpu_model_family_is_registered() {
         assert_model_family("rhetsim-accel-gpgpu");
     }
+    #[test]
+    fn component_registrations_are_linked_exactly_once() {
+        let mut class_kinds = std::collections::BTreeSet::new();
+        for factory in rhetsim_kit::catalog::COMPONENT_CLASSES.iter() {
+            let class = factory().expect("component class factory");
+            assert!(
+                class_kinds.insert(class.kind.clone()),
+                "component kind '{}' registered more than once",
+                class.kind
+            );
+        }
+        let catalog = builtin_catalog().expect("built-in catalog");
+        assert_eq!(catalog.known_kinds().len(), class_kinds.len());
+
+        let mut provider_counts: std::collections::BTreeMap<&'static str, usize> =
+            std::collections::BTreeMap::new();
+        for factory in rhetsim_kit::catalog::MODEL_PROVIDERS.iter() {
+            let provider = factory().expect("model provider factory");
+            assert!(!provider.entries.is_empty(), "empty model provider");
+            *provider_counts.entry(provider.kind).or_insert(0) += 1;
+            assert!(
+                class_kinds.contains(provider.kind),
+                "model provider references unregistered kind '{}'",
+                provider.kind
+            );
+        }
+        for (kind, count) in provider_counts {
+            assert_eq!(
+                count, 1,
+                "model provider for kind '{kind}' registered {count} times"
+            );
+        }
+    }
 }

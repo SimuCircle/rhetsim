@@ -14,6 +14,7 @@ use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_hotplug::{
@@ -100,10 +101,7 @@ impl BuiltPlatform {
         let Some(controller) = hotplug.as_mut() else {
             return Vec::new();
         };
-        let mut host_guard = hotplug_host.as_ref().map(|host| match host.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        });
+        let mut host_guard = hotplug_host.as_ref().map(|host| host.lock_or_recover());
         let mut irq_router = IrqRouter::new();
         let registry = UnitRegistry::new();
         let completions = {
@@ -208,7 +206,8 @@ impl rhetsim_kit::TraceSink for TimelineTraceSink {
             "irq" | "plic" | "clint" => "irq.event",
             _ => return,
         };
-        if let Ok(mut timeline) = self.timeline.lock() {
+        {
+            let mut timeline = self.timeline.lock_or_recover();
             let time_ns = timeline.last_time_ns();
             timeline.record(
                 time_ns,
@@ -287,9 +286,7 @@ pub fn build_platform(
 
     let mut exec_units = Vec::new();
     for unit in platform.executable_units() {
-        let guard = unit
-            .lock()
-            .map_err(|_| "unit registry mutex poisoned".to_string())?;
+        let guard = unit.lock_or_recover();
         let id = guard.id().as_str().to_string();
         let kind = guard.kind().to_string();
         drop(guard);
@@ -332,9 +329,7 @@ pub fn build_platform(
         }
         for unit in domain.units.inner().all_units() {
             let (id, executable) = {
-                let guard = unit
-                    .lock()
-                    .map_err(|_| "unit registry mutex poisoned".to_string())?;
+                let guard = unit.lock_or_recover();
                 (
                     guard.id().clone(),
                     guard.caps().contains(UnitCaps::EXECUTABLE),
@@ -429,9 +424,7 @@ fn build_hotplug(
     let mut slot_buses: BTreeMap<String, Arc<MemBus>> = BTreeMap::new();
     let mut mapped_domains: BTreeSet<String> = BTreeSet::new();
     if let Some(host) = &host {
-        let mut pci = host
-            .lock()
-            .map_err(|_| "hotplug PCI host lock poisoned".to_string())?;
+        let mut pci = host.lock_or_recover();
         for slot in &expanded.slots {
             let Some(domain_name) = &slot.domain else {
                 continue;
@@ -562,13 +555,7 @@ fn build_hotplug(
         HotplugController::new(expanded.slots.clone(), template_specs, factory, 4)?;
     let mut irq_router = IrqRouter::new();
     let registry = UnitRegistry::new();
-    let mut host_guard = match &host {
-        Some(host) => Some(
-            host.lock()
-                .map_err(|_| "hotplug PCI host lock poisoned".to_string())?,
-        ),
-        None => None,
-    };
+    let mut host_guard = host.as_ref().map(|host| host.lock_or_recover());
     let mut env = SlotRealizeEnv {
         irq_router: &mut irq_router,
         registry: &registry,
@@ -800,11 +787,10 @@ impl SessionRuntime for SchedulerRuntime {
                 return true;
             }
         }
-        self.built.exec_units.iter().any(|(_, _, unit)| {
-            unit.lock()
-                .map(|unit| unit.reset_requested())
-                .unwrap_or(false)
-        })
+        self.built
+            .exec_units
+            .iter()
+            .any(|(_, _, unit)| unit.lock_or_recover().reset_requested())
     }
 
     fn metrics_snapshot(&self) -> Option<MetricsBundle> {
@@ -1089,7 +1075,8 @@ where
                     info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
                     if let (Some(timeline), Some(bridge)) = (&options.timeline, &host_bridge) {
                         let (host_ns, sim_ns) = bridge.observe();
-                        if let Ok(mut timeline) = timeline.lock() {
+                        {
+                            let mut timeline = timeline.lock_or_recover();
                             let _ = timeline.record_observed_domain_sample(
                                 sim_ns,
                                 ClockDomain::KvmHost,
@@ -1124,11 +1111,10 @@ where
         let reset = hooks
             .as_mut()
             .is_some_and(|hooks| hooks.reset_requested(&built))
-            || built.exec_units.iter().any(|(_, _, unit)| {
-                unit.lock()
-                    .map(|unit| unit.reset_requested())
-                    .unwrap_or(false)
-            });
+            || built
+                .exec_units
+                .iter()
+                .any(|(_, _, unit)| unit.lock_or_recover().reset_requested());
         sim_now = scheduler.now_ns();
         if !reset {
             return Ok(ExecuteReport {
@@ -1158,7 +1144,8 @@ where
             options.max_reboots
         );
         if let Some(timeline) = &options.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
+            {
+                let mut timeline = timeline.lock_or_recover();
                 timeline.record(
                     scheduler.now_ns(),
                     ClockDomain::Sim,

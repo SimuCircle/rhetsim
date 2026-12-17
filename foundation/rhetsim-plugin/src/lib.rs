@@ -233,7 +233,7 @@ pub unsafe fn guard_unit_value<T>(
 }
 
 /// Safe wrapper around the per-unit host callback table.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct HostUnit {
     api: *const RhHostUnitV1,
 }
@@ -430,6 +430,105 @@ mod tests {
     }
 
     unsafe extern "C" fn test_log(_level: u32, _message: RhStr) {}
+
+    #[test]
+    fn guards_handle_null_error_and_output_pointers() {
+        let status = unsafe {
+            guard_status(std::ptr::null_mut(), || {
+                Err(PluginError::new(RH_ERR_INTERNAL, "no buffer"))
+            })
+        };
+        assert_eq!(status, RH_ERR_INTERNAL);
+
+        let mut buffer = [0u8; 64];
+        let mut error = RhErrorV1::with_buffer(&mut buffer);
+        let status = unsafe { guard_value(&mut error, std::ptr::null_mut(), || Ok(7)) };
+        assert_eq!(status, RH_ERR_INVALID_ARG);
+        assert_eq!(
+            unsafe { error.message().unwrap() },
+            "null MMIO value output"
+        );
+
+        let created = unsafe { guard_create(&mut error, || panic!("create panic")) };
+        assert!(created.is_null());
+        assert_eq!(error.code, RH_ERR_PANIC);
+        assert!(unsafe { error.message().unwrap() }.contains("create panic"));
+
+        let err = unsafe { unit_mut::<u8>(std::ptr::null_mut()) }.expect_err("null unit");
+        assert_eq!(err.code, RH_ERR_INVALID_ARG);
+    }
+
+    unsafe extern "C" fn noop_now(_userdata: *mut c_void) -> u64 {
+        0
+    }
+    unsafe extern "C" fn noop_trace(_userdata: *mut c_void, _category: RhStr, _message: RhStr) {}
+    unsafe extern "C" fn noop_dma_read(
+        _userdata: *mut c_void,
+        _addr: u64,
+        _buf: *mut u8,
+        _len: usize,
+        _err: *mut RhErrorV1,
+    ) -> i32 {
+        RH_OK
+    }
+    unsafe extern "C" fn noop_dma_write(
+        _userdata: *mut c_void,
+        _addr: u64,
+        _data: *const u8,
+        _len: usize,
+        _err: *mut RhErrorV1,
+    ) -> i32 {
+        RH_OK
+    }
+    unsafe extern "C" fn noop_irq(
+        _userdata: *mut c_void,
+        _line: u32,
+        _level: u32,
+        _err: *mut RhErrorV1,
+    ) -> i32 {
+        RH_OK
+    }
+
+    fn test_host_unit(userdata: *mut c_void) -> RhHostUnitV1 {
+        RhHostUnitV1 {
+            struct_size: std::mem::size_of::<RhHostUnitV1>() as u32,
+            abi_major: RH_PLUGIN_ABI_MAJOR,
+            abi_minor: RH_PLUGIN_ABI_MINOR,
+            userdata,
+            now_ns: noop_now,
+            trace_emit: noop_trace,
+            dma_read: noop_dma_read,
+            dma_write: noop_dma_write,
+            irq_set: noop_irq,
+        }
+    }
+
+    #[test]
+    fn host_unit_rejects_invalid_abi_pointers_before_deref() {
+        let mut marker = 0u8;
+        let valid = test_host_unit((&mut marker as *mut u8) as *mut c_void);
+        assert!(unsafe { HostUnit::from_raw(std::ptr::null()) }.is_err());
+
+        let mut small = valid;
+        small.struct_size = 0;
+        let error = unsafe { HostUnit::from_raw(&small) }.expect_err("small struct");
+        assert_eq!(error.code, RH_ERR_VERSION);
+
+        let mut bad_abi = valid;
+        bad_abi.abi_major = RH_PLUGIN_ABI_MAJOR + 1;
+        let error = unsafe { HostUnit::from_raw(&bad_abi) }.expect_err("bad ABI");
+        assert_eq!(error.code, RH_ERR_VERSION);
+
+        let mut null_userdata = valid;
+        null_userdata.userdata = std::ptr::null_mut();
+        let error = unsafe { HostUnit::from_raw(&null_userdata) }.expect_err("null userdata");
+        assert_eq!(error.code, RH_ERR_INVALID_ARG);
+
+        let host = unsafe { HostUnit::from_raw(&valid) }.expect("valid host");
+        assert_eq!(host.now_ns(), 0);
+        host.trace("test", "message");
+        assert!(host.dma_read(0, &mut []).is_ok());
+    }
 
     #[test]
     fn entry_rejects_incompatible_host_abi() {

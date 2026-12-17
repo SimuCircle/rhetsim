@@ -8,6 +8,7 @@
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::IrqLine;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::UnitId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,18 +39,15 @@ impl IrqOutput {
 
     /// Attach (or replace) the line after construction.
     pub fn attach(&self, line: IrqLine) {
-        if let Ok(mut slot) = self.line.lock() {
+        {
+            let mut slot = self.line.lock_or_recover();
             *slot = Some(line);
         }
     }
 
     /// Raise the line unconditionally.
     pub fn raise(&self) -> OmniResult<()> {
-        let line = self
-            .line
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().cloned());
+        let line = self.line.lock_or_recover().as_ref().cloned();
         if let Some(line) = line {
             line.raise()?;
         }
@@ -59,11 +57,7 @@ impl IrqOutput {
 
     /// Lower the line unconditionally.
     pub fn lower(&self) -> OmniResult<()> {
-        let line = self
-            .line
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().cloned());
+        let line = self.line.lock_or_recover().as_ref().cloned();
         if let Some(line) = line {
             line.lower()?;
         }
@@ -92,9 +86,9 @@ impl IrqOutput {
     /// Interrupt number of the attached line.
     pub fn irq_num(&self) -> Option<u32> {
         self.line
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|line| line.irq_num))
+            .lock_or_recover()
+            .as_ref()
+            .map(|line| line.irq_num)
     }
 }
 

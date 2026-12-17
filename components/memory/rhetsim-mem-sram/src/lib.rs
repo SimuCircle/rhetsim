@@ -8,6 +8,7 @@ use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::host::HostMemory;
 use rhetsim_kit::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
@@ -51,10 +52,7 @@ impl Unit for Sram {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
     }
@@ -69,14 +67,11 @@ impl MemTarget for Sram {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().map(|d| d.len() as u64).unwrap_or(0)
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -109,10 +104,7 @@ impl MemTarget for Sram {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -129,10 +121,7 @@ impl MemTarget for Sram {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -142,10 +131,7 @@ impl MemTarget for Sram {
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -174,7 +160,7 @@ impl HostMemory for Sram {
     }
 
     fn host_info(&self) -> (*mut u8, u64, u64) {
-        let data = self.data.read().unwrap();
+        let data = self.data.read_or_recover();
         (data.as_ptr() as *mut u8, self.base, data.len() as u64)
     }
 

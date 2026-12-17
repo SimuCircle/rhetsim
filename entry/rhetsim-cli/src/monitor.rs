@@ -15,6 +15,7 @@ use rhetsim_control::{
 };
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ConsoleIo;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::Timeline;
 use rhetsim_manifest::ManifestDocument;
 use rhetsim_realizer::Platform;
@@ -260,7 +261,7 @@ pub(crate) fn run(
         marker_scanner.feed(&console_bytes, markers, &mut session);
         for outcome in &outcomes {
             if outcome.name == "console" && outcome.result.is_ok() && console.is_some() {
-                let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                let mut state = shared.lock_or_recover();
                 state.mode = InputMode::Console;
             }
             if stdio {
@@ -406,7 +407,8 @@ pub(crate) fn run(
 fn live_unit_kinds(platform: &Platform) -> BTreeMap<String, usize> {
     let mut kinds = BTreeMap::new();
     for unit in platform.all_units() {
-        if let Ok(guard) = unit.lock() {
+        {
+            let guard = unit.lock_or_recover();
             *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
         }
     }
@@ -545,14 +547,11 @@ pub(crate) fn evidence_metadata(
 }
 
 fn current_mode(shared: &SharedInput) -> InputMode {
-    shared
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .mode
+    shared.lock_or_recover().mode
 }
 
 fn take_input(shared: &SharedInput) -> (Vec<String>, bool, bool) {
-    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+    let mut state = shared.lock_or_recover();
     let lines = state.lines.drain(..).collect();
     (lines, state.quit, state.eof)
 }
@@ -565,7 +564,7 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
         loop {
             match stdin.read(&mut buf) {
                 Ok(0) => {
-                    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                    let mut state = shared.lock_or_recover();
                     state.eof = true;
                     break;
                 }
@@ -582,9 +581,7 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
                             match byte {
                                 b'c' | b'C' => {
                                     if console.is_some() {
-                                        let mut state = shared
-                                            .lock()
-                                            .unwrap_or_else(|error| error.into_inner());
+                                        let mut state = shared.lock_or_recover();
                                         state.mode = match state.mode {
                                             InputMode::Console => InputMode::Monitor,
                                             InputMode::Monitor => InputMode::Console,
@@ -592,8 +589,7 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
                                     }
                                 }
                                 b'x' | b'X' => {
-                                    let mut state =
-                                        shared.lock().unwrap_or_else(|error| error.into_inner());
+                                    let mut state = shared.lock_or_recover();
                                     state.quit = true;
                                     return;
                                 }
@@ -609,14 +605,9 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
                             ctrl_a = true;
                             continue;
                         }
-                        let monitor = shared
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .mode
-                            == InputMode::Monitor;
+                        let monitor = shared.lock_or_recover().mode == InputMode::Monitor;
                         if monitor {
-                            let mut state =
-                                shared.lock().unwrap_or_else(|error| error.into_inner());
+                            let mut state = shared.lock_or_recover();
                             match byte {
                                 b'\r' | b'\n' => {
                                     let line = std::mem::take(&mut state.line);
@@ -643,7 +634,7 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
                     }
                 }
                 Err(_) => {
-                    let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
+                    let mut state = shared.lock_or_recover();
                     state.eof = true;
                     break;
                 }
@@ -655,7 +646,8 @@ fn spawn_stdin(shared: SharedInput, console: Option<Arc<dyn ConsoleIo>>, stdio: 
 fn mute_console_output(platform: &Platform) {
     for domain in &platform.domains {
         for unit in domain.units.inner().all_units() {
-            if let Ok(mut guard) = unit.lock() {
+            {
+                let mut guard = unit.lock_or_recover();
                 let _ = guard.set_property("console", "off");
             }
         }
@@ -667,9 +659,7 @@ pub(crate) fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     let mut uart0 = None;
     for domain in &platform.domains {
         for unit in domain.units.inner().all_units() {
-            let Ok(guard) = unit.lock() else {
-                continue;
-            };
+            let guard = unit.lock_or_recover();
             let Some(console) = guard.console_io() else {
                 continue;
             };

@@ -11,6 +11,7 @@
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
@@ -132,12 +133,7 @@ impl Mailbox {
     }
 
     pub fn set_irq_line(&self, group: usize, line: IrqLine) {
-        if let Some(slot) = self
-            .irq_lines
-            .lock()
-            .expect("mailbox irq lock")
-            .get_mut(group)
-        {
+        if let Some(slot) = self.irq_lines.lock_or_recover().get_mut(group) {
             *slot = Some(line);
         }
         self.update_irq(group);
@@ -145,15 +141,15 @@ impl Mailbox {
 
     fn update_irq(&self, group: usize) {
         let asserted = {
-            let state = self.state.lock().expect("mailbox state lock");
+            let state = self.state.lock_or_recover();
             state[group].asserted()
         };
-        let mut flags = self.irq_asserted.lock().expect("mailbox irq flags");
+        let mut flags = self.irq_asserted.lock_or_recover();
         if flags[group] == asserted {
             return;
         }
         flags[group] = asserted;
-        let lines = self.irq_lines.lock().expect("mailbox irq lock");
+        let lines = self.irq_lines.lock_or_recover();
         if let Some(line) = lines[group].as_ref() {
             let _ = if asserted { line.raise() } else { line.lower() };
         }
@@ -200,12 +196,12 @@ impl Unit for Mailbox {
 
     fn reset(&mut self) -> OmniResult<()> {
         {
-            let mut state = self.state.lock().expect("mailbox state lock");
+            let mut state = self.state.lock_or_recover();
             for group in state.iter_mut() {
                 group.soft_reset();
             }
         }
-        *self.hardlocks.lock().expect("mailbox hardlock lock") = [false; HARDLOCK_COUNT];
+        *self.hardlocks.lock_or_recover() = [false; HARDLOCK_COUNT];
         for group in 0..MAILBOX_GROUPS {
             self.update_irq(group);
         }
@@ -230,7 +226,7 @@ impl MemTarget for Mailbox {
         // Read-to-acquire hardware semaphores.  The RT-Smart hardlock driver
         // maps this array at `MAILBOX_BASE + 0xA0`.
         if let Some(num) = hardlock_index(offset) {
-            let mut locks = self.hardlocks.lock().expect("mailbox hardlock lock");
+            let mut locks = self.hardlocks.lock_or_recover();
             let value = if locks[num] {
                 1
             } else {
@@ -239,7 +235,7 @@ impl MemTarget for Mailbox {
             };
             return Ok(value);
         }
-        let state = self.state.lock().expect("mailbox state lock");
+        let state = self.state.lock_or_recover();
         let (group, reg) = (offset / GROUP_STRIDE, offset % GROUP_STRIDE);
         let group = group as usize;
         if group >= MAILBOX_GROUPS {
@@ -261,7 +257,7 @@ impl MemTarget for Mailbox {
 
     fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> OmniResult<()> {
         if let Some(num) = hardlock_index(offset) {
-            let mut locks = self.hardlocks.lock().expect("mailbox hardlock lock");
+            let mut locks = self.hardlocks.lock_or_recover();
             locks[num] = value != 0;
             return Ok(());
         }
@@ -275,7 +271,7 @@ impl MemTarget for Mailbox {
             let dir = if reg == REG_EN { CPU2DSP } else { DSP2CPU };
             let soft_reset = value & EN_SOFT_RST != 0;
             {
-                let mut state = self.state.lock().expect("mailbox state lock");
+                let mut state = self.state.lock_or_recover();
                 if soft_reset {
                     state[group].soft_reset();
                 }
@@ -296,7 +292,7 @@ impl MemTarget for Mailbox {
             DSP2CPU
         };
         {
-            let mut state = self.state.lock().expect("mailbox state lock");
+            let mut state = self.state.lock_or_recover();
             let g = &mut state[group];
             if reg == REG_SET || reg == REG_SET_OTHER {
                 g.set(dir, value);

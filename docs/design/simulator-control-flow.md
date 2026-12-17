@@ -164,7 +164,12 @@ Manifest（+ RunOptions）
 5. 后端选择只看 Manifest/CPU class 的声明，不看 machine 名字。
 6. 新增 machine：新增 Provider 或 reference manifest，不改 CLI 公共流程。
 
-CI/门禁包含相应的 grep 与来源等价检查（脚本在 dev-platform）。
+CI/门禁包含相应的 grep 与来源等价检查（dev-platform
+`scripts/lib/check_5a_invariants.py`）：覆盖全部 machine provider 名称、
+quick/manifest/scenario 共用 `run_document -> execute`、backend 经
+`unit.execution_backend()` 声明选择、组件注册 exactly-once 链接与锁
+poisoning 策略；该门禁接入 `test sim`、`a6-closeout` 与 CI `source-gates`。
+详见 [`runtime-safety.md`](./runtime-safety.md)。
 
 ## 7. 相关设计决策
 

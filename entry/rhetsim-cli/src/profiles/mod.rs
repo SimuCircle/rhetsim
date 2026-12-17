@@ -11,6 +11,7 @@ use crate::cli::args::ParsedArgs;
 use rhetsim_core::profile::{
     CompositeReportRequest, CompositeStage, ProfileHook, ProfileReportRequest,
 };
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::ProfileDesc;
 use serde_json::Value;
@@ -123,7 +124,7 @@ impl ProfileDevice {
     /// Wrap a realized unit when it exposes a profile hook.
     pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>, config: &Value) -> Option<Self> {
         let (key, label) = {
-            let guard = unit.lock().ok()?;
+            let guard = unit.lock_or_recover();
             let hook = guard.profile_hook()?;
             (hook.profile_key(), hook.profile_label())
         };
@@ -137,7 +138,7 @@ impl ProfileDevice {
     }
 
     fn with_hook<R>(&self, f: impl FnOnce(&dyn ProfileHook) -> R) -> Option<R> {
-        let guard = self.unit.lock().ok()?;
+        let guard = self.unit.lock_or_recover();
         let hook = guard.profile_hook()?;
         Some(f(hook))
     }

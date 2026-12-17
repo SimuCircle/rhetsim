@@ -24,6 +24,8 @@ use rhetsim_core::iommu::IommuPerms;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
 use rhetsim_pci::PciFunction;
+use rhetsim_virtio as _;
+use rhetsim_virtio_net as _;
 use rhetsim_virtio_net::{NetBackendKind, NetTiming, NullKicker};
 use std::fmt::Write as _;
 use std::path::PathBuf;

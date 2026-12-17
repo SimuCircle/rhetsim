@@ -9,7 +9,8 @@
 
 use crate::backend::timing::{TimingKind, TimingModel};
 use crate::bus::sync_bus::SyncBus;
-use crate::error::{OmniError, OmniResult};
+use crate::error::OmniResult;
+use crate::sync::MutexExt;
 use crate::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, Mutex};
 
@@ -99,10 +100,8 @@ impl TimingCoordinator {
         }
     }
 
-    fn lock(&self) -> OmniResult<std::sync::MutexGuard<'_, SyncBus>> {
-        self.bus
-            .lock()
-            .map_err(|_| OmniError::Internal("timing coordinator lock poisoned".to_string()))
+    fn lock(&self) -> std::sync::MutexGuard<'_, SyncBus> {
+        self.bus.lock_or_recover()
     }
 
     /// Register a shared device model.
@@ -113,23 +112,23 @@ impl TimingCoordinator {
         model: Arc<dyn SharedTimingModel>,
     ) -> OmniResult<()> {
         let bridge: Box<dyn Unit> = Box::new(TimingBridge::new(id, kind, model));
-        self.lock()?.add_unit(Arc::new(Mutex::new(bridge)));
+        self.lock().add_unit(Arc::new(Mutex::new(bridge)));
         Ok(())
     }
 
     /// Current coordinator time in nanoseconds.
     pub fn now_ns(&self) -> u64 {
-        self.lock().map(|bus| bus.current_time_ns()).unwrap_or(0)
+        self.lock().current_time_ns()
     }
 
     /// Earliest pending event across all registered devices.
     pub fn next_event_ns(&self) -> Option<u64> {
-        self.lock().ok().and_then(|bus| bus.next_event_ns())
+        self.lock().next_event_ns()
     }
 
     /// Advance to an absolute nanosecond time and collect raised events.
     pub fn advance_to(&self, now_ns: u64) -> OmniResult<TimingAdvance> {
-        let mut bus = self.lock()?;
+        let mut bus = self.lock();
         let from_ns = bus.current_time_ns();
         bus.advance_to(now_ns)?;
         let events = bus.take_events();

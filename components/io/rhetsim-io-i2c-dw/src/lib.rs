@@ -10,6 +10,7 @@
 //! (`board/interdrv/i2c/drv_i2c.h`).  Registers without special semantics
 //! read back the last value written.
 
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 mod device;
 
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
@@ -105,19 +106,16 @@ impl DwI2c {
 
     /// Resolve a configured streaming-control link in `realize`.
     fn add_stream_link(&self, address: u8, register: usize, stream_unit: String) {
-        self.stream_links
-            .lock()
-            .expect("i2c stream links lock")
-            .push(PendingStreamLink {
-                address,
-                register,
-                stream_unit,
-            });
+        self.stream_links.lock_or_recover().push(PendingStreamLink {
+            address,
+            register,
+            stream_unit,
+        });
     }
 
     /// Attach a streaming hook to an already-attached slave.
     pub fn set_stream_hook(&self, address: u8, register: usize, hook: StreamHook) {
-        let mut inner = self.inner.lock().expect("i2c state lock");
+        let mut inner = self.inner.lock_or_recover();
         if let Some(device) = inner.devices.get_mut(&address) {
             device.install_stream_hook(register, hook);
         }
@@ -133,7 +131,7 @@ impl DwI2c {
     }
 
     pub fn set_irq_line(&self, line: IrqLine) {
-        *self.irq.lock().expect("i2c irq lock") = Some(line);
+        *self.irq.lock_or_recover() = Some(line);
     }
 
     fn read_register(inner: &mut Inner, offset: u64) -> u32 {
@@ -290,14 +288,14 @@ impl Unit for DwI2c {
             self.set_irq_line(line);
         }
         let links = {
-            let mut links = self.stream_links.lock().expect("i2c stream links lock");
+            let mut links = self.stream_links.lock_or_recover();
             std::mem::take(&mut *links)
         };
         for link in links {
             let control = ctx
                 .registry
                 .get(&UnitId::new(link.stream_unit.clone()))
-                .and_then(|unit| unit.lock().ok().and_then(|guard| guard.stream_control()));
+                .and_then(|unit| unit.lock_or_recover().stream_control());
             match control {
                 Some(control) => {
                     let hook: StreamHook = Arc::new(move |enabled| {
@@ -317,7 +315,7 @@ impl Unit for DwI2c {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut inner = self.inner.lock().expect("i2c state lock");
+        let mut inner = self.inner.lock_or_recover();
         inner.enabled = false;
         inner.target = 0;
         inner.rx_fifo.clear();
@@ -343,7 +341,7 @@ impl MemTarget for DwI2c {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let mut inner = self.inner.lock().expect("i2c state lock");
+        let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let word = Self::read_register(&mut inner, register);
         let shift = (offset & 0x3) * 8;
@@ -358,7 +356,7 @@ impl MemTarget for DwI2c {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let mut inner = self.inner.lock().expect("i2c state lock");
+        let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;

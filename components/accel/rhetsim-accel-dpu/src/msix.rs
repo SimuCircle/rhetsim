@@ -8,6 +8,7 @@ use crate::regs::MSIX_VECTORS;
 use crate::State;
 use rhetsim_kit::rhetsim_core::iommu::DeviceId;
 use rhetsim_kit::rhetsim_core::irq::MsiDesc;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 
 fn msix_control(state: &State) -> u16 {
@@ -40,9 +41,7 @@ pub(crate) fn queue_msi(state: &Arc<Mutex<State>>, vector: usize) {
     }
     let bit = 1u16 << vector;
     let (sender, desc) = {
-        let Ok(mut guard) = state.lock() else {
-            return;
-        };
+        let mut guard = state.lock_or_recover();
         let control = msix_control(&guard);
         if control & 0x8000 == 0 || control & 0x4000 != 0 || entry_masked(&guard, vector) {
             guard.msix_pending |= bit;
@@ -67,7 +66,8 @@ pub(crate) fn queue_msi(state: &Arc<Mutex<State>>, vector: usize) {
         (Arc::clone(&guard.msi), desc)
     };
     if sender.send_msi(&desc).is_err() {
-        if let Ok(mut guard) = state.lock() {
+        {
+            let mut guard = state.lock_or_recover();
             guard.msix_pending |= bit;
         }
     }
@@ -75,7 +75,7 @@ pub(crate) fn queue_msi(state: &Arc<Mutex<State>>, vector: usize) {
 
 /// Retry every PBA-pending vector after an unmask or MSI-X enable.
 pub(crate) fn flush_pending(state: &Arc<Mutex<State>>) {
-    let pending = state.lock().map(|guard| guard.msix_pending).unwrap_or(0);
+    let pending = state.lock_or_recover().msix_pending;
     for vector in 0..MSIX_VECTORS {
         if pending & (1u16 << vector) != 0 {
             queue_msi(state, vector);

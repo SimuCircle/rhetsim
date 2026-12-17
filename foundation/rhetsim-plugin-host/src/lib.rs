@@ -12,6 +12,7 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ComponentSource,
@@ -24,6 +25,9 @@ use std::ffi::{c_void, CString};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+const MAX_PLUGIN_CLASSES: u32 = 256;
+const MAX_PLUGIN_TEXT_BYTES: usize = 1 << 20;
 
 /// Loader error with the plugin path and a human-readable message.
 #[derive(Debug, thiserror::Error)]
@@ -279,6 +283,8 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
             ),
         });
     }
+    validate_str_view(plugin.name, "plugin name", &display)?;
+    validate_str_view(plugin.version, "plugin version", &display)?;
     let name = unsafe { plugin.name.to_str() }
         .map_err(|error| invalid(&display, format!("plugin name is not UTF-8: {error}")))?
         .to_string();
@@ -291,6 +297,15 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     let class_count = plugin.class_count as usize;
     if class_count == 0 || plugin.classes.is_null() {
         return Err(invalid(&display, "plugin exports no classes"));
+    }
+    if plugin.class_count > MAX_PLUGIN_CLASSES {
+        return Err(invalid(
+            &display,
+            format!(
+                "plugin exports {} classes (limit {MAX_PLUGIN_CLASSES})",
+                plugin.class_count
+            ),
+        ));
     }
     let class_slice = unsafe { std::slice::from_raw_parts(plugin.classes, class_count) };
     let mut classes = Vec::with_capacity(class_count);
@@ -336,6 +351,22 @@ fn invalid(path: &str, message: impl Into<String>) -> PluginError {
         path: path.to_string(),
         message: message.into(),
     }
+}
+
+fn validate_str_view(raw: RhStr, field: &str, display: &str) -> PluginResult<()> {
+    if raw.len > MAX_PLUGIN_TEXT_BYTES {
+        return Err(invalid(
+            display,
+            format!(
+                "{field} length {} exceeds the {MAX_PLUGIN_TEXT_BYTES} byte limit",
+                raw.len
+            ),
+        ));
+    }
+    if raw.len > 0 && raw.data.is_null() {
+        return Err(invalid(display, format!("{field} has a null data pointer")));
+    }
+    Ok(())
 }
 
 fn validate_headers(
@@ -514,6 +545,7 @@ fn parse_irq_ports(caps: UnitCaps, raw: RhStr, display: &str) -> Result<Vec<Stri
     if !caps.contains(UnitCaps::IRQ_SOURCE) {
         return Ok(Vec::new());
     }
+    validate_str_view(raw, "irq_ports", display)?;
     let text = unsafe { raw.to_str() }
         .map_err(|error| invalid(display, format!("irq_ports is not UTF-8: {error}")))?;
     let ports: Vec<String> = if text.trim().is_empty() {
@@ -549,6 +581,9 @@ fn convert_class(
     display: &str,
     desc: &RhClassDescV1,
 ) -> PluginResult<ComponentClass> {
+    validate_str_view(desc.kind, "class kind", display)?;
+    validate_str_view(desc.version, "class version", display)?;
+    validate_str_view(desc.config_schema, "class config_schema", display)?;
     let kind = unsafe { desc.kind.to_str() }
         .map_err(|error| invalid(display, format!("kind is not UTF-8: {error}")))?
         .to_string();
@@ -587,6 +622,12 @@ fn convert_class(
         ops_ptr.struct_size as usize,
         size_of::<RhUnitOpsV1>(),
     )?;
+    if (ops_ptr.create as usize) == 0 || (ops_ptr.destroy as usize) == 0 {
+        return Err(invalid(
+            display,
+            format!("class '{kind}': ops create/destroy must not be null"),
+        ));
+    }
     let ops = UnitOps::from_abi(ops_ptr);
     if caps.contains(UnitCaps::ADDRESSABLE)
         && (ops.mmio_read.is_none() || ops.mmio_write.is_none() || ops.mmio_size.is_none())
@@ -773,13 +814,7 @@ unsafe extern "C" fn host_dma_read(
     if len > 0 && buf.is_null() {
         return set_error(error, RH_ERR_INVALID_ARG, "null DMA read buffer");
     }
-    let Some(bus) = env
-        .state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .mem_bus
-        .clone()
-    else {
+    let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
         return set_error(
             error,
             RH_ERR_DMA,
@@ -812,13 +847,7 @@ unsafe extern "C" fn host_dma_write(
     if len > 0 && data.is_null() {
         return set_error(error, RH_ERR_INVALID_ARG, "null DMA write data");
     }
-    let Some(bus) = env
-        .state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .mem_bus
-        .clone()
-    else {
+    let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
         return set_error(
             error,
             RH_ERR_DMA,
@@ -846,10 +875,7 @@ unsafe extern "C" fn host_irq_set(
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
     let line = {
-        let state = env
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = env.state.lock_or_recover();
         match state.irq_lines.get(line_index as usize) {
             Some(line) => line.clone(),
             None => {
@@ -1012,11 +1038,7 @@ impl Unit for PluginUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
         {
-            let mut state = self
-                .env
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut state = self.env.state.lock_or_recover();
             state.mem_bus = ctx.mem_bus.clone();
             state.irq_lines = self
                 .irq_descs

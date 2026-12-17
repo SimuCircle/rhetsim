@@ -12,11 +12,13 @@ use rhetsim_kit::class::{ComponentCategory, ComponentClass};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentRole, ModelDesc, ModelGuarantees};
 use rhetsim_manifest::{load_from_str, ManifestDocument};
 use rhetsim_pci::PciFunction;
+use rhetsim_virtio as _;
 use rhetsim_virtio_api::host::{
     PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
     VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
 };
 use rhetsim_virtio_api::{NullKicker, RxKicker, VirtioBackend};
+use rhetsim_virtio_net as _;
 use std::any::Any;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

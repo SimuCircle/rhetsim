@@ -1,5 +1,6 @@
 //! Component catalog composition root.
 
+use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::ComponentClass;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
@@ -13,9 +14,7 @@ static EXTRA_CLASSES: OnceLock<Mutex<Vec<ComponentClass>>> = OnceLock::new();
 /// Register an extra component class for this process.
 pub(crate) fn register_extra_class(class: ComponentClass) -> Result<(), String> {
     let classes = EXTRA_CLASSES.get_or_init(|| Mutex::new(Vec::new()));
-    let mut classes = classes
-        .lock()
-        .map_err(|_| "extra class registry lock poisoned".to_string())?;
+    let mut classes = classes.lock_or_recover();
     if classes.iter().any(|existing| existing.kind == class.kind) {
         return Err(format!("duplicate extra component kind '{}'", class.kind));
     }
@@ -27,9 +26,7 @@ fn insert_extra_into(catalog: &mut rhetsim_kit::ComponentCatalog) -> Result<(), 
     let Some(classes) = EXTRA_CLASSES.get() else {
         return Ok(());
     };
-    let classes = classes
-        .lock()
-        .map_err(|_| "extra class registry lock poisoned".to_string())?;
+    let classes = classes.lock_or_recover();
     for class in classes.iter() {
         if catalog.get(&class.kind).is_none() {
             catalog

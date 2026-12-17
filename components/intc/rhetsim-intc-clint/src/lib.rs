@@ -15,6 +15,7 @@ use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::rhetsim_core::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
@@ -107,13 +108,13 @@ impl Clint {
 
     /// Install (or clear) the MTTCG wake hint. Unset in the default runtime.
     pub fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.wake_hook.lock_or_recover();
         *slot = hook;
     }
 
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -133,25 +134,13 @@ impl Clint {
     /// share an `Arc<Clint>`).
     pub fn reset_state(&self) -> OmniResult<()> {
         self.mtime.store(0, Ordering::Relaxed);
-        let mut msip = self
-            .msip
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut msip = self.msip.write_or_recover();
         msip.fill(0);
-        let mut mtimecmp = self
-            .mtimecmp
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut mtimecmp = self.mtimecmp.write_or_recover();
         mtimecmp.fill(u64::MAX);
-        let mut ssip = self
-            .ssip
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut ssip = self.ssip.write_or_recover();
         ssip.fill(0);
-        let mut stimecmp = self
-            .stimecmp
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut stimecmp = self.stimecmp.write_or_recover();
         stimecmp.fill(u64::MAX);
         Ok(())
     }
@@ -165,7 +154,7 @@ impl Clint {
         if hart >= self.num_harts {
             return u64::MAX;
         }
-        self.mtimecmp.read().unwrap()[hart]
+        self.mtimecmp.read_or_recover()[hart]
     }
 
     pub fn timer_pending(&self, hart: usize) -> bool {
@@ -173,7 +162,7 @@ impl Clint {
             return false;
         }
         let mtime = self.mtime.load(Ordering::Relaxed);
-        let mtimecmp = self.mtimecmp.read().unwrap();
+        let mtimecmp = self.mtimecmp.read_or_recover();
         mtime >= mtimecmp[hart]
     }
 
@@ -181,7 +170,7 @@ impl Clint {
         if hart >= self.num_harts {
             return false;
         }
-        let msip = self.msip.read().unwrap();
+        let msip = self.msip.read_or_recover();
         msip[hart] & 1 != 0
     }
 
@@ -191,7 +180,7 @@ impl Clint {
             return false;
         }
         let mtime = self.mtime.load(Ordering::Relaxed);
-        let stimecmp = self.stimecmp.read().unwrap();
+        let stimecmp = self.stimecmp.read_or_recover();
         mtime >= stimecmp[hart]
     }
 
@@ -200,7 +189,7 @@ impl Clint {
         if hart >= self.num_harts {
             return false;
         }
-        let ssip = self.ssip.read().unwrap();
+        let ssip = self.ssip.read_or_recover();
         ssip[hart] & 1 != 0
     }
 }
@@ -317,10 +306,7 @@ impl MemTarget for Clint {
             let rel = offset - MTIMECMP_BASE;
             let hart = (rel / 8) as usize;
             if hart < self.num_harts {
-                let mtimecmp = self
-                    .mtimecmp
-                    .read()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let mtimecmp = self.mtimecmp.read_or_recover();
                 let byte_off = (rel % 8) as usize;
                 return Ok(extract_bytes(mtimecmp[hart], byte_off, size));
             }
@@ -330,10 +316,7 @@ impl MemTarget for Clint {
             let rel = offset - MSIP_BASE;
             let hart = (rel / 4) as usize;
             if hart < self.num_harts {
-                let msip = self
-                    .msip
-                    .read()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let msip = self.msip.read_or_recover();
                 let byte_off = (rel % 4) as usize;
                 return Ok(extract_bytes(msip[hart] as u64, byte_off, size));
             }
@@ -343,10 +326,7 @@ impl MemTarget for Clint {
             let rel = offset - SSIP_BASE;
             let hart = (rel / 4) as usize;
             if hart < self.num_harts {
-                let ssip = self
-                    .ssip
-                    .read()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let ssip = self.ssip.read_or_recover();
                 let byte_off = (rel % 4) as usize;
                 return Ok(extract_bytes(ssip[hart] as u64, byte_off, size));
             }
@@ -356,10 +336,7 @@ impl MemTarget for Clint {
             let rel = offset - STIMECMP_BASE;
             let hart = (rel / 8) as usize;
             if hart < self.num_harts {
-                let stimecmp = self
-                    .stimecmp
-                    .read()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let stimecmp = self.stimecmp.read_or_recover();
                 let byte_off = (rel % 8) as usize;
                 return Ok(extract_bytes(stimecmp[hart], byte_off, size));
             }
@@ -395,10 +372,7 @@ impl MemTarget for Clint {
             let rel = offset - MTIMECMP_BASE;
             let hart = (rel / 8) as usize;
             if hart < self.num_harts {
-                let mut mtimecmp = self
-                    .mtimecmp
-                    .write()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let mut mtimecmp = self.mtimecmp.write_or_recover();
                 let byte_off = (rel % 8) as usize;
                 mtimecmp[hart] = deposit_bytes(mtimecmp[hart], byte_off, size, val);
                 tracing::trace!(
@@ -416,10 +390,7 @@ impl MemTarget for Clint {
             let rel = offset - MSIP_BASE;
             let hart = (rel / 4) as usize;
             if hart < self.num_harts {
-                let mut msip = self
-                    .msip
-                    .write()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let mut msip = self.msip.write_or_recover();
                 msip[hart] = (val as u32) & 1;
                 tracing::trace!(target: trace_cat::CLINT, hart, msip = msip[hart], "write msip");
             }
@@ -431,10 +402,7 @@ impl MemTarget for Clint {
             let rel = offset - SSIP_BASE;
             let hart = (rel / 4) as usize;
             if hart < self.num_harts && rel.is_multiple_of(4) {
-                let mut ssip = self
-                    .ssip
-                    .write()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let mut ssip = self.ssip.write_or_recover();
                 ssip[hart] = (val as u32) & 1;
                 tracing::trace!(target: trace_cat::CLINT, hart, ssip = ssip[hart], "write ssip");
             }
@@ -446,10 +414,7 @@ impl MemTarget for Clint {
             let rel = offset - STIMECMP_BASE;
             let hart = (rel / 8) as usize;
             if hart < self.num_harts {
-                let mut stimecmp = self
-                    .stimecmp
-                    .write()
-                    .map_err(|e| OmniError::Internal(e.to_string()))?;
+                let mut stimecmp = self.stimecmp.write_or_recover();
                 let byte_off = (rel % 8) as usize;
                 stimecmp[hart] = deposit_bytes(stimecmp[hart], byte_off, size, val);
                 tracing::trace!(
@@ -477,10 +442,7 @@ impl IrqSink for Clint {
             )));
         }
         {
-            let mut msip = self
-                .msip
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut msip = self.msip.write_or_recover();
             msip[hart] |= 1;
         }
         tracing::trace!(target: trace_cat::CLINT, hart, "raise msip");
@@ -497,10 +459,7 @@ impl IrqSink for Clint {
             )));
         }
         {
-            let mut msip = self
-                .msip
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut msip = self.msip.write_or_recover();
             msip[hart] &= !1;
         }
         tracing::trace!(target: trace_cat::CLINT, hart, "lower msip");

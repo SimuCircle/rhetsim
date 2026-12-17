@@ -28,6 +28,7 @@ use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::service::{HostMemoryService, MemTargetService, SharedServices};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
 use rhetsim_kit::class::{ComponentClass, ComponentFactory};
@@ -685,11 +686,7 @@ fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn HartIrqProvider
         .all_ids()
         .into_iter()
         .filter_map(|id| provider.units.get(&id))
-        .filter_map(|unit| {
-            unit.lock()
-                .ok()
-                .and_then(|guard| guard.as_hart_irq_provider())
-        })
+        .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
         .collect()
 }
 
@@ -1154,10 +1151,7 @@ impl Realizer {
                 for target_desc in targets {
                     let target = mem_targets.get(&target_desc.unit).cloned().or_else(|| {
                         let unit = unit_reg.get(&UnitId::new(target_desc.unit.clone()))?;
-                        let addressable = unit
-                            .lock()
-                            .map(|guard| guard.as_mem_target().is_some())
-                            .unwrap_or(false);
+                        let addressable = unit.lock_or_recover().as_mem_target().is_some();
                         addressable.then(|| {
                             Arc::new(UnitMemTarget::new(Arc::clone(&unit))) as Arc<dyn MemTarget>
                         })
@@ -1324,11 +1318,7 @@ impl Realizer {
         for id in realize_order {
             if let Some(unit) = unit_reg.get(&id) {
                 let mem_bus = find_bus_for_initiator(id.as_str(), &buses.mem_buses, &buses_desc);
-                let mut guard = unit.lock().map_err(|_| {
-                    rhetsim_core::error::OmniError::RealizeFailed(format!(
-                        "unit registry mutex poisoned while realizing '{id}'"
-                    ))
-                })?;
+                let mut guard = unit.lock_or_recover();
                 let mut ctx = RealizeCtx {
                     mem_space: None,
                     hart_id: hart_ids.get(id.as_str()).copied(),
@@ -1346,14 +1336,7 @@ impl Realizer {
             let Some(unit) = unit_reg.get(&id) else {
                 continue;
             };
-            let host = unit
-                .lock()
-                .map_err(|_| {
-                    rhetsim_core::error::OmniError::RealizeFailed(format!(
-                        "unit registry mutex poisoned while reading host memory of '{id}'"
-                    ))
-                })?
-                .host_memory();
+            let host = unit.lock_or_recover().host_memory();
             if let Some(host) = host {
                 host_memory.insert(id.to_string(), host);
             }
@@ -1898,7 +1881,7 @@ fn composite_domain_run_gates(
         let gate = parent
             .units
             .get(&unit_id)
-            .and_then(|unit| unit.lock().ok().and_then(|guard| guard.run_gate()));
+            .and_then(|unit| unit.lock_or_recover().run_gate());
         if let Some(gate) = gate {
             tracing::info!(
                 target: "platform",
@@ -1941,7 +1924,7 @@ fn wire_irq_buses(
 
             let sink = unit_reg
                 .get(&to)
-                .and_then(|unit| unit.lock().ok().and_then(|guard| guard.as_irq_sink()));
+                .and_then(|unit| unit.lock_or_recover().as_irq_sink());
             let Some(sink) = sink else {
                 warnings.push(format!(
                     "irq bus '{id}': sink '{}' does not expose an IrqSink",
@@ -1952,12 +1935,10 @@ fn wire_irq_buses(
 
             let port = connection.port.clone().or_else(|| {
                 unit_reg.get(&from).and_then(|unit| {
-                    unit.lock().ok().and_then(|guard| {
-                        guard
-                            .irq_source_descs()
-                            .first()
-                            .map(|desc| desc.name.clone())
-                    })
+                    unit.lock_or_recover()
+                        .irq_source_descs()
+                        .first()
+                        .map(|desc| desc.name.clone())
                 })
             });
             let Some(port) = port else {
@@ -1991,7 +1972,7 @@ fn wire_boundary_irqs(
         };
         let sink = unit_reg
             .get(sink_id)
-            .and_then(|unit| unit.lock().ok().and_then(|guard| guard.as_irq_sink()));
+            .and_then(|unit| unit.lock_or_recover().as_irq_sink());
         let Some(sink) = sink else {
             return Err(rhetsim_core::error::OmniError::RealizeFailed(format!(
                 "boundary view '{}': irq sink '{}' is not an IrqSink",

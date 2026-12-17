@@ -4,7 +4,6 @@
 
 #[path = "../support/mod.rs"]
 mod support;
-use rhetsim_cpu_x86::KvmCpu;
 use std::process::Command;
 
 /// 16-bit real-mode code: `mov dx, 0x3f8; mov al, <byte>; out dx, al` per byte,
@@ -34,8 +33,7 @@ fn com1_payload32(message: &[u8]) -> Vec<u8> {
 
 #[test]
 fn quick_mode_runs_real_mode_payload() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM CLI test") {
         return;
     }
 
@@ -65,8 +63,7 @@ fn quick_mode_runs_real_mode_payload() {
 
 #[test]
 fn quick_mode_runs_protected32_payload() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM CLI test") {
         return;
     }
 
@@ -96,8 +93,7 @@ fn quick_mode_runs_protected32_payload() {
 
 #[test]
 fn quick_mode_runs_long64_payload() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM CLI test") {
         return;
     }
 
@@ -127,8 +123,7 @@ fn quick_mode_runs_long64_payload() {
 
 #[test]
 fn manifest_mode_runs_kvm_unit() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest test") {
         return;
     }
 
@@ -174,8 +169,7 @@ harts = 1
 
 #[test]
 fn manifest_mode_routes_mmio_through_bus() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest MMIO test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest MMIO test") {
         return;
     }
 
@@ -245,8 +239,7 @@ targets = [{ unit = "sram0", base = 0x20000000 }]
 
 #[test]
 fn manifest_mode_runs_long64_unit() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest test") {
         return;
     }
 
@@ -331,8 +324,7 @@ fn synthetic_bzimage(protected: &[u8], init_size: u32) -> Vec<u8> {
 
 #[test]
 fn quick_mode_boots_bzimage() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM CLI test") {
         return;
     }
 
@@ -363,8 +355,7 @@ fn quick_mode_boots_bzimage() {
 
 #[test]
 fn quick_mode_boots_smp_bzimage() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM CLI test") {
         return;
     }
 
@@ -405,8 +396,7 @@ fn quick_mode_boots_smp_bzimage() {
 
 #[test]
 fn manifest_mode_boots_smp_bzimage() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest bzImage test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest bzImage test") {
         return;
     }
 
@@ -472,8 +462,7 @@ fn pci_enum_payload(expected: u32) -> Vec<u8> {
 
 #[test]
 fn manifest_mode_enumerates_virtio_net() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest virtio-net test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest virtio-net test") {
         return;
     }
 
@@ -537,8 +526,7 @@ irq = 16
 
 #[test]
 fn manifest_mode_enumerates_virtio_blk() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest virtio-blk test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest virtio-blk test") {
         return;
     }
 
@@ -604,8 +592,7 @@ irq = 16
 
 #[test]
 fn manifest_mode_attaches_virtio_iommu_units() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest virtio-iommu test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest virtio-iommu test") {
         return;
     }
 
@@ -710,8 +697,7 @@ irq = 19
 
 #[test]
 fn manifest_mode_rejects_mismatched_virtio_irq_gsi() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM IRQ route test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM IRQ route test") {
         return;
     }
 
@@ -776,8 +762,7 @@ irq = 17
 
 #[test]
 fn manifest_mode_requires_explicit_virtio_irq_route() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM IRQ route test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM IRQ route test") {
         return;
     }
 
@@ -836,8 +821,7 @@ backend = "null"
 
 #[test]
 fn manifest_mode_enumerates_riscv_soc() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM manifest RISC-V SoC test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM manifest RISC-V SoC test") {
         return;
     }
 
@@ -908,8 +892,7 @@ fn quick_mode_requires_kernel() {
 
 #[test]
 fn expanded_manifest_without_com1_unit_has_no_builtin_console() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM expanded manifest test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM expanded manifest test") {
         return;
     }
 

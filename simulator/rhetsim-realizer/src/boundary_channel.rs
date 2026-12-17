@@ -9,6 +9,7 @@
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::boundary::{
     CHANNEL_DATA_REGS, CHANNEL_ID, CHANNEL_REG_DOORBELL, CHANNEL_REG_ID, CHANNEL_REG_IRQ_ACK,
@@ -158,14 +159,12 @@ impl ChannelShared {
 
 fn lock_shared<'a>(
     shared: &'a Arc<Mutex<ChannelShared>>,
-) -> OmniResult<std::sync::MutexGuard<'a, ChannelShared>> {
-    shared
-        .lock()
-        .map_err(|_| OmniError::Internal("boundary shared state mutex poisoned".to_string()))
+) -> std::sync::MutexGuard<'a, ChannelShared> {
+    shared.lock_or_recover()
 }
 
 fn reset_shared(shared: &Arc<Mutex<ChannelShared>>) -> OmniResult<()> {
-    let lines = lock_shared(shared)?.reset();
+    let lines = lock_shared(shared).reset();
     let mut first_error = None;
     for line in lines {
         if let Err(error) = line.lower() {
@@ -233,7 +232,7 @@ impl Unit for ChannelView {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
-            let pending_line = lock_shared(&self.shared)?.set_line(self.side, line);
+            let pending_line = lock_shared(&self.shared).set_line(self.side, line);
             if let Some(line) = pending_line {
                 line.raise()?;
             }
@@ -265,10 +264,10 @@ impl MemTarget for ChannelView {
             if !offset.is_multiple_of(4) {
                 return Ok(0);
             }
-            let shared = lock_shared(&self.shared)?;
+            let shared = lock_shared(&self.shared);
             return Ok(shared.data[(offset / 4) as usize] as u64);
         }
-        let shared = lock_shared(&self.shared)?;
+        let shared = lock_shared(&self.shared);
         Ok(match offset {
             CHANNEL_REG_STATUS => shared.status(self.side) as u64,
             CHANNEL_REG_POWER_STATUS => shared.power_status(self.side) as u64,
@@ -282,20 +281,20 @@ impl MemTarget for ChannelView {
         let data_end = CHANNEL_DATA_REGS as u64 * 4;
         if offset < data_end {
             if offset.is_multiple_of(4) {
-                let mut shared = lock_shared(&self.shared)?;
+                let mut shared = lock_shared(&self.shared);
                 shared.data[(offset / 4) as usize] = value as u32;
             }
             return Ok(());
         }
         match offset {
             CHANNEL_REG_DOORBELL => {
-                let line = lock_shared(&self.shared)?.doorbell(self.side);
+                let line = lock_shared(&self.shared).doorbell(self.side);
                 if let Some(line) = line {
                     line.raise()?;
                 }
             }
             CHANNEL_REG_IRQ_ACK => {
-                let line = lock_shared(&self.shared)?.ack(self.side);
+                let line = lock_shared(&self.shared).ack(self.side);
                 if let Some(line) = line {
                     line.lower()?;
                 }
@@ -303,10 +302,10 @@ impl MemTarget for ChannelView {
             CHANNEL_REG_POWER_REQ => {
                 let action_code = (value & 0x7) as u8;
                 let sequence = ((value >> 8) & 0xFF) as u8;
-                lock_shared(&self.shared)?.queue_power_request(self.side, action_code, sequence);
+                lock_shared(&self.shared).queue_power_request(self.side, action_code, sequence);
             }
             CHANNEL_REG_POWER_ACK if value & 1 != 0 => {
-                lock_shared(&self.shared)?.ack_power_status(self.side);
+                lock_shared(&self.shared).ack_power_status(self.side);
             }
             _ => {}
         }
@@ -411,7 +410,7 @@ impl Boundary for ChannelBoundary {
     }
 
     fn take_power_requests(&mut self) -> OmniResult<Vec<BoundaryPowerRequest>> {
-        let mut shared = lock_shared(&self.shared)?;
+        let mut shared = lock_shared(&self.shared);
         let mut requests = Vec::new();
         for side in [BoundarySideId::A, BoundarySideId::B] {
             if let Some(request) = shared.power_requests[side.index()].take() {
@@ -427,19 +426,19 @@ impl Boundary for ChannelBoundary {
     }
 
     fn complete_power_request(&mut self, completion: BoundaryPowerCompletion) -> OmniResult<()> {
-        lock_shared(&self.shared)?.power_status[completion.side.index()] = Some(completion);
+        lock_shared(&self.shared).power_status[completion.side.index()] = Some(completion);
         Ok(())
     }
 
     fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
-        lock_shared(&self.shared)?.power_state[side.index()] = state;
+        lock_shared(&self.shared).power_state[side.index()] = state;
         Ok(())
     }
 
     fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> OmniResult<u64> {
         match probe {
             BoundaryProbe::DataRegister { index } => {
-                let shared = lock_shared(&self.shared)?;
+                let shared = lock_shared(&self.shared);
                 shared
                     .data
                     .get(usize::from(*index))

@@ -15,6 +15,7 @@
 use super::{NetBackend, RxKicker};
 use libslirp_sys as slirp;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::ErrorKind;
@@ -120,7 +121,7 @@ impl NetBackend for UserBackend {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        self.rx.lock().ok()?.pop_front()
+        self.rx.lock_or_recover().pop_front()
     }
 }
 
@@ -133,7 +134,8 @@ impl Drop for UserBackend {
         }
         // SAFETY: the worker no longer uses the write end.
         unsafe { libc::close(self.wake) };
-        if let Ok(mut rx) = self.rx.lock() {
+        {
+            let mut rx = self.rx.lock_or_recover();
             rx.clear();
         }
     }
@@ -274,11 +276,7 @@ fn worker_loop(
     }
     // SAFETY: this thread owns the handle and no other thread uses it.
     unsafe { slirp::slirp_cleanup(slirp) };
-    let timers = callbacks
-        .timers
-        .lock()
-        .map(|mut timers| std::mem::take(&mut *timers))
-        .unwrap_or_default();
+    let timers = std::mem::take(&mut *callbacks.timers.lock_or_recover());
     for address in timers {
         // SAFETY: every address came from `Box::into_raw` in `timer_new`.
         unsafe { drop(Box::from_raw(address as *mut Timer)) };
@@ -385,7 +383,7 @@ fn poll_timeout(timeout: u32, callbacks: &Callbacks) -> c_int {
 }
 
 fn earliest_timer(callbacks: &Callbacks) -> Option<i64> {
-    let timers = callbacks.timers.lock().ok()?;
+    let timers = callbacks.timers.lock_or_recover();
     timers
         .iter()
         .filter_map(|&address| {
@@ -400,9 +398,7 @@ fn earliest_timer(callbacks: &Callbacks) -> Option<i64> {
 fn fire_timers(callbacks: &Callbacks) {
     let now = callbacks.clock.elapsed().as_millis() as i64;
     let expired: Vec<(slirp::SlirpTimerCb, *mut c_void)> = {
-        let Ok(timers) = callbacks.timers.lock() else {
-            return;
-        };
+        let timers = callbacks.timers.lock_or_recover();
         timers
             .iter()
             .filter_map(|&address| {
@@ -434,7 +430,8 @@ unsafe extern "C" fn send_packet(buf: *const c_void, len: usize, opaque: *mut c_
     let frame = unsafe { std::slice::from_raw_parts(buf as *const u8, len) };
     // SAFETY: the opaque pointer is the `Callbacks` passed to `slirp_new`.
     let callbacks = unsafe { &*(opaque as *const Callbacks) };
-    if let Ok(mut queue) = callbacks.rx.lock() {
+    {
+        let mut queue = callbacks.rx.lock_or_recover();
         if queue.len() < MAX_RX_QUEUE {
             queue.push_back(frame.to_vec());
             callbacks.kicker.kick();
@@ -475,7 +472,8 @@ unsafe extern "C" fn timer_new(
     if !opaque.is_null() {
         // SAFETY: the opaque pointer is the `Callbacks` passed to `slirp_new`.
         let callbacks = unsafe { &*(opaque as *const Callbacks) };
-        if let Ok(mut timers) = callbacks.timers.lock() {
+        {
+            let mut timers = callbacks.timers.lock_or_recover();
             timers.push(address);
         }
     }
@@ -490,7 +488,8 @@ unsafe extern "C" fn timer_free(timer: *mut c_void, opaque: *mut c_void) {
     if !opaque.is_null() {
         // SAFETY: the opaque pointer is the `Callbacks` passed to `slirp_new`.
         let callbacks = unsafe { &*(opaque as *const Callbacks) };
-        if let Ok(mut timers) = callbacks.timers.lock() {
+        {
+            let mut timers = callbacks.timers.lock_or_recover();
             if let Some(position) = timers.iter().position(|&entry| entry == address) {
                 timers.swap_remove(position);
             }

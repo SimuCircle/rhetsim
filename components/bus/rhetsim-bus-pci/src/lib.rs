@@ -10,6 +10,7 @@
 //! ECAM address decoding:
 //!   addr = ecam_base + (bus << 20 | device << 15 | function << 12 | offset)
 
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 pub mod class;
 pub use class::{
     pci_host_class, PciHostConfig, PciHostUnit, DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE,
@@ -22,7 +23,7 @@ pub use rhetsim_pci::{
 };
 
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
@@ -277,15 +278,15 @@ impl PcieRootComplex {
     }
 
     pub fn attach(&self, dev: Box<dyn PcieDevice>) {
-        self.devices.write().unwrap().push(dev);
+        self.devices.write_or_recover().push(dev);
     }
 
     pub fn device_count(&self) -> usize {
-        self.devices.read().unwrap().len()
+        self.devices.read_or_recover().len()
     }
 
     pub fn map_bars(&self, bus: &mut MemBus) -> OmniResult<()> {
-        let devs = self.devices.read().unwrap();
+        let devs = self.devices.read_or_recover();
         for dev in devs.iter() {
             for bar in dev.bars() {
                 bus.map(bar.target.clone(), bar.base, MemAttrs::rw(), None)?;
@@ -295,7 +296,7 @@ impl PcieRootComplex {
     }
 
     pub fn config_read_bdf(&self, bdf: Bdf, offset: usize) -> u32 {
-        let devs = self.devices.read().unwrap();
+        let devs = self.devices.read_or_recover();
         devs.iter()
             .find(|d| d.bdf() == bdf)
             .map(|d| d.config_read(offset))
@@ -303,7 +304,7 @@ impl PcieRootComplex {
     }
 
     pub fn config_write_bdf(&self, bdf: Bdf, offset: usize, val: u32) {
-        let mut devs = self.devices.write().unwrap();
+        let mut devs = self.devices.write_or_recover();
         if let Some(dev) = devs.iter_mut().find(|d| d.bdf() == bdf) {
             dev.config_write(offset, val);
         }
@@ -349,10 +350,7 @@ impl MemTarget for PcieRootComplex {
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
         let (bdf, reg) = self.decode_ecam(offset);
-        let devs = self
-            .devices
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let devs = self.devices.read_or_recover();
         let val = devs
             .iter()
             .find(|d| d.bdf() == bdf)
@@ -379,10 +377,7 @@ impl MemTarget for PcieRootComplex {
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
         let (bdf, reg) = self.decode_ecam(offset);
-        let mut devs = self
-            .devices
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut devs = self.devices.write_or_recover();
         if let Some(dev) = devs.iter_mut().find(|d| d.bdf() == bdf) {
             match size {
                 MemAccessSize::U8 => {

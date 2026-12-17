@@ -1,6 +1,7 @@
 //! UnitRegistry — 全局单元注册表
 
 use crate::error::{OmniError, OmniResult};
+use crate::sync::MutexExt;
 use crate::unit::{Unit, UnitCaps, UnitId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -37,11 +38,7 @@ impl UnitRegistry {
 
     /// Register an already-shared unit handle, rejecting duplicate IDs.
     pub fn try_register_shared(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) -> OmniResult<UnitId> {
-        let id = unit
-            .lock()
-            .map_err(|_| OmniError::Internal("unit mutex poisoned".into()))?
-            .id()
-            .clone();
+        let id = unit.lock_or_recover().id().clone();
         if self.units.contains_key(&id) {
             return Err(OmniError::UnitAlreadyExists(id.to_string()));
         }
@@ -77,7 +74,7 @@ impl UnitRegistry {
     pub fn find_by_kind(&self, kind: &str) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
         self.units
             .values()
-            .filter(|u| u.lock().expect("unit registry mutex poisoned").kind() == kind)
+            .filter(|u| u.lock_or_recover().kind() == kind)
             .cloned()
             .collect()
     }
@@ -86,12 +83,7 @@ impl UnitRegistry {
     pub fn find_by_caps(&self, caps: UnitCaps) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
         self.units
             .values()
-            .filter(|u| {
-                u.lock()
-                    .expect("unit registry mutex poisoned")
-                    .caps()
-                    .contains(caps)
-            })
+            .filter(|u| u.lock_or_recover().caps().contains(caps))
             .cloned()
             .collect()
     }

@@ -2,6 +2,7 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::*;
+use rhetsim_core::sync::MutexExt;
 use std::path::PathBuf;
 
 /// Shared host-side UART sink slot (file, stdout or child log).
@@ -189,10 +190,9 @@ pub(crate) fn prepare_console(
             let mut buf = [0u8; 64];
             let mut ctrl_a = false;
             let push = |bytes: &[u8]| {
-                if let Ok(guard) = uart_slot_ref.lock() {
-                    if let Some(uart) = guard.as_ref() {
-                        uart.push_input(bytes);
-                    }
+                let guard = uart_slot_ref.lock_or_recover();
+                if let Some(uart) = guard.as_ref() {
+                    uart.push_input(bytes);
                 }
             };
             loop {
@@ -203,7 +203,8 @@ pub(crate) fn prepare_console(
                             if ctrl_a {
                                 ctrl_a = false;
                                 if b == b'x' || b == b'X' {
-                                    if let Ok(stop) = slot_ref.lock() {
+                                    {
+                                        let stop = slot_ref.lock_or_recover();
                                         stop.store(true, Ordering::Relaxed);
                                     }
                                     return;

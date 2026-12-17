@@ -500,6 +500,39 @@ mod tests {
     }
 
     #[test]
+    fn null_and_invalid_string_views_are_safe() {
+        let invalid_bytes = [0xffu8];
+        let invalid = RhStr {
+            data: invalid_bytes.as_ptr() as *const c_char,
+            len: invalid_bytes.len(),
+        };
+        assert!(unsafe { invalid.to_str() }.is_err());
+        let null_nonempty = RhStr {
+            data: std::ptr::null(),
+            len: 4,
+        };
+        assert_eq!(unsafe { null_nonempty.to_str() }.unwrap(), "");
+        assert!(null_nonempty.is_empty());
+        assert_eq!(unsafe { RhStr::empty().to_string_lossy() }, "");
+    }
+
+    #[test]
+    fn error_messages_clamp_plugin_written_lengths() {
+        let mut buffer = [0u8; 3];
+        let mut error = RhErrorV1::with_buffer(&mut buffer);
+        error.set(RH_ERR_INTERNAL, "abcdef");
+        assert_eq!(error.message_length, 3);
+        error.message_length = usize::MAX;
+        assert_eq!(unsafe { error.message().unwrap() }, "abc");
+
+        let mut empty = RhErrorV1::empty();
+        empty.set(RH_ERR_INTERNAL, "ignored without buffer");
+        assert_eq!(empty.code, RH_ERR_INTERNAL);
+        assert_eq!(empty.message_length, 0);
+        assert!(unsafe { empty.message() }.is_none());
+    }
+
+    #[test]
     fn ffi_structs_have_expected_c_layout_shape() {
         assert_eq!(size_of::<RhStr>(), 2 * size_of::<usize>());
         assert_eq!(offset_of!(RhErrorV1, code), 0);

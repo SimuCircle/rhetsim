@@ -9,6 +9,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
@@ -70,7 +71,7 @@ impl SiFiveTest {
 
     /// Install or clear the per-boot stop flag.
     pub fn set_stop(&self, stop: Arc<AtomicBool>) {
-        *self.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop);
+        *self.stop.lock_or_recover() = Some(stop);
     }
 
     /// Clear the pending terminal request (used on reboot).
@@ -102,7 +103,7 @@ impl SiFiveTest {
         let _ =
             self.request
                 .compare_exchange(REQUEST_NONE, code, Ordering::AcqRel, Ordering::Relaxed);
-        if let Some(stop) = self.stop.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(stop) = self.stop.lock_or_recover().as_ref() {
             stop.store(true, Ordering::Release);
         }
     }

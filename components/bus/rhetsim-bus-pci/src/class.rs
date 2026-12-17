@@ -5,6 +5,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::pio::IoPortDevice;
 use rhetsim_kit::rhetsim_core::service::{find_any_pio_host, find_pio_host, SharedServices};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
@@ -198,7 +199,8 @@ impl Unit for PciHostUnit {
     }
 
     fn poll_host(&self) {
-        if let Ok(mut host) = self.host.lock() {
+        {
+            let mut host = self.host.lock_or_recover();
             host.poll_rx();
         }
     }
@@ -229,10 +231,7 @@ impl MemTarget for PciHostUnit {
         let len = Self::access_len(size)?;
         let addr = self.base + offset;
         let mut data = [0u8; 8];
-        let mut host = self
-            .host
-            .lock()
-            .map_err(|_| OmniError::Internal("PCI host lock poisoned".into()))?;
+        let mut host = self.host.lock_or_recover();
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_read(addr, &mut data[..len])
         } else if (self.mmio_base..self.mmio_base + self.mmio_size).contains(&addr) {
@@ -250,10 +249,7 @@ impl MemTarget for PciHostUnit {
         let len = Self::access_len(size)?;
         let addr = self.base + offset;
         let bytes = value.to_le_bytes();
-        let mut host = self
-            .host
-            .lock()
-            .map_err(|_| OmniError::Internal("PCI host lock poisoned".into()))?;
+        let mut host = self.host.lock_or_recover();
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_write(addr, &bytes[..len])
         } else if (self.mmio_base..self.mmio_base + self.mmio_size).contains(&addr) {
@@ -275,10 +271,8 @@ struct PciConfigIo {
 
 impl IoPortDevice for PciConfigIo {
     fn pio_read(&self, port: u16, data: &mut [u8]) -> bool {
-        match self.host.lock() {
-            Ok(mut host) => host.io_read(port, data),
-            Err(_) => false,
-        }
+        let mut host = self.host.lock_or_recover();
+        host.io_read(port, data)
     }
 
     fn pio_write(&self, port: u16, data: &[u8]) -> bool {
@@ -288,10 +282,8 @@ impl IoPortDevice for PciConfigIo {
         if port == 0xcf9 && data.len() == 1 {
             return false;
         }
-        match self.host.lock() {
-            Ok(mut host) => host.io_write(port, data),
-            Err(_) => false,
-        }
+        let mut host = self.host.lock_or_recover();
+        host.io_write(port, data)
     }
 }
 

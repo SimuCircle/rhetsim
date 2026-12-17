@@ -16,6 +16,7 @@
 //! This distributor handles SPIs (Shared Peripheral Interrupts, INTID 32..1020).
 //! SGIs (0..15) and PPIs (16..31) are managed by the Redistributor.
 
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use std::sync::RwLock;
 
 const MAX_SPIS: usize = 988; // INTIDs 32..1019
@@ -66,7 +67,7 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        let mut v = self.enable.write().unwrap();
+        let mut v = self.enable.write_or_recover();
         if en {
             v[word] |= 1 << bit;
         } else {
@@ -80,7 +81,7 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        (self.enable.read().unwrap()[word] >> bit) & 1 != 0
+        (self.enable.read_or_recover()[word] >> bit) & 1 != 0
     }
 
     pub fn set_spi_pending(&self, intid: usize, pend: bool) {
@@ -89,7 +90,7 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        let mut v = self.pending.write().unwrap();
+        let mut v = self.pending.write_or_recover();
         if pend {
             v[word] |= 1 << bit;
         } else {
@@ -103,7 +104,7 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        (self.pending.read().unwrap()[word] >> bit) & 1 != 0
+        (self.pending.read_or_recover()[word] >> bit) & 1 != 0
     }
 
     pub fn set_spi_active(&self, intid: usize, act: bool) {
@@ -112,7 +113,7 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        let mut v = self.active.write().unwrap();
+        let mut v = self.active.write_or_recover();
         if act {
             v[word] |= 1 << bit;
         } else {
@@ -124,28 +125,28 @@ impl Gicd {
         if intid >= self.num_intids() {
             return;
         }
-        self.priority.write().unwrap()[intid] = prio;
+        self.priority.write_or_recover()[intid] = prio;
     }
 
     pub fn spi_priority(&self, intid: usize) -> u8 {
         if intid >= self.num_intids() {
             return 0xFF;
         }
-        self.priority.read().unwrap()[intid]
+        self.priority.read_or_recover()[intid]
     }
 
     pub fn set_spi_target(&self, intid: usize, cpu: u8) {
         if intid < 32 || intid >= self.num_intids() {
             return;
         }
-        self.target_cpu.write().unwrap()[intid - 32] = cpu;
+        self.target_cpu.write_or_recover()[intid - 32] = cpu;
     }
 
     pub fn spi_target(&self, intid: usize) -> u8 {
         if intid < 32 || intid >= self.num_intids() {
             return 0;
         }
-        self.target_cpu.read().unwrap()[intid - 32]
+        self.target_cpu.read_or_recover()[intid - 32]
     }
 
     /// Find the highest-priority pending+enabled SPI targeted at `cpu`.
@@ -154,11 +155,11 @@ impl Gicd {
         if !self.enabled {
             return None;
         }
-        let enable = self.enable.read().unwrap();
-        let pending = self.pending.read().unwrap();
-        let active = self.active.read().unwrap();
-        let prio = self.priority.read().unwrap();
-        let target = self.target_cpu.read().unwrap();
+        let enable = self.enable.read_or_recover();
+        let pending = self.pending.read_or_recover();
+        let active = self.active.read_or_recover();
+        let prio = self.priority.read_or_recover();
+        let target = self.target_cpu.read_or_recover();
 
         let mut best: Option<(usize, u8)> = None;
         for intid in 32..self.num_intids() {
@@ -200,7 +201,7 @@ impl Gicd {
             }
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
-                let v = self.enable.read().unwrap();
+                let v = self.enable.read_or_recover();
                 if word < v.len() {
                     v[word] as u64
                 } else {
@@ -209,7 +210,7 @@ impl Gicd {
             }
             o if (0x0200..0x0280).contains(&o) => {
                 let word = ((o - 0x0200) / 4) as usize;
-                let v = self.pending.read().unwrap();
+                let v = self.pending.read_or_recover();
                 if word < v.len() {
                     v[word] as u64
                 } else {
@@ -218,7 +219,7 @@ impl Gicd {
             }
             o if (0x0400..0x0800).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
-                let prio = self.priority.read().unwrap();
+                let prio = self.priority.read_or_recover();
                 if idx < prio.len() {
                     prio[idx] as u64
                 } else {
@@ -234,35 +235,35 @@ impl Gicd {
             0x0000 => self.enabled = val & 1 != 0,
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
-                let mut v = self.enable.write().unwrap();
+                let mut v = self.enable.write_or_recover();
                 if word < v.len() {
                     v[word] |= val as u32;
                 }
             }
             o if (0x0180..0x0200).contains(&o) => {
                 let word = ((o - 0x0180) / 4) as usize;
-                let mut v = self.enable.write().unwrap();
+                let mut v = self.enable.write_or_recover();
                 if word < v.len() {
                     v[word] &= !(val as u32);
                 }
             }
             o if (0x0200..0x0280).contains(&o) => {
                 let word = ((o - 0x0200) / 4) as usize;
-                let mut v = self.pending.write().unwrap();
+                let mut v = self.pending.write_or_recover();
                 if word < v.len() {
                     v[word] |= val as u32;
                 }
             }
             o if (0x0280..0x0300).contains(&o) => {
                 let word = ((o - 0x0280) / 4) as usize;
-                let mut v = self.pending.write().unwrap();
+                let mut v = self.pending.write_or_recover();
                 if word < v.len() {
                     v[word] &= !(val as u32);
                 }
             }
             o if (0x0400..0x0800).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
-                let mut prio = self.priority.write().unwrap();
+                let mut prio = self.priority.write_or_recover();
                 if idx < prio.len() {
                     prio[idx] = val as u8;
                 }
@@ -270,7 +271,7 @@ impl Gicd {
             o if (0x6000..0x8000).contains(&o) => {
                 let spi_idx = ((o - 0x6000) / 8) as usize;
                 if spi_idx < self.num_spis {
-                    self.target_cpu.write().unwrap()[spi_idx] = (val & 0xFF) as u8;
+                    self.target_cpu.write_or_recover()[spi_idx] = (val & 0xFF) as u8;
                 }
             }
             _ => {}
@@ -279,10 +280,10 @@ impl Gicd {
 
     pub fn reset(&mut self) {
         self.enabled = false;
-        self.enable.write().unwrap().fill(0);
-        self.pending.write().unwrap().fill(0);
-        self.active.write().unwrap().fill(0);
-        self.priority.write().unwrap().fill(0xFF);
-        self.target_cpu.write().unwrap().fill(0);
+        self.enable.write_or_recover().fill(0);
+        self.pending.write_or_recover().fill(0);
+        self.active.write_or_recover().fill(0);
+        self.priority.write_or_recover().fill(0xFF);
+        self.target_cpu.write_or_recover().fill(0);
     }
 }

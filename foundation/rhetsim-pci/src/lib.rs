@@ -13,6 +13,7 @@
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 use rhetsim_core::service::SharedServices;
+use rhetsim_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 
 /// Base address of the PCIe ECAM region (bus 0 configuration space).
@@ -2025,7 +2026,7 @@ impl rhetsim_core::mem::MemTarget for PciEcamTarget {
         let len = mem_access_len(size)?;
         let mut data = [0u8; 8];
         let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = self.pci.lock_or_recover();
         if !pci.ecam_read(addr, &mut data[..len]) {
             return Err(OmniError::AddressNotMapped(addr));
         }
@@ -2040,7 +2041,7 @@ impl rhetsim_core::mem::MemTarget for PciEcamTarget {
         let len = mem_access_len(size)?;
         let bytes = value.to_le_bytes();
         let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = self.pci.lock_or_recover();
         if !pci.ecam_write(addr, &bytes[..len]) {
             return Err(OmniError::AddressNotMapped(addr));
         }
@@ -2072,7 +2073,7 @@ impl rhetsim_core::mem::MemTarget for PciMmioTarget {
         let len = mem_access_len(size)?;
         let mut data = [0u8; 8];
         let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = self.pci.lock_or_recover();
         if !pci.mmio_read(addr, &mut data[..len]) {
             return Err(OmniError::AddressNotMapped(addr));
         }
@@ -2087,7 +2088,7 @@ impl rhetsim_core::mem::MemTarget for PciMmioTarget {
         let len = mem_access_len(size)?;
         let bytes = value.to_le_bytes();
         let addr = self.base + offset;
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = self.pci.lock_or_recover();
         if !pci.mmio_write(addr, &bytes[..len]) {
             return Err(OmniError::AddressNotMapped(addr));
         }

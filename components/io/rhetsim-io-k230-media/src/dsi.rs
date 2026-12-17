@@ -13,6 +13,7 @@ use crate::regfile::{extract, RegFile};
 use rhetsim_kit::rhetsim_core::diag::trace;
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
@@ -57,7 +58,7 @@ impl Unit for K230Dsi {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        self.registers.lock().expect("dsi state lock").clear();
+        self.registers.lock_or_recover().clear();
         Ok(())
     }
 }
@@ -79,11 +80,7 @@ impl MemTarget for K230Dsi {
         let value = match offset & !0x3 {
             PHY_LANES => extract(PHY_LANES_READY as u32, offset, size),
             PHY_STATUS => extract(PHY_LOCK as u32, offset, size),
-            _ => self
-                .registers
-                .lock()
-                .expect("dsi state lock")
-                .read(offset, size),
+            _ => self.registers.lock_or_recover().read(offset, size),
         };
         tracing::trace!(target: trace::MMIO, unit = "dsi", offset, value, "dsi read");
         Ok(value)
@@ -91,10 +88,7 @@ impl MemTarget for K230Dsi {
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
         tracing::trace!(target: trace::MMIO, unit = "dsi", offset, value, "dsi write");
-        self.registers
-            .lock()
-            .expect("dsi state lock")
-            .write(offset, size, value);
+        self.registers.lock_or_recover().write(offset, size, value);
         Ok(())
     }
 }

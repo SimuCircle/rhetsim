@@ -12,6 +12,7 @@
 //! events are written by per-client writer threads through bounded outboxes,
 //! so a slow client is dropped instead of blocking the simulator.
 
+use rhetsim_core::sync::MutexExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -139,7 +140,7 @@ impl Drop for DevMonitor {
 }
 
 fn lock(state: &Arc<Mutex<DevState>>) -> std::sync::MutexGuard<'_, DevState> {
-    state.lock().unwrap_or_else(|error| error.into_inner())
+    state.lock_or_recover()
 }
 
 fn send(state: &Arc<Mutex<DevState>>, client: u64, value: Value) {

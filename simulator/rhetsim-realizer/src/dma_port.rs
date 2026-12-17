@@ -17,6 +17,7 @@ use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
 use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::security::SecurityWorld;
+use rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::{DmaCompletion, DmaDirection, DmaPortStats, DmaRequest, DmaRequester, DmaStatus};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -95,22 +96,17 @@ impl DmaPort {
 
     /// Bind the target domain's memory bus.
     pub fn attach_target(&self, bus: Arc<MemBus>) {
-        *self.target.write().expect("DMA port target lock poisoned") =
-            Some(Arc::new(DmaTarget::MemBus(bus)));
+        *self.target.write_or_recover() = Some(Arc::new(DmaTarget::MemBus(bus)));
     }
 
     /// Bind a host-owned machine memory target (KVM guest RAM).
     pub fn attach_host_memory(&self, memory: Arc<dyn HostMemory>) {
-        *self.target.write().expect("DMA port target lock poisoned") =
-            Some(Arc::new(DmaTarget::HostMemory(memory)));
+        *self.target.write_or_recover() = Some(Arc::new(DmaTarget::HostMemory(memory)));
     }
 
     /// Whether a target bus is bound.
     pub fn has_target(&self) -> bool {
-        self.target
-            .read()
-            .expect("DMA port target lock poisoned")
-            .is_some()
+        self.target.read_or_recover().is_some()
     }
 
     /// Disable the port and invalidate its translation stream (function
@@ -205,10 +201,7 @@ impl DmaPort {
     }
 
     fn target(&self) -> Option<Arc<DmaTarget>> {
-        self.target
-            .read()
-            .expect("DMA port target lock poisoned")
-            .clone()
+        self.target.read_or_recover().clone()
     }
 
     fn prepare(&self, len: u64) -> Result<usize, DmaStatus> {

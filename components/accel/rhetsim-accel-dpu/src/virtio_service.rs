@@ -5,6 +5,7 @@ use crate::regs::{
     M5D_CMD_OFFSET, M5D_CMP_OFFSET, M5D_MAX_DESCS, M5D_READY_MAGIC, M5D_READY_OFFSET, M5D_VERSION,
 };
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,7 +37,8 @@ impl VirtioService {
 
     /// Reset the command sequence (child-domain power cycle).
     pub fn reset(&self) {
-        if let Ok(mut seq) = self.seq.lock() {
+        {
+            let mut seq = self.seq.lock_or_recover();
             *seq = 0;
         }
     }
@@ -71,10 +73,7 @@ impl VirtioService {
                 descs.len()
             )));
         }
-        let mut seq_guard = self
-            .seq
-            .lock()
-            .map_err(|_| OmniError::Internal("virtio service seq poisoned".into()))?;
+        let mut seq_guard = self.seq.lock_or_recover();
         *seq_guard = seq_guard.wrapping_add(1);
         let seq = *seq_guard;
 

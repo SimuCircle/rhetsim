@@ -1,6 +1,7 @@
 //! ResetBus — 复位信号总线
 
 use crate::error::OmniResult;
+use crate::sync::MutexExt;
 use crate::unit::UnitId;
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
@@ -39,14 +40,14 @@ impl ReadySignal {
     /// 标记就绪并唤醒所有等待者
     pub fn set(&self) {
         let (lock, cvar) = &*self.inner;
-        *lock.lock().expect("ready signal mutex poisoned") = true;
+        *lock.lock_or_recover() = true;
         cvar.notify_all();
     }
 
     /// 等待就绪，可指定超时
     pub fn wait(&self, timeout_ns: Option<u64>) -> OmniResult<()> {
         let (lock, cvar) = &*self.inner;
-        let guard = lock.lock().expect("ready signal mutex poisoned");
+        let guard = lock.lock_or_recover();
         if *guard {
             return Ok(());
         }

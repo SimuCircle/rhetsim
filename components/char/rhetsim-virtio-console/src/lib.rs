@@ -8,6 +8,7 @@
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio_api::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
@@ -54,31 +55,24 @@ impl ConsoleInput {
 
     /// Replace the vCPU wake-up callback (for example after a guest reboot).
     pub fn set_kicker(&self, kicker: Arc<dyn RxKicker>) {
-        let mut current = self
-            .kicker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut current = self.kicker.lock_or_recover();
         *current = Some(kicker);
     }
 
     /// Queue bytes and wake a vCPU so receive buffers are processed.
     pub fn push(&self, data: &[u8]) {
-        let mut bytes = self.bytes.lock().unwrap_or_else(|error| error.into_inner());
+        let mut bytes = self.bytes.lock_or_recover();
         let room = INPUT_LIMIT.saturating_sub(bytes.len());
         bytes.extend(data.iter().take(room).copied());
         drop(bytes);
-        let kicker = self
-            .kicker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
+        let kicker = self.kicker.lock_or_recover().clone();
         if let Some(kicker) = kicker {
             kicker.kick();
         }
     }
 
     fn take(&self, target: &mut [u8]) -> usize {
-        let mut bytes = self.bytes.lock().unwrap_or_else(|error| error.into_inner());
+        let mut bytes = self.bytes.lock_or_recover();
         let count = target.len().min(bytes.len());
         for (destination, byte) in target.iter_mut().zip(bytes.drain(..count)) {
             *destination = byte;

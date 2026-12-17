@@ -7,6 +7,7 @@
 //! platform/contract assembly lives in control/foundation.
 
 use super::*;
+use rhetsim_core::sync::MutexExt;
 
 /// Console writer that tees engine-drained UART bytes into the platform
 /// output buffers and the configured log/stdout sink.
@@ -56,7 +57,7 @@ impl IoWrite for SinkWriter {
         }
         let mut wrote_child_log = false;
         {
-            let mut target = self.target.lock().unwrap_or_else(|e| e.into_inner());
+            let mut target = self.target.lock_or_recover();
             if let Some(writer) = target.as_mut() {
                 writer.write_all(buf)?;
                 let _ = writer.flush();
@@ -70,16 +71,17 @@ impl IoWrite for SinkWriter {
             let has_log = child
                 .child_sink
                 .as_ref()
-                .is_some_and(|sink| sink.lock().map(|slot| slot.is_some()).unwrap_or(false));
+                .is_some_and(|sink| sink.lock_or_recover().is_some());
             if !has_log {
-                let mut root = child.root_sink.lock().unwrap_or_else(|e| e.into_inner());
+                let mut root = child.root_sink.lock_or_recover();
                 if let Some(writer) = root.as_mut() {
                     let _ = writer.write_all(buf);
                     let _ = writer.flush();
                 }
                 mirror_root = true;
             }
-            if let Ok(mut buffers) = self.buffers.lock() {
+            {
+                let mut buffers = self.buffers.lock_or_recover();
                 if let Some(bytes) = buffers.children.get_mut(child.index) {
                     bytes.extend_from_slice(buf);
                 }
@@ -88,14 +90,16 @@ impl IoWrite for SinkWriter {
                 }
             }
             let _ = wrote_child_log;
-        } else if let Ok(mut buffers) = self.buffers.lock() {
+        } else {
+            let mut buffers = self.buffers.lock_or_recover();
             buffers.root.extend_from_slice(buf);
         }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if let Ok(mut target) = self.target.lock() {
+        {
+            let mut target = self.target.lock_or_recover();
             if let Some(writer) = target.as_mut() {
                 writer.flush()?;
             }
@@ -135,9 +139,8 @@ fn remove_unit_from_built(built: &mut BuiltPlatform, ids: &[UnitId]) {
         .retain(|(id, _, _)| !ids.iter().any(|unit_id| unit_id.as_str() == id));
     for scope in &mut built.scopes {
         scope.units.retain(|unit| {
-            unit.lock()
-                .map(|guard| !ids.iter().any(|unit_id| unit_id == guard.id()))
-                .unwrap_or(true)
+            !ids.iter()
+                .any(|unit_id| unit_id == unit.lock_or_recover().id())
         });
     }
 }
@@ -177,7 +180,8 @@ fn primary_console_for(
         for unit in &desc.units {
             let id = path.qualify(&unit.id);
             if let Some(handle) = domain.units.get(&id) {
-                if let Ok(guard) = handle.lock() {
+                {
+                    let guard = handle.lock_or_recover();
                     if let Some(console) = guard.console_io() {
                         return Some(console);
                     }
@@ -193,7 +197,7 @@ fn console_by_id(
     id: &UnitId,
 ) -> Option<Arc<dyn ConsoleIo>> {
     let unit = domain.units.get(id)?;
-    let guard = unit.lock().ok()?;
+    let guard = unit.lock_or_recover();
     guard.console_io()
 }
 
@@ -206,7 +210,8 @@ fn primary_irq_sink(
             for connection in connections {
                 let id = UnitId::new(connection.to.clone());
                 if let Some(unit) = root.units.get(&id) {
-                    if let Ok(guard) = unit.lock() {
+                    {
+                        let guard = unit.lock_or_recover();
                         if let Some(sink) = guard.as_irq_sink() {
                             return Some(sink);
                         }
@@ -223,7 +228,7 @@ fn find_pci_host(
 ) -> Option<Arc<Mutex<rhetsim_pci::PciHost>>> {
     for id in root.units.all_ids() {
         let unit = root.units.get(&id)?;
-        let guard = unit.lock().ok()?;
+        let guard = unit.lock_or_recover();
         let Some(handle) = guard.shared_handle() else {
             continue;
         };
@@ -249,11 +254,7 @@ fn hart_irq_providers(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn H
         .all_ids()
         .into_iter()
         .filter_map(|id| domain.units.get(&id))
-        .filter_map(|unit| {
-            unit.lock()
-                .ok()
-                .and_then(|guard| guard.as_hart_irq_provider())
-        })
+        .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
         .collect()
 }
 
@@ -274,7 +275,8 @@ pub(super) fn attach_boot(
         .scope
         .ok_or_else(|| "root domain has no execution scope".to_string())?;
 
-    if let Ok(mut shared) = shared.lock() {
+    {
+        let mut shared = shared.lock_or_recover();
         shared.hooks.begin_boot();
         shared.timeline = timeline.clone();
     }
@@ -289,7 +291,8 @@ pub(super) fn attach_boot(
     let root_uart = primary_console_for(root_domain, expanded, &root_path)
         .ok_or_else(|| "root domain has no console-capable unit".to_string())?;
     root_uart.set_console(prep.interactive && !prep.session_mode);
-    if let Ok(mut slot) = prep.console.uart_slot.lock() {
+    {
+        let mut slot = prep.console.uart_slot.lock_or_recover();
         *slot = Some(Arc::clone(&root_uart));
     }
 
@@ -301,7 +304,8 @@ pub(super) fn attach_boot(
             let console = console_by_id(root_domain, &UnitId::new(id)).ok_or_else(|| {
                 format!("auxiliary console unit '{id}' is missing or exposes no console")
             })?;
-            if let Ok(mut slot) = prep.console.aux_uart_slot.lock() {
+            {
+                let mut slot = prep.console.aux_uart_slot.lock_or_recover();
                 *slot = Some(Arc::clone(&console));
             }
             let base = root_view.target_base(id).unwrap_or(0);
@@ -318,7 +322,8 @@ pub(super) fn attach_boot(
         finisher.set_stop(Arc::clone(&root_stop));
     }
     if prep.interactive && !prep.session_mode {
-        if let Ok(mut slot) = prep.console.stop_slot.lock() {
+        {
+            let mut slot = prep.console.stop_slot.lock_or_recover();
             *slot = Arc::clone(&root_stop);
         }
     }
@@ -326,7 +331,8 @@ pub(super) fn attach_boot(
     if let Some(limit) = prep.frame_limit {
         for id in root_domain.units.all_ids() {
             if let Some(unit) = root_domain.units.get(&id) {
-                if let Ok(guard) = unit.lock() {
+                {
+                    let guard = unit.lock_or_recover();
                     if let Some(limit_sink) = guard.boot_limit() {
                         limit_sink.set_limit(limit);
                     }
@@ -355,9 +361,7 @@ pub(super) fn attach_boot(
             continue;
         };
         let (has_metrics, timed, unit_kind) = {
-            let mut guard = handle
-                .lock()
-                .map_err(|_| "unit registry mutex poisoned".to_string())?;
+            let mut guard = handle.lock_or_recover();
             let has_metrics = guard.metrics_source().is_some();
             let timed = guard
                 .timing_model()
@@ -405,9 +409,7 @@ pub(super) fn attach_boot(
     // PCI host IRQ routing (shared with the hotplug slot controller).
     if let Some(host) = find_pci_host(root_domain) {
         if let Some(sink) = primary_irq_sink(root_domain, &root_view) {
-            let mut host_guard = host
-                .lock()
-                .map_err(|_| "PCI host bridge lock poisoned".to_string())?;
+            let mut host_guard = host.lock_or_recover();
             host_guard.set_endpoint_irq_sink(Arc::clone(&sink));
             let irq_base = crate::PCI_INTX_IRQ_BASE;
             let lines = crate::PCI_INTX_LINES_PER_PORT;
@@ -428,11 +430,7 @@ pub(super) fn attach_boot(
         .all_ids()
         .into_iter()
         .filter_map(|id| root_domain.units.get(&id))
-        .filter(|unit| {
-            unit.lock()
-                .map(|guard| guard.needs_host_poll())
-                .unwrap_or(false)
-        })
+        .filter(|unit| unit.lock_or_recover().needs_host_poll())
         .collect();
 
     let root_dram_base = rhetsim_manifest::boot_plan::domain_dram(&root_view).0;
@@ -444,7 +442,7 @@ pub(super) fn attach_boot(
         .cloned()
         .ok_or_else(|| "root domain has no host memory target".to_string())?;
     {
-        let mut shared = shared.lock().unwrap_or_else(|error| error.into_inner());
+        let mut shared = shared.lock_or_recover();
         shared.dump_dram = Some(Arc::clone(&root_dram_host));
         shared.dump_base = root_dram_host.base();
     }
@@ -484,7 +482,8 @@ pub(super) fn attach_boot(
         let units = poll_units;
         Some(Arc::new(move || {
             for unit in &units {
-                if let Ok(guard) = unit.lock() {
+                {
+                    let guard = unit.lock_or_recover();
                     guard.poll_host();
                 }
             }
@@ -499,7 +498,8 @@ pub(super) fn attach_boot(
         let stop = Arc::clone(&root_stop);
         Arc::new(move || {
             if let Err(error) = timing.advance_ticks(clint.mtime(), ns_per_tick) {
-                if let Ok(mut error_slot) = slot.lock() {
+                {
+                    let mut error_slot = slot.lock_or_recover();
                     if error_slot.is_none() {
                         *error_slot = Some(format!("timing advance failed: {error}"));
                     }

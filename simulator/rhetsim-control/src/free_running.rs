@@ -8,6 +8,7 @@ use crate::execute::UnitArc;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::irq::HartIrqProvider;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
@@ -56,9 +57,11 @@ impl FreeRunningPlatformGroup {
             Arc::new(move || {
                 let active: Vec<WakeHook> = inner
                     .hooks
-                    .lock()
-                    .map(|slots| slots.iter().flatten().cloned().collect())
-                    .unwrap_or_default();
+                    .lock_or_recover()
+                    .iter()
+                    .flatten()
+                    .cloned()
+                    .collect();
                 for hook in active {
                     hook();
                 }
@@ -84,11 +87,7 @@ impl FreeRunningPlatformGroup {
         allow_idle_advance: bool,
     ) -> Arc<dyn MttcgPlatform> {
         let slot = {
-            let mut hooks = self
-                .inner
-                .hooks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut hooks = self.inner.hooks.lock_or_recover();
             hooks.push(None);
             hooks.len() - 1
         };
@@ -159,11 +158,7 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut hooks = self
-            .group
-            .hooks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut hooks = self.group.hooks.lock_or_recover();
         if let Some(slot) = hooks.get_mut(self.slot) {
             *slot = hook;
         }
@@ -204,9 +199,7 @@ struct DomainScopeLifecycle {
 impl DomainScopeLifecycle {
     fn discard(&self, harts: &mut Vec<Box<dyn MttcgHart>>) -> Result<(), String> {
         for unit in &self.units {
-            let mut guard = unit
-                .lock()
-                .map_err(|_| "unit registry mutex poisoned during power transition".to_string())?;
+            let mut guard = unit.lock_or_recover();
             guard.reset().map_err(|error| error.to_string())?;
         }
         for memory in &self.host_memories {
@@ -311,9 +304,7 @@ pub(crate) fn build_domain_scopes(
             let Some(unit) = domain.units.get(&id) else {
                 continue;
             };
-            let guard = unit
-                .lock()
-                .map_err(|_| "unit registry mutex poisoned".to_string())?;
+            let guard = unit.lock_or_recover();
             if guard.caps().contains(UnitCaps::EXECUTABLE) {
                 continue;
             }

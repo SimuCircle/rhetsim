@@ -13,6 +13,7 @@ use rhetsim_kit::rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     Clock, ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole, ExecutionBinding,
@@ -53,40 +54,39 @@ impl RecordingIrqSink {
     fn record_transition(&self, kind: &str, irq_num: u32) {
         if let Some(canonical) = &self.canonical {
             canonical
-                .lock()
-                .expect("canonical events")
+                .lock_or_recover()
                 .push(CanonicalEvent::irq(format!("irq{irq_num}"), kind));
         }
     }
 
     /// Raised interrupt numbers in order.
     pub fn raised(&self) -> Vec<u32> {
-        self.raised.lock().expect("raised").clone()
+        self.raised.lock_or_recover().clone()
     }
 
     /// Lowered interrupt numbers in order.
     pub fn lowered(&self) -> Vec<u32> {
-        self.lowered.lock().expect("lowered").clone()
+        self.lowered.lock_or_recover().clone()
     }
 
     /// Last driven level.
     pub fn is_asserted(&self) -> bool {
-        *self.asserted.lock().expect("asserted")
+        *self.asserted.lock_or_recover()
     }
 
     /// Drop recorded history.
     pub fn clear(&self) {
-        self.raised.lock().expect("raised").clear();
-        self.lowered.lock().expect("lowered").clear();
-        *self.asserted.lock().expect("asserted") = false;
+        self.raised.lock_or_recover().clear();
+        self.lowered.lock_or_recover().clear();
+        *self.asserted.lock_or_recover() = false;
     }
 }
 
 impl IrqSink for RecordingIrqSink {
     fn raise(&self, irq_num: u32) -> OmniResult<()> {
-        self.raised.lock().expect("raised").push(irq_num);
+        self.raised.lock_or_recover().push(irq_num);
         let transition = {
-            let mut asserted = self.asserted.lock().expect("asserted");
+            let mut asserted = self.asserted.lock_or_recover();
             let transition = !*asserted;
             *asserted = true;
             transition
@@ -98,9 +98,9 @@ impl IrqSink for RecordingIrqSink {
     }
 
     fn lower(&self, irq_num: u32) -> OmniResult<()> {
-        self.lowered.lock().expect("lowered").push(irq_num);
+        self.lowered.lock_or_recover().push(irq_num);
         let transition = {
-            let mut asserted = self.asserted.lock().expect("asserted");
+            let mut asserted = self.asserted.lock_or_recover();
             let transition = *asserted;
             *asserted = false;
             transition
@@ -133,7 +133,7 @@ impl RecordingTrace {
 
     /// Recorded events.
     pub fn events(&self) -> Vec<TraceEvent> {
-        self.events.lock().expect("events").clone()
+        self.events.lock_or_recover().clone()
     }
 }
 
@@ -141,16 +141,13 @@ impl TraceSink for RecordingTrace {
     fn emit(&self, event: TraceEvent) {
         if event.category == "dma" {
             if let Some(canonical) = &self.canonical {
-                canonical
-                    .lock()
-                    .expect("canonical events")
-                    .push(CanonicalEvent::dma(
-                        event.target.clone(),
-                        event.message.clone(),
-                    ));
+                canonical.lock_or_recover().push(CanonicalEvent::dma(
+                    event.target.clone(),
+                    event.message.clone(),
+                ));
             }
         }
-        self.events.lock().expect("events").push(event);
+        self.events.lock_or_recover().push(event);
     }
 }
 
@@ -169,7 +166,7 @@ impl TestRam {
 
     /// Read a 32-bit little-endian word at `offset`.
     pub fn read_u32(&self, offset: u64) -> u32 {
-        let data = self.data.read().expect("ram");
+        let data = self.data.read_or_recover();
         let start = offset as usize;
         let mut bytes = [0u8; 4];
         bytes.copy_from_slice(&data[start..start + 4]);
@@ -178,14 +175,14 @@ impl TestRam {
 
     /// Write a 32-bit little-endian word at `offset`.
     pub fn write_u32(&self, offset: u64, value: u32) {
-        let mut data = self.data.write().expect("ram");
+        let mut data = self.data.write_or_recover();
         let start = offset as usize;
         data[start..start + 4].copy_from_slice(&value.to_le_bytes());
     }
 
     /// Snapshot of the backing store.
     pub fn bytes(&self) -> Vec<u8> {
-        self.data.read().expect("ram").clone()
+        self.data.read_or_recover().clone()
     }
 }
 
@@ -199,11 +196,11 @@ impl MemTarget for TestRam {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().expect("ram").len() as u64
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let data = self.data.read().expect("ram");
+        let data = self.data.read_or_recover();
         let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
         let width = size as usize;
         if start + width > data.len() {
@@ -217,7 +214,7 @@ impl MemTarget for TestRam {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let mut data = self.data.write().expect("ram");
+        let mut data = self.data.write_or_recover();
         let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
         let width = size as usize;
         if start + width > data.len() {
@@ -518,16 +515,13 @@ impl TestPlatform {
             .get(id)
             .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
         let value = bus.read(base + offset, size, 0)?;
-        self.canonical
-            .lock()
-            .expect("canonical events")
-            .push(CanonicalEvent::mmio(
-                id.as_str(),
-                format!(
-                    "read offset={offset:#x} size={} value={value:#x}",
-                    size as u64
-                ),
-            ));
+        self.canonical.lock_or_recover().push(CanonicalEvent::mmio(
+            id.as_str(),
+            format!(
+                "read offset={offset:#x} size={} value={value:#x}",
+                size as u64
+            ),
+        ));
         Ok(value)
     }
 
@@ -544,16 +538,13 @@ impl TestPlatform {
             .mem_bases
             .get(id)
             .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
-        self.canonical
-            .lock()
-            .expect("canonical events")
-            .push(CanonicalEvent::mmio(
-                id.as_str(),
-                format!(
-                    "write offset={offset:#x} size={} value={value:#x}",
-                    size as u64
-                ),
-            ));
+        self.canonical.lock_or_recover().push(CanonicalEvent::mmio(
+            id.as_str(),
+            format!(
+                "write offset={offset:#x} size={} value={value:#x}",
+                size as u64
+            ),
+        ));
         bus.write(base + offset, size, value, 0)
     }
 
@@ -575,7 +566,7 @@ impl TestPlatform {
     /// DUT viewed as an IRQ sink.
     pub fn irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
         let unit = self.platform.unit(self.dut_id())?;
-        let guard = unit.lock().ok()?;
+        let guard = unit.lock_or_recover();
         guard.as_irq_sink()
     }
 
@@ -623,7 +614,7 @@ impl TestPlatform {
 
     /// Canonical MMIO/IRQ/DMA event sequence observed during the exercise.
     pub fn canonical_events(&self) -> Vec<CanonicalEvent> {
-        self.canonical.lock().expect("canonical events").clone()
+        self.canonical.lock_or_recover().clone()
     }
 
     /// Resolved fidelity for a unit.
@@ -637,10 +628,7 @@ impl TestPlatform {
             .platform
             .unit(self.dut_id())
             .ok_or_else(|| OmniError::UnitNotFound(self.dut_id().to_string()))?;
-        let result = unit
-            .lock()
-            .map_err(|_| OmniError::Internal("unit mutex poisoned".to_string()))?
-            .reset();
+        let result = unit.lock_or_recover().reset();
         result
     }
 
@@ -650,10 +638,7 @@ impl TestPlatform {
             .platform
             .unit(self.dut_id())
             .ok_or_else(|| OmniError::UnitNotFound(self.dut_id().to_string()))?;
-        let result = unit
-            .lock()
-            .map_err(|_| OmniError::Internal("unit mutex poisoned".to_string()))?
-            .unrealize();
+        let result = unit.lock_or_recover().unrealize();
         result
     }
 

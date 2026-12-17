@@ -4,6 +4,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_cpu_x86::bzimage::{
     BzImage, BzImageOptions, BOOT_PARAMS_ADDR, CMDLINE_ADDR, KERNEL_LOAD_ADDR,
 };
@@ -47,8 +50,7 @@ fn com1_payload32(message: &[u8]) -> Vec<u8> {
 
 #[test]
 fn synthetic_bzimage_boots_32bit_payload() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM bzImage test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM bzImage test") {
         return;
     }
 
@@ -115,8 +117,7 @@ fn synthetic_bzimage_boots_32bit_payload() {
 
 #[test]
 fn bzimage_loads_initrd_below_memory() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM bzImage test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM bzImage test") {
         return;
     }
 
@@ -160,8 +161,7 @@ fn bzimage_loads_initrd_below_memory() {
 
 #[test]
 fn acpi_tables_are_valid() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM bzImage test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM bzImage test") {
         return;
     }
 
@@ -257,8 +257,7 @@ fn acpi_tables_are_valid() {
 
 #[test]
 fn acpi_madt_lists_requested_cpus() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM bzImage test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM bzImage test") {
         return;
     }
 

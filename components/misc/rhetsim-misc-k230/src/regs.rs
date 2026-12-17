@@ -12,6 +12,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -55,7 +56,7 @@ impl Unit for K230Regs {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        self.registers.lock().expect("k230 regs state lock").clear();
+        self.registers.lock_or_recover().clear();
         Ok(())
     }
 }
@@ -77,7 +78,7 @@ impl MemTarget for K230Regs {
         if !self.readback {
             return Ok(0);
         }
-        let registers = self.registers.lock().expect("k230 regs state lock");
+        let registers = self.registers.lock_or_recover();
         let word = registers.get(&(offset & !0x3)).copied().unwrap_or(0);
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;
@@ -93,7 +94,7 @@ impl MemTarget for K230Regs {
         if !self.readback {
             return Ok(());
         }
-        let mut registers = self.registers.lock().expect("k230 regs state lock");
+        let mut registers = self.registers.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;

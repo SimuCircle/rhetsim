@@ -4,7 +4,6 @@
 
 #[path = "../support/mod.rs"]
 mod support;
-use rhetsim_cpu_x86::KvmCpu;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -28,8 +27,7 @@ fn com1_payload(message: &[u8]) -> Vec<u8> {
 
 #[test]
 fn monitor_applies_commands_and_writes_evidence() {
-    if !KvmCpu::available() {
-        eprintln!("skipping monitor CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("monitor CLI test") {
         return;
     }
 
@@ -170,8 +168,7 @@ fn call(
 
 #[test]
 fn dev_monitor_accepts_unix_json_commands() {
-    if !KvmCpu::available() {
-        eprintln!("skipping dev monitor CLI test: /dev/kvm is unavailable");
+    if !support::require_kvm("dev monitor CLI test") {
         return;
     }
 

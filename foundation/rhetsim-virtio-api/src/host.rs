@@ -6,6 +6,7 @@ use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{IommuAccess, IommuProgram};
 use rhetsim_core::irq::MsiSender;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_pci::PciFunction;
 use std::any::Any;
 use std::sync::Arc;
@@ -189,7 +190,7 @@ pub fn find_virtio_pci_host(
     host_id: &str,
 ) -> Option<Arc<dyn VirtioPciHost>> {
     let unit = registry.get(&rhetsim_core::unit::UnitId::new(host_id))?;
-    let guard = unit.lock().ok()?;
+    let guard = unit.lock_or_recover();
     let handle = guard.shared_handle()?;
     handle
         .downcast::<VirtioPciHostHandle>()

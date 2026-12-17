@@ -7,6 +7,7 @@
 //! at 0xCF8); the bus tries each matching device until one reports handled.
 
 use crate::error::{OmniError, OmniResult};
+use crate::sync::RwLockExt;
 use std::sync::{Arc, RwLock};
 
 /// Power transition requested by a port-mapped device (S5 / reset).
@@ -63,24 +64,20 @@ impl PioBus {
                 "PIO region {base:#x}+{size:#x} exceeds the 16-bit port space"
             )));
         }
-        let mut regions = self
-            .regions
-            .write()
-            .map_err(|_| OmniError::Internal("PIO bus lock poisoned".into()))?;
+        let mut regions = self.regions.write_or_recover();
         regions.push(PioRegion { start, end, device });
         Ok(())
     }
 
     /// Dispatch an I/O read. Returns `false` when no device handled it.
     pub fn read(&self, port: u16, data: &mut [u8]) -> bool {
-        let devices: Vec<Arc<dyn IoPortDevice>> = match self.regions.read() {
-            Ok(regions) => regions
-                .iter()
-                .filter(|region| region.covers(port, data.len()))
-                .map(|region| Arc::clone(&region.device))
-                .collect(),
-            Err(_) => return false,
-        };
+        let devices: Vec<Arc<dyn IoPortDevice>> = self
+            .regions
+            .read_or_recover()
+            .iter()
+            .filter(|region| region.covers(port, data.len()))
+            .map(|region| Arc::clone(&region.device))
+            .collect();
         for device in devices {
             if device.pio_read(port, data) {
                 return true;
@@ -91,14 +88,13 @@ impl PioBus {
 
     /// Dispatch an I/O write. Returns `false` when no device handled it.
     pub fn write(&self, port: u16, data: &[u8]) -> bool {
-        let devices: Vec<Arc<dyn IoPortDevice>> = match self.regions.read() {
-            Ok(regions) => regions
-                .iter()
-                .filter(|region| region.covers(port, data.len()))
-                .map(|region| Arc::clone(&region.device))
-                .collect(),
-            Err(_) => return false,
-        };
+        let devices: Vec<Arc<dyn IoPortDevice>> = self
+            .regions
+            .read_or_recover()
+            .iter()
+            .filter(|region| region.covers(port, data.len()))
+            .map(|region| Arc::clone(&region.device))
+            .collect();
         for device in devices {
             if device.pio_write(port, data) {
                 return true;
@@ -109,10 +105,7 @@ impl PioBus {
 
     /// Number of registered regions.
     pub fn region_count(&self) -> usize {
-        self.regions
-            .read()
-            .map(|regions| regions.len())
-            .unwrap_or(0)
+        self.regions.read_or_recover().len()
     }
 }
 

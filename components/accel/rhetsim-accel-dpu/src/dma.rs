@@ -7,6 +7,7 @@ use crate::regs::*;
 use crate::State;
 use rhetsim_kit::rhetsim_core::checker::{Checker, Violation};
 use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -233,7 +234,8 @@ impl DmaContext {
         op: u32,
         detail: String,
     ) {
-        if let Ok(state) = self.state.lock() {
+        {
+            let state = self.state.lock_or_recover();
             record_dma_violation(&state, rule, addr, u64::from(len), op, detail);
         }
     }
@@ -288,11 +290,7 @@ impl DmaContext {
             );
             return Err(STATUS_ERANGE);
         }
-        let inner_size = self
-            .state
-            .lock()
-            .map(|state| state.dma.inner_size)
-            .unwrap_or(0);
+        let inner_size = self.state.lock_or_recover().dma.inner_size;
         let Some(inner_end) = inner_addr.checked_add(len64) else {
             self.record_copy_violation(
                 "dma_range_overflow",
@@ -354,10 +352,7 @@ impl DmaContext {
     /// Validate the current registers and queue the job. Validation failures
     /// are terminal DMA completions (SEQ advances and vector 1 may fire).
     pub(crate) fn start(self: &Arc<Self>) {
-        let mut guard = match self.state.lock() {
-            Ok(guard) => guard,
-            Err(e) => e.into_inner(),
-        };
+        let mut guard = self.state.lock_or_recover();
         if guard.dma.status & DMA_STATUS_BUSY != 0 {
             return;
         }
@@ -437,7 +432,8 @@ impl DmaContext {
             irq_en,
         };
         drop(guard);
-        if let Ok(mut slot) = self.job.lock() {
+        {
+            let mut slot = self.job.lock_or_recover();
             *slot = Some(job);
             self.cv.notify_one();
         }
@@ -446,10 +442,7 @@ impl DmaContext {
     fn worker(&self) {
         loop {
             let job = {
-                let mut slot = match self.job.lock() {
-                    Ok(slot) => slot,
-                    Err(e) => e.into_inner(),
-                };
+                let mut slot = self.job.lock_or_recover();
                 while slot.is_none() {
                     if self.stop.load(Ordering::Acquire) {
                         return;
@@ -506,10 +499,7 @@ impl DmaContext {
             }
         }
 
-        let mut guard = match self.state.lock() {
-            Ok(guard) => guard,
-            Err(e) => e.into_inner(),
-        };
+        let mut guard = self.state.lock_or_recover();
         if let Some((code, err_addr)) = error {
             record_dma_violation(
                 &guard,

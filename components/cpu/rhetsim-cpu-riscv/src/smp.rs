@@ -7,6 +7,7 @@
 //! reservations whenever any AMO/SC completes. Spurious SC failure is
 //! architecturally allowed; a lost AMO is not.
 
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -47,7 +48,7 @@ impl AtomicMonitor {
     /// Lock the monitor. Poisoning is ignored: a panicking hart aborts the
     /// whole run, and shutdown must not deadlock on a poisoned mutex.
     pub fn lock(&self) -> MutexGuard<'_, MonitorState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock_or_recover()
     }
 }
 

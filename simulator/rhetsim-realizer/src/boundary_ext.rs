@@ -14,6 +14,7 @@ use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_core::qos::{DeterministicQos, QosCompletion, QosModel, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
     BoundarySideId, BoundaryState, DomainPowerState,
@@ -252,10 +253,8 @@ impl IrqDomainState {
         }
     }
 
-    fn routes(&self) -> OmniResult<std::sync::MutexGuard<'_, BTreeMap<(u32, u32), IrqRoute>>> {
-        self.routes
-            .lock()
-            .map_err(|_| OmniError::Internal("IRQ domain routes poisoned".to_string()))
+    fn routes(&self) -> std::sync::MutexGuard<'_, BTreeMap<(u32, u32), IrqRoute>> {
+        self.routes.lock_or_recover()
     }
 
     /// Program `(stream, vector)` to `intid`, optionally raising `line`.
@@ -284,7 +283,7 @@ impl IrqDomainState {
             )));
         }
         self.remap.program(DeviceId(stream), vector, desc)?;
-        self.routes()?
+        self.routes()
             .insert((stream, vector), IrqRoute { intid, line });
         Ok(())
     }
@@ -293,7 +292,7 @@ impl IrqDomainState {
     pub fn deliver(&self, stream: u32, vector: u32) -> OmniResult<u32> {
         let desc = self.remap.lookup(DeviceId(stream), vector)?;
         let route = {
-            let routes = self.routes()?;
+            let routes = self.routes();
             routes.get(&(stream, vector)).cloned().ok_or_else(|| {
                 OmniError::InvalidConfig(format!(
                     "stream {stream:#x} vector {vector} has no IRQ route"
@@ -310,7 +309,8 @@ impl IrqDomainState {
     /// Invalidate one stream (FLR scope).
     pub fn reset_stream(&self, stream: u32) {
         self.remap.invalidate_device(DeviceId(stream));
-        if let Ok(mut routes) = self.routes.lock() {
+        {
+            let mut routes = self.routes.lock_or_recover();
             routes.retain(|(attached, _), _| *attached != stream);
         }
     }
@@ -318,7 +318,8 @@ impl IrqDomainState {
     /// Clear all remap entries and routes.
     pub fn clear(&self) {
         self.remap.clear();
-        if let Ok(mut routes) = self.routes.lock() {
+        {
+            let mut routes = self.routes.lock_or_recover();
             routes.clear();
         }
     }

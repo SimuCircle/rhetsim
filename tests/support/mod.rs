@@ -140,3 +140,24 @@ pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
     );
     candidate
 }
+
+/// Whether the KVM-backed test should run.
+///
+/// When `/dev/kvm` is unavailable the test skips on ordinary hosts. On a KVM
+/// runner (`RHETSIM_REQUIRE_KVM=1`) the same condition fails the test so a
+/// missing or inaccessible device can never turn a mandatory KVM gate into a
+/// silent pass.
+#[allow(dead_code)]
+pub fn require_kvm(test: &str) -> bool {
+    if rhetsim_cpu_x86::KvmCpu::available() {
+        return true;
+    }
+    let required = std::env::var("RHETSIM_REQUIRE_KVM")
+        .map(|value| value != "0" && !value.is_empty())
+        .unwrap_or(false);
+    if required {
+        panic!("{test}: /dev/kvm is required (RHETSIM_REQUIRE_KVM is set) but unavailable");
+    }
+    eprintln!("skipping {test}: /dev/kvm is unavailable");
+    false
+}

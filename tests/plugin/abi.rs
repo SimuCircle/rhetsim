@@ -426,3 +426,263 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     assert!(matches!(invalid, PluginError::Invalid { .. }), "{invalid}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn minimal_c_plugin(ops_decl: &str, class_decl: &str, plugin_decl: &str) -> String {
+    format!(
+        r#"
+#include "rhetsim_plugin.h"
+static int dummy_unit;
+static void *create_unit(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {{
+    (void)id;
+    (void)config;
+    (void)host;
+    (void)err;
+    return &dummy_unit;
+}}
+static void destroy_unit(void *unit) {{ (void)unit; }}
+{ops_decl}
+{class_decl}
+{plugin_decl}
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {{
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}}
+"#
+    )
+}
+
+const MINIMAL_OPS: &str = r#"
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = create_unit,
+    .destroy = destroy_unit,
+};
+"#;
+
+fn minimal_class(kind_expr: &str, ops_expr: &str) -> String {
+    format!(
+        r#"
+static const RhClassDescV1 CLASS = {{
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = {kind_expr},
+    .version = {{ "0.1.0", sizeof("0.1.0") - 1 }},
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = {ops_expr},
+}};
+"#
+    )
+}
+
+#[test]
+fn malformed_plugin_metadata_is_rejected_safely() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-malformed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+
+    let plugin = |count: u32, classes_ptr: &str| {
+        format!(
+            r#"
+static const RhPluginV1 PLUGIN = {{
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = {{ "malformed-plugin", sizeof("malformed-plugin") - 1 }},
+    .version = {{ "0.1.0", sizeof("0.1.0") - 1 }},
+    .class_count = {count},
+    .classes = {classes_ptr},
+}};
+"#
+        )
+    };
+
+    // 1. Truncated plugin structure size.
+    let src = r#"
+#include "rhetsim_plugin.h"
+static const RhPluginV1 PLUGIN;
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host; (void)err; return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "truncated_plugin");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("truncated plugin"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 2. Non-null class count with a null class table.
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &minimal_class(r#"{ "malformed", 9 }"#, "&OPS"),
+        &plugin(1, "0"),
+    );
+    let lib = compile_c(&src, &include, &dir, "null_classes");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("null classes"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 3. Truncated ops vtable header.
+    let src = minimal_c_plugin(
+        r#"
+static const RhUnitOpsV1 OPS = {
+    .struct_size = 0,
+    .create = create_unit,
+    .destroy = destroy_unit,
+};
+"#,
+        &minimal_class(r#"{ "malformed", 9 }"#, "&OPS"),
+        &plugin(1, "&CLASS"),
+    );
+    let lib = compile_c(&src, &include, &dir, "truncated_ops");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("truncated ops"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 4. Null required create/destroy function pointers.
+    let src = minimal_c_plugin(
+        r#"
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = 0,
+    .destroy = 0,
+};
+"#,
+        &minimal_class(r#"{ "malformed", 9 }"#, "&OPS"),
+        &plugin(1, "&CLASS"),
+    );
+    let lib = compile_c(&src, &include, &dir, "null_ops_callbacks");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("null ops callbacks"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 5. Invalid UTF-8 in class metadata.
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &minimal_class(r#"{ "\xff", 1 }"#, "&OPS"),
+        &plugin(1, "&CLASS"),
+    );
+    let lib = compile_c(&src, &include, &dir, "invalid_utf8");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("invalid UTF-8 kind"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 6. Duplicate class kinds.
+    let class = minimal_class(r#"{ "malformed", 9 }"#, "&OPS");
+    let classes = format!("{class}\nstatic const RhClassDescV1 CLASSES[2] = {{ CLASS, CLASS }};\n");
+    let src = minimal_c_plugin(MINIMAL_OPS, &classes, &plugin(2, "CLASSES"));
+    let lib = compile_c(&src, &include, &dir, "duplicate_kind");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("duplicate class kind"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 7. Absurd class count is rejected before building a slice.
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &minimal_class(r#"{ "malformed", 9 }"#, "&OPS"),
+        &plugin(100_000, "&CLASS"),
+    );
+    let lib = compile_c(&src, &include, &dir, "huge_class_count");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("huge class count"),
+        PluginError::Invalid { .. }
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_callbacks_tolerate_invalid_plugin_arguments() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-hostcb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+
+static void *checked_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)err;
+    static int unit;
+    RhErrorV1 scratch = {0};
+    RhStr empty = {0};
+    if (host->now_ns(NULL) != 0) {
+        return NULL;
+    }
+    host->trace_emit(NULL, empty, empty);
+    if (host->dma_read(NULL, 0, NULL, 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->dma_read(host->userdata, 0, NULL, 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->dma_write(host->userdata, 0, NULL, 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->irq_set(host->userdata, 99, 1, &scratch) != RH_ERR_INVALID_ARG) {
+        return NULL;
+    }
+    if (host->dma_read(host->userdata, 0, NULL, 0, &scratch) != RH_ERR_DMA) {
+        return NULL;
+    }
+    return &unit;
+}
+static void checked_destroy(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = checked_create,
+    .destroy = checked_destroy,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "hostcb-plugin", sizeof("hostcb-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "hostcb-plugin", sizeof("hostcb-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "hostcb_plugin");
+    let loaded = load_plugin(&lib).expect("load callback plugin");
+    let class = loaded.class("hostcb-plugin").expect("class").clone();
+    let report = Conformance::new(class).config(json!({})).run();
+    assert!(
+        report.passed(),
+        "host callback plugin conformance failed:\n{}",
+        report.to_json()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

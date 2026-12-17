@@ -8,6 +8,7 @@
 
 use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::class::ModelDesc;
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_realizer::Platform;
@@ -390,9 +391,7 @@ pub(crate) fn collect_metrics(
     let mut units = Vec::new();
     for domain in &platform.domains {
         for unit in domain.units.inner().all_units() {
-            let Ok(guard) = unit.lock() else {
-                continue;
-            };
+            let guard = unit.lock_or_recover();
             let Some(source) = guard.metrics_source() else {
                 continue;
             };

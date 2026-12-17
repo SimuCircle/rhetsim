@@ -1,6 +1,7 @@
 //! NPU functional model — MMIO registers, descriptor queue, INT8 GEMM and
 //! softmax. ABI v0.1: rhetsim-dev-platform:docs/memory/plans/npu-abi.md.
 
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 pub mod desc;
 pub mod timing;
 
@@ -296,13 +297,12 @@ impl Npu {
 
     /// Current performance counters.
     pub fn metrics(&self) -> NpuMetrics {
-        self.state.read().expect("npu state").metrics
+        self.state.read_or_recover().metrics
     }
 
     /// Attach the DMA bus after the unit has been mapped (boot path).
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.dma.write().expect("npu dma lock poisoned") =
-            Some(NpuDma::Local(DmaClient::new(bus, 0)));
+        *self.dma.write_or_recover() = Some(NpuDma::Local(DmaClient::new(bus, 0)));
     }
 
     /// Attach the completion interrupt line.
@@ -322,11 +322,11 @@ impl Npu {
 
     /// Install the Component API trace handle.
     pub fn set_trace(&self, trace: Trace) {
-        *self.trace.lock().expect("npu trace lock") = trace;
+        *self.trace.lock_or_recover() = trace;
     }
 
     fn trace_event(&self, category: &str, message: impl Into<String>) {
-        let trace = self.trace.lock().expect("npu trace lock");
+        let trace = self.trace.lock_or_recover();
         if trace.enabled() {
             trace.event(category, message.into());
         }
@@ -334,7 +334,7 @@ impl Npu {
 
     fn process_queue(&self) {
         let (enabled, queue_base, queue_size, tail, mut head) = {
-            let state = self.state.read().expect("npu state");
+            let state = self.state.read_or_recover();
             (
                 state.control & 1 != 0,
                 state.queue_base,
@@ -362,7 +362,7 @@ impl Npu {
         }
         if pending == 0 {
             let raise = {
-                let mut state = self.state.write().expect("npu state");
+                let mut state = self.state.write_or_recover();
                 state.irq_status |= IRQ_QUEUE_EMPTY;
                 state.irq_status & state.irq_enable != 0
             };
@@ -373,7 +373,7 @@ impl Npu {
         }
 
         {
-            let mut state = self.state.write().expect("npu state");
+            let mut state = self.state.write_or_recover();
             state.status = STATUS_BUSY;
             state.error = 0;
             state.irq_status = 0;
@@ -412,7 +412,7 @@ impl Npu {
         }
 
         let raise = {
-            let mut state = self.state.write().expect("npu state");
+            let mut state = self.state.write_or_recover();
             state.queue_head = head;
             if let Some(code) = error {
                 state.error = code;
@@ -431,7 +431,7 @@ impl Npu {
 
     fn finish_with_error(&self, code: u32) {
         let raise = {
-            let mut state = self.state.write().expect("npu state");
+            let mut state = self.state.write_or_recover();
             state.error = code;
             state.status = STATUS_ERROR;
             state.irq_status |= IRQ_ERROR;
@@ -460,7 +460,7 @@ impl Npu {
     /// nanosecond totals depend on the timing model.
     fn record_metrics(&self, descriptor: &Descriptor, queued: u32) {
         if let Some((macs, bytes)) = descriptor_work(descriptor) {
-            let mut state = self.state.write().expect("npu state");
+            let mut state = self.state.write_or_recover();
             state.work_descriptors = state.work_descriptors.saturating_add(1);
             state.work_macs = state.work_macs.saturating_add(macs);
             state.work_bytes = state.work_bytes.saturating_add(bytes);
@@ -475,7 +475,7 @@ impl Npu {
             opcode::SOFTMAX => timing.softmax_queued(descriptor.n, queued),
             _ => return,
         };
-        let mut state = self.state.write().expect("npu state");
+        let mut state = self.state.write_or_recover();
         state.metrics.last = breakdown;
         state.metrics.total_compute_ns = state
             .metrics
@@ -605,7 +605,7 @@ impl Npu {
     }
 
     fn read_bytes(&self, addr: u64, len: u64) -> Result<Vec<u8>, u32> {
-        let dma = self.dma.read().expect("npu dma lock poisoned").clone();
+        let dma = self.dma.read_or_recover().clone();
         let Some(dma) = dma else {
             return Err(completion::DEVICE_ERROR);
         };
@@ -623,7 +623,7 @@ impl Npu {
     }
 
     fn write_u32(&self, addr: u64, value: u32) -> Result<(), u32> {
-        let dma = self.dma.read().expect("npu dma lock poisoned").clone();
+        let dma = self.dma.read_or_recover().clone();
         let Some(dma) = dma else {
             return Err(completion::DEVICE_ERROR);
         };
@@ -666,7 +666,7 @@ impl Unit for Npu {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.dma.read().expect("npu dma lock poisoned").is_none() {
+        if self.dma.read_or_recover().is_none() {
             let port_client = self
                 .dma_port
                 .as_deref()
@@ -675,7 +675,7 @@ impl Unit for Npu {
                 Some(client) => Some(NpuDma::Port(client)),
                 None => DmaClient::from_ctx(ctx, 0).map(NpuDma::Local),
             };
-            *self.dma.write().expect("npu dma lock poisoned") = transport;
+            *self.dma.write_or_recover() = transport;
         }
         if let Some(irq) = IrqOutput::resolve(ctx.irq_router, self.id(), "irq") {
             self.irq = irq;
@@ -684,8 +684,8 @@ impl Unit for Npu {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let queue_size = self.state.read().expect("npu state").queue_size;
-        *self.state.write().expect("npu state") = NpuState {
+        let queue_size = self.state.read_or_recover().queue_size;
+        *self.state.write_or_recover() = NpuState {
             queue_size,
             ..NpuState::default()
         };
@@ -704,7 +704,7 @@ impl MetricsSource for Npu {
     }
 
     fn sample_metrics(&self) -> Vec<MetricSample> {
-        let state = self.state.read().expect("npu state");
+        let state = self.state.read_or_recover();
         vec![
             MetricSample {
                 name: "descriptors",
@@ -748,7 +748,7 @@ impl MemTarget for Npu {
     }
 
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.read().expect("npu state");
+        let state = self.state.read_or_recover();
         let value = match offset {
             REG_VERSION => ABI_VERSION,
             REG_CAPS => CAPS,
@@ -794,7 +794,7 @@ impl MemTarget for Npu {
         let mut irq_action = 0i8;
         let mut reset = false;
         {
-            let mut state = self.state.write().expect("npu state");
+            let mut state = self.state.write_or_recover();
             let value = val as u32;
             match offset {
                 REG_CONTROL => {

@@ -1,20 +1,17 @@
 //! Boot platform hooks and domain power lifecycle.
 
 use super::*;
+use rhetsim_core::sync::MutexExt;
 
 fn unit_has_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> bool {
-    let Ok(guard) = unit.lock() else {
-        return false;
-    };
+    let guard = unit.lock_or_recover();
     guard
         .metrics_source()
         .is_some_and(|source| source.metric_descs().iter().any(|desc| desc.name == name))
 }
 
 fn unit_metric(unit: &Arc<Mutex<Box<dyn Unit>>>, name: &str) -> u64 {
-    let Ok(guard) = unit.lock() else {
-        return 0;
-    };
+    let guard = unit.lock_or_recover();
     guard
         .metrics_source()
         .and_then(|source| rhetsim_core::metrics::sample(&source.sample_metrics(), name))
@@ -81,9 +78,7 @@ impl BootDomainOps {
                 let Some(unit) = runtime.units.get(&id) else {
                     continue;
                 };
-                let mut guard = unit
-                    .lock()
-                    .map_err(|_| "child unit lock poisoned".to_string())?;
+                let mut guard = unit.lock_or_recover();
                 if guard.kind() == "rhetsim-boundary-channel-view" {
                     continue;
                 }
@@ -184,20 +179,15 @@ impl BootPlatformHooks {
     }
 
     fn take_device_error(&self) -> Option<String> {
-        self.device_error
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
+        self.device_error.lock_or_recover().take()
     }
 
     fn scan_child_stop_markers(&mut self) {
         if self.prep.console.child_stop_markers.is_empty() {
             return;
         }
-        let Ok(buffers) = self.buffers.lock() else {
-            return;
-        };
-        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let buffers = self.buffers.lock_or_recover();
+        let mut shared = self.shared.lock_or_recover();
         let child_count = buffers.children.len();
         for child in 0..child_count {
             let end = buffers.children[child].len();
@@ -382,7 +372,7 @@ impl PlatformHooks for BootPlatformHooks {
             }
         }
         let (record_start, timeline, base_ns) = {
-            let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let shared = self.shared.lock_or_recover();
             (
                 shared.reboots == 0,
                 shared.timeline.clone(),
@@ -615,13 +605,9 @@ impl PlatformHooks for BootPlatformHooks {
         };
         let frames = sum_unit_metric(&self.metrics_units, "frames");
         let kpu_jobs = profile_jobs(&self.profile_devices, "kpu");
-        let output_snapshot = self
-            .buffers
-            .lock()
-            .map(|buffers| buffers.root.clone())
-            .unwrap_or_default();
+        let output_snapshot = self.buffers.lock_or_recover().root.clone();
         {
-            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = self.shared.lock_or_recover();
             if let Some(stop) = shared.hooks.before_exec(&mut profiles::BeforeExec {
                 steps,
                 frames,
@@ -638,7 +624,8 @@ impl PlatformHooks for BootPlatformHooks {
         if let Some(aux) = self.aux_uart.as_ref() {
             aux_chunk = aux.take_output();
             if !aux_chunk.is_empty() {
-                if let Ok(mut sink) = self.prep.console.aux_sink.lock() {
+                {
+                    let mut sink = self.prep.console.aux_sink.lock_or_recover();
                     if let Some(writer) = sink.as_mut() {
                         writer
                             .write_all(&aux_chunk)
@@ -648,14 +635,10 @@ impl PlatformHooks for BootPlatformHooks {
                 }
             }
         }
-        let output_snapshot = self
-            .buffers
-            .lock()
-            .map(|buffers| buffers.root.clone())
-            .unwrap_or_default();
+        let output_snapshot = self.buffers.lock_or_recover().root.clone();
         let devices_idle = self.timing.next_event_ns().is_none();
         {
-            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = self.shared.lock_or_recover();
             if let Some(stop) = shared.hooks.after_uart(&mut profiles::AfterUart {
                 steps,
                 output: &output_snapshot,
@@ -729,7 +712,7 @@ impl PlatformHooks for BootPlatformHooks {
         } else {
             None
         };
-        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shared = self.shared.lock_or_recover();
         shared.hooks.finish(&profiles::Finish {
             devices: &self.profile_devices,
             media,
@@ -803,7 +786,7 @@ impl PlatformHooks for BootPlatformHooks {
     }
 
     fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
-        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = self.shared.lock_or_recover();
         shared.last_request == Some(ResetRequest::Reset) && !shared.reset_exhausted
     }
 }

@@ -178,7 +178,10 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   - descriptor 字符串生命周期；
   - unload 有实例时拒绝；
   - thread safety（并发 MMIO）；
-  - schema 校验。
+  - schema 校验；
+  - malformed descriptor 安全拒绝（struct_size 截断、null `classes`/`ops`/
+    create/destroy、非法 UTF-8、重复 class、超大 class_count）与 host 回调
+    null/越界参数。
 - **static/dynamic parity**：同一组件源码分别构建 static 和 cdylib，
   跑同一套 conformance，行为和 metrics 必须一致；
 - 提供 C 和 Rust 插件模板；
@@ -195,6 +198,9 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
 - `ip install` / `ip load` 是显式开发者动作（dev audience），本地库；
 - 包记录 digest/source/license，evidence 可追溯；
 - conformance 是质量门禁，不是安全门禁；
+- host 在 `unsafe` 解引用前校验结构大小/ABI/指针/长度上限（见
+  [`../design/runtime-safety.md`](../design/runtime-safety.md)），并有 C 插件
+  负向安全测试；这仍不是沙箱；
 - 签名/registry/进程隔离/WASM 以后。
 
 ## 14. 控制面集成（IPM1）

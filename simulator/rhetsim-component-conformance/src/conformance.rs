@@ -14,6 +14,7 @@ use rhetsim_kit::conformance::{
 };
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::metrics::sample as sample_metric;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::UnitCaps;
 use rhetsim_kit::{ComponentClass, MetricUnit};
 use serde_json::Value;
@@ -149,9 +150,7 @@ fn check_cross_model(
             let unit = platform
                 .unit(platform.dut_id().as_str())
                 .ok_or_else(|| format!("{}: DUT was not realized", level.name()))?;
-            let guard = unit
-                .lock()
-                .map_err(|_| format!("{}: DUT mutex poisoned", level.name()))?;
+            let guard = unit.lock_or_recover();
             let source = guard.metrics_source().ok_or_else(|| {
                 format!(
                     "{}: realized unit does not expose MetricsSource",
@@ -262,7 +261,7 @@ fn check_realize(class: &ComponentClass, platform: &TestPlatform) -> Result<(), 
     let unit = platform
         .unit(platform.dut_id().as_str())
         .ok_or_else(|| "DUT was not realized".to_string())?;
-    let guard = unit.lock().map_err(|_| "DUT mutex poisoned".to_string())?;
+    let guard = unit.lock_or_recover();
     if guard.kind() != class.kind {
         return Err(format!(
             "unit kind '{}' does not match class kind '{}'",

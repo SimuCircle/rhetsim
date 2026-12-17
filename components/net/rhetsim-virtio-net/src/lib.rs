@@ -19,6 +19,7 @@
 
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub use rhetsim_virtio_api::NetBackendKind;
@@ -159,7 +160,8 @@ impl SocketBackend {
                     Ok(None) | Err(_) => break,
                 }
             }
-            if let Ok(mut writer) = thread_writer.lock() {
+            {
+                let mut writer = thread_writer.lock_or_recover();
                 *writer = None;
             }
         });
@@ -205,7 +207,8 @@ impl SocketBackend {
                 let Ok(mut reader_stream) = stream.try_clone() else {
                     continue;
                 };
-                if let Ok(mut writer) = thread_writer.lock() {
+                {
+                    let mut writer = thread_writer.lock_or_recover();
                     *writer = Some(stream);
                 }
                 while thread_running.load(Ordering::Relaxed) {
@@ -220,7 +223,8 @@ impl SocketBackend {
                         Ok(None) | Err(_) => break,
                     }
                 }
-                if let Ok(mut writer) = thread_writer.lock() {
+                {
+                    let mut writer = thread_writer.lock_or_recover();
                     *writer = None;
                 }
             }
@@ -234,9 +238,7 @@ impl SocketBackend {
     }
 
     fn transmit_frame(&mut self, frame: &[u8]) {
-        let Ok(mut writer) = self.writer.lock() else {
-            return;
-        };
+        let mut writer = self.writer.lock_or_recover();
         let Some(stream) = writer.as_mut() else {
             if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
                 eprintln!("virtio-net socket-tx: no writer");
@@ -263,14 +265,15 @@ impl NetBackend for SocketBackend {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        self.frames.lock().ok()?.pop_front()
+        self.frames.lock_or_recover().pop_front()
     }
 }
 
 impl Drop for SocketBackend {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
-        if let Ok(mut writer) = self.writer.lock() {
+        {
+            let mut writer = self.writer.lock_or_recover();
             if let Some(stream) = writer.take() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
@@ -376,7 +379,7 @@ impl NetBackend for TapBackend {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        self.frames.lock().ok()?.pop_front()
+        self.frames.lock_or_recover().pop_front()
     }
 }
 
@@ -406,7 +409,8 @@ fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn push_frame(frames: &FrameQueue, frame: Vec<u8>) {
-    if let Ok(mut frames) = frames.lock() {
+    {
+        let mut frames = frames.lock_or_recover();
         frames.push_back(frame);
     }
 }

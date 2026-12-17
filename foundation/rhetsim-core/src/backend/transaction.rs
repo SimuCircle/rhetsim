@@ -11,6 +11,7 @@ use crate::bus::mem_bus::MemBus;
 use crate::error::{OmniError, OmniResult};
 use crate::irq::IrqLine;
 use crate::mem::MemAccessSize;
+use crate::sync::MutexExt;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -265,26 +266,17 @@ impl CompletionQueue {
 
     /// Append a completion.
     pub fn push(&self, completion: Completion) {
-        self.completions
-            .lock()
-            .expect("completion queue poisoned")
-            .push_back(completion);
+        self.completions.lock_or_recover().push_back(completion);
     }
 
     /// Remove the oldest completion.
     pub fn pop(&self) -> Option<Completion> {
-        self.completions
-            .lock()
-            .expect("completion queue poisoned")
-            .pop_front()
+        self.completions.lock_or_recover().pop_front()
     }
 
     /// Number of queued completions.
     pub fn pending(&self) -> usize {
-        self.completions
-            .lock()
-            .expect("completion queue poisoned")
-            .len()
+        self.completions.lock_or_recover().len()
     }
 }
 

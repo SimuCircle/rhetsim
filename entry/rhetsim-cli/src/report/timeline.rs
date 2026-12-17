@@ -6,6 +6,7 @@
 //! deterministic simulated-time events, so the same input and seed replay to
 //! the same digest.
 
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, Timeline, TimelineHandle};
 use std::path::PathBuf;
 use tracing::{info, warn};
@@ -35,7 +36,8 @@ pub(crate) fn record(
     detail: impl Into<String>,
 ) {
     if let Some(output) = output {
-        if let Ok(mut timeline) = output.handle.lock() {
+        {
+            let mut timeline = output.handle.lock_or_recover();
             timeline.record(time_ns, domain, kind, detail.into());
         }
     }
@@ -43,13 +45,7 @@ pub(crate) fn record(
 
 /// Write the JSONL timeline and log its summary.
 pub(crate) fn finish(output: &TimelineOutput) {
-    let timeline = match output.handle.lock() {
-        Ok(timeline) => timeline,
-        Err(_) => {
-            warn!(target: "timeline", "timeline lock poisoned; not written");
-            return;
-        }
-    };
+    let timeline = output.handle.lock_or_recover();
     if let Some(parent) = output.path.parent() {
         if !parent.as_os_str().is_empty() {
             if let Err(error) = std::fs::create_dir_all(parent) {

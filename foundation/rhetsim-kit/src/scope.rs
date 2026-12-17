@@ -8,6 +8,7 @@
 use crate::execution::ExecutionScopeKind;
 use crate::registry::DomainPath;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::ClockDomain;
 use rhetsim_core::unit::UnitId;
 use std::sync::{Arc, Mutex};
@@ -150,10 +151,7 @@ impl ExecutionScope {
 
     /// Current lifecycle state.
     pub fn state(&self) -> ExecutionScopeState {
-        *self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.state.lock_or_recover()
     }
 
     /// Intended clock domain; F1.4 keeps this as metadata.
@@ -219,10 +217,7 @@ impl ExecutionScope {
         to: ExecutionScopeState,
         allowed: &[ExecutionScopeState],
     ) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("execution scope state lock poisoned".into()))?;
+        let mut state = self.state.lock_or_recover();
         if !allowed.contains(&*state) {
             return Err(OmniError::InvalidState(format!(
                 "scope {}: {} -> {}",

@@ -12,6 +12,7 @@ use rhetsim_kit::rhetsim_core::host::ConsoleIo;
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::rhetsim_core::pio::{IoPortDevice, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::service::SharedServices;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::rhetsim_core::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
@@ -92,10 +93,12 @@ impl KvmSharedState {
 
     pub(crate) fn reset(&self) {
         self.acpi_enabled.store(false, Ordering::Relaxed);
-        if let Ok(mut start) = self.pm_start.lock() {
+        {
+            let mut start = self.pm_start.lock_or_recover();
             *start = Instant::now();
         }
-        if let Ok(mut request) = self.power_request.lock() {
+        {
+            let mut request = self.power_request.lock_or_recover();
             *request = None;
         }
     }
@@ -109,25 +112,19 @@ impl KvmSharedState {
     }
 
     pub(crate) fn pm_ticks(&self) -> u32 {
-        let elapsed = self
-            .pm_start
-            .lock()
-            .map(|start| start.elapsed())
-            .unwrap_or_default();
+        let elapsed = self.pm_start.lock_or_recover().elapsed();
         (elapsed.as_nanos().saturating_mul(3_579_545) / 1_000_000_000) as u32
     }
 
     pub(crate) fn request_power(&self, action: PioPowerAction) {
-        if let Ok(mut request) = self.power_request.lock() {
+        {
+            let mut request = self.power_request.lock_or_recover();
             *request = Some(action);
         }
     }
 
     pub(crate) fn take_power_request(&self) -> Option<PioPowerAction> {
-        self.power_request
-            .lock()
-            .ok()
-            .and_then(|mut request| request.take())
+        self.power_request.lock_or_recover().take()
     }
 }
 
@@ -193,10 +190,7 @@ impl IoPortDevice for Com1Port {
             return false;
         }
         let asserted = {
-            let mut uart = match self.uart.lock() {
-                Ok(uart) => uart,
-                Err(error) => error.into_inner(),
-            };
+            let mut uart = self.uart.lock_or_recover();
             for byte in data.iter_mut() {
                 *byte = uart.read(offset as u8);
             }
@@ -212,10 +206,7 @@ impl IoPortDevice for Com1Port {
             return false;
         }
         let asserted = {
-            let mut uart = match self.uart.lock() {
-                Ok(uart) => uart,
-                Err(error) => error.into_inner(),
-            };
+            let mut uart = self.uart.lock_or_recover();
             for &byte in data {
                 uart.write(offset as u8, byte);
             }
@@ -235,26 +226,20 @@ struct Com1Console {
 
 impl ConsoleIo for Com1Console {
     fn take_output(&self) -> Vec<u8> {
-        let mut uart = match self.uart.lock() {
-            Ok(uart) => uart,
-            Err(error) => error.into_inner(),
-        };
+        let mut uart = self.uart.lock_or_recover();
         uart.take_output()
     }
 
     fn push_input(&self, data: &[u8]) {
         let asserted = {
-            let mut uart = match self.uart.lock() {
-                Ok(uart) => uart,
-                Err(error) => error.into_inner(),
-            };
+            let mut uart = self.uart.lock_or_recover();
             for &byte in data {
                 uart.push_rx(byte);
             }
             uart.irq_asserted()
         };
         if asserted {
-            let host = self.host.lock().ok().and_then(|host| host.upgrade());
+            let host = self.host.lock_or_recover().upgrade();
             if let Some(host) = host {
                 if host.irqchip() && self.irq != 0 {
                     let _ = PioHost::set_irq_line(&*host, self.irq, true);
@@ -264,10 +249,7 @@ impl ConsoleIo for Com1Console {
     }
 
     fn has_input(&self) -> bool {
-        match self.uart.lock() {
-            Ok(uart) => uart.has_input(),
-            Err(error) => error.into_inner().has_input(),
-        }
+        self.uart.lock_or_recover().has_input()
     }
 
     fn set_console(&self, _enable: bool) {}
@@ -362,7 +344,8 @@ impl Unit for Com1Unit {
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_console_uart(Arc::clone(&self.uart));
-        if let Ok(mut slot) = self.console.host.lock() {
+        {
+            let mut slot = self.console.host.lock_or_recover();
             *slot = Arc::downgrade(&host);
         }
         let host_ref = Arc::downgrade(&host);
@@ -379,7 +362,8 @@ impl Unit for Com1Unit {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        if let Ok(mut uart) = self.uart.lock() {
+        {
+            let mut uart = self.uart.lock_or_recover();
             uart.reset();
         }
         Ok(())
@@ -427,10 +411,7 @@ impl IoPortDevice for CmosPort {
         if offset > 1 {
             return false;
         }
-        let cmos = match self.cmos.lock() {
-            Ok(cmos) => cmos,
-            Err(error) => error.into_inner(),
-        };
+        let cmos = self.cmos.lock_or_recover();
         let value = if offset == 0 {
             cmos.index
         } else {
@@ -448,10 +429,7 @@ impl IoPortDevice for CmosPort {
         let Some(&value) = data.first() else {
             return true;
         };
-        let mut cmos = match self.cmos.lock() {
-            Ok(cmos) => cmos,
-            Err(error) => error.into_inner(),
-        };
+        let mut cmos = self.cmos.lock_or_recover();
         if offset == 0 {
             cmos.write_index(value);
         } else {
@@ -883,17 +861,13 @@ struct FwCfgPort {
 
 impl IoPortDevice for FwCfgPort {
     fn pio_read(&self, port: u16, data: &mut [u8]) -> bool {
-        match self.fw_cfg.lock() {
-            Ok(mut fw_cfg) => fw_cfg.read(port, data),
-            Err(_) => false,
-        }
+        let mut fw_cfg = self.fw_cfg.lock_or_recover();
+        fw_cfg.read(port, data)
     }
 
     fn pio_write(&self, port: u16, data: &[u8]) -> bool {
-        match self.fw_cfg.lock() {
-            Ok(mut fw_cfg) => fw_cfg.write(port, data),
-            Err(_) => false,
-        }
+        let mut fw_cfg = self.fw_cfg.lock_or_recover();
+        fw_cfg.write(port, data)
     }
 }
 
@@ -1170,20 +1144,16 @@ struct LegacyPciPort {
 
 impl IoPortDevice for LegacyPciPort {
     fn pio_read(&self, port: u16, data: &mut [u8]) -> bool {
-        match self.host.lock() {
-            Ok(mut host) => host.io_read(port, data),
-            Err(_) => false,
-        }
+        let mut host = self.host.lock_or_recover();
+        host.io_read(port, data)
     }
 
     fn pio_write(&self, port: u16, data: &[u8]) -> bool {
         if port == 0xcf9 && data.len() == 1 {
             return false;
         }
-        match self.host.lock() {
-            Ok(mut host) => host.io_write(port, data),
-            Err(_) => false,
-        }
+        let mut host = self.host.lock_or_recover();
+        host.io_write(port, data)
     }
 }
 

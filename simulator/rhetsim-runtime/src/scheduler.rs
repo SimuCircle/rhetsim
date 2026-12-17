@@ -6,6 +6,7 @@ use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{
@@ -396,10 +397,7 @@ impl Scheduler {
             if scoped.scope != scope {
                 continue;
             }
-            let mut unit = scoped
-                .unit
-                .lock()
-                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            let mut unit = scoped.unit.lock_or_recover();
             if let Some(backend) = unit.execution_backend() {
                 if backend.supports_pause() {
                     backend.pause()?;
@@ -414,10 +412,7 @@ impl Scheduler {
             if scoped.scope != scope {
                 continue;
             }
-            let mut unit = scoped
-                .unit
-                .lock()
-                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            let mut unit = scoped.unit.lock_or_recover();
             if let Some(backend) = unit.execution_backend() {
                 if backend.supports_pause() {
                     backend.resume()?;
@@ -729,10 +724,7 @@ impl Scheduler {
             if self.free_running.contains_key(&scoped.scope) {
                 continue;
             }
-            let mut unit = scoped
-                .unit
-                .lock()
-                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            let mut unit = scoped.unit.lock_or_recover();
             if let Some(backend) = unit.execution_backend() {
                 let consumed = backend.exec(quantum_ns)?;
                 stats.total_ns_elapsed += consumed;
@@ -857,10 +849,7 @@ impl Scheduler {
             if !self.scope_is_clocked(scoped.scope) {
                 continue;
             }
-            let mut unit = scoped
-                .unit
-                .lock()
-                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            let mut unit = scoped.unit.lock_or_recover();
             if let Some(model) = unit.timing_model() {
                 if model.timing_kind() != TimingKind::Untimed {
                     return Ok(true);
@@ -902,10 +891,7 @@ impl Scheduler {
                     continue;
                 }
                 let timed = {
-                    let mut unit = scoped
-                        .unit
-                        .lock()
-                        .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+                    let mut unit = scoped.unit.lock_or_recover();
                     let id = unit.id().clone();
                     if explicit_ids.contains(&id) {
                         false
@@ -941,7 +927,8 @@ impl Scheduler {
     /// Record a scheduler event on the attached timeline at the current time.
     fn record(&self, kind: &str, detail: String) {
         if let Some(timeline) = &self.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
+            {
+                let mut timeline = timeline.lock_or_recover();
                 timeline.record(self.now_ns, ClockDomain::Sim, kind, detail);
             }
         }
@@ -1020,7 +1007,8 @@ impl Scheduler {
         let timeline = self.timeline.clone();
         let record = move |time_ns: u64, kind: &str, detail: String| {
             if let Some(timeline) = &timeline {
-                if let Ok(mut timeline) = timeline.lock() {
+                {
+                    let mut timeline = timeline.lock_or_recover();
                     timeline.record(time_ns, ClockDomain::Sim, kind, detail);
                 }
             }
@@ -1093,10 +1081,7 @@ impl Scheduler {
             if !executes(scoped.scope) {
                 continue;
             }
-            let mut unit = scoped
-                .unit
-                .lock()
-                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            let mut unit = scoped.unit.lock_or_recover();
             let timed = unit
                 .timing_model()
                 .map(|model| model.timing_kind() != TimingKind::Untimed)
@@ -1118,10 +1103,7 @@ impl Scheduler {
                 if !executes(scoped.scope) {
                     continue;
                 }
-                let mut unit = scoped
-                    .unit
-                    .lock()
-                    .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+                let mut unit = scoped.unit.lock_or_recover();
                 let timed = unit
                     .timing_model()
                     .map(|model| model.timing_kind() != TimingKind::Untimed)

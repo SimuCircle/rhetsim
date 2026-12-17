@@ -18,6 +18,7 @@ use crate::checker::{Checker, CheckerMode, Violation};
 use crate::error::{OmniError, OmniResult};
 use crate::irq::MsiDesc;
 use crate::mem::{MemAccessKind, MemAccessSize};
+use crate::sync::MutexExt;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -138,21 +139,23 @@ impl Iommu {
 
     /// Attach a device to a domain (an existing attachment is replaced).
     pub fn attach(&self, device: DeviceId, domain: DomainId) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.devices.insert(device, domain);
         }
     }
 
     /// Detach a device; it can no longer translate.
     pub fn detach(&self, device: DeviceId) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.devices.remove(&device);
         }
     }
 
     /// The domain a device is attached to.
     pub fn device_domain(&self, device: DeviceId) -> Option<DomainId> {
-        self.state.lock().ok()?.devices.get(&device).copied()
+        self.state.lock_or_recover().devices.get(&device).copied()
     }
 
     /// Map `[iova_start, iova_end)` to `pa_start` in a domain.
@@ -176,10 +179,7 @@ impl Iommu {
                 "IOMMU map at {iova_start:#x} overflows PA {pa_start:#x}"
             )));
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("IOMMU state poisoned".into()))?;
+        let mut state = self.state.lock_or_recover();
         state.domains.entry(domain).or_default().push(Mapping {
             iova_start,
             iova_end,
@@ -194,9 +194,7 @@ impl Iommu {
         if iova_end <= iova_start {
             return;
         }
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock_or_recover();
         let Some(mappings) = state.domains.get_mut(&domain) else {
             return;
         };
@@ -224,7 +222,8 @@ impl Iommu {
 
     /// Clear every mapping and device attachment, including IRQ remaps.
     pub fn clear_all(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.domains.clear();
             state.devices.clear();
         }
@@ -233,21 +232,19 @@ impl Iommu {
 
     /// Clear one domain: mappings, attached devices and their IRQ remaps.
     pub fn reset_domain(&self, domain: DomainId) {
-        let devices: Vec<DeviceId> = match self.state.lock() {
-            Ok(mut state) => {
-                state.domains.remove(&domain);
-                let devices = state
-                    .devices
-                    .iter()
-                    .filter(|(_, attached)| **attached == domain)
-                    .map(|(device, _)| *device)
-                    .collect();
-                for device in &devices {
-                    state.devices.remove(device);
-                }
-                devices
+        let devices: Vec<DeviceId> = {
+            let mut state = self.state.lock_or_recover();
+            state.domains.remove(&domain);
+            let devices = state
+                .devices
+                .iter()
+                .filter(|(_, attached)| **attached == domain)
+                .map(|(device, _)| *device)
+                .collect();
+            for device in &devices {
+                state.devices.remove(device);
             }
-            Err(_) => return,
+            devices
         };
         for device in devices {
             self.irq.invalidate_device(device);
@@ -301,9 +298,7 @@ impl Iommu {
 
     /// Translate without a domain filter (single-device compatibility path).
     pub fn translate_any(&self, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64> {
-        let Ok(state) = self.state.lock() else {
-            return Err(OmniError::Internal("IOMMU state poisoned".into()));
-        };
+        let state = self.state.lock_or_recover();
         let mut found = None;
         for mappings in state.domains.values() {
             if let Some(pa) = translate_mappings(mappings, iova, len, access) {
@@ -361,10 +356,7 @@ impl Iommu {
         len: u64,
         access: IommuAccess,
     ) -> OmniResult<u64> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("IOMMU state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         let Some(mappings) = state.domains.get(&domain) else {
             return Err(self.deny(
                 violation(
@@ -500,10 +492,8 @@ impl TranslationState {
         }
     }
 
-    fn streams(&self) -> OmniResult<std::sync::MutexGuard<'_, BTreeMap<u32, DomainId>>> {
-        self.streams
-            .lock()
-            .map_err(|_| OmniError::Internal("translation streams poisoned".to_string()))
+    fn streams(&self) -> std::sync::MutexGuard<'_, BTreeMap<u32, DomainId>> {
+        self.streams.lock_or_recover()
     }
 
     /// The underlying core IOMMU (domains, mappings, interrupt remaps).
@@ -513,14 +503,14 @@ impl TranslationState {
 
     /// Attach `stream` to `domain`.
     pub fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
-        self.streams()?.insert(stream, domain);
+        self.streams().insert(stream, domain);
         self.iommu.attach(DeviceId(stream), domain);
         Ok(())
     }
 
     /// Detach `stream`.
     pub fn detach(&self, stream: u32) -> OmniResult<()> {
-        self.streams()?.remove(&stream);
+        self.streams().remove(&stream);
         self.iommu.detach(DeviceId(stream));
         Ok(())
     }
@@ -534,7 +524,7 @@ impl TranslationState {
         pa_start: u64,
         perms: IommuPerms,
     ) -> OmniResult<()> {
-        let domain = self.streams()?.get(&stream).copied().ok_or_else(|| {
+        let domain = self.streams().get(&stream).copied().ok_or_else(|| {
             OmniError::InvalidConfig(format!("stream {stream:#x} is not attached"))
         })?;
         self.map_in_domain(domain, iova_start, iova_end, pa_start, perms)
@@ -555,7 +545,7 @@ impl TranslationState {
 
     /// Unmap an IOVA range in the domain attached to `stream`.
     pub fn unmap(&self, stream: u32, iova_start: u64, iova_end: u64) {
-        if let Ok(Some(domain)) = self.streams().map(|streams| streams.get(&stream).copied()) {
+        if let Some(domain) = self.streams().get(&stream).copied() {
             self.iommu.unmap(domain, iova_start, iova_end);
         }
     }
@@ -589,7 +579,8 @@ impl TranslationState {
 
     /// Invalidate one stream (FLR scope).
     pub fn reset_stream(&self, stream: u32) {
-        if let Ok(mut streams) = self.streams.lock() {
+        {
+            let mut streams = self.streams.lock_or_recover();
             streams.remove(&stream);
         }
         self.iommu.reset_device(DeviceId(stream));
@@ -597,7 +588,8 @@ impl TranslationState {
 
     /// Invalidate every stream and mapping.
     pub fn clear(&self) {
-        if let Ok(mut streams) = self.streams.lock() {
+        {
+            let mut streams = self.streams.lock_or_recover();
             for stream in streams.keys() {
                 self.iommu.reset_device(DeviceId(*stream));
             }
@@ -727,10 +719,7 @@ impl IrqRemapTable {
 
     /// Program an entry; an existing entry for the key is replaced.
     pub fn program(&self, device: DeviceId, index: u32, desc: MsiDesc) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("IRQ remap table poisoned".into()))?;
+        let mut state = self.state.lock_or_recover();
         state.insert(
             (device, index),
             RemapEntry {
@@ -743,10 +732,7 @@ impl IrqRemapTable {
 
     /// Mask or unmask an entry.
     pub fn mask(&self, device: DeviceId, index: u32, masked: bool) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("IRQ remap table poisoned".into()))?;
+        let mut state = self.state.lock_or_recover();
         let Some(entry) = state.get_mut(&(device, index)) else {
             drop(state);
             return Err(self.deny(vector_violation(
@@ -762,28 +748,31 @@ impl IrqRemapTable {
 
     /// Remove one entry.
     pub fn remove(&self, device: DeviceId, index: u32) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.remove(&(device, index));
         }
     }
 
     /// Invalidate every entry of a device (FLR).
     pub fn invalidate_device(&self, device: DeviceId) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.retain(|(attached, _), _| *attached != device);
         }
     }
 
     /// Remove all entries.
     pub fn clear(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             state.clear();
         }
     }
 
     /// Number of programmed entries.
     pub fn len(&self) -> usize {
-        self.state.lock().map(|state| state.len()).unwrap_or(0)
+        self.state.lock_or_recover().len()
     }
 
     /// Whether the table is empty.
@@ -794,17 +783,14 @@ impl IrqRemapTable {
     /// Whether the device has any programmed entry.
     pub fn has_entries(&self, device: DeviceId) -> bool {
         self.state
-            .lock()
-            .map(|state| state.keys().any(|(attached, _)| *attached == device))
-            .unwrap_or(false)
+            .lock_or_recover()
+            .keys()
+            .any(|(attached, _)| *attached == device)
     }
 
     /// Look up the remapped interrupt for `(device, index)`.
     pub fn lookup(&self, device: DeviceId, index: u32) -> OmniResult<MsiDesc> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("IRQ remap table poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         let Some(entry) = state.get(&(device, index)) else {
             drop(state);
             return Err(self.deny(vector_violation(

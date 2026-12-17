@@ -8,6 +8,7 @@
 //! `vmv.x.s`/`vcpop`/`vfirst`, zero/sign-extension widths, `vmvNr`) and the
 //! unit-stride `lumop/somop` field are kept.
 
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -89,7 +90,7 @@ pub(crate) fn record_hit(raw: u32, pc: u64) {
         return;
     };
     let key = class_key(raw);
-    let mut state = census.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut state = census.lock_or_recover();
     if !state.hits.insert(key) {
         return;
     }
@@ -112,7 +113,7 @@ pub(crate) fn record_trap(raw: u32, pc: u64) {
     let Some(census) = census() else {
         return;
     };
-    let mut state = census.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut state = census.lock_or_recover();
     if !state.traps.insert(raw) {
         return;
     }

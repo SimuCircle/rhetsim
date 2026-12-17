@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_cpu_x86::KvmCpu;
 use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
 use std::time::{Duration, Instant};
@@ -22,8 +25,7 @@ fn com1_payload(message: &[u8]) -> Vec<u8> {
 
 #[test]
 fn real_mode_writes_com1_and_halts() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM smoke test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM smoke test") {
         return;
     }
 
@@ -41,8 +43,7 @@ fn real_mode_writes_com1_and_halts() {
 
 #[test]
 fn flat_exec_honors_budget_and_survives_pause() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM slice test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM slice test") {
         return;
     }
 
@@ -74,8 +75,7 @@ fn flat_exec_honors_budget_and_survives_pause() {
 
 #[test]
 fn max_exits_persists_across_flat_slices() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM max-exit test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM max-exit test") {
         return;
     }
 

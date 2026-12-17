@@ -10,6 +10,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::security::SecurityWorld;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciConfig, PciFunction, PciHost};
 pub use rhetsim_virtio_api::{
@@ -695,20 +696,13 @@ impl VirtioPciUnit {
     }
 
     fn take_backend(&self, kicker: Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> {
-        if let Some(backend) = self
-            .backend
-            .lock()
-            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
-            .take()
-        {
+        if let Some(backend) = self.backend.lock_or_recover().take() {
             return Ok(backend);
         }
-        let factory = self
-            .lazy_backend
-            .lock()
-            .map_err(|_| OmniError::Internal("virtio-pci backend lock poisoned".into()))?
-            .take()
-            .ok_or_else(|| OmniError::InvalidState("virtio-pci backend already consumed".into()))?;
+        let factory =
+            self.lazy_backend.lock_or_recover().take().ok_or_else(|| {
+                OmniError::InvalidState("virtio-pci backend already consumed".into())
+            })?;
         factory(kicker)
     }
 }
@@ -737,9 +731,7 @@ impl Unit for VirtioPciUnit {
                         self.host_id, self.id
                     ))
                 })?;
-            let guard = host_unit
-                .lock()
-                .map_err(|_| OmniError::Internal("unit registry mutex poisoned".into()))?;
+            let guard = host_unit.lock_or_recover();
             guard.shared_handle().ok_or_else(|| {
                 OmniError::InvalidConfig(format!(
                     "virtio-pci host unit '{}' does not expose a PCI host handle",
@@ -792,9 +784,7 @@ impl Unit for VirtioPciUnit {
             ))
         })?;
         let line = ctx.irq_router.get_line(self.id(), "irq")?;
-        let mut host = host_handle
-            .lock()
-            .map_err(|_| OmniError::Internal("PCI host lock poisoned".into()))?;
+        let mut host = host_handle.lock_or_recover();
         let bdf = host
             .next_bdf()
             .ok_or_else(|| OmniError::InvalidConfig("no free PCIe root port".into()))?;

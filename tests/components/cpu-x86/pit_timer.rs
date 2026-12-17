@@ -4,6 +4,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_cpu_x86::{CpuMode, KvmCpu};
 
 const IDT_ADDR: u64 = 0x2000;
@@ -72,8 +75,7 @@ fn handler_payload() -> Vec<u8> {
 
 #[test]
 fn pit_irq0_reaches_guest_handler() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM PIT test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM PIT test") {
         return;
     }
 

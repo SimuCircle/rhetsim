@@ -197,7 +197,6 @@ mod tests {
     use super::*;
     use rhetsim_core::security::SecurityWorld;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
 
     struct MockLookup(AtomicU64);
 

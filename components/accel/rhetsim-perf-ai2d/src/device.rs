@@ -36,6 +36,7 @@ use rhetsim_kit::rhetsim_core::metrics::{
     sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
 };
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
@@ -297,7 +298,7 @@ impl Ai2dPerf {
     }
 
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("ai2d perf bus lock poisoned") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     pub fn attach_irq(&mut self, line: IrqLine) {
@@ -317,21 +318,21 @@ impl Ai2dPerf {
 
     /// Completed tiles (incremented at modeled completion).
     pub fn jobs(&self) -> u64 {
-        self.state.read().expect("ai2d perf state").jobs
+        self.state.read_or_recover().jobs
     }
 
     /// Triggers the decoder rejected.
     pub fn failed_jobs(&self) -> u64 {
-        self.state.read().expect("ai2d perf state").failed_jobs
+        self.state.read_or_recover().failed_jobs
     }
 
     /// Accumulated work of completed tiles.
     pub fn work(&self) -> Ai2dWork {
-        self.state.read().expect("ai2d perf state").work
+        self.state.read_or_recover().work
     }
 
     pub fn snapshot(&self) -> PerfSnapshot {
-        let state = self.state.read().expect("ai2d perf state");
+        let state = self.state.read_or_recover();
         PerfSnapshot {
             work: state.work,
             jobs: state.jobs,
@@ -343,7 +344,7 @@ impl Ai2dPerf {
 
     /// Absolute tick of the pending modeled deadline.
     pub fn next_event_tick(&self) -> Option<u64> {
-        self.state.read().expect("ai2d perf state").deadline_tick
+        self.state.read_or_recover().deadline_tick
     }
 
     /// Complete every tile whose modeled deadline has arrived.
@@ -361,7 +362,7 @@ impl Ai2dPerf {
         let mut lower = false;
         let mut completed_jobs = Vec::new();
         {
-            let mut state = self.state.write().expect("ai2d perf state");
+            let mut state = self.state.write_or_recover();
             while let Some(deadline) = state.deadline_tick {
                 if now_tick < deadline {
                     break;
@@ -483,13 +484,8 @@ impl Unit for Ai2dPerf {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self
-            .bus
-            .read()
-            .expect("ai2d perf bus lock poisoned")
-            .is_none()
-        {
-            *self.bus.write().expect("ai2d perf bus lock poisoned") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
@@ -500,7 +496,7 @@ impl Unit for Ai2dPerf {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        *self.state.write().expect("ai2d perf state") = PerfState::default();
+        *self.state.write_or_recover() = PerfState::default();
         self.events.store(0, Ordering::Relaxed);
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
@@ -593,7 +589,7 @@ impl MetricsSource for Ai2dPerf {
     }
 
     fn sample_metrics(&self) -> Vec<MetricSample> {
-        let state = self.state.read().expect("ai2d perf state");
+        let state = self.state.read_or_recover();
         let work = state.work;
         vec![
             MetricSample {
@@ -694,7 +690,7 @@ impl MemTarget for Ai2dPerf {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.read().expect("ai2d perf state");
+        let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
         for i in 0..count {
@@ -712,7 +708,7 @@ impl MemTarget for Ai2dPerf {
         let raise;
         let lower;
         {
-            let mut state = self.state.write().expect("ai2d perf state");
+            let mut state = self.state.write_or_recover();
             for i in 0..n {
                 if let Some(byte) = state.regs.get_mut(start + i) {
                     *byte = (val >> (i * 8)) as u8;

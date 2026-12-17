@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_cpu_x86::{CpuMode, KvmCpu};
 
 fn payload_out16(port: u16, value: u16) -> Vec<u8> {
@@ -37,8 +40,7 @@ fn run_until_halt(payload: &[u8]) -> KvmCpu {
 
 #[test]
 fn pm1_cnt_slp_en_powers_off() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM poweroff test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM poweroff test") {
         return;
     }
     // \_S5 is SLP_TYP 0; SLP_EN is bit 13.
@@ -48,8 +50,7 @@ fn pm1_cnt_slp_en_powers_off() {
 
 #[test]
 fn acpi_reset_port_stops_the_run() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM reset test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM reset test") {
         return;
     }
     // FADT RESET_REG points at 0xCF9 with RESET_VALUE 0x06.

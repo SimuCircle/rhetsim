@@ -18,6 +18,7 @@ use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::rhetsim_core::wake::WakeHook;
 use rhetsim_kit::Trace;
@@ -118,11 +119,11 @@ impl Plic {
 
     /// Install the Component API trace handle.
     pub fn set_trace(&self, trace: Trace) {
-        *self.trace.lock().expect("plic trace lock") = trace;
+        *self.trace.lock_or_recover() = trace;
     }
 
     fn trace_event(&self, category: &str, message: impl Into<String>) {
-        let trace = self.trace.lock().expect("plic trace lock");
+        let trace = self.trace.lock_or_recover();
         if trace.enabled() {
             trace.event(category, message.into());
         }
@@ -155,10 +156,7 @@ impl Plic {
 
     /// Clear all PLIC state using interior mutability.
     pub fn reset_state(&self) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut state = self.state.write_or_recover();
         state.priority.fill(0);
         state.pending.fill(0);
         state.threshold.fill(0);
@@ -174,13 +172,13 @@ impl Plic {
 
     /// Install (or clear) the MTTCG wake hint. Unset in the default runtime.
     pub fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.wake_hook.lock_or_recover();
         *slot = hook;
     }
 
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -189,7 +187,7 @@ impl Plic {
     }
 
     pub fn pending_irq(&self, context: usize) -> Option<u32> {
-        let state = self.state.read().unwrap();
+        let state = self.state.read_or_recover();
         if context >= self.num_contexts {
             return None;
         }
@@ -236,7 +234,7 @@ impl Plic {
             return None;
         }
         let smp = self.smp_claim.load(Ordering::Relaxed);
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.write_or_recover();
         let threshold = state.threshold[context];
         let words = self.num_sources.div_ceil(32);
         let mut best_irq: Option<u32> = None;
@@ -332,10 +330,7 @@ impl MemTarget for Plic {
     }
 
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let state = self
-            .state
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let state = self.state.read_or_recover();
 
         // Priority registers
         if offset < PENDING_BASE {
@@ -394,10 +389,7 @@ impl MemTarget for Plic {
 
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
         let changed = {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
 
             // Priority
             if offset < PENDING_BASE {
@@ -516,7 +508,7 @@ struct PlicSink {
 
 impl PlicSink {
     fn trace_event(&self, category: &str, message: impl Into<String>) {
-        let trace = self.trace.lock().expect("plic trace lock");
+        let trace = self.trace.lock_or_recover();
         if trace.enabled() {
             trace.event(category, message.into());
         }
@@ -524,7 +516,7 @@ impl PlicSink {
 
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -542,10 +534,7 @@ impl IrqSink for PlicSink {
             )));
         }
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
             let w = irq_num as usize / 32;
             let b = irq_num as usize % 32;
             state.pending[w] |= 1 << b;
@@ -563,10 +552,7 @@ impl IrqSink for PlicSink {
             )));
         }
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
             let w = irq_num as usize / 32;
             let b = irq_num as usize % 32;
             state.pending[w] &= !(1 << b);

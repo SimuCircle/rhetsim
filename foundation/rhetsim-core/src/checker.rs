@@ -6,6 +6,7 @@
 
 use crate::error::{OmniError, OmniResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
+use crate::sync::MutexExt;
 use std::sync::Mutex;
 
 /// Checker enforcement mode.
@@ -130,17 +131,11 @@ impl Checker for MemChecker {
     }
 
     fn record(&self, violation: Violation) {
-        self.violations
-            .lock()
-            .expect("checker violations poisoned")
-            .push(violation);
+        self.violations.lock_or_recover().push(violation);
     }
 
     fn violations(&self) -> Vec<Violation> {
-        self.violations
-            .lock()
-            .expect("checker violations poisoned")
-            .clone()
+        self.violations.lock_or_recover().clone()
     }
 }
 

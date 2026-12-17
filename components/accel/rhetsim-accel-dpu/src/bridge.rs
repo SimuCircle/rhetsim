@@ -11,6 +11,7 @@ use crate::{State, VirtioService};
 use rhetsim_kit::rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -79,33 +80,36 @@ impl DpuBridge {
     }
 
     pub(crate) fn state(&self) -> Option<Arc<Mutex<State>>> {
-        self.state.lock().ok().and_then(|slot| slot.clone())
+        self.state.lock_or_recover().clone()
     }
 
     pub(crate) fn set_state(&self, state: Arc<Mutex<State>>) {
-        if let Ok(mut slot) = self.state.lock() {
+        {
+            let mut slot = self.state.lock_or_recover();
             *slot = Some(state);
         }
     }
 
     pub(crate) fn set_guest(&self, guest: Arc<dyn GuestMem>, size: u64) {
-        if let Ok(mut slot) = self.guest.lock() {
+        {
+            let mut slot = self.guest.lock_or_recover();
             *slot = Some((guest, size));
         }
     }
 
     pub(crate) fn guest(&self) -> Option<(Arc<dyn GuestMem>, u64)> {
-        self.guest.lock().ok().and_then(|slot| slot.clone())
+        self.guest.lock_or_recover().clone()
     }
 
     pub(crate) fn set_plic(&self, plic: Arc<dyn IrqSink>) {
-        if let Ok(mut slot) = self.plic.lock() {
+        {
+            let mut slot = self.plic.lock_or_recover();
             *slot = Some(plic);
         }
     }
 
     pub(crate) fn plic(&self) -> Option<Arc<dyn IrqSink>> {
-        self.plic.lock().ok().and_then(|slot| slot.clone())
+        self.plic.lock_or_recover().clone()
     }
 
     pub(crate) fn raise_plic(&self, source: u32) {
@@ -121,37 +125,39 @@ impl DpuBridge {
     }
 
     pub(crate) fn set_time_source(&self, source: Arc<dyn Fn() -> u64 + Send + Sync>) {
-        if let Ok(mut slot) = self.time_source.lock() {
+        {
+            let mut slot = self.time_source.lock_or_recover();
             *slot = Some(source);
         }
     }
 
     pub(crate) fn inner_ticks(&self) -> Option<u64> {
         self.time_source
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
+            .lock_or_recover()
+            .clone()
             .map(|source| source())
     }
 
     pub(crate) fn set_uart(&self, uart: Arc<dyn ConsoleIo>) {
-        if let Ok(mut slot) = self.uart.lock() {
+        {
+            let mut slot = self.uart.lock_or_recover();
             *slot = Some(uart);
         }
     }
 
     pub(crate) fn uart(&self) -> Option<Arc<dyn ConsoleIo>> {
-        self.uart.lock().ok().and_then(|slot| slot.clone())
+        self.uart.lock_or_recover().clone()
     }
 
     pub(crate) fn set_service(&self, service: Arc<VirtioService>) {
-        if let Ok(mut slot) = self.service.lock() {
+        {
+            let mut slot = self.service.lock_or_recover();
             *slot = Some(service);
         }
     }
 
     pub(crate) fn service(&self) -> Option<Arc<VirtioService>> {
-        self.service.lock().ok().and_then(|slot| slot.clone())
+        self.service.lock_or_recover().clone()
     }
 
     pub(crate) fn host_memory_for_domain(
@@ -202,10 +208,7 @@ impl DpuUartSink {
 impl Write for DpuUartSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if let Some(path) = &self.path {
-            let mut slot = self
-                .file
-                .lock()
-                .map_err(|_| std::io::Error::other("uart log lock poisoned"))?;
+            let mut slot = self.file.lock_or_recover();
             if slot.is_none() {
                 *slot = Some(File::create(path)?);
             }
@@ -219,7 +222,8 @@ impl Write for DpuUartSink {
 
     fn flush(&mut self) -> std::io::Result<()> {
         if let Some(_path) = &self.path {
-            if let Ok(mut slot) = self.file.lock() {
+            {
+                let mut slot = self.file.lock_or_recover();
                 if let Some(file) = slot.as_mut() {
                     file.flush()?;
                 }

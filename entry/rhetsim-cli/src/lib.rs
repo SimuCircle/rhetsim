@@ -40,6 +40,7 @@ use rhetsim_kit::ExecutionBinding;
 use rhetsim_kit::ScopeId;
 
 use rhetsim_core::host::{ConsoleIo, HostMemory};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::manifest::Manifest;
 #[cfg(test)]
@@ -742,15 +743,12 @@ impl UnitTimingModel {
 
 impl SharedTimingModel for UnitTimingModel {
     fn next_event_ns(&self) -> Option<u64> {
-        let mut guard = self.unit.lock().ok()?;
+        let mut guard = self.unit.lock_or_recover();
         guard.timing_model()?.next_event_ns()
     }
 
     fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
-        let mut guard = self
-            .unit
-            .lock()
-            .map_err(|_| rhetsim_core::error::OmniError::Internal("unit lock poisoned".into()))?;
+        let mut guard = self.unit.lock_or_recover();
         match guard.timing_model() {
             Some(model) => model.advance(now_ns),
             None => Ok(()),
@@ -956,7 +954,7 @@ fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) 
         match file.read(&mut buf) {
             Ok(0) => std::thread::sleep(Duration::from_millis(10)),
             Ok(n) => {
-                let uart = slot.lock().ok().and_then(|slot| slot.clone());
+                let uart = slot.lock_or_recover().clone();
                 if let Some(uart) = uart {
                     uart.push_input(&buf[..n]);
                 }

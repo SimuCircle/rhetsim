@@ -8,6 +8,7 @@ use crate::backend::timing::TimingKind;
 use crate::checker::{Checker, Violation};
 use crate::error::{OmniError, OmniResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
+use crate::sync::MutexExt;
 use crate::time::{ClockDomain, TimelineHandle};
 use crate::unit::{Unit, UnitId};
 use std::collections::HashMap;
@@ -84,7 +85,7 @@ impl SyncBus {
     /// 绑定一个已注册的 Unit。未在 participants 中注册的 Unit 会被忽略。
     pub fn bind_unit(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) {
         let id = {
-            let guard = unit.lock().expect("sync bus unit lock poisoned");
+            let guard = unit.lock_or_recover();
             guard.id().clone()
         };
         if self.participants.iter().any(|p| p.unit_id == id) {
@@ -103,7 +104,7 @@ impl SyncBus {
     /// 添加并绑定一个 Unit（用于调度器自动构建时序总线）。
     pub fn add_unit(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) {
         let id = {
-            let guard = unit.lock().expect("sync bus unit lock poisoned");
+            let guard = unit.lock_or_recover();
             guard.id().clone()
         };
         if !self.participants.iter().any(|p| p.unit_id == id) {
@@ -134,9 +135,7 @@ impl SyncBus {
     /// 是否存在非 Untimed 的已绑定参与者。
     pub fn has_timed_participants(&self) -> bool {
         for unit in self.ordered_bindings() {
-            let Ok(mut guard) = unit.lock() else {
-                continue;
-            };
+            let mut guard = unit.lock_or_recover();
             if let Some(model) = guard.timing_model() {
                 if model.timing_kind() != TimingKind::Untimed {
                     return true;
@@ -150,9 +149,7 @@ impl SyncBus {
     pub fn next_event_ns(&self) -> Option<u64> {
         let mut next = None;
         for unit in self.ordered_bindings() {
-            let Ok(mut guard) = unit.lock() else {
-                continue;
-            };
+            let mut guard = unit.lock_or_recover();
             let Some(model) = guard.timing_model() else {
                 continue;
             };
@@ -190,16 +187,15 @@ impl SyncBus {
             return Err(OmniError::Internal(detail));
         }
         for unit in self.ordered_bindings() {
-            let mut guard = unit.lock().map_err(|_| {
-                OmniError::Internal(format!("sync bus '{}': participant lock poisoned", self.id))
-            })?;
+            let mut guard = unit.lock_or_recover();
             if let Some(model) = guard.timing_model() {
                 model.advance(now_ns)?;
             }
         }
         self.current_time_ns = now_ns;
         if let Some(timeline) = &self.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
+            {
+                let mut timeline = timeline.lock_or_recover();
                 timeline.record(
                     now_ns,
                     ClockDomain::Sim,
@@ -220,9 +216,7 @@ impl SyncBus {
     pub fn take_events(&mut self) -> u32 {
         let mut events = 0u32;
         for unit in self.ordered_bindings() {
-            let Ok(mut guard) = unit.lock() else {
-                continue;
-            };
+            let mut guard = unit.lock_or_recover();
             if let Some(model) = guard.timing_model() {
                 events = events.saturating_add(model.take_events());
             }

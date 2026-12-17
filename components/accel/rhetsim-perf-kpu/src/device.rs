@@ -27,6 +27,7 @@ use rhetsim_kit::rhetsim_core::metrics::{
     sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
 };
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
@@ -331,7 +332,7 @@ impl KpuPerf {
     }
 
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("kpu perf bus lock poisoned") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     pub fn attach_irq(&mut self, line: IrqLine) {
@@ -351,26 +352,26 @@ impl KpuPerf {
 
     /// Completed jobs (incremented at modeled completion, not at enable).
     pub fn jobs(&self) -> u64 {
-        self.state.read().expect("kpu perf state").jobs
+        self.state.read_or_recover().jobs
     }
 
     /// Enable attempts that could not be replayed.
     pub fn failed_jobs(&self) -> u64 {
-        self.state.read().expect("kpu perf state").failed_jobs
+        self.state.read_or_recover().failed_jobs
     }
 
     /// Accumulated replay instruction count of completed jobs.
     pub fn replay_steps(&self) -> u64 {
-        self.state.read().expect("kpu perf state").replay_steps
+        self.state.read_or_recover().replay_steps
     }
 
     /// Accumulated work of completed jobs.
     pub fn work(&self) -> KpuWork {
-        self.state.read().expect("kpu perf state").work
+        self.state.read_or_recover().work
     }
 
     pub fn snapshot(&self) -> PerfSnapshot {
-        let state = self.state.read().expect("kpu perf state");
+        let state = self.state.read_or_recover();
         PerfSnapshot {
             work: state.work,
             jobs: state.jobs,
@@ -383,7 +384,7 @@ impl KpuPerf {
 
     /// Absolute tick of the pending modeled deadline.
     pub fn next_event_tick(&self) -> Option<u64> {
-        self.state.read().expect("kpu perf state").deadline_tick
+        self.state.read_or_recover().deadline_tick
     }
 
     /// Complete the pending job when `now_tick` reaches its deadline.
@@ -393,7 +394,7 @@ impl KpuPerf {
     /// cancelled job is not completed twice.
     pub fn poll(&self, now_tick: u64) -> bool {
         let completed_jobs = {
-            let mut state = self.state.write().expect("kpu perf state");
+            let mut state = self.state.write_or_recover();
             let Some(deadline) = state.deadline_tick else {
                 return false;
             };
@@ -448,7 +449,7 @@ impl KpuPerf {
         } else {
             timeout.saturating_mul(1000).min(MAX_STEP_BUDGET)
         };
-        let bus = self.bus.read().expect("kpu perf bus lock poisoned").clone();
+        let bus = self.bus.read_or_recover().clone();
         let Some(bus) = bus else {
             self.fail_job(state, "no DMA bus");
             return;
@@ -570,13 +571,8 @@ impl Unit for KpuPerf {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self
-            .bus
-            .read()
-            .expect("kpu perf bus lock poisoned")
-            .is_none()
-        {
-            *self.bus.write().expect("kpu perf bus lock poisoned") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
@@ -587,7 +583,7 @@ impl Unit for KpuPerf {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        *self.state.write().expect("kpu perf state") = PerfState::default();
+        *self.state.write_or_recover() = PerfState::default();
         self.events.store(0, Ordering::Relaxed);
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
@@ -672,7 +668,7 @@ impl MetricsSource for KpuPerf {
     }
 
     fn sample_metrics(&self) -> Vec<MetricSample> {
-        let state = self.state.read().expect("kpu perf state");
+        let state = self.state.read_or_recover();
         let work = state.work;
         vec![
             MetricSample {
@@ -813,7 +809,7 @@ impl MemTarget for KpuPerf {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.read().expect("kpu perf state");
+        let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
         for i in 0..count {
@@ -831,7 +827,7 @@ impl MemTarget for KpuPerf {
         let raise;
         let lower;
         {
-            let mut state = self.state.write().expect("kpu perf state");
+            let mut state = self.state.write_or_recover();
             for i in 0..n {
                 if let Some(byte) = state.regs.get_mut(start + i) {
                     *byte = (val >> (i * 8)) as u8;

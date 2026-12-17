@@ -6,6 +6,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
@@ -88,7 +89,7 @@ impl Unit for K230Gpio {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut inner = self.inner.lock().expect("gpio state lock");
+        let mut inner = self.inner.lock_or_recover();
         *inner = Inner {
             data_output: 0,
             direction: 0,
@@ -113,7 +114,7 @@ impl MemTarget for K230Gpio {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let inner = self.inner.lock().expect("gpio state lock");
+        let inner = self.inner.lock_or_recover();
         let word = Self::read_register(&inner, offset & !0x3);
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;
@@ -126,7 +127,7 @@ impl MemTarget for K230Gpio {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let mut inner = self.inner.lock().expect("gpio state lock");
+        let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;

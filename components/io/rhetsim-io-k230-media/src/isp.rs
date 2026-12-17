@@ -21,6 +21,7 @@ use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::metrics::{
     MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
 };
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::collections::HashMap;
@@ -115,7 +116,7 @@ impl K230Isp {
     }
 
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("isp bus lock") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     pub fn set_initiator(&self, initiator: u32) {
@@ -157,7 +158,7 @@ impl K230Isp {
         if should == self.mi_asserted.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(line) = self.mi.lock().expect("isp irq lock").as_ref() {
+        if let Some(line) = self.mi.lock_or_recover().as_ref() {
             let _ = if should { line.raise() } else { line.lower() };
             self.mi_asserted.store(should, Ordering::Relaxed);
         }
@@ -190,7 +191,7 @@ impl K230Isp {
         if limit != 0 && frames >= limit {
             return;
         }
-        let Some(bus) = self.bus.read().expect("isp bus lock").clone() else {
+        let Some(bus) = self.bus.read_or_recover().clone() else {
             return;
         };
         let mut sum = FNV_OFFSET;
@@ -244,7 +245,7 @@ impl K230Isp {
         if !enabled {
             return;
         }
-        let mut state = self.state.lock().expect("isp state lock");
+        let mut state = self.state.lock_or_recover();
         self.raise_frame_irq(&mut state);
         if state.chn1_enabled && state.chn1_configured {
             state.chn1_configured = false;
@@ -264,23 +265,23 @@ impl K230Isp {
             "fe" => &self.fe,
             _ => &self.irq,
         };
-        *slot.lock().expect("isp irq lock") = Some(line);
+        *slot.lock_or_recover() = Some(line);
     }
 
     fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.bus.read().expect("isp bus lock").is_none() {
-            *self.bus.write().expect("isp bus lock") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         for (name, slot) in [("mi", &self.mi), ("fe", &self.fe), ("irq", &self.irq)] {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
-                *slot.lock().expect("isp irq lock") = Some(line);
+                *slot.lock_or_recover() = Some(line);
             }
         }
         Ok(())
     }
 
     fn reset_state(&self) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("isp state lock");
+        let mut state = self.state.lock_or_recover();
         state.registers.clear();
         state.pending = 0;
         state.mi_status = 0;
@@ -292,7 +293,7 @@ impl K230Isp {
         self.first_sum.store(0, Ordering::Relaxed);
         let was_asserted = self.mi_asserted.swap(false, Ordering::Relaxed);
         if was_asserted {
-            if let Some(line) = self.mi.lock().expect("isp irq lock").as_ref() {
+            if let Some(line) = self.mi.lock_or_recover().as_ref() {
                 let _ = line.lower();
             }
         }
@@ -399,7 +400,7 @@ impl MemTarget for K230Isp {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.lock().expect("isp state lock");
+        let state = self.state.lock_or_recover();
         let value = extract(Self::read_register(&state, offset & !0x3), offset, size);
         tracing::trace!(target: trace::MMIO, unit = "isp", offset, value, "isp read");
         Ok(value)
@@ -407,7 +408,7 @@ impl MemTarget for K230Isp {
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
         tracing::trace!(target: trace::MMIO, unit = "isp", offset, value, "isp write");
-        let mut state = self.state.lock().expect("isp state lock");
+        let mut state = self.state.lock_or_recover();
         let (register, merged) = merge(&state.registers, offset, size, value);
         match register {
             STATUS_CLEAR => {

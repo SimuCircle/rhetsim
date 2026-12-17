@@ -7,6 +7,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
@@ -33,7 +34,7 @@ impl Rng {
     }
 
     fn next_u32(&self) -> u32 {
-        let mut state = self.state.lock().expect("rng state lock");
+        let mut state = self.state.lock_or_recover();
         let mut x = *state;
         x ^= x >> 12;
         x ^= x << 25;

@@ -17,6 +17,7 @@
 //! model exposes plain MMIO at `0x8040_0000` with the register file starting
 //! at `0xF0`.
 
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 pub mod class;
 pub use rhetsim_kpu_model_api::isa;
 pub mod vm;
@@ -194,7 +195,7 @@ impl Kpu {
 
     /// Attach the DMA bus after the platform bus is built.
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("kpu bus lock poisoned") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     /// Attach the completion interrupt line.
@@ -209,17 +210,17 @@ impl Kpu {
 
     /// Completed job count (probe/benchmark observability).
     pub fn jobs(&self) -> u64 {
-        self.state.read().expect("kpu state").jobs
+        self.state.read_or_recover().jobs
     }
 
     /// Sum of the executed instruction counts of successfully completed jobs.
     pub fn kpu_steps(&self) -> u64 {
-        self.state.read().expect("kpu state").steps
+        self.state.read_or_recover().steps
     }
 
     /// Program counter range of the last enabled job.
     pub fn last_pc_range(&self) -> (u32, u32) {
-        let state = self.state.read().expect("kpu state");
+        let state = self.state.read_or_recover();
         (state.last_start_pc, state.last_end_pc)
     }
 
@@ -227,7 +228,7 @@ impl Kpu {
     /// handshake.  Faults and step-limit exhaustion set the error status and
     /// still raise the interrupt so the runtime never hangs.
     fn run_job(&self, state: &mut KpuState) {
-        let bus = self.bus.read().expect("kpu bus lock poisoned").clone();
+        let bus = self.bus.read_or_recover().clone();
         let Some(bus) = bus else {
             // Unit tests without a bus keep the immediate-completion mode.
             state.complete_job();
@@ -379,8 +380,8 @@ impl Unit for Kpu {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.bus.read().expect("kpu bus lock poisoned").is_none() {
-            *self.bus.write().expect("kpu bus lock poisoned") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
@@ -391,7 +392,7 @@ impl Unit for Kpu {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        *self.state.write().expect("kpu state") = KpuState::default();
+        *self.state.write_or_recover() = KpuState::default();
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
         }
@@ -518,7 +519,7 @@ impl MemTarget for Kpu {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.read().expect("kpu state");
+        let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
         for i in 0..count {
@@ -536,7 +537,7 @@ impl MemTarget for Kpu {
         let raise;
         let lower;
         {
-            let mut state = self.state.write().expect("kpu state");
+            let mut state = self.state.write_or_recover();
             for i in 0..n {
                 if let Some(byte) = state.regs.get_mut(start + i) {
                     *byte = (val >> (i * 8)) as u8;

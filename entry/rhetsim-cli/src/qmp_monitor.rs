@@ -4,6 +4,7 @@
 //! the stdio/dev monitors. Requests are queued to the Session loop and mapped
 //! to the typed control commands; Session events are mapped to QMP events.
 
+use rhetsim_core::sync::MutexExt;
 use rhetsim_qemu_adapter::qmp::types::{
     QmpError, QmpErrorBody, QmpEvent, QmpRequest, QmpResponse, QmpTimestamp,
 };
@@ -162,7 +163,7 @@ fn now_timestamp() -> QmpTimestamp {
 }
 
 fn lock(state: &Arc<Mutex<QmpState>>) -> std::sync::MutexGuard<'_, QmpState> {
-    state.lock().unwrap_or_else(|error| error.into_inner())
+    state.lock_or_recover()
 }
 
 fn greeting() -> String {

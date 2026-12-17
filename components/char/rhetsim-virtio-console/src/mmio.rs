@@ -22,6 +22,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::collections::VecDeque;
 use std::sync::RwLock;
@@ -84,13 +85,13 @@ impl MmioConsole {
     }
 
     pub fn tx_output(&self) -> Vec<u8> {
-        self.tx_buf.read().unwrap().clone()
+        self.tx_buf.read_or_recover().clone()
     }
 
     pub fn push_rx(&self, data: &[u8]) {
-        let mut rx = self.rx_buf.write().unwrap();
+        let mut rx = self.rx_buf.write_or_recover();
         rx.extend(data);
-        let mut st = self.state.write().unwrap();
+        let mut st = self.state.write_or_recover();
         st.interrupt_status |= 1;
     }
 }
@@ -111,14 +112,14 @@ impl Unit for MmioConsole {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut st = self.state.write().unwrap();
+        let mut st = self.state.write_or_recover();
         st.status = 0;
         st.interrupt_status = 0;
         st.queue_sel = 0;
         st.queue_ready = 0;
         st.driver_features = 0;
-        self.tx_buf.write().unwrap().clear();
-        self.rx_buf.write().unwrap().clear();
+        self.tx_buf.write_or_recover().clear();
+        self.rx_buf.write_or_recover().clear();
         Ok(())
     }
 }
@@ -135,7 +136,7 @@ impl MemTarget for MmioConsole {
     }
 
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let st = self.state.read().unwrap();
+        let st = self.state.read_or_recover();
         Ok(match offset {
             REG_MAGIC => VIRTIO_MAGIC as u64,
             REG_VERSION => VIRTIO_VERSION as u64,
@@ -147,7 +148,7 @@ impl MemTarget for MmioConsole {
             REG_STATUS => st.status as u64,
             REG_RX_DATA => {
                 drop(st);
-                let mut rx = self.rx_buf.write().unwrap();
+                let mut rx = self.rx_buf.write_or_recover();
                 rx.pop_front().unwrap_or(0) as u64
             }
             _ => 0,
@@ -158,24 +159,24 @@ impl MemTarget for MmioConsole {
         match offset {
             REG_DEVICE_FEATURES_SEL | REG_DRIVER_FEATURES_SEL => {}
             REG_DRIVER_FEATURES => {
-                self.state.write().unwrap().driver_features = val as u32;
+                self.state.write_or_recover().driver_features = val as u32;
             }
             REG_QUEUE_SEL => {
-                self.state.write().unwrap().queue_sel = val as u32;
+                self.state.write_or_recover().queue_sel = val as u32;
             }
             REG_QUEUE_READY => {
-                self.state.write().unwrap().queue_ready = val as u32;
+                self.state.write_or_recover().queue_ready = val as u32;
             }
             REG_QUEUE_NOTIFY => {}
             REG_INTERRUPT_ACK => {
-                let mut st = self.state.write().unwrap();
+                let mut st = self.state.write_or_recover();
                 st.interrupt_status &= !(val as u32);
             }
             REG_STATUS => {
-                self.state.write().unwrap().status = val as u32;
+                self.state.write_or_recover().status = val as u32;
             }
             REG_TX_DATA => {
-                self.tx_buf.write().unwrap().push(val as u8);
+                self.tx_buf.write_or_recover().push(val as u8);
             }
             _ => {}
         }

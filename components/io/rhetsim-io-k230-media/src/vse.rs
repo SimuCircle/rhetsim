@@ -24,6 +24,7 @@ use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::metrics::{
     MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
 };
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::collections::HashMap;
@@ -96,7 +97,7 @@ impl K230Vse {
     }
 
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("vse bus lock") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     pub fn set_initiator(&self, initiator: u32) {
@@ -104,26 +105,26 @@ impl K230Vse {
     }
 
     pub fn attach_irq(&self, line: IrqLine) {
-        *self.irq.lock().expect("vse irq lock") = Some(line);
+        *self.irq.lock_or_recover() = Some(line);
     }
 
     fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.bus.read().expect("vse bus lock").is_none() {
-            *self.bus.write().expect("vse bus lock") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         for (name, slot) in [("dwe", &self.dwe), ("irq", &self.irq)] {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
-                *slot.lock().expect("vse irq lock") = Some(line);
+                *slot.lock_or_recover() = Some(line);
             }
         }
         Ok(())
     }
 
     fn reset_state(&self) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("vse state lock");
+        let mut state = self.state.lock_or_recover();
         let was_asserted = self.irq_asserted.swap(false, Ordering::Relaxed);
         if was_asserted {
-            if let Some(line) = self.irq.lock().expect("vse irq lock").as_ref() {
+            if let Some(line) = self.irq.lock_or_recover().as_ref() {
                 let _ = line.lower();
             }
         }
@@ -143,9 +144,9 @@ impl K230Vse {
     /// Attach one interrupt port (`irq` or `dwe`).
     pub fn attach_irq_port(&self, port: &str, line: IrqLine) {
         if port == "dwe" {
-            *self.dwe.lock().expect("vse irq lock") = Some(line);
+            *self.dwe.lock_or_recover() = Some(line);
         } else {
-            *self.irq.lock().expect("vse irq lock") = Some(line);
+            *self.irq.lock_or_recover() = Some(line);
         }
     }
 
@@ -176,7 +177,7 @@ impl K230Vse {
         if should == self.irq_asserted.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(line) = self.irq.lock().expect("vse irq lock").as_ref() {
+        if let Some(line) = self.irq.lock_or_recover().as_ref() {
             let _ = if should { line.raise() } else { line.lower() };
             self.irq_asserted.store(should, Ordering::Relaxed);
         }
@@ -191,7 +192,7 @@ impl K230Vse {
         if limit != 0 && frames >= limit {
             return;
         }
-        let Some(bus) = self.bus.read().expect("vse bus lock").clone() else {
+        let Some(bus) = self.bus.read_or_recover().clone() else {
             return;
         };
         let mut sum = FNV_OFFSET;
@@ -403,7 +404,7 @@ impl MemTarget for K230Vse {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.lock().expect("vse state lock");
+        let state = self.state.lock_or_recover();
         let value = extract(Self::read_register(&state, offset & !0x3), offset, size);
         tracing::trace!(target: trace::MMIO, unit = "vse", offset, value, "vse read");
         Ok(value)
@@ -411,7 +412,7 @@ impl MemTarget for K230Vse {
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
         tracing::trace!(target: trace::MMIO, unit = "vse", offset, value, "vse write");
-        let mut state = self.state.lock().expect("vse state lock");
+        let mut state = self.state.lock_or_recover();
         self.write_register(&mut state, offset, size, value);
         Ok(())
     }

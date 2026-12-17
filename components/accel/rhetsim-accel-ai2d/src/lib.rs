@@ -11,6 +11,7 @@
 //! enable path, and unsupported configurations report `intr_num = 2`
 //! instead of hanging.
 
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 pub mod class;
 
 pub use class::ai2d_class;
@@ -138,7 +139,7 @@ impl Ai2d {
 
     /// Attach the DMA bus after the platform bus is built.
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("ai2d bus lock poisoned") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     /// Attach the completion interrupt line.
@@ -153,17 +154,17 @@ impl Ai2d {
 
     /// Completed job count (successful triggers only).
     pub fn jobs(&self) -> u64 {
-        self.state.read().expect("ai2d state").jobs
+        self.state.read_or_recover().jobs
     }
 
     /// Unsupported-configuration job count.
     pub fn failed_jobs(&self) -> u64 {
-        self.state.read().expect("ai2d state").failed_jobs
+        self.state.read_or_recover().failed_jobs
     }
 
     /// Accumulated work of the completed jobs.
     pub fn work(&self) -> Ai2dWork {
-        self.state.read().expect("ai2d state").work
+        self.state.read_or_recover().work
     }
 }
 
@@ -195,8 +196,8 @@ impl Unit for Ai2d {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.bus.read().expect("ai2d bus lock poisoned").is_none() {
-            *self.bus.write().expect("ai2d bus lock poisoned") = ctx.mem_bus.clone();
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
@@ -207,7 +208,7 @@ impl Unit for Ai2d {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        *self.state.write().expect("ai2d state") = Ai2dState::default();
+        *self.state.write_or_recover() = Ai2dState::default();
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
         }
@@ -336,7 +337,7 @@ impl MemTarget for Ai2d {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self.state.read().expect("ai2d state");
+        let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
         for i in 0..count {
@@ -354,7 +355,7 @@ impl MemTarget for Ai2d {
         let raise;
         let lower;
         {
-            let mut state = self.state.write().expect("ai2d state");
+            let mut state = self.state.write_or_recover();
             for i in 0..n {
                 if let Some(byte) = state.regs.get_mut(start + i) {
                     *byte = (val >> (i * 8)) as u8;
@@ -370,7 +371,7 @@ impl MemTarget for Ai2d {
             if trigger {
                 state.intr_num = INTR_OK;
                 state.irq_raised = true;
-                let bus = self.bus.read().expect("ai2d bus lock poisoned").clone();
+                let bus = self.bus.read_or_recover().clone();
                 let mut completed_jobs = None;
                 if let Some(bus) = bus {
                     let mut words = [0u32; 36];

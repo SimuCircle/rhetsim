@@ -8,6 +8,7 @@ use crate::evidence::{canonical_sha256, EVIDENCE_DIGEST_ALG};
 use rhetsim_core::checker::{Checker, CheckerMode, Violation, ViolationSummary};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
+use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::conformance::{compare_cross_model_observations, CrossModelObservation};
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -84,17 +85,11 @@ impl Checker for CrossModelChecker {
     }
 
     fn record(&self, violation: Violation) {
-        self.violations
-            .lock()
-            .expect("cross-model checker poisoned")
-            .push(violation);
+        self.violations.lock_or_recover().push(violation);
     }
 
     fn violations(&self) -> Vec<Violation> {
-        self.violations
-            .lock()
-            .expect("cross-model checker poisoned")
-            .clone()
+        self.violations.lock_or_recover().clone()
     }
 }
 

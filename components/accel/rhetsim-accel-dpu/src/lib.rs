@@ -16,6 +16,7 @@ use rhetsim_kit::rhetsim_core::iommu::{
 };
 use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_pci::{PciConfig, PciFunction, MAX_VFS};
 use rhetsim_virtio_api::host::PcieEndpointContext;
@@ -490,7 +491,7 @@ impl RiscvSocDevice {
 
     /// PCI bus/device/function id used as the interrupt remap device id.
     pub fn device_id(&self) -> u32 {
-        self.state.lock().map(|state| state.device_id).unwrap_or(0)
+        self.state.lock_or_recover().device_id
     }
 
     /// Program a host-side MSI-X remap entry for this function.
@@ -505,10 +506,7 @@ impl RiscvSocDevice {
                 MSIX_VECTORS - 1
             )));
         }
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         state
             .irq_remap
             .program(DeviceId(state.device_id), vector, desc)
@@ -516,10 +514,7 @@ impl RiscvSocDevice {
 
     /// Look up the programmed remap entry.
     pub fn irq_remap(&self, vector: u32) -> rhetsim_kit::rhetsim_core::error::OmniResult<MsiDesc> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         state.irq_remap.lookup(DeviceId(state.device_id), vector)
     }
 
@@ -542,10 +537,7 @@ impl RiscvSocDevice {
     /// remaps and pending MSI-X bits.
     pub fn reset_function(&self) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+            let mut state = self.state.lock_or_recover();
             state.irq_remap.invalidate_device(DeviceId(state.device_id));
             state.msix_pending = 0;
             state.mbox_status = 0;
@@ -571,10 +563,7 @@ impl RiscvSocDevice {
     /// FLR for one VF: detach its IOMMU domain and invalidate only its IRQs.
     pub fn reset_vf(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+            let mut state = self.state.lock_or_recover();
             reset_vf_locked(&mut state, vf)
         };
         if let Some(device) = device {
@@ -602,9 +591,7 @@ impl RiscvSocDevice {
         perms: IommuPerms,
     ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = self.ensure_vf_attached(vf)?;
-        let state = self.state.lock().map_err(|_| {
-            rhetsim_kit::rhetsim_core::error::OmniError::Internal("riscv-soc state poisoned".into())
-        })?;
+        let state = self.state.lock_or_recover();
         state
             .vf_iommu
             .map(DomainId(device), iova_start, iova_end, pa_start, perms)
@@ -626,10 +613,7 @@ impl RiscvSocDevice {
             IommuAccess::Read
         };
         let pa = {
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+            let state = self.state.lock_or_recover();
             state
                 .vf_iommu
                 .translate(DeviceId(device), host_iova, u64::from(len), access)?
@@ -655,10 +639,7 @@ impl RiscvSocDevice {
             )));
         }
         let device = self.ensure_vf_attached(vf)?;
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         state.irq_remap.program(DeviceId(device), vector, desc)
     }
 
@@ -669,10 +650,7 @@ impl RiscvSocDevice {
         vector: u32,
     ) -> rhetsim_kit::rhetsim_core::error::OmniResult<MsiDesc> {
         let device = self.vf_device_id(vf)?;
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         state.irq_remap.lookup(DeviceId(device), vector)
     }
 
@@ -684,10 +662,7 @@ impl RiscvSocDevice {
     ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = self.vf_device_id(vf)?;
         let (sender, desc) = {
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+            let state = self.state.lock_or_recover();
             let desc = state.irq_remap.lookup(DeviceId(device), vector)?;
             (Arc::clone(&state.msi), desc)
         };
@@ -696,31 +671,22 @@ impl RiscvSocDevice {
 
     /// Checker violations recorded by the per-VF IOMMU.
     pub fn vf_iommu_violations(&self) -> Vec<Violation> {
-        self.state
-            .lock()
-            .map(|state| state.vf_checker.violations())
-            .unwrap_or_default()
+        self.state.lock_or_recover().vf_checker.violations()
     }
 
     /// Virtio-net data-plane counters for an enabled VF (D4 benchmarks).
     pub fn vf_net_stats(&self, vf: usize) -> Option<BackendStats> {
-        let state = self.state.lock().ok()?;
+        let state = self.state.lock_or_recover();
         state.vf_virtio.get(vf)?.as_ref()?.backend_stats()
     }
 
     /// DMA rule violations recorded by the endpoint's checker (checker v1).
     pub fn dma_violations(&self) -> Vec<Violation> {
-        self.state
-            .lock()
-            .map(|state| state.dma_checker.violations())
-            .unwrap_or_default()
+        self.state.lock_or_recover().dma_checker.violations()
     }
 
     fn vf_device_id(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<u32> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let state = self.state.lock_or_recover();
         let bdf = state
             .config
             .sriov_vf_bdf(vf)
@@ -729,10 +695,7 @@ impl RiscvSocDevice {
     }
 
     fn ensure_vf_attached(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<u32> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OmniError::Internal("riscv-soc state poisoned".into()))?;
+        let mut state = self.state.lock_or_recover();
         let bdf = state
             .config
             .sriov_vf_bdf(vf)
@@ -756,9 +719,7 @@ impl RiscvSocDevice {
         let outer_ns = self.host_bridge.sim_now_ns();
         let inner_ns = self.inner_time_ns();
         if let Some(timeline) = &self.timeline {
-            let mut timeline = timeline
-                .lock()
-                .map_err(|_| OmniError::Internal("inner SoC timeline lock poisoned".to_string()))?;
+            let mut timeline = timeline.lock_or_recover();
             timeline.record_observed_domain_sample(
                 outer_ns,
                 ClockDomain::Inner,
@@ -1005,19 +966,17 @@ impl PciFunction for RiscvSocDevice {
     }
 
     fn bar0(&self) -> Option<(u64, u64)> {
-        let state = self.state.lock().ok()?;
+        let state = self.state.lock_or_recover();
         let base = state.config.bar0_base();
         (base != 0).then_some((base, u64::from(BAR_SIZE)))
     }
 
     fn sriov_vf_bdf(&self, index: usize) -> Option<(u8, u8, u8)> {
-        self.state.lock().ok()?.config.sriov_vf_bdf(index)
+        self.state.lock_or_recover().config.sriov_vf_bdf(index)
     }
 
     fn sriov_vf_config_read(&mut self, index: usize, offset: usize, size: usize) -> u32 {
-        let Ok(mut state) = self.state.lock() else {
-            return 0xffff_ffff;
-        };
+        let mut state = self.state.lock_or_recover();
         if let Some(Some(virtio)) = state.vf_virtio.get_mut(index) {
             return virtio.config_read(offset, size);
         }
@@ -1049,13 +1008,14 @@ impl PciFunction for RiscvSocDevice {
     }
 
     fn sriov_vf_bar0(&self, index: usize) -> Option<(u64, u64)> {
-        self.state.lock().ok()?.config.sriov_vf_bar0_aperture(index)
+        self.state
+            .lock_or_recover()
+            .config
+            .sriov_vf_bar0_aperture(index)
     }
 
     fn sriov_vf_mmio_read(&mut self, index: usize, offset: u64, data: &mut [u8]) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
+        let mut state = self.state.lock_or_recover();
         match state.vf_virtio.get_mut(index) {
             Some(Some(virtio)) => virtio.mmio_read(offset, data),
             _ => false,
@@ -1063,9 +1023,7 @@ impl PciFunction for RiscvSocDevice {
     }
 
     fn sriov_vf_mmio_write(&mut self, index: usize, offset: u64, data: &[u8]) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
+        let mut state = self.state.lock_or_recover();
         match state.vf_virtio.get_mut(index) {
             Some(Some(virtio)) => virtio.mmio_write(offset, data),
             _ => false,
@@ -1179,10 +1137,13 @@ fn ranges_overlap(first_start: u64, first_end: u64, second_start: u64, second_en
 #[allow(dead_code)]
 mod tests {
     use super::*;
+    // Link anchors for the dev-dependency crates' linkme registrations.
     use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
     use rhetsim_kit::rhetsim_core::irq::MsiDesc;
     use rhetsim_kit::rhetsim_core::time::{ClockDomain, Timeline};
     use rhetsim_pci::PciHost;
+    use rhetsim_virtio as _;
+    use rhetsim_virtio_net as _;
     use std::time::{Duration, Instant};
 
     #[derive(Default)]

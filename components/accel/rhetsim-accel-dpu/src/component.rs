@@ -20,6 +20,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::function_reset::FunctionResetSink;
 use rhetsim_kit::rhetsim_core::iommu::IommuAccess;
 use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::BoundaryKind;
 use rhetsim_kit::ComponentBuildCtx;
@@ -298,14 +299,9 @@ impl Unit for DpuEndpointUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
-        let prepared = self
-            .prepared
-            .lock()
-            .map_err(|_| OmniError::Internal("dpu endpoint lock poisoned".into()))?
-            .take()
-            .ok_or_else(|| {
-                OmniError::InvalidState(format!("PCIe endpoint '{}' was already realized", self.id))
-            })?;
+        let prepared = self.prepared.lock_or_recover().take().ok_or_else(|| {
+            OmniError::InvalidState(format!("PCIe endpoint '{}' was already realized", self.id))
+        })?;
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
             OmniError::InvalidConfig(format!(
                 "PCIe endpoint '{}': host unit '{}' does not expose a PCIe host interface",

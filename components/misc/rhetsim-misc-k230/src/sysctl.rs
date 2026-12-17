@@ -15,6 +15,7 @@
 
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -127,7 +128,7 @@ impl Unit for K230Sysctl {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        *self.registers.lock().expect("sysctl state lock") = Self::default_registers();
+        *self.registers.lock_or_recover() = Self::default_registers();
         Ok(())
     }
 }
@@ -146,7 +147,7 @@ impl MemTarget for K230Sysctl {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let registers = self.registers.lock().expect("sysctl state lock");
+        let registers = self.registers.lock_or_recover();
         let register = offset & !0x3;
         let mut word = Self::read_register(&registers, register);
         if is_pll_lock_register(register) {
@@ -163,7 +164,7 @@ impl MemTarget for K230Sysctl {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        let mut registers = self.registers.lock().expect("sysctl state lock");
+        let mut registers = self.registers.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;
         let width = size as u32 * 8;

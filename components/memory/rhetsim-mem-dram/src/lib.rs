@@ -12,6 +12,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{
     access_mask, apply_atomic_op, AtomicOp, DirectMemory, MemAccessSize, MemTarget, MemoryTiming,
 };
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -266,16 +267,13 @@ impl Dram {
     }
 
     pub fn host_info(&self) -> (*mut u8, u64, u64) {
-        let data = self.data.read().unwrap();
+        let data = self.data.read_or_recover();
         (data.as_ptr() as *mut u8, self.base, data.len() as u64)
     }
 
     /// Copy `out.len()` bytes starting at guest physical `offset`.
     pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
-        let data = self
-            .data
-            .read()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let data = self.data.read_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -290,10 +288,7 @@ impl Dram {
 
     /// Write bytes starting at guest physical `offset`.
     pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -342,10 +337,7 @@ impl Unit for Dram {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
     }
@@ -360,7 +352,7 @@ impl MemTarget for Dram {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().map(|d| d.len() as u64).unwrap_or(0)
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
@@ -368,10 +360,7 @@ impl MemTarget for Dram {
             return raw_decode(dm, self.base, offset, size)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -388,10 +377,7 @@ impl MemTarget for Dram {
                 Err(OmniError::AddressNotMapped(self.base + offset))
             };
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -420,10 +406,7 @@ impl MemTarget for Dram {
             return raw_atomic_rmw(dm, self.base, offset, size, op, src)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -445,10 +428,7 @@ impl MemTarget for Dram {
             return raw_atomic_cas(dm, self.base, offset, size, expected, new)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -471,10 +451,7 @@ impl MemTarget for Dram {
             }
             return Ok(());
         }
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -493,10 +470,7 @@ impl MemTarget for Dram {
             }
             return Ok(());
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -789,7 +763,6 @@ mod tests {
 
     #[test]
     fn test_mttcg_raw_access_and_atomics() {
-        use std::sync::Arc;
         use std::thread;
 
         let dram = Arc::new(Dram::new("test-dram", 4096));

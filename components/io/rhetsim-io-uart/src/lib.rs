@@ -9,6 +9,7 @@ use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::host::ConsoleIo;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::rhetsim_core::wake::WakeHook;
 use rhetsim_kit::{IrqOutput, Trace};
@@ -131,27 +132,25 @@ impl Uart {
 
     fn bank_read(&self, index: usize) -> u8 {
         self.bank
-            .lock()
-            .expect("uart bank lock")
+            .lock_or_recover()
             .read(index, MemAccessSize::U8)
             .unwrap_or(0) as u8
     }
 
     fn bank_write(&self, index: usize, value: u8) {
-        let _ = self.bank.lock().expect("uart bank lock").write(
-            index,
-            MemAccessSize::U8,
-            u64::from(value),
-        );
+        let _ = self
+            .bank
+            .lock_or_recover()
+            .write(index, MemAccessSize::U8, u64::from(value));
     }
 
     /// Install the Component API trace handle.
     pub fn set_trace(&self, trace: Trace) {
-        *self.trace.lock().expect("uart trace lock") = trace;
+        *self.trace.lock_or_recover() = trace;
     }
 
     fn trace_event(&self, category: &str, message: impl Into<String>) {
-        let trace = self.trace.lock().expect("uart trace lock");
+        let trace = self.trace.lock_or_recover();
         if trace.enabled() {
             trace.event(category, message.into());
         }
@@ -159,13 +158,13 @@ impl Uart {
 
     /// Install (or clear) the MTTCG wake hint. Unset in the default runtime.
     pub fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.wake_hook.lock_or_recover();
         *slot = hook;
     }
 
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -174,13 +173,13 @@ impl Uart {
     }
 
     pub fn take_output(&self) -> Vec<u8> {
-        let mut buf = self.output.lock().expect("uart output lock");
+        let mut buf = self.output.lock_or_recover();
         std::mem::take(&mut *buf)
     }
 
     pub fn push_input(&self, data: &[u8]) {
         let queued = {
-            let mut fifo = self.input.lock().expect("uart input lock");
+            let mut fifo = self.input.lock_or_recover();
             fifo.extend(data);
             fifo.len()
         };
@@ -192,7 +191,7 @@ impl Uart {
     }
 
     pub fn has_input(&self) -> bool {
-        !self.input.lock().expect("uart input lock").is_empty()
+        !self.input.lock_or_recover().is_empty()
     }
 
     pub fn set_console(&self, enable: bool) {
@@ -242,7 +241,7 @@ impl Uart {
         // push_input and guest MMIO writes otherwise interleave and can leave
         // the PLIC line in the wrong state under MTTCG.
         let changed = {
-            let _guard = self.irq_update.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = self.irq_update.lock_or_recover();
             let asserted = self.irq_asserted();
             let changed = self.irq.set(asserted).unwrap_or(false);
             if changed {
@@ -297,9 +296,9 @@ impl Unit for Uart {
 impl Uart {
     /// Reset registers and queues through shared interior mutability.
     pub fn reset_state(&self) {
-        self.output.lock().expect("uart output lock").clear();
-        self.input.lock().expect("uart input lock").clear();
-        self.bank.lock().expect("uart bank lock").reset();
+        self.output.lock_or_recover().clear();
+        self.input.lock_or_recover().clear();
+        self.bank.lock_or_recover().reset();
         self.lsr.store(LSR_RESET, Ordering::Relaxed);
         self.update_irq();
     }
@@ -415,7 +414,7 @@ impl MemTarget for Uart {
             RBR if dlab => Ok(u64::from(self.bank_read(DLL_INDEX))),
             RBR => {
                 let (byte, had_input) = {
-                    let mut fifo = self.input.lock().expect("uart input lock");
+                    let mut fifo = self.input.lock_or_recover();
                     match fifo.pop_front() {
                         Some(byte) => (byte, true),
                         None => (0, false),
@@ -484,7 +483,7 @@ impl MemTarget for Uart {
                     let _ = std::io::stdout().write_all(&[v]);
                     let _ = std::io::stdout().flush();
                 } else {
-                    self.output.lock().expect("uart output lock").push(v);
+                    self.output.lock_or_recover().push(v);
                 }
             }
             IER if dlab => {

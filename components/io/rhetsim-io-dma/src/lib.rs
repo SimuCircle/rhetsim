@@ -18,6 +18,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::memory_model::FenceKind;
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
@@ -71,7 +72,7 @@ impl DmaEngine {
 
     /// Attach the initiating memory bus after construction.
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.bus.write().expect("dma bus lock poisoned") = Some(bus);
+        *self.bus.write_or_recover() = Some(bus);
     }
 
     pub fn attach_irq(&mut self, line: IrqLine) {
@@ -79,12 +80,12 @@ impl DmaEngine {
     }
 
     pub fn is_done(&self) -> bool {
-        self.state.read().unwrap().status & 1 != 0
+        self.state.read_or_recover().status & 1 != 0
     }
 
     fn do_transfer(&self) {
         let (src, dst, len) = {
-            let mut s = self.state.write().unwrap();
+            let mut s = self.state.write_or_recover();
             s.status = 0;
             (s.src_addr, s.dst_addr, s.length as u64)
         };
@@ -109,8 +110,7 @@ impl DmaEngine {
     ) -> OmniResult<Completion> {
         let bus = self
             .bus
-            .read()
-            .expect("dma bus lock poisoned")
+            .read_or_recover()
             .clone()
             .ok_or(OmniError::NotSupported("dma bus not attached"))?;
         let mut error = None;
@@ -152,7 +152,7 @@ impl DmaEngine {
         }
 
         let irq_en = {
-            let mut s = self.state.write().unwrap();
+            let mut s = self.state.write_or_recover();
             s.status = 1 | if error.is_some() { 2 } else { 0 };
             s.irq_en
         };
@@ -215,7 +215,7 @@ impl Unit for DmaEngine {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.bus.read().expect("dma bus lock poisoned").is_none() {
+        if self.bus.read_or_recover().is_none() {
             if let Some(bus) = ctx.mem_bus.clone() {
                 self.set_bus(bus);
             }
@@ -224,7 +224,7 @@ impl Unit for DmaEngine {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut s = self.state.write().unwrap();
+        let mut s = self.state.write_or_recover();
         s.src_addr = 0;
         s.dst_addr = 0;
         s.length = 0;
@@ -246,7 +246,7 @@ impl MemTarget for DmaEngine {
     }
 
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let s = self.state.read().unwrap();
+        let s = self.state.read_or_recover();
         Ok(match offset {
             0x00 => s.src_addr,
             0x08 => s.dst_addr,
@@ -260,13 +260,13 @@ impl MemTarget for DmaEngine {
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
         match offset {
             0x00 => {
-                self.state.write().unwrap().src_addr = val;
+                self.state.write_or_recover().src_addr = val;
             }
             0x08 => {
-                self.state.write().unwrap().dst_addr = val;
+                self.state.write_or_recover().dst_addr = val;
             }
             0x10 => {
-                self.state.write().unwrap().length = val as u32;
+                self.state.write_or_recover().length = val as u32;
             }
             0x14 => {
                 if val & 1 != 0 {
@@ -274,7 +274,7 @@ impl MemTarget for DmaEngine {
                 }
             }
             0x1C => {
-                self.state.write().unwrap().irq_en = val as u32;
+                self.state.write_or_recover().irq_en = val as u32;
             }
             _ => {}
         }

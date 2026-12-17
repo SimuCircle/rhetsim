@@ -1,0 +1,347 @@
+//! SMP vCPU threads and shared run state.
+
+use super::*;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
+
+/// State shared by the per-vCPU threads of an SMP VM.
+struct SmpShared {
+    host: Arc<KvmHostServices>,
+    rx: Arc<RxKickerState>,
+    bus: Option<Arc<MemBus>>,
+    io_exit_port: Option<u16>,
+    stop: AtomicBool,
+    halted: AtomicBool,
+    /// The stop was a reset (reboot) rather than a poweroff.
+    reset: AtomicBool,
+    error: Mutex<Option<String>>,
+    /// `pthread_t` of every vCPU thread, used to interrupt blocked KVM_RUNs.
+    threads: Mutex<Vec<libc::pthread_t>>,
+}
+
+static STOP_SIGNAL_INIT: Once = Once::new();
+
+extern "C" fn stop_signal_handler(_signal: libc::c_int) {}
+
+pub(super) fn install_stop_signal() {
+    STOP_SIGNAL_INIT.call_once(|| {
+        // SAFETY: installing a no-op handler with no SA_RESTART so KVM_RUN
+        // returns EINTR when a vCPU thread is asked to stop.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = stop_signal_handler as *const () as usize;
+            action.sa_flags = 0;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut());
+        }
+    });
+}
+
+fn smp_mmio_read(
+    host: &KvmHostServices,
+    bus: &Option<Arc<MemBus>>,
+    addr: u64,
+    data: &mut [u8],
+) -> OmniResult<()> {
+    {
+        let mut pci = host.pci.lock_or_recover();
+        if pci.mmio_read(addr, data) {
+            return Ok(());
+        }
+    }
+    let bus = bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
+    let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+    let value = bus.read(addr, size, MMIO_INITIATOR)?;
+    data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
+    Ok(())
+}
+
+fn smp_mmio_write(
+    host: &KvmHostServices,
+    bus: &Option<Arc<MemBus>>,
+    addr: u64,
+    data: &[u8],
+) -> OmniResult<()> {
+    {
+        let mut pci = host.pci.lock_or_recover();
+        if pci.mmio_write(addr, data) {
+            return Ok(());
+        }
+    }
+    let bus = bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
+    let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+    let mut bytes = [0u8; 8];
+    bytes[..data.len()].copy_from_slice(data);
+    bus.write(addr, size, u64::from_le_bytes(bytes), MMIO_INITIATOR)
+}
+
+fn smp_poll_rx(shared: &SmpShared) -> OmniResult<()> {
+    shared.host.poll_pci_rx()
+}
+
+fn set_smp_error(shared: &SmpShared, message: String) {
+    {
+        let mut slot = shared.error.lock_or_recover();
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    }
+    shared.stop.store(true, Ordering::Relaxed);
+}
+
+/// Print a vCPU's architectural state when `RHETSIM_X86_DEBUG` is set.
+fn dump_vcpu_state(vcpu: &VcpuFd, index: usize) {
+    if std::env::var_os("RHETSIM_X86_DEBUG").is_none() {
+        return;
+    }
+    if let Ok(regs) = vcpu.get_regs() {
+        eprintln!(
+            "vcpu{index}: rip={:#x} rsp={:#x} rflags={:#x} rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x}",
+            regs.rip, regs.rsp, regs.rflags, regs.rax, regs.rbx, regs.rcx, regs.rdx
+        );
+    }
+    if let Ok(sregs) = vcpu.get_sregs() {
+        eprintln!(
+            "vcpu{index}: cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x}",
+            sregs.cr0, sregs.cr3, sregs.cr4, sregs.efer
+        );
+    }
+    if let Ok(mp) = vcpu.get_mp_state() {
+        eprintln!("vcpu{index}: mp_state={}", mp.mp_state);
+    }
+    if let Ok(lapic) = vcpu.get_lapic() {
+        let pending = |range: std::ops::Range<usize>| {
+            lapic.regs[range].iter().filter(|&&byte| byte != 0).count()
+        };
+        eprintln!(
+            "vcpu{index}: lapic isr_bytes={} irr_bytes={}",
+            pending(0x100..0x110),
+            pending(0x200..0x210)
+        );
+    }
+}
+
+fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> VcpuFd {
+    // SAFETY: pthread_self has no preconditions.
+    let tid = unsafe { libc::pthread_self() };
+    {
+        let mut threads = shared.threads.lock_or_recover();
+        threads[index] = tid;
+    }
+    let _rx_guard = shared.rx.register();
+
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            dump_vcpu_state(&vcpu, index);
+            break;
+        }
+        if shared.rx.take_pending() {
+            if let Err(error) = smp_poll_rx(&shared) {
+                set_smp_error(&shared, error.to_string());
+                break;
+            }
+        }
+        vcpu.set_kvm_immediate_exit(0);
+        match vcpu.run() {
+            Ok(VcpuExit::IoOut(port, data)) => {
+                let handled = shared.host.pio.write(port, data);
+                if !handled && port == 0x402 {
+                    for &byte in data {
+                        eprint!("{}", byte as char);
+                    }
+                }
+                if let Some(action) = shared.host.take_power_request() {
+                    if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
+                        eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
+                    }
+                    if action == PioPowerAction::Reset {
+                        shared.reset.store(true, Ordering::Relaxed);
+                    }
+                    shared.halted.store(true, Ordering::Relaxed);
+                    shared.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                if shared.io_exit_port == Some(port) {
+                    shared.halted.store(true, Ordering::Relaxed);
+                    shared.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Ok(VcpuExit::IoIn(port, data)) => {
+                if !shared.host.pio.read(port, data) {
+                    data.fill(0);
+                }
+            }
+            Ok(VcpuExit::MmioRead(addr, data)) => {
+                if let Err(error) = smp_mmio_read(&shared.host, &shared.bus, addr, data) {
+                    set_smp_error(&shared, error.to_string());
+                    break;
+                }
+            }
+            Ok(VcpuExit::MmioWrite(addr, data)) => {
+                if let Err(error) = smp_mmio_write(&shared.host, &shared.bus, addr, data) {
+                    set_smp_error(&shared, error.to_string());
+                    break;
+                }
+            }
+            Ok(VcpuExit::Hlt) => {
+                if !shared.host.irqchip() {
+                    shared.halted.store(true, Ordering::Relaxed);
+                    shared.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Ok(VcpuExit::Shutdown) => {
+                shared.halted.store(true, Ordering::Relaxed);
+                set_smp_error(&shared, "x86 vCPU shutdown (triple fault?)".into());
+                break;
+            }
+            Ok(VcpuExit::FailEntry(reason, cpu)) => {
+                set_smp_error(
+                    &shared,
+                    format!("x86 vCPU entry failed: reason={reason:#x} cpu={cpu}"),
+                );
+                break;
+            }
+            Ok(VcpuExit::Intr) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            Ok(other) => {
+                set_smp_error(&shared, format!("unhandled x86 KVM exit: {other:?}"));
+                break;
+            }
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // KVM_RUN on a vCPU still in wait-for-SIPI (or one that got a
+                // host signal) can return EAGAIN/EINTR; both mean "retry".
+                if matches!(error.errno(), libc::EAGAIN | libc::EINTR) {
+                    if shared.rx.take_pending() {
+                        if let Err(error) = smp_poll_rx(&shared) {
+                            set_smp_error(&shared, error.to_string());
+                            break;
+                        }
+                    }
+                    std::thread::yield_now();
+                    continue;
+                }
+                set_smp_error(&shared, kvm_err("KVM_RUN", error).to_string());
+                break;
+            }
+        }
+    }
+    vcpu
+}
+
+impl KvmCpu {
+    /// Run an SMP VM with one host thread per vCPU until it halts, stops,
+    /// errors, or `timeout` elapses.
+    ///
+    /// `on_output` receives UART output as it is produced; output already
+    /// delivered by an earlier call is not repeated (the cursor is kept in
+    /// `console_written`). Returning `false` stops the VM. The vCPU threads
+    /// are joined before this returns, so the `KvmCpu` remains usable (for
+    /// example to inspect `output()`).
+    pub fn run_smp(
+        &mut self,
+        timeout: Duration,
+        on_output: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> OmniResult<()> {
+        if self.paused {
+            return Ok(());
+        }
+        if self.vcpus.is_empty() {
+            return Err(OmniError::Internal("x86 VM has no vCPUs".into()));
+        }
+        install_stop_signal();
+        let shared = Arc::new(SmpShared {
+            host: Arc::clone(&self.host),
+            rx: Arc::clone(&self.rx),
+            bus: self.bus.clone(),
+            io_exit_port: self.io_exit_port,
+            stop: AtomicBool::new(false),
+            halted: AtomicBool::new(false),
+            reset: AtomicBool::new(false),
+            error: Mutex::new(None),
+            threads: Mutex::new(vec![0; self.vcpus.len()]),
+        });
+
+        let vcpus = std::mem::take(&mut self.vcpus);
+        let threads: Vec<_> = vcpus
+            .into_iter()
+            .enumerate()
+            .map(|(index, vcpu)| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || run_vcpu_thread(shared, vcpu, index))
+            })
+            .collect();
+
+        let deadline = Instant::now() + timeout;
+        // Drain soon enough that short scheduler quanta are not stretched.
+        let poll = Duration::from_millis(5)
+            .min(timeout / 8)
+            .max(Duration::from_micros(100));
+        let mut written = self.console_written;
+        let mut result = Ok(());
+        loop {
+            std::thread::sleep(poll);
+            let output = shared.host.console_output();
+            let chunk = (output.len() > written).then(|| output[written..].to_vec());
+            if let Some(chunk) = chunk {
+                written += chunk.len();
+                if !on_output(&chunk) {
+                    break;
+                }
+            }
+            {
+                let error = shared.error.lock_or_recover();
+                if let Some(message) = error.as_ref() {
+                    result = Err(OmniError::Internal(message.clone()));
+                    break;
+                }
+            }
+            if shared.stop.load(Ordering::Relaxed) || shared.halted.load(Ordering::Relaxed) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+
+        shared.stop.store(true, Ordering::Relaxed);
+        {
+            let threads = shared.threads.lock_or_recover();
+            for &tid in threads.iter() {
+                if tid != 0 {
+                    // SAFETY: `tid` is the live pthread_t of a vCPU thread.
+                    // SIGUSR1 makes a blocked KVM_RUN return EINTR.
+                    unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
+                }
+            }
+        }
+
+        let mut restored = Vec::with_capacity(threads.len());
+        for thread in threads {
+            match thread.join() {
+                Ok(vcpu) => restored.push(vcpu),
+                Err(_) => {
+                    result = Err(OmniError::Internal("x86 vCPU thread panicked".into()));
+                }
+            }
+        }
+        self.vcpus = restored;
+        self.halted = shared.halted.load(Ordering::Relaxed);
+        self.reset_requested = shared.reset.load(Ordering::Relaxed);
+
+        let output = shared.host.console_output();
+        let final_chunk = (output.len() > written).then(|| output[written..].to_vec());
+        if let Some(chunk) = final_chunk {
+            written += chunk.len();
+            on_output(&chunk);
+        }
+        self.console_written = written;
+        result
+    }
+}

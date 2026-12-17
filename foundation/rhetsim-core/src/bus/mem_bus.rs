@@ -5,6 +5,7 @@ use crate::error::{OmniError, OmniResult};
 use crate::mem::{AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget};
 use crate::memory_model::{FenceKind, MemoryModel};
 use crate::security::{MemSecurity, SecurityWorld};
+use crate::sync::RwLockExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -73,18 +74,12 @@ impl MemBus {
 
     /// Set the memory-consistency model used by this bus.
     pub fn set_memory_model(&self, model: MemoryModel) {
-        *self
-            .memory_model
-            .write()
-            .expect("mem bus memory model lock poisoned") = model;
+        *self.memory_model.write_or_recover() = model;
     }
 
     /// Current memory-consistency model.
     pub fn memory_model(&self) -> MemoryModel {
-        *self
-            .memory_model
-            .read()
-            .expect("mem bus memory model lock poisoned")
+        *self.memory_model.read_or_recover()
     }
 
     /// Order prior accesses before subsequent device-visible events.
@@ -97,16 +92,13 @@ impl MemBus {
 
     /// Attach an access checker. Replaces any previous checker.
     pub fn set_checker(&self, checker: Arc<dyn Checker>) {
-        *self.checker.write().expect("mem bus checker lock poisoned") = Some(checker);
+        *self.checker.write_or_recover() = Some(checker);
         self.checker_enabled.store(true, Ordering::Release);
     }
 
     /// The attached checker, if any.
     pub fn checker(&self) -> Option<Arc<dyn Checker>> {
-        self.checker
-            .read()
-            .expect("mem bus checker lock poisoned")
-            .clone()
+        self.checker.read_or_recover().clone()
     }
 
     fn check_access(
@@ -239,34 +231,27 @@ impl MemBus {
             OmniError::InvalidConfig(format!("dynamic mapping at {base:#x} overflows"))
         })?;
         let overlaps = |m: &MemMapping| base < m.base + m.size && m.base < end;
-        let dynamic = self
-            .dynamic_mappings
-            .read()
-            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?;
+        let dynamic = self.dynamic_mappings.read_or_recover();
         if self.mappings.iter().any(overlaps) || dynamic.iter().any(overlaps) {
             return Err(OmniError::InvalidConfig(format!(
                 "dynamic mapping at {base:#x}..{end:#x} overlaps an existing mapping"
             )));
         }
         drop(dynamic);
-        self.dynamic_mappings
-            .write()
-            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?
-            .push(MemMapping {
-                target,
-                base,
-                size,
-                attrs,
-                visible_to,
-            });
+        self.dynamic_mappings.write_or_recover().push(MemMapping {
+            target,
+            base,
+            size,
+            attrs,
+            visible_to,
+        });
         Ok(())
     }
 
     /// Remove a runtime-added mapping by base address.
     pub fn unmap_dynamic(&self, base: u64) -> OmniResult<()> {
         self.dynamic_mappings
-            .write()
-            .map_err(|_| OmniError::Internal("mem bus dynamic mapping lock poisoned".into()))?
+            .write_or_recover()
             .retain(|m| m.base != base);
         Ok(())
     }
@@ -394,11 +379,7 @@ impl MemBus {
 
     /// 导出映射列表，可按发起者过滤
     pub fn dump_mappings(&self, initiator_id: Option<u32>) -> Vec<MappingInfo> {
-        let dynamic = self
-            .dynamic_mappings
-            .read()
-            .map(|mappings| mappings.clone())
-            .unwrap_or_default();
+        let dynamic = self.dynamic_mappings.read_or_recover().clone();
         self.mappings
             .iter()
             .chain(dynamic.iter())
@@ -425,7 +406,8 @@ impl MemBus {
                     None => true,
                 }
         };
-        if let Ok(dynamic) = self.dynamic_mappings.read() {
+        {
+            let dynamic = self.dynamic_mappings.read_or_recover();
             if let Some(mapping) = dynamic.iter().rev().find(matches) {
                 return Ok(mapping.clone());
             }

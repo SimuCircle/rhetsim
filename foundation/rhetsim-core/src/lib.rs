@@ -31,6 +31,7 @@ pub mod security;
 pub mod service;
 pub mod slot;
 pub mod snapshot;
+pub mod sync;
 pub mod time;
 pub mod unit;
 pub mod wake;
@@ -71,6 +72,7 @@ pub mod prelude {
     pub use crate::service::SharedServices;
     pub use crate::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
     pub use crate::snapshot::UnitSnapshot;
+    pub use crate::sync::{MutexExt, RwLockExt};
     pub use crate::time::{
         ClockDomain, EventId, HostTimeBridge, Timeline, TimelineEvent, TimelineHandle,
         TimelineSummary, VirtualClock,

@@ -9,6 +9,7 @@ use crate::virtqueue;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -295,10 +296,7 @@ impl VirtioMmio {
     /// Host frames are delivered when the run loop polls; the MMIO transport
     /// has no vCPU kicker, so a no-op [`crate::RxKicker`] is sufficient.
     pub fn poll_rx(&self) {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(_) => return,
-        };
+        let mut state = self.state.lock_or_recover();
         let Some(index) = state.backend.rx_queue() else {
             return;
         };
@@ -324,10 +322,7 @@ impl VirtioMmio {
 impl VirtioMmio {
     /// Reset queues, status, interrupt state and backend state.
     pub fn reset_state(&self) {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(_) => return,
-        };
+        let mut state = self.state.lock_or_recover();
         self.reset_device(&mut state);
     }
 }
@@ -394,13 +389,12 @@ impl Unit for VirtioMmioUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if self.mmio.read().ok().is_some_and(|inner| inner.is_some()) {
+        if self.mmio.read_or_recover().is_some() {
             return Ok(());
         }
         let backend = self
             .backend
-            .lock()
-            .map_err(|_| OmniError::Internal("virtio backend lock poisoned".into()))?
+            .lock_or_recover()
             .take()
             .ok_or_else(|| OmniError::InvalidState("virtio backend already consumed".into()))?;
         let bus = ctx.mem_bus.clone().ok_or_else(|| {
@@ -417,23 +411,19 @@ impl Unit for VirtioMmioUnit {
             Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus)),
             line,
         );
-        *self
-            .mmio
-            .write()
-            .map_err(|_| OmniError::Internal("virtio mmio lock poisoned".into()))? =
-            Some(Arc::new(mmio));
+        *self.mmio.write_or_recover() = Some(Arc::new(mmio));
         Ok(())
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        if let Some(mmio) = self.mmio.read().ok().and_then(|inner| inner.clone()) {
+        if let Some(mmio) = self.mmio.read_or_recover().clone() {
             mmio.reset_state();
         }
         Ok(())
     }
 
     fn poll_host(&self) {
-        if let Some(mmio) = self.mmio.read().ok().and_then(|inner| inner.clone()) {
+        if let Some(mmio) = self.mmio.read_or_recover().clone() {
             mmio.poll_rx();
         }
     }
@@ -457,22 +447,18 @@ impl MemTarget for VirtioMmioUnit {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let mmio = self
-            .mmio
-            .read()
-            .ok()
-            .and_then(|inner| inner.clone())
-            .ok_or_else(|| OmniError::InvalidState("virtio-mmio unit is not realized".into()))?;
+        let mmio =
+            self.mmio.read_or_recover().clone().ok_or_else(|| {
+                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+            })?;
         mmio.read(offset, size)
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mmio = self
-            .mmio
-            .read()
-            .ok()
-            .and_then(|inner| inner.clone())
-            .ok_or_else(|| OmniError::InvalidState("virtio-mmio unit is not realized".into()))?;
+        let mmio =
+            self.mmio.read_or_recover().clone().ok_or_else(|| {
+                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+            })?;
         mmio.write(offset, size, val)
     }
 }
@@ -491,10 +477,7 @@ impl MemTarget for VirtioMmio {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|err| OmniError::Internal(err.to_string()))?;
+        let state = self.state.lock_or_recover();
         let value = match size {
             MemAccessSize::U8 => {
                 let aligned = offset & !3;
@@ -522,10 +505,7 @@ impl MemTarget for VirtioMmio {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|err| OmniError::Internal(err.to_string()))?;
+        let mut state = self.state.lock_or_recover();
         if offset >= CONFIG_SPACE {
             // Device configuration is read-only for the block device.
             return Ok(());

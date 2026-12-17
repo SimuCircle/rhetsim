@@ -1,5 +1,6 @@
 //! Boot orchestration: configuration preflight, console, platform hooks.
 
+use rhetsim_core::sync::MutexExt;
 pub(crate) mod console;
 pub(crate) mod hotplug;
 pub(crate) mod plan;
@@ -18,9 +19,7 @@ pub(crate) fn find_shared<T: Any + Send + Sync>(domain: &DomainRuntime) -> Optio
         let Some(unit) = domain.units.get(&id) else {
             continue;
         };
-        let Ok(guard) = unit.lock() else {
-            continue;
-        };
+        let guard = unit.lock_or_recover();
         let Some(handle) = guard.shared_handle() else {
             continue;
         };
@@ -46,14 +45,13 @@ pub(crate) fn find_console(
                 domain
                     .units
                     .get(id)
-                    .and_then(|unit| unit.lock().ok().map(|guard| guard.console_io().is_some()))
-                    .unwrap_or(false)
+                    .is_some_and(|unit| unit.lock_or_recover().console_io().is_some())
             })
             .collect(),
     };
     for id in ids {
         let unit = domain.units.get(&id)?;
-        let guard = unit.lock().ok()?;
+        let guard = unit.lock_or_recover();
         if let Some(console) = guard.console_io() {
             return Some(console);
         }

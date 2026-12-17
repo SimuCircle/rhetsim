@@ -5,6 +5,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_cpu_x86::{CpuMode, KvmCpu};
 
 const IDT_ADDR: u64 = 0x2000;
@@ -53,8 +56,7 @@ fn handler_payload() -> Vec<u8> {
 
 #[test]
 fn long_mode_delivers_software_interrupt() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM long-mode test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM long-mode test") {
         return;
     }
 
@@ -92,8 +94,7 @@ fn long_mode_delivers_software_interrupt() {
 
 #[test]
 fn long_mode_delivers_msi_interrupt() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM long-mode test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM long-mode test") {
         return;
     }
 
@@ -137,8 +138,7 @@ fn long_mode_delivers_msi_interrupt() {
 
 #[test]
 fn irqchip_exposes_line_injection() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM irqchip test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM irqchip test") {
         return;
     }
 

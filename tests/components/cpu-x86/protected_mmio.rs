@@ -3,6 +3,9 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
+#[path = "../../support/mod.rs"]
+mod support;
+
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
@@ -70,8 +73,7 @@ fn mmio_payload() -> Vec<u8> {
 
 #[test]
 fn protected32_routes_mmio_to_bus() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM MMIO test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM MMIO test") {
         return;
     }
 
@@ -104,8 +106,7 @@ fn protected32_routes_mmio_to_bus() {
 
 #[test]
 fn mmio_without_bus_is_an_error() {
-    if !KvmCpu::available() {
-        eprintln!("skipping x86 KVM MMIO test: /dev/kvm is unavailable");
+    if !support::require_kvm("x86 KVM MMIO test") {
         return;
     }
 

@@ -11,6 +11,7 @@ use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::{Mutex, OnceLock};
 
@@ -124,7 +125,7 @@ impl Sdhci {
     }
 
     pub fn set_irq_line(&self, line: IrqLine) {
-        self.irq_line.lock().expect("sdhci irq lock").replace(line);
+        self.irq_line.lock_or_recover().replace(line);
     }
 }
 
@@ -479,7 +480,7 @@ impl Unit for Sdhci {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("sdhci state lock");
+        let mut state = self.state.lock_or_recover();
         state.reset_all();
         update_irq(&mut state, &self.irq_line);
         Ok(())
@@ -500,7 +501,7 @@ impl MemTarget for Sdhci {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let mut state = self.state.lock().expect("sdhci state lock");
+        let mut state = self.state.lock_or_recover();
         let width = size as usize;
         if offset >= HS_REG_BASE {
             let index = ((offset - HS_REG_BASE) / 4) as usize;
@@ -531,7 +532,7 @@ impl MemTarget for Sdhci {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut state = self.state.lock().expect("sdhci state lock");
+        let mut state = self.state.lock_or_recover();
         let width = size as usize;
         if offset >= HS_REG_BASE {
             let index = ((offset - HS_REG_BASE) / 4) as usize;
@@ -587,7 +588,7 @@ fn update_irq(state: &mut State, irq_line: &Mutex<Option<IrqLine>>) {
         return;
     }
     state.irq_asserted = active;
-    if let Some(line) = irq_line.lock().expect("sdhci irq lock").as_ref() {
+    if let Some(line) = irq_line.lock_or_recover().as_ref() {
         let _ = if active { line.raise() } else { line.lower() };
     }
 }

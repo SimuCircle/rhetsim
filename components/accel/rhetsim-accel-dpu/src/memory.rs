@@ -7,6 +7,8 @@
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::host::HostMemory;
 use rhetsim_kit::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use std::sync::{Arc, Mutex, RwLock};
 
 enum Backing {
@@ -52,9 +54,7 @@ impl DpuMemory {
                 self.id
             )));
         };
-        let mut slot = slot
-            .lock()
-            .map_err(|_| OmniError::Internal(format!("memory '{}' lock poisoned", self.id)))?;
+        let mut slot = slot.lock_or_recover();
         *slot = Some(host);
         Ok(())
     }
@@ -77,10 +77,7 @@ impl DpuMemory {
     fn host(&self) -> OmniResult<Option<Arc<dyn HostMemory>>> {
         match &self.backing {
             Backing::Local(_) => Ok(None),
-            Backing::Host(slot) => slot
-                .lock()
-                .map(|guard| guard.clone())
-                .map_err(|_| OmniError::Internal(format!("memory '{}' lock poisoned", self.id))),
+            Backing::Host(slot) => Ok(slot.lock_or_recover().clone()),
         }
     }
 
@@ -95,9 +92,7 @@ impl DpuMemory {
                 self.id
             )));
         };
-        let data = data
-            .read()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let data = data.read_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -121,9 +116,7 @@ impl DpuMemory {
                 self.id
             )));
         };
-        let mut mem = mem
-            .write()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let mut mem = mem.write_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -140,16 +133,12 @@ impl DpuMemory {
     pub fn clear(&self) -> OmniResult<()> {
         match &self.backing {
             Backing::Local(mem) => {
-                let mut mem = mem
-                    .write()
-                    .map_err(|error| OmniError::Internal(error.to_string()))?;
+                let mut mem = mem.write_or_recover();
                 mem.fill(0);
                 Ok(())
             }
             Backing::Host(slot) => {
-                let guard = slot.lock().map_err(|_| {
-                    OmniError::Internal(format!("memory '{}' lock poisoned", self.id))
-                })?;
+                let guard = slot.lock_or_recover();
                 match guard.as_ref() {
                     Some(host) => host.clear(),
                     None => Ok(()),
@@ -236,13 +225,13 @@ impl HostMemory for DpuMemory {
     fn host_info(&self) -> (*mut u8, u64, u64) {
         match &self.backing {
             Backing::Local(data) => {
-                let data = data.read().unwrap();
+                let data = data.read_or_recover();
                 (data.as_ptr() as *mut u8, self.base, self.size)
             }
             Backing::Host(slot) => slot
-                .lock()
-                .ok()
-                .and_then(|guard| guard.as_ref().map(|host| host.host_info()))
+                .lock_or_recover()
+                .as_ref()
+                .map(|host| host.host_info())
                 .unwrap_or((std::ptr::null_mut(), self.base, self.size)),
         }
     }
@@ -250,9 +239,9 @@ impl HostMemory for DpuMemory {
     fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
         match &self.backing {
             Backing::Host(slot) => slot
-                .lock()
-                .ok()
-                .and_then(|guard| guard.as_ref().and_then(|host| host.enable_mttcg_raw())),
+                .lock_or_recover()
+                .as_ref()
+                .and_then(|host| host.enable_mttcg_raw()),
             Backing::Local(_) => None,
         }
     }

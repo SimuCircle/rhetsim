@@ -12,6 +12,7 @@ use crate::checker::{Checker, Violation};
 use crate::error::{OmniError, OmniResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::metrics::{MetricDesc, MetricSample, MetricsSource};
+use crate::sync::MutexExt;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -186,20 +187,12 @@ impl TestPmu {
 
     /// Current counter value for `code` (test/diagnostic helper).
     pub fn counter(&self, code: u32) -> Option<u64> {
-        self.counts
-            .lock()
-            .expect("PMU test double lock poisoned")
-            .get(&code)
-            .copied()
+        self.counts.lock_or_recover().get(&code).copied()
     }
 
     /// Whether `code` is currently enabled.
     pub fn is_enabled(&self, code: u32) -> Option<bool> {
-        self.enabled
-            .lock()
-            .expect("PMU test double lock poisoned")
-            .get(&code)
-            .copied()
+        self.enabled.lock_or_recover().get(&code).copied()
     }
 }
 
@@ -216,19 +209,13 @@ impl Pmu for TestPmu {
 
     fn enable(&self, code: u32) -> OmniResult<()> {
         self.known(code)?;
-        self.enabled
-            .lock()
-            .expect("PMU test double lock poisoned")
-            .insert(code, true);
+        self.enabled.lock_or_recover().insert(code, true);
         Ok(())
     }
 
     fn disable(&self, code: u32) -> OmniResult<()> {
         self.known(code)?;
-        self.enabled
-            .lock()
-            .expect("PMU test double lock poisoned")
-            .insert(code, false);
+        self.enabled.lock_or_recover().insert(code, false);
         Ok(())
     }
 
@@ -236,13 +223,12 @@ impl Pmu for TestPmu {
         self.known(code)?;
         let enabled = self
             .enabled
-            .lock()
-            .expect("PMU test double lock poisoned")
+            .lock_or_recover()
             .get(&code)
             .copied()
             .unwrap_or(false);
         if enabled {
-            let mut counts = self.counts.lock().expect("PMU test double lock poisoned");
+            let mut counts = self.counts.lock_or_recover();
             let count = counts.entry(code).or_default();
             *count = count.saturating_add(delta);
         }
@@ -250,8 +236,8 @@ impl Pmu for TestPmu {
     }
 
     fn sample(&self) -> Vec<MetricSample> {
-        let enabled = self.enabled.lock().expect("PMU test double lock poisoned");
-        let counts = self.counts.lock().expect("PMU test double lock poisoned");
+        let enabled = self.enabled.lock_or_recover();
+        let counts = self.counts.lock_or_recover();
         self.events
             .iter()
             .filter(|event| enabled.get(&event.code).copied().unwrap_or(false))
@@ -263,10 +249,7 @@ impl Pmu for TestPmu {
     }
 
     fn reset(&self) {
-        self.counts
-            .lock()
-            .expect("PMU test double lock poisoned")
-            .clear();
+        self.counts.lock_or_recover().clear();
     }
 }
 
@@ -359,34 +342,22 @@ impl TestRas {
 
     /// Number of recorded RAS events.
     pub fn count(&self) -> usize {
-        self.events
-            .lock()
-            .expect("RAS test double lock poisoned")
-            .len()
+        self.events.lock_or_recover().len()
     }
 }
 
 impl Ras for TestRas {
     fn report(&self, event: RasEvent) -> OmniResult<()> {
-        self.events
-            .lock()
-            .expect("RAS test double lock poisoned")
-            .push(event);
+        self.events.lock_or_recover().push(event);
         Ok(())
     }
 
     fn events(&self) -> Vec<RasEvent> {
-        self.events
-            .lock()
-            .expect("RAS test double lock poisoned")
-            .clone()
+        self.events.lock_or_recover().clone()
     }
 
     fn clear(&self) {
-        self.events
-            .lock()
-            .expect("RAS test double lock poisoned")
-            .clear();
+        self.events.lock_or_recover().clear();
     }
 }
 
@@ -497,7 +468,7 @@ impl TestErrorInjector {
 
     /// Number of recorded injections.
     pub fn count(&self) -> usize {
-        self.log.lock().expect("injection lock poisoned").len()
+        self.log.lock_or_recover().len()
     }
 }
 
@@ -513,10 +484,7 @@ impl ErrorInjector for TestErrorInjector {
                 "error injection kind must not be empty".to_string(),
             ));
         }
-        self.log
-            .lock()
-            .expect("injection lock poisoned")
-            .push(injection.clone());
+        self.log.lock_or_recover().push(injection.clone());
         if let Some(ras) = &self.ras {
             ras.report(RasEvent {
                 source: injection.target.clone(),
@@ -542,11 +510,11 @@ impl ErrorInjector for TestErrorInjector {
     }
 
     fn injections(&self) -> Vec<ErrorInjection> {
-        self.log.lock().expect("injection lock poisoned").clone()
+        self.log.lock_or_recover().clone()
     }
 
     fn clear(&self) {
-        self.log.lock().expect("injection lock poisoned").clear();
+        self.log.lock_or_recover().clear();
     }
 }
 

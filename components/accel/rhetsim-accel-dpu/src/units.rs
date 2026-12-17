@@ -19,6 +19,7 @@ use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::service::SharedServices;
+use rhetsim_kit::rhetsim_core::sync::MutexExt;
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::ComponentBuildCtx;
 use std::any::Any;
@@ -89,9 +90,7 @@ impl Unit for DpuSocUnit {
             let Some(unit) = ctx.registry.get(&id) else {
                 continue;
             };
-            let guard = unit
-                .lock()
-                .map_err(|_| OmniError::Internal("unit lock poisoned".into()))?;
+            let guard = unit.lock_or_recover();
             match guard.kind() {
                 "rhetsim-intc-plic" => {
                     if let Some(sink) = guard.as_irq_sink() {
@@ -223,7 +222,7 @@ impl MemTarget for DpuDoorbellUnit {
             let value = self
                 .bridge
                 .state()
-                .and_then(|state| state.lock().ok().map(|guard| guard.host_doorbell))
+                .map(|state| state.lock_or_recover().host_doorbell)
                 .unwrap_or(0);
             Ok(u64::from(value) & Self::size_mask(size))
         } else {
