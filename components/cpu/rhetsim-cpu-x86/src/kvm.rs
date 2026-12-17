@@ -20,6 +20,7 @@
 //! same lifecycle can grow into the Linux bzImage boot path later.
 
 use crate::console::ConsoleFilter;
+use crate::devices::{install_standalone_devices, KvmSharedState};
 use crate::fwcfg::FwCfg;
 use crate::uart::Serial8250;
 use kvm_bindings::{
@@ -35,6 +36,7 @@ use rhetsim_component::rhetsim_core::host::HostMemory;
 use rhetsim_component::rhetsim_core::iommu::IommuProgram;
 use rhetsim_component::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize};
+use rhetsim_component::rhetsim_core::pio::{PioBus, PioHost, PioPowerAction};
 use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
 use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
@@ -193,77 +195,6 @@ impl Drop for GuestMemory {
     }
 }
 
-/// Minimal PC CMOS/RTC model (ports 0x70/0x71).
-///
-/// Firmware such as OVMF uses CMOS registers 0x34/0x35 to size guest RAM
-/// (above 16 MiB, in 64 KiB units) when the QEMU fw_cfg interface is absent.
-pub(crate) struct Cmos {
-    index: u8,
-    data: [u8; 256],
-}
-
-impl Cmos {
-    fn new(memory_size: usize) -> Self {
-        let mut data = [0u8; 256];
-        // Status A: no update in progress. Status B: 24-hour mode.
-        data[0x0a] = 0x26;
-        data[0x0b] = 0x02;
-        let above_16m = memory_size.saturating_sub(0x0100_0000);
-        let units = ((above_16m >> 16) & 0xffff) as u16;
-        data[0x34] = units as u8;
-        data[0x35] = (units >> 8) as u8;
-        Self { index: 0, data }
-    }
-
-    fn write_index(&mut self, value: u8) {
-        self.index = value;
-    }
-
-    fn read_data(&self) -> u8 {
-        self.data[self.index as usize]
-    }
-
-    fn write_data(&mut self, value: u8) {
-        self.data[self.index as usize] = value;
-    }
-}
-
-fn cmos_write(cmos: &Arc<Mutex<Cmos>>, port: u16, data: &[u8]) -> bool {
-    match port {
-        0x70 => {
-            if let (Ok(mut cmos), Some(&value)) = (cmos.lock(), data.first()) {
-                cmos.write_index(value);
-            }
-            true
-        }
-        0x71 => {
-            if let (Ok(mut cmos), Some(&value)) = (cmos.lock(), data.first()) {
-                cmos.write_data(value);
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
-fn cmos_read(cmos: &Arc<Mutex<Cmos>>, port: u16, data: &mut [u8]) -> bool {
-    match port {
-        0x70 => {
-            if let Ok(cmos) = cmos.lock() {
-                data.fill(cmos.index);
-            }
-            true
-        }
-        0x71 => {
-            if let Ok(cmos) = cmos.lock() {
-                data.fill(cmos.read_data());
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
 impl GuestMem for GuestMemory {
     fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
         GuestMemory::read(self, addr, len)
@@ -304,17 +235,10 @@ impl HostMemory for GuestMemory {
 
 /// State shared by the per-vCPU threads of an SMP VM.
 struct SmpShared {
-    vm: Arc<VmFd>,
-    uart: Arc<Mutex<Serial8250>>,
-    cmos: Arc<Mutex<Cmos>>,
-    fw_cfg: Arc<Mutex<FwCfg>>,
-    bus: Option<Arc<MemBus>>,
-    pci: Arc<Mutex<PciHost>>,
+    host: Arc<KvmHostServices>,
     rx: Arc<RxKickerState>,
-    irqchip: bool,
+    bus: Option<Arc<MemBus>>,
     io_exit_port: Option<u16>,
-    acpi_enabled: Arc<AtomicBool>,
-    pm_start: Instant,
     stop: AtomicBool,
     halted: AtomicBool,
     /// The stop was a reset (reboot) rather than a poweroff.
@@ -342,73 +266,14 @@ fn install_stop_signal() {
     });
 }
 
-fn smp_pm_write(shared: &SmpShared, port: u16, value: u32) -> bool {
-    if port == 0xb2 {
-        match value as u8 {
-            0xf1 => shared.acpi_enabled.store(true, Ordering::Relaxed),
-            0xf0 => shared.acpi_enabled.store(false, Ordering::Relaxed),
-            _ => {}
-        }
-        return false;
-    }
-    if !shutdown_requested(port, value) {
-        return false;
-    }
-    if is_reset(port, value) {
-        shared.reset.store(true, Ordering::Relaxed);
-    }
-    true
-}
-
-/// Whether a PM/legacy I/O write asks the guest to power off or reset.
-///
-/// ACPI poweroff writes SLP_TYP (0 for our `\_S5`) plus SLP_EN to
-/// PM1_CNT; the FADT reset register and the keyboard controller are the
-/// usual reboot paths.
-fn shutdown_requested(port: u16, value: u32) -> bool {
-    match port {
-        0x604 => value & (1 << 13) != 0 && (value >> 10) & 0x7 == 0,
-        0xcf9 => value & 0x02 != 0,
-        0x64 => value == 0xfe,
-        _ => false,
-    }
-}
-
-/// Whether the shutdown request is a reset (reboot) rather than a poweroff.
-fn is_reset(port: u16, value: u32) -> bool {
-    match port {
-        0xcf9 => value & 0x02 != 0,
-        0x64 => value == 0xfe,
-        _ => false,
-    }
-}
-
-fn smp_pm_read(acpi_enabled: &AtomicBool, pm_start: Instant, port: u16, data: &mut [u8]) -> bool {
-    let value: u32 = match port {
-        0x600 => 0,
-        0x604 => u32::from(acpi_enabled.load(Ordering::Relaxed)),
-        0x608 => {
-            let ticks = pm_start.elapsed().as_nanos().saturating_mul(3_579_545) / 1_000_000_000;
-            ticks as u32
-        }
-        0xb2 | 0x601..=0x603 | 0x605..=0x607 | 0x609..=0x60f => 0,
-        _ => return false,
-    };
-    let bytes = value.to_le_bytes();
-    for (index, byte) in data.iter_mut().enumerate() {
-        *byte = bytes.get(index).copied().unwrap_or(0);
-    }
-    true
-}
-
 fn smp_mmio_read(
-    pci: &Arc<Mutex<PciHost>>,
+    host: &KvmHostServices,
     bus: &Option<Arc<MemBus>>,
     addr: u64,
     data: &mut [u8],
 ) -> OmniResult<()> {
     {
-        let mut pci = pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = host.pci.lock().map_err(|_| PciHost::lock_error())?;
         if pci.mmio_read(addr, data) {
             return Ok(());
         }
@@ -421,13 +286,13 @@ fn smp_mmio_read(
 }
 
 fn smp_mmio_write(
-    pci: &Arc<Mutex<PciHost>>,
+    host: &KvmHostServices,
     bus: &Option<Arc<MemBus>>,
     addr: u64,
     data: &[u8],
 ) -> OmniResult<()> {
     {
-        let mut pci = pci.lock().map_err(|_| PciHost::lock_error())?;
+        let mut pci = host.pci.lock().map_err(|_| PciHost::lock_error())?;
         if pci.mmio_write(addr, data) {
             return Ok(());
         }
@@ -440,16 +305,7 @@ fn smp_mmio_write(
 }
 
 fn smp_poll_rx(shared: &SmpShared) -> OmniResult<()> {
-    let mut pci = shared.pci.lock().map_err(|_| PciHost::lock_error())?;
-    pci.poll_rx();
-    Ok(())
-}
-
-fn pulse_uart_irq(vm: &VmFd) -> OmniResult<()> {
-    vm.set_irq_line(COM1_IRQ, true)
-        .map_err(|e| kvm_err("set UART IRQ line", e))?;
-    vm.set_irq_line(COM1_IRQ, false)
-        .map_err(|e| kvm_err("clear UART IRQ line", e))
+    shared.host.poll_pci_rx()
 }
 
 fn set_smp_error(shared: &SmpShared, message: String) {
@@ -515,57 +371,22 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
         vcpu.set_kvm_immediate_exit(0);
         match vcpu.run() {
             Ok(VcpuExit::IoOut(port, data)) => {
-                let pci_handled = match shared.pci.lock() {
-                    Ok(mut pci) => pci.io_write(port, data),
-                    Err(_) => {
-                        set_smp_error(&shared, PciHost::lock_error().to_string());
-                        break;
+                let handled = shared.host.pio.write(port, data);
+                if !handled && port == 0x402 {
+                    for &byte in data {
+                        eprint!("{}", byte as char);
                     }
-                };
-                if pci_handled {
-                    continue;
                 }
-                if (COM1_PORT..=COM1_PORT + 7).contains(&port) {
-                    let offset = (port - COM1_PORT) as u8;
-                    let asserted = match shared.uart.lock() {
-                        Ok(mut uart) => {
-                            for &byte in data {
-                                uart.write(offset, byte);
-                            }
-                            uart.irq_asserted()
-                        }
-                        Err(_) => {
-                            set_smp_error(&shared, "UART lock poisoned".into());
-                            break;
-                        }
-                    };
-                    if shared.irqchip && asserted {
-                        if let Err(error) = pulse_uart_irq(&shared.vm) {
-                            set_smp_error(&shared, error.to_string());
-                            break;
-                        }
+                if let Some(action) = shared.host.take_power_request() {
+                    if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
+                        eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
                     }
-                } else if shared
-                    .fw_cfg
-                    .lock()
-                    .map(|mut fw_cfg| fw_cfg.write(port, data))
-                    .unwrap_or(false)
-                {
-                    // handled by fw_cfg
-                } else if cmos_write(&shared.cmos, port, data) {
-                    // handled by the CMOS model
-                } else {
-                    let mut bytes = [0u8; 4];
-                    let len = data.len().min(bytes.len());
-                    bytes[..len].copy_from_slice(&data[..len]);
-                    if smp_pm_write(&shared, port, u32::from_le_bytes(bytes)) {
-                        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-                            eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
-                        }
-                        shared.halted.store(true, Ordering::Relaxed);
-                        shared.stop.store(true, Ordering::Relaxed);
-                        break;
+                    if action == PioPowerAction::Reset {
+                        shared.reset.store(true, Ordering::Relaxed);
                     }
+                    shared.halted.store(true, Ordering::Relaxed);
+                    shared.stop.store(true, Ordering::Relaxed);
+                    break;
                 }
                 if shared.io_exit_port == Some(port) {
                     shared.halted.store(true, Ordering::Relaxed);
@@ -574,63 +395,24 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 }
             }
             Ok(VcpuExit::IoIn(port, data)) => {
-                let pci_handled = match shared.pci.lock() {
-                    Ok(mut pci) => pci.io_read(port, data),
-                    Err(_) => {
-                        set_smp_error(&shared, PciHost::lock_error().to_string());
-                        break;
-                    }
-                };
-                if pci_handled {
-                    continue;
-                }
-                if (COM1_PORT..=COM1_PORT + 7).contains(&port) {
-                    let offset = (port - COM1_PORT) as u8;
-                    let asserted = match shared.uart.lock() {
-                        Ok(mut uart) => {
-                            for byte in data.iter_mut() {
-                                *byte = uart.read(offset);
-                            }
-                            uart.irq_asserted()
-                        }
-                        Err(_) => {
-                            set_smp_error(&shared, "UART lock poisoned".into());
-                            break;
-                        }
-                    };
-                    if shared.irqchip && asserted {
-                        if let Err(error) = pulse_uart_irq(&shared.vm) {
-                            set_smp_error(&shared, error.to_string());
-                            break;
-                        }
-                    }
-                } else if shared
-                    .fw_cfg
-                    .lock()
-                    .map(|mut fw_cfg| fw_cfg.read(port, data))
-                    .unwrap_or(false)
-                {
-                    // handled by fw_cfg
-                } else if !cmos_read(&shared.cmos, port, data)
-                    && !smp_pm_read(&shared.acpi_enabled, shared.pm_start, port, data)
-                {
+                if !shared.host.pio.read(port, data) {
                     data.fill(0);
                 }
             }
             Ok(VcpuExit::MmioRead(addr, data)) => {
-                if let Err(error) = smp_mmio_read(&shared.pci, &shared.bus, addr, data) {
+                if let Err(error) = smp_mmio_read(&shared.host, &shared.bus, addr, data) {
                     set_smp_error(&shared, error.to_string());
                     break;
                 }
             }
             Ok(VcpuExit::MmioWrite(addr, data)) => {
-                if let Err(error) = smp_mmio_write(&shared.pci, &shared.bus, addr, data) {
+                if let Err(error) = smp_mmio_write(&shared.host, &shared.bus, addr, data) {
                     set_smp_error(&shared, error.to_string());
                     break;
                 }
             }
             Ok(VcpuExit::Hlt) => {
-                if !shared.irqchip {
+                if !shared.host.irqchip() {
                     shared.halted.store(true, Ordering::Relaxed);
                     shared.stop.store(true, Ordering::Relaxed);
                     break;
@@ -777,12 +559,6 @@ pub struct KvmCpu {
     budgeted_exec: bool,
     /// Scheduler time accumulated towards the next uninterrupted run slice.
     budget_debt_ns: u64,
-    /// 16550-compatible COM1 model shared by all vCPUs.
-    uart: Arc<Mutex<Serial8250>>,
-    /// CMOS/RTC index and data registers (ports 0x70/0x71).
-    cmos: Arc<Mutex<Cmos>>,
-    /// QEMU fw_cfg items (firmware boots only).
-    fw_cfg: Arc<Mutex<FwCfg>>,
     /// Bytes already mirrored to stdout by the console mode.
     console_written: usize,
     /// Drops terminal resize requests emitted by firmware from the mirror.
@@ -799,8 +575,6 @@ pub struct KvmCpu {
     mode: CpuMode,
     /// Optional device bus for MMIO exits.
     bus: Option<Arc<MemBus>>,
-    /// PCI host bridge and virtio-pci devices.
-    pci: Arc<Mutex<PciHost>>,
     /// Generic host-attach service exposed to device component units.
     host: Arc<KvmHostServices>,
     /// Host-side RX kick state for socket/TAP net backends.
@@ -813,14 +587,10 @@ pub struct KvmCpu {
     io_exit_port: Option<u16>,
     /// Return from `run` when the guest writes this port, without halting.
     stop_io_port: Option<u16>,
-    /// ACPI SMI_CMD enable state (SCI_EN).
-    acpi_enabled: Arc<AtomicBool>,
-    /// Reference point for the ACPI PM timer.
-    pm_start: Instant,
 }
 
 /// Host-side RX kick state shared with socket/TAP readers.
-struct RxKickerState {
+pub(crate) struct RxKickerState {
     pending: AtomicBool,
     tids: Mutex<Vec<libc::pthread_t>>,
 }
@@ -916,15 +686,24 @@ struct HostIommuRoute {
     start_bus: u8,
 }
 
-/// Shared host attach state used by virtio-pci component units.
-struct KvmHostServices {
-    vm: Arc<VmFd>,
-    mem: Arc<GuestMemory>,
-    pci: Arc<Mutex<PciHost>>,
+/// Shared host attach state exposed to device component units.
+pub(crate) struct KvmHostServices {
+    pub(crate) vm: Arc<VmFd>,
+    pub(crate) mem: Arc<GuestMemory>,
+    pub(crate) pci: Arc<Mutex<PciHost>>,
     rx: Arc<RxKickerState>,
-    irq_sink: Arc<KvmIrqSink>,
+    pub(crate) irq_sink: Arc<KvmIrqSink>,
     stdin_claimed: AtomicBool,
     iommu: Mutex<IommuHostRouting>,
+    /// Port-mapped I/O bus dispatched by KVM I/O exits.
+    pio: Arc<PioBus>,
+    irqchip: bool,
+    /// State shared with PM timer / SMI / S5 / reset devices.
+    shared: Arc<KvmSharedState>,
+    /// Primary serial console UART registered by a COM1 unit.
+    console_uart: Mutex<Option<Arc<Mutex<Serial8250>>>>,
+    /// fw_cfg device registered by a FwCfg unit.
+    fw_cfg: Mutex<Option<Arc<Mutex<FwCfg>>>>,
 }
 
 #[derive(Default)]
@@ -936,7 +715,7 @@ struct IommuHostRouting {
 }
 
 /// Interrupt sink view of the in-kernel irqchip.
-struct KvmIrqSink {
+pub(crate) struct KvmIrqSink {
     vm: Arc<VmFd>,
 }
 
@@ -964,6 +743,7 @@ impl KvmHostServices {
         mem: Arc<GuestMemory>,
         pci: Arc<Mutex<PciHost>>,
         rx: Arc<RxKickerState>,
+        irqchip: bool,
     ) -> Self {
         Self {
             irq_sink: Arc::new(KvmIrqSink {
@@ -975,7 +755,74 @@ impl KvmHostServices {
             rx,
             stdin_claimed: AtomicBool::new(false),
             iommu: Mutex::new(IommuHostRouting::default()),
+            pio: Arc::new(PioBus::new()),
+            irqchip,
+            shared: Arc::new(KvmSharedState::new()),
+            console_uart: Mutex::new(None),
+            fw_cfg: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn irqchip(&self) -> bool {
+        self.irqchip
+    }
+
+    pub(crate) fn shared_state(&self) -> Arc<KvmSharedState> {
+        Arc::clone(&self.shared)
+    }
+
+    pub(crate) fn take_power_request(&self) -> Option<PioPowerAction> {
+        self.shared.take_power_request()
+    }
+
+    pub(crate) fn set_console_uart(&self, uart: Arc<Mutex<Serial8250>>) {
+        if let Ok(mut slot) = self.console_uart.lock() {
+            *slot = Some(uart);
+        }
+    }
+
+    fn console_uart(&self) -> Option<Arc<Mutex<Serial8250>>> {
+        self.console_uart
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().cloned())
+    }
+
+    fn console_output(&self) -> Vec<u8> {
+        self.console_uart()
+            .and_then(|uart| uart.lock().ok().map(|uart| uart.output().to_vec()))
+            .unwrap_or_default()
+    }
+
+    fn reset_console(&self) {
+        if let Some(uart) = self.console_uart() {
+            if let Ok(mut uart) = uart.lock() {
+                uart.reset();
+            }
+        }
+    }
+
+    pub(crate) fn set_fw_cfg(&self, fw_cfg: Arc<Mutex<FwCfg>>) {
+        if let Ok(mut slot) = self.fw_cfg.lock() {
+            *slot = Some(fw_cfg);
+        }
+    }
+
+    fn fw_cfg(&self) -> Option<Arc<Mutex<FwCfg>>> {
+        self.fw_cfg
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().cloned())
+    }
+
+    fn reset_shared(&self) {
+        self.shared.reset();
+    }
+
+    fn poll_pci_rx(&self) -> OmniResult<()> {
+        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+        pci.poll_rx();
+        Ok(())
     }
 
     fn viot_iommu_bdf(&self) -> Option<u16> {
@@ -1077,6 +924,31 @@ impl KvmHostServices {
             function: bdf.2,
             gsi,
         })
+    }
+}
+
+impl PioHost for KvmHostServices {
+    fn attach_pio(
+        &self,
+        base: u16,
+        size: u16,
+        device: Arc<dyn rhetsim_component::rhetsim_core::pio::IoPortDevice>,
+    ) -> OmniResult<()> {
+        self.pio.attach(base, size, device)
+    }
+
+    fn set_irq_line(&self, line: u32, level: bool) -> OmniResult<()> {
+        if !self.irqchip {
+            return Ok(());
+        }
+        self.vm
+            .set_irq_line(line, level)
+            .map_err(|e| kvm_err("set IRQ line", e))
+    }
+
+    fn request_power(&self, action: PioPowerAction) -> OmniResult<()> {
+        self.shared.request_power(action);
+        Ok(())
     }
 }
 
@@ -1259,12 +1131,6 @@ impl KvmCpu {
         }
     }
 
-    fn uart(&self) -> OmniResult<std::sync::MutexGuard<'_, Serial8250>> {
-        self.uart
-            .lock()
-            .map_err(|_| OmniError::Internal("UART lock poisoned".into()))
-    }
-
     /// Create a vCPU with `memory_size` bytes of guest RAM at physical 0,
     /// starting in 16-bit real mode.
     pub fn new(id: &str, memory_size: usize) -> OmniResult<Self> {
@@ -1329,8 +1195,12 @@ impl KvmCpu {
         viot_iommu_bdf: Option<u16>,
     ) -> OmniResult<()> {
         let acpi = crate::acpi::firmware_acpi(cpu_count, viot_iommu_bdf)?;
-        let mut fw_cfg = self
-            .fw_cfg
+        let fw_cfg = self.host.fw_cfg().ok_or_else(|| {
+            OmniError::InvalidConfig(
+                "x86 firmware boot requires a rhetsim-x86-fw-cfg unit".to_string(),
+            )
+        })?;
+        let mut fw_cfg = fw_cfg
             .lock()
             .map_err(|_| OmniError::Internal("fw_cfg lock poisoned".into()))?;
         *fw_cfg = FwCfg::new();
@@ -1339,12 +1209,62 @@ impl KvmCpu {
         Ok(())
     }
 
+    /// Create a machine-core CPU whose devices are realized as separate units.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_machine(
+        id: &str,
+        memory_size: usize,
+        mode: CpuMode,
+        vcpu_count: usize,
+        pci: Arc<Mutex<PciHost>>,
+        irqchip: bool,
+        pit: bool,
+    ) -> OmniResult<Self> {
+        Self::new_inner_impl(
+            id,
+            memory_size,
+            mode,
+            irqchip,
+            pit,
+            vcpu_count,
+            Some(pci),
+            false,
+        )
+    }
+
+    pub(crate) fn host_services(&self) -> Arc<KvmHostServices> {
+        Arc::clone(&self.host)
+    }
+
     fn new_inner(
         id: &str,
         memory_size: usize,
         mode: CpuMode,
         with_irqchip: bool,
         vcpu_count: usize,
+    ) -> OmniResult<Self> {
+        Self::new_inner_impl(
+            id,
+            memory_size,
+            mode,
+            with_irqchip,
+            with_irqchip,
+            vcpu_count,
+            None,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_inner_impl(
+        id: &str,
+        memory_size: usize,
+        mode: CpuMode,
+        with_irqchip: bool,
+        with_pit: bool,
+        vcpu_count: usize,
+        external_pci: Option<Arc<Mutex<PciHost>>>,
+        install_defaults: bool,
     ) -> OmniResult<Self> {
         if vcpu_count == 0 || vcpu_count > 256 {
             return Err(OmniError::InvalidConfig(format!(
@@ -1389,7 +1309,7 @@ impl KvmCpu {
             false
         };
 
-        let pit = if irqchip && kvm.check_extension(Cap::Pit2) {
+        let pit = if irqchip && with_pit && kvm.check_extension(Cap::Pit2) {
             // The speaker stub makes KVM emulate port 0x61 in sync with PIT
             // channel 2. Linux's TSC calibration polls 0x61 for the channel-2
             // output; without this it spins forever before bringing up APs.
@@ -1415,14 +1335,18 @@ impl KvmCpu {
             vcpus.push(vcpu);
         }
 
-        let pci = Arc::new(Mutex::new(PciHost::new()));
+        let pci = external_pci.unwrap_or_else(|| Arc::new(Mutex::new(PciHost::new())));
         let rx = Arc::new(RxKickerState::new());
         let host = Arc::new(KvmHostServices::new(
             Arc::clone(&vm),
             Arc::clone(&mem),
-            Arc::clone(&pci),
+            pci,
             Arc::clone(&rx),
+            irqchip,
         ));
+        if install_defaults {
+            install_standalone_devices(&host, memory_size);
+        }
         let mut cpu = Self {
             id: UnitId::new(id),
             vm,
@@ -1435,9 +1359,6 @@ impl KvmCpu {
             reset_requested: false,
             budgeted_exec: false,
             budget_debt_ns: 0,
-            uart: Arc::new(Mutex::new(Serial8250::new())),
-            cmos: Arc::new(Mutex::new(Cmos::new(memory_size))),
-            fw_cfg: Arc::new(Mutex::new(FwCfg::new())),
             console_written: 0,
             console_filter: ConsoleFilter::new(),
             max_exits: MAX_EXITS,
@@ -1447,15 +1368,12 @@ impl KvmCpu {
             console: false,
             mode,
             bus: None,
-            pci,
             host,
             rx,
             irqchip,
             pit,
             io_exit_port: None,
             stop_io_port: None,
-            acpi_enabled: Arc::new(AtomicBool::new(false)),
-            pm_start: Instant::now(),
         };
         cpu.reset_hart()?;
         Ok(cpu)
@@ -1682,11 +1600,10 @@ impl KvmCpu {
         self.reset_requested = false;
         self.budgeted_exec = false;
         self.budget_debt_ns = 0;
-        self.uart()?.reset();
+        self.host.reset_console();
         self.console_written = 0;
         self.console_filter = ConsoleFilter::new();
-        self.acpi_enabled.store(false, Ordering::Relaxed);
-        self.pm_start = Instant::now();
+        self.host.reset_shared();
         if self.firmware_mem.is_some() {
             return self.reset_firmware();
         }
@@ -1985,49 +1902,24 @@ impl KvmCpu {
             match exit {
                 VcpuExit::IoOut(port, data) => {
                     self.note_io(port, true);
-                    let pci_handled = {
-                        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-                        pci.io_write(port, data)
-                    };
-                    if pci_handled {
-                        continue;
-                    }
-                    if (COM1_PORT..=COM1_PORT + 7).contains(&port) {
-                        let offset = (port - COM1_PORT) as u8;
-                        {
-                            let mut uart = self.uart()?;
-                            for &byte in data {
-                                uart.write(offset, byte);
-                            }
-                        }
-                        self.update_uart_irq()?;
-                        self.flush_console();
-                    } else if self
-                        .fw_cfg
-                        .lock()
-                        .map(|mut fw_cfg| fw_cfg.write(port, data))
-                        .unwrap_or(false)
-                    {
-                        // handled by fw_cfg
-                    } else if port == 0x402 {
+                    let handled = self.host.pio.write(port, data);
+                    if !handled && port == 0x402 {
                         // QEMU debug console used by firmware DEBUG builds.
                         for &byte in data {
                             eprint!("{}", byte as char);
                         }
-                    } else if cmos_write(&self.cmos, port, data) {
-                        // handled by the CMOS model
-                    } else {
-                        let mut bytes = [0u8; 4];
-                        let len = data.len().min(bytes.len());
-                        bytes[..len].copy_from_slice(&data[..len]);
-                        if self.pm_write(port, u32::from_le_bytes(bytes)) {
-                            self.halted = true;
-                            self.flush_console();
-                            if self.console {
-                                let _ = std::io::stdout().flush();
-                            }
-                            return Ok(exits);
+                    }
+                    self.flush_console();
+                    if let Some(action) = self.host.take_power_request() {
+                        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
+                            eprintln!("x86 guest shutdown requested via port {port:#x}");
                         }
+                        self.reset_requested = action == PioPowerAction::Reset;
+                        self.halted = true;
+                        if self.console {
+                            let _ = std::io::stdout().flush();
+                        }
+                        return Ok(exits);
                     }
                     if self.stop_io_port == Some(port) {
                         return Ok(exits);
@@ -2042,30 +1934,7 @@ impl KvmCpu {
                 }
                 VcpuExit::IoIn(port, data) => {
                     self.note_io(port, false);
-                    let pci_handled = {
-                        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-                        pci.io_read(port, data)
-                    };
-                    if pci_handled {
-                        continue;
-                    }
-                    if (COM1_PORT..=COM1_PORT + 7).contains(&port) {
-                        let offset = (port - COM1_PORT) as u8;
-                        {
-                            let mut uart = self.uart()?;
-                            for byte in data.iter_mut() {
-                                *byte = uart.read(offset);
-                            }
-                        }
-                        self.update_uart_irq()?;
-                    } else if self
-                        .fw_cfg
-                        .lock()
-                        .map(|mut fw_cfg| fw_cfg.read(port, data))
-                        .unwrap_or(false)
-                    {
-                        // handled by fw_cfg
-                    } else if !cmos_read(&self.cmos, port, data) && !self.pm_read(port, data) {
+                    if !self.host.pio.read(port, data) {
                         data.fill(0);
                     }
                 }
@@ -2117,17 +1986,10 @@ impl KvmCpu {
         }
         install_stop_signal();
         let shared = Arc::new(SmpShared {
-            vm: Arc::clone(&self.vm),
-            uart: Arc::clone(&self.uart),
-            cmos: Arc::clone(&self.cmos),
-            fw_cfg: Arc::clone(&self.fw_cfg),
-            bus: self.bus.clone(),
-            pci: Arc::clone(&self.pci),
+            host: Arc::clone(&self.host),
             rx: Arc::clone(&self.rx),
-            irqchip: self.irqchip,
+            bus: self.bus.clone(),
             io_exit_port: self.io_exit_port,
-            acpi_enabled: Arc::clone(&self.acpi_enabled),
-            pm_start: self.pm_start,
             stop: AtomicBool::new(false),
             halted: AtomicBool::new(false),
             reset: AtomicBool::new(false),
@@ -2154,13 +2016,8 @@ impl KvmCpu {
         let mut result = Ok(());
         loop {
             std::thread::sleep(poll);
-            let chunk = match shared.uart.lock() {
-                Ok(uart) => {
-                    let output = uart.output();
-                    (output.len() > written).then(|| output[written..].to_vec())
-                }
-                Err(_) => None,
-            };
+            let output = shared.host.console_output();
+            let chunk = (output.len() > written).then(|| output[written..].to_vec());
             if let Some(chunk) = chunk {
                 written += chunk.len();
                 if !on_output(&chunk) {
@@ -2205,13 +2062,8 @@ impl KvmCpu {
         self.halted = shared.halted.load(Ordering::Relaxed);
         self.reset_requested = shared.reset.load(Ordering::Relaxed);
 
-        let final_chunk = match shared.uart.lock() {
-            Ok(uart) => {
-                let output = uart.output();
-                (output.len() > written).then(|| output[written..].to_vec())
-            }
-            Err(_) => None,
-        };
+        let output = shared.host.console_output();
+        let final_chunk = (output.len() > written).then(|| output[written..].to_vec());
         if let Some(chunk) = final_chunk {
             written += chunk.len();
             on_output(&chunk);
@@ -2282,31 +2134,25 @@ impl KvmCpu {
         self.halted = false;
         self.budgeted_exec = true;
         self.budget_debt_ns = 0;
-        self.uart()?.reset();
+        self.host.reset_console();
         self.console_written = 0;
         self.console_filter = ConsoleFilter::new();
-        self.acpi_enabled.store(false, Ordering::Relaxed);
-        self.pm_start = Instant::now();
+        self.host.reset_shared();
         Ok(())
     }
 
     /// Bytes written to COM1 so far.
     pub fn output(&self) -> Vec<u8> {
-        self.uart
-            .lock()
-            .map(|uart| uart.output().to_vec())
-            .unwrap_or_default()
+        self.host.console_output()
     }
 
     fn poll_virtio_rx(&self) -> OmniResult<()> {
-        let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
-        pci.poll_rx();
-        Ok(())
+        self.host.poll_pci_rx()
     }
 
     fn mmio_read(&self, addr: u64, data: &mut [u8]) -> OmniResult<()> {
         {
-            let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+            let mut pci = self.host.pci.lock().map_err(|_| PciHost::lock_error())?;
             if pci.mmio_read(addr, data) {
                 return Ok(());
             }
@@ -2320,7 +2166,7 @@ impl KvmCpu {
 
     fn mmio_write(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
         {
-            let mut pci = self.pci.lock().map_err(|_| PciHost::lock_error())?;
+            let mut pci = self.host.pci.lock().map_err(|_| PciHost::lock_error())?;
             if pci.mmio_write(addr, data) {
                 return Ok(());
             }
@@ -2356,7 +2202,9 @@ impl KvmCpu {
             return;
         }
         self.serial_input = true;
-        let uart = Arc::clone(&self.uart);
+        let Some(uart) = self.host.console_uart() else {
+            return;
+        };
         let vm = Arc::clone(&self.vm);
         std::thread::spawn(move || {
             use std::io::Read;
@@ -2388,58 +2236,8 @@ impl KvmCpu {
     pub fn set_console(&mut self, enabled: bool) {
         self.console = enabled;
         if enabled {
-            self.console_written = self.uart.lock().map(|u| u.output().len()).unwrap_or(0);
+            self.console_written = self.host.console_output().len();
         }
-    }
-
-    /// Handle the ACPI SMI_CMD and PM block ports.
-    ///
-    /// Returns true when the guest asked to power off or reset.
-    fn pm_write(&mut self, port: u16, value: u32) -> bool {
-        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!("pm write port={port:#x} value={value:#x}");
-        }
-        if port == 0xb2 {
-            match value as u8 {
-                0xf1 => self.acpi_enabled.store(true, Ordering::Relaxed),
-                0xf0 => self.acpi_enabled.store(false, Ordering::Relaxed),
-                _ => {}
-            }
-            return false;
-        }
-        let shutdown = shutdown_requested(port, value);
-        if shutdown {
-            self.reset_requested = is_reset(port, value);
-        }
-        if shutdown && std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!("x86 guest shutdown requested via port {port:#x}");
-        }
-        shutdown
-    }
-
-    fn pm_read(&self, port: u16, data: &mut [u8]) -> bool {
-        let value: u32 = match port {
-            0x600 => 0,                                                    // PM1 status
-            0x604 => u32::from(self.acpi_enabled.load(Ordering::Relaxed)), // SCI_EN
-            0x608 => {
-                let ticks =
-                    self.pm_start.elapsed().as_nanos().saturating_mul(3_579_545) / 1_000_000_000;
-                ticks as u32
-            }
-            0xb2 | 0x601..=0x603 | 0x605..=0x607 | 0x609..=0x60f => 0,
-            _ => return false,
-        };
-        let bytes = value.to_le_bytes();
-        if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
-            eprintln!(
-                "pm read port={port:#x} value={value:#x} enabled={}",
-                self.acpi_enabled.load(Ordering::Relaxed)
-            );
-        }
-        for (index, byte) in data.iter_mut().enumerate() {
-            *byte = bytes.get(index).copied().unwrap_or(0);
-        }
-        true
     }
 
     /// Push new UART output to stdout when console mode is enabled.
@@ -2447,11 +2245,7 @@ impl KvmCpu {
         if !self.console {
             return;
         }
-        let uart = match self.uart.lock() {
-            Ok(uart) => uart,
-            Err(_) => return,
-        };
-        let output = uart.output();
+        let output = self.host.console_output();
         if output.len() > self.console_written {
             let filtered = self.console_filter.filter(&output[self.console_written..]);
             let mut stdout = std::io::stdout();
@@ -2459,32 +2253,6 @@ impl KvmCpu {
             let _ = stdout.flush();
             self.console_written = output.len();
         }
-    }
-
-    /// Inject a COM1 interrupt as an edge pulse.
-    ///
-    /// Holding IRQ4 high until the guest acknowledges it caused a
-    /// timing-dependent early-boot hang (the level could be asserted before
-    /// the PIC/IDT were ready). A short assert/deassert pulse is closer to an
-    /// ISA edge-triggered line and cannot leave a stuck level behind.
-    fn update_uart_irq(&mut self) -> OmniResult<()> {
-        if !self.irqchip {
-            return Ok(());
-        }
-        let asserted = match self.uart.lock() {
-            Ok(uart) => uart.irq_asserted(),
-            Err(_) => return Err(OmniError::Internal("UART lock poisoned".into())),
-        };
-        if !asserted {
-            return Ok(());
-        }
-        self.vm
-            .set_irq_line(COM1_IRQ, true)
-            .map_err(|e| kvm_err("set UART IRQ line", e))?;
-        self.vm
-            .set_irq_line(COM1_IRQ, false)
-            .map_err(|e| kvm_err("clear UART IRQ line", e))?;
-        Ok(())
     }
 }
 

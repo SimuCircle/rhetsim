@@ -1,6 +1,6 @@
 # x86 / KVM 设计决策
 
-> 状态：设计决策 · 2026-12-15
+> 状态：设计决策 · 2026-12-17
 >
 > 本文是 x86 host-driven KVM 的**设计决策与契约记录**；具体 manifest/
 > ACPI/GSI 字段以对应 crate 与 manifest schema 为准。
@@ -30,9 +30,12 @@ KVM 仍是 host-driven、observed、不可 replay 的执行后端。
 > console/max_exits，`rhetsim-cpu-x86` unit config 只保留 `harts`/`cpu`。
 > virtio-blk/net/console/rng/iommu 是独立 virtio-pci ComponentClass 单元，
 > 经通用 `VirtioPciHost` 接口和显式 IRQ manifest 路由挂到 machine core；
-> `rhetsim-accel-dpu` 是 composite PCIe endpoint ComponentClass 单元，展开生成
-> endpoint 子域和 `<id>.pf` `pcie_function` boundary，CLI 不再有 DC-1 fold
-> adapter；旧 boot/设备/`riscv_soc_*` 字段由 validator 拒绝。
+> x86 machine core 的内建设备（COM1、CMOS/RTC、PM timer、SMI、S5、reset、
+> fw_cfg、KVM service、PCI host）同样是显式 ComponentClass 单元，无
+> `builtin_devices` 旁路；`rhetsim-accel-dpu` 是 composite PCIe endpoint
+> ComponentClass 单元，展开生成 endpoint 子域和 `<id>.pf`
+> `pcie_function` boundary，CLI 不再有 DC-1 fold adapter；旧
+> boot/设备/`riscv_soc_*` 字段由 validator 拒绝。
 
 flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
@@ -75,25 +78,77 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 - x86 平台默认值（默认 memory、cmdline、mode）留在 provider；
   `quick.rs` 保持架构无关。
 
-## 4. KVM machine core（X86-MACHINE-A）
+## 4. KVM machine core 与 x86 内建设备（X86-MACHINE-A / X86-DEV-A）
 
-`rhetsim-cpu-x86` 在 HostDriven/KVM 下是 **machine core**，拥有：
+`rhetsim-cpu-x86` 在 HostDriven/KVM 下是 **machine core 执行后端**，只拥有：
 
 - VM、vCPU（`harts` → vCPUs）；
 - guest RAM（KVM slot、host buffer）；
-- in-kernel irqchip / PIT；
-- 传统 x86 machine 设备：COM1（16550）、CMOS/RTC、PCI host bridge、
-  fw_cfg；
-- 可选 firmware slot。
+- 可选 firmware flash slot；
+- 提供给设备单元的 machine host 服务（PIO attach、IRQ line、power
+  request、console/fw_cfg 注册）与共享状态。
 
-声明与物化分开：
+guest RAM 与 firmware flash 是 **domain 内存/启动资源**，不是 `Unit`：
 
 - memory **声明**归 domain/SoC；machine core 对 HostDriven 域把声明
-  物化为 host memory；deterministic 域由 DRAM/MemBus 物化。
-- machine core 的内建设备必须在 expanded manifest / `--list` / evidence
-  中显式可见，不是隐藏状态。
+  物化为 host memory（KVM slot + host buffer）；deterministic 域由
+  DRAM/MemBus 物化；
+- firmware flash 由 domain boot 的 firmware 资产加载进 VM slot；它不是
+  独立设备单元。
 
-外设：
+### 4.1 I/O port 契约与 KVM host attach
+
+foundation `rhetsim-core::pio` 提供平台级 I/O port 契约：
+
+- `IoPortDevice`：`pio_read` / `pio_write` 返回是否处理该访问；
+- `PioBus`：按 `(base, size)` 注册设备，允许重叠区间并按注册顺序 fall
+  through 到下一个处理者；
+- `PioHost`：设备单元在 `realize` 时通过 `attach_pio` 挂到 machine
+  host，用 `set_irq_line` 拉 IRQ line，用 `request_power(PioPowerAction)`
+  请求关机（S5）或复位（reset）。
+
+KVM host 在 VM 创建时持有一个 `PioBus` 并实现 `PioHost`。vCPU run loop
+把 `KvmExit::IoIn` / `IoOut` 分发到 `PioBus::read` / `write`；未处理的
+读填 0，未处理的写丢弃（调试端口 0x402 仍回退到 stderr）。电源请求经
+共享的 `KvmSharedState` 传给所有 vCPU run loop，由 loop 消费并停止/复位
+VM。
+
+### 4.2 显式 ComponentClass 单元
+
+x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显式
+声明并参与 `--list` / evidence：
+
+| 单元 kind | 职责 | 默认 PIO |
+|---|---|---|
+| `rhetsim-x86-com1` | COM1 16550（含 console 注册与 IRQ4） | `0x3F8`×8 |
+| `rhetsim-x86-cmos` | CMOS/RTC 与 memory-size 寄存器 | `0x70`×2 |
+| `rhetsim-x86-pm-timer` | ACPI PM timer 与 `SCI_EN` | `0x600`×0x10 |
+| `rhetsim-x86-smi` | ACPI SMI_CMD（`0xF0`/`0xF1` 切换 `SCI_EN`） | `0xB2`×1 |
+| `rhetsim-x86-s5` | S5 soft-off 电源请求 | `0x604`×4 |
+| `rhetsim-x86-reset` | FADT reset（`0xCF9`）与键盘复位端口（`0x64`） | 各 1 字节 |
+| `rhetsim-x86-fw-cfg` | QEMU fw_cfg 端口并注册到 host | `0x510`×2 |
+| `rhetsim-x86-kvm-service` | KVM 内核服务边界（in-kernel PIC/IOAPIC/LAPIC 与 PIT 的 `irqchip`/`pit` 配置） | 无 |
+| `rhetsim-bus-pci` | PCI host bridge；发布共享 `PciHost` 服务并挂 legacy CF8/CFC | `0xCF8`×8 |
+
+- 单元 config 的 `host` 指向 machine core unit id。设备单元在 `realize`
+  时经 `SharedServices` 中的 `pio.host:<host>` / `kvm.host:<host>` /
+  `pci.host:<host>` 查找 machine host 或 PCI host；省略 `host` 的单
+  machine 平台也可按已发布服务发现。
+- `rhetsim-x86-kvm-service` 把 KVM 内核 PIC/IOAPIC/LAPIC/PIT 建模为明确的
+  service 单元：unit factory 发布 `KvmServiceConfig`（`irqchip`/`pit`），
+  CPU machine core 在创建 VM 时读取；其 IRQ sink capability 暴露给 manifest
+  路由。flat payload 需要架构级 `HLT` exit，provider 在该模式下把
+  `irqchip`/`pit` 配置为 false；bzImage/firmware 默认使用内核 irqchip 和
+  PIT。
+- 旧 `builtin_devices` 旁路已移除：platform/manifest 路径构造 machine core
+  时不再自动安装任何设备。author manifest 的 `Expander` 为只声明
+  `rhetsim-cpu-x86` 的域合成上述默认单元的显式声明
+  （`synthesize_x86_machine_units`，写回 expanded manifest）；reference
+  x86 SoC TOML 直接显式声明这些单元。低层直接 `KvmCpu::new*` 构造器为
+  既有组件测试保留 `install_standalone_devices` 便利 helper，但不经过
+  platform/manifest 路径。
+
+### 4.3 外设与 DMA
 
 - virtio-pci、inner SoC/DPU、加速器等是**独立组件**；
 - machine core 通过 `Unit::shared_handle` 暴露通用 `VirtioPciHost` 接口，
@@ -112,8 +167,10 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 不做：
 
-- 不把 legacy x86 设备逐个组件化（v1）；
-- 不让 machine core 拥有 virtio / inner SoC 等外设。
+- 不让 machine core 拥有或自动创建 COM1/CMOS/PM timer/SMI/S5/reset/
+  fw_cfg/PCI host 等设备；
+- 不让 machine core 拥有 virtio / inner SoC 等外设；
+- 不把 guest RAM / firmware flash 建模为 Unit。
 
 ## 5. inner RISC-V SoC / DPU（X86-INNER-A）
 
@@ -222,8 +279,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
   锚点）；
 - RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
 - x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
-- machine core 内建设备与更多 legacy x86 设备的按需扩展、以及它们在
-  list/evidence 中的更细粒度暴露；
+- 更多 x86 legacy 设备按需作为 ComponentClass Unit 扩展（沿用 PIO 契约与
+  显式 manifest 声明），以及它们在 list/evidence 中的细粒度暴露；
 - x86 KVM 的更多 ACPI/boot family 变体与错误恢复细节。
 
 ## 10. 决策索引
@@ -232,7 +289,8 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 |---|---|
 | X86-BOOT-A | flat payload/bzImage 启动资产归 domain boot；ctx 注入；unit config 只留 CPU 属性 |
 | X86-QUICK-A | `x86-kvm` 收敛为 MachineProvider；quick/manifest 共用 `execute` |
-| X86-MACHINE-A | `rhetsim-cpu-x86` = host-driven machine core；外设独立组件；memory 归 domain；`vcpus`→`harts` |
+| X86-MACHINE-A | `rhetsim-cpu-x86` = host-driven machine core（VM/vCPU/guest RAM slot + firmware flash slot + host 服务）；外设独立组件；memory 归 domain；`vcpus`→`harts` |
+| X86-DEV-A | foundation `PioBus`/`IoPortDevice`/`PioHost` + KVM I/O exit 分发；COM1/CMOS/PM timer/SMI/S5/reset/fw_cfg/PCI host 为显式 ComponentClass Unit；KVM 内核 PIC/IOAPIC/LAPIC/PIT 为 KVM service unit；guest RAM/firmware flash 不是 Unit；无 `builtin_devices` 旁路 |
 | X86-INNER-A | inner SoC/DPU = composite PCIe endpoint ComponentClass + child domain/pcie_function boundary；参数变组件 config；DC-1 无 CLI fold |
 | X86-IRQ-A | manifest IRQ 路由 → GSI；machine core 配置 KVM routing；ACPI 同映射 |
 

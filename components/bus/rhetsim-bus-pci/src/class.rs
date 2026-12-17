@@ -3,6 +3,8 @@
 use crate::PciHost;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::pio::IoPortDevice;
+use rhetsim_component::rhetsim_core::service::{find_any_pio_host, find_pio_host, SharedServices};
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
@@ -36,6 +38,10 @@ pub struct PciHostConfig {
     /// PCI MMIO window size.
     #[serde(default = "default_mmio_size")]
     pub mmio_size: u64,
+    /// Optional machine-host unit id; when set, publish this host for the
+    /// machine core and attach the legacy CF8/CFC config ports to its PIO bus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl Default for PciHostConfig {
@@ -45,6 +51,7 @@ impl Default for PciHostConfig {
             ecam_size: DEFAULT_ECAM_SIZE,
             mmio_base: DEFAULT_MMIO_BASE,
             mmio_size: DEFAULT_MMIO_SIZE,
+            host: None,
         }
     }
 }
@@ -90,6 +97,8 @@ pub struct PciHostUnit {
     ecam_size: u64,
     mmio_base: u64,
     mmio_size: u64,
+    host_id: Option<String>,
+    services: SharedServices,
 }
 
 impl PciHostUnit {
@@ -109,7 +118,24 @@ impl PciHostUnit {
             ecam_size: config.ecam_size,
             mmio_base: config.mmio_base,
             mmio_size: config.mmio_size,
+            host_id: None,
+            services: SharedServices::default(),
         }
+    }
+
+    /// Publish this PCI host for a machine core and optionally name the host.
+    fn attach_machine_host(
+        &mut self,
+        host_id: Option<String>,
+        services: SharedServices,
+    ) -> OmniResult<()> {
+        rhetsim_pci::publish_pci_host(&services, self.id.as_str(), Arc::clone(&self.host))?;
+        if let Some(host_id) = host_id {
+            rhetsim_pci::publish_pci_host(&services, &host_id, Arc::clone(&self.host))?;
+            self.host_id = Some(host_id);
+        }
+        self.services = services;
+        Ok(())
     }
 
     /// Shared host handle for boot slot services.
@@ -146,6 +172,24 @@ impl Unit for PciHostUnit {
     }
 
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let host = match &self.host_id {
+            Some(host_id) => Some(find_pio_host(&self.services, host_id).ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "PCI host '{}': machine host '{}' does not expose a PIO host",
+                    self.id, host_id
+                ))
+            })?),
+            None => find_any_pio_host(&self.services),
+        };
+        if let Some(host) = host {
+            host.attach_pio(
+                0xcf8,
+                8,
+                Arc::new(PciConfigIo {
+                    host: Arc::clone(&self.host),
+                }),
+            )?;
+        }
         Ok(())
     }
 
@@ -224,6 +268,33 @@ impl MemTarget for PciHostUnit {
     }
 }
 
+/// Legacy PCI config mechanism #1 decoder on ports 0xCF8-0xCFF.
+struct PciConfigIo {
+    host: Arc<Mutex<PciHost>>,
+}
+
+impl IoPortDevice for PciConfigIo {
+    fn pio_read(&self, port: u16, data: &mut [u8]) -> bool {
+        match self.host.lock() {
+            Ok(mut host) => host.io_read(port, data),
+            Err(_) => false,
+        }
+    }
+
+    fn pio_write(&self, port: u16, data: &[u8]) -> bool {
+        // Port 0xCF9 is also the ACPI FADT reset register; a byte write there
+        // belongs to the reset device, while dword config-address writes at
+        // 0xCF8 still go to the PCI host.
+        if port == 0xcf9 && data.len() == 1 {
+            return false;
+        }
+        match self.host.lock() {
+            Ok(mut host) => host.io_write(port, data),
+            Err(_) => false,
+        }
+    }
+}
+
 /// Component class metadata and factory for the PCI host bridge.
 pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Bus)
@@ -233,7 +304,9 @@ pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
         .config::<PciHostConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<PciHostConfig>()?;
-            Ok(Box::new(PciHostUnit::new(ctx.id.as_str(), &config)))
+            let mut unit = PciHostUnit::new(ctx.id.as_str(), &config);
+            unit.attach_machine_host(config.host, ctx.services.clone())?;
+            Ok(Box::new(unit))
         })
         .build()
 }

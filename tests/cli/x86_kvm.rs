@@ -905,3 +905,64 @@ fn quick_mode_requires_kernel() {
         "unexpected stderr: {stderr}"
     );
 }
+
+#[test]
+fn expanded_manifest_without_com1_unit_has_no_builtin_console() {
+    if !KvmCpu::available() {
+        eprintln!("skipping x86 KVM expanded manifest test: /dev/kvm is unavailable");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-no-com1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let marker = b"SHOULD_NOT_PRINT\n";
+    std::fs::write(dir.join("hello.bin"), com1_payload(marker)).expect("write payload");
+    let author = rhetsim_manifest::load_from_str(
+        r#"name = "x86-kvm-no-com1"
+
+[boot]
+route = "platform"
+memory = { size = 16777216 }
+kernel = "hello.bin"
+console = true
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+backend = "kvm"
+
+[units.config]
+harts = 1
+"#,
+    )
+    .expect("parse author manifest");
+    let mut expanded = rhetsim_manifest::Expander::new()
+        .expand(&author)
+        .expect("expand author manifest");
+    expanded.domains[0]
+        .units
+        .retain(|unit| unit.kind != "rhetsim-x86-com1");
+    std::fs::write(
+        dir.join("platform.toml"),
+        expanded.to_toml().expect("serialize expanded manifest"),
+    )
+    .expect("write expanded manifest");
+
+    let output = Command::new(support::cli_bin())
+        .arg(dir.join("platform.toml"))
+        .args(["--time", "1000"])
+        .output()
+        .expect("run rhetsim-cli");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        output.status.success(),
+        "rhetsim-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "CPU must not install a builtin COM1 when the expanded manifest omits the unit: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

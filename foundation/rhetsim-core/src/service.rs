@@ -10,6 +10,7 @@ use crate::error::{OmniError, OmniResult};
 use crate::host::HostMemory;
 use crate::iommu::TranslationDomainLookup;
 use crate::mem::MemTarget;
+use crate::pio::PioHost;
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -83,6 +84,13 @@ impl SharedServices {
         services.get(key).cloned()
     }
 
+    /// Snapshot of registered service keys.
+    pub fn keys(&self) -> Vec<String> {
+        self.lock()
+            .map(|services| services.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Look up a typed value, returning `None` when missing or of another type.
     pub fn get_typed<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
         let value = self.get(key)?;
@@ -118,6 +126,38 @@ pub struct DmaPortService(pub Arc<dyn DmaPortLookup>);
 /// Type-erased holder for the TranslationDomain programming lookup service.
 #[derive(Clone)]
 pub struct TranslationDomainService(pub Arc<dyn TranslationDomainLookup>);
+
+/// Service key prefix for a machine host's [`PioHost`] service.
+pub const PIO_HOST_SERVICE_PREFIX: &str = "pio.host:";
+
+/// Build the service key for host `host_id`.
+pub fn pio_host_service_key(host_id: &str) -> String {
+    format!("{PIO_HOST_SERVICE_PREFIX}{host_id}")
+}
+
+/// Type-erased holder for a machine host's PIO attach interface.
+#[derive(Clone)]
+pub struct PioHostService(pub Arc<dyn PioHost>);
+
+/// Find the PIO host service published under `host_id`.
+pub fn find_pio_host(services: &SharedServices, host_id: &str) -> Option<Arc<dyn PioHost>> {
+    services
+        .get_typed::<PioHostService>(&pio_host_service_key(host_id))
+        .map(|service| Arc::clone(&service.0))
+}
+
+/// Find any published PIO host service (used when a device omits `host` and
+/// the platform has a single machine host).
+pub fn find_any_pio_host(services: &SharedServices) -> Option<Arc<dyn PioHost>> {
+    for key in services.keys() {
+        if key.starts_with(PIO_HOST_SERVICE_PREFIX) {
+            if let Some(service) = services.get_typed::<PioHostService>(&key) {
+                return Some(Arc::clone(&service.0));
+            }
+        }
+    }
+    None
+}
 
 impl std::fmt::Debug for SharedServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

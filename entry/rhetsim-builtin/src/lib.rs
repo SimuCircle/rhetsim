@@ -93,6 +93,34 @@ mod tests {
             .contains(&rhetsim_component::class::ComponentRole::Executable));
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x86_machine_device_classes_are_registered() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        for kind in [
+            "rhetsim-x86-com1",
+            "rhetsim-x86-cmos",
+            "rhetsim-x86-pm-timer",
+            "rhetsim-x86-smi",
+            "rhetsim-x86-s5",
+            "rhetsim-x86-reset",
+            "rhetsim-x86-fw-cfg",
+            "rhetsim-x86-kvm-service",
+            "rhetsim-bus-pci",
+        ] {
+            assert!(catalog.get(kind).is_some(), "missing class {kind}");
+        }
+        let service = catalog
+            .get("rhetsim-x86-kvm-service")
+            .expect("KVM service class");
+        assert!(service
+            .caps
+            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+        assert!(service
+            .roles
+            .contains(&rhetsim_component::class::ComponentRole::IrqSink));
+    }
+
     #[test]
     fn virtio_pci_device_classes_are_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");

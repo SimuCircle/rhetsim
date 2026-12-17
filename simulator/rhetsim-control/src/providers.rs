@@ -621,6 +621,16 @@ fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manifest, 
     if x86.net_backend.is_some() && !x86.virtio_net {
         return Err("x86-kvm: net_backend requires virtio_net".to_string());
     }
+    let kernel_irqchip = bzimage || manifest.boot.firmware.is_some();
+    if let Some(service) = manifest
+        .units
+        .iter_mut()
+        .find(|unit| unit.kind == "rhetsim-x86-kvm-service")
+    {
+        let config = config_object(service);
+        config.insert("irqchip".to_string(), json!(kernel_irqchip));
+        config.insert("pit".to_string(), json!(kernel_irqchip));
+    }
     let host_id = manifest
         .units
         .iter()
@@ -980,7 +990,28 @@ mod tests {
         };
         let manifest = build_x86_manifest(&overrides, false).unwrap();
         assert_eq!(manifest.name, "x86-kvm");
-        assert_eq!(manifest.units.len(), 1);
+        let cpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.kind == "rhetsim-cpu-x86")
+            .expect("CPU unit");
+        for kind in [
+            "rhetsim-x86-kvm-service",
+            "rhetsim-bus-pci",
+            "rhetsim-x86-pm-timer",
+            "rhetsim-x86-smi",
+            "rhetsim-x86-s5",
+            "rhetsim-x86-com1",
+            "rhetsim-x86-cmos",
+            "rhetsim-x86-reset",
+            "rhetsim-x86-fw-cfg",
+        ] {
+            assert!(
+                manifest.units.iter().any(|unit| unit.kind == kind),
+                "missing x86 machine unit {kind}"
+            );
+        }
+        assert_eq!(manifest.units.len(), 10);
         assert_eq!(manifest.boot.route, Some(BootRoute::Platform));
         assert_eq!(manifest.boot.kernel.as_deref(), Some("/tmp/hello.bin"));
         assert_eq!(manifest.boot.mode.as_deref(), Some("protected32"));
@@ -989,11 +1020,10 @@ mod tests {
             Some(32 * 1024 * 1024)
         );
         assert_eq!(manifest.boot.console, Some(true));
-        let unit = &manifest.units[0];
-        assert_eq!(unit.kind, "rhetsim-cpu-x86");
-        assert_eq!(unit.config["harts"].as_u64(), Some(1));
-        assert!(unit.config.get("payload").is_none());
-        assert!(unit.config.get("memory_size").is_none());
+        assert_eq!(cpu.kind, "rhetsim-cpu-x86");
+        assert_eq!(cpu.config["harts"].as_u64(), Some(1));
+        assert!(cpu.config.get("payload").is_none());
+        assert!(cpu.config.get("memory_size").is_none());
     }
 
     #[test]
@@ -1021,6 +1051,15 @@ mod tests {
             units,
             vec![
                 ("cpu0", "rhetsim-cpu-x86"),
+                ("kvm-service0", "rhetsim-x86-kvm-service"),
+                ("pci0", "rhetsim-bus-pci"),
+                ("pm-timer0", "rhetsim-x86-pm-timer"),
+                ("smi0", "rhetsim-x86-smi"),
+                ("s5", "rhetsim-x86-s5"),
+                ("com1", "rhetsim-x86-com1"),
+                ("cmos0", "rhetsim-x86-cmos"),
+                ("reset0", "rhetsim-x86-reset"),
+                ("fw-cfg0", "rhetsim-x86-fw-cfg"),
                 ("virtio-blk0", "rhetsim-io-virtio-blk-pci"),
                 ("virtio-iommu0", "rhetsim-io-virtio-iommu-pci"),
                 ("virtio-console0", "rhetsim-io-virtio-console-pci"),
@@ -1028,7 +1067,11 @@ mod tests {
                 ("virtio-net0", "rhetsim-io-virtio-net-pci"),
             ]
         );
-        let cpu = &manifest.units[0];
+        let cpu = manifest
+            .units
+            .iter()
+            .find(|unit| unit.id == "cpu0")
+            .expect("CPU unit");
         for key in [
             "virtio_blk",
             "virtio_console",
@@ -1039,15 +1082,27 @@ mod tests {
         ] {
             assert!(cpu.config.get(key).is_none(), "unexpected cpu config.{key}");
         }
-        assert_eq!(manifest.units[1].config["host"], "cpu0");
-        assert_eq!(manifest.units[1].config["backend"], "file");
-        assert_eq!(manifest.units[1].config["path"], "disk.img");
-        assert_eq!(manifest.units[2].config["host"], "cpu0");
-        for unit in &manifest.units[3..] {
-            assert_eq!(unit.config["host"], "cpu0");
-            assert_eq!(unit.config["iommu"], "virtio-iommu0", "{}", unit.id);
+        let unit = |id: &str| {
+            manifest
+                .units
+                .iter()
+                .find(|unit| unit.id == id)
+                .unwrap_or_else(|| panic!("unit {id}"))
+        };
+        assert_eq!(unit("virtio-blk0").config["host"], "cpu0");
+        assert_eq!(unit("virtio-blk0").config["backend"], "file");
+        assert_eq!(unit("virtio-blk0").config["path"], "disk.img");
+        assert_eq!(unit("virtio-iommu0").config["host"], "cpu0");
+        for id in ["virtio-console0", "virtio-rng0", "virtio-net0"] {
+            assert_eq!(unit(id).config["host"], "cpu0");
+            assert_eq!(unit(id).config["iommu"], "virtio-iommu0", "{id}");
         }
-        assert_eq!(manifest.units[5].config["backend"], "user");
+        assert_eq!(unit("virtio-net0").config["backend"], "user");
+        assert_eq!(unit("kvm-service0").config["irqchip"], false);
+        assert_eq!(unit("kvm-service0").config["pit"], false);
+        assert_eq!(unit("pci0").config["host"], "cpu0");
+        assert_eq!(unit("com1").config["base"], 0x3f8);
+        assert_eq!(unit("com1").config["irq"], 4);
         assert_eq!(manifest.buses.len(), 1);
         let BusDesc::Irq { id, connections } = &manifest.buses[0] else {
             panic!("expected an IRQ bus");

@@ -16,9 +16,14 @@ use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::host::HostMemory;
 use rhetsim_component::rhetsim_core::irq::IrqSink;
+use rhetsim_component::rhetsim_core::pio::PioHost;
+use rhetsim_component::rhetsim_core::service::{
+    pio_host_service_key, PioHostService, SharedServices,
+};
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::{BootProtocol, ComponentBuildCtx};
-use std::sync::Arc;
+use rhetsim_pci::PciHost;
+use std::sync::{Arc, Mutex};
 use tracing::info;
 
 /// The fields of a manifest unit that x86 construction needs.
@@ -85,10 +90,58 @@ pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
         harts: config.harts,
         boot,
     };
-    create_impl(&desc, ctx.mem_bus.clone()).map_err(OmniError::InvalidConfig)
+    let pci = rhetsim_pci::find_pci_host(&ctx.services, &desc.id)
+        .or_else(|| rhetsim_pci::find_any_pci_host(&ctx.services))
+        .ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "x86 CPU '{}': machine core requires a rhetsim-bus-pci unit in the domain",
+                desc.id
+            ))
+        })?;
+    let service = crate::devices::service_config(&ctx.services, &desc.id).unwrap_or_default();
+    let env = MachineEnv {
+        pci,
+        irqchip: service.irqchip,
+        pit: service.pit,
+        services: ctx.services.clone(),
+    };
+    create_impl(&desc, ctx.mem_bus.clone(), &env).map_err(OmniError::InvalidConfig)
 }
 
-fn create_impl(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn Unit>, String> {
+struct MachineEnv {
+    pci: Arc<Mutex<PciHost>>,
+    irqchip: bool,
+    pit: bool,
+    services: SharedServices,
+}
+
+fn publish_machine_services(
+    services: &SharedServices,
+    id: &str,
+    cpu: &KvmCpu,
+) -> Result<(), String> {
+    let host = cpu.host_services();
+    services
+        .replace_typed(
+            format!("kvm.host:{id}"),
+            Arc::new(crate::devices::KvmHostService(Arc::clone(&host))),
+        )
+        .map_err(|error| error.to_string())?;
+    let pio: Arc<dyn PioHost> = Arc::clone(&host) as Arc<dyn PioHost>;
+    services
+        .replace(
+            pio_host_service_key(id),
+            Arc::new(PioHostService(pio)) as Arc<dyn std::any::Any + Send + Sync>,
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn create_impl(
+    desc: &UnitSpec<'_>,
+    bus: Option<Arc<MemBus>>,
+    env: &MachineEnv,
+) -> Result<Box<dyn Unit>, String> {
     if desc.backend != BackendKind::Kvm {
         return Err(format!("x86 CPU '{}' requires backend = \"kvm\"", desc.id));
     }
@@ -96,7 +149,7 @@ fn create_impl(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn 
         return Err(format!("x86 CPU '{}': /dev/kvm is not available", desc.id));
     }
     if desc.boot.asset(BootAssetKind::Firmware).is_some() {
-        return build_firmware_unit(desc, bus);
+        return build_firmware_unit(desc, bus, env);
     }
     let Some(kernel) = desc.boot.asset(BootAssetKind::Kernel) else {
         return Err(format!(
@@ -105,9 +158,9 @@ fn create_impl(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn 
         ));
     };
     if BzImage::is_bzimage(&kernel.data) {
-        build_bzimage_unit(desc, bus)
+        build_bzimage_unit(desc, bus, env)
     } else {
-        build_flat_unit(desc, bus)
+        build_flat_unit(desc, bus, env)
     }
 }
 
@@ -462,6 +515,7 @@ impl X86MachineUnit {
 fn build_bzimage_unit(
     desc: &UnitSpec<'_>,
     bus: Option<Arc<MemBus>>,
+    env: &MachineEnv,
 ) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
@@ -472,12 +526,17 @@ fn build_bzimage_unit(
     }
     let memory = boot_memory(desc)?;
 
-    let mut cpu = if vcpus > 1 {
-        KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Protected32, vcpus)
-    } else {
-        KvmCpu::new_with_irqchip(&desc.id, memory, CpuMode::Protected32)
-    }
+    let mut cpu = KvmCpu::new_machine(
+        &desc.id,
+        memory,
+        CpuMode::Protected32,
+        vcpus,
+        Arc::clone(&env.pci),
+        env.irqchip,
+        env.pit,
+    )
     .map_err(|error| error.to_string())?;
+    publish_machine_services(&env.services, &desc.id, &cpu)?;
     if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }
@@ -503,6 +562,7 @@ fn build_bzimage_unit(
 fn build_firmware_unit(
     desc: &UnitSpec<'_>,
     bus: Option<Arc<MemBus>>,
+    env: &MachineEnv,
 ) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if !(1..=64).contains(&vcpus) {
@@ -512,12 +572,17 @@ fn build_firmware_unit(
         ));
     }
     let memory = boot_memory(desc)?;
-    let mut cpu = if vcpus > 1 {
-        KvmCpu::new_with_irqchip_smp(&desc.id, memory, CpuMode::Real16, vcpus)
-    } else {
-        KvmCpu::new_with_irqchip(&desc.id, memory, CpuMode::Real16)
-    }
+    let mut cpu = KvmCpu::new_machine(
+        &desc.id,
+        memory,
+        CpuMode::Real16,
+        vcpus,
+        Arc::clone(&env.pci),
+        env.irqchip,
+        env.pit,
+    )
     .map_err(|error| error.to_string())?;
+    publish_machine_services(&env.services, &desc.id, &cpu)?;
     if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }
@@ -539,7 +604,11 @@ fn build_firmware_unit(
 
 /// Construct the KVM machine core for a flat payload; the boot plan is filled
 /// by the boot protocol before realization.
-fn build_flat_unit(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<dyn Unit>, String> {
+fn build_flat_unit(
+    desc: &UnitSpec<'_>,
+    bus: Option<Arc<MemBus>>,
+    env: &MachineEnv,
+) -> Result<Box<dyn Unit>, String> {
     let vcpus = desc.harts;
     if vcpus != 1 {
         return Err(format!(
@@ -560,8 +629,19 @@ fn build_flat_unit(desc: &UnitSpec<'_>, bus: Option<Arc<MemBus>>) -> Result<Box<
         }
     };
 
-    let mut cpu =
-        KvmCpu::new_with_mode(&desc.id, memory_size, mode).map_err(|error| error.to_string())?;
+    // Flat payloads rely on architectural HLT exits to stop; the in-kernel
+    // irqchip would park a halted vCPU indefinitely instead of returning.
+    let mut cpu = KvmCpu::new_machine(
+        &desc.id,
+        memory_size,
+        mode,
+        1,
+        Arc::clone(&env.pci),
+        false,
+        false,
+    )
+    .map_err(|error| error.to_string())?;
+    publish_machine_services(&env.services, &desc.id, &cpu)?;
     if let Some(max_exits) = desc.boot.desc.max_exits {
         cpu.set_max_exits(max_exits);
     }

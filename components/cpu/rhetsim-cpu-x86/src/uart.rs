@@ -62,6 +62,16 @@ impl Serial8250 {
         &self.output
     }
 
+    /// Drain and return all transmitted bytes.
+    pub(crate) fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.output)
+    }
+
+    /// Whether host input is queued for the guest receive path.
+    pub(crate) fn has_input(&self) -> bool {
+        !self.rx.is_empty()
+    }
+
     /// Queue a byte received from the host.
     pub(crate) fn push_rx(&mut self, byte: u8) {
         if self.rx.len() < 4096 {

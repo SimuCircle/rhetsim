@@ -109,7 +109,14 @@ foundation/
   `IommuProgram` 运行时编程 API 操作），`rhetsim-virtio-api` 不再持有私有
   `IovaMap`；设备边界通过 `DmaPortGuestMem` 走 `DmaPort`，realizer 的
   `DmaPort` 目标支持 `MemBus` 与 host `HostMemory`（KVM guest RAM），并允许
-  requester/target 同域。
+  requester/target 同域。`rhetsim-pci` 同时提供 `pci.host:<id>` 共享服务
+  helper（`publish_pci_host`/`find_pci_host`），供 `rhetsim-bus-pci` 组件与
+  x86 machine core 共享同一个 `PciHost`。
+- `rhetsim-core::pio` 定义平台 I/O port 契约 `IoPortDevice`/`PioBus`/
+  `PioHost`/`PioPowerAction`；设备单元通过 `PioHost` 注册 PIO decoder、
+  拉 IRQ line 和请求电源动作，CPU/KVM host 只实现 host attach 与 I/O exit
+  分发，不持有具体设备模型。guest RAM/firmware flash 是域内存/启动资源，
+  不是 Unit。
 - `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
   `rhetsim-accel-gpgpu` 共用；`rhetsim-arm-intc-api` 定义 AArch64 CPU 使用的
   `ArmGic` trait，`rhetsim-intc-gicv3` 实现它。
@@ -242,6 +249,11 @@ components/
   class crate。
 - CPU frontend（decode/fp/jit）随 CPU 组件走；RISC-V 通用解码器在
   foundation `rhetsim-riscv-isa`，TCG 只留公共 IR。
+- x86 machine 内建设备（COM1、CMOS/RTC、PM timer、SMI、S5、reset、
+  fw_cfg、KVM service）作为 `rhetsim-cpu-x86` 注册的 ComponentClass 单元，
+  与 `rhetsim-bus-pci` 一起由 expanded manifest 显式声明、经 PIO 契约挂到
+  KVM machine host；manifest author 语法糖与 reference x86 TOML 展开后同样
+  显式可见，不存在 `builtin_devices` 旁路。
 - 新组件应通过 Component API 注册（见 `docs/guides/component-dev-guide.md`）。
 
 ## 6. entry 与 tools

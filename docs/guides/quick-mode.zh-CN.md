@@ -232,8 +232,11 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
 - `--uart-log` 把 COM1 输出写入文件；`--max-exits` 用于扁平负载的退出上限。
 
 manifest 模式声明一个 `rhetsim-cpu-x86` machine-core 单元，其 config 只保留
-CPU 规格（`harts`）；启动资产与客户机内存放在 domain 的 `[boot]` 描述里，
-virtio 外设是独立的 `*-pci` 组件单元，通过 IRQ bus 挂到 machine core：
+CPU 规格（`harts`）；启动资产与客户机内存放在 domain 的 `[boot]` 描述里。
+COM1、CMOS/RTC、PM timer、SMI、S5、reset、fw_cfg、KVM service 和 PCI host
+都是显式 ComponentClass 单元；author manifest 只声明 `rhetsim-cpu-x86` 时
+expander 会为域补齐这些默认单元，reference TOML 直接声明它们。virtio 外设是
+独立的 `*-pci` 组件单元，通过 IRQ bus 挂到 machine core：
 
 ```toml
 name = "x86-kvm"
@@ -301,9 +304,11 @@ expanded manifest 必须显式声明它们。
 `mode/load_addr/entry/stack` 只适用于扁平负载；`harts` 决定 bzImage 的
 vCPU 数（扁平负载固定单 vCPU）。
 
-当前模型覆盖 COM1（16550 + IRQ4）、内核内 PIC/IOAPIC/LAPIC 和 PIT、ACPI
-PM timer/SMI_CMD、S5 关机以及 FADT 复位寄存器（0xCF9）。PCI host bridge
-使用传统 0xCF8/0xCFC 配置机制和 MCFG/ECAM 窗口，挂载带 64 位 BAR 的现代
+当前模型覆盖 COM1（16550 + IRQ4）、内核内 PIC/IOAPIC/LAPIC 和 PIT（由
+`rhetsim-x86-kvm-service` 单元声明）、ACPI PM timer/SMI_CMD、S5 关机以及
+FADT 复位寄存器（0xCF9）；这些设备都是显式 ComponentClass 单元并经 PIO
+契约挂到 KVM host。PCI host bridge 单元使用传统 0xCF8/0xCFC 配置机制和
+MCFG/ECAM 窗口，挂载带 64 位 BAR 的现代
 virtio-pci（MSI-X）设备：基于宿主
 文件的 virtio-blk（raw 镜像就地持久化，或 qcow2 只读基镜像 + 持久化
 `<镜像>.cow` 覆盖层，均支持 VIRTIO_BLK_F_FLUSH）；支持 12 字节 virtio-net

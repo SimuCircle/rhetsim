@@ -14,6 +14,8 @@ mod config;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod console;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+mod devices;
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod fwcfg;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod kvm;

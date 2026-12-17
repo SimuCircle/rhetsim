@@ -254,8 +254,11 @@ rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
 
 Manifest mode declares a `rhetsim-cpu-x86` machine-core unit whose config only
 carries CPU sizing (`harts`); boot assets and guest memory live in the domain
-`[boot]` description, and virtio peripherals are separate `*-pci` component
-units wired to the core over an IRQ bus:
+`[boot]` description. COM1, CMOS/RTC, PM timer, SMI, S5, reset, fw_cfg, the
+KVM service and the PCI host are explicit ComponentClass units; the author
+expander synthesizes them for domains that only declare `rhetsim-cpu-x86`,
+while reference TOMLs list them directly. Virtio peripherals are separate
+`*-pci` component units wired to the core over an IRQ bus:
 
 ```toml
 name = "x86-kvm"
@@ -325,9 +328,11 @@ overridden. `mode/load_addr/entry/stack` are flat-payload only; `harts`
 sizes the bzImage guest (flat payloads run a single vCPU).
 
 The model covers COM1 (16550 with IRQ4), the in-kernel PIC/IOAPIC/LAPIC and
-PIT, the ACPI PM timer/SMI_CMD, S5 poweroff and the FADT reset register
-(0xCF9). A PCI host bridge with the legacy 0xCF8/0xCFC configuration mechanism
-and an MCFG/ECAM window hosts modern virtio-pci devices (MSI-X) with 64-bit
+PIT (declared by the `rhetsim-x86-kvm-service` unit), the ACPI PM timer/SMI_CMD,
+S5 poweroff and the FADT reset register (0xCF9); these devices are explicit
+ComponentClass units attached to the KVM host through the PIO contract. A PCI
+host bridge unit with the legacy 0xCF8/0xCFC configuration mechanism and an
+MCFG/ECAM window hosts modern virtio-pci devices (MSI-X) with 64-bit
 BARs: virtio-blk over a raw image file
 (persistent writes) or a qcow2 image (read-only base, persisted `<image>.cow`
 overlay), both with `VIRTIO_BLK_F_FLUSH`; a virtio-net NIC with a 12-byte

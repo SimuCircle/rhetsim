@@ -12,6 +12,8 @@
 
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
+use rhetsim_core::service::SharedServices;
+use std::sync::{Arc, Mutex};
 
 /// Base address of the PCIe ECAM region (bus 0 configuration space).
 pub const ECAM_BASE: u64 = 0xE000_0000;
@@ -73,6 +75,40 @@ const SRIOV_CTRL: usize = SRIOV_CAP_OFFSET + 0x08;
 const SRIOV_NUM_VFS: usize = SRIOV_CAP_OFFSET + 0x10;
 const SRIOV_SYSTEM_PAGE_SIZE: usize = SRIOV_CAP_OFFSET + 0x20;
 const SRIOV_VF_BAR0: usize = SRIOV_CAP_OFFSET + 0x24;
+
+/// Service key for a machine host's shared [`PciHost`].
+pub fn pci_host_service_key(host_id: &str) -> String {
+    format!("pci.host:{host_id}")
+}
+
+/// Publish a shared PCI host instance for the machine core named `host_id`.
+pub fn publish_pci_host(
+    services: &SharedServices,
+    host_id: &str,
+    host: Arc<Mutex<PciHost>>,
+) -> OmniResult<()> {
+    services.replace(
+        pci_host_service_key(host_id),
+        host as Arc<dyn std::any::Any + Send + Sync>,
+    )
+}
+
+/// Find the PCI host published for `host_id`.
+pub fn find_pci_host(services: &SharedServices, host_id: &str) -> Option<Arc<Mutex<PciHost>>> {
+    services.get_typed::<Mutex<PciHost>>(&pci_host_service_key(host_id))
+}
+
+/// Find any published PCI host (used when a machine core omits an explicit link).
+pub fn find_any_pci_host(services: &SharedServices) -> Option<Arc<Mutex<PciHost>>> {
+    for key in services.keys() {
+        if key.starts_with("pci.host:") {
+            if let Some(host) = services.get_typed::<Mutex<PciHost>>(&key) {
+                return Some(host);
+            }
+        }
+    }
+    None
+}
 
 /// A PCI function attached to the host bridge.
 pub trait PciFunction: Send {

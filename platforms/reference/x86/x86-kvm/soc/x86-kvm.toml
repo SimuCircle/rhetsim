@@ -9,3 +9,72 @@ backend = "kvm"
 
 [units.config]
 harts = 1
+
+[[units]]
+id = "kvm-service0"
+kind = "rhetsim-x86-kvm-service"
+
+[units.config]
+host = "cpu0"
+irqchip = true
+pit = true
+
+[[units]]
+id = "pci0"
+kind = "rhetsim-bus-pci"
+
+[units.config]
+host = "cpu0"
+ecam_base = 0xE0000000
+ecam_size = 0x01000000
+
+[[units]]
+id = "pm-timer0"
+kind = "rhetsim-x86-pm-timer"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "smi0"
+kind = "rhetsim-x86-smi"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "s5"
+kind = "rhetsim-x86-s5"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "com1"
+kind = "rhetsim-x86-com1"
+
+[units.config]
+host = "cpu0"
+base = 0x3F8
+irq = 4
+
+[[units]]
+id = "cmos0"
+kind = "rhetsim-x86-cmos"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "reset0"
+kind = "rhetsim-x86-reset"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "fw-cfg0"
+kind = "rhetsim-x86-fw-cfg"
+
+[units.config]
+host = "cpu0"

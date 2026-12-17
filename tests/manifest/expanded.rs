@@ -168,6 +168,85 @@ count = 2
 }
 
 #[test]
+fn x86_author_manifest_synthesizes_explicit_machine_device_units() {
+    let manifest = load_from_str(
+        r#"
+name = "x86-sugar"
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+"#,
+    )
+    .expect("manifest");
+    let expanded = Expander::new().expand(&manifest).expect("expand");
+    let root = &expanded.domains[0];
+    for (id, kind) in [
+        ("kvm-service0", "rhetsim-x86-kvm-service"),
+        ("pci0", "rhetsim-bus-pci"),
+        ("pm-timer0", "rhetsim-x86-pm-timer"),
+        ("smi0", "rhetsim-x86-smi"),
+        ("s5", "rhetsim-x86-s5"),
+        ("com1", "rhetsim-x86-com1"),
+        ("cmos0", "rhetsim-x86-cmos"),
+        ("reset0", "rhetsim-x86-reset"),
+        ("fw-cfg0", "rhetsim-x86-fw-cfg"),
+    ] {
+        let unit = root
+            .units
+            .iter()
+            .find(|unit| unit.id == id)
+            .unwrap_or_else(|| panic!("missing synthesized unit {id}"));
+        assert_eq!(unit.kind, kind);
+        assert_eq!(unit.config["host"], "cpu0");
+    }
+    let pci = root.units.iter().find(|unit| unit.id == "pci0").unwrap();
+    assert_eq!(pci.config["ecam_base"], 0xE000_0000u64);
+    assert_eq!(pci.config["ecam_size"], 0x0100_0000u64);
+    let com1 = root.units.iter().find(|unit| unit.id == "com1").unwrap();
+    assert_eq!(com1.config["base"], 0x3F8u64);
+    assert_eq!(com1.config["irq"], 4u64);
+}
+
+#[test]
+fn x86_author_manifest_preserves_explicit_device_units() {
+    let manifest = load_from_str(
+        r#"
+name = "x86-explicit"
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+[[units]]
+id = "serial0"
+kind = "rhetsim-x86-com1"
+[units.config]
+host = "cpu0"
+base = 0x2F8
+irq = 3
+"#,
+    )
+    .expect("manifest");
+    let expanded = Expander::new().expand(&manifest).expect("expand");
+    let root = &expanded.domains[0];
+    let com1_count = root
+        .units
+        .iter()
+        .filter(|unit| unit.kind == "rhetsim-x86-com1")
+        .count();
+    assert_eq!(com1_count, 1);
+    let serial = root
+        .units
+        .iter()
+        .find(|unit| unit.id == "serial0")
+        .expect("explicit COM1 preserved");
+    assert_eq!(serial.config["base"], 0x2F8u64);
+    assert_eq!(serial.config["irq"], 3u64);
+    assert!(root
+        .units
+        .iter()
+        .any(|unit| unit.id == "pci0" && unit.kind == "rhetsim-bus-pci"));
+}
+
+#[test]
 fn all_reference_machines_expand() {
     let paths = machine_files(&repo_root().join("platforms/reference"));
     assert!(!paths.is_empty());
