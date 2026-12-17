@@ -99,6 +99,10 @@ foundation/
   override 以后再加。
 - `rhetsim-cpu-profile` 不依赖其他 foundation crate；CPU 组件、
   `rhetsim-manifest`、`rhetsim-dtb` 都依赖它。
+- `rhetsim-core::slot` 只承载 manifest 与 hotplug controller 共用的纯值
+  slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`）；
+  `rhetsim-manifest` 自持声明 schema 并 re-export，不再依赖
+  `rhetsim-hotplug`；`rhetsim-hotplug` 保留运行时 controller/状态机。
 - `rhetsim-pci` 提供 `PciFunction`/`PciConfig`/slot/MSI-X 契约与通用 PCI
   host bridge 机制；`rhetsim-bus-pci` 组件保留 `PciHostUnit` class/unit
   适配与注册。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
@@ -265,7 +269,10 @@ entry/
 ```
 
 - `rhetsim-cli`：`options.toml` + argv → ParsedArgs → Request；Inspect /
-  execute 分发；输出与退出码。不实现设备/执行引擎，不判断 machine。
+  execute 分发；输出与退出码。不实现设备/执行引擎，不判断 machine。生产
+  依赖只允许 foundation、simulator 与 `rhetsim-builtin`；具体架构 boot
+  adapter 经 `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/
+  hotplug fixture）不进入生产 catalog。
 - `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
   依赖具体组件 + `rhetsim-component`；由 entry 链接，control/simulator
   不依赖具体组件。

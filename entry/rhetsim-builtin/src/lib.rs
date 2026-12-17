@@ -38,6 +38,7 @@ pub use rhetsim_virtio_console;
 pub use rhetsim_virtio_net;
 pub use rhetsim_virtio_rng;
 
+pub mod boot;
 mod pipeline;
 pub mod profile;
 pub use profile::profile_composers;
@@ -79,6 +80,14 @@ mod tests {
                 "missing DPU child class {kind}"
             );
         }
+    }
+
+    #[test]
+    fn production_catalog_excludes_test_fixtures() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        assert!(catalog.get("rhetsim-cpu-mock").is_none());
+        assert!(catalog.get("rhetsim-misc-hotplug-virtio-pci").is_none());
+        assert!(catalog.get("rhetsim-cpu-riscv").is_some());
     }
 
     #[test]

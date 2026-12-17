@@ -40,14 +40,14 @@ use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::OmniResult;
 
+use rhetsim_builtin::boot::RiscvCpu;
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::manifest::Manifest;
 #[cfg(test)]
 use rhetsim_manifest::BoundaryState;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
-use rhetsim_virtio::VIRTIO_MMIO_SIZE;
-use rhetsim_virtio_net::NetBackendKind;
+use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::os::fd::FromRawFd;
 use std::path::Path;
@@ -81,7 +81,7 @@ struct LoadedImage {
 }
 
 fn load_image(
-    cpu: &mut rhetsim_cpu_riscv::RiscvCpu,
+    cpu: &mut RiscvCpu,
     data: &[u8],
     default_addr: u64,
     dram_base: u64,
@@ -99,7 +99,7 @@ fn load_image(
 }
 
 fn load_elf(
-    cpu: &mut rhetsim_cpu_riscv::RiscvCpu,
+    cpu: &mut RiscvCpu,
     data: &[u8],
     dram_base: u64,
     label: &str,
@@ -2997,6 +2997,14 @@ mod built_platform_tests {
     use super::*;
 
     #[test]
+    fn production_catalog_excludes_test_fixtures() {
+        let catalog = crate::catalog().expect("production catalog");
+        assert!(catalog.get("rhetsim-cpu-mock").is_none());
+        assert!(catalog.get("rhetsim-misc-hotplug-virtio-pci").is_none());
+        assert!(catalog.get("rhetsim-cpu-riscv").is_some());
+    }
+
+    #[test]
     fn groups_executable_units_by_scope() {
         let text = r#"
 schema_version = 2
@@ -3007,7 +3015,7 @@ id = "root"
 
 [[domains.units]]
 id = "cpu0"
-kind = "rhetsim-cpu-mock"
+kind = "rhetsim-cpu-riscv"
 
 [[domains]]
 id = "dpu0"
@@ -3016,7 +3024,7 @@ execution = { local = "deterministic" }
 
 [[domains.units]]
 id = "cpu0"
-kind = "rhetsim-cpu-mock"
+kind = "rhetsim-cpu-riscv"
 "#;
         let loaded = rhetsim_manifest::load_document_from_str(text).expect("parse manifest");
         let built = build_platform(&loaded.document, Path::new(""), CheckerMode::Off, None)

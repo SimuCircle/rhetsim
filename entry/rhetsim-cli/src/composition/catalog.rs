@@ -42,20 +42,14 @@ fn insert_extra_into(catalog: &mut rhetsim_component::ComponentCatalog) -> Resul
 
 fn base_catalog() -> Result<rhetsim_component::ComponentCatalog, String> {
     let mut catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
-    // The mock CPU is a test fixture, not a production component; keep it in
-    // the CLI composition for manifests/tests that reference it.
-    if catalog.get("rhetsim-cpu-mock").is_none() {
-        let class = rhetsim_cpu_mock::mock_cpu_class().map_err(|error| error.to_string())?;
-        catalog.insert(class).map_err(|error| error.to_string())?;
-    }
     insert_extra_into(&mut catalog)?;
     crate::composition::plugins::insert_base_into(&mut catalog)?;
     Ok(catalog)
 }
 
-/// Class kinds provided by built-ins, the mock CPU, extra registered classes
-/// and `--plugin` libraries. Used as the reservation set when an IP package
-/// is loaded at runtime.
+/// Class kinds provided by built-ins, extra registered classes and
+/// `--plugin` libraries. Used as the reservation set when an IP package is
+/// loaded at runtime.
 pub(crate) fn base_known_kinds() -> Result<BTreeSet<String>, String> {
     let catalog = base_catalog()?;
     Ok(catalog

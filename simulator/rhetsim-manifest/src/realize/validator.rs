@@ -23,9 +23,9 @@ use rhetsim_component::{
     PowerAction,
 };
 use rhetsim_core::error::OmniResult;
+use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
 use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
-use rhetsim_hotplug::{SlotPowerState, SlotSpec};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 

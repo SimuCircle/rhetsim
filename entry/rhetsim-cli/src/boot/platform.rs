@@ -32,11 +32,9 @@ use rhetsim_core::boot::BootProtocol;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::unit::{Unit, UnitId};
-use rhetsim_intc_clint::Clint;
-use rhetsim_intc_plic::Plic;
 
+use rhetsim_builtin::boot::{Clint, Plic, ResetRequest, RiscvCpu, SiFiveTest};
 use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
-use rhetsim_misc_sifive_test::{ResetRequest, SiFiveTest};
 use rhetsim_runtime::mttcg::MttcgTuning;
 use rhetsim_runtime::{BootSequencer, FreeRunningScope, Scheduler};
 use std::io::Write as IoWrite;
@@ -879,7 +877,7 @@ fn take_cpus(
     built: &mut BuiltPlatform,
     path: &DomainPath,
     ids: &[UnitId],
-) -> Result<Vec<rhetsim_cpu_riscv::RiscvCpu>, String> {
+) -> Result<Vec<RiscvCpu>, String> {
     let domain = built
         .platform
         .domain_mut(path)
@@ -894,7 +892,7 @@ fn take_cpus(
             .into_any()
             .ok_or_else(|| format!("CPU unit '{}' cannot be extracted", id.as_str()))?;
         let cpu = *any
-            .downcast::<rhetsim_cpu_riscv::RiscvCpu>()
+            .downcast::<RiscvCpu>()
             .map_err(|_| format!("CPU unit '{}' has an unexpected type", id.as_str()))?;
         cpus.push(cpu);
     }
@@ -1669,8 +1667,7 @@ impl BootDomainOps {
             .collect::<Result<Vec<_>, String>>()?;
         for (hart_index, wrapper) in cpus.iter_mut().enumerate() {
             let cpu = &mut wrapper.cpu;
-            <rhetsim_cpu_riscv::RiscvCpu as Unit>::reset(cpu)
-                .map_err(|error| format!("child CPU reset: {error}"))?;
+            <RiscvCpu as Unit>::reset(cpu).map_err(|error| format!("child CPU reset: {error}"))?;
             if let Some(ctx) = &context {
                 cpu.prepare_boot(ctx)
                     .map_err(|error| format!("child boot preparation: {error}"))?;

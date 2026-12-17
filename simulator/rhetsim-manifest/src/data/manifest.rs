@@ -3,7 +3,7 @@
 use rhetsim_component::ExecutionBinding;
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_hotplug::SlotSpec;
+pub use rhetsim_core::slot::SlotSpec;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

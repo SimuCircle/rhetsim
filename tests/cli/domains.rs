@@ -941,7 +941,7 @@ id = "root"
 
 [[domains.units]]
 id = "cpu0"
-kind = "rhetsim-cpu-mock"
+kind = "rhetsim-cpu-riscv"
 execution = { local = "deterministic" }
 "#;
 

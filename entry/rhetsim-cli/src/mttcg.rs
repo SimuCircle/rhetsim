@@ -6,13 +6,11 @@
 
 use crate::cli::args::ParsedArgs;
 
+use rhetsim_builtin::boot::{csr, AtomicMonitor, Clint, Plic, RiscvCpu};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::wake::WakeHook;
-use rhetsim_cpu_riscv::{csr, AtomicMonitor, RiscvCpu};
-use rhetsim_intc_clint::Clint;
-use rhetsim_intc_plic::Plic;
 
 use std::env;
 use std::sync::atomic::AtomicU64;

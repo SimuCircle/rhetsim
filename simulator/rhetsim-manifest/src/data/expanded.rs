@@ -14,7 +14,7 @@ use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::security::MemSecurity;
-use rhetsim_hotplug::SlotSpec;
+pub use rhetsim_core::slot::SlotSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

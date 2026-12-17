@@ -40,5 +40,6 @@ pub use rhetsim_component::{
     BoundaryState, DomainPowerState, ExecutionScope, ExecutionScopeState, PowerAction, PowerGrant,
     ScopeId, ScopeOrigin,
 };
+pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
 pub use validator::{ValidationReport, Validator};
 pub use view::DomainView;

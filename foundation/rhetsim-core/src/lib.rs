@@ -28,6 +28,7 @@ pub mod profile;
 pub mod registry;
 pub mod security;
 pub mod service;
+pub mod slot;
 pub mod snapshot;
 pub mod time;
 pub mod unit;
@@ -64,6 +65,7 @@ pub mod prelude {
     };
     pub use crate::registry::UnitRegistry;
     pub use crate::service::SharedServices;
+    pub use crate::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
     pub use crate::snapshot::UnitSnapshot;
     pub use crate::time::{
         ClockDomain, EventId, HostTimeBridge, Timeline, TimelineEvent, TimelineHandle,

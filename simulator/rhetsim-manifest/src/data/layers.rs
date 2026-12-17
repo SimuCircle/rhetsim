@@ -18,8 +18,8 @@
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
 use rhetsim_core::error::{OmniError, OmniResult};
+pub use rhetsim_core::slot::SlotSpec;
 use rhetsim_cpu_profile::CpuArch;
-use rhetsim_hotplug::SlotSpec;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 

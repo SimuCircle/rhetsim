@@ -14,52 +14,7 @@ use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, SlotBinding, Unit, UnitPower
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
-/// PCIe-style bus/device/function address of a slot endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SlotBdf {
-    /// Bus number.
-    pub bus: u8,
-    /// Device number (0..=31).
-    pub device: u8,
-    /// Function number (0..=7).
-    pub function: u8,
-}
-
-/// Fixed MMIO window of a slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SlotWindow {
-    /// Window base address.
-    pub base: u64,
-    /// Window size in bytes (must be non-zero).
-    pub size: u64,
-}
-
-/// Slot power state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SlotPowerState {
-    /// Power is off.
-    #[default]
-    Off,
-    /// Power is on.
-    On,
-}
-
-impl SlotPowerState {
-    /// Stable lower-case name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-}
+pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
 
 /// Slot presence state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -131,37 +86,6 @@ impl SlotLifecycle {
             Self::Quiescing => "quiescing",
         }
     }
-}
-
-/// Manifest declaration of one predeclared hotplug slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SlotSpec {
-    /// Stable slot id (for example `pcie0/slot0`).
-    pub id: String,
-    /// Template id this slot is allowed to instantiate.
-    pub template: String,
-    /// Domain that owns the slot's bus/IRQ resources (default: root domain).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub domain: Option<String>,
-    /// Fixed BDF resource.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bdf: Option<SlotBdf>,
-    /// Fixed INTx line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intx: Option<u32>,
-    /// Fixed MMIO window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window: Option<SlotWindow>,
-    /// Whether a child is present at platform realization.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub initial_presence: bool,
-    /// Initial power state when present.
-    #[serde(default)]
-    pub initial_power: SlotPowerState,
-    /// Whether guest-initiated power/attention requests are allowed.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub guest_requests: bool,
 }
 
 /// Template reference known to a controller.
