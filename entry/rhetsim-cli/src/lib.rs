@@ -53,23 +53,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Batch idle jumps at most this much virtual time per iteration.
+pub(crate) use rhetsim_control::FREE_RUNNING_IDLE_BATCH_JUMP as IDLE_BATCH_JUMP;
+/// Timer deadlines further out than one hour are treated as "no timer".
+pub(crate) use rhetsim_control::FREE_RUNNING_IDLE_HORIZON_TICKS as IDLE_HORIZON_TICKS;
 /// CLINT timebase of the reference platforms (DTB `timebase-frequency`).
-const TIMEBASE_HZ: u64 = 10_000_000;
+pub(crate) use rhetsim_control::FREE_RUNNING_TIMEBASE_HZ as TIMEBASE_HZ;
 
 /// Convert CLINT mtime ticks to simulated nanoseconds.
 pub(crate) fn clint_ticks_to_ns(ticks: u64) -> u64 {
     ticks.saturating_mul(1_000_000_000 / TIMEBASE_HZ)
 }
-/// Interactive idle advances virtual time in 10 ms slices for input latency.
-const IDLE_SLICE_TICKS: u64 = TIMEBASE_HZ / 100;
-/// Batch idle jumps at most this much virtual time per iteration.
-const IDLE_BATCH_JUMP: u64 = TIMEBASE_HZ;
-/// Timer deadlines further out than one hour are treated as "no timer".
-const IDLE_HORIZON_TICKS: u64 = 3600 * TIMEBASE_HZ;
-/// Safety bound on consecutive capped batch fast-forwards.
-const IDLE_BATCH_ROUNDS: u64 = 10_000;
 /// Marker printed by the initramfs /init.
-const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
+pub(crate) const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
 use tracing::{error, info, warn};
 
 fn print_help(

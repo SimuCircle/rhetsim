@@ -29,7 +29,13 @@ pub use execute::{
     BuiltPlatform, ExecuteError, ExecuteReport, PlatformHooks, RunOptions, RuntimeContext,
     SchedulerRuntime,
 };
-pub use free_running::{free_running_platform, FreeRunningPlatformGroup};
+pub use free_running::{
+    build_domain_lifecycle, build_free_running_scope, default_free_running_tuning,
+    discover_console, discover_console_writer, free_running_platform, BootContextProvider,
+    FreeRunningPlatformGroup, FreeRunningSpec, FREE_RUNNING_IDLE_BATCH_JUMP,
+    FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS, FREE_RUNNING_IDLE_SLICE_TICKS,
+    FREE_RUNNING_TIMEBASE_HZ,
+};
 pub use manifest_overrides::{apply_boot_overrides, ensure_x86_machine_units, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{

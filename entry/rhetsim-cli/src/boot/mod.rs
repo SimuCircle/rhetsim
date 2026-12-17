@@ -7,8 +7,6 @@ pub(crate) mod plan;
 pub(crate) mod platform;
 pub(crate) mod power;
 
-use rhetsim_core::host::ConsoleIo;
-use rhetsim_core::unit::UnitId;
 use rhetsim_realizer::DomainRuntime;
 use std::any::Any;
 use std::sync::Arc;
@@ -25,35 +23,6 @@ pub(crate) fn find_shared<T: Any + Send + Sync>(domain: &DomainRuntime) -> Optio
         };
         if let Ok(value) = handle.downcast::<T>() {
             return Some(value);
-        }
-    }
-    None
-}
-
-/// Find a console-capable unit, optionally constrained to a qualified id.
-pub(crate) fn find_console(
-    domain: &DomainRuntime,
-    id: Option<&UnitId>,
-) -> Option<Arc<dyn ConsoleIo>> {
-    let ids: Vec<UnitId> = match id {
-        Some(id) => vec![id.clone()],
-        None => domain
-            .units
-            .all_ids()
-            .into_iter()
-            .filter(|id| {
-                domain
-                    .units
-                    .get(id)
-                    .is_some_and(|unit| unit.lock_or_recover().console_io().is_some())
-            })
-            .collect(),
-    };
-    for id in ids {
-        let unit = domain.units.get(&id)?;
-        let guard = unit.lock_or_recover();
-        if let Some(console) = guard.console_io() {
-            return Some(console);
         }
     }
     None

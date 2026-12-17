@@ -41,11 +41,7 @@ fn profile_jobs(devices: &[ProfileDevice], key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-struct BootDomainOps {
-    expanded: Arc<ExpandedManifest>,
-    manifest_dir: PathBuf,
-    catalog: Arc<rhetsim_kit::ComponentCatalog>,
-}
+struct BootDomainOps;
 
 impl BootDomainOps {
     fn reset_domain(
@@ -53,7 +49,7 @@ impl BootDomainOps {
         domain: &DomainPath,
         built: &mut BuiltPlatform,
         scheduler: &mut Scheduler,
-        reload_assets: bool,
+        _reload_assets: bool,
     ) -> Result<(), String> {
         if domain.is_root() {
             // Root domains start fresh from realization; a boot-sequence
@@ -66,82 +62,15 @@ impl BootDomainOps {
             .and_then(|runtime| runtime.execution.scope)
             .ok_or_else(|| format!("active child '{}' has no execution scope", domain.as_str()))?;
         if scheduler.has_lifecycle(scope) {
+            // The shared control lifecycle (attached at boot) discards state
+            // on power-off and reloads the boot context on cold boot.
             return Ok(());
         }
-        // Reset all non-CPU, non-boundary-view devices of the child domain.
-        let ids: Vec<UnitId> = built
-            .platform
-            .domain(domain)
-            .map(|runtime| runtime.units.all_ids())
-            .unwrap_or_default();
-        if let Some(runtime) = built.platform.domain_mut(domain) {
-            for id in ids {
-                let Some(unit) = runtime.units.get(&id) else {
-                    continue;
-                };
-                let mut guard = unit.lock_or_recover();
-                if guard.kind() == "rhetsim-boundary-channel-view" {
-                    continue;
-                }
-                guard
-                    .reset()
-                    .map_err(|error| format!("reset '{}': {error}", id.as_str()))?;
-            }
-        }
-        let (context, boot_kind) = if reload_assets {
-            let view = DomainView::at(&self.expanded, domain).map_err(|error| error.to_string())?;
-            let boot = view
-                .boot()
-                .cloned()
-                .ok_or_else(|| format!("child '{}' has no [domains.boot]", domain.as_str()))?;
-            let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view, &self.catalog);
-            let kind = (boot.kernel.is_some(), boot.dtb.is_some());
-            let context = rhetsim_realizer::prepare_boot_context(
-                &self.expanded,
-                domain,
-                &boot,
-                &self.manifest_dir,
-                dram_base,
-                &[],
-                &self.catalog,
-            )
-            .map_err(|error| error.to_string())?;
-            (Some(context), Some(kind))
-        } else {
-            (None, None)
-        };
-        let spec = scheduler
-            .free_running_scope_mut(scope)
-            .ok_or_else(|| format!("child '{}' has no free-running scope", domain.as_str()))?;
-        let mut harts = std::mem::take(&mut spec.harts);
-        for hart in &mut harts {
-            hart.reset_state()
-                .map_err(|error| format!("child CPU reset: {error}"))?;
-            if let Some(ctx) = &context {
-                hart.reload_boot(ctx)
-                    .map_err(|error| format!("child boot preparation: {error}"))?;
-            }
-        }
-        if let Some((linux, explicit_dtb)) = boot_kind {
-            let entry = harts.first().map(|hart| hart.pc()).unwrap_or(0);
-            info!(
-                target: "boot",
-                "active child '{}' entry 0x{:08X} in scope {} ({}, dtb={})",
-                domain.as_str(),
-                entry,
-                scope,
-                if linux { "linux" } else { "bare-metal" },
-                if !linux {
-                    "none"
-                } else if explicit_dtb {
-                    "manifest"
-                } else {
-                    "generated"
-                }
-            );
-        }
-        spec.harts = harts;
-        Ok(())
+        Err(format!(
+            "active child '{}' scope {} has no power lifecycle",
+            domain.as_str(),
+            scope
+        ))
     }
 }
 
@@ -327,11 +256,7 @@ impl PlatformHooks for BootPlatformHooks {
         let has_sequence = !self.prep.sequence.is_empty();
         initialize_scope_power(ctx.built, ctx.scheduler, has_sequence)?;
         if has_sequence {
-            let mut ops = BootDomainOps {
-                expanded: Arc::clone(&self.prep.expanded),
-                manifest_dir: self.prep.manifest_dir.clone(),
-                catalog: Arc::clone(&self.prep.catalog),
-            };
+            let mut ops = BootDomainOps;
             let mut backend = PlatformBootBackend {
                 built: ctx.built,
                 scheduler: ctx.scheduler,
@@ -508,11 +433,7 @@ impl PlatformHooks for BootPlatformHooks {
         }
         // Guest power-control requests.
         {
-            let mut ops = BootDomainOps {
-                expanded: Arc::clone(&self.prep.expanded),
-                manifest_dir: self.prep.manifest_dir.clone(),
-                catalog: Arc::clone(&self.prep.catalog),
-            };
+            let mut ops = BootDomainOps;
             power::service_power_requests(
                 ctx.built,
                 ctx.scheduler,

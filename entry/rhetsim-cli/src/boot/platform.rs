@@ -19,7 +19,7 @@ use crate::mttcg::{self, MttcgConfig, MttcgMode};
 use crate::profiles::{self, BootHooks, ProfileDevice};
 use crate::{
     clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
-    IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
+    IDLE_HORIZON_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
@@ -37,7 +37,7 @@ use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 use rhetsim_builtin::boot::{Clint, Plic, ResetRequest, RiscvCpu, SiFiveTest};
 use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
 use rhetsim_runtime::mttcg::MttcgTuning;
-use rhetsim_runtime::{BootSequencer, FreeRunningScope, Scheduler};
+use rhetsim_runtime::{BootSequencer, Scheduler};
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

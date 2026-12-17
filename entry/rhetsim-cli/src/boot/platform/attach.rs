@@ -1,13 +1,20 @@
 //! Free-running scope assembly for the RISC-V boot platform.
 //!
-//! This entry-owned adapter consumes realized CPU units and attaches the
-//! shared `rhetsim-control` MTTCG platform plus per-component hart adapters.
-//! It is the documented Option B boundary: concrete RISC-V CPU configuration
-//! (JIT switch, direct DRAM, big-core handoff) stays here while the shared
-//! platform/contract assembly lives in control/foundation.
+//! This entry-owned adapter extracts realized CPU units, applies the
+//! concrete RISC-V CPU configuration (JIT switch, direct DRAM, big-core
+//! handoff, `local_core_view`) and hands plain `Box<dyn Unit>` values to the
+//! shared `rhetsim-control` scope/lifecycle builders. Scope assembly, hart
+//! conversion and power lifecycle live in control/foundation; only the
+//! RISC-V configuration adaptation stays here.
 
 use super::*;
+use rhetsim_control::{
+    build_domain_lifecycle, build_free_running_scope, default_free_running_tuning,
+    discover_console, free_running_platform, FreeRunningPlatformGroup, FreeRunningSpec,
+};
+use rhetsim_core::boot::BootContext;
 use rhetsim_core::sync::MutexExt;
+use rhetsim_core::unit::UnitCaps;
 
 /// Console writer that tees engine-drained UART bytes into the platform
 /// output buffers and the configured log/stdout sink.
@@ -133,6 +140,18 @@ fn cpu_unit_ids(expanded: &ExpandedManifest, path: &DomainPath) -> Vec<UnitId> {
         .unwrap_or_default()
 }
 
+fn declared_unit_ids(expanded: &ExpandedManifest, path: &DomainPath) -> Vec<UnitId> {
+    domain_desc(expanded, path)
+        .map(|domain| {
+            domain
+                .units
+                .iter()
+                .map(|unit| path.qualify(&unit.id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn remove_unit_from_built(built: &mut BuiltPlatform, ids: &[UnitId]) {
     built
         .exec_units
@@ -169,27 +188,6 @@ fn take_cpus(
         cpus.push(cpu);
     }
     Ok(cpus)
-}
-
-fn primary_console_for(
-    domain: &rhetsim_realizer::DomainRuntime,
-    expanded: &ExpandedManifest,
-    path: &DomainPath,
-) -> Option<Arc<dyn ConsoleIo>> {
-    if let Some(desc) = domain_desc(expanded, path) {
-        for unit in &desc.units {
-            let id = path.qualify(&unit.id);
-            if let Some(handle) = domain.units.get(&id) {
-                {
-                    let guard = handle.lock_or_recover();
-                    if let Some(console) = guard.console_io() {
-                        return Some(console);
-                    }
-                }
-            }
-        }
-    }
-    crate::boot::find_console(domain, None)
 }
 
 fn console_by_id(
@@ -258,6 +256,72 @@ fn hart_irq_providers(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn H
         .collect()
 }
 
+/// Collect the non-executable units of a domain as its power-lifecycle reset
+/// set (boundary channel views are skipped by the shared lifecycle itself).
+fn reset_units_of(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
+    domain
+        .units
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| domain.units.get(&id))
+        .filter(|unit| !unit.lock_or_recover().caps().contains(UnitCaps::EXECUTABLE))
+        .collect()
+}
+
+/// Boot-context provider for a child scope lifecycle: cold boots re-prepare
+/// the context from disk so reboot paths reload manifest assets.
+fn child_boot_provider(
+    prep: &Arc<PreparedBoot>,
+    path: &DomainPath,
+) -> impl Fn() -> Result<Option<BootContext>, String> + Send + Sync + 'static {
+    let expanded = Arc::clone(&prep.expanded);
+    let manifest_dir = prep.manifest_dir.clone();
+    let catalog = Arc::clone(&prep.catalog);
+    let path = path.clone();
+    move || {
+        let view = DomainView::at(&expanded, &path).map_err(|error| error.to_string())?;
+        let Some(boot) = view.boot().cloned() else {
+            return Ok(None);
+        };
+        let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view, &catalog);
+        let context = rhetsim_realizer::prepare_boot_context(
+            &expanded,
+            &path,
+            &boot,
+            &manifest_dir,
+            dram_base,
+            &[],
+            &catalog,
+        )
+        .map_err(|error| error.to_string())?;
+        info!(
+            target: "boot",
+            "active child '{}' boot context reloaded ({}, dtb={})",
+            path.as_str(),
+            if boot.kernel.is_some() { "linux" } else { "bare-metal" },
+            if boot.kernel.is_none() {
+                "none"
+            } else if boot.dtb.is_some() {
+                "manifest"
+            } else {
+                "generated"
+            }
+        );
+        Ok(Some(context))
+    }
+}
+
+/// Assemble the per-scope tuning: shared control defaults plus the boot
+/// contract marker/early-stop behavior.
+fn boot_tuning(init_marker: bool, early_stop: bool) -> MttcgTuning {
+    let mut tuning = default_free_running_tuning();
+    if init_marker {
+        tuning.init_marker = INIT_OK_MARKER.to_vec();
+    }
+    tuning.early_stop_on_init = early_stop;
+    tuning
+}
+
 pub(super) fn attach_boot(
     built: &mut BuiltPlatform,
     expanded: &ExpandedManifest,
@@ -288,7 +352,7 @@ pub(super) fn attach_boot(
     let _plic: Arc<Plic> = find_shared(root_domain)
         .ok_or_else(|| "root machine requires a RISC-V PLIC unit".to_string())?;
     let finisher: Option<Arc<SiFiveTest>> = find_shared(root_domain);
-    let root_uart = primary_console_for(root_domain, expanded, &root_path)
+    let root_uart = discover_console(root_domain, &declared_unit_ids(expanded, &root_path))
         .ok_or_else(|| "root domain has no console-capable unit".to_string())?;
     root_uart.set_console(prep.interactive && !prep.session_mode);
     {
@@ -468,7 +532,7 @@ pub(super) fn attach_boot(
         .sum::<usize>()
         + root_ids.len();
     let shared_group = if !shared_group_children.is_empty() {
-        Some(rhetsim_control::FreeRunningPlatformGroup::new(
+        Some(FreeRunningPlatformGroup::new(
             root_providers.clone(),
             Some(Arc::clone(&root_uart)),
         ))
@@ -622,18 +686,16 @@ pub(super) fn attach_boot(
                 false,
             )
         } else {
-            rhetsim_control::free_running_platform(
+            free_running_platform(
                 root_cpus.len(),
                 root_providers.clone(),
                 Some(Arc::clone(&root_uart)),
             )
         };
-        let harts: Vec<Box<dyn rhetsim_core::backend::mttcg::MttcgHart>> =
-            std::mem::take(&mut root_cpus)
-                .into_iter()
-                .enumerate()
-                .map(|(hart, cpu)| Box::new(cpu).into_mttcg_hart_boxed(hart, Arc::clone(&platform)))
-                .collect();
+        let units: Vec<Box<dyn Unit>> = root_cpus
+            .into_iter()
+            .map(|cpu| Box::new(cpu) as Box<dyn Unit>)
+            .collect();
         let console_out: Option<Box<dyn IoWrite + Send>> = if root_engine_interactive {
             None
         } else {
@@ -642,44 +704,38 @@ pub(super) fn attach_boot(
                 Arc::clone(&prep.console.root_sink),
             )))
         };
-        let root_spec = FreeRunningScope {
-            harts,
-            platform,
-            config: root_config,
-            mode: mttcg_mode,
-            tuning: MttcgTuning {
-                timebase_hz: TIMEBASE_HZ,
-                idle_slice_ticks: IDLE_SLICE_TICKS,
-                idle_batch_jump: IDLE_BATCH_JUMP,
-                idle_horizon_ticks: IDLE_HORIZON_TICKS,
-                idle_batch_rounds: IDLE_BATCH_ROUNDS,
-                init_marker: INIT_OK_MARKER.to_vec(),
-                early_stop_on_init: prep.early_stop_on_init,
+        let root_spec = build_free_running_scope(
+            FreeRunningSpec {
+                platform,
+                config: root_config,
+                mode: mttcg_mode,
+                tuning: boot_tuning(true, prep.early_stop_on_init),
+                stop: Arc::clone(&root_stop),
+                max_steps: prep.max_steps,
+                interactive: root_engine_interactive,
+                console_out,
+                poll_io: poll_io_fn.as_ref().map(|poll| {
+                    let poll = Arc::clone(poll);
+                    Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
+                }),
+                device_poll: Some({
+                    let poll = Arc::clone(&device_poll_fn);
+                    Box::new(move || poll())
+                }),
+                device_next_event: Some({
+                    let next = Arc::clone(&device_next_fn);
+                    Box::new(move || next())
+                }),
+                timeline: timeline.clone(),
+                hart_base: 0,
             },
-            stop: Arc::clone(&root_stop),
-            max_steps: prep.max_steps,
-            interactive: root_engine_interactive,
-            console_out,
-            all_output: Vec::new(),
-            poll_io: poll_io_fn.as_ref().map(|poll| {
-                let poll = Arc::clone(poll);
-                Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
-            }),
-            device_poll: Some({
-                let poll = Arc::clone(&device_poll_fn);
-                Box::new(move || poll())
-            }),
-            device_next_event: Some({
-                let next = Arc::clone(&device_next_fn);
-                Box::new(move || next())
-            }),
-            timeline: timeline.clone(),
-            last_stats: None,
-        };
+            units,
+        )?;
         built.free_running.push((root_scope, root_spec));
     }
 
-    // Active child domains: extract CPUs, build per-domain platforms/scopes.
+    // Active child domains: extract CPUs, build per-domain scopes and power
+    // lifecycles through the shared control builder.
     let mut child_scopes = Vec::new();
     let mut child_uarts = Vec::new();
     let mut child_clints = Vec::new();
@@ -719,7 +775,7 @@ pub(super) fn attach_boot(
                 aux_uart.clone().unwrap_or_else(|| Arc::clone(&root_uart))
             }
         } else {
-            crate::boot::find_console(child_domain, None)
+            discover_console(child_domain, &declared_unit_ids(expanded, child_path))
                 .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
         };
         let child_providers = if is_shared {
@@ -745,6 +801,10 @@ pub(super) fn attach_boot(
             .platform
             .power_state(child_path)
             .unwrap_or(rhetsim_kit::DomainPowerState::On);
+        // Snapshot the lifecycle inputs while `child_domain` is borrowed.
+        let host_memories: Vec<Arc<dyn HostMemory>> =
+            child_domain.host_memory.values().cloned().collect();
+        let reset_units = reset_units_of(child_domain);
         let child_ids = cpu_unit_ids(expanded, child_path);
         remove_unit_from_built(built, &child_ids);
         let mut child_cpus = take_cpus(built, child_path, &child_ids)?;
@@ -843,7 +903,7 @@ pub(super) fn attach_boot(
                 false,
             )
         } else {
-            rhetsim_control::free_running_platform(
+            free_running_platform(
                 child_cpus.len(),
                 child_providers,
                 Some(Arc::clone(&child_uart)),
@@ -853,15 +913,10 @@ pub(super) fn attach_boot(
             .as_ref()
             .map(|binding| binding.hart_base as usize)
             .unwrap_or(0);
-        let child_harts: Vec<Box<dyn rhetsim_core::backend::mttcg::MttcgHart>> =
-            std::mem::take(&mut child_cpus)
-                .into_iter()
-                .enumerate()
-                .map(|(hart, cpu)| {
-                    Box::new(cpu)
-                        .into_mttcg_hart_boxed(hart + hart_base, Arc::clone(&child_platform))
-                })
-                .collect();
+        let units: Vec<Box<dyn Unit>> = child_cpus
+            .into_iter()
+            .map(|cpu| Box::new(cpu) as Box<dyn Unit>)
+            .collect();
         let child_console_out: Option<Box<dyn IoWrite + Send>> = if shared_primary {
             if prep.root_engine_interactive {
                 None
@@ -881,59 +936,57 @@ pub(super) fn attach_boot(
                 Arc::clone(&prep.console.root_sink),
             )))
         };
-        let child_spec = FreeRunningScope {
-            harts: child_harts,
-            platform: child_platform,
-            config: child_config,
-            mode: MttcgMode::Safe,
-            tuning: MttcgTuning {
-                timebase_hz: TIMEBASE_HZ,
-                idle_slice_ticks: IDLE_SLICE_TICKS,
-                idle_batch_jump: IDLE_BATCH_JUMP,
-                idle_horizon_ticks: IDLE_HORIZON_TICKS,
-                idle_batch_rounds: IDLE_BATCH_ROUNDS,
-                init_marker: if is_shared {
-                    INIT_OK_MARKER.to_vec()
+        let child_spec = build_free_running_scope(
+            FreeRunningSpec {
+                platform: child_platform,
+                config: child_config,
+                mode: MttcgMode::Safe,
+                tuning: boot_tuning(is_shared, is_shared && prep.early_stop_on_init),
+                stop: Arc::clone(&root_stop),
+                max_steps: u64::MAX,
+                // Children always drain their UART into their sink/buffers, even
+                // when the root console runs interactively on the terminal.
+                interactive: false,
+                console_out: child_console_out,
+                poll_io: if shared_primary {
+                    poll_io_fn.as_ref().map(|poll| {
+                        let poll = Arc::clone(poll);
+                        Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
+                    })
                 } else {
-                    Vec::new()
+                    None
                 },
-                early_stop_on_init: is_shared && prep.early_stop_on_init,
+                device_poll: if shared_primary {
+                    Some({
+                        let poll = Arc::clone(&device_poll_fn);
+                        Box::new(move || poll())
+                    })
+                } else {
+                    None
+                },
+                device_next_event: if shared_primary {
+                    Some({
+                        let next = Arc::clone(&device_next_fn);
+                        Box::new(move || next())
+                    })
+                } else {
+                    None
+                },
+                timeline: timeline.clone(),
+                hart_base,
             },
-            stop: Arc::clone(&root_stop),
-            max_steps: u64::MAX,
-            // Children always drain their UART into their sink/buffers, even
-            // when the root console runs interactively on the terminal.
-            interactive: false,
-            console_out: child_console_out,
-            all_output: Vec::new(),
-            poll_io: if shared_primary {
-                poll_io_fn.as_ref().map(|poll| {
-                    let poll = Arc::clone(poll);
-                    Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
-                })
-            } else {
-                None
-            },
-            device_poll: if shared_primary {
-                Some({
-                    let poll = Arc::clone(&device_poll_fn);
-                    Box::new(move || poll())
-                })
-            } else {
-                None
-            },
-            device_next_event: if shared_primary {
-                Some({
-                    let next = Arc::clone(&device_next_fn);
-                    Box::new(move || next())
-                })
-            } else {
-                None
-            },
-            timeline: timeline.clone(),
-            last_stats: None,
-        };
+            units,
+        )?;
         built.free_running.push((child_scope, child_spec));
+
+        // Power lifecycle: cold boots re-prepare the boot context from disk
+        // (reboot asset reload); power-off discards device/memory/hart state.
+        let lifecycle = build_domain_lifecycle(
+            reset_units,
+            host_memories,
+            child_boot_provider(prep, child_path),
+        );
+        built.free_running_lifecycles.insert(child_scope, lifecycle);
         child_scopes.push(child_scope);
         child_uarts.push(child_uart);
     }
