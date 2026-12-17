@@ -9,6 +9,7 @@
 use crate::power::{DomainPowerState, PowerAction};
 use crate::registry::DomainPath;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::qos::{QosCompletion, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::unit::UnitId;
 use serde::{Deserialize, Serialize};
@@ -470,6 +471,17 @@ pub trait Boundary: Send {
     /// Function-level reset (PCIe FLR), not a domain or device reset.
     fn reset_function(&mut self, _side: BoundarySideId) -> OmniResult<()> {
         Err(OmniError::NotSupported("boundary function reset"))
+    }
+
+    /// Declared QoS timing profile, when this boundary enforces one.
+    fn qos_profile(&self) -> Option<QosProfile> {
+        None
+    }
+
+    /// Plan deterministic request completions against this boundary's QoS
+    /// contract/test double.
+    fn qos_plan(&self, _requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+        Err(OmniError::NotSupported("boundary QoS"))
     }
 
     /// Security world presented on a side.

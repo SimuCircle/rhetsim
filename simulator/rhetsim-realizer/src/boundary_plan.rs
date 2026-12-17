@@ -271,12 +271,8 @@ impl BoundarySet {
                         [side_a, side_b],
                         routes,
                     );
-                    if desc
-                        .fabric
-                        .as_ref()
-                        .is_some_and(|fabric| fabric.qos.is_some())
-                    {
-                        boundary = boundary.with_qos();
+                    if let Some(qos) = desc.fabric.as_ref().and_then(|fabric| fabric.qos.as_ref()) {
+                        boundary = boundary.with_qos(qos.qos_profile());
                     }
                     set.runtimes.push(Box::new(boundary));
                 }

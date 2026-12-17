@@ -2,14 +2,19 @@
 
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
+use rhetsim_core::qos::{QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
-use rhetsim_kit::ExecutionBinding;
+use rhetsim_kit::{BoundaryCapabilities, ComponentCatalog, ExecutionBinding};
 use rhetsim_manifest::{
-    BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
-    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FabricPortDesc,
-    FabricRouteDesc, IrqDomainDesc, IrqRouteDesc, SecurityDomainDesc, StreamDesc,
-    TranslationDomainDesc, TranslationMapDesc, Validator, EXPANDED_SCHEMA_VERSION,
+    load_document_from_str, BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc,
+    BoundarySideId, BoundarySync, BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit,
+    FabricPortDesc, FabricQosDesc, FabricRouteDesc, IrqDomainDesc, IrqRouteDesc, QosArbitration,
+    SecurityDomainDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc, Validator,
+    EXPANDED_SCHEMA_VERSION,
 };
+use rhetsim_realizer::Realizer;
+use std::path::Path;
+use std::sync::Arc;
 
 fn unit(id: &str, kind: &str) -> ExpandedUnit {
     ExpandedUnit {
@@ -110,6 +115,140 @@ fn fabric_port_routes_validate() {
         qos: None,
     });
     assert_eq!(errors(&expanded(vec![fabric])), "");
+}
+
+fn fabric_with_qos(qos: FabricQosDesc) -> BoundaryDesc {
+    let mut fabric = boundary("noc0", BoundaryKind::FabricPort);
+    fabric.fabric = Some(FabricPortDesc {
+        routes: vec![FabricRouteDesc {
+            side: BoundarySideId::A,
+            base: 0x1000,
+            size: 0x1000,
+            target_base: 0,
+        }],
+        qos: Some(qos),
+    });
+    fabric
+}
+
+#[test]
+fn fabric_qos_profile_maps_and_validates() {
+    let qos = FabricQosDesc {
+        bandwidth_gbps: Some(8),
+        latency_ns: Some(120),
+        class: Some("best-effort".to_string()),
+        queue_depth: Some(4),
+        arbitration: Some(QosArbitration::StrictPriority),
+    };
+    assert_eq!(
+        qos.qos_profile(),
+        QosProfile::new(8, 120, 4, QosArbitration::StrictPriority)
+    );
+    let manifest = expanded(vec![fabric_with_qos(qos)]);
+    assert_eq!(errors(&manifest), "");
+
+    let zero_bandwidth = FabricQosDesc {
+        bandwidth_gbps: Some(0),
+        ..FabricQosDesc::default()
+    };
+    let report = errors(&expanded(vec![fabric_with_qos(zero_bandwidth)]));
+    assert!(
+        report.contains("bandwidth_gbps must be non-zero"),
+        "{report}"
+    );
+
+    let zero_queue = FabricQosDesc {
+        queue_depth: Some(0),
+        ..FabricQosDesc::default()
+    };
+    let report = errors(&expanded(vec![fabric_with_qos(zero_queue)]));
+    assert!(report.contains("queue_depth must be non-zero"), "{report}");
+
+    let empty_class = FabricQosDesc {
+        class: Some("  ".to_string()),
+        ..FabricQosDesc::default()
+    };
+    let report = errors(&expanded(vec![fabric_with_qos(empty_class)]));
+    assert!(report.contains("class must not be empty"), "{report}");
+}
+
+#[test]
+fn fabric_qos_manifest_fields_parse() {
+    let text = r#"
+schema_version = 2
+name = "fabric-qos"
+
+[[domains]]
+id = "root"
+
+[[domains]]
+id = "dev0"
+parent = "root"
+execution = "passive"
+
+[[boundaries]]
+id = "noc0"
+kind = "fabric_port"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "dev0"
+window_base = 0
+window_size = 0
+
+[boundaries.fabric]
+routes = [
+  { side = "a", base = 0x1000, size = 0x1000, target_base = 0 },
+]
+
+[boundaries.fabric.qos]
+bandwidth_gbps = 8
+latency_ns = 120
+class = "best-effort"
+queue_depth = 4
+arbitration = "strict_priority"
+"#;
+    let loaded = load_document_from_str(text).expect("load fabric qos manifest");
+    let manifest = loaded.document.to_expanded().expect("expand");
+    let qos = manifest.boundaries[0]
+        .fabric
+        .as_ref()
+        .and_then(|fabric| fabric.qos.as_ref())
+        .expect("fabric qos");
+    assert_eq!(
+        qos.qos_profile(),
+        QosProfile::new(8, 120, 4, QosArbitration::StrictPriority)
+    );
+    assert_eq!(errors(&manifest), "");
+}
+
+#[test]
+fn fabric_qos_reaches_boundary_runtime_contract() {
+    let qos = FabricQosDesc {
+        bandwidth_gbps: Some(8),
+        latency_ns: Some(120),
+        queue_depth: Some(2),
+        arbitration: Some(QosArbitration::StrictPriority),
+        ..FabricQosDesc::default()
+    };
+    let manifest = expanded(vec![fabric_with_qos(qos)]);
+    let platform = Realizer::with_catalog(Arc::new(ComponentCatalog::new()))
+        .realize_expanded(&manifest, Path::new(""))
+        .expect("realize fabric boundary");
+    let boundary = platform.boundary("noc0").expect("noc0 boundary");
+    assert!(boundary.capabilities().contains(BoundaryCapabilities::QOS));
+    assert_eq!(
+        boundary.qos_profile(),
+        Some(QosProfile::new(8, 120, 2, QosArbitration::StrictPriority))
+    );
+    let completions = boundary
+        .qos_plan(&[QosRequest::new(1, 64, 0)])
+        .expect("plan qos request");
+    assert_eq!(completions[0].ready_ns, 128);
 }
 
 #[test]

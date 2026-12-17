@@ -8,6 +8,7 @@ use crate::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, UnitDesc};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::qos::{QosArbitration, QosProfile};
 use rhetsim_core::security::MemSecurity;
 pub use rhetsim_core::slot::SlotSpec;
 use rhetsim_kit::registry::DomainPath;
@@ -669,19 +670,42 @@ pub struct FabricRouteDesc {
     pub target_base: u64,
 }
 
-/// Fabric QoS declaration (metadata only in v1).
+/// Fabric QoS declaration.
+///
+/// Converted to the foundation [`QosProfile`] and attached to the runtime
+/// `FabricPortBoundary` deterministic accounting test double (A3). Only
+/// `FabricPortDesc` consumes it; `ChipletDesc.qos` remains a declaration until
+/// the chiplet data plane exists.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FabricQosDesc {
-    /// Declared aggregate bandwidth.
+    /// Declared aggregate bandwidth in GB/s (`0` means unconstrained).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bandwidth_gbps: Option<u64>,
-    /// Declared latency.
+    /// Declared fixed latency in nanoseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ns: Option<u64>,
-    /// Declared traffic class.
+    /// Declared traffic class label (declarative; carried in manifests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+    /// Maximum waiting requests behind the active transfer (`0` = unbounded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_depth: Option<u32>,
+    /// Arbitration policy for concurrently queued requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arbitration: Option<QosArbitration>,
+}
+
+impl FabricQosDesc {
+    /// Convert the manifest declaration into the foundation QoS timing profile.
+    pub fn qos_profile(&self) -> QosProfile {
+        QosProfile {
+            bandwidth_gbps: self.bandwidth_gbps.unwrap_or(0),
+            latency_ns: self.latency_ns.unwrap_or(0),
+            queue_depth: self.queue_depth.unwrap_or(0),
+            arbitration: self.arbitration.unwrap_or_default(),
+        }
+    }
 }
 
 /// Fabric/NoC port declaration.

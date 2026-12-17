@@ -1280,11 +1280,29 @@ impl Validator {
                         ));
                     }
                 }
-                if fabric.qos.is_some() {
-                    report.warnings.push(format!(
-                        "boundary '{}': fabric QoS is a declaration only in A5",
-                        boundary.id
-                    ));
+                if let Some(qos) = &fabric.qos {
+                    if qos.bandwidth_gbps == Some(0) {
+                        report.errors.push(format!(
+                            "boundary '{}': fabric QoS bandwidth_gbps must be non-zero",
+                            boundary.id
+                        ));
+                    }
+                    if qos.queue_depth == Some(0) {
+                        report.errors.push(format!(
+                            "boundary '{}': fabric QoS queue_depth must be non-zero",
+                            boundary.id
+                        ));
+                    }
+                    if qos
+                        .class
+                        .as_deref()
+                        .is_some_and(|class| class.trim().is_empty())
+                    {
+                        report.errors.push(format!(
+                            "boundary '{}': fabric QoS class must not be empty",
+                            boundary.id
+                        ));
+                    }
                 }
             }
             BoundaryKind::TranslationDomain => {

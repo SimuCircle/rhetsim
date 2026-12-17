@@ -1,15 +1,18 @@
 //! Cross-cutting boundary kinds (A5).
 //!
 //! These runtimes are deliberately small test doubles for the hardware models
-//! that follow later: a Fabric port keeps a route table, a TranslationDomain
-//! wraps the core `Iommu`, an IrqDomain wraps `IrqRemapTable`, a
-//! SecurityDomain checks side worlds, and a PcieFunction routes function-level
-//! reset. None of them models SMMU command queues, ITS/LPI/vGIC, NoC
-//! arbitration or TrustZone world switching.
+//! that follow later: a Fabric port keeps a route table plus an optional
+//! deterministic QoS accounting test double (latency/bandwidth/queue and
+//! FIFO/strict-priority scheduling), a TranslationDomain wraps the core
+//! `Iommu`, an IrqDomain wraps `IrqRemapTable`, a SecurityDomain checks side
+//! worlds, and a PcieFunction routes function-level reset. None of them
+//! models SMMU command queues, ITS/LPI/vGIC, a cycle-accurate NoC or
+//! TrustZone world switching.
 
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
+use rhetsim_core::qos::{DeterministicQos, QosCompletion, QosModel, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
@@ -58,13 +61,15 @@ pub struct FabricRoute {
     pub target_base: u64,
 }
 
-/// Fabric port: a window route table (no arbitration or QoS enforcement).
+/// Fabric port: a window route table plus optional deterministic QoS
+/// accounting test double.
 pub struct FabricPortBoundary {
     id: BoundaryId,
     sides: [BoundarySide; 2],
     state: BoundaryState,
     routes: Vec<FabricRoute>,
     capabilities: BoundaryCapabilities,
+    qos: Option<Box<dyn QosModel>>,
 }
 
 impl FabricPortBoundary {
@@ -76,13 +81,28 @@ impl FabricPortBoundary {
             state: BoundaryState::Created,
             routes,
             capabilities: BoundaryKind::FabricPort.capabilities(),
+            qos: None,
         }
     }
 
-    /// Mark the QoS declaration as present (metadata only).
-    pub fn with_qos(mut self) -> Self {
+    /// Attach a deterministic QoS accounting test double from `profile`.
+    pub fn with_qos(mut self, profile: QosProfile) -> Self {
         self.capabilities |= BoundaryCapabilities::QOS;
+        self.qos = Some(Box::new(DeterministicQos::new(profile)));
         self
+    }
+
+    /// Attached QoS model, when declared.
+    pub fn qos_model(&self) -> Option<&dyn QosModel> {
+        self.qos.as_deref()
+    }
+
+    /// Plan deterministic request completions against the attached QoS model.
+    pub fn plan_qos(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+        match &self.qos {
+            Some(qos) => qos.plan(requests),
+            None => Err(OmniError::NotSupported("fabric QoS is not declared")),
+        }
     }
 
     /// Route covering `addr` on `side`, if any.
@@ -124,6 +144,14 @@ impl Boundary for FabricPortBoundary {
 
     fn reset(&mut self) -> OmniResult<()> {
         Ok(())
+    }
+
+    fn qos_profile(&self) -> Option<QosProfile> {
+        self.qos.as_ref().map(|qos| *qos.profile())
+    }
+
+    fn qos_plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+        self.plan_qos(requests)
     }
 }
 
@@ -729,6 +757,7 @@ mod tests {
     use crate::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
     use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
     use rhetsim_core::irq::IrqSink;
+    use rhetsim_core::qos::{QosArbitration, QosProfile, QosRequest};
     use rhetsim_kit::{BoundaryProbe, DomainPath};
     use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -788,6 +817,44 @@ mod tests {
         assert!(pcie.contains(BoundaryCapabilities::DECLARATIVE_PATH));
         assert!(!pcie.contains(BoundaryCapabilities::ADDRESS_WINDOW));
         assert!(!pcie.contains(BoundaryCapabilities::DMA_PORT));
+    }
+
+    #[test]
+    fn fabric_port_qos_plans_latency_bandwidth_and_priority() {
+        let profile = QosProfile::new(8, 120, 2, QosArbitration::StrictPriority);
+        let boundary = FabricPortBoundary::new(
+            BoundaryId::new("noc0"),
+            sides(),
+            vec![FabricRoute {
+                side: BoundarySideId::A,
+                base: 0x1000,
+                size: 0x1000,
+                target_base: 0x8000,
+            }],
+        )
+        .with_qos(profile);
+        assert!(boundary.capabilities().contains(BoundaryCapabilities::QOS));
+        assert_eq!(boundary.qos_profile(), Some(profile));
+        assert!(boundary.qos_model().is_some());
+        let completions = boundary
+            .qos_plan(&[
+                QosRequest::new(1, 64, 0),
+                QosRequest::new(2, 64, 1),
+                QosRequest::new(3, 64, 2).priority(5),
+            ])
+            .expect("qos plan");
+        let ids: Vec<u64> = completions.iter().map(|completion| completion.id).collect();
+        assert_eq!(ids, vec![1, 3, 2]);
+        assert_eq!(completions[0].ready_ns, 128);
+        assert_eq!(completions[1].start_ns, 128);
+        assert_eq!(completions[1].ready_ns, 256);
+        assert_eq!(completions[2].start_ns, 256);
+        assert_eq!(completions[2].ready_ns, 384);
+
+        let plain = FabricPortBoundary::new(BoundaryId::new("noc1"), sides(), Vec::new());
+        assert!(!plain.capabilities().contains(BoundaryCapabilities::QOS));
+        assert!(plain.qos_profile().is_none());
+        assert!(plain.qos_plan(&[]).is_err());
     }
 
     #[test]

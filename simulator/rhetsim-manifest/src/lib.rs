@@ -35,6 +35,7 @@ pub use manifest::{
     Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
 pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopDesc};
+pub use rhetsim_core::qos::QosArbitration;
 pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
 pub use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,

@@ -189,7 +189,7 @@ Boundary 的 capability 是可选集合；没有某 capability 的 Boundary MUST
 | **SharedState** | 共享寄存器/队列/内存；Boundary 唯一拥有；view 只做协议访问 |
 | **PowerControl** | 目标 PowerDomain 的 on/off/suspend/resume/reset/wake 请求 |
 | **Sync** | `Synchronous` / `Event` / `Handshake`；协调器据此排序 |
-| **Qos** | 带宽/延迟/队列/仲裁；用于 analytical/timing fidelity |
+| **Qos** | 带宽/延迟/队列/仲裁；用于 analytical/timing fidelity；契约与 test double 见 `docs/design/timing-qos.md`（A3），`FabricQosDesc` 当前落在 `FabricPortBoundary` |
 | **Security** | secure/non-secure 视图；v1 预留，不要求 |
 
 ### 5.4 共享状态
@@ -278,7 +278,7 @@ Platform MUST：
 - PowerDomain 更细粒度；
 - 新 ExecutionScope 模式（实时/安全）；
 - 新 Component category/role/model；
-- QoS/timing fidelity。
+- QoS/timing fidelity（A3 已定义 foundation `QosModel`/test double 与 `FabricQosDesc` 落点，周期精确模型后续接入）。
 
 **不在 v1：**
 

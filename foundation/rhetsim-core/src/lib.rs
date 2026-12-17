@@ -25,6 +25,7 @@ pub mod network;
 pub mod observability;
 pub mod pio;
 pub mod profile;
+pub mod qos;
 pub mod registry;
 pub mod security;
 pub mod service;
@@ -62,6 +63,9 @@ pub mod prelude {
     pub use crate::pio::{IoPortDevice, PioBus, PioHost, PioHostHandle, PioPowerAction};
     pub use crate::profile::{
         CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook,
+    };
+    pub use crate::qos::{
+        DeterministicQos, QosArbitration, QosCompletion, QosModel, QosProfile, QosRequest,
     };
     pub use crate::registry::UnitRegistry;
     pub use crate::service::SharedServices;
