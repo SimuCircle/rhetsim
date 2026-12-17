@@ -19,6 +19,7 @@ fn build_kpu(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let initiator = config.initiator_id.unwrap_or(2);
     let mut kpu = Kpu::new(ctx.id.as_str(), base);
     kpu.set_initiator(initiator);
+    kpu.set_trace(ctx.trace("rhetsim-accel-kpu"));
     Ok(Box::new(kpu))
 }
 

@@ -6,9 +6,12 @@
 //! multi-instance behavior) live in the conformance harness in the simulator
 //! layer because they require the Realizer.
 
-use crate::class::{ComponentClass, ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence};
+use crate::class::{
+    ComponentClass, ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence, ModelTolerance,
+};
 use crate::rhetsim_core::backend::timing::FidelityLevel;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// One case result.
@@ -387,6 +390,10 @@ pub fn check_models(class: &ComponentClass) -> Result<(), String> {
             ));
         }
         check_model_evidence(model).map_err(|error| format!("model '{}': {error}", model.name))?;
+        for tolerance in &model.tolerances {
+            check_model_tolerance(class, model, tolerance)
+                .map_err(|error| format!("model '{}': {error}", model.name))?;
+        }
         levels.push(model.fidelity);
     }
     if !class.models.is_empty() {
@@ -408,6 +415,347 @@ pub fn check_models(class: &ComponentClass) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn declared_metric<'a>(
+    model: &'a ModelDesc,
+    name: &str,
+) -> Option<&'a crate::rhetsim_core::metrics::MetricDesc> {
+    model.metrics.iter().find(|desc| desc.name == name)
+}
+
+fn check_model_tolerance(
+    class: &ComponentClass,
+    model: &ModelDesc,
+    tolerance: &ModelTolerance,
+) -> Result<(), String> {
+    let metric_name = tolerance.metric.trim();
+    if metric_name.is_empty() {
+        return Err("tolerance metric is empty".to_string());
+    }
+    let reference_name = tolerance.reference.trim();
+    if reference_name.is_empty() {
+        return Err(format!(
+            "tolerance for metric '{metric_name}' has an empty reference model"
+        ));
+    }
+    if reference_name == model.name {
+        return Err(format!(
+            "tolerance for metric '{metric_name}' references itself ('{reference_name}')"
+        ));
+    }
+    let Some(model_metric) = declared_metric(model, metric_name) else {
+        return Err(format!(
+            "tolerance metric '{metric_name}' is not declared by model '{}'",
+            model.name
+        ));
+    };
+    if model_metric.invariant {
+        return Err(format!(
+            "tolerance metric '{metric_name}' is invariant; invariant metrics are compared exactly"
+        ));
+    }
+    let Some(reference) = class
+        .models
+        .iter()
+        .find(|candidate| candidate.name == reference_name)
+    else {
+        return Err(format!(
+            "tolerance for metric '{metric_name}' references unknown model '{reference_name}'"
+        ));
+    };
+    let Some(reference_metric) = declared_metric(reference, metric_name) else {
+        return Err(format!(
+            "reference model '{reference_name}' does not declare tolerance metric '{metric_name}'"
+        ));
+    };
+    if reference_metric.invariant {
+        return Err(format!(
+            "reference model '{reference_name}' declares tolerance metric '{metric_name}' as invariant"
+        ));
+    }
+    if model_metric.unit != reference_metric.unit || model_metric.kind != reference_metric.kind {
+        return Err(format!(
+            "tolerance metric '{metric_name}' has a different definition on '{}' and '{reference_name}'",
+            model.name
+        ));
+    }
+    Ok(())
+}
+
+/// One normalized external event used for functional/performance cross-model
+/// comparison (MMIO access, effective IRQ transition or DMA completion).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CanonicalEvent {
+    /// Event category.
+    pub kind: CanonicalEventKind,
+    /// Unit/component target that produced the event.
+    pub target: String,
+    /// Normalized payload (address/value/irq/completion detail).
+    pub detail: String,
+}
+
+/// Canonical event category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanonicalEventKind {
+    /// MMIO read or write.
+    Mmio,
+    /// Effective IRQ level transition.
+    Irq,
+    /// DMA/completion event.
+    Dma,
+}
+
+impl CanonicalEventKind {
+    /// Stable category name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mmio => "mmio",
+            Self::Irq => "irq",
+            Self::Dma => "dma",
+        }
+    }
+}
+
+impl CanonicalEvent {
+    /// Create an MMIO canonical event.
+    pub fn mmio(target: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind: CanonicalEventKind::Mmio,
+            target: target.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// Create an IRQ canonical event.
+    pub fn irq(target: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind: CanonicalEventKind::Irq,
+            target: target.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// Create a DMA completion canonical event.
+    pub fn dma(target: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            kind: CanonicalEventKind::Dma,
+            target: target.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// Stable line representation used in diffs and reports.
+    pub fn line(&self) -> String {
+        format!("{}|{}|{}", self.kind.name(), self.target, self.detail)
+    }
+}
+
+/// Comparison rule that produced a cross-model finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossModelRule {
+    /// Canonical MMIO/IRQ/DMA event sequence mismatch.
+    CanonicalEvent,
+    /// Invariant metric mismatch.
+    InvariantMetric,
+    /// Non-invariant metric outside its declared tolerance envelope.
+    MetricTolerance,
+}
+
+impl CrossModelRule {
+    /// Stable checker rule name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CanonicalEvent => "cross_model_canonical_event",
+            Self::InvariantMetric => "cross_model_invariant_metric",
+            Self::MetricTolerance => "cross_model_tolerance",
+        }
+    }
+}
+
+/// One cross-model validation failure.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CrossModelFinding {
+    /// Rule that failed.
+    pub rule: CrossModelRule,
+    /// Human-readable detail including model names and values.
+    pub detail: String,
+}
+
+/// Observable model result fed into cross-model validation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CrossModelObservation {
+    /// Model name.
+    pub model: String,
+    /// Whether the model preserves the external IO contract.
+    pub io_contract: bool,
+    /// Whether the model preserves invariant metrics.
+    pub preserves_invariant_metrics: bool,
+    /// Canonical MMIO/IRQ/DMA event sequence.
+    pub canonical_events: Vec<CanonicalEvent>,
+    /// Invariant metric values by contract name.
+    pub invariant_metrics: BTreeMap<String, u64>,
+    /// All sampled metric values by contract name.
+    pub metrics: BTreeMap<String, u64>,
+    /// Declarative deviation envelopes.
+    pub tolerances: Vec<ModelTolerance>,
+}
+
+/// Compare two canonical event sequences exactly, reporting the first
+/// divergence.
+pub fn compare_canonical_events(
+    expected: &[CanonicalEvent],
+    actual: &[CanonicalEvent],
+) -> Result<(), String> {
+    let common = expected.len().min(actual.len());
+    for index in 0..common {
+        if expected[index] != actual[index] {
+            return Err(format!(
+                "first divergence at canonical event #{index}: expected {} actual {}",
+                expected[index].line(),
+                actual[index].line()
+            ));
+        }
+    }
+    if expected.len() != actual.len() {
+        return Err(format!(
+            "canonical event count mismatch: expected {}, actual {} (first extra: {})",
+            expected.len(),
+            actual.len(),
+            if actual.len() > common {
+                actual[common].line()
+            } else {
+                expected[common].line()
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `actual` lies inside `tolerance`'s envelope around `reference`.
+///
+/// `allowed = absolute + ceil(reference * relative_pct / 100)`.
+pub fn tolerance_allows(reference: u64, actual: u64, tolerance: &ModelTolerance) -> bool {
+    let diff = u128::from(actual.abs_diff(reference));
+    let relative = (u128::from(reference) * u128::from(tolerance.relative_pct)).div_ceil(100);
+    diff <= u128::from(tolerance.absolute) + relative
+}
+
+/// Validate a set of model observations according to the A2 contract:
+///
+/// - models claiming `io_contract` must match the first `io_contract` model's
+///   canonical MMIO/IRQ/DMA event sequence exactly;
+/// - models claiming `preserves_invariant_metrics` must match the first such
+///   model's invariant metrics exactly;
+/// - declared tolerances bound non-invariant metrics against their named
+///   reference model using [`tolerance_allows`].
+pub fn compare_cross_model_observations(
+    observations: &[CrossModelObservation],
+) -> Vec<CrossModelFinding> {
+    let mut findings = Vec::new();
+    if let Some(baseline_index) = observations.iter().position(|obs| obs.io_contract) {
+        let baseline = &observations[baseline_index];
+        for (index, obs) in observations.iter().enumerate() {
+            if index == baseline_index || !obs.io_contract {
+                continue;
+            }
+            if let Err(error) =
+                compare_canonical_events(&baseline.canonical_events, &obs.canonical_events)
+            {
+                findings.push(CrossModelFinding {
+                    rule: CrossModelRule::CanonicalEvent,
+                    detail: format!("{} vs {}: {error}", baseline.model, obs.model),
+                });
+            }
+        }
+    }
+    if let Some(baseline_index) = observations
+        .iter()
+        .position(|obs| obs.preserves_invariant_metrics)
+    {
+        let baseline = &observations[baseline_index];
+        for (index, obs) in observations.iter().enumerate() {
+            if index == baseline_index || !obs.preserves_invariant_metrics {
+                continue;
+            }
+            for (name, value) in &baseline.invariant_metrics {
+                match obs.invariant_metrics.get(name) {
+                    Some(observed) if observed == value => {}
+                    Some(observed) => findings.push(CrossModelFinding {
+                        rule: CrossModelRule::InvariantMetric,
+                        detail: format!(
+                            "invariant metric '{name}' differs: {}={value} {}={observed}",
+                            baseline.model, obs.model
+                        ),
+                    }),
+                    None => findings.push(CrossModelFinding {
+                        rule: CrossModelRule::InvariantMetric,
+                        detail: format!(
+                            "{}: invariant metric '{name}' is missing (present at {})",
+                            obs.model, baseline.model
+                        ),
+                    }),
+                }
+            }
+        }
+    }
+    for obs in observations {
+        for tolerance in &obs.tolerances {
+            let Some(reference) = observations
+                .iter()
+                .find(|candidate| candidate.model == tolerance.reference)
+            else {
+                findings.push(CrossModelFinding {
+                    rule: CrossModelRule::MetricTolerance,
+                    detail: format!(
+                        "{}: tolerance metric '{}' references unknown model '{}'",
+                        obs.model, tolerance.metric, tolerance.reference
+                    ),
+                });
+                continue;
+            };
+            let Some(actual) = obs.metrics.get(&tolerance.metric).copied() else {
+                findings.push(CrossModelFinding {
+                    rule: CrossModelRule::MetricTolerance,
+                    detail: format!(
+                        "{}: tolerance metric '{}' is missing",
+                        obs.model, tolerance.metric
+                    ),
+                });
+                continue;
+            };
+            let Some(reference_value) = reference.metrics.get(&tolerance.metric).copied() else {
+                findings.push(CrossModelFinding {
+                    rule: CrossModelRule::MetricTolerance,
+                    detail: format!(
+                        "{}: reference model has no metric '{}'",
+                        reference.model, tolerance.metric
+                    ),
+                });
+                continue;
+            };
+            if !tolerance_allows(reference_value, actual, tolerance) {
+                let diff = actual.abs_diff(reference_value);
+                findings.push(CrossModelFinding {
+                    rule: CrossModelRule::MetricTolerance,
+                    detail: format!(
+                        "{}: metric '{}'={} vs {}={} deviates by {} (allowed relative {}%, absolute {})",
+                        obs.model,
+                        tolerance.metric,
+                        actual,
+                        reference.model,
+                        reference_value,
+                        diff,
+                        tolerance.relative_pct,
+                        tolerance.absolute
+                    ),
+                });
+            }
+        }
+    }
+    findings
 }
 
 pub fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String> {
@@ -675,5 +1023,186 @@ mod tests {
             &[FidelityLevel::Functional, FidelityLevel::Loose],
         );
         assert!(check_models(&good).is_ok());
+    }
+
+    #[test]
+    fn tolerance_rejects_missing_non_invariant_metric_and_self_reference() {
+        let timed_a = timed_model(FidelityLevel::Loose, analytical());
+        let mut timed_b = timed_model(FidelityLevel::Approximate, analytical());
+        timed_b.name = "approx".to_string();
+        timed_b.tolerances = vec![ModelTolerance::new("jobs", "timed", 10, 0)];
+        let class = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                timed_a.clone(),
+                timed_b,
+            ],
+            &[
+                FidelityLevel::Functional,
+                FidelityLevel::Loose,
+                FidelityLevel::Approximate,
+            ],
+        );
+        let error = check_models(&class).expect_err("invariant tolerance must fail");
+        assert!(error.contains("is invariant"), "{error}");
+
+        let mut bad = timed_a;
+        bad.tolerances = vec![ModelTolerance::new("jobs", "timed", 10, 0)];
+        let class = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                bad,
+            ],
+            &[FidelityLevel::Functional, FidelityLevel::Loose],
+        );
+        let error = check_models(&class).expect_err("self tolerance must fail");
+        assert!(error.contains("references itself"), "{error}");
+    }
+
+    #[test]
+    fn tolerance_validation_accepts_non_invariant_metric_reference() {
+        const DURATION: &[MetricDesc] = &[MetricDesc {
+            name: "duration_ns",
+            unit: MetricUnit::Nanoseconds,
+            kind: MetricKind::Gauge,
+            invariant: false,
+            description: "duration",
+        }];
+        let reference = timed_model(FidelityLevel::Loose, analytical())
+            .metrics(DURATION)
+            .tolerance(ModelTolerance::new("duration_ns", "functional", 0, 0));
+        let mut reference = reference;
+        reference.name = "loose".to_string();
+        let functional = ModelDesc::new("functional", FidelityLevel::Functional).metrics(DURATION);
+        let mut candidate = timed_model(FidelityLevel::Approximate, analytical())
+            .metrics(DURATION)
+            .tolerance(ModelTolerance::new("duration_ns", "loose", 100, 0));
+        candidate.name = "approx".to_string();
+        let class = class_with(
+            vec![functional, reference, candidate],
+            &[
+                FidelityLevel::Functional,
+                FidelityLevel::Loose,
+                FidelityLevel::Approximate,
+            ],
+        );
+        assert!(check_models(&class).is_ok());
+
+        let mut bad_ref = timed_model(FidelityLevel::Approximate, analytical())
+            .metrics(DURATION)
+            .tolerance(ModelTolerance::new("duration_ns", "missing", 100, 0));
+        bad_ref.name = "approx".to_string();
+        let functional = ModelDesc::new("functional", FidelityLevel::Functional).metrics(DURATION);
+        let mut loose = timed_model(FidelityLevel::Loose, analytical()).metrics(DURATION);
+        loose.name = "loose".to_string();
+        let class = class_with(
+            vec![functional, loose, bad_ref],
+            &[
+                FidelityLevel::Functional,
+                FidelityLevel::Loose,
+                FidelityLevel::Approximate,
+            ],
+        );
+        let error = check_models(&class).expect_err("unknown reference must fail");
+        assert!(error.contains("unknown model 'missing'"), "{error}");
+    }
+
+    #[test]
+    fn canonical_event_comparison_reports_first_divergence_and_length() {
+        let expected = vec![
+            CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1"),
+            CanonicalEvent::irq("irq1", "raise"),
+            CanonicalEvent::dma("dev", "complete job=1"),
+        ];
+        let actual = vec![
+            CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1"),
+            CanonicalEvent::irq("irq1", "raise"),
+            CanonicalEvent::dma("dev", "complete job=2"),
+        ];
+        let error = compare_canonical_events(&expected, &actual).expect_err("mismatch");
+        assert!(error.contains("canonical event #2"), "{error}");
+        assert!(error.contains("complete job=1"), "{error}");
+
+        let short = vec![expected[0].clone()];
+        let error = compare_canonical_events(&expected, &short).expect_err("length mismatch");
+        assert!(error.contains("count mismatch"), "{error}");
+        assert!(error.contains("first extra: irq|irq1|raise"), "{error}");
+    }
+
+    #[test]
+    fn tolerance_envelope_uses_absolute_plus_relative_bound() {
+        let exact_equal = ModelTolerance::new("duration_ns", "loose", 0, 0);
+        assert!(tolerance_allows(100, 100, &exact_equal));
+        assert!(!tolerance_allows(100, 101, &exact_equal));
+
+        let relative_only = ModelTolerance::new("duration_ns", "loose", 100, 0);
+        assert!(tolerance_allows(100, 200, &relative_only));
+        assert!(!tolerance_allows(100, 201, &relative_only));
+
+        let mixed = ModelTolerance::new("duration_ns", "loose", 10, 3);
+        assert!(tolerance_allows(100, 113, &mixed));
+        assert!(!tolerance_allows(100, 114, &mixed));
+        // ceil(101 * 10 / 100) = 11, + 3 = 14
+        assert!(tolerance_allows(101, 115, &mixed));
+        assert!(!tolerance_allows(101, 116, &mixed));
+    }
+
+    #[test]
+    fn cross_model_observations_consume_guarantees_and_tolerances() {
+        use std::collections::BTreeMap;
+        let event = CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1");
+        let base = CrossModelObservation {
+            model: "functional".to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events: vec![event.clone()],
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+            metrics: BTreeMap::from([("jobs".to_string(), 1), ("duration".to_string(), 0)]),
+            tolerances: Vec::new(),
+        };
+        let mut timed = CrossModelObservation {
+            model: "loose".to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events: vec![event.clone(), CanonicalEvent::dma("dev", "complete job=1")],
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 2)]),
+            metrics: BTreeMap::from([("jobs".to_string(), 2), ("duration".to_string(), 100)]),
+            tolerances: vec![ModelTolerance::new("duration", "functional", 100, 0)],
+        };
+        let findings = compare_cross_model_observations(&[base.clone(), timed.clone()]);
+        assert!(findings
+            .iter()
+            .any(|f| f.rule == CrossModelRule::CanonicalEvent));
+        assert!(findings
+            .iter()
+            .any(|f| f.rule == CrossModelRule::InvariantMetric));
+        assert!(findings
+            .iter()
+            .any(|f| f.rule == CrossModelRule::MetricTolerance));
+
+        timed.io_contract = false;
+        timed.preserves_invariant_metrics = false;
+        timed.tolerances = vec![ModelTolerance::new("duration", "loose", 100, 0)];
+        let mut timed2 = timed.clone();
+        timed2.metrics.insert("duration".to_string(), 150);
+        let findings = compare_cross_model_observations(&[base.clone(), timed, timed2]);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let mut timed = base.clone();
+        timed.model = "loose".to_string();
+        timed.metrics.insert("duration".to_string(), 100);
+        let mut approx = base;
+        approx.model = "approx".to_string();
+        approx.io_contract = false;
+        approx.preserves_invariant_metrics = false;
+        approx.metrics.insert("duration".to_string(), 201);
+        approx.tolerances = vec![ModelTolerance::new("duration", "loose", 100, 0)];
+        let findings = compare_cross_model_observations(&[timed, approx]);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].rule, CrossModelRule::MetricTolerance);
+        assert!(
+            findings[0].detail.contains("deviates by 101"),
+            "{findings:?}"
+        );
     }
 }

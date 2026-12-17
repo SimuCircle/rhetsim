@@ -9,7 +9,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
-    ModelGuarantees, ModelProvider, UnitFactory,
+    ModelGuarantees, ModelProvider, ModelTolerance, UnitFactory,
 };
 use std::sync::Arc;
 
@@ -34,6 +34,7 @@ fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniRes
         TimingKind::Loose,
     );
     ai2d.set_initiator(initiator);
+    ai2d.set_trace(ctx.trace("rhetsim-accel-ai2d"));
     Ok(Box::new(ai2d))
 }
 
@@ -60,6 +61,23 @@ pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
                 .guarantees(ModelGuarantees::EVENT_TIMED)
                 .metrics(AI2D_METRICS)
                 .evidence(evidence);
+            let model = match level {
+                FidelityLevel::Loose => model.tolerance(ModelTolerance::new(
+                    "last_duration_ns",
+                    "performance-analytical",
+                    0,
+                    0,
+                )),
+                FidelityLevel::Approximate | FidelityLevel::CycleAccurate => {
+                    model.tolerance(ModelTolerance::new(
+                        "last_duration_ns",
+                        "performance",
+                        100,
+                        0,
+                    ))
+                }
+                _ => model,
+            };
             let factory: UnitFactory =
                 Arc::new(move |ctx: &ComponentBuildCtx<'_>| build_ai2d_perf(ctx, level));
             (model, ComponentFactory::Unit(factory))

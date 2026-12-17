@@ -127,3 +127,61 @@ fn npu_conformance() {
         .run()
         .assert_ok();
 }
+
+#[test]
+fn npu_rejects_canonical_event_divergence() {
+    let report = Conformance::new(npu_class().expect("NPU class"))
+        .config(serde_json::json!({}))
+        .cross_model("bad_events", |level, platform| {
+            run_gemm(level, platform)?;
+            if level == FidelityLevel::Functional {
+                platform
+                    .mmio_read(REG_VERSION, MemAccessSize::U32)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .run();
+    let case = report
+        .cases
+        .iter()
+        .find(|case| case.name == "bad_events")
+        .expect("cross-model case");
+    assert!(!case.ok);
+    assert!(
+        case.detail.contains("cross_model_canonical_event"),
+        "{}",
+        case.detail
+    );
+}
+
+#[test]
+fn npu_rejects_tolerance_violation() {
+    let mut class = npu_class().expect("NPU class");
+    let model = class
+        .models
+        .iter_mut()
+        .find(|model| model.name == "approximate")
+        .expect("approximate NPU model");
+    model.tolerances = vec![rhetsim_kit::class::ModelTolerance::new(
+        "total_duration_ns",
+        "functional",
+        0,
+        0,
+    )];
+    let report = Conformance::new(class)
+        .config(serde_json::json!({}))
+        .cross_model("bad_tolerance", run_gemm)
+        .run();
+    let case = report
+        .cases
+        .iter()
+        .find(|case| case.name == "bad_tolerance")
+        .expect("cross-model case");
+    assert!(!case.ok);
+    assert!(
+        case.detail.contains("cross_model_tolerance"),
+        "{}",
+        case.detail
+    );
+}

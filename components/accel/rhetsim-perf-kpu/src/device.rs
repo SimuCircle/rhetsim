@@ -29,6 +29,7 @@ use rhetsim_kit::rhetsim_core::metrics::{
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
+use rhetsim_kit::Trace;
 use rhetsim_kpu_model_api::KPU_METRICS;
 use rhetsim_kpu_model_api::{
     CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
@@ -225,6 +226,7 @@ pub struct KpuPerf {
     ns_per_tick: u64,
     timing: KpuTiming,
     timing_kind: TimingKind,
+    trace: Trace,
     /// Completion events raised since the last `take_events`.
     events: AtomicU32,
 }
@@ -310,6 +312,7 @@ impl KpuPerf {
             ns_per_tick: ns_per_tick.max(1),
             timing,
             timing_kind,
+            trace: Trace::new("rhetsim-accel-kpu"),
             events: AtomicU32::new(0),
         }
     }
@@ -333,6 +336,11 @@ impl KpuPerf {
 
     pub fn attach_irq(&mut self, line: IrqLine) {
         self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
     }
 
     /// Replace the CLINT clock (used when the boot path builds the CLINT).
@@ -384,7 +392,7 @@ impl KpuPerf {
     /// should wake parked harts). Safe to call at any time; a completed or
     /// cancelled job is not completed twice.
     pub fn poll(&self, now_tick: u64) -> bool {
-        {
+        let completed_jobs = {
             let mut state = self.state.write().expect("kpu perf state");
             let Some(deadline) = state.deadline_tick else {
                 return false;
@@ -406,7 +414,10 @@ impl KpuPerf {
             state.intr_status = true;
             state.intr_num = 0;
             state.refresh_status();
-        }
+            state.jobs
+        };
+        self.trace
+            .event("dma", format!("complete job={completed_jobs}"));
         self.events.fetch_add(1, Ordering::Relaxed);
         if let Some(line) = &self.irq_line {
             let _ = line.raise();

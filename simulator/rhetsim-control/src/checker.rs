@@ -5,9 +5,12 @@
 //! `Warn` records violations and still passes; `Off` records no checks.
 
 use crate::evidence::{canonical_sha256, EVIDENCE_DIGEST_ALG};
-use rhetsim_core::checker::{CheckerMode, Violation, ViolationSummary};
+use rhetsim_core::checker::{Checker, CheckerMode, Violation, ViolationSummary};
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
+use rhetsim_kit::conformance::{compare_cross_model_observations, CrossModelObservation};
 use serde_json::{json, Value};
+use std::sync::Mutex;
 
 /// Checker bundle schema version.
 pub const CHECKER_SCHEMA_VERSION: u32 = 1;
@@ -20,6 +23,79 @@ pub struct CheckerBundle {
     passed: bool,
     total: usize,
     summary: ViolationSummary,
+}
+
+/// Convert cross-model comparison findings into checker violations.
+///
+/// The same A2 rules used by component conformance (`canonical_event`,
+/// `invariant_metric`, `metric_tolerance`) are reported through the standard
+/// [`Violation`] surface so `checker.json`, `Fail` gating and evidence
+/// summaries treat them uniformly with memory-access checks.
+pub fn cross_model_violations(observations: &[CrossModelObservation]) -> Vec<Violation> {
+    compare_cross_model_observations(observations)
+        .into_iter()
+        .map(|finding| Violation {
+            rule: finding.rule.name(),
+            addr: 0,
+            size: MemAccessSize::U32,
+            kind: MemAccessKind::Read,
+            initiator: 0,
+            detail: finding.detail,
+        })
+        .collect()
+}
+
+/// Checker adapter for functional/performance cross-model validation.
+pub struct CrossModelChecker {
+    mode: CheckerMode,
+    violations: Mutex<Vec<Violation>>,
+}
+
+impl CrossModelChecker {
+    /// Create a cross-model checker in `mode`.
+    pub fn new(mode: CheckerMode) -> Self {
+        Self {
+            mode,
+            violations: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Compare model observations, record violations and fail in `Fail` mode.
+    pub fn check(&self, observations: &[CrossModelObservation]) -> OmniResult<()> {
+        if self.mode == CheckerMode::Off {
+            return Ok(());
+        }
+        let violations = cross_model_violations(observations);
+        for violation in &violations {
+            Checker::record(self, violation.clone());
+        }
+        if self.mode == CheckerMode::Fail {
+            if let Some(first) = violations.first() {
+                return Err(OmniError::CheckerViolation(format!("cross-model: {first}")));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Checker for CrossModelChecker {
+    fn mode(&self) -> CheckerMode {
+        self.mode
+    }
+
+    fn record(&self, violation: Violation) {
+        self.violations
+            .lock()
+            .expect("cross-model checker poisoned")
+            .push(violation);
+    }
+
+    fn violations(&self) -> Vec<Violation> {
+        self.violations
+            .lock()
+            .expect("cross-model checker poisoned")
+            .clone()
+    }
 }
 
 /// Stable mode name (`off`, `warn`, `fail`).
@@ -236,5 +312,66 @@ mod tests {
         assert_eq!(off.document()["checked"], json!(false));
         assert_eq!(off.document()["violations"], json!([]));
         assert_eq!(off.document()["summary"]["total"], json!(0));
+    }
+
+    #[test]
+    fn cross_model_checker_reports_rules_and_gates_fail_mode() {
+        use rhetsim_kit::class::ModelTolerance;
+        use rhetsim_kit::conformance::{CanonicalEvent, CrossModelObservation};
+        use std::collections::BTreeMap;
+        let base = CrossModelObservation {
+            model: "functional".to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events: vec![CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1")],
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+            metrics: BTreeMap::from([("jobs".to_string(), 1), ("duration".to_string(), 0)]),
+            tolerances: Vec::new(),
+        };
+        let timed = CrossModelObservation {
+            model: "loose".to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events: vec![
+                CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1"),
+                CanonicalEvent::dma("dev", "complete job=1"),
+            ],
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 2)]),
+            metrics: BTreeMap::from([("jobs".to_string(), 2), ("duration".to_string(), 10)]),
+            tolerances: vec![ModelTolerance::new("duration", "functional", 0, 0)],
+        };
+        let observations = vec![base, timed];
+        let violations = cross_model_violations(&observations);
+        assert_eq!(violations.len(), 3);
+        let rules: Vec<&str> = violations.iter().map(|violation| violation.rule).collect();
+        assert_eq!(
+            rules,
+            vec![
+                "cross_model_canonical_event",
+                "cross_model_invariant_metric",
+                "cross_model_tolerance"
+            ]
+        );
+
+        let warn = CrossModelChecker::new(CheckerMode::Warn);
+        warn.check(&observations).expect("warn mode passes");
+        let bundle = CheckerBundle::from_violations(CheckerMode::Warn, warn.violations());
+        assert!(bundle.passed());
+        assert_eq!(bundle.total(), 3);
+        assert!(bundle
+            .summary()
+            .by_rule
+            .iter()
+            .any(|(rule, count)| rule == "cross_model_canonical_event" && *count == 1));
+
+        let fail = CrossModelChecker::new(CheckerMode::Fail);
+        let error = fail.check(&observations).expect_err("fail mode rejects");
+        assert!(matches!(error, OmniError::CheckerViolation(_)), "{error}");
+        let bundle = CheckerBundle::from_violations(CheckerMode::Fail, fail.violations());
+        assert!(bundle.failed());
+
+        let off = CrossModelChecker::new(CheckerMode::Off);
+        off.check(&observations).expect("off mode skips");
+        assert!(off.violations().is_empty());
     }
 }

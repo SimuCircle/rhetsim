@@ -85,3 +85,61 @@ fn ai2d_conformance() {
         .run()
         .assert_ok();
 }
+
+#[test]
+fn ai2d_rejects_canonical_event_divergence() {
+    let report = Conformance::new(ai2d_class())
+        .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
+        .cross_model("bad_events", |level, platform| {
+            run_tile(level, platform)?;
+            if level == FidelityLevel::Functional {
+                platform
+                    .mmio_read(0x00, MemAccessSize::U32)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .run();
+    let case = report
+        .cases
+        .iter()
+        .find(|case| case.name == "bad_events")
+        .expect("cross-model case");
+    assert!(!case.ok);
+    assert!(
+        case.detail.contains("cross_model_canonical_event"),
+        "{}",
+        case.detail
+    );
+}
+
+#[test]
+fn ai2d_rejects_tolerance_violation() {
+    let mut class = ai2d_class();
+    let model = class
+        .models
+        .iter_mut()
+        .find(|model| model.name == "performance-accurate")
+        .expect("approximate AI2D model");
+    model.tolerances = vec![rhetsim_kit::class::ModelTolerance::new(
+        "last_duration_ns",
+        "functional",
+        0,
+        0,
+    )];
+    let report = Conformance::new(class)
+        .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
+        .cross_model("bad_tolerance", run_tile)
+        .run();
+    let case = report
+        .cases
+        .iter()
+        .find(|case| case.name == "bad_tolerance")
+        .expect("cross-model case");
+    assert!(!case.ok);
+    assert!(
+        case.detail.contains("cross_model_tolerance"),
+        "{}",
+        case.detail
+    );
+}

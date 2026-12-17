@@ -19,7 +19,7 @@ pub mod scenario;
 pub mod session;
 mod slot_commands;
 
-pub use checker::CheckerBundle;
+pub use checker::{cross_model_violations, CheckerBundle, CrossModelChecker};
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
 pub use evidence::{
     canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,

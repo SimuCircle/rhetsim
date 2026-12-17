@@ -8,7 +8,7 @@ use crate::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION, DESCRIPTOR
 use crate::timing::{NpuTiming, TimingBreakdown};
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
-    ModelEvidence, ModelGuarantees,
+    ModelEvidence, ModelGuarantees, ModelTolerance,
 };
 use rhetsim_kit::regs::{Access, RegSpec, RegisterMap};
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
@@ -399,6 +399,7 @@ impl Npu {
             let status = self.execute(&descriptor);
             if status == completion::DONE {
                 self.record_metrics(&descriptor, queued);
+                self.trace_event("dma", format!("complete descriptor={index}"));
             } else if error.is_none() {
                 error = Some(status);
             }
@@ -956,13 +957,20 @@ pub fn npu_class() -> Result<ComponentClass, ComponentError> {
                 .metrics(NPU_METRICS)
                 .evidence(npu_evidence(
                     "NPU resource accounting: MAC issue/SRAM bounds vs DMA latency/bandwidth, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+                ))
+                .tolerance(ModelTolerance::new(
+                    "total_duration_ns",
+                    "analytical",
+                    0,
+                    0,
                 )),
             ModelDesc::new("approximate", FidelityLevel::Approximate)
                 .guarantees(ModelGuarantees::ACCOUNTING)
                 .metrics(NPU_METRICS)
                 .evidence(npu_evidence(
                     "NPU resource accounting: MAC issue/SRAM bounds vs DMA latency/bandwidth serialized as a conservative upper bound; defaults are architectural assumptions, not calibrated",
-                )),
+                ))
+                .tolerance(ModelTolerance::new("total_duration_ns", "loose", 100, 0)),
         ])
         .config::<NpuConfig>()
         .registers(npu_register_map())

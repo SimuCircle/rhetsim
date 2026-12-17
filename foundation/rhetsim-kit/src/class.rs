@@ -312,6 +312,43 @@ impl ModelEvidence {
     }
 }
 
+/// Declarative deviation envelope for a non-invariant metric against a
+/// reference model in the same class family.
+///
+/// A cross-model comparison allows `|actual - reference| <= absolute +
+/// ceil(reference * relative_pct / 100)`. Invariant metrics are always
+/// compared exactly and cannot declare a tolerance.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelTolerance {
+    /// Non-invariant metric name (for example `last_duration_ns`).
+    pub metric: String,
+    /// Reference model name providing the baseline value.
+    pub reference: String,
+    /// Relative deviation allowance in percent of the reference value.
+    #[serde(default)]
+    pub relative_pct: u32,
+    /// Absolute deviation allowance in the metric's unit.
+    #[serde(default)]
+    pub absolute: u64,
+}
+
+impl ModelTolerance {
+    /// Create a deviation envelope against `reference` for `metric`.
+    pub fn new(
+        metric: impl Into<String>,
+        reference: impl Into<String>,
+        relative_pct: u32,
+        absolute: u64,
+    ) -> Self {
+        Self {
+            metric: metric.into(),
+            reference: reference.into(),
+            relative_pct,
+            absolute,
+        }
+    }
+}
+
 /// A named functional or performance model.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ModelDesc {
@@ -325,6 +362,8 @@ pub struct ModelDesc {
     pub metrics: Vec<MetricDesc>,
     /// Evidence backing the model's fidelity/timing claims.
     pub evidence: ModelEvidence,
+    /// Declarative deviation envelopes for non-invariant metrics.
+    pub tolerances: Vec<ModelTolerance>,
 }
 
 impl ModelDesc {
@@ -336,6 +375,7 @@ impl ModelDesc {
             guarantees: ModelGuarantees::FUNCTIONAL,
             metrics: Vec::new(),
             evidence: ModelEvidence::default(),
+            tolerances: Vec::new(),
         }
     }
 
@@ -354,6 +394,18 @@ impl ModelDesc {
     /// Set the evidence backing this model's fidelity/timing claims.
     pub fn evidence(mut self, evidence: ModelEvidence) -> Self {
         self.evidence = evidence;
+        self
+    }
+
+    /// Add one declarative deviation envelope.
+    pub fn tolerance(mut self, tolerance: ModelTolerance) -> Self {
+        self.tolerances.push(tolerance);
+        self
+    }
+
+    /// Set the declarative deviation envelopes.
+    pub fn tolerances(mut self, tolerances: &[ModelTolerance]) -> Self {
+        self.tolerances = tolerances.to_vec();
         self
     }
 
@@ -1112,6 +1164,19 @@ mod tests {
         assert_eq!(json["metrics"][0]["name"], "jobs");
         assert_eq!(json["metrics"][0]["invariant"], true);
         assert_eq!(json["evidence"]["kind"], "unverified");
+        assert_eq!(json["tolerances"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn model_desc_serializes_tolerance_envelope() {
+        let model = ModelDesc::new("approx", FidelityLevel::Approximate)
+            .tolerance(ModelTolerance::new("last_duration_ns", "loose", 100, 5));
+        assert_eq!(model.tolerances.len(), 1);
+        let json = serde_json::to_value(&model).expect("serialize model");
+        assert_eq!(json["tolerances"][0]["metric"], "last_duration_ns");
+        assert_eq!(json["tolerances"][0]["reference"], "loose");
+        assert_eq!(json["tolerances"][0]["relative_pct"], 100);
+        assert_eq!(json["tolerances"][0]["absolute"], 5);
     }
 
     #[test]

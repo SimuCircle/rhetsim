@@ -5,6 +5,7 @@
 //! MMIO through the domain bus, IRQ through the IRQ router and DMA through
 //! the DUT's initiator bus.
 
+use rhetsim_kit::conformance::CanonicalEvent;
 use rhetsim_kit::rhetsim_core::backend::execution::BackendKind;
 use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
@@ -38,9 +39,26 @@ pub struct RecordingIrqSink {
     raised: Mutex<Vec<u32>>,
     lowered: Mutex<Vec<u32>>,
     asserted: Mutex<bool>,
+    canonical: Option<Arc<Mutex<Vec<CanonicalEvent>>>>,
 }
 
 impl RecordingIrqSink {
+    fn with_canonical(canonical: Arc<Mutex<Vec<CanonicalEvent>>>) -> Self {
+        Self {
+            canonical: Some(canonical),
+            ..Self::default()
+        }
+    }
+
+    fn record_transition(&self, kind: &str, irq_num: u32) {
+        if let Some(canonical) = &self.canonical {
+            canonical
+                .lock()
+                .expect("canonical events")
+                .push(CanonicalEvent::irq(format!("irq{irq_num}"), kind));
+        }
+    }
+
     /// Raised interrupt numbers in order.
     pub fn raised(&self) -> Vec<u32> {
         self.raised.lock().expect("raised").clone()
@@ -67,13 +85,29 @@ impl RecordingIrqSink {
 impl IrqSink for RecordingIrqSink {
     fn raise(&self, irq_num: u32) -> OmniResult<()> {
         self.raised.lock().expect("raised").push(irq_num);
-        *self.asserted.lock().expect("asserted") = true;
+        let transition = {
+            let mut asserted = self.asserted.lock().expect("asserted");
+            let transition = !*asserted;
+            *asserted = true;
+            transition
+        };
+        if transition {
+            self.record_transition("raise", irq_num);
+        }
         Ok(())
     }
 
     fn lower(&self, irq_num: u32) -> OmniResult<()> {
         self.lowered.lock().expect("lowered").push(irq_num);
-        *self.asserted.lock().expect("asserted") = false;
+        let transition = {
+            let mut asserted = self.asserted.lock().expect("asserted");
+            let transition = *asserted;
+            *asserted = false;
+            transition
+        };
+        if transition {
+            self.record_transition("lower", irq_num);
+        }
         Ok(())
     }
 
@@ -86,9 +120,17 @@ impl IrqSink for RecordingIrqSink {
 #[derive(Default)]
 pub struct RecordingTrace {
     events: Mutex<Vec<TraceEvent>>,
+    canonical: Option<Arc<Mutex<Vec<CanonicalEvent>>>>,
 }
 
 impl RecordingTrace {
+    fn with_canonical(canonical: Arc<Mutex<Vec<CanonicalEvent>>>) -> Self {
+        Self {
+            canonical: Some(canonical),
+            ..Self::default()
+        }
+    }
+
     /// Recorded events.
     pub fn events(&self) -> Vec<TraceEvent> {
         self.events.lock().expect("events").clone()
@@ -97,6 +139,17 @@ impl RecordingTrace {
 
 impl TraceSink for RecordingTrace {
     fn emit(&self, event: TraceEvent) {
+        if event.category == "dma" {
+            if let Some(canonical) = &self.canonical {
+                canonical
+                    .lock()
+                    .expect("canonical events")
+                    .push(CanonicalEvent::dma(
+                        event.target.clone(),
+                        event.message.clone(),
+                    ));
+            }
+        }
         self.events.lock().expect("events").push(event);
     }
 }
@@ -260,6 +313,7 @@ pub struct TestPlatform {
     irq: Option<Arc<RecordingIrqSink>>,
     ram: Option<Arc<TestRam>>,
     trace: Arc<RecordingTrace>,
+    canonical: Arc<Mutex<Vec<CanonicalEvent>>>,
 }
 
 impl TestPlatform {
@@ -274,8 +328,9 @@ impl TestPlatform {
             return Err("conformance platform requires at least one instance".to_string());
         }
         let clock = Clock::manual();
-        let trace = Arc::new(RecordingTrace::default());
-        let irq = Arc::new(RecordingIrqSink::default());
+        let canonical = Arc::new(Mutex::new(Vec::new()));
+        let trace = Arc::new(RecordingTrace::with_canonical(Arc::clone(&canonical)));
+        let irq = Arc::new(RecordingIrqSink::with_canonical(Arc::clone(&canonical)));
         let ram = Arc::new(TestRam::new(RAM_SIZE));
 
         let mut catalog = ComponentCatalog::new();
@@ -421,6 +476,7 @@ impl TestPlatform {
             irq: irq_source.then_some(irq),
             ram: addressable.then_some(ram),
             trace,
+            canonical,
         })
     }
 
@@ -461,7 +517,18 @@ impl TestPlatform {
             .mem_bases
             .get(id)
             .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
-        bus.read(base + offset, size, 0)
+        let value = bus.read(base + offset, size, 0)?;
+        self.canonical
+            .lock()
+            .expect("canonical events")
+            .push(CanonicalEvent::mmio(
+                id.as_str(),
+                format!(
+                    "read offset={offset:#x} size={} value={value:#x}",
+                    size as u64
+                ),
+            ));
+        Ok(value)
     }
 
     /// MMIO write to a specific DUT.
@@ -477,6 +544,16 @@ impl TestPlatform {
             .mem_bases
             .get(id)
             .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
+        self.canonical
+            .lock()
+            .expect("canonical events")
+            .push(CanonicalEvent::mmio(
+                id.as_str(),
+                format!(
+                    "write offset={offset:#x} size={} value={value:#x}",
+                    size as u64
+                ),
+            ));
         bus.write(base + offset, size, value, 0)
     }
 
@@ -542,6 +619,11 @@ impl TestPlatform {
     /// Recorded trace events.
     pub fn trace_events(&self) -> Vec<TraceEvent> {
         self.trace.events()
+    }
+
+    /// Canonical MMIO/IRQ/DMA event sequence observed during the exercise.
+    pub fn canonical_events(&self) -> Vec<CanonicalEvent> {
+        self.canonical.lock().expect("canonical events").clone()
     }
 
     /// Resolved fidelity for a unit.

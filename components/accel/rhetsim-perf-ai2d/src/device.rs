@@ -38,6 +38,7 @@ use rhetsim_kit::rhetsim_core::metrics::{
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
+use rhetsim_kit::Trace;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -192,6 +193,7 @@ pub struct Ai2dPerf {
     ns_per_tick: u64,
     timing: Ai2dTiming,
     timing_kind: TimingKind,
+    trace: Trace,
     /// Completion events raised since the last `take_events`.
     events: AtomicU32,
 }
@@ -276,6 +278,7 @@ impl Ai2dPerf {
             ns_per_tick: ns_per_tick.max(1),
             timing,
             timing_kind,
+            trace: Trace::new("rhetsim-accel-ai2d"),
             events: AtomicU32::new(0),
         }
     }
@@ -299,6 +302,11 @@ impl Ai2dPerf {
 
     pub fn attach_irq(&mut self, line: IrqLine) {
         self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
     }
 
     /// Replace the CLINT clock (used when the boot path builds the CLINT).
@@ -351,6 +359,7 @@ impl Ai2dPerf {
     pub fn poll(&self, now_tick: u64) -> bool {
         let mut raised = false;
         let mut lower = false;
+        let mut completed_jobs = Vec::new();
         {
             let mut state = self.state.write().expect("ai2d perf state");
             while let Some(deadline) = state.deadline_tick {
@@ -363,6 +372,7 @@ impl Ai2dPerf {
                 };
                 state.work.accumulate(&job.work);
                 state.jobs = state.jobs.saturating_add(1);
+                completed_jobs.push(state.jobs);
                 state.last_duration_ns = job.duration_ns;
                 if !job.cmd_id && !job.intr_mask {
                     state.intr_num = INTR_OK;
@@ -385,6 +395,9 @@ impl Ai2dPerf {
                     }
                 }
             }
+        }
+        for jobs in completed_jobs {
+            self.trace.event("dma", format!("complete job={jobs}"));
         }
         if raised {
             self.events.fetch_add(1, Ordering::Relaxed);

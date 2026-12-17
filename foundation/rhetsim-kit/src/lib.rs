@@ -44,7 +44,7 @@ pub use class::{
     ComponentDescriptor, ComponentError, ComponentFactory, ComponentRole, ComponentSource,
     CompositeChildDomainFactory, CompositeClassDesc, CompositeExpandCtx, CompositePortDesc,
     ConfidenceLevel, EvidenceKind, MemoryFactory, ModelDesc, ModelEvidence, ModelGuarantees,
-    UnitFactory,
+    ModelTolerance, UnitFactory,
 };
 pub use clock::{Clock, DomainClock};
 pub use config::ComponentConfig;
@@ -74,7 +74,7 @@ pub mod prelude {
     pub use crate::catalog::ComponentCatalog;
     pub use crate::class::{
         BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
-        ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence, ModelGuarantees,
+        ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence, ModelGuarantees, ModelTolerance,
     };
     pub use crate::clock::{Clock, DomainClock};
     pub use crate::config::ComponentConfig;

@@ -29,6 +29,7 @@ use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -99,6 +100,7 @@ pub struct Ai2d {
     initiator: u32,
     state: RwLock<Ai2dState>,
     irq_line: Option<IrqLine>,
+    trace: Trace,
 }
 
 impl Ai2d {
@@ -120,6 +122,7 @@ impl Ai2d {
             initiator: 3,
             state: RwLock::new(Ai2dState::default()),
             irq_line: None,
+            trace: Trace::new("rhetsim-accel-ai2d"),
         }
     }
 
@@ -141,6 +144,11 @@ impl Ai2d {
     /// Attach the completion interrupt line.
     pub fn attach_irq(&mut self, line: IrqLine) {
         self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
     }
 
     /// Completed job count (successful triggers only).
@@ -363,6 +371,7 @@ impl MemTarget for Ai2d {
                 state.intr_num = INTR_OK;
                 state.irq_raised = true;
                 let bus = self.bus.read().expect("ai2d bus lock poisoned").clone();
+                let mut completed_jobs = None;
                 if let Some(bus) = bus {
                     let mut words = [0u32; 36];
                     for (index, word) in words.iter_mut().enumerate() {
@@ -373,6 +382,7 @@ impl MemTarget for Ai2d {
                             state.jobs = state.jobs.saturating_add(1);
                             state.work.accumulate(&outcome.work);
                             state.intr_num = INTR_OK;
+                            completed_jobs = Some(state.jobs);
                             if outcome.cmd_id {
                                 // The KPU driver polls the status instead of
                                 // taking the CPU interrupt.
@@ -397,6 +407,10 @@ impl MemTarget for Ai2d {
                         jobs: 1,
                         ..Ai2dWork::default()
                     });
+                    completed_jobs = Some(state.jobs);
+                }
+                if let Some(jobs) = completed_jobs {
+                    self.trace.event("dma", format!("complete job={jobs}"));
                 }
                 tracing::trace!(
                     target: trace::MMIO,

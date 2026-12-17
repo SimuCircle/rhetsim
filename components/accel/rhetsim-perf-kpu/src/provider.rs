@@ -7,7 +7,7 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
-    ModelGuarantees, ModelProvider, UnitFactory,
+    ModelGuarantees, ModelProvider, ModelTolerance, UnitFactory,
 };
 use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
 use std::sync::Arc;
@@ -33,6 +33,7 @@ fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResu
         TimingKind::Loose,
     );
     kpu.set_initiator(initiator);
+    kpu.set_trace(ctx.trace("rhetsim-accel-kpu"));
     Ok(Box::new(kpu))
 }
 
@@ -59,6 +60,23 @@ pub fn kpu_model_provider() -> Result<ModelProvider, ComponentError> {
                 .guarantees(ModelGuarantees::EVENT_TIMED)
                 .metrics(KPU_METRICS)
                 .evidence(evidence);
+            let model = match level {
+                FidelityLevel::Loose => model.tolerance(ModelTolerance::new(
+                    "last_duration_ns",
+                    "performance-analytical",
+                    0,
+                    0,
+                )),
+                FidelityLevel::Approximate | FidelityLevel::CycleAccurate => {
+                    model.tolerance(ModelTolerance::new(
+                        "last_duration_ns",
+                        "performance",
+                        100,
+                        0,
+                    ))
+                }
+                _ => model,
+            };
             let factory: UnitFactory =
                 Arc::new(move |ctx: &ComponentBuildCtx<'_>| build_kpu_perf(ctx, level));
             (model, ComponentFactory::Unit(factory))

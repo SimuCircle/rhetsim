@@ -1150,6 +1150,12 @@ fn list_units_json_reports_descriptors_and_schema() {
         loose["evidence"]["reference"],
         "components/accel/rhetsim-perf-kpu/src/timing.rs (KpuTiming)"
     );
+    assert_eq!(loose["tolerances"][0]["metric"], "last_duration_ns");
+    assert_eq!(
+        loose["tolerances"][0]["reference"],
+        "performance-analytical"
+    );
+    assert_eq!(loose["tolerances"][0]["relative_pct"], 0);
     assert!(loose["metrics"]
         .as_array()
         .expect("KPU metrics")
@@ -1250,6 +1256,9 @@ fn print_models_reports_families_guarantees_and_metrics() {
         accurate["evidence"]["reference"],
         "components/accel/rhetsim-perf-ai2d/src/timing.rs (Ai2dTiming)"
     );
+    assert_eq!(accurate["tolerances"][0]["metric"], "last_duration_ns");
+    assert_eq!(accurate["tolerances"][0]["reference"], "performance");
+    assert_eq!(accurate["tolerances"][0]["relative_pct"], 100);
     assert!(accurate["metrics"]
         .as_array()
         .expect("AI2D metrics")

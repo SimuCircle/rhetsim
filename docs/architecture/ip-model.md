@@ -142,7 +142,10 @@ path = "lib/libacme_uart16550.so"
   因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在 IP install
   conformance 门禁被拒绝（见 `component-kit-abi.md` §16）；
 - `--print-models` 人类输出显示 `evidence=<kind>/<confidence>`，JSON 输出
-  包含完整 `ModelEvidence`。
+  包含完整 `ModelEvidence`；
+- 非 invariant metric 的跨 fidelity 偏差用 `ModelDesc.tolerances`
+  （`ModelTolerance`）声明式约束，规则见
+  `docs/design/cross-validation.md`（`A2-CV1`）。
 
 ## 4. 两段式生命周期
 

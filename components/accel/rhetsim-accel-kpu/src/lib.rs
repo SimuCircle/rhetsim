@@ -40,6 +40,7 @@ use rhetsim_kit::rhetsim_core::metrics::{
 };
 use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -155,6 +156,7 @@ pub struct Kpu {
     initiator: u32,
     state: RwLock<KpuState>,
     irq_line: Option<IrqLine>,
+    trace: Trace,
 }
 
 impl Kpu {
@@ -176,6 +178,7 @@ impl Kpu {
             initiator: 2,
             state: RwLock::new(KpuState::default()),
             irq_line: None,
+            trace: Trace::new("rhetsim-accel-kpu"),
         }
     }
 
@@ -197,6 +200,11 @@ impl Kpu {
     /// Attach the completion interrupt line.
     pub fn attach_irq(&mut self, line: IrqLine) {
         self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
     }
 
     /// Completed job count (probe/benchmark observability).
@@ -315,7 +323,12 @@ impl Kpu {
                 "kpu: enable"
             );
             // Run the patched program from the runtime-provided range.
+            let jobs_before = state.jobs;
             self.run_job(state);
+            if state.jobs > jobs_before {
+                self.trace
+                    .event("dma", format!("complete job={}", state.jobs));
+            }
         } else if !now_enabled && state.enabled {
             state.enabled = false;
             state.work_status = WORK_IDLE;
