@@ -127,6 +127,7 @@ mod tests {
             translation_domains: None,
             irq_router: &mut router,
             registry: &registry,
+            shared_providers: &[],
         };
         assert!(DmaClient::from_ctx(&ctx, 0).is_none());
     }

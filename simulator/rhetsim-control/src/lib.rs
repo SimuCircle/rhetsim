@@ -29,7 +29,7 @@ pub use execute::{
     BuiltPlatform, ExecuteError, ExecuteReport, PlatformHooks, RunOptions, RuntimeContext,
     SchedulerRuntime,
 };
-pub use free_running::free_running_platform;
+pub use free_running::{free_running_platform, FreeRunningPlatformGroup};
 pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{

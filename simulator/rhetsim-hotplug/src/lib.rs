@@ -513,6 +513,7 @@ impl HotplugController {
                 translation_domains: None,
                 irq_router: &mut *env.irq_router,
                 registry: env.registry,
+                shared_providers: &[],
             };
             child
                 .realize(&mut ctx)
@@ -736,6 +737,7 @@ impl HotplugController {
                         translation_domains: None,
                         irq_router: &mut *env.irq_router,
                         registry: env.registry,
+                        shared_providers: &[],
                     };
                     child.realize(&mut ctx)
                 };

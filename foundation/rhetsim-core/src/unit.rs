@@ -85,6 +85,9 @@ pub struct RealizeCtx<'a> {
     pub irq_router: &'a mut crate::bus::irq_bus::IrqRouter,
     /// 全局 Unit 注册表引用
     pub registry: &'a crate::registry::UnitRegistry,
+    /// Interrupt/timer providers shared from a device domain (shared-device
+    /// execution domains); empty for ordinary domains.
+    pub shared_providers: &'a [Arc<dyn crate::irq::HartIrqProvider>],
     /// Executable-unit index inside the domain (0-based); machine cores use
     /// it as the guest hart id. `None` for non-executable units.
     pub hart_id: Option<u32>,
@@ -101,6 +104,7 @@ impl<'a> RealizeCtx<'a> {
             irq_router: self.irq_router,
             hart_id: self.hart_id,
             registry: self.registry,
+            shared_providers: self.shared_providers,
         }
     }
 

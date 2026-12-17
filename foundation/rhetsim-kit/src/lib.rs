@@ -45,7 +45,7 @@ pub use class::{
     CompositeChildDomainFactory, CompositeClassDesc, CompositeExpandCtx, CompositePortDesc,
     MemoryFactory, ModelDesc, ModelGuarantees, UnitFactory,
 };
-pub use clock::Clock;
+pub use clock::{Clock, DomainClock};
 pub use config::ComponentConfig;
 pub use context::ComponentBuildCtx;
 pub use dma::DmaClient;
@@ -75,7 +75,7 @@ pub mod prelude {
         BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
         ModelGuarantees,
     };
-    pub use crate::clock::Clock;
+    pub use crate::clock::{Clock, DomainClock};
     pub use crate::config::ComponentConfig;
     pub use crate::context::ComponentBuildCtx;
     pub use crate::dma::DmaClient;

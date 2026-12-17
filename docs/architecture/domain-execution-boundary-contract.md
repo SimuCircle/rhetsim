@@ -57,7 +57,7 @@ Domain MUST 拥有并隔离：
 - **命名空间**：域内 `UnitId` 唯一；跨域同名允许。
 - **地址空间**：一个或多个 `MemBus`；域内 Component 只看到本域映射。
 - **IRQ 空间**：域内 `IrqRouter`；IRQ 编号局部，不占全局 source。
-- **时钟引用**：`ClockDomainId`（由绑定的 ExecutionScope 提供）；Passive Domain 无时钟。
+- **时钟引用**：`ClockDomainId`（由绑定的 ExecutionScope 提供）加可选的 per-domain 比例/频率引用（§3.6）；Passive Domain 无时钟。
 - **复位状态**：warm/cold reset 状态与顺序。
 - **电源状态**：`Off/On/Suspended/Resetting/Transitioning/Error`；只由 PowerManager 写。
 - **生命周期**：realize/unrealize/reset/power/snapshot；子域顺序由父协调。
@@ -71,7 +71,31 @@ Domain MUST NOT 拥有：
 - Boundary 的共享状态；
 - 跨域电源决策（只能请求 PowerManager）。
 
-### 3.4 状态模型
+### 3.4 共享设备域组合（shared-device composition）
+
+v1 允许一个非根执行域声明与祖先域的共享设备关系，用于同一 SoC 内多个
+执行域共享 DRAM/中断控制器/外设的拓扑（EM-1 K230）：
+
+- Manifest 声明：`shared_devices = { domain = "<ancestor>" }`；共享域必须
+  是非 Passive 且拥有独立 Local ExecutionScope，provider 域必须是非 Passive
+  且至少声明一条 `MemBus`。
+- 所有权：设备、地址映射与中断控制器仍只属于 provider 域；共享域不复制
+  Unit，不持有另一个 Domain 的内部句柄。
+- 平台视图：Realizer 为共享域建立平台拥有的共享设备视图——把 provider
+  MemBus 的静态映射复制到共享域的地址空间（同一 `MemTarget` 句柄、独立映射
+  表），并把 provider 的 `HartIrqProvider` 作为 IRQ 视图暴露给共享域的可执行
+  Unit。跨域直接配置引用仍被禁止；provider 的 `MemBus.initiators` 可以引用
+  共享域内的 Unit。
+- 执行：共享域的设备视图绑定到共享域自己的 ExecutionScope；同一 provider
+  组内的可执行 Unit 按规范域顺序分配连续的 guest hart / bus initiator 编号，
+  用于 CLINT/PLIC 的 per-core 视图。
+- provider 的 Bus/Unit 被多个执行域共享时，FreeRunning 平台必须以共享组
+  形式建立：每个 scope 保留独立 slice/console，timer/IRQ provider 共享且
+  wake 广播到组内所有活跃 scope；空闲时间推进必须由平台协调，只有组内
+  所有活跃 hart 都停驻（WFI）时才推进共享 timer，单个 parked scope 不得
+  在其它 scope 运行时推进共享时钟。
+
+### 3.5 状态模型
 
 | 状态 | 含义 | 执行 |
 |---|---|---|
@@ -86,12 +110,17 @@ Domain MUST NOT 拥有：
 - `Off` 期间该域的 MMIO/IRQ/DMA MUST 返回错误或被静默丢弃（由 fidelity 决定），MUST NOT 产生 canonical 事件。
 - `always_on` MUST 在 Manifest 中显式声明；不能由对端断电。
 
-### 3.5 绑定
+### 3.6 绑定
 
 - Domain 的 `execution` 声明为：`Inherit`（默认）| `Local(scope_kind)` | `Passive`。
 - `Inherit`：使用父 Domain 的 scope；共享时钟和调度。
 - `Local`：为子树创建新的 ExecutionScope；与父 scope 之间只能通过 Boundary 交互。
 - `Passive`：无 ExecutionScope；MUST NOT 含可执行 Unit；只被 Boundary 同步调用驱动。
+- 每个非 Passive Domain 都有一个由绑定 scope 派生的 `DomainClock`：引用 scope
+  的 `ClockDomainId`，并可声明相对 scope 时钟的比例 `ratio_num/ratio_den`
+  与可选名义频率 `frequency_hz`（默认 1/1、无频率）。比例必须非零；Passive
+  Domain MUST NOT 声明时钟。v1 不实现 clock gating/动态变频/clock tree；
+  `DomainClock.local_ns(scope_ns)` 给出确定性的域本地时间换算。
 
 ## 4. ExecutionScope 契约
 
@@ -121,7 +150,9 @@ Domain MUST NOT 拥有：
 ### 4.4 与 Domain 的边界
 
 - scope MUST NOT 直接修改 Domain 的地址/IRQ/命名空间；它只驱动 Domain 内可执行 Unit。
-- Domain 的时钟引用 MUST 指向其 scope 的 ClockDomain；`Passive` Domain 无时钟。
+- Domain 的时钟引用 MUST 指向其 scope 的 ClockDomain，并可带 per-domain 比例/
+  频率（`DomainClock`）；`Passive` Domain 无时钟。同一 scope 内多个 Domain
+  共享调度时间轴，但可拥有不同的时钟引用与本地时间换算。
 - scope stop MUST NOT 销毁 Domain；Domain 的电源状态由 PowerManager 管理。
 
 ### 4.5 未来
@@ -227,7 +258,7 @@ Platform MUST：
 | DC-1 x86+DPU | host / dpu.soc | HostDriven / Local | PcieFunction（Composite-owned） |
 | DC-2 ARM+SCP | ap / scp | HostDriven / FreeRunning | Channel + PowerControl（Platform-owned） |
 | DC-3 CXL | host / cxl.mem / cxl.device / ext | HostDriven / Local | Cxl / ExternalDomain（声明 + loopback test double） |
-| EM-1 K230 | soc / little / big | Deterministic / Local | Channel（IPCM）、IrqRoute、PowerControl |
+| EM-1 K230 | soc（shared-device provider）/ little（shared_devices=soc）/ big（shared_devices=soc） | Deterministic / Local | Channel（IPCM）、IrqRoute、PowerControl |
 | EM-2 MCU+NPU | mcu / soc | Deterministic / Passive | Channel、FabricPort、PowerControl |
 
 ## 8. 冻结范围与增量范围
@@ -270,6 +301,9 @@ Platform MUST：
 6. **多实例**：两个同 kind Composite/Channel 互不影响。
 7. **确定性**：Deterministic scope 的 canonical digest 可复现；FreeRunning 标记 best-effort。
 8. **默认绑定**：未声明 execution 的 Composite 使用 Inherit；显式 Local/Passive 才分出去。
+9. **共享设备域与 per-domain clock**：provider/共享域的 MemBus 视图、IRQ 视图、
+   连续 hart 编号、时钟比例换算与 Passive/非 Local 拒绝规则可独立验证；
+   provider 域不会因共享生成重复 Unit。
 
 ## 10. 变更流程
 

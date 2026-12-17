@@ -32,6 +32,10 @@ struct DomainTemplate {
     #[serde(default)]
     boot: Option<crate::manifest::BootDesc>,
     #[serde(default)]
+    shared_devices: Option<crate::expanded::SharedDevicesDesc>,
+    #[serde(default)]
+    clock: Option<crate::expanded::DomainClockDesc>,
+    #[serde(default)]
     units: Vec<ExpandedUnit>,
     #[serde(default)]
     buses: Vec<BusDesc>,
@@ -120,6 +124,8 @@ pub fn expand_composites(
                 initial_power: template.initial_power,
                 wake: template.wake,
                 boot: template.boot,
+                shared_devices: template.shared_devices,
+                clock: template.clock,
                 units: template.units,
                 buses: template.buses,
             });

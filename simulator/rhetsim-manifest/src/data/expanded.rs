@@ -344,12 +344,56 @@ pub struct DomainDesc {
     /// Boot assets owned by this domain; non-root domains never inherit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<BootDesc>,
+    /// Optional shared-device composition: devices and memory mappings of
+    /// an ancestor domain are exposed as read/write views in this domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_devices: Option<SharedDevicesDesc>,
+    /// Optional per-domain clock reference inside the bound execution scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<DomainClockDesc>,
     /// Expanded units.
     #[serde(default)]
     pub units: Vec<ExpandedUnit>,
     /// Rewritten buses.
     #[serde(default)]
     pub buses: Vec<BusDesc>,
+}
+
+/// Shared-device composition declaration for an execution domain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedDevicesDesc {
+    /// Ancestor domain that owns the shared devices.
+    pub domain: String,
+}
+
+fn default_clock_ratio() -> u32 {
+    1
+}
+
+/// Per-domain clock declaration relative to the bound execution scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainClockDesc {
+    /// Numerator of the domain/scope clock ratio (default 1).
+    #[serde(default = "default_clock_ratio")]
+    pub ratio_num: u32,
+    /// Denominator of the domain/scope clock ratio (default 1).
+    #[serde(default = "default_clock_ratio")]
+    pub ratio_den: u32,
+    /// Optional declared nominal frequency in Hz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_hz: Option<u64>,
+}
+
+impl Default for DomainClockDesc {
+    fn default() -> Self {
+        Self {
+            ratio_num: 1,
+            ratio_den: 1,
+            frequency_hz: None,
+        }
+    }
 }
 
 /// Declared wake source of a powered-off domain.

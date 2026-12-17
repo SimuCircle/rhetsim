@@ -145,6 +145,7 @@ mod tests {
             translation_domains: None,
             irq_router: &mut irq,
             registry: &registry,
+            shared_providers: &[],
         };
         ready.realize(&mut ctx).expect("realize");
         assert_eq!(ready.quiesce(), QuiesceStatus::Ready);

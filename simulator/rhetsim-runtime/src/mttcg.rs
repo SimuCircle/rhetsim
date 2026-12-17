@@ -616,9 +616,14 @@ pub fn run_mttcg_boot(
                 .and_then(|next| next())
                 .unwrap_or(u64::MAX);
             let min_deadline = hub_deadline.min(device_deadline);
+            let idle_advance_allowed = platform.idle_advance_allowed();
             if all_parked {
                 if min_deadline == u64::MAX {
                     if interactive {
+                        if !idle_advance_allowed {
+                            slice_pause = true;
+                            break;
+                        }
                         let advance = tuning.idle_slice_ticks;
                         tuning.sleep_ticks(advance);
                         if hub.idle_advance(advance, &statuses) {
@@ -639,6 +644,9 @@ pub fn run_mttcg_boot(
                             slice_pause = true;
                             break;
                         }
+                    } else if !idle_advance_allowed {
+                        slice_pause = true;
+                        break;
                     } else {
                         hub.force_resume_all();
                         no_source_rounds += 1;
@@ -663,6 +671,12 @@ pub fn run_mttcg_boot(
                     if min_deadline <= now {
                         hub.notify();
                         std::thread::sleep(Duration::from_micros(200));
+                    } else if !idle_advance_allowed {
+                        // Shared-device platform hooks coordinate idle time
+                        // across scopes; return so they can advance the shared
+                        // timer only when every scope is parked.
+                        slice_pause = true;
+                        break;
                     } else {
                         let cap = if interactive {
                             tuning.idle_slice_ticks

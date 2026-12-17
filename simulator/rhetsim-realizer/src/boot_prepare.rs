@@ -69,7 +69,13 @@ pub fn prepare_boot_context(
     boundary_nodes: &[BoundaryDtNode<'_>],
 ) -> OmniResult<BootContext> {
     let view = DomainView::at(expanded, path)?;
-    let cpu_count = view.units_of_kind("rhetsim-cpu-riscv").count();
+    let local_cpu_count = view.units_of_kind("rhetsim-cpu-riscv").count();
+    let cpu_count = match view.shared_device_provider_path() {
+        Some(provider) => {
+            rhetsim_manifest::shared_device_group_cpus(expanded, &provider).max(local_cpu_count)
+        }
+        None => local_cpu_count,
+    };
     let ctx = load_boot_context(boot, manifest_dir, dram_base)?;
     if cpu_count == 0 {
         return Ok(ctx);

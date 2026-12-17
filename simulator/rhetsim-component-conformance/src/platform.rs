@@ -398,6 +398,8 @@ impl TestPlatform {
                 buses,
                 initial_power: Default::default(),
                 wake: Vec::new(),
+                shared_devices: None,
+                clock: None,
             }],
             boundaries: Vec::new(),
             power_grants: Vec::new(),

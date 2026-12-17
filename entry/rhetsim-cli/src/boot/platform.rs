@@ -14,7 +14,6 @@ use crate::boot::plan::{boot_plan, BootPlan};
 use crate::boot::power;
 use crate::cli::args::ParsedArgs;
 use crate::cli::logging::Options as DiagOptions;
-use crate::composition::adapters::em1::Em1Binding;
 use crate::composition::catalog::catalog;
 use crate::mttcg::{self, MttcgConfig, MttcgMode};
 use crate::profiles::{self, BootHooks, ProfileDevice};
@@ -63,6 +62,9 @@ pub(crate) struct PreparedBoot {
     pub(crate) root_engine_interactive: bool,
     pub(crate) console: ConsoleState,
     pub(crate) active_children: Vec<DomainPath>,
+    /// Execution domains that share the root device set (declarative
+    /// `[domains.shared_devices] domain = "root"`).
+    pub(crate) shared_boot_domains: Vec<DomainPath>,
     pub(crate) mem_dumps: Vec<(u64, usize)>,
     pub(crate) mem_bin_dumps: Vec<(u64, usize, String)>,
     pub(crate) slot_actions: Vec<BootSlotAction>,
@@ -163,8 +165,7 @@ impl RunPreparation {
         session_mode: bool,
         max_reboots: u64,
     ) -> Result<Self, crate::cli::CliError> {
-        let (document, em1) = crate::composition::adapters::em1::fold(manifest_dir, document)
-            .map_err(|error| crate::cli::CliError::runtime(format!("EM-1 adapter: {error}")))?;
+        let document = document.clone();
         let mut buffers = OutputBuffers {
             root: Vec::new(),
             children: Vec::new(),
@@ -185,7 +186,6 @@ impl RunPreparation {
                 interactive,
                 session_mode,
                 max_reboots,
-                em1,
                 &plan,
             )?;
             buffers.children = vec![Vec::new(); prep.active_children.len()];
@@ -398,16 +398,49 @@ impl RunPreparation {
 }
 
 fn boot_services_required(document: &ManifestDocument, parsed: &ParsedArgs) -> bool {
-    let boot = match document {
-        ManifestDocument::Author(manifest) => Some(&manifest.boot),
-        ManifestDocument::Expanded(expanded) => expanded.root_boot(),
-    };
-    let route_platform = boot
-        .is_some_and(|boot| boot.route == Some(rhetsim_manifest::manifest::BootRoute::Platform));
-    if route_platform {
-        return false;
+    match document {
+        ManifestDocument::Author(manifest) => {
+            if manifest.boot.route == Some(rhetsim_manifest::manifest::BootRoute::Platform) {
+                return false;
+            }
+            !manifest.boot.is_empty() || parsed.str("--firmware").is_some()
+        }
+        ManifestDocument::Expanded(expanded) => {
+            let root_boot = expanded.root_boot();
+            if root_boot.is_some_and(|boot| {
+                boot.route == Some(rhetsim_manifest::manifest::BootRoute::Platform)
+            }) {
+                return false;
+            }
+            let root_booted = root_boot.is_some_and(|boot| !boot.is_empty());
+            let child_booted = expanded.domains.iter().any(|domain| {
+                domain.parent.is_some() && domain.boot.as_ref().is_some_and(|boot| !boot.is_empty())
+            });
+            root_booted || child_booted || parsed.str("--firmware").is_some()
+        }
     }
-    boot.is_some_and(|boot| !boot.is_empty()) || parsed.str("--firmware").is_some()
+}
+
+fn reference_boot<'a>(
+    expanded: &'a ExpandedManifest,
+    root_boot: Option<&'a rhetsim_manifest::BootDesc>,
+) -> Option<&'a rhetsim_manifest::BootDesc> {
+    if root_boot.is_some_and(|boot| !boot.is_empty()) {
+        return root_boot;
+    }
+    let plans = expanded.domain_plan().ok()?;
+    plans
+        .iter()
+        .filter(|plan| !plan.path.is_root())
+        .filter_map(|plan| plan.domain.boot.as_ref())
+        .find(|boot| boot.dtb.is_some())
+        .or_else(|| {
+            plans
+                .iter()
+                .filter(|plan| !plan.path.is_root())
+                .filter_map(|plan| plan.domain.boot.as_ref())
+                .find(|boot| boot.firmware.is_some())
+        })
 }
 
 fn resolve_asset_path(manifest_dir: &Path, path: &str) -> PathBuf {
@@ -429,11 +462,11 @@ impl PreparedBoot {
         interactive: bool,
         session_mode: bool,
         max_reboots: u64,
-        em1: Option<Em1Binding>,
         plan: &BootPlan<'_>,
     ) -> Result<(Self, Box<dyn BootHooks>), crate::cli::CliError> {
         let view = plan.root.clone();
-        let root_boot = expanded.root_boot().cloned().unwrap_or_default();
+        let root_boot = expanded.root_boot().cloned();
+        let reference_boot = reference_boot(&expanded, root_boot.as_ref()).cloned();
         info!(
             target: "boot",
             "boot asset plan: {} domain(s)",
@@ -557,10 +590,45 @@ impl PreparedBoot {
                 );
             }
         }
+        let shared_boot_domains: Vec<DomainPath> = expanded
+            .domain_plan()
+            .map_err(|error| crate::cli::CliError::runtime(error.to_string()))?
+            .into_iter()
+            .filter(|plan| !plan.path.is_root())
+            .filter(|plan| {
+                plan.execution != rhetsim_kit::ExecutionBinding::Passive
+                    && DomainView::at(&expanded, &plan.path)
+                        .ok()
+                        .is_some_and(|domain_view| {
+                            domain_view
+                                .shared_device_provider_path()
+                                .is_some_and(|provider| provider.is_root())
+                        })
+            })
+            .map(|plan| plan.path)
+            .collect();
+        if !shared_boot_domains.is_empty() {
+            info!(
+                target: "boot",
+                "shared-device execution domains: {} (provider=root)",
+                shared_boot_domains.len()
+            );
+            for child in &shared_boot_domains {
+                info!(
+                    target: "boot",
+                    "  {}  shared=root  scope={}",
+                    child.as_str(),
+                    scope_plan
+                        .domain_scope(child)
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "-".to_string())
+                );
+            }
+        }
 
-        let dtb_bytes = root_boot
-            .dtb
-            .as_deref()
+        let dtb_bytes = reference_boot
+            .as_ref()
+            .and_then(|boot| boot.dtb.as_deref())
             .and_then(|path| std::fs::read(resolve_asset_path(manifest_dir, path)).ok());
         let timebase_hz = dtb_bytes
             .as_deref()
@@ -579,27 +647,29 @@ impl PreparedBoot {
             aux_uart_default.as_deref(),
         )?;
 
-        let num_harts = view.units_of_kind("rhetsim-cpu-riscv").count();
+        let root_harts = view.units_of_kind("rhetsim-cpu-riscv").count();
+        let shared_harts: usize = shared_boot_domains
+            .iter()
+            .filter_map(|path| DomainView::at(&expanded, path).ok())
+            .map(|domain| domain.units_of_kind("rhetsim-cpu-riscv").count())
+            .sum();
+        let num_harts = root_harts + shared_harts;
         if num_harts == 0 {
             return Err(crate::cli::CliError::runtime(
                 "boot requires at least one rhetsim-cpu-riscv unit",
             ));
         }
-
-        if let Some(binding) = &em1 {
-            info!(
-                target: "boot",
-                "EM-1 adapter: little={} big={} boundary={} big-core-firmware={} @ 0x{:08X}",
-                binding.little,
-                binding.big,
-                binding.boundary_id,
-                binding.big_firmware.display(),
-                binding.big_addr
-            );
+        if !shared_boot_domains.is_empty() && parsed.str("--big-core-firmware").is_some() {
+            return Err(crate::cli::CliError::runtime(
+                "shared-device domains declare their boot assets in [domains.boot]; remove --big-core-firmware",
+            ));
         }
-        let big_core_fw_path = parsed.str("--big-core-firmware").or_else(|| {
-            em1.as_ref()
-                .map(|binding| binding.big_firmware.display().to_string())
+        let big_core_fw_path = parsed.str("--big-core-firmware");
+        let has_aux_domain_firmware = shared_boot_domains.iter().any(|path| {
+            DomainView::at(&expanded, path)
+                .ok()
+                .and_then(|domain| domain.boot().cloned())
+                .is_some_and(|boot| boot.firmware.is_some() && boot.kernel.is_none())
         });
         let dtb_harts =
             dtb_bytes.as_deref().and_then(
@@ -613,10 +683,10 @@ impl PreparedBoot {
             );
         if let Some(dtb_harts) = dtb_harts {
             if dtb_harts < num_harts {
-                if big_core_fw_path.is_some() {
+                if big_core_fw_path.is_some() || has_aux_domain_firmware {
                     info!(
                         target: "boot",
-                        "DTB describes {dtb_harts} CPUs; the other {} hart(s) run the big-core firmware",
+                        "DTB describes {dtb_harts} CPUs; the other {} hart(s) run the big-core/domain firmware",
                         num_harts - dtb_harts
                     );
                 } else {
@@ -635,7 +705,7 @@ impl PreparedBoot {
                 );
             }
         }
-        let local_core_view = big_core_fw_path.is_some()
+        let local_core_view = (big_core_fw_path.is_some() || !shared_boot_domains.is_empty())
             && (view
                 .first_of_kind("rhetsim-intc-clint")
                 .is_some_and(|unit| crate::cfg_bool(&unit.config, "local_core_view", false))
@@ -644,8 +714,6 @@ impl PreparedBoot {
                     .is_some_and(|unit| crate::cfg_bool(&unit.config, "local_core_view", false)));
         let big_core_addr = if parsed.flag("--big-core-addr") {
             parsed.addr_checked("--big-core-addr", 0x0020_0000u64)?
-        } else if let Some(binding) = &em1 {
-            binding.big_addr
         } else {
             0x0020_0000u64
         };
@@ -714,9 +782,11 @@ impl PreparedBoot {
             && !session_mode
             && !no_init_early_stop
             && console.child_stop_markers.is_empty();
-        let sequence = root_boot.sequence.clone();
+        let sequence = reference_boot
+            .as_ref()
+            .map(|boot| boot.sequence.clone())
+            .unwrap_or_default();
         let aux_console_enabled = parsed.str("--aux-uart-log").is_some();
-        let _ = &root_boot;
 
         let prep = PreparedBoot {
             expanded,
@@ -726,6 +796,7 @@ impl PreparedBoot {
             root_engine_interactive,
             console,
             active_children,
+            shared_boot_domains,
             mem_dumps,
             mem_bin_dumps,
             slot_actions,

@@ -57,7 +57,16 @@ fn validate_riscv_root(view: &DomainView<'_>) -> Result<(), String> {
             return Err(format!("boot requires a {kind} unit"));
         }
     }
-    if view.units_of_kind("rhetsim-cpu-riscv").next().is_none() {
+    let root_cpu = view.units_of_kind("rhetsim-cpu-riscv").next().is_some();
+    let shared_child_cpu = view.expanded().domains.iter().any(|domain| {
+        domain.parent.is_some()
+            && domain.shared_devices.is_some()
+            && domain
+                .units
+                .iter()
+                .any(|unit| unit.kind == "rhetsim-cpu-riscv")
+    });
+    if !root_cpu && !shared_child_cpu {
         return Err("boot requires at least one rhetsim-cpu-riscv unit".to_string());
     }
     Ok(())
@@ -100,7 +109,23 @@ pub(crate) fn boot_plan<'a>(
         }
     }
 
-    let detected_arch = detect_root_arch(&root)?;
+    let mut detected_arch = detect_root_arch(&root)?;
+    for plan in plans.iter().filter(|plan| !plan.path.is_root()) {
+        let child = DomainView::at(expanded, &plan.path)
+            .map_err(|error| format!("invalid domain tree: {error}"))?;
+        let child_arch = detect_root_arch(&child)?;
+        match (detected_arch, child_arch) {
+            (None, Some(arch)) => detected_arch = Some(arch),
+            (Some(existing), Some(arch)) if existing != arch => {
+                return Err(format!(
+                    "boot domains mix CPU architectures '{}' and '{}'",
+                    existing.name(),
+                    arch.name()
+                ));
+            }
+            _ => {}
+        }
+    }
     validate_root(&root, detected_arch)?;
 
     let boot_assets = rhetsim_manifest::plan_boot_assets(expanded, manifest_dir)

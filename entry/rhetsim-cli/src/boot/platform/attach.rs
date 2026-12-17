@@ -449,114 +449,40 @@ pub(super) fn attach_boot(
         shared.dump_base = root_dram_host.base();
     }
 
-    // Extract root CPUs into free-running harts.
+    // Extract root CPUs into free-running harts. A shared-device manifest
+    // may leave the root domain as a pure device provider; its execution
+    // domains are attached below on one shared platform group.
     let root_ids = cpu_unit_ids(expanded, &root_path);
-    remove_unit_from_built(built, &root_ids);
-    let mut root_cpus = take_cpus(built, &root_path, &root_ids)?;
-    if prep.jit_disabled {
-        for cpu in &mut root_cpus {
-            cpu.set_jit_enabled(false);
-        }
-    }
-    let mut mttcg_mode = if prep.mttcg_active {
-        prep.mttcg.effective_mode(!prep.jit_disabled)
+    let shared_group_children: Vec<&DomainPath> = prep
+        .active_children
+        .iter()
+        .filter(|path| {
+            built
+                .platform
+                .domain(path)
+                .and_then(|domain| domain.shared_devices.as_ref())
+                .is_some_and(|binding| binding.provider.is_root())
+        })
+        .collect();
+    let shared_group_harts: usize = shared_group_children
+        .iter()
+        .map(|path| cpu_unit_ids(expanded, path).len())
+        .sum::<usize>()
+        + root_ids.len();
+    let shared_group = if !shared_group_children.is_empty() {
+        Some(rhetsim_control::FreeRunningPlatformGroup::new(
+            root_providers.clone(),
+            Some(Arc::clone(&root_uart)),
+        ))
     } else {
-        MttcgMode::Safe
+        None
     };
-    if prep.mttcg_active && mttcg_mode == MttcgMode::Fast && !cfg!(target_arch = "x86_64") {
-        warn!(
-            target: "boot",
-            "MTTCG fast mode is only validated on x86-64; using safe mode"
-        );
-        mttcg_mode = MttcgMode::Safe;
-    }
-    let root_multi = root_cpus.len() > 1;
-    let mut use_direct = if root_multi {
-        prep.mttcg_active && mttcg_mode == MttcgMode::Fast
-    } else {
-        true
-    };
-    if root_multi && prep.mttcg_active && mttcg_mode == MttcgMode::Fast {
-        match root_dram_host.enable_mttcg_raw() {
-            Some(dm) => info!(
-                target: "boot",
-                "MTTCG fast mode: raw DRAM at 0x{:08X} ({} MiB)",
-                dm.base(),
-                dm.size() / (1024 * 1024)
-            ),
-            None => {
-                warn!(
-                    target: "boot",
-                    "DRAM buffer is not 8-byte aligned; falling back to MTTCG safe mode"
-                );
-                mttcg_mode = MttcgMode::Safe;
-                use_direct = false;
-            }
-        }
-    }
-    if use_direct {
-        let (ptr, base, size) = root_dram_host.host_info();
-        for cpu in &mut root_cpus {
-            cpu.set_dram_direct(ptr, base, size);
-        }
-    }
-    if let Some(big) = &prep.big_core {
-        if root_cpus.len() < 2 {
-            return Err("big-core firmware requires at least two harts".to_string());
-        }
-        let big_entry = BootProtocol::load_aux_image(&mut root_cpus[0], &big.data, big.addr)
-            .map_err(|error| error.to_string())?;
-        for (hart, cpu) in root_cpus.iter_mut().enumerate() {
-            if prep.local_core_view {
-                cpu.set_hartid(0);
-                cpu.set_reg(10, 0);
-            }
-            if hart > 0 {
-                cpu.set_reg(11, 0);
-                cpu.set_pc(big_entry);
-            }
-        }
-        info!(
-            target: "boot",
-            "  Big core  0x{:08X} (harts 1..{})",
-            big_entry,
-            root_cpus.len()
-        );
-    } else if prep.local_core_view {
-        for cpu in &mut root_cpus {
-            cpu.set_hartid(0);
-            cpu.set_reg(10, 0);
-        }
-    }
-    info!(
-        target: "boot",
-        "  {} hart(s) wired; entry set at realize",
-        root_cpus.len()
-    );
 
-    let root_config = MttcgConfig {
-        enabled: prep.mttcg_active || root_multi,
-        mode: Some(mttcg_mode),
-        clock: prep.mttcg.clock,
-        slice: prep.mttcg.slice,
-    };
-    let root_engine_interactive = prep.root_engine_interactive;
-    let platform = rhetsim_control::free_running_platform(
-        root_cpus.len(),
-        root_providers,
-        Some(Arc::clone(&root_uart)),
-    );
-    let harts: Vec<Box<dyn rhetsim_core::backend::mttcg::MttcgHart>> =
-        std::mem::take(&mut root_cpus)
-            .into_iter()
-            .enumerate()
-            .map(|(hart, cpu)| Box::new(cpu).into_mttcg_hart_boxed(hart, Arc::clone(&platform)))
-            .collect();
-    let poll_io: Option<Box<dyn Fn() + Send + Sync>> = if poll_units.is_empty() {
+    let poll_io_fn: Option<Arc<dyn Fn() + Send + Sync>> = if poll_units.is_empty() {
         None
     } else {
         let units = poll_units;
-        Some(Box::new(move || {
+        Some(Arc::new(move || {
             for unit in &units {
                 if let Ok(guard) = unit.lock() {
                     guard.poll_host();
@@ -566,12 +492,12 @@ pub(super) fn attach_boot(
     };
     let ns_per_tick = 1_000_000_000 / TIMEBASE_HZ;
     let device_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let device_poll = {
+    let device_poll_fn: Arc<dyn Fn() + Send + Sync> = {
         let timing = Arc::clone(&timing);
         let clint = Arc::clone(&clint);
         let slot = Arc::clone(&device_error);
         let stop = Arc::clone(&root_stop);
-        move || {
+        Arc::new(move || {
             if let Err(error) = timing.advance_ticks(clint.mtime(), ns_per_tick) {
                 if let Ok(mut error_slot) = slot.lock() {
                     if error_slot.is_none() {
@@ -580,13 +506,13 @@ pub(super) fn attach_boot(
                 }
                 stop.store(true, Ordering::Release);
             }
-        }
+        })
     };
     let hook_deadline = Arc::new(AtomicU64::new(u64::MAX));
-    let device_next = {
+    let device_next_fn: Arc<dyn Fn() -> Option<u64> + Send + Sync> = {
         let timing = Arc::clone(&timing);
         let hook_deadline = Arc::clone(&hook_deadline);
-        move || {
+        Arc::new(move || {
             let timing_tick = timing
                 .next_event_ns()
                 .map(|ns| ns.div_ceil(ns_per_tick))
@@ -594,47 +520,170 @@ pub(super) fn attach_boot(
             let hook_tick = hook_deadline.load(Ordering::Acquire);
             let next = timing_tick.min(hook_tick);
             (next != u64::MAX).then_some(next)
+        })
+    };
+
+    if !root_ids.is_empty() {
+        remove_unit_from_built(built, &root_ids);
+        let mut root_cpus = take_cpus(built, &root_path, &root_ids)?;
+        if prep.jit_disabled {
+            for cpu in &mut root_cpus {
+                cpu.set_jit_enabled(false);
+            }
         }
-    };
-    let console_out: Option<Box<dyn IoWrite + Send>> = if root_engine_interactive {
-        None
-    } else {
-        Some(Box::new(SinkWriter::root(
-            Arc::clone(buffers),
-            Arc::clone(&prep.console.root_sink),
-        )))
-    };
-    let root_spec = FreeRunningScope {
-        harts,
-        platform,
-        config: root_config,
-        mode: mttcg_mode,
-        tuning: MttcgTuning {
-            timebase_hz: TIMEBASE_HZ,
-            idle_slice_ticks: IDLE_SLICE_TICKS,
-            idle_batch_jump: IDLE_BATCH_JUMP,
-            idle_horizon_ticks: IDLE_HORIZON_TICKS,
-            idle_batch_rounds: IDLE_BATCH_ROUNDS,
-            init_marker: INIT_OK_MARKER.to_vec(),
-            early_stop_on_init: prep.early_stop_on_init,
-        },
-        stop: Arc::clone(&root_stop),
-        max_steps: prep.max_steps,
-        interactive: root_engine_interactive,
-        console_out,
-        all_output: Vec::new(),
-        poll_io,
-        device_poll: Some(Box::new(device_poll)),
-        device_next_event: Some(Box::new(device_next)),
-        timeline: timeline.clone(),
-        last_stats: None,
-    };
-    built.free_running.push((root_scope, root_spec));
+        let mut mttcg_mode = if prep.mttcg_active {
+            prep.mttcg.effective_mode(!prep.jit_disabled)
+        } else {
+            MttcgMode::Safe
+        };
+        if prep.mttcg_active && mttcg_mode == MttcgMode::Fast && !cfg!(target_arch = "x86_64") {
+            warn!(
+                target: "boot",
+                "MTTCG fast mode is only validated on x86-64; using safe mode"
+            );
+            mttcg_mode = MttcgMode::Safe;
+        }
+        let root_multi = root_cpus.len() > 1;
+        let mut use_direct = if root_multi {
+            prep.mttcg_active && mttcg_mode == MttcgMode::Fast
+        } else {
+            true
+        };
+        if root_multi && prep.mttcg_active && mttcg_mode == MttcgMode::Fast {
+            match root_dram_host.enable_mttcg_raw() {
+                Some(dm) => info!(
+                    target: "boot",
+                    "MTTCG fast mode: raw DRAM at 0x{:08X} ({} MiB)",
+                    dm.base(),
+                    dm.size() / (1024 * 1024)
+                ),
+                None => {
+                    warn!(
+                        target: "boot",
+                        "DRAM buffer is not 8-byte aligned; falling back to MTTCG safe mode"
+                    );
+                    mttcg_mode = MttcgMode::Safe;
+                    use_direct = false;
+                }
+            }
+        }
+        if use_direct {
+            let (ptr, base, size) = root_dram_host.host_info();
+            for cpu in &mut root_cpus {
+                cpu.set_dram_direct(ptr, base, size);
+            }
+        }
+        if let Some(big) = &prep.big_core {
+            if root_cpus.len() < 2 {
+                return Err("big-core firmware requires at least two harts".to_string());
+            }
+            let big_entry = BootProtocol::load_aux_image(&mut root_cpus[0], &big.data, big.addr)
+                .map_err(|error| error.to_string())?;
+            for (hart, cpu) in root_cpus.iter_mut().enumerate() {
+                if prep.local_core_view {
+                    cpu.set_hartid(0);
+                    cpu.set_reg(10, 0);
+                }
+                if hart > 0 {
+                    cpu.set_reg(11, 0);
+                    cpu.set_pc(big_entry);
+                }
+            }
+            info!(
+                target: "boot",
+                "  Big core  0x{:08X} (harts 1..{})",
+                big_entry,
+                root_cpus.len()
+            );
+        } else if prep.local_core_view {
+            for cpu in &mut root_cpus {
+                cpu.set_hartid(0);
+                cpu.set_reg(10, 0);
+            }
+        }
+        info!(
+            target: "boot",
+            "  {} hart(s) wired; entry set at realize",
+            root_cpus.len()
+        );
+
+        let root_config = MttcgConfig {
+            enabled: prep.mttcg_active || root_multi,
+            mode: Some(mttcg_mode),
+            clock: prep.mttcg.clock,
+            slice: prep.mttcg.slice,
+        };
+        let root_engine_interactive = prep.root_engine_interactive;
+        let platform = if let Some(group) = &shared_group {
+            group.platform(
+                root_cpus.len(),
+                shared_group_harts.max(1) as u64,
+                Some(Arc::clone(&root_uart)),
+                false,
+            )
+        } else {
+            rhetsim_control::free_running_platform(
+                root_cpus.len(),
+                root_providers.clone(),
+                Some(Arc::clone(&root_uart)),
+            )
+        };
+        let harts: Vec<Box<dyn rhetsim_core::backend::mttcg::MttcgHart>> =
+            std::mem::take(&mut root_cpus)
+                .into_iter()
+                .enumerate()
+                .map(|(hart, cpu)| Box::new(cpu).into_mttcg_hart_boxed(hart, Arc::clone(&platform)))
+                .collect();
+        let console_out: Option<Box<dyn IoWrite + Send>> = if root_engine_interactive {
+            None
+        } else {
+            Some(Box::new(SinkWriter::root(
+                Arc::clone(buffers),
+                Arc::clone(&prep.console.root_sink),
+            )))
+        };
+        let root_spec = FreeRunningScope {
+            harts,
+            platform,
+            config: root_config,
+            mode: mttcg_mode,
+            tuning: MttcgTuning {
+                timebase_hz: TIMEBASE_HZ,
+                idle_slice_ticks: IDLE_SLICE_TICKS,
+                idle_batch_jump: IDLE_BATCH_JUMP,
+                idle_horizon_ticks: IDLE_HORIZON_TICKS,
+                idle_batch_rounds: IDLE_BATCH_ROUNDS,
+                init_marker: INIT_OK_MARKER.to_vec(),
+                early_stop_on_init: prep.early_stop_on_init,
+            },
+            stop: Arc::clone(&root_stop),
+            max_steps: prep.max_steps,
+            interactive: root_engine_interactive,
+            console_out,
+            all_output: Vec::new(),
+            poll_io: poll_io_fn.as_ref().map(|poll| {
+                let poll = Arc::clone(poll);
+                Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
+            }),
+            device_poll: Some({
+                let poll = Arc::clone(&device_poll_fn);
+                Box::new(move || poll())
+            }),
+            device_next_event: Some({
+                let next = Arc::clone(&device_next_fn);
+                Box::new(move || next())
+            }),
+            timeline: timeline.clone(),
+            last_stats: None,
+        };
+        built.free_running.push((root_scope, root_spec));
+    }
 
     // Active child domains: extract CPUs, build per-domain platforms/scopes.
     let mut child_scopes = Vec::new();
     let mut child_uarts = Vec::new();
     let mut child_clints = Vec::new();
+    let mut shared_console_assigned = false;
     for (index, child_path) in prep.active_children.iter().enumerate() {
         let child_domain = built.platform.domain(child_path).ok_or_else(|| {
             format!(
@@ -648,23 +697,50 @@ pub(super) fn attach_boot(
                 child_path.as_str()
             )
         })?;
-        let child_clint: Arc<Clint> = find_shared(child_domain)
-            .ok_or_else(|| format!("child '{}' has no CLINT", child_path.as_str()))?;
-        let _child_plic: Arc<Plic> = find_shared(child_domain)
-            .ok_or_else(|| format!("child '{}' has no PLIC", child_path.as_str()))?;
-        let child_uart = crate::boot::find_console(child_domain, None)
-            .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?;
-        let child_providers = hart_irq_providers(child_domain);
+        let shared_binding = child_domain
+            .shared_devices
+            .clone()
+            .filter(|binding| binding.provider.is_root());
+        let is_shared = shared_binding.is_some();
+        let child_clint: Arc<Clint> = if is_shared {
+            Arc::clone(&clint)
+        } else {
+            find_shared(child_domain)
+                .ok_or_else(|| format!("child '{}' has no CLINT", child_path.as_str()))?
+        };
+        if !is_shared {
+            let _child_plic: Arc<Plic> = find_shared(child_domain)
+                .ok_or_else(|| format!("child '{}' has no PLIC", child_path.as_str()))?;
+        }
+        let child_uart = if is_shared {
+            if !shared_console_assigned {
+                Arc::clone(&root_uart)
+            } else {
+                aux_uart.clone().unwrap_or_else(|| Arc::clone(&root_uart))
+            }
+        } else {
+            crate::boot::find_console(child_domain, None)
+                .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
+        };
+        let child_providers = if is_shared {
+            child_domain.shared_providers.clone()
+        } else {
+            hart_irq_providers(child_domain)
+        };
         let child_view = DomainView::at(expanded, child_path).map_err(|error| error.to_string())?;
         let (child_dram_base, child_dram_size) =
             rhetsim_manifest::boot_plan::domain_dram(&child_view);
-        let child_dram_host = child_domain
-            .host_memory
-            .values()
-            .find(|host| host.base() == child_dram_base && host.size() == child_dram_size)
-            .or_else(|| child_domain.host_memory.values().next())
-            .cloned()
-            .ok_or_else(|| format!("child '{}' has no host memory", child_path.as_str()))?;
+        let child_dram_host = if is_shared {
+            Arc::clone(&root_dram_host)
+        } else {
+            child_domain
+                .host_memory
+                .values()
+                .find(|host| host.base() == child_dram_base && host.size() == child_dram_size)
+                .or_else(|| child_domain.host_memory.values().next())
+                .cloned()
+                .ok_or_else(|| format!("child '{}' has no host memory", child_path.as_str()))?
+        };
         let power_state = built
             .platform
             .power_state(child_path)
@@ -681,7 +757,14 @@ pub(super) fn attach_boot(
             }
         }
         let child_multi = child_cpus.len() > 1;
-        if !child_multi {
+        if is_shared {
+            if prep.local_core_view {
+                for cpu in &mut child_cpus {
+                    cpu.set_hartid(0);
+                    cpu.set_reg(10, 0);
+                }
+            }
+        } else if !child_multi {
             let (ptr, base, size) = child_dram_host.host_info();
             for cpu in &mut child_cpus {
                 cpu.set_dram_direct(ptr, base, size);
@@ -689,21 +772,37 @@ pub(super) fn attach_boot(
         }
         let boot_desc = child_view.boot().cloned().unwrap_or_default();
         let is_linux = boot_desc.kernel.is_some();
-        info!(
-            target: "boot",
-            "active child '{}' entry 0x{:08X} in scope {} ({}, dtb={})",
-            child_path.as_str(),
-            child_cpus[0].pc(),
-            child_scope,
-            if is_linux { "linux" } else { "bare-metal" },
-            if !is_linux {
-                "none"
-            } else if boot_desc.dtb.is_some() {
-                "manifest"
-            } else {
-                "generated"
-            }
-        );
+        if is_shared {
+            let hart_base = shared_binding
+                .as_ref()
+                .map(|binding| binding.hart_base)
+                .unwrap_or(0);
+            info!(
+                target: "boot",
+                "shared-device domain '{}' entry 0x{:08X} in scope {} (harts={}, provider=root, hart_base={})",
+                child_path.as_str(),
+                child_cpus[0].pc(),
+                child_scope,
+                child_cpus.len(),
+                hart_base
+            );
+        } else {
+            info!(
+                target: "boot",
+                "active child '{}' entry 0x{:08X} in scope {} ({}, dtb={})",
+                child_path.as_str(),
+                child_cpus[0].pc(),
+                child_scope,
+                if is_linux { "linux" } else { "bare-metal" },
+                if !is_linux {
+                    "none"
+                } else if boot_desc.dtb.is_some() {
+                    "manifest"
+                } else {
+                    "generated"
+                }
+            );
+        }
         info!(
             target: "boot",
             "active child '{}' power={} scope={} machine={}",
@@ -727,25 +826,61 @@ pub(super) fn attach_boot(
             slice: prep.mttcg.slice,
         };
         child_clints.push(Arc::clone(&child_clint));
-        let child_platform = rhetsim_control::free_running_platform(
-            child_cpus.len(),
-            child_providers,
-            Some(Arc::clone(&child_uart)),
-        );
+        let shared_primary = is_shared && !shared_console_assigned;
+        if shared_primary {
+            shared_console_assigned = true;
+        }
+        let child_platform = if let Some(group) = &shared_group {
+            let console = if shared_primary {
+                Some(Arc::clone(&child_uart))
+            } else {
+                None
+            };
+            group.platform(
+                child_cpus.len(),
+                shared_group_harts.max(1) as u64,
+                console,
+                false,
+            )
+        } else {
+            rhetsim_control::free_running_platform(
+                child_cpus.len(),
+                child_providers,
+                Some(Arc::clone(&child_uart)),
+            )
+        };
+        let hart_base = shared_binding
+            .as_ref()
+            .map(|binding| binding.hart_base as usize)
+            .unwrap_or(0);
         let child_harts: Vec<Box<dyn rhetsim_core::backend::mttcg::MttcgHart>> =
             std::mem::take(&mut child_cpus)
                 .into_iter()
                 .enumerate()
                 .map(|(hart, cpu)| {
-                    Box::new(cpu).into_mttcg_hart_boxed(hart, Arc::clone(&child_platform))
+                    Box::new(cpu)
+                        .into_mttcg_hart_boxed(hart + hart_base, Arc::clone(&child_platform))
                 })
                 .collect();
-        let child_console_out: Option<Box<dyn IoWrite + Send>> = Some(Box::new(SinkWriter::child(
-            Arc::clone(buffers),
-            index,
-            Arc::clone(&prep.console.child_sinks[index]),
-            Arc::clone(&prep.console.root_sink),
-        )));
+        let child_console_out: Option<Box<dyn IoWrite + Send>> = if shared_primary {
+            if prep.root_engine_interactive {
+                None
+            } else {
+                Some(Box::new(SinkWriter::root(
+                    Arc::clone(buffers),
+                    Arc::clone(&prep.console.root_sink),
+                )))
+            }
+        } else if is_shared {
+            None
+        } else {
+            Some(Box::new(SinkWriter::child(
+                Arc::clone(buffers),
+                index,
+                Arc::clone(&prep.console.child_sinks[index]),
+                Arc::clone(&prep.console.root_sink),
+            )))
+        };
         let child_spec = FreeRunningScope {
             harts: child_harts,
             platform: child_platform,
@@ -757,8 +892,12 @@ pub(super) fn attach_boot(
                 idle_batch_jump: IDLE_BATCH_JUMP,
                 idle_horizon_ticks: IDLE_HORIZON_TICKS,
                 idle_batch_rounds: IDLE_BATCH_ROUNDS,
-                init_marker: Vec::new(),
-                early_stop_on_init: false,
+                init_marker: if is_shared {
+                    INIT_OK_MARKER.to_vec()
+                } else {
+                    Vec::new()
+                },
+                early_stop_on_init: is_shared && prep.early_stop_on_init,
             },
             stop: Arc::clone(&root_stop),
             max_steps: u64::MAX,
@@ -767,9 +906,30 @@ pub(super) fn attach_boot(
             interactive: false,
             console_out: child_console_out,
             all_output: Vec::new(),
-            poll_io: None,
-            device_poll: None,
-            device_next_event: None,
+            poll_io: if shared_primary {
+                poll_io_fn.as_ref().map(|poll| {
+                    let poll = Arc::clone(poll);
+                    Box::new(move || poll()) as Box<dyn Fn() + Send + Sync>
+                })
+            } else {
+                None
+            },
+            device_poll: if shared_primary {
+                Some({
+                    let poll = Arc::clone(&device_poll_fn);
+                    Box::new(move || poll())
+                })
+            } else {
+                None
+            },
+            device_next_event: if shared_primary {
+                Some({
+                    let next = Arc::clone(&device_next_fn);
+                    Box::new(move || next())
+                })
+            } else {
+                None
+            },
             timeline: timeline.clone(),
             last_stats: None,
         };

@@ -94,15 +94,35 @@ fn domain_line(
         ),
         None => "-".to_string(),
     };
+    let shared = plan
+        .domain
+        .shared_devices
+        .as_ref()
+        .map(|shared| format!("  shared={}", shared.domain))
+        .unwrap_or_default();
+    let clock = plan
+        .domain
+        .clock
+        .as_ref()
+        .map(|clock| {
+            let frequency = clock
+                .frequency_hz
+                .map(|hz| format!("@{hz}Hz"))
+                .unwrap_or_default();
+            format!("  clock={}/{}{frequency}", clock.ratio_num, clock.ratio_den)
+        })
+        .unwrap_or_default();
     format!(
-        "{}  parent={}  execution={}  units={}  buses={}  boot={}  scope={}",
+        "{}  parent={}  execution={}  units={}  buses={}  boot={}  scope={}{}{}",
         plan.path.as_str(),
         parent,
         execution,
         plan.domain.units.len(),
         plan.domain.buses.len(),
         boot_role(plan),
-        scope
+        scope,
+        shared,
+        clock
     )
 }
 

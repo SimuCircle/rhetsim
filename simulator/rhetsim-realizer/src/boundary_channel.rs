@@ -649,6 +649,7 @@ mod tests {
                 translation_domains: None,
                 irq_router: &mut router,
                 registry: &registry,
+                shared_providers: &[],
             };
             view.realize(&mut ctx).expect("realize view");
         }

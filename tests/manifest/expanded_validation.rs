@@ -7,7 +7,8 @@ use rhetsim_kit::{
     ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
 };
 use rhetsim_manifest::{
-    DomainDesc, ExpandedManifest, ExpandedUnit, Validator, EXPANDED_SCHEMA_VERSION,
+    DomainClockDesc, DomainDesc, ExpandedManifest, ExpandedUnit, SharedDevicesDesc, Validator,
+    EXPANDED_SCHEMA_VERSION,
 };
 
 struct DummyUnit {
@@ -70,6 +71,8 @@ fn domain(
         buses: Vec::new(),
         initial_power: Default::default(),
         wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
     }
 }
 
@@ -501,4 +504,119 @@ fn walk_machines(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     found
+}
+
+#[test]
+fn shared_device_domain_allows_provider_bus_initiator_reference() {
+    let mut root_domain = root(vec![unit("uart0", "rhetsim-io-uart")]);
+    root_domain.buses.push(rhetsim_manifest::BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: false,
+        initiators: vec!["cpu0".to_string()],
+        targets: vec![rhetsim_manifest::MemTargetDesc {
+            unit: "uart0".to_string(),
+            base: 0x1000,
+            size: None,
+            visible_to: None,
+        }],
+    });
+    let mut child = domain(
+        "little",
+        Some("root"),
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        vec![unit("cpu0", "rhetsim-cpu-riscv")],
+    );
+    child.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+    let errors = errors(&expanded(vec![root_domain, child]));
+    assert!(errors.is_empty(), "{errors}");
+}
+
+#[test]
+fn shared_devices_require_local_execution_and_ancestor_provider() {
+    let mut root_domain = root(vec![unit("uart0", "rhetsim-io-uart")]);
+    root_domain.buses.push(rhetsim_manifest::BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: false,
+        initiators: Vec::new(),
+        targets: Vec::new(),
+    });
+    root_domain.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+    let mut inherit_child = domain(
+        "inherit0",
+        Some("root"),
+        ExecutionBinding::Inherit,
+        vec![unit("cpu0", "rhetsim-cpu-riscv")],
+    );
+    inherit_child.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+    let mut bad_provider = domain(
+        "orphan",
+        Some("root"),
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        vec![unit("cpu1", "rhetsim-cpu-riscv")],
+    );
+    bad_provider.shared_devices = Some(SharedDevicesDesc {
+        domain: "missing".to_string(),
+    });
+    let errors = errors(&expanded(vec![root_domain, inherit_child, bad_provider]));
+    assert!(
+        errors.contains("root domain 'root' cannot declare shared_devices"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("shared-device domain 'inherit0' requires execution = { local = \"...\" }"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("shared_devices domain 'missing' must be an ancestor domain"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn shared_device_provider_requires_memory_bus() {
+    let child = {
+        let mut child = domain(
+            "little",
+            Some("root"),
+            ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+            vec![unit("cpu0", "rhetsim-cpu-riscv")],
+        );
+        child.shared_devices = Some(SharedDevicesDesc {
+            domain: "root".to_string(),
+        });
+        child
+    };
+    let errors = errors(&expanded(vec![
+        root(vec![unit("uart0", "rhetsim-io-uart")]),
+        child,
+    ]));
+    assert!(
+        errors.contains("shared-device provider 'root' must declare at least one memory bus"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn domain_clock_ratio_and_passive_rules_are_validated() {
+    let mut root_domain = root(Vec::new());
+    root_domain.clock = Some(DomainClockDesc {
+        ratio_num: 0,
+        ratio_den: 1,
+        frequency_hz: Some(0),
+    });
+    let mut passive = domain("p0", Some("root"), ExecutionBinding::Passive, Vec::new());
+    passive.clock = Some(DomainClockDesc::default());
+    let errors = errors(&expanded(vec![root_domain, passive]));
+    assert!(errors.contains("must be non-zero"), "{errors}");
+    assert!(errors.contains("frequency_hz must be non-zero"), "{errors}");
+    assert!(
+        errors.contains("domain 'p0' is Passive and cannot declare a clock"),
+        "{errors}"
+    );
 }

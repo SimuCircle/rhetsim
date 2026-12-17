@@ -70,4 +70,12 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     fn hart_timer_deadline(&self, _hart: usize, _horizon: u64) -> u64 {
         u64::MAX
     }
+
+    /// Whether the engine may advance the shared clock while all harts of
+    /// this scope are parked. Shared-device groups disable per-scope idle
+    /// advance so one parked scope cannot run the shared timer while another
+    /// scope is still executing.
+    fn idle_advance_allowed(&self) -> bool {
+        true
+    }
 }

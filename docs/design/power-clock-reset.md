@@ -31,6 +31,12 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
   - host 时间 → `Host`。
 - Sim/Inner 使用**确定性虚拟时钟**；KvmHost/Host 是 observed（见
   `docs/design/evidence.md` TL1）。
+- **per-domain clock（CL2）**：每个非 Passive Domain 拥有从绑定 scope 派生的
+  `DomainClock`：引用 scope 的 ClockDomain，并可声明 `ratio_num/ratio_den`
+  与可选 `frequency_hz`；默认 1/1。共享同一 scope 时间轴的多个 Domain 可以
+  有不同的时钟引用；`DomainClock.local_ns(scope_ns)` 做确定性换算。Passive
+  Domain 无时钟。组件拿到按 Domain 分离的 `Clock` 句柄（声明了 domain clock
+  时），不共享可变时钟。
 - timer component 拥有 timebase frequency；CPU 只消费 `TimeSource` 的
   ticks（见 `docs/design/cpu.md` T1）。
 - v1 **不做** per-domain clock gating、动态变频、clock tree。
@@ -191,6 +197,7 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
 | ID | 决策 |
 |---|---|
 | PWR-CL1 | per-scope ClockDomain + 确定性虚拟时钟；KvmHost/Host observed；timer 拥有 frequency；无 clock gating |
+| PWR-CL2 | per-domain `DomainClock` 引用 scope 时钟并可带比例/名义频率；Passive 无时钟；v1 仅确定性换算元数据 |
 | PWR-RS1 | unit / domain / platform reset + FLR 单独；snapshot restore 不是 reset |
 | PWR-PM1 | 域级电源状态机、always_on、initial_power、grants；不做 per-unit power domain |
 | PWR-PB1 | Power/Reset 总线只声明/校验；功能走 PowerManager + grants |

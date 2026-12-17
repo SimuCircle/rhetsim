@@ -18,16 +18,98 @@ use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const INNER_TIMEBASE_HZ: u64 = 10_000_000;
 const GENERIC_MAX_STEPS: u64 = 100_000_000;
 
+struct PlatformGroupInner {
+    providers: Vec<Arc<dyn HartIrqProvider>>,
+    fallback_clock: Arc<AtomicU64>,
+    hooks: Mutex<Vec<Option<WakeHook>>>,
+}
+
+/// Shared wake/resource group for one or more free-running scopes that use
+/// the same device set (shared-device execution domains).
+///
+/// Each scope gets its own [`MttcgPlatform`] view so the engine slice budget
+/// and console drain stay per-scope, while timer/interrupt providers are
+/// shared and every device wake fans out to all active scope hubs.
+#[derive(Clone)]
+pub struct FreeRunningPlatformGroup {
+    inner: Arc<PlatformGroupInner>,
+}
+
+impl FreeRunningPlatformGroup {
+    /// Create a group over the shared providers and optional wake console.
+    pub fn new(
+        providers: Vec<Arc<dyn HartIrqProvider>>,
+        wake_console: Option<Arc<dyn ConsoleIo>>,
+    ) -> Self {
+        let inner = Arc::new(PlatformGroupInner {
+            providers,
+            fallback_clock: Arc::new(AtomicU64::new(0)),
+            hooks: Mutex::new(Vec::new()),
+        });
+        let hooks = {
+            let inner = Arc::clone(&inner);
+            Arc::new(move || {
+                let active: Vec<WakeHook> = inner
+                    .hooks
+                    .lock()
+                    .map(|slots| slots.iter().flatten().cloned().collect())
+                    .unwrap_or_default();
+                for hook in active {
+                    hook();
+                }
+            }) as WakeHook
+        };
+        for provider in &inner.providers {
+            provider.set_wake_hook(Some(Arc::clone(&hooks)));
+        }
+        if let Some(console) = wake_console {
+            console.set_wake_hook(Some(hooks));
+        }
+        Self { inner }
+    }
+
+    /// Create a per-scope platform view. `tick_divisor` scales provider
+    /// ticks so aggregate/div clock semantics stay consistent across scopes
+    /// sharing one timer.
+    pub fn platform(
+        &self,
+        num_harts: usize,
+        tick_divisor: u64,
+        console: Option<Arc<dyn ConsoleIo>>,
+        allow_idle_advance: bool,
+    ) -> Arc<dyn MttcgPlatform> {
+        let slot = {
+            let mut hooks = self
+                .inner
+                .hooks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            hooks.push(None);
+            hooks.len() - 1
+        };
+        Arc::new(DomainMttcgPlatform {
+            num_harts,
+            tick_divisor: tick_divisor.max(1),
+            console,
+            group: Arc::clone(&self.inner),
+            slot,
+            allow_idle_advance,
+        })
+    }
+}
+
 struct DomainMttcgPlatform {
     num_harts: usize,
-    providers: Vec<Arc<dyn HartIrqProvider>>,
+    tick_divisor: u64,
     console: Option<Arc<dyn ConsoleIo>>,
-    fallback_clock: Arc<AtomicU64>,
+    group: Arc<PlatformGroupInner>,
+    slot: usize,
+    allow_idle_advance: bool,
 }
 
 /// Build the shared MTTCG platform view from foundation contracts.
@@ -40,12 +122,8 @@ pub fn free_running_platform(
     providers: Vec<Arc<dyn HartIrqProvider>>,
     console: Option<Arc<dyn ConsoleIo>>,
 ) -> Arc<dyn MttcgPlatform> {
-    Arc::new(DomainMttcgPlatform {
-        num_harts,
-        providers,
-        console,
-        fallback_clock: Arc::new(AtomicU64::new(0)),
-    })
+    let group = FreeRunningPlatformGroup::new(providers, console.clone());
+    group.platform(num_harts, 1, console, true)
 }
 
 impl MttcgPlatform for DomainMttcgPlatform {
@@ -54,14 +132,16 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn shared_clock(&self) -> Arc<AtomicU64> {
-        self.providers
+        self.group
+            .providers
             .iter()
             .find_map(|provider| provider.shared_clock())
-            .unwrap_or_else(|| Arc::clone(&self.fallback_clock))
+            .unwrap_or_else(|| Arc::clone(&self.group.fallback_clock))
     }
 
     fn mtime(&self) -> u64 {
-        self.providers
+        self.group
+            .providers
             .iter()
             .find_map(|provider| provider.time_source())
             .map(|source| source())
@@ -69,22 +149,28 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn tick(&self, steps: u64) {
-        for provider in &self.providers {
-            provider.tick(steps);
+        let delta = steps / self.tick_divisor;
+        if delta == 0 {
+            return;
+        }
+        for provider in &self.group.providers {
+            provider.tick(delta);
         }
     }
 
     fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        for provider in &self.providers {
-            provider.set_wake_hook(hook.clone());
-        }
-        if let Some(console) = &self.console {
-            console.set_wake_hook(hook);
+        let mut hooks = self
+            .group
+            .hooks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(slot) = hooks.get_mut(self.slot) {
+            *slot = hook;
         }
     }
 
     fn set_smp_claim(&self, enabled: bool) {
-        for provider in &self.providers {
+        for provider in &self.group.providers {
             provider.set_smp_claim(enabled);
         }
     }
@@ -97,10 +183,15 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn hart_timer_deadline(&self, hart: usize, horizon: u64) -> u64 {
-        self.providers
+        self.group
+            .providers
             .iter()
             .find_map(|provider| provider.hart_timer_deadline(hart as u32, horizon))
             .unwrap_or(u64::MAX)
+    }
+
+    fn idle_advance_allowed(&self) -> bool {
+        self.allow_idle_advance
     }
 }
 
@@ -211,7 +302,7 @@ pub(crate) fn build_domain_scopes(
         };
 
         let domain: &mut DomainRuntime = &mut platform.domains[domain_index];
-        let mut providers = Vec::new();
+        let mut providers = domain.shared_providers.clone();
         let mut console = None;
         let mut writer = None;
         let mut reset_units: Vec<UnitArc> = Vec::new();

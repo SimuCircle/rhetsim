@@ -119,6 +119,7 @@ Manifest（+ RunOptions）
 | `rhetsim-cpu-riscv`，启动文档 / free-running scope | FreeRunning（MTTCG + PlatformHooks） |
 | `rhetsim-cpu-x86`，`backend = "kvm"` | HostDriven（KVM） |
 | Passive Domain | 无执行，仅 Boundary 同步 |
+| `shared_devices` 执行域 | 使用 provider 域设备视图的独立 scope；FreeRunning 时由共享平台组驱动 |
 
 公共流程不出现 `if machine == ...`，也不出现 `if cpu == ...`；后端由配置
 决定。Session/monitor 驱动时复用同一套 Realizer/Scheduler，由
@@ -140,7 +141,7 @@ Manifest（+ RunOptions）
 | `simulator/rhetsim-control/src/providers.rs` | 内置 quick machine providers |
 | `simulator/rhetsim-control/src/scenario.rs` | scenario 解析与默认值 |
 | `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
-| `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装与 `free_running_platform` |
+| `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播） |
 | `simulator/rhetsim-control/src/manifest_overrides.rs` | 类型化 `BootOverrides` 的 manifest 归一化/unit-bus 注入 |
 | `simulator/rhetsim-ip` | 本地 IP 包、conformance 门禁与 session 加载 |
 | `simulator/rhetsim-manifest` | manifest 文档、expander、validator、boot asset plan |

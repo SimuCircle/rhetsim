@@ -72,6 +72,41 @@ impl<'a> DomainView<'a> {
         &self.plan.path
     }
 
+    /// Effective execution binding after inheritance.
+    pub fn execution(&self) -> rhetsim_kit::ExecutionBinding {
+        self.plan.execution
+    }
+
+    /// Shared-device provider path, when this domain shares another domain's
+    /// devices.
+    pub fn shared_device_provider_path(&self) -> Option<DomainPath> {
+        let shared = self.plan.domain.shared_devices.as_ref()?;
+        let plans = self.manifest.domain_plan().ok()?;
+        plans
+            .iter()
+            .find(|plan| {
+                plan.path != self.plan.path
+                    && (plan.domain.id == shared.domain || plan.path.as_str() == shared.domain)
+            })
+            .map(|plan| plan.path.clone())
+    }
+
+    /// View of the shared-device provider domain, when declared.
+    pub fn shared_device_provider(&self) -> Option<DomainView<'a>> {
+        let target = self.shared_device_provider_path()?;
+        let plans = self.manifest.domain_plan().ok()?;
+        let plan = plans.into_iter().find(|plan| plan.path == target)?;
+        Some(DomainView {
+            manifest: self.manifest,
+            plan,
+        })
+    }
+
+    /// Per-domain clock declaration, when present.
+    pub fn clock(&self) -> Option<&'a crate::expanded::DomainClockDesc> {
+        self.plan.domain.clock.as_ref()
+    }
+
     /// Project this domain into the flat manifest used by legacy builders
     /// such as `DtbBuilder`. The projection never falls back to a sibling or
     /// parent domain.

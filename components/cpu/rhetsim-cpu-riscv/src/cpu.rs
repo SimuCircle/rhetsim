@@ -5625,7 +5625,7 @@ impl RiscvCpu {
 
     fn wire_hart_providers(&mut self, ctx: &RealizeCtx<'_>, hart: u32) {
         let own = ctx.registry.get(self.id());
-        let providers: Vec<Arc<dyn HartIrqProvider>> = ctx
+        let mut providers: Vec<Arc<dyn HartIrqProvider>> = ctx
             .registry
             .all_units()
             .into_iter()
@@ -5639,6 +5639,7 @@ impl RiscvCpu {
                     .and_then(|guard| guard.as_hart_irq_provider())
             })
             .collect();
+        providers.extend(ctx.shared_providers.iter().cloned());
 
         let line = |providers: &[Arc<dyn HartIrqProvider>], kind: HartIrqLine| {
             providers

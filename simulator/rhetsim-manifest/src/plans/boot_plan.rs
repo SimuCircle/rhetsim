@@ -196,7 +196,20 @@ pub fn plan_boot_assets(
         });
     }
 
-    if !root_runnable {
+    let shared_bootable = domains.iter().any(|domain| {
+        domain.runnable
+            && domain.role == BootDomainRole::ActiveChild
+            && domain
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.is_root())
+            && expanded
+                .domains
+                .iter()
+                .find(|desc| domain.path.as_str() == desc.id)
+                .is_some_and(|desc| desc.shared_devices.is_some())
+    });
+    if !root_runnable && !shared_bootable {
         for domain in &domains {
             if !domain.path.is_root() && !domain.assets.is_empty() {
                 warnings.push(format!(
@@ -274,8 +287,19 @@ fn default_offset(kind: BootAssetKind) -> u64 {
 }
 
 /// DRAM base and size for a domain.
+///
+/// A shared-device execution domain has no local DRAM unit; its address
+/// space uses the DRAM declared by the shared-device provider domain.
 pub fn domain_dram(view: &DomainView<'_>) -> (u64, u64) {
-    let Some(dram) = view.first_of_kind("rhetsim-mem-dram") else {
+    let mut dram_view = view.clone();
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(dram_view.path().clone()) {
+        let Some(provider) = dram_view.shared_device_provider() else {
+            break;
+        };
+        dram_view = provider;
+    }
+    let Some(dram) = dram_view.first_of_kind("rhetsim-mem-dram") else {
         return (DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE);
     };
     let base = dram
@@ -297,6 +321,42 @@ pub fn domain_dram(view: &DomainView<'_>) -> (u64, u64) {
     (base, size)
 }
 
+/// Total CPUs in the shared-device group rooted at `provider` (provider CPUs
+/// plus every domain whose shared-device provider resolves to it).
+pub fn shared_device_group_cpus(expanded: &ExpandedManifest, provider: &DomainPath) -> usize {
+    let Ok(plans) = expanded.domain_plan() else {
+        return 0;
+    };
+    fn ultimate_provider(expanded: &ExpandedManifest, path: &DomainPath) -> Option<DomainPath> {
+        let mut current = path.clone();
+        let mut seen = std::collections::HashSet::new();
+        let mut ultimate = None;
+        while seen.insert(current.clone()) {
+            let view = DomainView::at(expanded, &current).ok()?;
+            let Some(parent) = view.shared_device_provider_path() else {
+                break;
+            };
+            ultimate = Some(parent.clone());
+            current = parent;
+        }
+        ultimate
+    }
+    plans
+        .iter()
+        .filter(|plan| {
+            &plan.path == provider
+                || ultimate_provider(expanded, &plan.path).as_ref() == Some(provider)
+        })
+        .map(|plan| {
+            plan.domain
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .count()
+        })
+        .sum()
+}
+
 fn active_child_reason(
     plan: &DomainPlan<'_>,
     plans: &[DomainPlan<'_>],
@@ -305,6 +365,9 @@ fn active_child_reason(
     dram_base: u64,
     dram_size: u64,
 ) -> Option<String> {
+    if plan.domain.shared_devices.is_some() {
+        return shared_active_child_reason(plan, plans, view, boot, dram_base, dram_size);
+    }
     if plan.parent.as_ref() != Some(&DomainPath::root()) {
         return Some("active child boot requires a direct child of the root domain".to_string());
     }
@@ -514,6 +577,193 @@ fn active_child_reason(
         if addr < dram_base || addr >= dram_end {
             return Some(format!(
                 "child {kind} address 0x{addr:x} is outside child DRAM 0x{dram_base:x}..0x{dram_end:x}"
+            ));
+        }
+    }
+    None
+}
+
+fn shared_active_child_reason(
+    plan: &DomainPlan<'_>,
+    plans: &[DomainPlan<'_>],
+    view: &DomainView<'_>,
+    boot: Option<&BootDesc>,
+    dram_base: u64,
+    dram_size: u64,
+) -> Option<String> {
+    let provider_path = match view.shared_device_provider_path() {
+        Some(path) => path,
+        None => return Some("shared-device provider domain does not exist".to_string()),
+    };
+    if !provider_path.is_root() {
+        return Some("shared-device boot currently requires provider domain 'root'".to_string());
+    }
+    if plan.parent.as_ref() != Some(&provider_path) {
+        return Some(
+            "shared-device boot requires a direct child of the provider domain".to_string(),
+        );
+    }
+    if plans
+        .iter()
+        .any(|other| other.parent.as_ref() == Some(&plan.path))
+    {
+        return Some("shared-device boot does not support nested child domains".to_string());
+    }
+    if !matches!(plan.execution, ExecutionBinding::Local(_)) {
+        return Some(
+            "shared-device boot requires a local execution scope; use execution = { local = \"deterministic\" }"
+                .to_string(),
+        );
+    }
+    let Some(boot) = boot else {
+        return Some("shared-device domain has no [domains.boot] firmware".to_string());
+    };
+    if boot.firmware.as_deref().is_none_or(str::is_empty) {
+        return Some("shared-device boot requires a firmware path".to_string());
+    }
+    for (kind, path) in [
+        ("kernel", &boot.kernel),
+        ("initrd", &boot.initrd),
+        ("dtb", &boot.dtb),
+    ] {
+        if path.as_deref().is_some_and(str::is_empty) {
+            return Some(format!("shared-device boot {kind} path is empty"));
+        }
+    }
+    if boot.kernel.is_none() {
+        if boot.kernel_addr.is_some() {
+            return Some("shared-device boot kernel_addr requires a kernel".to_string());
+        }
+        if boot.initrd.is_some() || boot.initrd_addr.is_some() {
+            return Some("shared-device boot initrd requires a kernel".to_string());
+        }
+        if boot.append.is_some() {
+            return Some("shared-device boot append requires a kernel".to_string());
+        }
+    } else if boot.initrd_addr.is_some() && boot.initrd.is_none() {
+        return Some("shared-device boot initrd_addr requires an initrd".to_string());
+    }
+    if boot.kernel.is_some() && boot.dtb.is_none() {
+        return Some(
+            "shared-device kernel boot requires an explicit [domains.boot] dtb".to_string(),
+        );
+    }
+
+    let mut cpus = 0usize;
+    let mut cpu_mem_base = None;
+    for unit in view.units() {
+        if unit.kind != "rhetsim-cpu-riscv" {
+            return Some(format!(
+                "shared-device boot domain supports only rhetsim-cpu-riscv units; found '{}' ({})",
+                unit.id, unit.kind
+            ));
+        }
+        if unit.execution.is_some() {
+            return Some(format!(
+                "shared-device unit '{}' must not override execution",
+                unit.id
+            ));
+        }
+        let mem_base = unit
+            .config
+            .get("mem_base")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(DEFAULT_DRAM_BASE);
+        match cpu_mem_base {
+            None => cpu_mem_base = Some(mem_base),
+            Some(existing) if existing != mem_base => {
+                return Some(format!(
+                    "shared-device CPU '{}' mem_base 0x{mem_base:x} differs from the first CPU mem_base 0x{existing:x}",
+                    unit.id
+                ));
+            }
+            Some(_) => {}
+        }
+        cpus += 1;
+    }
+    if cpus == 0 {
+        return Some("shared-device boot requires at least one rhetsim-cpu-riscv unit".to_string());
+    }
+
+    let Some(provider) = view.shared_device_provider() else {
+        return Some("shared-device provider domain does not exist".to_string());
+    };
+    if provider.execution() == ExecutionBinding::Passive {
+        return Some("shared-device provider domain must not be Passive".to_string());
+    }
+    for kind in [
+        "rhetsim-mem-dram",
+        "rhetsim-intc-clint",
+        "rhetsim-intc-plic",
+    ] {
+        if provider.first_of_kind(kind).is_none() {
+            return Some(format!(
+                "shared-device provider domain requires a {kind} unit"
+            ));
+        }
+    }
+    if boot.kernel.is_some() && provider.first_of_kind("rhetsim-io-uart").is_none() {
+        return Some("shared-device kernel boot requires a provider UART".to_string());
+    }
+    let group_cpus = shared_device_group_cpus(view.expanded(), &provider_path);
+    let clint = provider
+        .first_of_kind("rhetsim-intc-clint")
+        .expect("shared-device provider CLINT was checked above");
+    let num_harts = clint
+        .config
+        .get("num_harts")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(1);
+    if num_harts < group_cpus as u64 {
+        return Some(format!(
+            "shared-device CLINT num_harts {num_harts} is smaller than the {group_cpus} CPU units sharing the provider"
+        ));
+    }
+    let plic = provider
+        .first_of_kind("rhetsim-intc-plic")
+        .expect("shared-device provider PLIC was checked above");
+    let num_contexts = plic
+        .config
+        .get("num_contexts")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(2);
+    if num_contexts < (group_cpus as u64) * 2 {
+        return Some(format!(
+            "shared-device PLIC num_contexts {num_contexts} is smaller than 2 x {group_cpus} harts"
+        ));
+    }
+
+    let dram_end = dram_base.saturating_add(dram_size);
+    if dram_size == 0 {
+        return Some("shared-device DRAM size must be positive".to_string());
+    }
+    let mut assets = vec![("firmware", boot.firmware_addr.unwrap_or(dram_base))];
+    if boot.kernel.is_some() {
+        assets.push((
+            "kernel",
+            boot.kernel_addr
+                .unwrap_or(dram_base.saturating_add(DEFAULT_KERNEL_OFFSET)),
+        ));
+        assets.push((
+            "dtb",
+            boot.dtb_addr
+                .unwrap_or(dram_base.saturating_add(DEFAULT_DTB_OFFSET)),
+        ));
+    }
+    if let Some(addr) = boot.initrd.as_ref().and(boot.initrd_addr) {
+        assets.push(("initrd", addr));
+    }
+    if let Some(addr) = cpu_mem_base {
+        if addr < dram_base || addr >= dram_end {
+            return Some(format!(
+                "shared-device CPU mem_base 0x{addr:x} is outside shared DRAM 0x{dram_base:x}..0x{dram_end:x}"
+            ));
+        }
+    }
+    for (kind, addr) in assets {
+        if addr < dram_base || addr >= dram_end {
+            return Some(format!(
+                "shared-device {kind} address 0x{addr:x} is outside shared DRAM 0x{dram_base:x}..0x{dram_end:x}"
             ));
         }
     }

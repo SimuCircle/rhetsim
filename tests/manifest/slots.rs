@@ -190,6 +190,8 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
             boot: None,
             units: Vec::new(),
             buses: Vec::new(),
+            shared_devices: None,
+            clock: None,
         }],
         boundaries: Vec::new(),
         power_grants: Vec::new(),

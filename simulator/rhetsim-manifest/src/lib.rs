@@ -7,18 +7,18 @@ pub use plans::{boot_plan, dtb};
 pub use realize::{composite, expander, loader, validator};
 
 pub use boot_plan::{
-    domain_dram, plan_boot_assets, BootAssetPlan, BootDescSource, BootDomainRole, DomainBootAsset,
-    DomainBootPlan, DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE, DEFAULT_DTB_OFFSET,
-    DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
+    domain_dram, plan_boot_assets, shared_device_group_cpus, BootAssetPlan, BootDescSource,
+    BootDomainRole, DomainBootAsset, DomainBootPlan, DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE,
+    DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
 };
 pub use composite::expand_composites;
 pub use expanded::{
     BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, ChipletDesc, ChipletLinkDesc,
-    CxlDesc, CxlHdmDesc, DmaPortDesc, DomainDesc, DomainPlan, ExpandedManifest, ExpandedUnit,
-    ExternalDomainDesc, ExternalWindowDesc, FabricPortDesc, FabricQosDesc, FabricRouteDesc,
-    IommuPermsDesc, IrqDomainDesc, IrqRouteDesc, PcieFunctionDesc, PowerGrantDesc,
-    SecurityDomainDesc, SlotTemplateDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc,
-    WakeSourceDesc, DEFAULT_BOUNDARY_WINDOW_SIZE, EXPANDED_SCHEMA_VERSION,
+    CxlDesc, CxlHdmDesc, DmaPortDesc, DomainClockDesc, DomainDesc, DomainPlan, ExpandedManifest,
+    ExpandedUnit, ExternalDomainDesc, ExternalWindowDesc, FabricPortDesc, FabricQosDesc,
+    FabricRouteDesc, IommuPermsDesc, IrqDomainDesc, IrqRouteDesc, PcieFunctionDesc, PowerGrantDesc,
+    SecurityDomainDesc, SharedDevicesDesc, SlotTemplateDesc, StreamDesc, TranslationDomainDesc,
+    TranslationMapDesc, WakeSourceDesc, DEFAULT_BOUNDARY_WINDOW_SIZE, EXPANDED_SCHEMA_VERSION,
     MIN_BOUNDARY_WINDOW_SIZE,
 };
 pub use expander::Expander;

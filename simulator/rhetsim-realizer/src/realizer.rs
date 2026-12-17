@@ -23,7 +23,7 @@ use rhetsim_core::bus::{
 };
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::host::HostMemory;
-use rhetsim_core::irq::IrqLine;
+use rhetsim_core::irq::{HartIrqProvider, IrqLine};
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
@@ -33,13 +33,15 @@ use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
 use rhetsim_kit::class::{ComponentClass, ComponentFactory};
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundarySideId, Clock, Component, ComponentBuildCtx,
-    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScope, PowerAction,
-    PowerGrant, ResolvedExecution, ScopeId, ScopeOrigin, ScopedUnitRegistry, TraceSink,
+    ComponentCatalog, DomainClock, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScope,
+    PowerAction, PowerGrant, ResolvedExecution, ScopeId, ScopeOrigin, ScopedUnitRegistry,
+    TraceSink,
 };
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use rhetsim_manifest::expander::Expander;
 use rhetsim_manifest::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest};
 use rhetsim_manifest::validator::Validator;
+use rhetsim_manifest::DomainView;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -75,6 +77,16 @@ impl Default for BusSet {
     }
 }
 
+/// Shared-device composition binding of an execution domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedDevicesBinding {
+    /// Domain that owns the shared devices.
+    pub provider: DomainPath,
+    /// First guest hart index / bus initiator assigned to this domain within
+    /// the shared-device group.
+    pub hart_base: u32,
+}
+
 /// Runtime state of one domain.
 pub struct DomainRuntime {
     /// Domain path.
@@ -91,6 +103,12 @@ pub struct DomainRuntime {
     pub irq_router: IrqRouter,
     /// Resolved domain execution binding.
     pub execution: ResolvedExecution,
+    /// Per-domain clock reference (`None` for Passive domains).
+    pub clock: Option<DomainClock>,
+    /// Shared-device provider binding, when this domain shares devices.
+    pub shared_devices: Option<SharedDevicesBinding>,
+    /// Interrupt/timer providers exposed as views from the shared provider.
+    pub shared_providers: Vec<Arc<dyn HartIrqProvider>>,
     /// Realized component metadata.
     pub components: Vec<Component>,
 }
@@ -562,6 +580,133 @@ impl Platform {
     }
 }
 
+/// Resolved shared-device composition for an expanded manifest.
+#[derive(Debug, Default, Clone)]
+struct SharedPlan {
+    providers: HashMap<DomainPath, DomainPath>,
+    hart_bases: HashMap<DomainPath, u32>,
+}
+
+impl SharedPlan {
+    fn build(plans: &[DomainPlan<'_>], catalog: &ComponentCatalog) -> OmniResult<Self> {
+        let mut providers = HashMap::new();
+        for plan in plans {
+            let Some(shared) = &plan.domain.shared_devices else {
+                continue;
+            };
+            let mut current = plan.parent.clone();
+            let mut found = None;
+            while let Some(parent) = current {
+                let Some(candidate) = plans.iter().find(|candidate| candidate.path == parent)
+                else {
+                    break;
+                };
+                if candidate.domain.id == shared.domain || candidate.path.as_str() == shared.domain
+                {
+                    found = Some(candidate.path.clone());
+                    break;
+                }
+                current = candidate.parent.clone();
+            }
+            let provider = found.ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "domain '{}': shared_devices domain '{}' must be an ancestor domain",
+                    plan.path.as_str(),
+                    shared.domain
+                ))
+            })?;
+            providers.insert(plan.path.clone(), provider);
+        }
+        fn ultimate(path: &DomainPath, providers: &HashMap<DomainPath, DomainPath>) -> DomainPath {
+            let mut current = path.clone();
+            let mut seen = std::collections::HashSet::new();
+            while let Some(provider) = providers.get(&current) {
+                if !seen.insert(current.clone()) {
+                    break;
+                }
+                current = provider.clone();
+            }
+            current
+        }
+        let mut next: HashMap<DomainPath, u32> = HashMap::new();
+        let mut hart_bases = HashMap::new();
+        for plan in plans {
+            let group = ultimate(&plan.path, &providers);
+            let base = next.get(&group).copied().unwrap_or(0);
+            hart_bases.insert(plan.path.clone(), base);
+            let executable = plan
+                .domain
+                .units
+                .iter()
+                .filter(|unit| {
+                    catalog
+                        .get(&unit.kind)
+                        .is_some_and(|class| class.caps.contains(UnitCaps::EXECUTABLE))
+                })
+                .count() as u32;
+            next.insert(group, base.saturating_add(executable));
+        }
+        Ok(Self {
+            providers,
+            hart_bases,
+        })
+    }
+
+    fn provider(&self, path: &DomainPath) -> Option<&DomainPath> {
+        self.providers.get(path)
+    }
+
+    fn hart_base(&self, path: &DomainPath) -> u32 {
+        self.hart_bases.get(path).copied().unwrap_or(0)
+    }
+}
+
+fn resolve_domain_clock(plan: &DomainPlan<'_>, scope_plan: &ScopePlan) -> Option<DomainClock> {
+    let scope_id = scope_plan.domain_scope(&plan.path)?;
+    let scope = scope_plan.scope(scope_id)?;
+    let scope_clock = scope
+        .clock()
+        .unwrap_or(rhetsim_core::time::ClockDomain::Sim);
+    let desc = plan.domain.clock.as_ref();
+    Some(match desc {
+        Some(clock) => DomainClock::new(
+            scope_clock,
+            clock.ratio_num,
+            clock.ratio_den,
+            clock.frequency_hz,
+        ),
+        None => DomainClock::new(scope_clock, 1, 1, None),
+    })
+}
+
+fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn HartIrqProvider>> {
+    provider
+        .units
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| provider.units.get(&id))
+        .filter_map(|unit| {
+            unit.lock()
+                .ok()
+                .and_then(|guard| guard.as_hart_irq_provider())
+        })
+        .collect()
+}
+
+fn copy_shared_mappings(provider: &DomainRuntime, dest: &mut MemBus) -> OmniResult<()> {
+    let mut buses: Vec<&Arc<MemBus>> = provider.buses.mem_buses.values().collect();
+    buses.sort_by(|left, right| left.id.cmp(&right.id));
+    for bus in buses {
+        bus.copy_static_mappings_into(dest).map_err(|error| {
+            rhetsim_core::error::OmniError::RealizeFailed(format!(
+                "shared-device memory view '{}': {error}",
+                bus.id
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Realizer — 把 Manifest 转换为运行时 Platform
 pub struct Realizer {
     /// Authoritative unit/memory class catalog.
@@ -656,6 +801,7 @@ impl Realizer {
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
         services: &SharedServices,
+        shared_plan: &SharedPlan,
     ) -> OmniResult<Vec<DomainRuntime>> {
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
@@ -664,7 +810,7 @@ impl Realizer {
             } else {
                 plan.domain.boot.as_ref()
             };
-            domains.push(self.realize_domain(
+            let domain = self.realize_domain(
                 plan,
                 boot,
                 expanded,
@@ -675,7 +821,10 @@ impl Realizer {
                 scope_plan,
                 boundary_set,
                 services,
-            )?);
+                shared_plan,
+                &domains,
+            )?;
+            domains.push(domain);
         }
         Ok(domains)
     }
@@ -690,6 +839,7 @@ impl Realizer {
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
+        let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
@@ -708,6 +858,7 @@ impl Realizer {
             &scope_plan,
             &mut boundary_set,
             &services,
+            &shared_plan,
         )?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
         let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
@@ -753,6 +904,8 @@ impl Realizer {
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
         services: &SharedServices,
+        shared_plan: &SharedPlan,
+        prior_domains: &[DomainRuntime],
     ) -> OmniResult<DomainRuntime> {
         let boundary_views = boundary_set.take_bindings(&plan.path);
         self.realize_domain_with_bindings(
@@ -767,6 +920,8 @@ impl Realizer {
             boundary_set,
             boundary_views,
             services,
+            shared_plan,
+            prior_domains,
         )
     }
 
@@ -784,15 +939,44 @@ impl Realizer {
         boundary_set: &mut BoundarySet,
         mut boundary_views: Vec<BoundaryViewBinding>,
         services: &SharedServices,
+        shared_plan: &SharedPlan,
+        prior_domains: &[DomainRuntime],
     ) -> OmniResult<DomainRuntime> {
         let domain = plan.domain;
         let path = &plan.path;
-        let dram_base = domain
-            .units
-            .iter()
-            .find(|unit| unit.kind == "rhetsim-mem-dram")
-            .and_then(|unit| unit.config.get("base").and_then(|value| value.as_u64()))
-            .unwrap_or(rhetsim_manifest::boot_plan::DEFAULT_DRAM_BASE);
+        let shared_binding = shared_plan
+            .provider(path)
+            .map(|provider| SharedDevicesBinding {
+                provider: provider.clone(),
+                hart_base: shared_plan.hart_base(path),
+            });
+        let provider_runtime = match &shared_binding {
+            Some(binding) => Some(
+                prior_domains
+                    .iter()
+                    .find(|runtime| runtime.path == binding.provider)
+                    .ok_or_else(|| {
+                        rhetsim_core::error::OmniError::RealizeFailed(format!(
+                            "domain '{}': shared-device provider '{}' is not realized",
+                            path.as_str(),
+                            binding.provider.as_str()
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let shared_providers = provider_runtime
+            .map(shared_irq_providers)
+            .unwrap_or_default();
+        let dram_base = {
+            let view = DomainView::at(expanded, path)?;
+            rhetsim_manifest::boot_plan::domain_dram(&view).0
+        };
+        let component_clock = if domain.clock.is_some() {
+            Some(Clock::manual())
+        } else {
+            self.clock.clone()
+        };
         let boundary_nodes: Vec<crate::boot_prepare::BoundaryDtNode<'_>> = if path.is_root() {
             boundary_views
                 .iter()
@@ -868,7 +1052,7 @@ impl Realizer {
                 boot: boot_ctx.as_ref(),
                 mem_bus: None,
                 function_reset: None,
-                clock: self.clock.clone(),
+                clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
                 services: services.clone(),
@@ -922,7 +1106,7 @@ impl Realizer {
                 boot: boot_ctx.as_ref(),
                 mem_bus: None,
                 function_reset: Some(boundary_set.function_reset_registry()),
-                clock: self.clock.clone(),
+                clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
                 services: services.clone(),
@@ -963,6 +1147,7 @@ impl Realizer {
 
         // 3. Mem 总线：内存目标和 addressable 单元句柄。
         let mut buses = BusSet::new();
+        let mut shared_bus_copied = false;
         for bus_desc in &buses_desc {
             if let BusDesc::Mem { id, targets, .. } = bus_desc {
                 let mut bus = MemBus::new(id.clone());
@@ -1007,7 +1192,20 @@ impl Realizer {
                             })?;
                     bus.map(target, view.window_base, MemAttrs::rw(), None)?;
                 }
+                if let Some(provider) = provider_runtime {
+                    if !shared_bus_copied {
+                        copy_shared_mappings(provider, &mut bus)?;
+                        shared_bus_copied = true;
+                    }
+                }
                 buses.mem_buses.insert(id.clone(), Arc::new(bus));
+            }
+        }
+        if let Some(provider) = provider_runtime {
+            if !shared_bus_copied {
+                let mut bus = MemBus::new(format!("{}.shared", path.as_str()));
+                copy_shared_mappings(provider, &mut bus)?;
+                buses.mem_buses.insert(bus.id.clone(), Arc::new(bus));
             }
         }
 
@@ -1080,7 +1278,7 @@ impl Realizer {
                 boot: boot_ctx.as_ref(),
                 mem_bus,
                 function_reset: Some(boundary_set.function_reset_registry()),
-                clock: self.clock.clone(),
+                clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
                 services: services.clone(),
@@ -1108,7 +1306,10 @@ impl Realizer {
         //    attach，再让可执行单元（机器核）完成启动收尾。
         let mut hart_ids: BTreeMap<String, u32> = BTreeMap::new();
         {
-            let mut next_hart = 0u32;
+            let mut next_hart = shared_binding
+                .as_ref()
+                .map(|binding| binding.hart_base)
+                .unwrap_or(0);
             for desc in &domain.units {
                 let qualified = path.qualify(&desc.id).to_string();
                 if self
@@ -1136,6 +1337,7 @@ impl Realizer {
                     translation_domains: Some(boundary_set.translation_registry()),
                     irq_router: &mut irq_router,
                     registry: &unit_reg,
+                    shared_providers: &shared_providers,
                 };
                 guard.realize(&mut ctx)?;
             }
@@ -1179,6 +1381,9 @@ impl Realizer {
                     .and_then(|sid| scope_plan.scope(sid))
                     .map(|scope| scope.mode()),
             },
+            clock: resolve_domain_clock(plan, scope_plan),
+            shared_devices: shared_binding,
+            shared_providers,
             components,
         })
     }
@@ -1206,6 +1411,7 @@ impl Realizer {
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
+        let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let plan = plans
             .iter()
             .find(|plan| &plan.path == path)
@@ -1238,6 +1444,8 @@ impl Realizer {
             &mut boundary_set,
             bindings,
             &services,
+            &shared_plan,
+            &[],
         )?;
         Ok(domain)
     }
@@ -1268,6 +1476,7 @@ impl Realizer {
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
+        let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
@@ -1292,6 +1501,14 @@ impl Realizer {
                             .and_then(|sid| scope_plan.scope(sid))
                             .map(|scope| scope.mode()),
                     },
+                    clock: resolve_domain_clock(plan, &scope_plan),
+                    shared_devices: shared_plan.provider(&plan.path).map(|provider| {
+                        SharedDevicesBinding {
+                            provider: provider.clone(),
+                            hart_base: shared_plan.hart_base(&plan.path),
+                        }
+                    }),
+                    shared_providers: Vec::new(),
                     components: Vec::new(),
                 });
                 continue;
@@ -1301,7 +1518,7 @@ impl Realizer {
             } else {
                 plan.domain.boot.as_ref()
             };
-            domains.push(self.realize_domain(
+            let domain = self.realize_domain(
                 plan,
                 boot,
                 &expanded,
@@ -1312,7 +1529,10 @@ impl Realizer {
                 &scope_plan,
                 &mut boundary_set,
                 &services,
-            )?);
+                &shared_plan,
+                &domains,
+            )?;
+            domains.push(domain);
         }
         warnings.extend(boundary_set.bind_dma_buses(&domains));
         let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
@@ -1371,6 +1591,7 @@ impl Realizer {
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
+        let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let root = plans
             .iter()
             .find(|plan| plan.path.is_root())
@@ -1411,6 +1632,8 @@ impl Realizer {
             &mut boundary_set,
             bindings,
             &services,
+            &shared_plan,
+            &[],
         )?;
         Ok(domain)
     }
@@ -1449,6 +1672,7 @@ impl Realizer {
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
+        let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         for path in booted {
             if path.is_root() || !plans.iter().any(|plan| &plan.path == path) {
                 return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
@@ -1480,6 +1704,7 @@ impl Realizer {
             &scope_plan,
             &mut boundary_set,
             &services,
+            &shared_plan,
         )?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
 

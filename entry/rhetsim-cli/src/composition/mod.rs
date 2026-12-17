@@ -1,6 +1,4 @@
-//! Composition root: catalog registration, platform building and adapters.
-
-pub(crate) mod adapters;
+//! Composition root: catalog registration and platform building.
 #[cfg(test)]
 pub(crate) mod builder;
 pub(crate) mod catalog;

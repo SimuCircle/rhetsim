@@ -375,6 +375,23 @@ impl MemBus {
         m.target.atomic_cas(addr - m.base, size, expected, new)
     }
 
+    /// Copy this bus's static mappings into `dest` as shared-device views.
+    ///
+    /// The cloned mappings reference the same device/memory targets, so a
+    /// sharing execution domain observes one owner state while keeping its
+    /// own address-space table. Dynamic runtime mappings are not copied.
+    pub fn copy_static_mappings_into(&self, dest: &mut MemBus) -> OmniResult<()> {
+        for mapping in &self.mappings {
+            dest.map(
+                Arc::clone(&mapping.target),
+                mapping.base,
+                mapping.attrs,
+                mapping.visible_to.clone(),
+            )?;
+        }
+        Ok(())
+    }
+
     /// 导出映射列表，可按发起者过滤
     pub fn dump_mappings(&self, initiator_id: Option<u32>) -> Vec<MappingInfo> {
         let dynamic = self

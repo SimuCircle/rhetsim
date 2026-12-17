@@ -169,6 +169,20 @@ impl PlatformBootOps for BootDomainOps {
 }
 
 impl BootPlatformHooks {
+    fn all_free_running_scopes(&self) -> Vec<ScopeId> {
+        std::iter::once(self.root_scope)
+            .chain(self.child_scopes.iter().copied())
+            .collect()
+    }
+
+    fn total_insn_count(&self, scheduler: &Scheduler) -> u64 {
+        self.all_free_running_scopes()
+            .into_iter()
+            .filter_map(|scope| scheduler.free_running_scope(scope))
+            .flat_map(|spec| spec.harts.iter().map(|hart| hart.insn_count()))
+            .fold(0u64, u64::saturating_add)
+    }
+
     fn take_device_error(&self) -> Option<String> {
         self.device_error
             .lock()
@@ -394,6 +408,56 @@ impl PlatformHooks for BootPlatformHooks {
         if let Some(error) = self.take_device_error() {
             return Err(error);
         }
+        if !self.prep.shared_boot_domains.is_empty() {
+            if self.prep.max_steps != u64::MAX {
+                let total_steps = self.total_insn_count(ctx.scheduler);
+                if total_steps >= self.prep.max_steps {
+                    self.root_stop.store(true, Ordering::Release);
+                }
+            }
+            // Shared-device scopes share one timer; advance idle time only
+            // when every live hart in the group is parked, and never from a
+            // single parked scope while another scope still executes.
+            let mut any_running = false;
+            let mut deadline = u64::MAX;
+            for scope in self.all_free_running_scopes() {
+                let Some(spec) = ctx.scheduler.free_running_scope(scope) else {
+                    continue;
+                };
+                for hart in &spec.harts {
+                    if hart.is_halted() {
+                        continue;
+                    }
+                    if hart.is_waiting_for_interrupt() {
+                        deadline = deadline.min(hart.wake_deadline(IDLE_HORIZON_TICKS));
+                    } else {
+                        any_running = true;
+                    }
+                }
+            }
+            if !any_running {
+                deadline = deadline.min(self.hook_deadline.load(Ordering::Acquire));
+                if let Some(ns) = self.timing.next_event_ns() {
+                    let tick = ns.div_ceil(1_000_000_000 / TIMEBASE_HZ);
+                    deadline = deadline.min(tick);
+                }
+                if deadline == u64::MAX {
+                    if !self.prep.root_engine_interactive {
+                        warn!(
+                            target: "boot",
+                            "all shared-device harts parked with no reachable timer; stopping"
+                        );
+                        self.root_stop.store(true, Ordering::Release);
+                    }
+                } else {
+                    let now = self.clint.mtime();
+                    if deadline > now {
+                        let advance = (deadline - now).min(IDLE_BATCH_JUMP);
+                        self.clint.tick(advance);
+                    }
+                }
+            }
+        }
         let mtime = self.clint.mtime();
         // Scheduled hotplug actions and mediated guest slot requests.
         if !self.prep.slot_actions.is_empty() {
@@ -541,11 +605,14 @@ impl PlatformHooks for BootPlatformHooks {
             }
         }
         // Platform profile hooks: before CPU batch (frame/job limits).
-        let steps = ctx
-            .scheduler
-            .free_running_scope(self.root_scope)
-            .and_then(|spec| spec.last_stats.as_ref().map(|stats| stats.steps))
-            .unwrap_or(0);
+        let steps = if self.prep.shared_boot_domains.is_empty() {
+            ctx.scheduler
+                .free_running_scope(self.root_scope)
+                .and_then(|spec| spec.last_stats.as_ref().map(|stats| stats.steps))
+                .unwrap_or(0)
+        } else {
+            self.total_insn_count(ctx.scheduler)
+        };
         let frames = sum_unit_metric(&self.metrics_units, "frames");
         let kpu_jobs = profile_jobs(&self.profile_devices, "kpu");
         let output_snapshot = self
@@ -614,15 +681,34 @@ impl PlatformHooks for BootPlatformHooks {
             .finisher
             .as_ref()
             .and_then(|finisher| finisher.take_request());
-        let stats = ctx
-            .scheduler
-            .free_running_scope(self.root_scope)
-            .and_then(|spec| spec.last_stats.as_ref())
-            .map(|stats| (stats.steps, stats.idle_ticks))
-            .unwrap_or((0, 0));
+        let mut idle_ticks = 0u64;
+        for scope in self.all_free_running_scopes() {
+            if let Some(spec) = ctx.scheduler.free_running_scope(scope) {
+                if let Some(stats) = &spec.last_stats {
+                    idle_ticks = idle_ticks.saturating_add(stats.idle_ticks);
+                }
+            }
+        }
+        let stats = if self.prep.shared_boot_domains.is_empty() {
+            ctx.scheduler
+                .free_running_scope(self.root_scope)
+                .and_then(|spec| spec.last_stats.as_ref())
+                .map(|stats| (stats.steps, stats.idle_ticks))
+                .unwrap_or((0, 0))
+        } else {
+            (self.total_insn_count(ctx.scheduler), idle_ticks)
+        };
+        let primary_scope = if ctx.scheduler.free_running_scope(self.root_scope).is_some() {
+            self.root_scope
+        } else {
+            self.child_scopes
+                .first()
+                .copied()
+                .unwrap_or(self.root_scope)
+        };
         let (pc, halted) = ctx
             .scheduler
-            .free_running_scope(self.root_scope)
+            .free_running_scope(primary_scope)
             .map(|spec| {
                 let pc = spec.harts.first().map(|hart| hart.pc()).unwrap_or(0);
                 let halted =

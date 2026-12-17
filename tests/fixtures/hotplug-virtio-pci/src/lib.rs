@@ -386,6 +386,7 @@ mod tests {
             translation_domains: None,
             irq_router: &mut irq,
             registry: &registry,
+            shared_providers: &[],
         };
         device.realize(&mut ctx).expect("realize");
 

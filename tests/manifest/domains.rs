@@ -11,7 +11,8 @@ use rhetsim_kit::{
     ExecutionScopeKind,
 };
 use rhetsim_manifest::{
-    load_document_from_str, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument,
+    load_document_from_str, BusDesc, DomainClockDesc, DomainDesc, ExpandedManifest, ExpandedUnit,
+    ManifestDocument, MemTargetDesc, SharedDevicesDesc,
 };
 use rhetsim_realizer::Realizer;
 use std::path::Path;
@@ -160,6 +161,8 @@ fn domain(
         buses: Vec::new(),
         initial_power: Default::default(),
         wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
     }
 }
 
@@ -617,4 +620,160 @@ fn singleton_is_per_domain() {
         .expect("realize");
     assert_eq!(platform.domains.len(), 2);
     assert_eq!(platform.root().components.len(), 1);
+}
+
+#[test]
+fn shared_device_domains_get_device_views_clocks_and_hart_bases() {
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(rhetsim_cpu_riscv::riscv_cpu_class().expect("CPU class"))
+        .expect("insert CPU");
+    catalog
+        .insert(rhetsim_io_uart::uart_class().expect("UART class"))
+        .expect("insert UART");
+    catalog
+        .insert(rhetsim_intc_clint::clint_class().expect("CLINT class"))
+        .expect("insert CLINT");
+    let realizer = Realizer::with_catalog(Arc::new(catalog));
+
+    let root_units = vec![
+        ExpandedUnit {
+            id: "uart0".to_string(),
+            kind: "rhetsim-io-uart".to_string(),
+            backend: BackendKind::default(),
+            timing: TimingKind::default(),
+            fidelity: None,
+            config: serde_json::Value::Null,
+            execution: None,
+            depends_on: Vec::new(),
+        },
+        ExpandedUnit {
+            id: "clint0".to_string(),
+            kind: "rhetsim-intc-clint".to_string(),
+            backend: BackendKind::default(),
+            timing: TimingKind::default(),
+            fidelity: None,
+            config: serde_json::json!({"base": 0x0200_0000u64, "num_harts": 2}),
+            execution: None,
+            depends_on: Vec::new(),
+        },
+    ];
+    let root_bus = BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: false,
+        initiators: vec!["cpu0".to_string(), "cpu1".to_string()],
+        targets: vec![
+            MemTargetDesc {
+                unit: "uart0".to_string(),
+                base: 0x1000,
+                size: None,
+                visible_to: None,
+            },
+            MemTargetDesc {
+                unit: "clint0".to_string(),
+                base: 0x0200_0000,
+                size: None,
+                visible_to: None,
+            },
+        ],
+    };
+    let mut root_domain = domain("root", None, ExecutionBinding::Inherit, root_units);
+    root_domain.buses.push(root_bus);
+
+    let mut little = domain(
+        "little",
+        Some("root"),
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        vec![ExpandedUnit {
+            id: "cpu0".to_string(),
+            kind: "rhetsim-cpu-riscv".to_string(),
+            backend: BackendKind::default(),
+            timing: TimingKind::default(),
+            fidelity: None,
+            config: serde_json::json!({"mem_base": 0}),
+            execution: None,
+            depends_on: Vec::new(),
+        }],
+    );
+    little.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+    little.clock = Some(DomainClockDesc {
+        ratio_num: 1,
+        ratio_den: 2,
+        frequency_hz: Some(100_000_000),
+    });
+    let mut big = domain(
+        "big",
+        Some("root"),
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        vec![ExpandedUnit {
+            id: "cpu1".to_string(),
+            kind: "rhetsim-cpu-riscv".to_string(),
+            backend: BackendKind::default(),
+            timing: TimingKind::default(),
+            fidelity: None,
+            config: serde_json::json!({"mem_base": 0}),
+            execution: None,
+            depends_on: Vec::new(),
+        }],
+    );
+    big.shared_devices = Some(SharedDevicesDesc {
+        domain: "root".to_string(),
+    });
+
+    let manifest = expanded(vec![root_domain, little, big]);
+    let platform = realizer
+        .realize_expanded(&manifest, Path::new(""))
+        .expect("realize shared-device domains");
+
+    let root = platform.domain(&DomainPath::root()).expect("root domain");
+    assert!(root.shared_devices.is_none());
+    let little_runtime = platform
+        .domain(&DomainPath::new("little"))
+        .expect("little domain");
+    let big_runtime = platform
+        .domain(&DomainPath::new("big"))
+        .expect("big domain");
+
+    let little_binding = little_runtime
+        .shared_devices
+        .as_ref()
+        .expect("little binding");
+    assert_eq!(little_binding.provider, DomainPath::root());
+    assert_eq!(little_binding.hart_base, 0);
+    let big_binding = big_runtime.shared_devices.as_ref().expect("big binding");
+    assert_eq!(big_binding.provider, DomainPath::root());
+    assert_eq!(big_binding.hart_base, 1);
+
+    let clock = little_runtime.clock.expect("little clock");
+    assert_eq!(clock.scope_clock(), rhetsim_core::time::ClockDomain::Sim);
+    assert_eq!(clock.ratio(), (1, 2));
+    assert_eq!(clock.frequency_hz(), Some(100_000_000));
+    assert_eq!(clock.local_ns(1_000), 500);
+    assert!(big_runtime
+        .clock
+        .is_some_and(|clock| clock.ratio() == (1, 1) && clock.frequency_hz().is_none()));
+
+    assert!(!little_runtime.shared_providers.is_empty());
+    let shared_bus = little_runtime
+        .buses
+        .mem_buses
+        .values()
+        .next()
+        .expect("shared memory view");
+    let mut bases: Vec<u64> = shared_bus
+        .dump_mappings(None)
+        .into_iter()
+        .map(|mapping| mapping.base)
+        .collect();
+    bases.sort_unstable();
+    assert_eq!(bases, vec![0x1000, 0x0200_0000]);
+    let big_bus = big_runtime
+        .buses
+        .mem_buses
+        .values()
+        .next()
+        .expect("big shared memory view");
+    assert_eq!(big_bus.dump_mappings(None).len(), 2);
 }

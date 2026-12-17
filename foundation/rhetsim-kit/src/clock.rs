@@ -6,6 +6,7 @@
 //! later phase.
 
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::time::ClockDomain;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -51,6 +52,61 @@ impl Clock {
     }
 }
 
+/// Per-domain clock reference inside a bound execution scope.
+///
+/// v1 keeps one scheduler virtual timeline per scope, while a domain may
+/// declare its own clock ratio/frequency relative to that scope clock. The
+/// reference is metadata plus a deterministic conversion helper; clock
+/// gating and dynamic frequency scaling remain out of scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DomainClock {
+    scope_clock: ClockDomain,
+    ratio_num: u32,
+    ratio_den: u32,
+    frequency_hz: Option<u64>,
+}
+
+impl DomainClock {
+    /// Create a domain clock derived from `scope_clock`.
+    ///
+    /// A zero numerator/denominator is normalized to 1 so callers that do
+    /// not validate first cannot divide by zero.
+    pub fn new(
+        scope_clock: ClockDomain,
+        ratio_num: u32,
+        ratio_den: u32,
+        frequency_hz: Option<u64>,
+    ) -> Self {
+        Self {
+            scope_clock,
+            ratio_num: ratio_num.max(1),
+            ratio_den: ratio_den.max(1),
+            frequency_hz,
+        }
+    }
+
+    /// Clock domain of the bound execution scope.
+    pub fn scope_clock(&self) -> ClockDomain {
+        self.scope_clock
+    }
+
+    /// Ratio `(num, den)` of domain time units per scope time unit.
+    pub fn ratio(&self) -> (u32, u32) {
+        (self.ratio_num, self.ratio_den)
+    }
+
+    /// Optional declared nominal frequency in Hz.
+    pub fn frequency_hz(&self) -> Option<u64> {
+        self.frequency_hz
+    }
+
+    /// Convert a scope timestamp in nanoseconds to this domain's local time.
+    pub fn local_ns(&self, scope_ns: u64) -> u64 {
+        let scaled = u128::from(scope_ns) * u128::from(self.ratio_num) / u128::from(self.ratio_den);
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +121,16 @@ mod tests {
         let clone = clock.clone();
         clone.advance_by(5);
         assert_eq!(clock.now_ns(), 30);
+    }
+    #[test]
+    fn domain_clock_scales_relative_to_scope() {
+        let clock = DomainClock::new(ClockDomain::Sim, 1, 2, Some(100_000_000));
+        assert_eq!(clock.scope_clock(), ClockDomain::Sim);
+        assert_eq!(clock.ratio(), (1, 2));
+        assert_eq!(clock.frequency_hz(), Some(100_000_000));
+        assert_eq!(clock.local_ns(1_000), 500);
+        let zero = DomainClock::new(ClockDomain::Sim, 0, 0, None);
+        assert_eq!(zero.ratio(), (1, 1));
+        assert_eq!(zero.local_ns(42), 42);
     }
 }

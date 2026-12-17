@@ -73,6 +73,8 @@ impl Expander {
                 boot: None,
                 units,
                 buses,
+                shared_devices: None,
+                clock: None,
             }],
             boundaries: Vec::new(),
             power_grants: Vec::new(),

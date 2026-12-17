@@ -74,6 +74,8 @@ fn domain(
         buses: Vec::new(),
         initial_power: Default::default(),
         wake: Vec::new(),
+        shared_devices: None,
+        clock: None,
     }
 }
 

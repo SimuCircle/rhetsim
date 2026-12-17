@@ -1265,3 +1265,49 @@ fn print_expanded_expands_composites() {
     assert!(stdout.contains("accel0.pf"), "{stdout}");
     assert!(stdout.contains("accel0.mbox"), "{stdout}");
 }
+
+#[test]
+fn list_domains_prints_shared_devices_and_per_domain_clock() {
+    let manifest = r#"
+schema_version = 2
+name = "shared"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[domains.buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+targets = [{ unit = "uart0", base = 0x1000 }]
+
+[[domains]]
+id = "little"
+parent = "root"
+execution = { local = "deterministic" }
+shared_devices = { domain = "root" }
+clock = { ratio_num = 1, ratio_den = 2, frequency_hz = 100000000 }
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-riscv"
+"#;
+    let path = fixture("shared-clock", manifest);
+    let output = run(&[path.to_str().expect("path"), "--list-domains"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains(
+            "little  parent=root  execution=local(deterministic)  units=1  buses=0  boot=active  scope=1 deterministic  shared=root  clock=1/2@100000000Hz"
+        ),
+        "{stdout}"
+    );
+}
