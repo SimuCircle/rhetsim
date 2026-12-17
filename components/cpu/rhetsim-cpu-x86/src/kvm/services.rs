@@ -2,7 +2,7 @@
 
 use super::smp::install_stop_signal;
 use super::*;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::rhetsim_core::sync::{CondvarExt, MutexExt};
 
 /// Host-side RX kick state shared with socket/TAP readers.
 pub(crate) struct RxKickerState {
@@ -94,9 +94,7 @@ impl DeadlineChecker {
                     break;
                 }
                 let remaining = deadline.saturating_duration_since(now);
-                let (next, result) = condvar
-                    .wait_timeout(cancelled, remaining)
-                    .unwrap_or_else(|error| error.into_inner());
+                let (next, result) = condvar.wait_timeout_or_recover(cancelled, remaining);
                 cancelled = next;
                 if *cancelled {
                     return;

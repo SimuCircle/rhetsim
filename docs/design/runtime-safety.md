@@ -13,24 +13,33 @@ RhetSim 的运行时状态大量使用 `std::sync::Mutex`/`RwLock`。单个持�
 则会静默跳过关键段。统一策略是**恢复内层 guard**：
 
 ```rust
-use rhetsim_core::sync::{MutexExt, RwLockExt};
+use rhetsim_core::sync::{CondvarExt, MutexExt, RwLockExt};
 
 let mut guard = state.lock_or_recover();
 let snapshot = config.read_or_recover().clone();
 *slot.write_or_recover() = value;
+let guard = cvar.wait_or_recover(guard);
+let value = exclusive.get_mut_or_recover();
 ```
 
-- 所有生产代码的 `Mutex`/`RwLock` 必须经 `rhetsim_core::sync` 的
-  `lock_or_recover`/`read_or_recover`/`write_or_recover`（扩展 trait 或自由
-  函数）访问，poison 通过 `PoisonError::into_inner` 恢复；
-- 生产代码禁止 `.lock()/.read()/.write()` 后接 `.unwrap()`、`.expect()`、
-  `.ok()`、`.map()`、`.map_err()`、`.unwrap_or_else()`（包括跨行写法）；
+- 所有生产代码的 `Mutex`/`RwLock`/`Condvar` 必须经 `rhetsim_core::sync`
+  的 `lock_or_recover`/`get_mut_or_recover`/`read_or_recover`/
+  `write_or_recover`/`wait_or_recover`/`wait_timeout_or_recover`（扩展 trait
+  或自由函数）访问，poison 通过 `PoisonError::into_inner` 恢复；
+- 生产代码禁止 `.lock()/.read()/.write()/.get_mut()/.wait()/.wait_timeout()`
+  后接 `.unwrap()`、`.expect()`、`.ok()`、`.map()`、`.map_err()`（包括
+  跨行写法）；`unwrap_or_else(PoisonError::into_inner)` 是认可的手写恢复
+  形式；
 - 需要返回 `Result` 的接口不再把锁 poisoning 单独映射为错误：调用方总是
   获得可用的 guard，继续原有错误路径；
-- `Condvar::wait` 返回 poisoned guard 时同样通过 `into_inner()` 恢复；
+- `Condvar::wait`/`wait_timeout` 返回 poisoned guard 时用
+  `wait_or_recover`/`wait_timeout_or_recover`（或 `into_inner()`）恢复；
+  `Mutex::get_mut` 用 `get_mut_or_recover` 恢复；
 - `AtomicMonitor::lock()`、`TimingCoordinator::lock()` 这类自带封装方法在
   内部统一调用 `lock_or_recover`，外部保持原有调用形式；
-- 生产源码由 `check_5a_invariants.py` 的 lock policy 检查；常规
+- 生产源码由 dev-platform `check_5a_invariants.py` 的 lock policy 检查
+  （覆盖 `foundation/`、`simulator/`、`components/`、`entry/` 与 `tools/`，
+  含 `get_mut`/Condvar 形式，并提供 `--self-test` 负例）；常规
   `./run.sh test sim`、`a6-closeout` 与 CI `source-gates` 都会执行该门禁。
 
 ## 2. 插件 ABI `unsafe` 边界与测试

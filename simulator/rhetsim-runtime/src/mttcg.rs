@@ -6,7 +6,7 @@
 //! The CLI (or another host) implements the traits for its concrete CPU and
 //! device models.
 
-use rhetsim_core::sync::MutexExt;
+use rhetsim_core::sync::{CondvarExt, MutexExt};
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::wake::WakeHook;
 use std::any::Any;
@@ -286,10 +286,9 @@ impl WakeHub {
         } else if deadline != u64::MAX && self.clock.load(Ordering::Acquire) >= deadline {
             ParkResult::Woke
         } else {
-            let (guard, _) = match self.cv.wait_timeout(state, Duration::from_millis(5)) {
-                Ok(pair) => pair,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let (guard, _) = self
+                .cv
+                .wait_timeout_or_recover(state, Duration::from_millis(5));
             state = guard;
             // Any notification or the safety timeout is a wake hint; the
             // caller re-polls its interrupt lines and re-parks if needed.

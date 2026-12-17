@@ -1,7 +1,7 @@
 //! ResetBus — 复位信号总线
 
 use crate::error::OmniResult;
-use crate::sync::MutexExt;
+use crate::sync::{CondvarExt, MutexExt};
 use crate::unit::UnitId;
 use std::sync::Arc;
 use std::sync::{Condvar, Mutex};
@@ -53,14 +53,12 @@ impl ReadySignal {
         }
         match timeout_ns {
             None => {
-                let _guard = cvar.wait(guard).expect("ready signal mutex poisoned");
+                let _guard = cvar.wait_or_recover(guard);
                 Ok(())
             }
             Some(ns) => {
                 let dur = std::time::Duration::from_nanos(ns);
-                let (_guard, timed_out) = cvar
-                    .wait_timeout(guard, dur)
-                    .expect("ready signal mutex poisoned");
+                let (_guard, timed_out) = cvar.wait_timeout_or_recover(guard, dur);
                 if timed_out.timed_out() {
                     Err(crate::error::OmniError::Timeout("ready signal".into()))
                 } else {

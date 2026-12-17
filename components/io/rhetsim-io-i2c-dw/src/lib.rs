@@ -124,8 +124,7 @@ impl DwI2c {
     /// Attach a slave; `address` is the 7-bit I2C address.
     pub fn attach_device(&mut self, address: u8, device: Box<dyn I2cDevice>) {
         self.inner
-            .get_mut()
-            .expect("i2c state lock")
+            .get_mut_or_recover()
             .devices
             .insert(address, device);
     }

@@ -7,7 +7,7 @@ use crate::regs::*;
 use crate::State;
 use rhetsim_kit::rhetsim_core::checker::{Checker, Violation};
 use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::rhetsim_core::sync::{CondvarExt, MutexExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -447,10 +447,7 @@ impl DmaContext {
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
-                    slot = match self.cv.wait(slot) {
-                        Ok(slot) => slot,
-                        Err(e) => e.into_inner(),
-                    };
+                    slot = self.cv.wait_or_recover(slot);
                 }
                 if self.stop.load(Ordering::Acquire) {
                     return;

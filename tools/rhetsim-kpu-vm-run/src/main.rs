@@ -14,6 +14,7 @@ use rhetsim_accel_kpu::vm::Vm;
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use std::env;
 use std::fs;
 use std::process::ExitCode;
@@ -42,11 +43,11 @@ impl MemTarget for ImageRam {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().expect("image ram").len() as u64
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let data = self.data.read().expect("image ram");
+        let data = self.data.read_or_recover();
         let start = offset as usize;
         let mut value = 0u64;
         for i in 0..size as usize {
@@ -66,7 +67,7 @@ impl MemTarget for ImageRam {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut data = self.data.write().expect("image ram");
+        let mut data = self.data.write_or_recover();
         let start = offset as usize;
         for i in 0..size as usize {
             let byte = data
