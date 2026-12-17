@@ -68,6 +68,7 @@ pub fn composite_desc() -> CompositeClassDesc {
                 }]
             }]
         }),
+        child_domain_factory: None,
         ports: vec![
             CompositePortDesc {
                 suffix: "pf".to_string(),

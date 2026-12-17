@@ -5,6 +5,7 @@ pub mod checker;
 pub mod command;
 pub mod evidence;
 pub mod execute;
+mod free_running;
 mod ip_commands;
 pub mod metrics;
 pub mod platform_boot;

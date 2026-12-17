@@ -749,6 +749,7 @@ mod class_tests {
                 clock: None,
                 timeline: None,
                 trace_sink: None,
+                services: Default::default(),
             };
             let unit = factory(&ctx).expect("UART unit");
             let console = unit.console_io().expect("UART console");

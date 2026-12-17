@@ -32,6 +32,17 @@ pub trait MttcgHart: Send + 'static {
     /// Wire this hart into the shared clock and the host fence epoch.
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>);
 
+    /// Reset the hart to its power-on state (discard all guest state).
+    fn reset_state(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Reload boot assets and apply the architecture handoff after a cold
+    /// power-on.
+    fn reload_boot(&mut self, _boot: &crate::boot::BootContext) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Recover the concrete hart after an engine run (Box<Self> receiver keeps
     /// the method object-safe).
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
@@ -53,4 +64,10 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     fn set_smp_claim(&self, enabled: bool);
     /// Take buffered console output.
     fn take_uart_output(&self) -> Vec<u8>;
+
+    /// Earliest timer deadline for `hart` within `horizon` ticks, or
+    /// `u64::MAX` when none is armed.
+    fn hart_timer_deadline(&self, _hart: usize, _horizon: u64) -> u64 {
+        u64::MAX
+    }
 }

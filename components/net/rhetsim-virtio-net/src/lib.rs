@@ -21,6 +21,7 @@ use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::mem::GuestMem;
 use rhetsim_component::rhetsim_core::unit::UnitCaps;
 use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+pub use rhetsim_virtio_api::NetBackendKind;
 use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
 };
@@ -50,6 +51,9 @@ pub use user::UserBackend;
 mod timing;
 pub use timing::NetTiming;
 
+/// Link anchor for the registered virtio-net provider.
+pub fn register() {}
+
 /// Packet backend for the virtio-net device.
 pub trait NetBackend: Send {
     /// Send one Ethernet frame to the backend.
@@ -58,48 +62,13 @@ pub trait NetBackend: Send {
     fn receive(&mut self) -> Option<Vec<u8>>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetBackendKind {
-    Null,
-    Loopback,
-    SocketConnect(String),
-    SocketListen(String),
-    Tap(Option<String>),
-    User,
+/// Build the concrete packet backend for a [`NetBackendKind`].
+pub trait NetBackendBuild {
+    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>>;
 }
 
-impl NetBackendKind {
-    /// Parse a backend description such as `null`, `loopback`,
-    /// `socket-connect:127.0.0.1:4444`, `socket-listen:127.0.0.1:4444` or
-    /// `tap:rhet0` (`tap` uses `rhet0`).
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "null" => Some(Self::Null),
-            "loopback" => Some(Self::Loopback),
-            "user" | "slirp" => Some(Self::User),
-            "tap" => Some(Self::Tap(None)),
-            _ => {
-                if let Some(address) = value.strip_prefix("socket-connect:") {
-                    (!address.is_empty()).then(|| Self::SocketConnect(address.to_string()))
-                } else if let Some(address) = value.strip_prefix("socket-listen:") {
-                    (!address.is_empty()).then(|| Self::SocketListen(address.to_string()))
-                } else if let Some(name) = value.strip_prefix("tap:") {
-                    (!name.is_empty()).then(|| Self::Tap(Some(name.to_string())))
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
-    pub fn needs_kick(&self) -> bool {
-        matches!(
-            self,
-            Self::SocketConnect(_) | Self::SocketListen(_) | Self::Tap(_) | Self::User
-        )
-    }
-
-    pub fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>> {
+impl NetBackendBuild for NetBackendKind {
+    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>> {
         match self {
             Self::Null => Ok(Box::new(NullBackend)),
             Self::Loopback => Ok(Box::new(LoopbackBackend::default())),
@@ -110,6 +79,24 @@ impl NetBackendKind {
         }
     }
 }
+
+fn create_net_backend(
+    mac: [u8; 6],
+    kind: &NetBackendKind,
+    kicker: Arc<dyn RxKicker>,
+) -> OmniResult<Box<dyn VirtioBackend>> {
+    Ok(Box::new(VirtioNet::with_kind(mac, kind.clone(), kicker)?))
+}
+
+static NET_OPS: rhetsim_virtio_api::VirtioNetOps = rhetsim_virtio_api::VirtioNetOps {
+    create_backend: create_net_backend,
+};
+
+fn net_ops() -> &'static rhetsim_virtio_api::VirtioNetOps {
+    &NET_OPS
+}
+
+rhetsim_virtio_api::register_virtio_net_provider!(net_ops, VIRTIO_NET_PROVIDER_REGISTRATION);
 
 /// Drops transmitted frames and never produces received ones.
 pub struct NullBackend;

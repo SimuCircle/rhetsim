@@ -377,6 +377,7 @@ mod tests {
             clock: None,
             timeline: None,
             trace_sink: None,
+            services: Default::default(),
         };
         let rhetsim_component::ComponentFactory::Unit(factory) =
             class.factory_for(FidelityLevel::Functional)

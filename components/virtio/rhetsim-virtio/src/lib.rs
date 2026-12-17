@@ -47,6 +47,7 @@ static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
         },
         pci_function: make_pci_function,
         iommu_function: make_iommu_function,
+        virtio_function: make_virtio_function,
     };
 
 fn make_pci_function(
@@ -63,6 +64,17 @@ fn make_pci_function(
         })?,
     );
     Ok(Box::new(device))
+}
+
+fn make_virtio_function(
+    bdf: (u8, u8, u8),
+    backend: Box<dyn VirtioBackend>,
+    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_component::rhetsim_core::error::OmniResult<
+    Box<dyn rhetsim_virtio_api::VirtioPciFunction>,
+> {
+    Ok(Box::new(pci::VirtioPci::new(bdf, backend, guest_mem, msi)))
 }
 
 fn make_iommu_function(

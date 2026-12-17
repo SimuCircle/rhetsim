@@ -245,13 +245,55 @@ pub type UnitFactory =
 pub type MemoryFactory =
     Arc<dyn Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync>;
 
+/// Inputs available to a composite component's child-domain factory.
+pub struct CompositeExpandCtx<'a> {
+    /// Parent domain path that owns the composite unit.
+    pub parent_domain: &'a str,
+    /// Composite unit id inside the parent domain.
+    pub unit_id: &'a str,
+    /// Component kind of the composite owner.
+    pub kind: &'a str,
+    /// Raw manifest configuration of the composite owner.
+    pub config: &'a serde_json::Value,
+}
+
+/// Rust factory that generates a composite child domain template.
+pub trait CompositeChildDomainFactory: Send + Sync {
+    /// Return the expanded domain template (a `DomainDesc` object without
+    /// id/parent) for the composite instance described by `ctx`.
+    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value>;
+}
+
+impl<F> CompositeChildDomainFactory for F
+where
+    F: Fn(&CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> + Send + Sync,
+{
+    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> {
+        self(ctx)
+    }
+}
+
 /// Description of a composite component's child domain and ports.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CompositeClassDesc {
-    /// Expanded domain template (a `DomainDesc` object without id/parent).
+    /// Expanded domain template used when no factory is set (a `DomainDesc`
+    /// object without id/parent).
     pub child_domain: serde_json::Value,
+    /// Optional Rust factory that generates the child domain from the
+    /// composite unit's config.
+    pub child_domain_factory: Option<Arc<dyn CompositeChildDomainFactory>>,
     /// Ports expanded into composite-owned boundaries.
     pub ports: Vec<CompositePortDesc>,
+}
+
+impl std::fmt::Debug for CompositeClassDesc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompositeClassDesc")
+            .field("child_domain", &self.child_domain)
+            .field("has_factory", &self.child_domain_factory.is_some())
+            .field("ports", &self.ports)
+            .finish()
+    }
 }
 
 /// One composite port expanded into a composite-owned boundary.
@@ -694,6 +736,19 @@ impl ComponentClassBuilder {
         self
     }
 
+    /// Declare ports with a Rust child-domain factory invoked per instance.
+    pub fn composite_factory<F>(mut self, ports: Vec<CompositePortDesc>, factory: F) -> Self
+    where
+        F: Fn(&CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> + Send + Sync + 'static,
+    {
+        self.composite = Some(CompositeClassDesc {
+            child_domain: serde_json::Value::Null,
+            child_domain_factory: Some(Arc::new(factory)),
+            ports,
+        });
+        self
+    }
+
     pub fn build(self) -> Result<ComponentClass, ComponentError> {
         if self.kind.is_empty() {
             return Err(ComponentError::InvalidClass {
@@ -929,6 +984,7 @@ mod tests {
             clock: None,
             timeline: None,
             trace_sink: None,
+            services: Default::default(),
         }
     }
 

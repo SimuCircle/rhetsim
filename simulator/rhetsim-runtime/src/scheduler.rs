@@ -115,6 +115,15 @@ pub struct FreeRunningScope {
     pub last_stats: Option<crate::mttcg::MttcgStats>,
 }
 
+/// Lifecycle callbacks attached to a free-running scope so platform power
+/// transitions can discard state and reload boot assets.
+pub trait FreeRunningLifecycle: Send + Sync {
+    /// Discard all scope state on power-off.
+    fn power_off(&self, harts: &mut Vec<Box<dyn MttcgHart>>) -> Result<(), String>;
+    /// Cold-boot the scope on power-on: reset state and reload assets.
+    fn cold_boot(&self, harts: &mut Vec<Box<dyn MttcgHart>>) -> Result<(), String>;
+}
+
 /// Scheduler-owned progress state of one free-running scope.
 struct FreeRunningState {
     spec: FreeRunningScope,
@@ -147,6 +156,7 @@ pub struct Scheduler {
     timeline: Option<TimelineHandle>,
     scopes: BTreeMap<u32, ScopeRunState>,
     free_running: BTreeMap<u32, FreeRunningState>,
+    lifecycles: BTreeMap<u32, Arc<dyn FreeRunningLifecycle>>,
 }
 
 fn run_free_running_slice(
@@ -192,6 +202,7 @@ impl Scheduler {
             timeline: None,
             scopes: BTreeMap::new(),
             free_running: BTreeMap::new(),
+            lifecycles: BTreeMap::new(),
         }
     }
 
@@ -201,6 +212,16 @@ impl Scheduler {
     pub fn attach_free_running(&mut self, scope: u32, spec: FreeRunningScope) {
         self.scopes.entry(scope).or_insert(ScopeRunState::Created);
         self.free_running.insert(scope, FreeRunningState::new(spec));
+    }
+
+    /// Attach power lifecycle callbacks to a free-running scope.
+    pub fn attach_lifecycle(&mut self, scope: u32, lifecycle: Arc<dyn FreeRunningLifecycle>) {
+        self.lifecycles.insert(scope, lifecycle);
+    }
+
+    /// Whether `scope` has generic power lifecycle callbacks attached.
+    pub fn has_lifecycle(&self, scope: u32) -> bool {
+        self.lifecycles.contains_key(&scope)
     }
 
     /// Whether the scope is driven by the MTTCG engine.
@@ -370,8 +391,10 @@ impl Scheduler {
     }
 
     /// Restart a Created/Stopped/Paused scope into Running (power-on after a
-    /// power cycle or reset). Free-running progress is cleared.
+    /// power cycle or reset). Free-running progress is cleared; a scope that
+    /// was Stopped cold-boots its harts/assets before running again.
     pub fn restart_scope(&mut self, scope: u32) -> OmniResult<()> {
+        let previous = self.scopes.get(&scope).copied();
         self.transition_scope(
             scope,
             ScopeRunState::Running,
@@ -382,11 +405,21 @@ impl Scheduler {
             ],
         )?;
         self.reset_free_running_progress(scope);
+        if previous == Some(ScopeRunState::Stopped) {
+            if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
+                if let Some(state) = self.free_running.get_mut(&scope) {
+                    lifecycle
+                        .cold_boot(&mut state.spec.harts)
+                        .map_err(OmniError::InvalidState)?;
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Any non-stopped state -> Stopped.
-    pub fn stop_scope(&mut self, scope: u32) -> OmniResult<()> {
+    /// Stop a scope without firing power-off lifecycle hooks (used for run
+    /// teardown, where the realized platform is still inspected afterwards).
+    pub fn stop_scope_preserving_state(&mut self, scope: u32) -> OmniResult<()> {
         self.transition_scope(
             scope,
             ScopeRunState::Stopped,
@@ -396,6 +429,31 @@ impl Scheduler {
                 ScopeRunState::Paused,
             ],
         )
+    }
+
+    /// Any non-stopped state -> Stopped. A running free-running scope
+    /// discards its state on power-off.
+    pub fn stop_scope(&mut self, scope: u32) -> OmniResult<()> {
+        let previous = self.scopes.get(&scope).copied();
+        self.transition_scope(
+            scope,
+            ScopeRunState::Stopped,
+            &[
+                ScopeRunState::Created,
+                ScopeRunState::Running,
+                ScopeRunState::Paused,
+            ],
+        )?;
+        if previous.is_some_and(|state| state != ScopeRunState::Stopped) {
+            if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
+                if let Some(state) = self.free_running.get_mut(&scope) {
+                    lifecycle
+                        .power_off(&mut state.spec.harts)
+                        .map_err(OmniError::InvalidState)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn transition_scope(

@@ -5,6 +5,7 @@ pub mod cpu;
 pub mod csr;
 pub mod frontend;
 pub mod mmu;
+pub mod mttcg;
 pub mod pmp;
 mod rvv_census;
 pub mod smp;
@@ -20,6 +21,7 @@ use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, Compo
 
 pub use config::RiscvCpuConfig;
 pub use cpu::{RiscvCpu, RiscvIrqLine};
+pub use mttcg::RiscvMttcgHart;
 pub use profile::{CpuProfile, IsaExtensions, RiscvCpuType};
 pub use smp::AtomicMonitor;
 

@@ -5,7 +5,8 @@ use rhetsim_component::class::{
 };
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_component::rhetsim_core::host::HostMemory;
+use rhetsim_component::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
 use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
@@ -156,6 +157,33 @@ impl MemTarget for Sram {
 pub fn register() {}
 
 /// Component configuration for SRAM.
+impl HostMemory for Sram {
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        MemTarget::size(self)
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+        self.read_bulk(offset, out)
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+        self.write_bulk(offset, data)
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        let data = self.data.read().unwrap();
+        (data.as_ptr() as *mut u8, self.base, data.len() as u64)
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_sram_config")]
@@ -201,8 +229,12 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
                 as usize;
             let base = config.base.unwrap_or(0);
             let sram = Arc::new(Sram::with_base(ctx.id.as_str(), size, base));
-            let target: Arc<dyn MemTarget> = sram;
-            Ok(BuiltMemory { target, host: None })
+            let target: Arc<dyn MemTarget> = sram.clone();
+            let host: Arc<dyn HostMemory> = sram;
+            Ok(BuiltMemory {
+                target,
+                host: Some(host),
+            })
         })
         .build()
 }

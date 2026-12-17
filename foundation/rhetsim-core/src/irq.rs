@@ -135,4 +135,26 @@ pub trait HartIrqProvider: Send + Sync {
 
     /// The shared time source, if the provider also owns the platform timer.
     fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>>;
+
+    /// Advance the provider's timer by `steps` ticks (providers without a
+    /// writable timer keep the default no-op).
+    fn tick(&self, _steps: u64) {}
+
+    /// Shared atomic clock handle for MTTCG, when this provider owns the
+    /// platform timer.
+    fn shared_clock(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        None
+    }
+
+    /// Earliest timer deadline for `hart` in timer ticks, when the provider
+    /// owns the timer comparator.
+    fn hart_timer_deadline(&self, _hart: u32, _horizon: u64) -> Option<u64> {
+        None
+    }
+
+    /// Install or clear the wake hint on devices that can wake a halted hart.
+    fn set_wake_hook(&self, _hook: Option<crate::wake::WakeHook>) {}
+
+    /// Enable or disable concurrent claim ownership (interrupt controllers).
+    fn set_smp_claim(&self, _enabled: bool) {}
 }

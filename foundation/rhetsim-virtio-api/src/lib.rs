@@ -7,6 +7,7 @@
 
 pub mod host;
 pub mod iommu;
+pub mod net;
 pub mod transport;
 
 pub use host::{
@@ -17,9 +18,10 @@ pub use host::{
 pub use iommu::{
     viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VIRTIO_F_ACCESS_PLATFORM,
 };
+pub use net::{net_backend, NetBackendKind, VirtioNetOps, VIRTIO_NET_PROVIDERS};
 pub use transport::{
-    iommu_function, mmio_unit, pci_function, pci_unit, pci_unit_lazy, VirtioBackendFactory,
-    VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
+    iommu_function, mmio_unit, pci_function, pci_unit, pci_unit_lazy, virtio_function,
+    VirtioBackendFactory, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
 };
 
 use rhetsim_core::error::OmniResult;
@@ -65,6 +67,22 @@ pub struct BackendStats {
     pub bytes_tx: u64,
     pub frames_rx: u64,
     pub bytes_rx: u64,
+}
+
+/// virtio-pci device function contract used by endpoint adapters.
+///
+/// Extends the generic PCI function interface with device-reset and
+/// data-plane stats hooks. The concrete transport stays in its component
+/// crate and is reached through the runtime transport provider.
+pub trait VirtioPciFunction: rhetsim_pci::PciFunction {
+    /// Mark this function as part of a multifunction device.
+    fn set_multifunction(&mut self);
+    /// Set the legacy INTx Interrupt Line register.
+    fn set_interrupt_line(&mut self, line: u8);
+    /// Reset device state after a function-level reset.
+    fn reset_vf(&mut self);
+    /// Backend data-plane counters, when exposed.
+    fn backend_stats(&self) -> Option<BackendStats>;
 }
 
 /// Device backend driven by a virtio transport.

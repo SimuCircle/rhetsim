@@ -117,16 +117,22 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
   - `rhetsim-accel-dpu` ComponentClass 声明在 host/root domain；config 包含
     `host`、`firmware`、`inner_os`、`inner_uart_*`、`virtio_blk`、
     `virtio_inner`、`vdpa`、`iommu`、`vf_net`；
-  - composite descriptor 展开生成 child domain（`execution = local
-    free_running`，`soc0` 为 passive child view）和 `<id>.pf`
-    `pcie_function` boundary；Realizer 从 composite owner unit 的
-    `run_gate()` 绑定 child domain 的电源门控；
+  - composite factory 根据 `DpuConfig` 生成 child domain（`execution = local
+    free_running`）和 `<id>.pf` `pcie_function` boundary（side b view 仍为
+    `soc0`）。子域包含真实 units：`cpu0..3`（`rhetsim-cpu-riscv`）、
+    `dram0`、`clint0`、`plic0`、`uart0`、`virtio_sram0`、`service0`、
+    `doorbell0` 以及需要 inner virtio 时的 `hostwin0`；`soc0`
+    （`rhetsim-accel-dpu-soc`）作为 bridge/anchor；
+  - child domain 的 FreeRunning scope 由统一 Scheduler 驱动（通用
+    `Unit::into_mttcg_hart` + `MttcgPlatform` 契约）；`DpuRunGate` 已退休，
+    Off 通过 scope lifecycle 丢弃子域状态，On 冷启动并重新加载 boot 资产；
   - endpoint unit 在 `realize` 时通过 `VirtioPciHost::attach_pcie_endpoint`
-    向 host 申请 root port，构建 `RiscvSocDevice`（含 inner SoC 运行时）及
-    可选 multifunction virtio-blk 函数，MSI/MSI-X/FLR 走 host 提供的能力；
-  - 当前 inner SoC 的四 hart 运行时仍封装在 endpoint 组件内；child domain
-    承载拓扑、boundary view、scope 与 RunGate 绑定，后续可把内部 SoC 设备
-    进一步拆为通用 child-domain units。
+    向 host 申请 root port，创建 `RiscvSocDevice`（PCIe 配置/MSI-X/SR-IOV/
+    DMA/virtio functions）及可选 multifunction virtio-blk 函数，经
+    `SharedServices` 桥接子域 DRAM/SRAM、PLIC、CLINT 时间源和 UART；
+    MSI/MSI-X/FLR 走 host 提供的能力；
+  - `rhetsim-accel-dpu` 不依赖 inner-SoC 组件 crate，仅使用 foundation
+    契约（`rhetsim-pci`、`rhetsim-virtio-api` 等）。
 - `riscv_soc_*` 已从 `rhetsim-cpu-x86` config 移除并由 validator 拒绝；
   inner OS/vDPA/IOMMU 参数只存在于 `rhetsim-accel-dpu` config。
 - DC-1 由 manifest 组合 x86 machine core + DPU endpoint；CLI 的

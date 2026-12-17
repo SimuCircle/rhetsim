@@ -12,7 +12,7 @@ use crate::expanded::{
 use crate::manifest::BusDesc;
 use rhetsim_component::registry::DomainPath;
 use rhetsim_component::ExecutionBinding;
-use rhetsim_component::{BoundaryKind, ComponentCatalog, CompositePortDesc};
+use rhetsim_component::{BoundaryKind, ComponentCatalog, CompositeExpandCtx, CompositePortDesc};
 use rhetsim_core::error::{OmniError, OmniResult};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -69,13 +69,29 @@ pub fn expand_composites(
                     unit.id, domain.id, child_id
                 )));
             }
-            let template: DomainTemplate = serde_json::from_value(composite.child_domain.clone())
-                .map_err(|error| {
-                OmniError::InvalidConfig(format!(
-                    "component class '{}': invalid composite child domain: {error}",
-                    unit.kind
-                ))
-            })?;
+            let child_domain = match &composite.child_domain_factory {
+                Some(factory) => factory
+                    .child_domain(&CompositeExpandCtx {
+                        parent_domain: &domain.id,
+                        unit_id: &unit.id,
+                        kind: &unit.kind,
+                        config: &unit.config,
+                    })
+                    .map_err(|error| {
+                        OmniError::InvalidConfig(format!(
+                            "component class '{}' unit '{}': composite child domain: {error}",
+                            unit.kind, unit.id
+                        ))
+                    })?,
+                None => composite.child_domain.clone(),
+            };
+            let template: DomainTemplate =
+                serde_json::from_value(child_domain).map_err(|error| {
+                    OmniError::InvalidConfig(format!(
+                        "component class '{}': invalid composite child domain: {error}",
+                        unit.kind
+                    ))
+                })?;
             let child_units: BTreeSet<&str> =
                 template.units.iter().map(|unit| unit.id.as_str()).collect();
             let mut boundaries = Vec::with_capacity(composite.ports.len());

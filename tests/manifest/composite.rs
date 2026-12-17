@@ -105,6 +105,8 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
     ] {
         catalog.insert(class).expect("insert class");
     }
+    let mut dpu_unit = unit("dpu", "rhetsim-accel-dpu");
+    dpu_unit.config = serde_json::json!({"host": "cpu0"});
     let manifest = ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
@@ -117,7 +119,7 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
             execution: ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::HostDriven),
             always_on: false,
             boot: None,
-            units: vec![unit("dpu", "rhetsim-accel-dpu")],
+            units: vec![dpu_unit],
             buses: Vec::new(),
             initial_power: Default::default(),
             wake: Vec::new(),
@@ -137,9 +139,30 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
         child.execution,
         ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::FreeRunning)
     );
-    assert_eq!(child.units.len(), 1);
-    assert_eq!(child.units[0].id, "soc0");
-    assert_eq!(child.units[0].kind, "rhetsim-accel-dpu-soc");
+    let ids: Vec<(&str, &str)> = child
+        .units
+        .iter()
+        .map(|unit| (unit.id.as_str(), unit.kind.as_str()))
+        .collect();
+    assert!(ids.contains(&("soc0", "rhetsim-accel-dpu-soc")), "{ids:?}");
+    assert!(
+        ids.contains(&("service0", "rhetsim-accel-dpu-service")),
+        "{ids:?}"
+    );
+    for hart in 0..4 {
+        assert!(
+            ids.contains(&(format!("cpu{hart}").as_str(), "rhetsim-cpu-riscv")),
+            "{ids:?}"
+        );
+    }
+    assert!(ids.contains(&("dram0", "rhetsim-mem-dram")), "{ids:?}");
+    assert!(ids.contains(&("clint0", "rhetsim-intc-clint")), "{ids:?}");
+    assert!(ids.contains(&("plic0", "rhetsim-intc-plic")), "{ids:?}");
+    assert!(ids.contains(&("uart0", "rhetsim-io-uart")), "{ids:?}");
+    assert!(
+        ids.contains(&("virtio_sram0", "rhetsim-mem-sram")),
+        "{ids:?}"
+    );
     assert_eq!(expanded.boundaries.len(), 1);
     let pf = &expanded.boundaries[0];
     assert_eq!(pf.id, "dpu.pf");

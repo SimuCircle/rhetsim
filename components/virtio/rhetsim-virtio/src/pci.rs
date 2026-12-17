@@ -11,8 +11,8 @@ use rhetsim_component::rhetsim_core::mem::GuestMem;
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciConfig, PciFunction, PciHost};
 pub use rhetsim_virtio_api::{
-    BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VIRTIO_F_VERSION_1,
-    VIRTIO_NET_F_MAC,
+    BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
+    VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
 };
 use std::sync::{Arc, Mutex};
 
@@ -454,6 +454,24 @@ impl VirtioPci {
         entry.address = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
         entry.data = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         entry.control = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+    }
+}
+
+impl VirtioPciFunction for VirtioPci {
+    fn set_multifunction(&mut self) {
+        VirtioPci::set_multifunction(self);
+    }
+
+    fn set_interrupt_line(&mut self, line: u8) {
+        VirtioPci::set_interrupt_line(self, line);
+    }
+
+    fn reset_vf(&mut self) {
+        VirtioPci::reset_vf(self);
+    }
+
+    fn backend_stats(&self) -> Option<BackendStats> {
+        VirtioPci::backend_stats(self)
     }
 }
 

@@ -686,6 +686,14 @@ impl HartIrqProvider for PlicProvider {
     fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
         None
     }
+
+    fn set_wake_hook(&self, hook: Option<crate::WakeHook>) {
+        self.plic.set_wake_hook(hook);
+    }
+
+    fn set_smp_claim(&self, enabled: bool) {
+        self.plic.set_smp_claim(enabled);
+    }
 }
 
 /// Typed manifest configuration for the PLIC.

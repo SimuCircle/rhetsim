@@ -26,6 +26,7 @@ pub mod observability;
 pub mod profile;
 pub mod registry;
 pub mod security;
+pub mod service;
 pub mod snapshot;
 pub mod time;
 pub mod unit;
@@ -57,6 +58,7 @@ pub mod prelude {
         CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook,
     };
     pub use crate::registry::UnitRegistry;
+    pub use crate::service::SharedServices;
     pub use crate::snapshot::UnitSnapshot;
     pub use crate::time::{
         ClockDomain, EventId, HostTimeBridge, Timeline, TimelineEvent, TimelineHandle,

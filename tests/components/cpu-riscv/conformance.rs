@@ -48,6 +48,7 @@ fn riscv_cpu_class_rejects_invalid_config() {
         clock: None,
         timeline: None,
         trace_sink: None,
+        services: Default::default(),
     };
     let error = match factory(&ctx) {
         Ok(_) => panic!("factory accepts unknown CPU profile"),

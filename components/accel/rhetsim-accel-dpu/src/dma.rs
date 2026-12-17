@@ -1,12 +1,12 @@
 //! DMA register block, IOMMU-lite whitelist and the single in-flight DMA
 //! worker for the heterogeneous SoC endpoint.
 
+use crate::memory::DpuMemory;
 use crate::msix::queue_msi;
 use crate::regs::*;
 use crate::State;
 use rhetsim_component::rhetsim_core::checker::{Checker, Violation};
-use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize, MemTarget};
-use rhetsim_mem_dram::Dram;
+use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessKind, MemAccessSize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -55,7 +55,7 @@ struct DmaJob {
 
 pub(crate) struct DmaContext {
     state: Arc<Mutex<State>>,
-    dram: Arc<Dram>,
+    dram: Arc<DpuMemory>,
     guest: Option<Arc<dyn GuestMem>>,
     guest_size: u64,
     job: Mutex<Option<DmaJob>>,
@@ -198,7 +198,7 @@ fn record_dma_violation(
 impl DmaContext {
     pub(crate) fn new(
         state: Arc<Mutex<State>>,
-        dram: Arc<Dram>,
+        dram: Arc<DpuMemory>,
         guest: Option<Arc<dyn GuestMem>>,
         guest_size: u64,
         stop: Arc<AtomicBool>,

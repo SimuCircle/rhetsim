@@ -1,7 +1,7 @@
 //! Runtime binding from API helpers to the linked transport component.
 
 use crate::iommu::IovaMap;
-use crate::{RxKicker, VirtioBackend};
+use crate::{RxKicker, VirtioBackend, VirtioPciFunction};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::MsiSender;
 use rhetsim_core::mem::GuestMem;
@@ -33,6 +33,12 @@ pub type IommuFunctionFactory = fn(
     Arc<dyn GuestMem>,
     Arc<dyn MsiSender>,
 ) -> OmniResult<Box<dyn PciFunction>>;
+pub type VirtioFunctionFactory = fn(
+    (u8, u8, u8),
+    Box<dyn VirtioBackend>,
+    Arc<dyn GuestMem>,
+    Arc<dyn MsiSender>,
+) -> OmniResult<Box<dyn VirtioPciFunction>>;
 
 /// Functions supplied by the linked virtio transport component.
 pub struct VirtioTransportOps {
@@ -41,6 +47,7 @@ pub struct VirtioTransportOps {
     pub pci_unit_lazy: PciUnitLazyFactory,
     pub pci_function: PciFunctionFactory,
     pub iommu_function: IommuFunctionFactory,
+    pub virtio_function: VirtioFunctionFactory,
 }
 
 /// Distributed slice populated by `register_virtio_transport!`.
@@ -99,6 +106,17 @@ pub fn pci_function(
     msi: Arc<dyn MsiSender>,
 ) -> OmniResult<Box<dyn PciFunction>> {
     (ops()?.pci_function)(bdf, gsi, backend, guest_mem, msi)
+}
+
+/// Build a virtio-iommu PCI function over `map`.
+/// Build a virtio-pci function with device reset/stats hooks.
+pub fn virtio_function(
+    bdf: (u8, u8, u8),
+    backend: Box<dyn VirtioBackend>,
+    guest_mem: Arc<dyn GuestMem>,
+    msi: Arc<dyn MsiSender>,
+) -> OmniResult<Box<dyn VirtioPciFunction>> {
+    (ops()?.virtio_function)(bdf, backend, guest_mem, msi)
 }
 
 /// Build a virtio-iommu PCI function over `map`.

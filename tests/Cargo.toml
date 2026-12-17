@@ -36,6 +36,7 @@ rhetsim-accel-gpgpu = { path = "../components/accel/rhetsim-accel-gpgpu" }
 rhetsim-accel-dpu = { path = "../components/accel/rhetsim-accel-dpu" }
 rhetsim-perf-kpu = { path = "../components/accel/rhetsim-perf-kpu" }
 rhetsim-perf-ai2d = { path = "../components/accel/rhetsim-perf-ai2d" }
+rhetsim-virtio-api = { workspace = true }
 rhetsim-virtio = { path = "../components/virtio/rhetsim-virtio" }
 rhetsim-virtio-net = { path = "../components/net/rhetsim-virtio-net" }
 rhetsim-virtio-console = { path = "../components/char/rhetsim-virtio-console" }
@@ -343,6 +344,10 @@ path = "runtime/composition.rs"
 [[test]]
 name = "runtime-dpu_benchmark"
 path = "runtime/dpu_benchmark.rs"
+
+[[test]]
+name = "runtime-dpu_child"
+path = "runtime/dpu_child.rs"
 
 [[test]]
 name = "runtime-end_to_end"

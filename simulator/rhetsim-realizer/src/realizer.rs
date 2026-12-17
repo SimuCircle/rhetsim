@@ -33,6 +33,7 @@ use rhetsim_core::irq::IrqLine;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::service::{HostMemoryService, MemTargetService, SharedServices};
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
@@ -654,6 +655,7 @@ impl Realizer {
         warnings: &mut Vec<String>,
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
+        services: &SharedServices,
     ) -> OmniResult<Vec<DomainRuntime>> {
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
@@ -672,6 +674,7 @@ impl Realizer {
                 warnings,
                 scope_plan,
                 boundary_set,
+                services,
             )?);
         }
         Ok(domains)
@@ -692,6 +695,7 @@ impl Realizer {
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
         let root_boot = expanded.root_boot();
+        let services = SharedServices::new();
         let domains = self.realize_plans(
             &plans,
             root_boot,
@@ -702,6 +706,7 @@ impl Realizer {
             &mut warnings,
             &scope_plan,
             &mut boundary_set,
+            &services,
         )?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
         let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
@@ -746,6 +751,7 @@ impl Realizer {
         warnings: &mut Vec<String>,
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
+        services: &SharedServices,
     ) -> OmniResult<DomainRuntime> {
         let boundary_views = boundary_set.take_bindings(&plan.path);
         self.realize_domain_with_bindings(
@@ -759,6 +765,7 @@ impl Realizer {
             scope_plan,
             boundary_set,
             boundary_views,
+            services,
         )
     }
 
@@ -775,6 +782,7 @@ impl Realizer {
         scope_plan: &ScopePlan,
         boundary_set: &mut BoundarySet,
         mut boundary_views: Vec<BoundaryViewBinding>,
+        services: &SharedServices,
     ) -> OmniResult<DomainRuntime> {
         let domain = plan.domain;
         let path = &plan.path;
@@ -862,9 +870,20 @@ impl Realizer {
                 clock: self.clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
+                services: services.clone(),
             };
             let built = factory(&ctx)?;
+            services.replace(
+                format!("mem_target:{id}"),
+                Arc::new(MemTargetService(built.target.clone()))
+                    as Arc<dyn std::any::Any + Send + Sync>,
+            )?;
             if let Some(host) = built.host.clone() {
+                services.replace(
+                    format!("host_memory:{id}"),
+                    Arc::new(HostMemoryService(host.clone()))
+                        as Arc<dyn std::any::Any + Send + Sync>,
+                )?;
                 host_memory.insert(id.to_string(), host);
             }
             mem_targets.insert(id.to_string(), built.target);
@@ -905,6 +924,7 @@ impl Realizer {
                 clock: self.clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
+                services: services.clone(),
             };
             let mut unit = factory(&ctx)?;
             if let Some(protocol) = unit.as_boot_protocol() {
@@ -1062,6 +1082,7 @@ impl Realizer {
                 clock: self.clock.clone(),
                 timeline: self.timeline.clone(),
                 trace_sink: self.trace_sink.clone(),
+                services: services.clone(),
             };
             let mut unit = factory(&ctx)?;
             if let Some(protocol) = unit.as_boot_protocol() {
@@ -1185,6 +1206,7 @@ impl Realizer {
             .map(BootBoundaryView::into_binding)
             .collect();
         let boot = plan.domain.boot.as_ref();
+        let services = SharedServices::new();
         let domain = self.realize_domain_with_bindings(
             plan,
             boot,
@@ -1196,6 +1218,7 @@ impl Realizer {
             &scope_plan,
             &mut boundary_set,
             bindings,
+            &services,
         )?;
         Ok(domain)
     }
@@ -1231,6 +1254,7 @@ impl Realizer {
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
         let mut domains = Vec::with_capacity(plans.len());
+        let services = SharedServices::new();
         for plan in &plans {
             if reserved.contains(&plan.path) {
                 let scope = scope_plan.domain_scope(&plan.path);
@@ -1267,6 +1291,7 @@ impl Realizer {
                 &mut warnings,
                 &scope_plan,
                 &mut boundary_set,
+                &services,
             )?);
         }
         warnings.extend(boundary_set.bind_dma_buses(&domains));
@@ -1352,6 +1377,7 @@ impl Realizer {
             .map(BootBoundaryView::into_binding)
             .collect();
         let boot = expanded.root_boot();
+        let services = SharedServices::new();
         let domain = self.realize_domain_with_bindings(
             &root,
             boot,
@@ -1363,6 +1389,7 @@ impl Realizer {
             &scope_plan,
             &mut boundary_set,
             bindings,
+            &services,
         )?;
         Ok(domain)
     }
@@ -1419,6 +1446,7 @@ impl Realizer {
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
+        let services = SharedServices::new();
         let domains = self.realize_plans(
             &realized,
             None,
@@ -1429,6 +1457,7 @@ impl Realizer {
             &mut warnings,
             &scope_plan,
             &mut boundary_set,
+            &services,
         )?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
 

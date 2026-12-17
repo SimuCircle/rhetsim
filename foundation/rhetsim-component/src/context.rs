@@ -8,6 +8,7 @@ use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::service::SharedServices;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::UnitId;
 use std::path::Path;
@@ -45,6 +46,8 @@ pub struct ComponentBuildCtx<'a> {
     pub timeline: Option<TimelineHandle>,
     /// Optional trace sink for tests and tooling.
     pub trace_sink: Option<Arc<dyn TraceSink>>,
+    /// Type-erased platform services shared across domains during realization.
+    pub services: SharedServices,
 }
 
 impl ComponentBuildCtx<'_> {

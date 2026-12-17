@@ -531,6 +531,7 @@ mod tests {
             clock: Some(Clock::manual()),
             timeline: None,
             trace_sink: None,
+            services: Default::default(),
         };
         let unit = factory(&ctx).expect("build component");
         Arc::new(Mutex::new(unit))

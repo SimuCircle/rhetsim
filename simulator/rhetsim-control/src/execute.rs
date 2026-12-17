@@ -27,7 +27,7 @@ use rhetsim_hotplug::{
 use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
 use rhetsim_pci::{PciEcamTarget, PciHost, PciMmioTarget};
 use rhetsim_realizer::{Platform, Realizer};
-use rhetsim_runtime::{FreeRunningScope, Scheduler};
+use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope, Scheduler};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -152,6 +152,8 @@ pub struct BuiltPlatform {
     pub unit_models: BTreeMap<String, UnitModelInfo>,
     /// Free-running scope specs to attach to the scheduler, keyed by scope.
     pub free_running: Vec<(ScopeId, FreeRunningScope)>,
+    /// Power lifecycle hooks for free-running scopes.
+    pub free_running_lifecycles: BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>>,
     /// Optional platform run hooks (boot services).
     pub hooks: Option<Box<dyn PlatformHooks>>,
 }
@@ -193,6 +195,7 @@ pub fn build_platform(
     catalog: ComponentCatalog,
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
+    let timeline_for_scopes = timeline.clone();
     let mut realizer = Realizer::with_catalog(Arc::clone(&catalog)).with_clock(Clock::manual());
     if let Some(timeline) = timeline {
         realizer = realizer
@@ -236,6 +239,13 @@ pub fn build_platform(
             actual.name()
         );
     }
+
+    let (free_running, free_running_lifecycles) = crate::free_running::build_domain_scopes(
+        &mut platform,
+        &catalog,
+        manifest_dir,
+        timeline_for_scopes,
+    )?;
 
     let mut exec_units = Vec::new();
     for unit in platform.executable_units() {
@@ -324,7 +334,8 @@ pub fn build_platform(
         checker,
         checker_mode,
         unit_models,
-        free_running: Vec::new(),
+        free_running,
+        free_running_lifecycles,
         hooks: None,
     })
 }
@@ -505,6 +516,7 @@ fn build_hotplug(
             clock: Some(Clock::manual()),
             timeline: None,
             trace_sink: None,
+            services: Default::default(),
         };
         factory(&ctx).map_err(|error| error.to_string())
     });
@@ -594,6 +606,9 @@ impl SchedulerRuntime {
         for (scope, spec) in std::mem::take(&mut built.free_running) {
             scheduler.add_scope(scope);
             scheduler.attach_free_running(scope, spec);
+        }
+        for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
+            scheduler.attach_lifecycle(scope, lifecycle);
         }
         let hooks = built.hooks.take();
         scheduler.set_now_ns(sim_now);
@@ -887,6 +902,9 @@ where
             scheduler.add_scope(scope);
             scheduler.attach_free_running(scope, spec);
         }
+        for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
+            scheduler.attach_lifecycle(scope, lifecycle);
+        }
         scheduler.set_now_ns(sim_now);
         let mut hooks = built.hooks.take();
 
@@ -938,8 +956,19 @@ where
 
         if scheduler.has_free_running() {
             let mut slices = 0u64;
+            let started_ns = scheduler.now_ns();
+            let has_deterministic_units = built
+                .scopes
+                .iter()
+                .any(|scope| scope.exec_units > 0 && !scheduler.is_free_running(scope.id));
             loop {
                 if !scheduler.has_active_free_running() {
+                    break;
+                }
+                if has_deterministic_units
+                    && options.run_time_ns > 0
+                    && scheduler.now_ns().saturating_sub(started_ns) >= options.run_time_ns
+                {
                     break;
                 }
                 if let Err(error) = scheduler.run_quantum(options.quantum_ns.max(1)) {
@@ -1004,7 +1033,7 @@ where
 
         for id in &scope_ids {
             let _ = built.platform.stop_scope(*id);
-            let _ = scheduler.stop_scope(*id);
+            let _ = scheduler.stop_scope_preserving_state(*id);
         }
         let reset = hooks
             .as_mut()

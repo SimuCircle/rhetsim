@@ -5784,6 +5784,18 @@ impl Unit for RiscvCpu {
     fn into_any(self: Box<Self>) -> Option<Box<dyn Any>> {
         Some(self)
     }
+
+    fn into_mttcg_hart(
+        self: Box<Self>,
+        hart: usize,
+        platform: std::sync::Arc<
+            dyn rhetsim_component::rhetsim_core::backend::mttcg::MttcgPlatform,
+        >,
+    ) -> Option<Box<dyn rhetsim_component::rhetsim_core::backend::mttcg::MttcgHart>> {
+        Some(Box::new(crate::mttcg::RiscvMttcgHart::new(
+            *self, hart, platform,
+        )))
+    }
 }
 
 impl ExecutionBackend for RiscvCpu {

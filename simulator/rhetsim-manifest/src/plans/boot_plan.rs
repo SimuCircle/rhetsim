@@ -362,6 +362,10 @@ fn active_child_reason(
             "rhetsim-intc-clint" => clint += 1,
             "rhetsim-intc-plic" => plic += 1,
             "rhetsim-io-uart" => uart += 1,
+            // Composite child domains may add adapter-owned bridge/service or
+            // extra memory units alongside the bootable machine core.
+            other if other.starts_with("rhetsim-accel-dpu-") => {}
+            "rhetsim-mem-sram" => {}
             other => {
                 return Some(format!(
                     "active child boot does not support unit kind '{other}'"

@@ -414,6 +414,25 @@ pub trait Unit: Send + Sync {
         None
     }
 
+    /// Consume an executable unit into a free-running MTTCG hart adapter.
+    ///
+    /// The platform supplies the shared timer/interrupt device view so the
+    /// component never depends on concrete timer crates. Components without
+    /// MTTCG support keep the default `None`.
+    fn into_mttcg_hart(
+        self: Box<Self>,
+        _hart: usize,
+        _platform: Arc<dyn crate::backend::mttcg::MttcgPlatform>,
+    ) -> Option<Box<dyn crate::backend::mttcg::MttcgHart>> {
+        None
+    }
+
+    /// Optional host-side writer for drained console output of a free-running
+    /// domain (for example an adapter-owned inner UART log).
+    fn console_writer(&self) -> Option<Box<dyn std::io::Write + Send>> {
+        None
+    }
+
     /// Shared typed handle for host-side consumers (boot, profiles, slots).
     ///
     /// Components that own their runtime state behind an `Arc` can expose it

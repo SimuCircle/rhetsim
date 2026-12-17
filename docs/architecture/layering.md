@@ -66,9 +66,10 @@ tests/       -> 所有层
   保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
   class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
   `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
-- 复合组件 `rhetsim-accel-dpu` 在 step 6 之前仍直接实例化内嵌 inner SoC，
-  其冻结的 inner-SoC 兄弟依赖在门禁表 `COMPOSITE_INNER_SOC_DEPS` 中显式列出；
-  step 6 改为真实 child-domain units 后删除该例外。
+- 复合组件 `rhetsim-accel-dpu` 通过 Rust composite factory 生成真实
+  child-domain units（cpu0..3、DRAM、CLINT、PLIC、UART、virtio SRAM、
+  service/bridge 等），endpoint 经 `SharedServices` 与子域桥接；不再直接
+  依赖 inner-SoC 兄弟组件，门禁无过渡例外。
 - `foundation/` 保持依赖倒置的底座地位。
 
 ## 3. foundation

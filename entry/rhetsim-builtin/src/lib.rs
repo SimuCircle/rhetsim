@@ -47,6 +47,10 @@ use rhetsim_component::class::ComponentError;
 
 /// Build the catalog from all linked component registrations.
 pub fn builtin_catalog() -> Result<ComponentCatalog, ComponentError> {
+    // Anchor the linkme provider registrations (transport and net backends)
+    // so they survive linker section garbage collection.
+    let _ = rhetsim_virtio::register as fn();
+    let _ = rhetsim_virtio_net::register as fn();
     ComponentCatalog::builtin()
 }
 
@@ -65,6 +69,16 @@ mod tests {
             .get("rhetsim-accel-dpu-soc")
             .expect("DPU child-domain class");
         assert!(soc.composite.is_none());
+        for kind in [
+            "rhetsim-accel-dpu-service",
+            "rhetsim-accel-dpu-doorbell",
+            "rhetsim-accel-dpu-hostwin",
+        ] {
+            assert!(
+                catalog.get(kind).is_some(),
+                "missing DPU child class {kind}"
+            );
+        }
     }
 
     #[test]

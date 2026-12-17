@@ -71,23 +71,6 @@ FOUNDATION_ALLOWLIST = {
 # Shared support libraries allowed for class crates.
 SUPPORT_LIBRARIES = {"rhetsim-disk-image"}
 
-# Composite classes that still instantiate an embedded inner SoC directly keep
-# an explicit, frozen sibling allowlist until step 6 replaces them with real
-# child-domain units. Any addition/removal must update this table.
-COMPOSITE_INNER_SOC_DEPS = {
-    "rhetsim-accel-dpu": {
-        "rhetsim-cpu-riscv",
-        "rhetsim-intc-clint",
-        "rhetsim-intc-plic",
-        "rhetsim-io-uart",
-        "rhetsim-mem-dram",
-        "rhetsim-virtio",
-        "rhetsim-virtio-net",
-        "rhetsim-virtio-blk",
-    },
-}
-
-
 def is_model_api(name):
     return name.endswith("-model-api")
 
@@ -138,11 +121,9 @@ for name in targets:
                     if dep["name"].endswith("-model-api")}
     if role == "class":
         allowed |= SUPPORT_LIBRARIES
-        allowed |= COMPOSITE_INNER_SOC_DEPS.get(name, set())
     if role == "support":
         allowed = {"rhetsim-component", "rhetsim-core"}
 
-    used_composite = set()
     for dependency in package.get("dependencies", []):
         if dependency.get("kind") not in (None, "normal"):
             continue
@@ -162,18 +143,6 @@ for name in targets:
                 f"component '{name}' ({role}) depends on '{dep}'; allowed: rhetsim-component + foundation allowlist"
                 + (" + model API" if role in ("class", "model") else "")
                 + (" + shared support" if role == "class" else "")
-            )
-        elif dep in COMPOSITE_INNER_SOC_DEPS.get(name, set()):
-            used_composite.add(dep)
-    if name in COMPOSITE_INNER_SOC_DEPS:
-        stale = COMPOSITE_INNER_SOC_DEPS[name] - used_composite
-        if stale:
-            warnings.append(
-                f"component '{name}' no longer uses frozen inner-SoC deps: {', '.join(sorted(stale))}"
-            )
-        if used_composite:
-            warnings.append(
-                f"component '{name}' still carries transitional inner-SoC deps (step 6): {', '.join(sorted(used_composite))}"
             )
     print(f"component-deps: {name} ({role}) ok")
 

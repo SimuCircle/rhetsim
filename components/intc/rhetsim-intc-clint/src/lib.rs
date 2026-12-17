@@ -156,6 +156,11 @@ impl Clint {
         Ok(())
     }
 
+    /// Number of harts this CLINT exposes.
+    pub fn num_harts(&self) -> usize {
+        self.num_harts
+    }
+
     pub fn mtimecmp(&self, hart: usize) -> u64 {
         if hart >= self.num_harts {
             return u64::MAX;
@@ -833,6 +838,23 @@ impl HartIrqProvider for ClintProvider {
     fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
         let clint = Arc::clone(&self.clint);
         Some(Arc::new(move || clint.mtime()))
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clint.tick(steps);
+    }
+
+    fn shared_clock(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        Some(self.clint.shared_clock())
+    }
+
+    fn hart_timer_deadline(&self, hart: u32, _horizon: u64) -> Option<u64> {
+        let hart = hart as usize;
+        (hart < self.clint.num_harts()).then(|| self.clint.mtimecmp(hart))
+    }
+
+    fn set_wake_hook(&self, hook: Option<crate::WakeHook>) {
+        self.clint.set_wake_hook(hook);
     }
 }
 

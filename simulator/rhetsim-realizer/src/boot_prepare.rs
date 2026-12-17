@@ -223,17 +223,11 @@ fn prepare_child_context(
         );
         (asset.addr, end)
     });
-    let bootargs = ctx
-        .desc
-        .append
-        .clone()
-        .filter(|append| !append.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "earlycon=sbi console=ttyS0 printk.time=1 rhetsim.domain={}",
-                view.path().as_str()
-            )
-        });
+    let explicit_append = ctx.desc.append.clone().filter(|append| !append.is_empty());
+    let default_bootargs = format!(
+        "earlycon=sbi console=ttyS0 printk.time=1 rhetsim.domain={}",
+        view.path().as_str()
+    );
     let dtb_addr = ctx
         .desc
         .dtb_addr
@@ -248,10 +242,12 @@ fn prepare_child_context(
                     "child DTB has {nodes} CPU node(s) but the domain has {cpu_count}"
                 )));
             }
+            // An explicit child DTB keeps its own /chosen/bootargs unless the
+            // manifest supplies an explicit `append`.
             let patched = rhetsim_fdt::patch_chosen_bytes(
                 &dtb.data,
                 &ChosenPatch {
-                    bootargs: Some(bootargs),
+                    bootargs: explicit_append.clone(),
                     initrd: Some(initrd.unwrap_or((0, 0))),
                 },
             )
@@ -259,6 +255,7 @@ fn prepare_child_context(
             (patched, false)
         }
         None => {
+            let bootargs = explicit_append.unwrap_or(default_bootargs);
             let bytes = generate_child_dtb(view, &bootargs, initrd, dtb_addr)?;
             (bytes, true)
         }

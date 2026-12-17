@@ -8,14 +8,10 @@ libc = { workspace = true }
 rhetsim-component = { workspace = true }
 rhetsim-fdt = { workspace = true }
 rhetsim-pci = { workspace = true }
-rhetsim-cpu-riscv = { path = "../../cpu/rhetsim-cpu-riscv" }
-rhetsim-intc-clint = { path = "../../intc/rhetsim-intc-clint" }
-rhetsim-intc-plic = { path = "../../intc/rhetsim-intc-plic" }
-rhetsim-io-uart = { path = "../../io/rhetsim-io-uart" }
-rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }
-rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
 rhetsim-virtio-api = { workspace = true }
-rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }
-rhetsim-virtio-blk = { path = "../../storage/rhetsim-virtio-blk" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }

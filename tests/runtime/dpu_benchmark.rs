@@ -455,6 +455,8 @@ fn vf_status(device: &mut RiscvSocDevice, vf: usize) -> u8 {
 }
 
 fn isolation_evidence() -> Isolation {
+    rhetsim_virtio::register();
+    rhetsim_virtio_net::register();
     let mem = TestMem::new(0x1_0000);
     let mut device = RiscvSocDevice::new_with_options(
         PF_BDF,
@@ -851,6 +853,8 @@ fn report_dir() -> PathBuf {
 
 #[test]
 fn dpu_benchmark() {
+    rhetsim_virtio::register();
+    rhetsim_virtio_net::register();
     let isolation = isolation_evidence();
     let rows = build_rows(&isolation);
     let json = build_json(&rows, &isolation);

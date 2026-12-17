@@ -22,7 +22,7 @@ use crate::{
     clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
     IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
-use rhetsim_component::{DomainPath, ExecutionScopeState, ScopeId};
+use rhetsim_component::{DomainPath, ExecutionScopeKind, ExecutionScopeState, ScopeId};
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
     RuntimeContext,
@@ -514,11 +514,25 @@ impl PreparedBoot {
         let mem_bin_dumps = crate::parse_mem_bin_dumps(parsed)?;
         let mttcg = mttcg::config_from_args(parsed).map_err(crate::cli::CliError::usage)?;
 
+        let scope_plan = rhetsim_realizer::plan_scopes(
+            view.expanded(),
+            &catalog().map_err(crate::cli::CliError::runtime)?,
+        )
+        .map_err(|error| crate::cli::CliError::runtime(error.to_string()))?;
+        // Domains with a FreeRunning scope are consumed by the generic
+        // control-plane builder; the boot path only drives active children
+        // whose scope kind is deterministic/host-driven.
         let active_children: Vec<DomainPath> = plan
             .boot_assets
             .domains
             .iter()
             .filter(|domain| domain.role == BootDomainRole::ActiveChild)
+            .filter(|domain| {
+                scope_plan
+                    .domain_scope(&domain.path)
+                    .and_then(|id| scope_plan.scope(id))
+                    .is_none_or(|scope| scope.mode() != ExecutionScopeKind::FreeRunning)
+            })
             .map(|domain| domain.path.clone())
             .collect();
         if !active_children.is_empty() {
@@ -527,11 +541,6 @@ impl PreparedBoot {
                 "active child domains: {} (executed in dedicated scopes)",
                 active_children.len()
             );
-            let scope_plan = rhetsim_realizer::plan_scopes(
-                view.expanded(),
-                &catalog().map_err(crate::cli::CliError::runtime)?,
-            )
-            .map_err(|error| crate::cli::CliError::runtime(error.to_string()))?;
             for child in &active_children {
                 info!(
                     target: "boot",
@@ -1598,6 +1607,9 @@ impl BootDomainOps {
             .domain(domain)
             .and_then(|runtime| runtime.execution.scope)
             .ok_or_else(|| format!("active child '{}' has no execution scope", domain.as_str()))?;
+        if scheduler.has_lifecycle(scope) {
+            return Ok(());
+        }
         // Reset all non-CPU, non-boundary-view devices of the child domain.
         let ids: Vec<UnitId> = built
             .platform
