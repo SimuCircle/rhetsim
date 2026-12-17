@@ -136,3 +136,24 @@ fn cli_lists_loads_and_validates_plugin_classes() {
         .is_some_and(|message| message.contains("open plugin")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn cli_rejects_plugin_without_model_evidence() {
+    let library = support::build_workspace_cdylib(
+        "rhetsim-plugin-high-fidelity-fixture",
+        "rhetsim_plugin_high_fidelity_fixture",
+    );
+    let output = run_cli(&["--plugin", library.to_str().unwrap(), "--list-units"]);
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "analytical plugin without models must be rejected"
+    );
+    assert!(
+        stderr(&output).contains(
+            "models are empty but declared fidelity 'analytical' requires a model declaration with evidence"
+        ),
+        "{}",
+        stderr(&output)
+    );
+}

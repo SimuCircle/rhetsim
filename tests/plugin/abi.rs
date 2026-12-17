@@ -686,3 +686,69 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn analytical_fidelity_plugin_is_rejected_at_load() {
+    let dir =
+        std::env::temp_dir().join(format!("rhetsim-plugin-analytical-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+static int dummy_unit;
+static void *create_unit(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)host;
+    (void)err;
+    return &dummy_unit;
+}
+static void destroy_unit(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = create_unit,
+    .destroy = destroy_unit,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "analytical-plugin", sizeof("analytical-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL | RH_FIDELITY_ANALYTICAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "analytical-plugin", sizeof("analytical-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "analytical_plugin");
+    let error = load_plugin(&lib).expect_err("analytical plugin without models must be rejected");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(
+                message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
+                "{message}"
+            );
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

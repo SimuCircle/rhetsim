@@ -1095,7 +1095,7 @@ impl ComponentClassBuilder {
             }
             None => None,
         };
-        Ok(ComponentClass {
+        let class = ComponentClass {
             kind: self.kind,
             version: self.version,
             category: self.category,
@@ -1115,7 +1115,18 @@ impl ComponentClassBuilder {
             factory,
             boots_linux: self.boots_linux,
             composite: self.composite,
-        })
+        };
+        // A1 gate: every class entering a registry must satisfy the model
+        // evidence contract, not just the structural coverage checks above.
+        // This is the single choke point for builtin, plugin and
+        // harness-registered classes alike.
+        crate::conformance::check_models(&class).map_err(|message| {
+            ComponentError::InvalidClass {
+                kind: class.kind.clone(),
+                message,
+            }
+        })?;
+        Ok(class)
     }
 }
 
@@ -1257,7 +1268,11 @@ mod tests {
             .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
             .models(&[
                 ModelDesc::new("functional", FidelityLevel::Functional),
-                ModelDesc::new("loose", FidelityLevel::Loose),
+                ModelDesc::new("loose", FidelityLevel::Loose).evidence(
+                    ModelEvidence::analytical("unit-test accounting")
+                        .reference("class.rs unit test")
+                        .confidence(ConfidenceLevel::Low, None),
+                ),
             ])
             .unit_factory(make_factory("functional"))
             .unit_model_factory(FidelityLevel::Loose, make_factory("loose"))
@@ -1296,6 +1311,40 @@ mod tests {
         };
         assert!(
             format!("{error}").contains("do not cover"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn build_rejects_non_functional_fidelity_without_models() {
+        let Err(error) = ComponentClass::builder("dummy", ComponentCategory::Misc)
+            .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
+            .unit_factory(make_factory("functional"))
+            .build()
+        else {
+            panic!("non-functional fidelity without models must be rejected");
+        };
+        assert!(
+            format!("{error}").contains("requires a model declaration with evidence"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn build_rejects_unverified_timing_model() {
+        let Err(error) = ComponentClass::builder("dummy", ComponentCategory::Misc)
+            .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
+            .models(&[
+                ModelDesc::new("functional", FidelityLevel::Functional),
+                ModelDesc::new("loose", FidelityLevel::Loose),
+            ])
+            .unit_factory(make_factory("functional"))
+            .build()
+        else {
+            panic!("unverified timing model must be rejected");
+        };
+        assert!(
+            format!("{error}").contains("requires analytical or stronger evidence"),
             "unexpected error: {error}"
         );
     }

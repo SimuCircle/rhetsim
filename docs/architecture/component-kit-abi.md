@@ -230,11 +230,12 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 - `ModelDesc`/`ModelEvidence`/`RegisterMap`/metrics 的跨 ABI 表示
   （v1 descriptor 只带 fidelities/config schema/IRQ ports，完整模型元数据
   留后续）。因此 v1 动态插件只能声明 `RH_FIDELITY_FUNCTIONAL`；声明
-  `analytical` 及以上 fidelity 时 host 构造的 `ComponentClass` 没有
-  `ModelDesc`，会被 `models` conformance 用例以
-  “declared fidelity requires a model declaration with evidence” 拒绝，
-  IP install 不会落库。ABI v2 引入模型证据字段前，非 Functional 动态 IP
-  不能通过门禁；
+  `analytical` 及以上 fidelity 时，class 构造门禁
+  （`ComponentClassBuilder::build` 统一执行 `check_models`）在
+  `load_plugin` 阶段即以 `PluginError::Invalid` 拒绝——`--plugin` 与
+  `ip install` 都无法把该 class 带入注册表，IP install 不会落库；内置与
+  model-provider 类的证据仍由 `models` conformance 用例复核。ABI v2 引入
+  模型证据字段前，非 Functional 动态 IP 不能通过门禁；
 - simple-memory/HostMemory 专用 vtable 与 snapshot 可选 ABI；
 - ABI v2 扩展：IRQ sink、quiesce/shutdown、metrics/trace 专用入口；
 - IP package 签名/远程 registry；

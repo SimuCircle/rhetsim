@@ -790,17 +790,21 @@ mod tests {
     }];
 
     fn class_with(models: Vec<ModelDesc>, fidelities: &[FidelityLevel]) -> ComponentClass {
-        ComponentClass::builder("test-evidence", ComponentCategory::Misc)
+        let mut class = ComponentClass::builder("test-evidence", ComponentCategory::Misc)
             .version("1.0.0")
-            .fidelities(fidelities)
-            .models(&models)
             .unit_factory(|_ctx| {
                 Err(crate::rhetsim_core::error::OmniError::NotSupported(
                     "test class",
                 ))
             })
             .build()
-            .expect("class")
+            .expect("class");
+        // `ComponentClassBuilder::build` now rejects invalid declarations
+        // upstream, so overwrite the public fields to exercise check_models
+        // directly on otherwise-unbuildable classes.
+        class.models = models;
+        class.fidelities = fidelities.to_vec();
+        class
     }
 
     fn timed_model(level: FidelityLevel, evidence: ModelEvidence) -> ModelDesc {

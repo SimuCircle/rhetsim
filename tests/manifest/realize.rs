@@ -8,6 +8,7 @@ use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_cpu_mock::MockCpu;
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
+use rhetsim_kit::{ConfidenceLevel, ModelDesc, ModelEvidence};
 use rhetsim_manifest::{load_from_str, FidelityRequest};
 use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -41,10 +42,29 @@ fn insert_unit(
     fidelities: &[FidelityLevel],
     factory: impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static,
 ) {
+    // The A1 gate rejects classes without model evidence, so every probe
+    // fidelity gets a named model; non-functional levels carry analytical
+    // evidence just like a production class would.
+    let models: Vec<ModelDesc> = fidelities
+        .iter()
+        .map(|level| {
+            let model = ModelDesc::new(level.name(), *level);
+            if *level == FidelityLevel::Functional {
+                model
+            } else {
+                model.evidence(
+                    ModelEvidence::analytical("unit-test realization probe")
+                        .reference("tests/manifest/realize.rs")
+                        .confidence(ConfidenceLevel::Low, None),
+                )
+            }
+        })
+        .collect();
     let class = ComponentClass::builder(kind, ComponentCategory::Misc)
         .version("0.1.0")
         .caps(caps)
         .fidelities(fidelities)
+        .models(&models)
         .unit_factory(factory)
         .build()
         .expect("unit class");

@@ -139,8 +139,10 @@ path = "lib/libacme_uart16550.so"
   `analytical` + `low` confidence，并引用假设所在的源码/文档；它们不冒充
   `calibrated`/`rtl_cosim`/`silicon`；
 - 动态 ABI v1 描述符只携带 fidelity 位掩码，不携带 `ModelDesc`/evidence，
-  因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在 IP install
-  conformance 门禁被拒绝（见 `component-kit-abi.md` §16）；
+  因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在加载时被
+  class 构造门禁拒绝（`ComponentClassBuilder::build` 统一执行 `check_models`，
+  `load_plugin` 返回 Invalid，`--plugin` 与 `ip install` 同样无法进入注册表；
+  见 `component-kit-abi.md` §16）；
 - `--print-models` 人类输出显示 `evidence=<kind>/<confidence>`，JSON 输出
   包含完整 `ModelEvidence`；
 - 非 invariant metric 的跨 fidelity 偏差用 `ModelDesc.tolerances`
@@ -193,7 +195,8 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 - IP 必须声明它触碰的能力（MMIO/IRQ/DMA/时间/外部 IO），checker 据此归因；
 - 每个 IP 必须通过 conformance（realize、MMIO、IRQ、DMA、reset、fidelity
   切换、错误路径、多实例）；**没有证据的 IP 不算交付**：模型声明必须满足
-  §3.1 的 `ModelEvidence` 义务，IP install 与组件 conformance 共用同一门禁；
+  §3.1 的 `ModelEvidence` 义务，class 构造（build）、IP install 与组件
+  conformance 共用同一套 `check_models` 门禁；
 - 运行证据（manifest、digest、metrics、violations）必须能标注到具体 IP
   和版本。
 

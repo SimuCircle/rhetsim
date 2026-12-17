@@ -173,7 +173,9 @@ path = "lib/librhetsim_plugin_high_fidelity_fixture.so"
     let library = IpLibrary::new(library_root(&dir));
     let error = library.install(&package).unwrap_err();
     let message = error.to_string();
-    assert!(message.contains("conformance failed"), "{message}");
+    // The class-construction gate rejects the plugin at load time, before
+    // conformance ever runs; IP install must not write anything.
+    assert!(message.contains("invalid plugin"), "{message}");
     assert!(
         message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
         "{message}"

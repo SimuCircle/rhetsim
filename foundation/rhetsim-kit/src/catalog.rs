@@ -76,6 +76,15 @@ impl ComponentCatalog {
         }
         let mut catalog = Self::new();
         for (_, class) in classes {
+            // Model providers may have added fidelities/models after the
+            // class was built; re-run the A1 evidence gate on the merged
+            // class so no shell enters the catalog.
+            crate::conformance::check_models(&class).map_err(|message| {
+                ComponentError::InvalidClass {
+                    kind: class.kind.clone(),
+                    message,
+                }
+            })?;
             catalog.insert(class)?;
         }
         Ok(catalog)

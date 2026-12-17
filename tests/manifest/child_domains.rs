@@ -5,7 +5,8 @@ use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{
-    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
+    ComponentCatalog, ComponentCategory, ComponentClass, ConfidenceLevel, ExecutionBinding,
+    ExecutionScopeKind, ModelDesc, ModelEvidence,
 };
 use rhetsim_manifest::{BootDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest};
 use rhetsim_realizer::{ChildDomains, Realizer};
@@ -34,6 +35,14 @@ fn probe_class(kind: &str, caps: UnitCaps, counter: Arc<AtomicU32>) -> Component
     ComponentClass::builder(kind, ComponentCategory::Misc)
         .caps(caps)
         .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
+        .models(&[
+            ModelDesc::new("functional", FidelityLevel::Functional),
+            ModelDesc::new("loose", FidelityLevel::Loose).evidence(
+                ModelEvidence::analytical("unit-test probe accounting")
+                    .reference("tests/manifest/child_domains.rs")
+                    .confidence(ConfidenceLevel::Low, None),
+            ),
+        ])
         .unit_factory(move |ctx| {
             counter.fetch_add(1, Ordering::Relaxed);
             Ok(Box::new(ProbeUnit {
