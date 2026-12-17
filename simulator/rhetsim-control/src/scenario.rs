@@ -15,12 +15,18 @@
 //! schema_version = 1
 //! description = "minimal demo"
 //! markers = ["RHETSIM_INIT_OK"]
+//! ips = ["acme-timer@1.2.0"]
 //!
 //! [scenario.run]
 //! run_time_ns = 1000
 //! quantum_ns = 100
 //! max_reboots = 0
 //! ```
+//!
+//! `markers` are exact console-line checkpoints (CRLF stripped, first match
+//! only); see `docs/architecture/platform-model.md`. `ips` locks external IP
+//! package versions (`name@version`) that must be startup-loaded via `--ip`;
+//! actual loaded versions/digests are recorded in evidence `ips`.
 
 use crate::request::ResolvedSource;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -60,9 +66,20 @@ pub struct ScenarioMeta {
     /// Human-readable scenario description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Expected guest markers (demo/evidence metadata).
+    /// Expected guest console markers (demo/evidence metadata).
+    ///
+    /// Each entry is matched as an exact console line after stripping the
+    /// trailing `\r`/`\n`; the first match records one canonical `boot.marker`
+    /// event. Markers are checkpoints, not stop conditions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<String>,
+    /// Required external IP package versions as `name@version`.
+    ///
+    /// v1 startup must load each package through `--ip name@version`; the run
+    /// fails before realization when a required version is absent. Evidence
+    /// `ips.loaded` records the actual loaded name/version/digest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
     /// Default run options; CLI overrides win.
     #[serde(default)]
     pub run: ScenarioRunDefaults,
@@ -74,6 +91,7 @@ impl Default for ScenarioMeta {
             schema_version: SCENARIO_SCHEMA_VERSION,
             description: None,
             markers: Vec::new(),
+            ips: Vec::new(),
             run: ScenarioRunDefaults::default(),
         }
     }
@@ -86,6 +104,46 @@ impl ScenarioMeta {
                 "unsupported scenario schema_version {} (expected {})",
                 self.schema_version, SCENARIO_SCHEMA_VERSION
             )));
+        }
+        let mut seen_markers = std::collections::BTreeSet::new();
+        for marker in &self.markers {
+            if marker.is_empty() {
+                return Err(OmniError::InvalidConfig(
+                    "scenario marker must not be empty".to_string(),
+                ));
+            }
+            if marker.contains('\n') || marker.contains('\r') {
+                return Err(OmniError::InvalidConfig(format!(
+                    "scenario marker '{marker}' must be a single line"
+                )));
+            }
+            if !seen_markers.insert(marker.as_str()) {
+                return Err(OmniError::InvalidConfig(format!(
+                    "scenario marker '{marker}' is declared more than once"
+                )));
+            }
+        }
+        let mut seen_ips = std::collections::BTreeSet::new();
+        for spec in &self.ips {
+            let Some((name, version)) = spec.split_once('@') else {
+                return Err(OmniError::InvalidConfig(format!(
+                    "scenario IP reference '{spec}' must have the form name@version"
+                )));
+            };
+            if name.is_empty()
+                || version.is_empty()
+                || version.contains('@')
+                || spec.chars().any(char::is_whitespace)
+            {
+                return Err(OmniError::InvalidConfig(format!(
+                    "scenario IP reference '{spec}' must have the form name@version"
+                )));
+            }
+            if !seen_ips.insert(spec.as_str()) {
+                return Err(OmniError::InvalidConfig(format!(
+                    "scenario IP reference '{spec}' is declared more than once"
+                )));
+            }
         }
         Ok(self)
     }
@@ -237,6 +295,7 @@ kind = "rhetsim-io-uart"
 schema_version = 1
 description = "demo scenario"
 markers = ["RHETSIM_INIT_OK", "DEMO_DONE"]
+ips = ["acme-timer@1.2.0", "acme-uart@2.0.1"]
 
 [scenario.run]
 run_time_ns = 123456
@@ -248,6 +307,7 @@ max_reboots = 2
         assert_eq!(meta.schema_version, SCENARIO_SCHEMA_VERSION);
         assert_eq!(meta.description.as_deref(), Some("demo scenario"));
         assert_eq!(meta.markers, vec!["RHETSIM_INIT_OK", "DEMO_DONE"]);
+        assert_eq!(meta.ips, vec!["acme-timer@1.2.0", "acme-uart@2.0.1"]);
         assert_eq!(meta.run.run_time_ns, Some(123456));
         assert_eq!(meta.run.quantum_ns, Some(1000));
         assert_eq!(meta.run.max_reboots, Some(2));
@@ -273,6 +333,38 @@ unexpected = true
             ScenarioProvider::parse_meta(&scenario_text("[scenario]\nschema_version = 2\n"))
                 .expect_err("schema version");
         assert!(version.to_string().contains("schema_version"), "{version}");
+
+        for (extra, expected) in [
+            ("[scenario]\nmarkers = [\"\"]\n", "marker must not be empty"),
+            (
+                "[scenario]\nmarkers = [\"A\", \"A\"]\n",
+                "declared more than once",
+            ),
+            (
+                "[scenario]\nmarkers = [\"A\\nB\"]\n",
+                "must be a single line",
+            ),
+            (
+                "[scenario]\nips = [\"acme-timer\"]\n",
+                "must have the form name@version",
+            ),
+            (
+                "[scenario]\nips = [\"acme-timer@\"]\n",
+                "must have the form name@version",
+            ),
+            (
+                "[scenario]\nips = [\"acme-timer@1.0@2\"]\n",
+                "must have the form name@version",
+            ),
+            (
+                "[scenario]\nips = [\"acme-timer@1.0\", \"acme-timer@1.0\"]\n",
+                "declared more than once",
+            ),
+        ] {
+            let error = ScenarioProvider::parse_meta(&scenario_text(extra))
+                .expect_err("invalid scenario metadata");
+            assert!(error.to_string().contains(expected), "{extra:?}: {error}");
+        }
     }
 
     #[test]

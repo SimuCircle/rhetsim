@@ -102,6 +102,57 @@ pub(crate) fn build_ip_session(
     ))
 }
 
+/// Verify scenario-required external IP packages were startup-loaded.
+///
+/// v1 resolves scenario `ips = ["name@version"]` references only through
+/// `--ip name@version`; a missing version fails before manifest realization
+/// instead of silently falling back to another version.
+pub(crate) fn verify_required_ips(required: &[String]) -> Result<(), String> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let loaded = STATE
+        .get()
+        .map(|state| {
+            state
+                .ips
+                .iter()
+                .map(|loaded| loaded.record.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    for spec in required {
+        let Some((name, version)) = spec.split_once('@') else {
+            return Err(format!(
+                "scenario IP reference '{spec}' must have the form name@version"
+            ));
+        };
+        if !loaded
+            .iter()
+            .any(|record| record.name == name && record.version == version)
+        {
+            missing.push(spec.clone());
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let loaded_versions: Vec<String> = loaded
+        .iter()
+        .map(|record| format!("{}@{}", record.name, record.version))
+        .collect();
+    Err(format!(
+        "scenario requires IP package(s) not loaded: {}; pass --ip <name@version> for each (startup loaded: {})",
+        missing.join(", "),
+        if loaded_versions.is_empty() {
+            "none".to_string()
+        } else {
+            loaded_versions.join(", ")
+        }
+    ))
+}
+
 /// Names of loaded plugins/IPs (for diagnostics/tests).
 #[allow(dead_code)]
 pub(crate) fn loaded_plugin_names() -> Vec<String> {

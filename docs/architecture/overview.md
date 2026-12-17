@@ -16,7 +16,9 @@ Component/IP，在统一时间线与可观测/证据模型下运行真实固件�
 - 组件即插件即 IP：内置组件与外部动态插件共用同一 `ComponentClass`；
 - Domain / ExecutionScope / Boundary 作为核心运行时抽象；
 - 功能模型与性能模型按 `fidelity` 显式切换，并声明 guarantees/metrics；
-- 每次运行产出确定性时间线、checker 结果与可复现证据。
+- 确定性 scope 产出 canonical 时间线、digest 与可复现证据；HostDriven（KVM）/
+  FreeRunning scope 产出 observed/best-effort 时间线（`replayable = false`）
+  与不变量检查，所有运行共用同一 evidence bundle 与 checker 门禁。
 
 总体产品模型见 [`platform-model.md`](platform-model.md)，组件/IP 模型见
 [`ip-model.md`](ip-model.md)；项目初心见
@@ -69,6 +71,7 @@ platforms/      # 声明式平台数据（TOML）
 | Evidence / 可观测 / 门禁 | [`../design/evidence.md`](../design/evidence.md) |
 | Component Kit ABI | [`component-kit-abi.md`](component-kit-abi.md) |
 | 组件开发指南 / 应用场景 / 快速模式 | [`../guides/`](../guides/) |
+| Manifest 组合优先级 | [`manifest-composition.md`](manifest-composition.md) |
 
 ## 5. 状态、计划与历史
 

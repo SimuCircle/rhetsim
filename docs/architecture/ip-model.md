@@ -155,7 +155,7 @@ load（注册） → select（选择） → instantiate（实例化） → unloa
 
 | 阶段 | 发生什么 | 不做什么 |
 |---|---|---|
-| **load** | 插件入口把 `ComponentDesc` + 工厂注册进 `ComponentRegistry`；`list-kinds` 可见并标注来源（builtin/plugin） | 不创建实例、不占地址、不接 IRQ |
+| **load** | 插件入口把 `ComponentClass`/`ComponentDescriptor` + 工厂注册进 `ComponentCatalog`；`--list-units` 可见并标注来源（builtin/external） | 不创建实例、不占地址、不接 IRQ |
 | **select** | manifest 的 `kind` 引用或控制面 `add` 命令选中该 IP；按 schema 校验配置 | 不产生副作用 |
 | **instantiate** | Realizer 创建 Unit、映射地址窗口、接 IRQ/DMA、调用 `realize` | — |
 | **unload** | 引用计数为零时卸载插件；有活实例则拒绝（`busy`） | 不允许带走活实例 |
@@ -186,6 +186,9 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 
 动态 IP 不能破坏平台的确定性承诺：
 
+- 确定性证据按 ExecutionScope 限定：Deterministic scope 的 canonical
+  timeline/digest 可复现；HostDriven/FreeRunning scope 标记
+  `replayable = false`，只保证 canonical 控制/拓扑事件与不变量检查；
 - 插件加载/卸载、实例 add/del 都是**拓扑事件**，写入统一时间线，可 replay；
 - IP 必须声明它触碰的能力（MMIO/IRQ/DMA/时间/外部 IO），checker 据此归因；
 - 每个 IP 必须通过 conformance（realize、MMIO、IRQ、DMA、reset、fidelity
@@ -199,7 +202,7 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 | EDA 虚拟原型 | RhetSim |
 |---|---|
 | SystemC/TLM 模型作为 IP | Component / IP 交付包 |
-| IP-XACT（IEEE 1685）描述接口、寄存器、地址空间 | `ip.toml` + `ComponentDesc` + `RegisterBank` |
+| IP-XACT（IEEE 1685）描述接口、寄存器、地址空间 | `ip.toml` + `ComponentDescriptor` + `RegisterMap` |
 | VIP + 合规测试套件 | conformance harness + checker |
 | Synopsys Virtualizer / Cadence / Siemens Veloce Virtual | RhetSim 平台 |
 | SoC 集成 | Manifest + Realizer |
@@ -228,6 +231,6 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 ## 9. 内置与动态加载
 
 内置组件（链接期注册）与外部插件（加载期注册）共用同一个
-`ComponentRegistry` 和同一份 `ComponentClass`/描述符；差别只是注册发生在
-链接期还是加载期。运行时统一投影是 `ComponentDescriptor` +
-`rhetsim-kit`，动态加载复用同一描述符。
+`ComponentCatalog`（域内运行时注册表为 `ScopedUnitRegistry`）和同一份
+`ComponentClass`/描述符；差别只是注册发生在链接期还是加载期。运行时统一
+投影是 `ComponentDescriptor` + `rhetsim-kit`，动态加载复用同一描述符。

@@ -281,6 +281,33 @@ quantum_ns = 100
         json_text,
         "report must be deterministic across runs"
     );
+
+    let override_json = dir.join("override.json");
+    let override_output = run_test(&[
+        "run",
+        scenario.to_str().unwrap(),
+        "--batch",
+        "--run-time",
+        "4321",
+        "--quantum",
+        "55",
+        "--max-reboots",
+        "3",
+        "--report-json",
+        override_json.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        override_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&override_output)
+    );
+    let override_payload: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&override_json).expect("read override report"),
+    )
+    .expect("parse override report JSON");
+    assert_eq!(override_payload["run_time_ns"], 4321);
+    assert_eq!(override_payload["quantum_ns"], 55);
     let _ = std::fs::remove_dir_all(dir);
 }
 

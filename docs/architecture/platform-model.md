@@ -37,10 +37,51 @@ IP 库（默认库 + 已安装库）
 | **load** | 把库中的 IP 注册进当前实例的注册表，使其"可被选择" | 单实例 |
 | **add** | 在实例中真正实例化组件（拓扑变更） | 单实例 |
 
-场景包格式（后续细化）：`scenario.toml` = machine manifest + boot +
-参数 + demo 元数据（预期 marker/证据/演示脚本），与现有
-`machine → board → soc` 分层兼容。场景引用 IP 的 kind + version，
-运行证据记录实际使用的库版本，保证可复现。
+### 2.1 场景包 `scenario.toml`（schema v1）
+
+`scenario.toml` = author/layered/expanded manifest + 可选 `[scenario]` 表
+（`simulator/rhetsim-control/src/scenario.rs` 是唯一 schema/parser/Provider）。
+`[scenario]` 不改变拓扑，只携带用户面元数据与默认执行选项，与现有
+`machine → board → soc` 分层兼容：
+
+```toml
+[scenario]
+schema_version = 1        # 默认 1；其他版本拒绝
+description = "minimal demo"
+markers = ["RHETSIM_INIT_OK"]
+ips = ["acme-timer@1.2.0"]
+
+[scenario.run]
+run_time_ns = 1000000
+quantum_ns = 1000
+max_reboots = 0
+```
+
+- **字段语义**：`markers` 是预期 guest console marker 列表（非空、单行、
+  不重复）；`ips` 是外部 IP 包版本引用 `name@version`（不重复）；
+  `[scenario.run]` 给出默认 `--run-time`/`--quantum`/`--max-reboots`，
+  显式 CLI 参数覆盖场景默认值。
+- **marker 判定语义（v1）**：marker 从 guest console 字节流按行匹配；每行
+  去掉行尾 ``/`
+` 后与 marker 做**整行精确字节比较**（不做子串、前缀或
+  正则匹配）。跨 chunk 的半行拼接后匹配，shutdown/finish 时 flush 末尾无
+  换行的半行。每个 marker 只记录第一次命中：产生 canonical timeline 事件
+  `boot.marker`（correlation id `boot`，detail `marker=<marker>`），重复
+  出现忽略。marker 是 demo/CI 检查点，不是停止条件；判定“marker 达到”
+  以 timeline 中出现对应 `boot.marker` canonical 事件为准，缺少即未达到。
+  marker 只在 monitor/session/replay 的 console 路径扫描；child 停止
+  marker（`--child-stop-marker`）与 profile 的 init/AI done marker 属于
+  各自的停止逻辑，不能与 `markers` 混用。
+- **IP 版本引用与证据**：manifest 的 unit 引用 ComponentClass `kind`；
+  外部 IP 版本由 `ip.toml` 的 `name`/`version`/`digest`/`abi` 定义。场景用
+  `[scenario] ips` 锁定所需 `name@version`，v1 启动时由
+  `--ip name@version` 从本地库加载；缺失所需版本在 realize 前失败，不回退
+  到其他版本。证据的 `ips.loaded` / `ips.packages` / `ips.audit` 记录实际
+  加载包的 `name`/`version`/`digest`/`abi`/`license`/`platform` 与 class
+  conformance digest。
+- 跨层覆盖优先级（scenario 默认值、CLI 参数、`machine → board → soc`、
+  embedded provider 层）冻结为单一事实源：见
+  [`manifest-composition.md`](manifest-composition.md)。
 
 > 术语区分：本文件的"实例"是**产品侧运行实例**；`workspace/instances/`
 > 下的 instance 是 dev-platform 的**构建环境实例**，两者不同层。
@@ -134,6 +175,11 @@ Session 运行时状态机与命令边界语义见
 
 ## 5. 确定性与证据
 
+- 确定性按 ExecutionScope 限定：Deterministic scope 产出 canonical
+  timeline、digest 与可复现证据；HostDriven（KVM）/FreeRunning scope 的
+  timeline 为 observed 或 best-effort，`replayable = false`，只保证
+  canonical 控制/拓扑事件与不变量检查，但仍落在同一 evidence bundle 与
+  checker 门禁内；
 - `install/load/add/del` 都是事件：拓扑变更写统一时间线的 canonical
   event，可 replay、可 digest；
 - 用户 monitor 不改变拓扑，只做生命周期与观测；
@@ -172,8 +218,9 @@ Session 运行时状态机与命令边界语义见
 | 外设即插件、平台描述文件 | Renode |
 | 证据优先 | 芯片验证签核文化 |
 
-现有 `Unit` / `ComponentRegistry` / `Realizer` / 分层 manifest 已经覆盖
-技术路径；本模型是把架构语言翻译成产品语言，不是另起炉灶。
+现有 `Unit` / `ComponentCatalog` / `ScopedUnitRegistry` / `Realizer` /
+分层 manifest 已经覆盖技术路径；本模型是把架构语言翻译成产品语言，不是
+另起炉灶。
 
 ### 7.2 人性化：两个试金石
 

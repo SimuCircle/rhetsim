@@ -543,9 +543,100 @@ fn dev_monitor_rejects_unload_of_package_with_live_instances() {
     .expect("parse evidence");
     assert_eq!(evidence["ips"]["loaded"].as_array().unwrap().len(), 1);
     assert_eq!(evidence["ips"]["loaded"][0]["name"], "fixture-plugin-timer");
+    assert_eq!(evidence["ips"]["loaded"][0]["version"], "0.1.0");
+    assert!(evidence["ips"]["loaded"][0]["digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert_eq!(evidence["ips"]["loaded"][0]["abi"], "1.0");
+    assert_eq!(evidence["ips"]["loaded"][0]["license"], "MIT");
     let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
     assert!(timeline.contains("\"ip.loaded\""), "{timeline}");
     assert!(timeline.contains("origin=startup"), "{timeline}");
     assert!(!timeline.contains("\"ip.unloaded\""), "{timeline}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scenario_ip_references_are_gated_and_versions_recorded() {
+    let dir = temp_dir("scenario-ip");
+    let ip_root = dir.join("ip-root");
+    let package = write_package(&dir, None);
+    let installed = run_cli_env(&ip_root, &["ip", "install", package.to_str().unwrap()]);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+
+    let scenario = dir.join("scenario.toml");
+    std::fs::write(
+        &scenario,
+        format!(
+            "{PLUGIN_MANIFEST}\n[scenario]\nschema_version = 1\nips = [\"fixture-plugin-timer@0.1.0\"]\n"
+        ),
+    )
+    .expect("write scenario");
+    let scenario_str = scenario.to_str().unwrap();
+
+    let missing = run_cli_env(&ip_root, &["run", scenario_str, "--batch"]);
+    assert_eq!(missing.status.code(), Some(1), "{}", stderr(&missing));
+    let message = stderr(&missing);
+    assert!(
+        message.contains("scenario requires IP package(s) not loaded"),
+        "{message}"
+    );
+    assert!(message.contains("fixture-plugin-timer@0.1.0"), "{message}");
+    assert!(message.contains("--ip <name@version>"), "{message}");
+
+    let ok = run_cli_env(
+        &ip_root,
+        &[
+            "--ip",
+            "fixture-plugin-timer@0.1.0",
+            "run",
+            scenario_str,
+            "--batch",
+        ],
+    );
+    assert_eq!(ok.status.code(), Some(0), "{}", stderr(&ok));
+
+    let run_dir = dir.join("run");
+    let mut child = Command::new(support::cli_bin())
+        .env("RHETSIM_IP_DIR", &ip_root)
+        .args([
+            "--ip",
+            "fixture-plugin-timer@0.1.0",
+            "run",
+            scenario_str,
+            "--monitor",
+            "stdio",
+            "--monitor-json",
+            "--run-dir",
+            run_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn scenario run");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(b"shutdown\n")
+        .expect("write shutdown");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for scenario run");
+    assert!(
+        output.status.success(),
+        "scenario run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let evidence: Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    let loaded = evidence["ips"]["loaded"].as_array().expect("loaded IPs");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0]["name"], "fixture-plugin-timer");
+    assert_eq!(loaded[0]["version"], "0.1.0");
+    assert!(loaded[0]["digest"].as_str().unwrap().starts_with("sha256:"));
     let _ = std::fs::remove_dir_all(&dir);
 }

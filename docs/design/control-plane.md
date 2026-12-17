@@ -120,12 +120,25 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 
 ## 8. Scenario 作为 Manifest source（CP-SC1）
 
-- `scenario.toml` = machine manifest + boot + 参数 + demo 元数据；
-- `ScenarioProvider` 在 `rhetsim-control`，产出 `Manifest` + `RunOptions`；
+- `scenario.toml` = author/layered/expanded manifest + 可选 `[scenario]`
+  表（schema v1）；`[scenario]` 携带 `description`、`markers`、`ips` 与
+  `[scenario.run]` 默认 `run_time_ns`/`quantum_ns`/`max_reboots`；
+- `ScenarioProvider` 已在 `rhetsim-control` 实现（`src/scenario.rs`），
+  产出 `ManifestDocument` + `ScenarioMeta`；CLI 在解析后应用显式覆盖；
+- `markers` 判定：guest console 按行匹配，去掉行尾 ``/`
+` 后整行精确
+  字节比较；跨 chunk 拼接、末尾无换行行在 flush 时匹配；每个 marker 首次
+  命中写 canonical `boot.marker` 事件（correlation `boot`，detail
+  `marker=<marker>`），重复忽略。marker 是检查点而非停止条件；
+  `--child-stop-marker` 与 profile marker 走各自路径；
+- `ips = ["name@version", ...]` 锁定外部 IP 版本：v1 由启动参数
+  `--ip name@version` 预加载并在 realize 前校验；缺失则在运行前报错，
+  不回退版本；证据 `ips.loaded`/`packages`/`audit` 记录实际版本与 digest；
 - CLI `rhetsim run <scenario>` 创建 Session；monitor 的 `run` 只做
   “恢复 stopped Session”，不重新创建；
 - quick / manifest / scenario 都是一等 source，最后都进同一个 `execute`；
-- v1 可以先实现 quick/manifest，scenario provider 随后补，不改控制流。
+- 场景字段/判定细节与组合优先级见 `docs/architecture/platform-model.md`
+  §2.1 与 [`manifest-composition.md`](../architecture/manifest-composition.md)。
 
 数据与 schema 分工：
 
@@ -249,7 +262,7 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 
 ## 17. 后续扩展
 
-- `scenario.toml` schema 扩展（v2）；
+- `scenario.toml` schema 扩展（v2；v1 已冻结）；
 - `apply_at` timed command 的边界语义；
 - 规划中的 dev monitor 查询/分析命令（`bus list|map`、`irq list`、
   `trace`、`check`、`conformance run`、`domain tree`、`registry`、

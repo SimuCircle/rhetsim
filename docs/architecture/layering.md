@@ -82,9 +82,9 @@ tests/       -> 所有层
 
 ```text
 foundation/
-├── rhetsim-core/                 # Unit/MemBus/IRQ/Boundary/ExecutionBackend/TimeSource 契约
+├── rhetsim-core/                 # Unit/MemBus/IRQ/ExecutionBackend/TimeSource/Bus/QoS 契约
 ├── rhetsim-kit/                  # ComponentClass/registry/context/
-│                                 # lifecycle/scope/power/boundary 契约
+│                                 # lifecycle/scope/power/boundary 契约（Boundary 定义在此）
 ├── rhetsim-kit-macros/           # ComponentConfig/register_component 派生
 ├── rhetsim-fdt/                  # 通用 FDT 解析/构建
 ├── rhetsim-tcg/                  # 公共 IR/优化/codegen

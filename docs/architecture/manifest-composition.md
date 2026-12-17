@@ -1,0 +1,133 @@
+# Manifest 组合与优先级（B2 / `B2-MC1`）
+
+> 状态：冻结契约 · 2026-12-18
+>
+> 本文是 RhetSim manifest 多层组合的唯一优先级事实源：文档形式、分层
+> `machine → board → soc`、embedded provider 预设、scenario 包装与 CLI
+> 覆盖如何合并，以及 validator 在每层的拒绝规则。作者面概念见
+> `docs/architecture/platform-model.md` §2；场景 schema/判定语义见同文
+> §2.1 与 `docs/design/control-plane.md` §8。
+
+## 1. 文档形式（单一入口）
+
+`rhetsim-manifest::loader` 在读入后先判定文档形式，再进入对应合并路径：
+
+| 输入特征 | 形式 | 处理 | 拒绝规则 |
+|---|---|---|---|
+| 有 `schema_version` 或 `domains` | **expanded v2** | 直接解析/校验 `ExpandedManifest` | 同时出现 `units`/`templates` 顶层；与 `soc`/`board` 混用；边界/电源 grant 只允许在此形式 |
+| 有 `soc` 或 `board`（TOML） | **layered** | 读取 machine/board/soc 三文件后合并为 flat `Manifest` | 字符串/JSON 形式拒绝；machine 与 board 同时/都未指定 soc 拒绝 |
+| 其余顶层 `units`/`buses`/`boot` | **flat author** | 直接校验 `Manifest` | 声明 `boundaries`/`power_grants` 提示需要 expanded v2 |
+
+- 判定顺序：expanded 优先；expanded 与 layered 同时出现报错；
+  未识别为上述形式时按 flat author 处理。
+- flat author 经 `Expander` 包成 `schema_version = 2` 的 root Domain，
+  `count` 展开为 `id[i]`，`templates/slots` 转 slot template；
+  `expand_with_catalog` 再展开组件声明的 composite 子域。
+- 手写 expanded v2 按原样使用；不重新进行 machine/board/soc 分层合并。
+
+## 2. 分层 `machine → board → soc`（layered）优先级
+
+声明位置由 `simulator/rhetsim-manifest/src/data/layers.rs` 固定：
+
+| 字段/对象 | 生效来源与优先级 | 合并/拒绝规则 |
+|---|---|---|
+| `name` | **machine.name**（最高） | board/soc 的 `name` 只作各自层元数据，不覆盖输出 manifest name |
+| `boot` | **仅 machine `[boot]`** | board/soc 层使用 `deny_unknown_fields`，不能声明 boot；boot 资产路径相对 machine 文件解析 |
+| `profile` / `profile_file` | **仅 machine** | `profile_file` 需要同时有 `profile` selector；profile 文件 `name` 必须等于 selector；机器选择 profile 后 profile 数据嵌入 flat/expanded manifest |
+| `scenario` | **仅 machine**（TOML 顶层 `[scenario]`） | board/soc 不接受 `scenario`；由 `rhetsim-control::ScenarioProvider` 读取，layered loader 忽略 |
+| `isa` / `cpu_profile`（层默认） | soc 与 board 都可声明；**必须一致** | 一方缺省用另一方；双方不同报错 `SoC and board layers disagree on '<field>'`；soc 声明 `isa` 还会与 DTB 交叉校验 |
+| CPU 单元 `cpu_type`/`isa` | **单元显式 config 最高** | 单元已有 `cpu_type` 或 `isa` 时不改写；否则把层 `cpu_profile` materialize 到该 CPU 单元的 config |
+| `units` / `templates` | **soc 在前，board 追加在后**（保持顺序） | 同 id 跨层重复由 validator 报 `duplicate unit id`；machine 无 units/templates |
+| `slots` | **machine → soc → board** 串联 | 重复 slot/template id 由 validator 拒绝 |
+| `buses` | **soc 在前，board 同 id 合并** | 见 §2.1；不同类型同 id 报错 |
+
+### 2.1 Bus 同 id 合并规则
+
+只有 id 相同且类型相同才合并；类型不同立即报错
+`bus '<id>' is declared as both '<kind>' and '<kind>'`。
+
+| Bus kind | 合并语义 |
+|---|---|
+| `mem` | `initiators` 取并集（保持首次出现顺序）；`overlap` 逻辑 OR；`targets` 按 soc→board 顺序拼接（validator 再检查范围/重叠） |
+| `irq` / `reset` / `power` | `connections` 按 soc→board 顺序拼接 |
+| `data` | `producers`、`consumers` 分别取并集 |
+| `sync` | `participants` 取并集；`time_quantum_ns = max(soc, board)` |
+| `interconnect` | `nodes` 取并集；`addr_mode` 不一致报错 `conflicting interconnect address modes` |
+
+### 2.2 Validator 检查点
+
+- flat/layered 合并后：`Validator::validate` 检查重复 unit/bus id、
+  dangling 引用、bus 目标重叠、CPU profile/DTB ISA 兼容性等；
+- layered 额外检查：machine/board/soc 路径与 schema、soc/board `isa`/
+  `cpu_profile` 冲突、DTB ISA/CPU 声明；
+- expanded v2：`Validator::validate_expanded` 检查域树/引用/边界/电源
+  grant/slot 等；composite expansion 后再校验子域。
+- 对应回归测试：`tests/manifest/topology.rs`
+  （`layered_composition_order_and_merge_rules_are_frozen`、
+  `layered_composition_conflicts_are_rejected`、CPU profile/ISA/DTB 用例）、
+  `tests/manifest/profile.rs`、`tests/manifest/expanded_load.rs`。
+
+## 3. Quick provider 的 embedded 层
+
+内置 `MachineProvider`（`riscv-virt`、`canmv-k230`、`x86-kvm` 等）把
+`platforms/reference/.../{machine,board,soc}.toml` 通过 `include_str!` 编译
+进二进制，并由 `load_layered_from_strs` 走与文件 layered 完全相同的合并
+规则。优先级：
+
+1. **embedded machine/board/soc 层**：先按 §2 合并成相对完整的预设；
+2. **provider 自身的构建/预设逻辑**（如 x86 bzImage 默认内存、composite
+   machine unit 合成）：按 `Overrides` 调整该预设；
+3. **不支持/未声明的 quick 选项** 由 provider 报错，不在 CLI 层分支。
+
+embedded 文件与 `platforms/reference/` 是源码级同构；quick 模式不会读取
+另一套运行期 machine 拓扑。
+
+## 4. Scenario 包装与 CLI 覆盖
+
+`[scenario]` 是 manifest 之外的元数据层，不提供拓扑覆盖：
+
+| 项 | 优先级（高 → 低） | 说明 |
+|---|---|---|
+| `run_time_ns` | CLI `--run-time`/`--time`（及 x86 `--boot-timeout` 映射） → `[scenario.run].run_time_ns` → 模式默认（generic 10 µs / x86 bzImage 10 s） | `--run-time` 与 `--boot-timeout` 互斥；scenario 默认仅在无 CLI 时生效 |
+| `quantum_ns` | CLI `--quantum` → `[scenario.run].quantum_ns` → 模式默认 | |
+| `max_reboots` | CLI `--max-reboots` → `[scenario.run].max_reboots` → 0 | |
+| `markers` | `[scenario].markers`（仅见 §2.1 判定语义） | 只作为 console 检查点事件，不覆盖停止条件 |
+| `ips` | `[scenario].ips`（必需 `name@version`）+ 启动 `--ip` 列表 | 缺失版本在 realize 前拒绝；证据 `ips.loaded` 记录实际版本/digest |
+| 拓扑/boot 资产 | scenario 文件内的 manifest | `[scenario]` 不含拓扑字段；CLI `-m`/`-smp`/`-cpu`/`--kernel` 等由 provider/overrides 处理 |
+
+Manifest/CLI 覆盖顺序（`entry/rhetsim-cli`）：
+
+1. 解析 source（quick/scenario/manifest）得到 `ManifestDocument`；
+2. `frontend::apply_document_overrides` 依次应用：
+   - `--fidelity`：设置所有 unit/template fidelity；
+   - `--fidelity-for kind=level`：按 kind 覆盖上一步（对同 kind 优先于
+     `--fidelity`）；
+   - `--kpu-model` / `--ai2d-model`：对对应 kind 设置旧 `config.model` 并写
+     入 legacy 对应 fidelity（带 deprecated warning），覆盖前面同 kind 设置；
+   - `normalize_legacy_fidelity`：仅在 unit fidelity 仍为空时，用
+     `config.model`/`config.timing_profile` 推导（已显式设置的 fidelity 胜出）；
+3. 需要 boot 时，`RunPreparation` 在 expand 后的 root 上应用
+   `apply_boot_overrides`（`-m` 改 DRAM/bus target、`--sd-image`、legacy
+   virtio 规范化；`--virtio-blk` 仅在 manifest 未声明 virtio-blk 时作为
+   fallback 生成单元）；
+4. Realizer 按最终 manifest 的声明构建 Domain/Scope/Boundary，CLI 不做
+   machine-specific 分支。
+
+## 5. 失败即显式（不静默回退）
+
+- 同一 bus id 跨层不同类型、interconnect `addr_mode` 冲突、soc/board
+  声明冲突、重复 unit/slot/bus id、expanded/layered 混用均在加载/校验
+  阶段报错；
+- 显式 fidelity level（非 preset）不在 class 支持列表时直接报错；preset
+  (`fast`/`balanced`/`accurate`) 可降级到最近支持级别并记录 warning
+  （`rhetsim-realizer::resolve_fidelity`）；
+- scenario `schema_version != 1`、非法/重复 marker 或非法 `ips` 格式、
+  缺失待加载 IP 版本均在运行前失败；
+- 校验警告（如 Passive 域声明 boot 资产不可运行）保留在 `ValidationReport`
+  与 CLI 输出，不静默升级为执行。
+
+## 6. 决策索引
+
+| ID | 决策 |
+|---|---|
+| B2-MC1 | 冻结 document form → layered（machine/board/soc）→ embedded provider → scenario/CLI 覆盖的唯一优先级与 bus 合并规则；validator 回归覆盖于 `tests/manifest/topology.rs` 与 `tests/cli/test_driver.rs` |

@@ -122,6 +122,33 @@ v1 允许一个非根执行域声明与祖先域的共享设备关系，用于�
   Domain MUST NOT 声明时钟。v1 不实现 clock gating/动态变频/clock tree；
   `DomainClock.local_ns(scope_ns)` 给出确定性的域本地时间换算。
 
+### 3.7 Passive Domain 的限制与升级路径
+
+v1 限制：
+
+- Passive Domain MUST NOT 含 CPU 或任何可执行 Unit，MUST NOT 声明
+  `DomainClock`；没有 boot/firmware 执行、timer/IRQ 产生或调度 step；
+- Passive 只能由 Boundary（Channel/共享状态/Boundary 同步调用）驱动，
+  可作为共享状态/被动从设备侧；validator 拒绝 Passive + executable unit、
+  Passive + clock，boot plan 对 Passive child 的 boot 资产只给警告且不执行；
+- EM-2 的 `mcu` 域、以及仅需要共享寄存器的拓扑在 v1 保持 Passive；MCU 固件
+  不在当前交付范围。
+
+升级路径（不改变 Domain/Boundary 契约）：
+
+1. **主路径：Local execution scope + 独立 boot**。将目标域显式改为
+   `execution = { local = "deterministic" }`（或 `free_running`，后者
+   v1 best-effort），声明自己的 CPU/DRAM/CLINT/PLIC/UART 等 Unit 与
+   `[domains.boot]` 固件/内核资产；复用 Channel/mailbox + PowerControl 做
+   release / wait-ready 同步，BootSequencer 的 active child 路径启动该域。
+   原 Passive 侧共享寄存器可继续由 Channel Boundary 承载。
+2. **轻量本地后端**：同一 Local scope 下以显式 boot step/时间预算限制
+   MCU 执行；它仍遵守 ExecutionScope 的时间/确定性/边界语义，不是把
+   Passive 变成隐式执行或旁路 Boundary。
+
+迁移后必须重新满足：跨域交互只经 Boundary、电源授权走 PowerGrant、
+Deterministic scope 的 canonical 事件可复现。
+
 ## 4. ExecutionScope 契约
 
 ### 4.1 模式

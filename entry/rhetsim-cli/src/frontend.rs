@@ -336,6 +336,10 @@ pub(crate) fn run_command(
             .map_err(runtime_error)?;
         }
         Request::Scenario { .. } => {
+            if let Some(scenario) = &resolved.scenario {
+                crate::composition::plugins::verify_required_ips(&scenario.ips)
+                    .map_err(runtime_error)?;
+            }
             if let Some(evidence_path) = parsed.str("--replay") {
                 if evidence_path.trim().is_empty() {
                     return Err(usage_error("--replay requires a non-empty path"));

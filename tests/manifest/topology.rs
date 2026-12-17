@@ -373,6 +373,249 @@ fn layered_manifest_rejects_duplicate_unit_across_layers() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn layered_composition_order_and_merge_rules_are_frozen() {
+    let dir = temp_dir("merge-order");
+    std::fs::write(
+        dir.join("soc.toml"),
+        r#"
+name = "soc-name"
+
+[[units]]
+id = "soc-uart"
+kind = "rhetsim-io-uart"
+
+[[units]]
+id = "board-uart"
+kind = "rhetsim-io-uart"
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["soc-uart"]
+targets = [{ unit = "soc-uart", base = 0x1000, size = 0x100 }]
+
+[[buses]]
+kind = "sync"
+id = "sync-bus"
+participants = ["soc-uart"]
+time_quantum_ns = 10
+
+[[buses]]
+kind = "interconnect"
+id = "noc"
+addr_mode = "flat"
+nodes = ["soc-uart"]
+"#,
+    )
+    .expect("soc");
+    std::fs::write(
+        dir.join("board.toml"),
+        r#"
+name = "board-name"
+
+[[units]]
+id = "board-only-uart"
+kind = "rhetsim-io-uart"
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+overlap = true
+initiators = ["board-only-uart"]
+targets = [{ unit = "board-only-uart", base = 0x2000, size = 0x100 }]
+
+[[buses]]
+kind = "sync"
+id = "sync-bus"
+participants = ["board-only-uart"]
+time_quantum_ns = 25
+
+[[buses]]
+kind = "interconnect"
+id = "noc"
+addr_mode = "flat"
+nodes = ["board-only-uart"]
+"#,
+    )
+    .expect("board");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "machine-name"
+board = "board.toml"
+soc = "soc.toml"
+
+[boot]
+kernel = "machine-kernel"
+append = "console=ttyS0"
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("load layered machine");
+    assert_eq!(manifest.name, "machine-name");
+    assert_eq!(manifest.boot.kernel.as_deref(), Some("machine-kernel"));
+    assert_eq!(manifest.boot.append.as_deref(), Some("console=ttyS0"));
+
+    let unit_ids: Vec<&str> = manifest.units.iter().map(|unit| unit.id.as_str()).collect();
+    assert_eq!(unit_ids, vec!["soc-uart", "board-uart", "board-only-uart"]);
+
+    let mem = manifest
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Mem {
+                initiators,
+                overlap,
+                targets,
+                ..
+            } if bus.id() == "sys-bus" => Some((initiators, *overlap, targets)),
+            _ => None,
+        })
+        .expect("merged mem bus");
+    assert_eq!(
+        mem.0,
+        &vec!["soc-uart".to_string(), "board-only-uart".to_string()]
+    );
+    assert!(mem.1, "overlap is OR-combined");
+    let target_units: Vec<&str> = mem.2.iter().map(|target| target.unit.as_str()).collect();
+    assert_eq!(target_units, vec!["soc-uart", "board-only-uart"]);
+
+    let sync = manifest
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Sync {
+                participants,
+                time_quantum_ns,
+                ..
+            } if bus.id() == "sync-bus" => Some((participants, *time_quantum_ns)),
+            _ => None,
+        })
+        .expect("merged sync bus");
+    assert_eq!(
+        sync.0,
+        &vec!["soc-uart".to_string(), "board-only-uart".to_string()]
+    );
+    assert_eq!(sync.1, 25, "sync quantum takes max");
+
+    let interconnect_nodes = manifest
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Interconnect { nodes, .. } if bus.id() == "noc" => Some(nodes),
+            _ => None,
+        })
+        .expect("merged interconnect bus");
+    assert_eq!(
+        interconnect_nodes,
+        &vec!["soc-uart".to_string(), "board-only-uart".to_string()]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn layered_composition_conflicts_are_rejected() {
+    let dir = temp_dir("merge-conflicts");
+    std::fs::write(
+        dir.join("soc.toml"),
+        r#"
+name = "soc"
+cpu_profile = "rhetsim-rv64imac"
+[[units]]
+id = "soc-uart"
+kind = "rhetsim-io-uart"
+"#,
+    )
+    .expect("soc");
+    std::fs::write(
+        dir.join("board.toml"),
+        r#"
+name = "board"
+cpu_profile = "rhetsim-rv64-advanced"
+[[units]]
+id = "board-uart"
+kind = "rhetsim-io-uart"
+"#,
+    )
+    .expect("board");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "machine"
+soc = "soc.toml"
+board = "board.toml"
+"#,
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("cpu_profile conflict");
+    assert!(
+        format!("{error}").contains("SoC and board layers disagree on 'cpu_profile'"),
+        "{error}"
+    );
+
+    std::fs::write(
+        dir.join("board.toml"),
+        r#"
+name = "board"
+[[buses]]
+kind = "irq"
+id = "sys-bus"
+connections = []
+"#,
+    )
+    .expect("board");
+    std::fs::write(
+        dir.join("soc.toml"),
+        r#"
+name = "soc"
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+targets = []
+"#,
+    )
+    .expect("soc");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("bus kind conflict");
+    assert!(
+        format!("{error}").contains("declared as both 'mem' and 'irq'"),
+        "{error}"
+    );
+
+    std::fs::write(
+        dir.join("soc.toml"),
+        r#"
+name = "soc"
+[[buses]]
+kind = "interconnect"
+id = "noc"
+addr_mode = "flat"
+nodes = []
+"#,
+    )
+    .expect("soc");
+    std::fs::write(
+        dir.join("board.toml"),
+        r#"
+name = "board"
+[[buses]]
+kind = "interconnect"
+id = "noc"
+addr_mode = "routed"
+nodes = []
+"#,
+    )
+    .expect("board");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("interconnect conflict");
+    assert!(
+        format!("{error}").contains("conflicting interconnect address modes"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rhetsim-topology-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
