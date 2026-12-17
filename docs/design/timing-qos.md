@@ -4,7 +4,8 @@
 >
 > 本文定义 RhetSim 的 timing/QoS 基础契约、延迟注入点、仲裁/队列/带宽
 > 语义、与 `TimingCoordinator`/`ClockDomain` 的关系、fidelity 默认参数，
-> 以及 `FabricQosDesc` 从 metadata-only 到执行语义的落点。模型证据义务见
+> 以及 `FabricQosDesc` 从 metadata-only 到契约/查询落点（当前为声明 +
+确定性 test double，未接自动调度）。模型证据义务见
 > `docs/architecture/ip-model.md` §3.1（A1），跨 fidelity 比对见
 > `docs/design/cross-validation.md`（A2）。
 
@@ -88,16 +89,19 @@ NoC；它用于解析/loose 保真下的可复现 timing/QoS 记账与反例测�
 
 | 注入点 | 位置 | 注入内容 | 时间所有权 |
 |---|---|---|---|
-| 边界/fabric QoS | `FabricPortBoundary` + `QosModel` | `latency_ns`、串行化、排队等待、仲裁顺序 | 只返回 `ready_ns`；不改时钟 |
+| 边界/fabric QoS | `FabricPortBoundary` + `QosModel` | `latency_ns`、串行化、排队等待、仲裁顺序（当前为查询接口，未接自动调度） | 只返回 `ready_ns`；不改时钟 |
 | 组件内部 timing | KPU/AI2D/NPU 等 `TimingModel`/`SharedTimingModel` | 设备内部 compute/memory/queue/backpressure deadline | 组件暴露 `next_event_ns`，由 `SyncBus`/`TimingCoordinator` 推进 |
 | Sync/TimingCoordinator | `SyncBus`、`TimingCoordinator` | 不注入延迟，只按最早 deadline 推进并汇总 events | 时间主控；拒绝时间倒退 |
 | Timeline/Evidence | `Timeline`、checker | 不注入延迟，只记录 canonical 事件与 digest | 由 run/session 驱动 |
 
 当前落地的调用入口是 `Boundary::qos_profile()` 与
-`Boundary::qos_plan(&[QosRequest])`。未来若把 QoS 接到自动调度路径，应由
-timed adapter 实现 `SharedTimingModel`/`TimingModel`：以最早
-`ready_ns` 作为 `next_event_ns`，在 `advance_ns(now)` 越过 deadline 时
-`take_events()` 返回完成事件；`SyncBus`/`TimingCoordinator` 仍是唯一推进者。
+`Boundary::qos_plan(&[QosRequest])`，但**没有生产流量自动经过它们**
+（v1 `FabricPortBoundary` 只有路由表，无事务数据路径）。未来把 QoS 接到
+自动调度路径时，应由 timed adapter 实现 `SharedTimingModel`/`TimingModel`：
+以最早 `ready_ns` 作为 `next_event_ns`，在 `advance_ns(now)` 越过 deadline
+时 `take_events()` 返回完成事件；`SyncBus`/`TimingCoordinator` 仍是唯一
+推进者（dev-platform `docs/memory/post-review-work-plan-2026-12-18.md`
+第 8 步）。
 
 ## 4. 与 `ClockDomain` / `DomainClock` 的关系
 
@@ -146,16 +150,17 @@ arbitration = "strict_priority"  # 可选；fifo | strict_priority
    非空；
 3. `Realizer`/`boundary_plan` 在构造 `FabricPortBoundary` 时调用
    `with_qos(profile)`，内部创建 `DeterministicQos` test double；
-4. 运行时通过 `Boundary::qos_profile()` / `Boundary::qos_plan(requests)`
-   提供执行语义（`FabricPortBoundary` 同时提供 `qos_model()` /
-   `plan_qos()` 便捷方法）；
+4. 运行时可通过 `Boundary::qos_profile()` / `Boundary::qos_plan(requests)`
+   查询声明与确定性规划结果（test double；`FabricPortBoundary` 同时提供
+   `qos_model()` / `plan_qos()` 便捷方法）；当前无生产流量自动经过该入口，
+   自动调度接线（timed adapter）为后续项；
 5. `ChipletDesc.qos` 仍保持声明/metadata-only（validator 保留
    `chiplet QoS is a declaration only in A7.3b` 警告），待 chiplet 数据面
    接入同一个 `QosModel` 契约。
 
-这样 QoS 的执行语义落在 **realizer 的 `FabricPortBoundary`**，而不是组件
-内部或 CLI；组件性能模型仍对自己的内部 timing 负责，跨域 fabric 延迟由
-边界 profile 统一描述。
+这样 QoS 的契约与查询落点在 **realizer 的 `FabricPortBoundary`**（声明 +
+确定性 test double，未接自动调度），而不是组件内部或 CLI；组件性能模型仍
+对自己的内部 timing 负责，跨域 fabric 延迟由边界 profile 统一描述。
 
 ## 7. 非目标与后续
 
@@ -163,8 +168,8 @@ arbitration = "strict_priority"  # 可选；fifo | strict_priority
 - 不把 QoS 变成第二个全局时钟；时间推进仍由 `SyncBus`/`TimingCoordinator`/
   `Scheduler` 唯一负责；
 - 不在本步自动把每个 MMIO/DMA 事务接入 `QosModel`；后续通过 timed adapter
-  或 fabric DMA path 调用 `qos_plan`，并沿用 `ModelTolerance`/`cross_model`
-  做数值包络校验；
+  或 fabric DMA path 调用 `qos_plan`（dev-platform 工作计划第 8 步），并
+  沿用 `ModelTolerance`/`cross_model` 做数值包络校验；
 - 不改变 `ChipletDesc.qos`、CXL 数据面或 Qemu/SystemC/RTL 外部域的实现状态。
 
 ## 8. 决策索引
@@ -172,4 +177,4 @@ arbitration = "strict_priority"  # 可选；fifo | strict_priority
 | ID | 决策 |
 |---|---|
 | A3-TQ1 | 新增 foundation `QosProfile`/`QosRequest`/`QosCompletion`/`QosModel` 与 `DeterministicQos` test double；单资源非抢占，FIFO/严格优先级，整数服务分解，不拥有时钟 |
-| A3-TQ2 | `FabricQosDesc` 映射到 `QosProfile`，执行语义落在 realizer `FabricPortBoundary`（`with_qos`/`Boundary::qos_plan`）；chiplet QoS 暂留声明 |
+| A3-TQ2 | `FabricQosDesc` 映射到 `QosProfile`，契约与查询落点在 realizer `FabricPortBoundary`（`with_qos`/`Boundary::qos_plan`，确定性 test double；自动调度接线为后续）；chiplet QoS 暂留声明 |
