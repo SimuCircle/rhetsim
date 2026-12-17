@@ -1158,6 +1158,7 @@ version = "0.1.0"
 name = "rhetsim-runtime"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-component",
  "rhetsim-core",
  "tracing",
 ]

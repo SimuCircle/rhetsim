@@ -7,9 +7,9 @@
 
 use rhetsim_component::{
     BoundaryPowerCompletion, BoundaryPowerRequest, BoundaryPowerResult, BoundarySideId, DomainPath,
-    PowerAction,
+    ExecutionScopeState, PowerAction,
 };
-use rhetsim_control::{sync_domain_scope, BuiltPlatform, PlatformBootOps};
+use rhetsim_control::{BuiltPlatform, PlatformBootOps};
 use rhetsim_core::error::OmniError;
 use rhetsim_runtime::Scheduler;
 use tracing::{info, warn};
@@ -88,6 +88,16 @@ fn process_request(
         );
         return;
     }
+    let scopes = built.platform.scopes_for_domain(&target);
+    let previous: Vec<(u32, ExecutionScopeState)> = scopes
+        .iter()
+        .filter_map(|scope| {
+            built
+                .platform
+                .scope(*scope)
+                .map(|handle| (*scope, handle.state()))
+        })
+        .collect();
     let result = match built.platform.request_power(
         request.boundary.as_str(),
         request.side,
@@ -95,34 +105,51 @@ fn process_request(
         request.action,
     ) {
         Ok(()) => {
-            let scope = built
-                .platform
-                .domain(&target)
-                .and_then(|domain| domain.execution.scope);
             let applied = match request.action {
                 PowerAction::Off => ops.power_off_domain(&target, built, scheduler),
                 PowerAction::On => ops.cold_boot(&target, built, scheduler),
                 PowerAction::Reset => {
-                    if let Some(scope) = scope {
-                        let _ = scheduler.stop_scope(scope);
+                    let mut reset = ops.cold_boot(&target, built, scheduler);
+                    if reset.is_ok() {
+                        for scope in &scopes {
+                            if let Err(error) = scheduler.cold_boot_scope(*scope) {
+                                reset = Err(format!(
+                                    "power reset cold-boot failed for scope {scope}: {error}"
+                                ));
+                                break;
+                            }
+                        }
                     }
-                    ops.cold_boot(&target, built, scheduler)
+                    reset
                 }
                 PowerAction::Suspend | PowerAction::Resume => Ok(()),
             };
             match applied {
-                Ok(()) => match sync_domain_scope(built, scheduler, &target) {
-                    Ok(()) => BoundaryPowerResult::Ok,
-                    Err(error) => {
-                        warn!(
-                            target: "boot",
-                            "power scope sync failed: target={} action={}: {error}",
-                            target.as_str(),
-                            request.action.name()
-                        );
-                        BoundaryPowerResult::Error
+                Ok(()) => {
+                    let mut synced = Ok(());
+                    if request.action != PowerAction::Reset {
+                        for (scope, previous_state) in previous {
+                            if let Err(error) =
+                                scheduler.sync_scope_power_transition(scope, previous_state)
+                            {
+                                synced = Err(error);
+                                break;
+                            }
+                        }
                     }
-                },
+                    match synced {
+                        Ok(()) => BoundaryPowerResult::Ok,
+                        Err(error) => {
+                            warn!(
+                                target: "boot",
+                                "power scope sync failed: target={} action={}: {error}",
+                                target.as_str(),
+                                request.action.name()
+                            );
+                            BoundaryPowerResult::Error
+                        }
+                    }
+                }
                 Err(error) => {
                     warn!(
                         target: "boot",

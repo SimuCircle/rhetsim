@@ -2,6 +2,9 @@
 //! with an event-driven mode for timed participants.
 
 use crate::mttcg::{run_mttcg_boot, MttcgConfig, MttcgMode, MttcgTuning};
+use rhetsim_component::{
+    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
+};
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -31,35 +34,10 @@ pub enum SchedulerState {
 }
 
 /// Scheduler-visible lifecycle state of an execution scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScopeRunState {
-    Created,
-    Running,
-    Paused,
-    Stopped,
-}
-
-impl ScopeRunState {
-    /// Stable name for logs.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Created => "created",
-            Self::Running => "running",
-            Self::Paused => "paused",
-            Self::Stopped => "stopped",
-        }
-    }
-
-    /// Running or Paused scopes keep their clocks advancing.
-    pub const fn is_clocked(self) -> bool {
-        matches!(self, Self::Running | Self::Paused)
-    }
-
-    /// Only Running scopes execute units.
-    pub const fn is_executing(self) -> bool {
-        matches!(self, Self::Running)
-    }
-}
+///
+/// This is an alias of the platform [`ExecutionScopeState`] so the scheduler
+/// never maintains a second copy of scope lifecycle state.
+pub type ScopeRunState = ExecutionScopeState;
 
 #[derive(Debug, Clone, Default)]
 pub struct SchedulerStats {
@@ -154,7 +132,9 @@ pub struct Scheduler {
     sync_buses: Vec<ScopedSyncBus>,
     auto_sync_buses: BTreeMap<u32, SyncBus>,
     timeline: Option<TimelineHandle>,
-    scopes: BTreeMap<u32, ScopeRunState>,
+    /// Authoritative execution scopes, usually shared handles cloned from the
+    /// realized platform. Standalone scheduler tests may create local scopes.
+    scopes: Vec<ExecutionScope>,
     free_running: BTreeMap<u32, FreeRunningState>,
     lifecycles: BTreeMap<u32, Arc<dyn FreeRunningLifecycle>>,
 }
@@ -200,7 +180,7 @@ impl Scheduler {
             sync_buses: Vec::new(),
             auto_sync_buses: BTreeMap::new(),
             timeline: None,
-            scopes: BTreeMap::new(),
+            scopes: Vec::new(),
             free_running: BTreeMap::new(),
             lifecycles: BTreeMap::new(),
         }
@@ -210,7 +190,7 @@ impl Scheduler {
     /// `Created` state like any other and its units are skipped by the
     /// per-quantum unit loop.
     pub fn attach_free_running(&mut self, scope: u32, spec: FreeRunningScope) {
-        self.scopes.entry(scope).or_insert(ScopeRunState::Created);
+        self.add_scope(scope);
         self.free_running.insert(scope, FreeRunningState::new(spec));
     }
 
@@ -239,10 +219,7 @@ impl Scheduler {
         self.free_running.iter().any(|(scope, state)| {
             !state.completed
                 && !state.spec.stop.load(Ordering::Acquire)
-                && self
-                    .scopes
-                    .get(scope)
-                    .is_some_and(|scope_state| scope_state.is_executing())
+                && self.scope_is_executing(*scope)
         })
     }
 
@@ -283,9 +260,24 @@ impl Scheduler {
         self.free_running.remove(&scope).map(|state| state.spec)
     }
 
-    /// Register a scope in the `Created` state.
+    /// Register a standalone scope in the `Created` state.
     pub fn add_scope(&mut self, scope: u32) {
-        self.scopes.entry(scope).or_insert(ScopeRunState::Created);
+        if self.scope_handle(scope).is_none() {
+            self.scopes.push(ExecutionScope::new(
+                scope,
+                ExecutionScopeKind::Deterministic,
+                ScopeOrigin::Domain(DomainPath::root()),
+            ));
+        }
+    }
+
+    /// Register an authoritative execution scope handle (shared with Platform).
+    pub fn add_execution_scope(&mut self, scope: ExecutionScope) {
+        if let Some(slot) = self.scope_handle_mut(scope.id()) {
+            *slot = scope;
+        } else {
+            self.scopes.push(scope);
+        }
     }
 
     /// Register a unit in the legacy default scope.
@@ -293,9 +285,15 @@ impl Scheduler {
         self.add_unit_in_scope(DEFAULT_SCOPE, unit);
     }
 
-    /// Register a unit in a scope. A missing scope is auto-created Running.
+    /// Register a unit in a scope. A missing standalone scope is auto-created
+    /// Running; an attached platform scope keeps its existing state.
     pub fn add_unit_in_scope(&mut self, scope: u32, unit: UnitArc) {
-        self.scopes.entry(scope).or_insert(ScopeRunState::Running);
+        if self.scope_handle(scope).is_none() {
+            self.add_scope(scope);
+            if let Some(handle) = self.scope_handle_mut(scope) {
+                let _ = handle.start();
+            }
+        }
         self.units.push(ScopedUnit { scope, unit });
     }
 
@@ -306,7 +304,12 @@ impl Scheduler {
 
     /// Attach a SyncBus to a scope. Only units in that scope are bound.
     pub fn attach_sync_bus_in_scope(&mut self, scope: u32, mut bus: SyncBus) {
-        self.scopes.entry(scope).or_insert(ScopeRunState::Running);
+        if self.scope_handle(scope).is_none() {
+            self.add_scope(scope);
+            if let Some(handle) = self.scope_handle_mut(scope) {
+                let _ = handle.start();
+            }
+        }
         let units: Vec<UnitArc> = self
             .units
             .iter()
@@ -370,42 +373,117 @@ impl Scheduler {
         self.state
     }
 
+    fn scope_handle(&self, scope: u32) -> Option<&ExecutionScope> {
+        self.scopes.iter().find(|handle| handle.id() == scope)
+    }
+
+    fn scope_handle_mut(&mut self, scope: u32) -> Option<&mut ExecutionScope> {
+        self.scopes.iter_mut().find(|handle| handle.id() == scope)
+    }
+
+    fn scope_mut(&mut self, scope: u32) -> OmniResult<&mut ExecutionScope> {
+        self.scope_handle_mut(scope)
+            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))
+    }
+
     /// Scope lifecycle state, if registered.
     pub fn scope_state(&self, scope: u32) -> Option<ScopeRunState> {
-        self.scopes.get(&scope).copied()
+        self.scope_handle(scope).map(ExecutionScope::state)
+    }
+
+    fn notify_scope_pause(&self, scope: u32) -> OmniResult<()> {
+        for scoped in &self.units {
+            if scoped.scope != scope {
+                continue;
+            }
+            let mut unit = scoped
+                .unit
+                .lock()
+                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            if let Some(backend) = unit.execution_backend() {
+                if backend.supports_pause() {
+                    backend.pause()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn notify_scope_resume(&self, scope: u32) -> OmniResult<()> {
+        for scoped in &self.units {
+            if scoped.scope != scope {
+                continue;
+            }
+            let mut unit = scoped
+                .unit
+                .lock()
+                .map_err(|e| OmniError::Internal(format!("unit lock poisoned: {e}")))?;
+            if let Some(backend) = unit.execution_backend() {
+                if backend.supports_pause() {
+                    backend.resume()?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Created -> Running.
     pub fn start_scope(&mut self, scope: u32) -> OmniResult<()> {
-        self.transition_scope(scope, ScopeRunState::Running, &[ScopeRunState::Created])
+        self.scope_mut(scope)?.start()?;
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Running.name()),
+        );
+        Ok(())
     }
 
     /// Running -> Paused.
     pub fn pause_scope(&mut self, scope: u32) -> OmniResult<()> {
-        self.transition_scope(scope, ScopeRunState::Paused, &[ScopeRunState::Running])
+        self.scope_mut(scope)?.pause()?;
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Paused.name()),
+        );
+        self.notify_scope_pause(scope)?;
+        Ok(())
     }
 
     /// Paused -> Running.
     pub fn resume_scope(&mut self, scope: u32) -> OmniResult<()> {
-        self.transition_scope(scope, ScopeRunState::Running, &[ScopeRunState::Paused])
+        self.scope_mut(scope)?.resume()?;
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Running.name()),
+        );
+        self.notify_scope_resume(scope)?;
+        Ok(())
     }
 
     /// Restart a Created/Stopped/Paused scope into Running (power-on after a
     /// power cycle or reset). Free-running progress is cleared; a scope that
     /// was Stopped cold-boots its harts/assets before running again.
     pub fn restart_scope(&mut self, scope: u32) -> OmniResult<()> {
-        let previous = self.scopes.get(&scope).copied();
-        self.transition_scope(
-            scope,
-            ScopeRunState::Running,
-            &[
-                ScopeRunState::Created,
-                ScopeRunState::Stopped,
-                ScopeRunState::Paused,
-            ],
-        )?;
+        let previous = self
+            .scope_state(scope)
+            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))?;
+        match previous {
+            ScopeRunState::Created => self.scope_mut(scope)?.start()?,
+            ScopeRunState::Stopped => self.scope_mut(scope)?.restart()?,
+            ScopeRunState::Paused => self.scope_mut(scope)?.resume()?,
+            ScopeRunState::Running => {
+                return Err(OmniError::InvalidState(format!(
+                    "scope {scope}: {} -> {}",
+                    previous.name(),
+                    ScopeRunState::Running.name()
+                )));
+            }
+        }
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Running.name()),
+        );
         self.reset_free_running_progress(scope);
-        if previous == Some(ScopeRunState::Stopped) {
+        if previous == ScopeRunState::Stopped {
             if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
                 if let Some(state) = self.free_running.get_mut(&scope) {
                     lifecycle
@@ -414,37 +492,33 @@ impl Scheduler {
                 }
             }
         }
+        self.notify_scope_resume(scope)?;
         Ok(())
     }
 
     /// Stop a scope without firing power-off lifecycle hooks (used for run
     /// teardown, where the realized platform is still inspected afterwards).
     pub fn stop_scope_preserving_state(&mut self, scope: u32) -> OmniResult<()> {
-        self.transition_scope(
-            scope,
-            ScopeRunState::Stopped,
-            &[
-                ScopeRunState::Created,
-                ScopeRunState::Running,
-                ScopeRunState::Paused,
-            ],
-        )
+        self.scope_mut(scope)?.stop()?;
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Stopped.name()),
+        );
+        Ok(())
     }
 
     /// Any non-stopped state -> Stopped. A running free-running scope
     /// discards its state on power-off.
     pub fn stop_scope(&mut self, scope: u32) -> OmniResult<()> {
-        let previous = self.scopes.get(&scope).copied();
-        self.transition_scope(
-            scope,
-            ScopeRunState::Stopped,
-            &[
-                ScopeRunState::Created,
-                ScopeRunState::Running,
-                ScopeRunState::Paused,
-            ],
-        )?;
-        if previous.is_some_and(|state| state != ScopeRunState::Stopped) {
+        let previous = self
+            .scope_state(scope)
+            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))?;
+        self.scope_mut(scope)?.stop()?;
+        self.record(
+            "scheduler.scope",
+            format!("scope={scope} state={}", ScopeRunState::Stopped.name()),
+        );
+        if previous != ScopeRunState::Stopped {
             if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
                 if let Some(state) = self.free_running.get_mut(&scope) {
                     lifecycle
@@ -456,27 +530,67 @@ impl Scheduler {
         Ok(())
     }
 
-    fn transition_scope(
+    /// Run free-running lifecycle side effects after a platform power action
+    /// already changed the shared scope state from `previous` to its current
+    /// state. Ordinary pause/resume transitions need no extra work.
+    pub fn sync_scope_power_transition(
         &mut self,
         scope: u32,
-        to: ScopeRunState,
-        allowed: &[ScopeRunState],
+        previous: ScopeRunState,
     ) -> OmniResult<()> {
-        let Some(current) = self.scopes.get(&scope).copied() else {
-            return Err(OmniError::UnitNotFound(format!("scope {scope}")));
+        let Some(current) = self.scope_state(scope) else {
+            return Ok(());
         };
-        if !allowed.contains(&current) {
-            return Err(OmniError::InvalidState(format!(
-                "scope {scope}: {} -> {}",
-                current.name(),
-                to.name()
-            )));
+        if previous == current {
+            return Ok(());
         }
-        self.scopes.insert(scope, to);
-        self.record(
-            "scheduler.scope",
-            format!("scope={scope} state={}", to.name()),
-        );
+        if current == ScopeRunState::Stopped {
+            if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
+                if let Some(state) = self.free_running.get_mut(&scope) {
+                    lifecycle
+                        .power_off(&mut state.spec.harts)
+                        .map_err(OmniError::InvalidState)?;
+                }
+            }
+            return Ok(());
+        }
+        match (previous, current) {
+            (ScopeRunState::Stopped, ScopeRunState::Running)
+            | (ScopeRunState::Created, ScopeRunState::Running) => {
+                self.reset_free_running_progress(scope);
+                if previous == ScopeRunState::Stopped {
+                    if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
+                        if let Some(state) = self.free_running.get_mut(&scope) {
+                            lifecycle
+                                .cold_boot(&mut state.spec.harts)
+                                .map_err(OmniError::InvalidState)?;
+                        }
+                    }
+                }
+                self.notify_scope_resume(scope)?;
+            }
+            (ScopeRunState::Paused, ScopeRunState::Running) => {
+                self.notify_scope_resume(scope)?;
+            }
+            (ScopeRunState::Running, ScopeRunState::Paused) => {
+                self.notify_scope_pause(scope)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Cold-boot a free-running scope after an in-place reset: clear slice
+    /// progress and discard/reload its backend state through the lifecycle.
+    pub fn cold_boot_scope(&mut self, scope: u32) -> OmniResult<()> {
+        self.reset_free_running_progress(scope);
+        if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
+            if let Some(state) = self.free_running.get_mut(&scope) {
+                lifecycle
+                    .cold_boot(&mut state.spec.harts)
+                    .map_err(OmniError::InvalidState)?;
+            }
+        }
         Ok(())
     }
 
@@ -514,13 +628,7 @@ impl Scheduler {
         let executing: Vec<u32> = self
             .free_running
             .iter()
-            .filter(|(scope, state)| {
-                !state.completed
-                    && self
-                        .scopes
-                        .get(scope)
-                        .is_some_and(|scope_state| scope_state.is_executing())
-            })
+            .filter(|(scope, state)| !state.completed && self.scope_is_executing(**scope))
             .map(|(scope, _)| *scope)
             .collect();
         let mut first_error: Option<String> = None;
@@ -723,19 +831,19 @@ impl Scheduler {
     }
 
     fn any_scope_running(&self) -> bool {
-        self.scopes.values().any(|state| state.is_executing())
+        self.scopes
+            .iter()
+            .any(|handle| handle.state().is_executing())
     }
 
     fn scope_is_executing(&self, scope: u32) -> bool {
-        self.scopes
-            .get(&scope)
-            .is_some_and(|state| state.is_executing())
+        self.scope_handle(scope)
+            .is_some_and(|handle| handle.state().is_executing())
     }
 
     fn scope_is_clocked(&self, scope: u32) -> bool {
-        self.scopes
-            .get(&scope)
-            .is_some_and(|state| state.is_clocked())
+        self.scope_handle(scope)
+            .is_some_and(|handle| handle.state().is_clocked())
     }
 
     fn any_clocked_bus_timed(&self) -> bool {
@@ -766,8 +874,8 @@ impl Scheduler {
         let scopes: Vec<u32> = self
             .scopes
             .iter()
-            .filter(|(_, state)| state.is_clocked())
-            .map(|(scope, _)| *scope)
+            .filter(|handle| handle.state().is_clocked())
+            .map(|handle| handle.id())
             .collect();
 
         for scope in scopes {
@@ -872,15 +980,19 @@ impl Scheduler {
         let scopes = &self.scopes;
         for scoped in &mut self.sync_buses {
             if scopes
-                .get(&scoped.scope)
-                .is_some_and(|state| state.is_clocked())
+                .iter()
+                .find(|handle| handle.id() == scoped.scope)
+                .is_some_and(|handle| handle.state().is_clocked())
                 && scoped.bus.current_time_ns() <= target
             {
                 scoped.bus.advance_to(target)?;
             }
         }
         for (scope, bus) in &mut self.auto_sync_buses {
-            if scopes.get(scope).is_some_and(|state| state.is_clocked())
+            if scopes
+                .iter()
+                .find(|handle| handle.id() == *scope)
+                .is_some_and(|handle| handle.state().is_clocked())
                 && bus.current_time_ns() <= target
             {
                 bus.advance_to(target)?;
@@ -962,7 +1074,7 @@ impl Scheduler {
     /// Step untimed executable units in running scopes up to `budget`.
     fn step_untimed_units(
         units: &[ScopedUnit],
-        scopes: &BTreeMap<u32, ScopeRunState>,
+        scopes: &[ExecutionScope],
         quantum_ns: u64,
         budget: u64,
     ) -> OmniResult<u64> {
@@ -970,7 +1082,12 @@ impl Scheduler {
             return Ok(0);
         }
 
-        let executes = |scope: u32| scopes.get(&scope).is_some_and(|state| state.is_executing());
+        let executes = |scope: u32| {
+            scopes
+                .iter()
+                .find(|handle| handle.id() == scope)
+                .is_some_and(|handle| handle.state().is_executing())
+        };
         let mut has_untimed = false;
         for scoped in units {
             if !executes(scoped.scope) {

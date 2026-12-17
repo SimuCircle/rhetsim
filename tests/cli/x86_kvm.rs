@@ -159,7 +159,7 @@ harts = 1
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);
@@ -230,7 +230,7 @@ targets = [{ unit = "sram0", base = 0x20000000 }]
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);
@@ -281,7 +281,7 @@ harts = 1
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);
@@ -758,7 +758,7 @@ irq = 17
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);
@@ -818,7 +818,7 @@ backend = "null"
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);
@@ -950,7 +950,7 @@ harts = 1
 
     let output = Command::new(support::cli_bin())
         .arg(dir.join("platform.toml"))
-        .args(["--time", "1000"])
+        .args(["--time", "10000000000"])
         .output()
         .expect("run rhetsim-cli");
     let _ = std::fs::remove_dir_all(&dir);

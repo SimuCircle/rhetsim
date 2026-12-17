@@ -1,5 +1,8 @@
 //! F1.4 — scope-gated scheduler tests.
 
+use rhetsim_component::{
+    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
+};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -292,4 +295,53 @@ fn scope_transitions_are_enforced() {
     scheduler.resume_scope(3).expect("resume");
     scheduler.stop_scope(3).expect("stop");
     assert!(scheduler.resume_scope(3).is_err());
+}
+
+#[test]
+fn shared_execution_scope_is_the_single_lifecycle_authority() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let consumed = Arc::new(AtomicU64::new(0));
+    let scope = ExecutionScope::new(
+        7,
+        ExecutionScopeKind::Deterministic,
+        ScopeOrigin::Domain(DomainPath::root()),
+    );
+    let handle = scope.clone();
+    let mut scheduler = Scheduler::new(10);
+    scheduler.add_execution_scope(handle);
+    scheduler.add_unit_in_scope(
+        7,
+        counting("cpu0", Arc::clone(&calls), Arc::clone(&consumed)),
+    );
+
+    scheduler.start_scope(7).expect("start");
+    assert_eq!(scope.state(), ExecutionScopeState::Running);
+    scheduler.pause_scope(7).expect("pause");
+    assert_eq!(scope.state(), ExecutionScopeState::Paused);
+    scheduler.run(50, 10).expect("paused run");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Mutating the shared handle directly is visible to the scheduler.
+    scope.clone().resume().expect("resume through clone");
+    scheduler.run(20, 10).expect("resumed run");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(scheduler.now_ns(), 20);
+
+    scheduler.stop_scope(7).expect("stop");
+    assert_eq!(scope.state(), ExecutionScopeState::Stopped);
+}
+
+#[test]
+fn deterministic_cpu_backends_support_noop_pause() {
+    use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend as Backend;
+
+    let mut riscv = rhetsim_cpu_riscv::RiscvCpu::new("cpu0", 4096, 0x8000_0000);
+    assert!(Backend::supports_pause(&riscv));
+    Backend::pause(&mut riscv).expect("riscv pause");
+    Backend::resume(&mut riscv).expect("riscv resume");
+
+    let mut arm = rhetsim_cpu_arm::ArmCpu::new("cpu0", 4096, 0);
+    assert!(Backend::supports_pause(&arm));
+    Backend::pause(&mut arm).expect("arm pause");
+    Backend::resume(&mut arm).expect("arm resume");
 }

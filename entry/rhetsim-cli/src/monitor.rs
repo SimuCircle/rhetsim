@@ -156,8 +156,11 @@ pub(crate) fn run(
         info!(target: "monitor", "No console found; the monitor owns stdin.");
     }
 
+    let json = parsed.flag("--monitor-json");
     let shared = Arc::new(Mutex::new(InputState {
-        mode: if console.is_some() {
+        // JSON monitor mode keeps stdout command-oriented; interactive text
+        // monitor starts on the guest console and switches with Ctrl-A c.
+        mode: if console.is_some() && !json {
             InputMode::Console
         } else {
             InputMode::Monitor
@@ -176,7 +179,6 @@ pub(crate) fn run(
     session.run();
 
     let budget = options.quantum_ns.clamp(1, MONITOR_QUANTUM_NS);
-    let json = parsed.flag("--monitor-json");
     let mut last_mode = current_mode(&shared);
     let mut prompt_due = stdio && last_mode == InputMode::Monitor;
 

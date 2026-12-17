@@ -5856,6 +5856,18 @@ impl ExecutionBackend for RiscvCpu {
         Unit::reset(self)
     }
 
+    fn supports_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn resume(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
     fn save_state(&self) -> OmniResult<Vec<u8>> {
         let csr_data = self.csr.save();
         let mut state = Vec::with_capacity(32 * 8 + 8 + 1 + 1 + csr_data.len() + 32 * 8);

@@ -5,4 +5,5 @@ edition = "2021"
 
 [dependencies]
 rhetsim-core     = { workspace = true }
+rhetsim-component = { workspace = true }
 tracing          = { workspace = true }

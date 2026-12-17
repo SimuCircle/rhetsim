@@ -63,8 +63,8 @@ Time budget flags are route-specific and use explicit units:
 |---|---|---|---|
 | `--steps <n>` | instructions | `100000000` | Non-interactive firmware boot (`-bios`/`[boot] firmware`); interactive firmware boot has no step limit. Ignored on Platform/manifest runs. |
 | `--boot-timeout <s>` | seconds | follows `--run-time` | x86 KVM platform runs only; mapped to the `--run-time` budget and cannot be combined with `--run-time`. |
-| `--run-time <ns>` (alias `--time`) | nanoseconds | `10000` (10 µs) for manifest/Platform runs; `10000000000` (10 s) for x86 Linux bzImage manifests | Platform/manifest scheduler budget. `[scenario.run] run_time_ns` supplies a scenario default; CLI flags win. Interactive monitors have no time limit unless set explicitly. Ignored on firmware boot. |
-| `--quantum <ns>` | nanoseconds | `1000000` (1 ms), or `100000000` (100 ms) for x86 bzImage manifests | Scheduler/monitor quantum. `[scenario.run] quantum_ns` supplies a scenario default; CLI flags win. |
+| `--run-time <ns>` (alias `--time`) | nanoseconds | `10000` (10 µs) for manifest/Platform runs; `10000000000` (10 s) for x86 KVM manifests (flat payloads and Linux bzImage) | Platform/manifest scheduler budget. `[scenario.run] run_time_ns` supplies a scenario default; CLI flags win. Interactive monitors have no time limit unless set explicitly. Ignored on firmware boot. |
+| `--quantum <ns>` | nanoseconds | `1000000` (1 ms), or `100000000` (100 ms) for x86 Linux bzImage manifests | Scheduler/monitor quantum. `[scenario.run] quantum_ns` supplies a scenario default; CLI flags win. |
 
 The manifest/Platform default of `10000` ns (10 µs) is preserved for
 compatibility; pass `--run-time` (or a scenario default) for longer runs.
@@ -320,11 +320,12 @@ The same shape comes from the reference machine
 devices' `iommu` config. Expansion synthesizes an explicit
 `TranslationDomain` boundary plus a `<unit>.dma` DmaPort for every
 referencing device; expanded manifests must declare both explicitly. Relative paths resolve against the manifest
-directory. bzImage manifests default to `--run-time 10000000000 --quantum
-100000000` (10 s and 100 ms, in nanoseconds), so the scheduler hands the
-guest uninterrupted execution slices. Other manifest/Platform runs keep the
-`--run-time 10000` (10 µs) and `--quantum 1000000` (1 ms) defaults unless
-overridden. `mode/load_addr/entry/stack` are flat-payload only; `harts`
+directory. KVM manifests default to `--run-time 10000000000` (10 s); bzImage
+manifests also use `--quantum 100000000` (100 ms). Flat KVM payloads run in
+bounded host slices tied to the scheduler budget, retaining the `VcpuFd` and
+`max_exits` across slices and freezing on pause at step boundaries. Other
+manifest/Platform runs keep the `--run-time 10000` (10 µs) and `--quantum
+1000000` (1 ms) defaults unless overridden. `mode/load_addr/entry/stack` are flat-payload only; `harts`
 sizes the bzImage guest (flat payloads run a single vCPU).
 
 The model covers COM1 (16550 with IRQ4), the in-kernel PIC/IOAPIC/LAPIC and

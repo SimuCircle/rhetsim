@@ -67,73 +67,43 @@ pub fn initialize_scope_power(
         if path.is_root() && defer_root {
             continue;
         }
+        // Share the platform's authoritative scope handle with the scheduler
+        // before transitioning it.
+        if let Some(handle) = built.platform.scope(scope).cloned() {
+            scheduler.add_execution_scope(handle);
+        }
         match state {
-            DomainPowerState::On => {
-                if built
-                    .platform
-                    .scope(scope)
-                    .is_some_and(|s| s.state() == ExecutionScopeState::Created)
-                {
-                    built
-                        .platform
+            DomainPowerState::On => match scheduler.scope_state(scope) {
+                Some(ExecutionScopeState::Created) => scheduler
+                    .start_scope(scope)
+                    .map_err(|error| error.to_string())?,
+                Some(ExecutionScopeState::Stopped) => scheduler
+                    .restart_scope(scope)
+                    .map_err(|error| error.to_string())?,
+                Some(ExecutionScopeState::Paused) => scheduler
+                    .resume_scope(scope)
+                    .map_err(|error| error.to_string())?,
+                _ => {}
+            },
+            DomainPowerState::Suspended => match scheduler.scope_state(scope) {
+                Some(ExecutionScopeState::Created) => {
+                    scheduler
                         .start_scope(scope)
                         .map_err(|error| error.to_string())?;
-                }
-                match scheduler.scope_state(scope) {
-                    Some(ScopeRunState::Created) => scheduler
-                        .start_scope(scope)
-                        .map_err(|error| error.to_string())?,
-                    Some(ScopeRunState::Stopped) | Some(ScopeRunState::Paused) => scheduler
-                        .restart_scope(scope)
-                        .map_err(|error| error.to_string())?,
-                    _ => {}
-                }
-            }
-            DomainPowerState::Suspended => {
-                if built
-                    .platform
-                    .scope(scope)
-                    .is_some_and(|s| s.state() == ExecutionScopeState::Created)
-                {
-                    built
-                        .platform
-                        .start_scope(scope)
-                        .map_err(|error| error.to_string())?;
-                    built
-                        .platform
+                    scheduler
                         .pause_scope(scope)
                         .map_err(|error| error.to_string())?;
                 }
-                match scheduler.scope_state(scope) {
-                    Some(ScopeRunState::Created) => {
-                        scheduler
-                            .start_scope(scope)
-                            .map_err(|error| error.to_string())?;
-                        scheduler
-                            .pause_scope(scope)
-                            .map_err(|error| error.to_string())?;
-                    }
-                    Some(ScopeRunState::Running) => scheduler
-                        .pause_scope(scope)
-                        .map_err(|error| error.to_string())?,
-                    _ => {}
-                }
-            }
+                Some(ExecutionScopeState::Running) => scheduler
+                    .pause_scope(scope)
+                    .map_err(|error| error.to_string())?,
+                _ => {}
+            },
             DomainPowerState::Off
             | DomainPowerState::Error
             | DomainPowerState::Resetting
             | DomainPowerState::Transitioning => {
-                if built
-                    .platform
-                    .scope(scope)
-                    .is_some_and(|s| s.state() != ExecutionScopeState::Stopped)
-                {
-                    built
-                        .platform
-                        .stop_scope(scope)
-                        .map_err(|error| error.to_string())?;
-                }
-                if scheduler.scope_state(scope) != Some(ScopeRunState::Stopped) {
+                if scheduler.scope_state(scope) != Some(ExecutionScopeState::Stopped) {
                     scheduler
                         .stop_scope(scope)
                         .map_err(|error| error.to_string())?;
@@ -144,7 +114,10 @@ pub fn initialize_scope_power(
     Ok(())
 }
 
-/// Mirror a domain's platform scope state onto its scheduler scope.
+/// Scope state is owned by the shared [`ExecutionScope`]; platform power
+/// actions and scheduler transitions mutate the same authoritative handle.
+/// For standalone schedulers that were not handed the platform handle, adopt
+/// it here so both sides converge on the same authoritative state.
 pub fn sync_domain_scope(
     built: &mut BuiltPlatform,
     scheduler: &mut Scheduler,
@@ -157,26 +130,11 @@ pub fn sync_domain_scope(
     else {
         return Ok(());
     };
-    let platform_state = built.platform.scope(scope).map(|scope| scope.state());
-    match platform_state {
-        Some(ExecutionScopeState::Running) => match scheduler.scope_state(scope) {
-            Some(ScopeRunState::Running) => {}
-            Some(ScopeRunState::Paused) => scheduler.resume_scope(scope)?,
-            _ => scheduler.restart_scope(scope)?,
-        },
-        Some(ExecutionScopeState::Paused) => match scheduler.scope_state(scope) {
-            Some(ScopeRunState::Paused) => {}
-            Some(ScopeRunState::Running) => scheduler.pause_scope(scope)?,
-            _ => {
-                scheduler.restart_scope(scope)?;
-                scheduler.pause_scope(scope)?;
-            }
-        },
-        Some(ExecutionScopeState::Stopped) => match scheduler.scope_state(scope) {
-            Some(ScopeRunState::Stopped) => {}
-            _ => scheduler.stop_scope(scope)?,
-        },
-        _ => {}
+    let Some(handle) = built.platform.scope(scope).cloned() else {
+        return Ok(());
+    };
+    if scheduler.scope_state(scope) != Some(handle.state()) {
+        scheduler.add_execution_scope(handle);
     }
     Ok(())
 }
@@ -225,8 +183,26 @@ impl PlatformBootBackend<'_> {
         Ok(())
     }
 
-    fn sync_scope(&mut self, path: &DomainPath) -> OmniResult<()> {
-        sync_domain_scope(self.built, self.scheduler, path)
+    fn scope_states(&self, path: &DomainPath) -> Vec<(u32, ExecutionScopeState)> {
+        self.built
+            .platform
+            .scopes_for_domain(path)
+            .into_iter()
+            .filter_map(|scope| {
+                self.built
+                    .platform
+                    .scope(scope)
+                    .map(|handle| (scope, handle.state()))
+            })
+            .collect()
+    }
+
+    fn sync_scope_effects(&mut self, previous: Vec<(u32, ExecutionScopeState)>) -> OmniResult<()> {
+        for (scope, previous_state) in previous {
+            self.scheduler
+                .sync_scope_power_transition(scope, previous_state)?;
+        }
+        Ok(())
     }
 
     fn probe_ready(
@@ -253,43 +229,38 @@ impl BootBackend for PlatformBootBackend<'_> {
         let path = Self::path(domain);
         let from = self.state(&path)?;
         let cold = from != DomainPowerState::On;
+        let previous = self.scope_states(&path);
         self.apply_power(&path, PowerAction::On)?;
         if cold {
             self.ops
                 .cold_boot(&path, self.built, self.scheduler)
                 .map_err(OmniError::InvalidConfig)?;
         }
-        self.sync_scope(&path)?;
+        self.sync_scope_effects(previous)?;
         Ok(())
     }
 
     fn power_off(&mut self, domain: &str) -> OmniResult<()> {
         let path = Self::path(domain);
+        let previous = self.scope_states(&path);
         self.apply_power(&path, PowerAction::Off)?;
         self.ops
             .power_off_domain(&path, self.built, self.scheduler)
             .map_err(OmniError::InvalidConfig)?;
-        self.sync_scope(&path)?;
+        self.sync_scope_effects(previous)?;
         Ok(())
     }
 
     fn reset(&mut self, domain: &str) -> OmniResult<()> {
         let path = Self::path(domain);
+        let scopes = self.built.platform.scopes_for_domain(&path);
         self.built.platform.set_power(&path, PowerAction::Reset)?;
-        if let Some(scope) = self
-            .built
-            .platform
-            .domain(&path)
-            .and_then(|domain| domain.execution.scope)
-        {
-            if self.scheduler.scope_state(scope) != Some(ScopeRunState::Stopped) {
-                let _ = self.scheduler.stop_scope(scope);
-            }
-        }
         self.ops
             .cold_boot(&path, self.built, self.scheduler)
             .map_err(OmniError::InvalidConfig)?;
-        self.sync_scope(&path)?;
+        for scope in scopes {
+            self.scheduler.cold_boot_scope(scope)?;
+        }
         Ok(())
     }
 

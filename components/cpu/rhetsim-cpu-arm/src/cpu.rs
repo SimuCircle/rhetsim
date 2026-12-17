@@ -1171,6 +1171,18 @@ impl ExecutionBackend for ArmCpu {
         Unit::reset(self)
     }
 
+    fn supports_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn resume(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
     fn save_state(&self) -> OmniResult<Vec<u8>> {
         let mut state = Vec::with_capacity(31 * 8 + 8 + 8 + 4 + 1);
         for r in &self.regs {

@@ -159,6 +159,10 @@ harts = 1
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
   语义由 `ExecutionBackend`、`MttcgHart`、`CpuProfileDesc` 与 CPU 组件内部
   实现承载。
+- `ExecutionBackend` 统一 pause 契约：deterministic CPU（RISC-V/ARM）实现
+  `supports_pause()=true` 与 no-op `pause()`/`resume()`；KVM backend 实现
+  真实暂停。执行是否继续由 Platform 拥有的 `ExecutionScope` 状态统一决定，
+  scheduler/control 不维护重复的 paused 状态。
 
 ### 4.2 执行结果与故障语义
 

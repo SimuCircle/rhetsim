@@ -22,7 +22,7 @@ use crate::{
     clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
     IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
-use rhetsim_component::{DomainPath, ExecutionScopeKind, ExecutionScopeState, ScopeId};
+use rhetsim_component::{DomainPath, ExecutionScopeKind, ScopeId};
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
     RuntimeContext,
@@ -1908,17 +1908,6 @@ impl PlatformHooks for BootPlatformHooks {
         let root_allowed =
             !has_sequence || matches!(root_power, rhetsim_component::DomainPowerState::On);
         if root_allowed {
-            if ctx
-                .built
-                .platform
-                .scope(root_scope)
-                .is_some_and(|scope| scope.state() == ExecutionScopeState::Created)
-            {
-                ctx.built
-                    .platform
-                    .start_scope(root_scope)
-                    .map_err(|error| format!("start scope {root_scope}: {error}"))?;
-            }
             match ctx.scheduler.scope_state(root_scope) {
                 Some(rhetsim_runtime::scheduler::ScopeRunState::Created) => ctx
                     .scheduler

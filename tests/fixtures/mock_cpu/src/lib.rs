@@ -66,6 +66,18 @@ impl ExecutionBackend for MockCpu {
         Ok(())
     }
 
+    fn supports_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn resume(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
     fn save_state(&self) -> OmniResult<Vec<u8>> {
         Ok(self.cycles.to_le_bytes().to_vec())
     }

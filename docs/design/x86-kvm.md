@@ -222,9 +222,16 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
   不伪造 TCG `MttcgHart`（CPU-BACKEND-X1）。
 - 时钟是 **KvmHost observed**；`replayable = false`（A6-TL1/RP1）。
 - `ExecutionBackend::exec(budget_ns)` 给 vCPU/vCPUs host 时间片；
-  scheduler 按 ns budget 调用；KVM 内部可累积 slice（实现细节）。
-- pause/resume 走 `ExecutionBackend`；Session stop 暂停 vCPU，不销毁
-  VM。
+  scheduler 按 ns budget 调用。flat payload 走有界 host slice：deadline
+  checker 用 SIGUSR1 中断阻塞的 `KVM_RUN`，`VcpuFd` 与累计 `max_exits`
+  跨 slice 持久（超时只结束当前 slice，不销毁 VM）；bzImage/SMP 保留
+  最小 100 ms slice 累积以避免打断内核早期 timer probing。
+- pause/resume 走 `ExecutionBackend`：deterministic CPU（RISC-V/ARM）
+  `supports_pause()=true` 且 pause/resume no-op，KVM backend 支持真实
+  pause/resume。scope 生命周期状态统一由共享 `ExecutionScope` 权威持有
+  （Platform/Scheduler/SessionRuntime 观察同一状态，不再各自维护 map/
+  paused bool）；普通 pause 在 step 边界冻结，Session stop 暂停 vCPU 但
+  不销毁 VM，run 恢复。
 - KVM exit、IRQ、reset 等按 **observed** 记录；canonical timeline 只包
   平台侧控制/拓扑/boot marker。
 - evidence 记录实际 backend、host CPU、KVM 能力；不承诺 digest 级

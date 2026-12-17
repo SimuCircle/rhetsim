@@ -10,6 +10,7 @@ use crate::registry::DomainPath;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::time::ClockDomain;
 use rhetsim_core::unit::UnitId;
+use std::sync::{Arc, Mutex};
 
 /// Platform-allocated execution scope id.
 pub type ScopeId = u32;
@@ -57,18 +58,57 @@ impl ExecutionScopeState {
             Self::Stopped => "stopped",
         }
     }
+
+    /// Only Running scopes execute units.
+    pub const fn is_executing(self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    /// Running or Paused scopes keep their clocks advancing.
+    pub const fn is_clocked(self) -> bool {
+        matches!(self, Self::Running | Self::Paused)
+    }
 }
 
 /// One platform-owned execution scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Clones share the lifecycle state so the Platform, Scheduler and control
+/// plane observe one authoritative [`ExecutionScopeState`].
+#[derive(Debug)]
 pub struct ExecutionScope {
     id: ScopeId,
     mode: ExecutionScopeKind,
     origin: ScopeOrigin,
     domains: Vec<DomainPath>,
-    state: ExecutionScopeState,
+    state: Arc<Mutex<ExecutionScopeState>>,
     clock: Option<ClockDomain>,
 }
+
+impl Clone for ExecutionScope {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            mode: self.mode,
+            origin: self.origin.clone(),
+            domains: self.domains.clone(),
+            state: Arc::clone(&self.state),
+            clock: self.clock,
+        }
+    }
+}
+
+impl PartialEq for ExecutionScope {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.mode == other.mode
+            && self.origin == other.origin
+            && self.domains == other.domains
+            && self.state() == other.state()
+            && self.clock == other.clock
+    }
+}
+
+impl Eq for ExecutionScope {}
 
 impl ExecutionScope {
     /// Create a scope in the `Created` state.
@@ -83,7 +123,7 @@ impl ExecutionScope {
             mode,
             origin,
             domains: Vec::new(),
-            state: ExecutionScopeState::Created,
+            state: Arc::new(Mutex::new(ExecutionScopeState::Created)),
             clock,
         }
     }
@@ -110,7 +150,10 @@ impl ExecutionScope {
 
     /// Current lifecycle state.
     pub fn state(&self) -> ExecutionScopeState {
-        self.state
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Intended clock domain; F1.4 keeps this as metadata.
@@ -127,11 +170,11 @@ impl ExecutionScope {
 
     /// Whether the scope is currently executing.
     pub fn is_running(&self) -> bool {
-        self.state == ExecutionScopeState::Running
+        self.state() == ExecutionScopeState::Running
     }
 
     /// Created -> Running.
-    pub fn start(&mut self) -> OmniResult<()> {
+    pub fn start(&self) -> OmniResult<()> {
         self.transition(
             ExecutionScopeState::Running,
             &[ExecutionScopeState::Created],
@@ -142,7 +185,7 @@ impl ExecutionScope {
     ///
     /// `start` keeps its F1.4 semantics; only the platform PowerManager uses
     /// this transition to re-power a domain without recreating the scope.
-    pub fn restart(&mut self) -> OmniResult<()> {
+    pub fn restart(&self) -> OmniResult<()> {
         self.transition(
             ExecutionScopeState::Running,
             &[ExecutionScopeState::Stopped],
@@ -150,17 +193,17 @@ impl ExecutionScope {
     }
 
     /// Running -> Paused.
-    pub fn pause(&mut self) -> OmniResult<()> {
+    pub fn pause(&self) -> OmniResult<()> {
         self.transition(ExecutionScopeState::Paused, &[ExecutionScopeState::Running])
     }
 
     /// Paused -> Running.
-    pub fn resume(&mut self) -> OmniResult<()> {
+    pub fn resume(&self) -> OmniResult<()> {
         self.transition(ExecutionScopeState::Running, &[ExecutionScopeState::Paused])
     }
 
     /// Any non-stopped state -> Stopped.
-    pub fn stop(&mut self) -> OmniResult<()> {
+    pub fn stop(&self) -> OmniResult<()> {
         self.transition(
             ExecutionScopeState::Stopped,
             &[
@@ -172,19 +215,23 @@ impl ExecutionScope {
     }
 
     fn transition(
-        &mut self,
+        &self,
         to: ExecutionScopeState,
         allowed: &[ExecutionScopeState],
     ) -> OmniResult<()> {
-        if !allowed.contains(&self.state) {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| OmniError::Internal("execution scope state lock poisoned".into()))?;
+        if !allowed.contains(&*state) {
             return Err(OmniError::InvalidState(format!(
                 "scope {}: {} -> {}",
                 self.id,
-                self.state.name(),
+                state.name(),
                 to.name()
             )));
         }
-        self.state = to;
+        *state = to;
         Ok(())
     }
 }
@@ -203,7 +250,7 @@ mod tests {
 
     #[test]
     fn lifecycle_transitions() {
-        let mut scope = scope();
+        let scope = scope();
         assert_eq!(scope.state(), ExecutionScopeState::Created);
         scope.start().expect("start");
         assert!(scope.is_running());
@@ -219,7 +266,7 @@ mod tests {
 
     #[test]
     fn restart_only_accepts_stopped() {
-        let mut scope = scope();
+        let scope = scope();
         assert!(scope.restart().is_err());
         scope.start().expect("start");
         assert!(scope.restart().is_err());
@@ -227,7 +274,7 @@ mod tests {
 
     #[test]
     fn invalid_transitions_are_rejected() {
-        let mut scope = scope();
+        let scope = scope();
         assert!(scope.pause().is_err());
         assert!(scope.resume().is_err());
         scope.start().expect("start");
@@ -253,6 +300,18 @@ mod tests {
             ScopeOrigin::Domain(DomainPath::root()),
         );
         assert_eq!(free.clock(), Some(ClockDomain::Inner));
+    }
+
+    #[test]
+    fn clones_share_lifecycle_state() {
+        let scope = scope();
+        let clone = scope.clone();
+        scope.start().expect("start");
+        assert_eq!(clone.state(), ExecutionScopeState::Running);
+        clone.pause().expect("pause via clone");
+        assert_eq!(scope.state(), ExecutionScopeState::Paused);
+        scope.resume().expect("resume original");
+        assert_eq!(clone.state(), ExecutionScopeState::Running);
     }
 
     #[test]

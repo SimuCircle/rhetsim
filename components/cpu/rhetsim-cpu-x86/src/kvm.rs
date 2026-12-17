@@ -48,7 +48,7 @@ use rhetsim_virtio_api::{
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::io::Write as IoWrite;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 /// Host page size used for the KVM memory slot.
@@ -559,6 +559,10 @@ pub struct KvmCpu {
     budgeted_exec: bool,
     /// Scheduler time accumulated towards the next uninterrupted run slice.
     budget_debt_ns: u64,
+    /// Backend pause state (driven by ExecutionBackend::pause/resume).
+    paused: bool,
+    /// Cumulative KVM exits across scheduler slices until reset/halt.
+    exec_exits: u64,
     /// Bytes already mirrored to stdout by the console mode.
     console_written: usize,
     /// Drops terminal resize requests emitted by firmware from the mirror.
@@ -648,6 +652,74 @@ impl Drop for RxKickGuard {
             }
         }
     }
+}
+
+/// Cancels a slice deadline checker before it fires.
+struct DeadlineChecker {
+    cancel: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DeadlineChecker {
+    fn arm(deadline: Instant, expired: Arc<AtomicBool>) -> Self {
+        install_stop_signal();
+        let cancel = Arc::new((Mutex::new(false), Condvar::new()));
+        let thread_cancel = Arc::clone(&cancel);
+        // SAFETY: pthread_self has no preconditions and identifies the live
+        // caller thread that will enter KVM_RUN.
+        let target_tid = unsafe { libc::pthread_self() };
+        let handle = std::thread::spawn(move || {
+            let (lock, condvar) = &*thread_cancel;
+            let mut cancelled = lock.lock().unwrap_or_else(|error| error.into_inner());
+            loop {
+                if *cancelled {
+                    return;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let (next, result) = condvar
+                    .wait_timeout(cancelled, remaining)
+                    .unwrap_or_else(|error| error.into_inner());
+                cancelled = next;
+                if *cancelled {
+                    return;
+                }
+                if result.timed_out() && Instant::now() >= deadline {
+                    break;
+                }
+            }
+            expired.store(true, Ordering::SeqCst);
+            // SAFETY: target_tid is the caller thread's live pthread_t; the
+            // installed SIGUSR1 handler is a no-op and makes a blocked
+            // KVM_RUN return EINTR.
+            unsafe { libc::pthread_kill(target_tid, libc::SIGUSR1) };
+        });
+        Self {
+            cancel,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for DeadlineChecker {
+    fn drop(&mut self) {
+        let (lock, condvar) = &*self.cancel;
+        if let Ok(mut cancelled) = lock.lock() {
+            *cancelled = true;
+            condvar.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn slice_expired(deadline: Option<Instant>, expired: Option<&AtomicBool>) -> bool {
+    expired.is_some_and(|flag| flag.load(Ordering::SeqCst))
+        || deadline.is_some_and(|deadline| Instant::now() >= deadline)
 }
 
 /// MSI-X message injection through `KVM_SIGNAL_MSI`.
@@ -1359,6 +1431,8 @@ impl KvmCpu {
             reset_requested: false,
             budgeted_exec: false,
             budget_debt_ns: 0,
+            paused: false,
+            exec_exits: 0,
             console_written: 0,
             console_filter: ConsoleFilter::new(),
             max_exits: MAX_EXITS,
@@ -1600,6 +1674,8 @@ impl KvmCpu {
         self.reset_requested = false;
         self.budgeted_exec = false;
         self.budget_debt_ns = 0;
+        self.paused = false;
+        self.exec_exits = 0;
         self.host.reset_console();
         self.console_written = 0;
         self.console_filter = ConsoleFilter::new();
@@ -1816,7 +1892,7 @@ impl KvmCpu {
     ///
     /// Returns the number of KVM exits handled.
     pub fn run(&mut self) -> OmniResult<u64> {
-        if self.halted {
+        if self.halted || self.paused {
             return Ok(0);
         }
         if self.vcpus.len() != 1 {
@@ -1833,11 +1909,22 @@ impl KvmCpu {
     }
 
     fn run_one(&mut self, vcpu: &mut VcpuFd) -> OmniResult<u64> {
+        self.run_one_inner(vcpu, None, None)
+    }
+
+    fn run_one_inner(
+        &mut self,
+        vcpu: &mut VcpuFd,
+        deadline: Option<Instant>,
+        expired: Option<&AtomicBool>,
+    ) -> OmniResult<u64> {
         let _rx_guard = self.rx.register();
         let mut exits = 0u64;
         loop {
-            exits += 1;
-            if self.max_exits != 0 && exits > self.max_exits {
+            if slice_expired(deadline, expired) {
+                return Ok(exits);
+            }
+            if self.max_exits != 0 && self.exec_exits >= self.max_exits {
                 self.dump_io_ports();
                 if self.debug_io {
                     if let Ok(regs) = vcpu.get_regs() {
@@ -1895,10 +1982,15 @@ impl KvmCpu {
                     if self.rx.take_pending() {
                         self.poll_virtio_rx()?;
                     }
+                    if slice_expired(deadline, expired) {
+                        return Ok(exits);
+                    }
                     continue;
                 }
                 Err(error) => return Err(kvm_err("KVM_RUN", error)),
             };
+            self.exec_exits += 1;
+            exits += 1;
             match exit {
                 VcpuExit::IoOut(port, data) => {
                     self.note_io(port, true);
@@ -1981,6 +2073,9 @@ impl KvmCpu {
         timeout: Duration,
         on_output: &mut dyn FnMut(&[u8]) -> bool,
     ) -> OmniResult<()> {
+        if self.paused {
+            return Ok(());
+        }
         if self.vcpus.is_empty() {
             return Err(OmniError::Internal("x86 VM has no vCPUs".into()));
         }
@@ -2134,6 +2229,8 @@ impl KvmCpu {
         self.halted = false;
         self.budgeted_exec = true;
         self.budget_debt_ns = 0;
+        self.paused = false;
+        self.exec_exits = 0;
         self.host.reset_console();
         self.console_written = 0;
         self.console_filter = ConsoleFilter::new();
@@ -2314,7 +2411,7 @@ impl Unit for KvmCpu {
 
 impl ExecutionBackend for KvmCpu {
     fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
-        if self.halted || budget_ns == 0 {
+        if self.halted || self.paused || budget_ns == 0 {
             return Ok(0);
         }
         // A bzImage guest never halts, and an SMP VM needs one host thread per
@@ -2346,14 +2443,41 @@ impl ExecutionBackend for KvmCpu {
             result?;
             return Ok(budget_ns);
         }
-        // KVM executes in real time; the virtual-time budget is advisory for
-        // flat payloads, which run until they halt.
-        self.run()?;
+        // Flat single-vCPU payloads run in a bounded host slice: a deadline
+        // checker interrupts a blocked KVM_RUN with SIGUSR1 so exec() honors
+        // budget_ns, while the VcpuFd and cumulative exit guard survive.
+        if self.vcpus.len() != 1 {
+            return Err(OmniError::NotSupported(
+                "use run_smp for a multi-vCPU x86 VM",
+            ));
+        }
+        let mut vcpu = self.vcpus.pop().expect("single vCPU");
+        let deadline = Instant::now() + Duration::from_nanos(budget_ns);
+        let expired = Arc::new(AtomicBool::new(false));
+        let checker = DeadlineChecker::arm(deadline, Arc::clone(&expired));
+        let result = self.run_one_inner(&mut vcpu, Some(deadline), Some(&expired));
+        drop(checker);
+        self.vcpus.push(vcpu);
+        result?;
         Ok(budget_ns)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_hart()
+    }
+
+    fn supports_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&mut self) -> OmniResult<()> {
+        self.paused = true;
+        Ok(())
+    }
+
+    fn resume(&mut self) -> OmniResult<()> {
+        self.paused = false;
+        Ok(())
     }
 
     fn save_state(&self) -> OmniResult<Vec<u8>> {

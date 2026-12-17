@@ -10,7 +10,7 @@ use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitMo
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_component::{
     Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
-    ScopeId,
+    ExecutionScopeState, ScopeId,
 };
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
@@ -583,8 +583,16 @@ pub struct SchedulerRuntime {
     scheduler: Scheduler,
     scope_ids: Vec<ScopeId>,
     started: bool,
-    paused: bool,
     hooks: Option<Box<dyn PlatformHooks>>,
+}
+
+/// Register the platform's authoritative execution scope handles on a
+/// scheduler. Scope lifecycle state then has one owner: the ExecutionScope.
+fn attach_platform_scopes(scheduler: &mut Scheduler, platform: &Platform) {
+    let scopes: Vec<_> = platform.scopes().to_vec();
+    for scope in scopes {
+        scheduler.add_execution_scope(scope);
+    }
 }
 
 impl SchedulerRuntime {
@@ -594,8 +602,11 @@ impl SchedulerRuntime {
         if let Some(timeline) = &options.timeline {
             scheduler.attach_timeline(Arc::clone(timeline));
         }
+        attach_platform_scopes(&mut scheduler, &built.platform);
         for scope in &mut built.scopes {
-            scheduler.add_scope(scope.id);
+            if scheduler.scope_state(scope.id).is_none() {
+                scheduler.add_scope(scope.id);
+            }
             for unit in &scope.units {
                 scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
             }
@@ -604,7 +615,9 @@ impl SchedulerRuntime {
             }
         }
         for (scope, spec) in std::mem::take(&mut built.free_running) {
-            scheduler.add_scope(scope);
+            if scheduler.scope_state(scope).is_none() {
+                scheduler.add_scope(scope);
+            }
             scheduler.attach_free_running(scope, spec);
         }
         for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
@@ -618,7 +631,6 @@ impl SchedulerRuntime {
             scheduler,
             scope_ids,
             started: false,
-            paused: false,
             hooks,
         }
     }
@@ -654,44 +666,65 @@ impl SessionRuntime for SchedulerRuntime {
                 };
                 hooks.start(&mut ctx)?;
             } else {
-                for id in &self.scope_ids {
-                    self.built
-                        .platform
-                        .start_scope(*id)
-                        .map_err(|error| format!("start scope {id}: {error}"))?;
-                    self.scheduler
-                        .start_scope(*id)
-                        .map_err(|error| format!("start scope {id}: {error}"))?;
+                let scope_ids = self.scope_ids.clone();
+                for id in scope_ids {
+                    match self.scheduler.scope_state(id) {
+                        Some(ExecutionScopeState::Created) => {
+                            self.scheduler
+                                .start_scope(id)
+                                .map_err(|error| format!("start scope {id}: {error}"))?;
+                        }
+                        Some(ExecutionScopeState::Paused) => {
+                            self.scheduler
+                                .resume_scope(id)
+                                .map_err(|error| format!("resume scope {id}: {error}"))?;
+                        }
+                        Some(ExecutionScopeState::Stopped) => {
+                            self.scheduler
+                                .restart_scope(id)
+                                .map_err(|error| format!("start scope {id}: {error}"))?;
+                        }
+                        _ => {}
+                    }
                 }
             }
             self.started = true;
-        } else if self.paused {
-            for id in &self.scope_ids {
-                self.built
-                    .platform
-                    .resume_scope(*id)
-                    .map_err(|error| format!("resume scope {id}: {error}"))?;
-                self.scheduler
-                    .resume_scope(*id)
-                    .map_err(|error| format!("resume scope {id}: {error}"))?;
+        } else {
+            let scope_ids = self.scope_ids.clone();
+            for id in scope_ids {
+                match self.scheduler.scope_state(id) {
+                    Some(ExecutionScopeState::Paused) => {
+                        self.scheduler
+                            .resume_scope(id)
+                            .map_err(|error| format!("resume scope {id}: {error}"))?;
+                    }
+                    Some(ExecutionScopeState::Created) => {
+                        self.scheduler
+                            .start_scope(id)
+                            .map_err(|error| format!("start scope {id}: {error}"))?;
+                    }
+                    Some(ExecutionScopeState::Stopped) => {
+                        self.scheduler
+                            .restart_scope(id)
+                            .map_err(|error| format!("resume scope {id}: {error}"))?;
+                    }
+                    _ => {}
+                }
             }
-            self.paused = false;
         }
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        if self.started && !self.paused {
-            for id in &self.scope_ids {
-                self.built
-                    .platform
-                    .pause_scope(*id)
-                    .map_err(|error| format!("pause scope {id}: {error}"))?;
-                self.scheduler
-                    .pause_scope(*id)
-                    .map_err(|error| format!("pause scope {id}: {error}"))?;
+        if self.started {
+            let scope_ids = self.scope_ids.clone();
+            for id in scope_ids {
+                if self.scheduler.scope_state(id) == Some(ExecutionScopeState::Running) {
+                    self.scheduler
+                        .pause_scope(id)
+                        .map_err(|error| format!("pause scope {id}: {error}"))?;
+                }
             }
-            self.paused = true;
         }
         Ok(())
     }
@@ -889,8 +922,11 @@ where
         if let Some(timeline) = &options.timeline {
             scheduler.attach_timeline(Arc::clone(timeline));
         }
+        attach_platform_scopes(&mut scheduler, &built.platform);
         for scope in &mut built.scopes {
-            scheduler.add_scope(scope.id);
+            if scheduler.scope_state(scope.id).is_none() {
+                scheduler.add_scope(scope.id);
+            }
             for unit in &scope.units {
                 scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
             }
@@ -899,7 +935,9 @@ where
             }
         }
         for (scope, spec) in std::mem::take(&mut built.free_running) {
-            scheduler.add_scope(scope);
+            if scheduler.scope_state(scope).is_none() {
+                scheduler.add_scope(scope);
+            }
             scheduler.attach_free_running(scope, spec);
         }
         for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
@@ -933,13 +971,24 @@ where
             hooks.start(&mut ctx).map_err(ExecuteError::StartScope)?;
         } else {
             for id in &scope_ids {
-                built
-                    .platform
-                    .start_scope(*id)
-                    .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
-                scheduler
-                    .start_scope(*id)
-                    .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+                match scheduler.scope_state(*id) {
+                    Some(ExecutionScopeState::Created) => {
+                        scheduler
+                            .start_scope(*id)
+                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+                    }
+                    Some(ExecutionScopeState::Paused) => {
+                        scheduler
+                            .resume_scope(*id)
+                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+                    }
+                    Some(ExecutionScopeState::Stopped) => {
+                        scheduler
+                            .restart_scope(*id)
+                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
+                    }
+                    _ => {}
+                }
             }
         }
         for (id, kind, _) in &built.exec_units {
@@ -1032,7 +1081,6 @@ where
         on_checker(built.checker.as_ref());
 
         for id in &scope_ids {
-            let _ = built.platform.stop_scope(*id);
             let _ = scheduler.stop_scope_preserving_state(*id);
         }
         let reset = hooks

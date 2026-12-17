@@ -59,8 +59,8 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 |---|---|---|---|
 | `--steps <n>` | 指令条数 | `100000000` | 非交互的固件启动（`-bios`/`[boot] firmware`）；交互式固件启动不限制步数。Platform/manifest 运行忽略该参数。 |
 | `--boot-timeout <s>` | 秒 | 跟随 `--run-time` | 仅限 x86 KVM 平台运行；换算为 `--run-time` 预算，不能与 `--run-time` 同时使用。 |
-| `--run-time <ns>`（别名 `--time`） | 纳秒 | manifest/Platform 运行 `10000`（10 µs）；x86 Linux bzImage manifest `10000000000`（10 s） | Platform/manifest 调度器预算。`[scenario.run] run_time_ns` 可提供场景默认值，CLI 参数优先。交互式 monitor 未显式设置时不限制时间。固件启动忽略该参数。 |
-| `--quantum <ns>` | 纳秒 | `1000000`（1 ms）；x86 bzImage manifest 为 `100000000`（100 ms） | 调度器/monitor 时间片。`[scenario.run] quantum_ns` 可提供场景默认值，CLI 参数优先。 |
+| `--run-time <ns>`（别名 `--time`） | 纳秒 | manifest/Platform 运行 `10000`（10 µs）；x86 KVM manifest（含 flat payload 与 Linux bzImage）`10000000000`（10 s） | Platform/manifest 调度器预算。`[scenario.run] run_time_ns` 可提供场景默认值，CLI 参数优先。交互式 monitor 未显式设置时不限制时间。固件启动忽略该参数。 |
+| `--quantum <ns>` | 纳秒 | `1000000`（1 ms）；x86 Linux bzImage manifest 为 `100000000`（100 ms） | 调度器/monitor 时间片。`[scenario.run] quantum_ns` 可提供场景默认值，CLI 参数优先。 |
 
 manifest/Platform 默认值 `10000` ns（10 µs）为兼容性保留；需要更长运行时间时
 请传入 `--run-time`（或使用场景默认值）。
@@ -297,10 +297,11 @@ irq = 17
 作者 manifest 的 `iommu = "<iommu 单元>"` 糖在展开时合成显式的
 `TranslationDomain` boundary 及每个引用设备的 `<unit>.dma` DmaPort；
 expanded manifest 必须显式声明它们。
-相对路径按 manifest 所在目录解析。含 bzImage 的 manifest 默认使用
-`--run-time 10000000000 --quantum 100000000`（10 s 和 100 ms，单位为纳秒），
-让调度器给客户机连续的运行时间片。其他 manifest/Platform 运行保持
-`--run-time 10000`（10 µs）和 `--quantum 1000000`（1 ms）默认值，除非显式覆盖。
+相对路径按 manifest 所在目录解析。KVM manifest 默认使用
+`--run-time 10000000000`（10 s）；其中 bzImage manifest 同时把 quantum 设为
+`100000000`（100 ms），flat payload 的 KVM host slice 按 scheduler budget 有界执行，
+`VcpuFd` 与 `max_exits` 跨 slice 保持，pause 在 step 边界冻结。其他 manifest/Platform
+运行保持 `--run-time 10000`（10 µs）和 `--quantum 1000000`（1 ms）默认值，除非显式覆盖。
 `mode/load_addr/entry/stack` 只适用于扁平负载；`harts` 决定 bzImage 的
 vCPU 数（扁平负载固定单 vCPU）。
 

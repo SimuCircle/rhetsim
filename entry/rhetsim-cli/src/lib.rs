@@ -372,12 +372,28 @@ pub(crate) struct TimeBudget {
     pub(crate) monitor_time_limit: Option<u64>,
 }
 
+/// Mode-default `(run_time_ns, quantum_ns)` for a manifest run.
+///
+/// KVM platforms get a 10 s host-time budget (flat payloads run in bounded
+/// host slices just like bzImage); Linux bzImage manifests also use a 100 ms
+/// scheduler quantum.
+pub(crate) fn default_time_budget(bzimage_manifest: bool, kvm_platform: bool) -> (u64, u64) {
+    let run_time_ns = if kvm_platform { 10_000_000_000 } else { 10_000 };
+    let quantum_ns = if bzimage_manifest {
+        100_000_000
+    } else {
+        1_000_000
+    };
+    (run_time_ns, quantum_ns)
+}
+
 /// Resolve `--run-time` / `--quantum` (or the seconds-based x86
 /// `--boot-timeout`) against scenario defaults and mode defaults.
 ///
 /// `default_run_time` preserves the mode default: 10 µs for generic manifest
-/// platforms and 10 s for x86 Linux bzImage platforms. Interactive monitors
-/// have no time limit unless the CLI or scenario requests one.
+/// platforms and 10 s for KVM platforms (including flat x86 payloads).
+/// Interactive monitors have no time limit unless the CLI or scenario requests
+/// one.
 pub(crate) fn resolve_time_budget(
     parsed: &crate::cli::args::ParsedArgs,
     default_run_time: u64,
@@ -617,23 +633,14 @@ fn run_document_inner(
     report_context.route = Some("platform");
     report_context.checker = Some(checker_kind(checker_mode));
 
-    // A Linux bzImage/firmware boot needs seconds of guest time, unlike flat
-    // payloads.
+    // Host-driven KVM runs (bzImage, firmware and flat payloads alike) need
+    // seconds of guest/host time, unlike deterministic micro-benchmarks.
     #[cfg(target_arch = "x86_64")]
     let bzimage_manifest = document_boots_linux(document, manifest_dir);
     #[cfg(not(target_arch = "x86_64"))]
     let bzimage_manifest = false;
-    let default_run_time = if bzimage_manifest {
-        10_000_000_000
-    } else {
-        10_000
-    };
-    let default_quantum = if bzimage_manifest {
-        100_000_000
-    } else {
-        1_000_000
-    };
     let kvm_platform = document_uses_kvm_backend(document);
+    let (default_run_time, default_quantum) = default_time_budget(bzimage_manifest, kvm_platform);
     let budget = resolve_time_budget(
         parsed,
         default_run_time,
@@ -2423,6 +2430,20 @@ mod options_tests {
         assert_eq!(bzimage.run_time_ns, 10_000_000_000);
         assert_eq!(bzimage.quantum_ns, 100_000_000);
         assert_eq!(bzimage.monitor_time_limit, None);
+
+        assert_eq!(
+            super::default_time_budget(false, false),
+            (10_000, 1_000_000)
+        );
+        assert_eq!(
+            super::default_time_budget(false, true),
+            (10_000_000_000, 1_000_000),
+            "flat KVM manifests get a 10 s host budget"
+        );
+        assert_eq!(
+            super::default_time_budget(true, true),
+            (10_000_000_000, 100_000_000)
+        );
 
         for flag in ["--run-time", "--time"] {
             let parsed = parse(&[flag, "1234", "--quantum", "56"]);
