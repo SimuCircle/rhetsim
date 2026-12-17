@@ -10,25 +10,37 @@
 //! synchronously and reports faults through [`DmaStatus`]. Components only
 //! see the [`DmaPortClient`] handle and the core [`DmaPortLookup`] contract.
 
-use crate::boundary_ext::TranslationState;
 use rhetsim_component::{
     DmaCompletion, DmaDirection, DmaPortStats, DmaRequest, DmaRequester, DmaStatus,
 };
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
+use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::security::SecurityWorld;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+/// Where a DMA port's translated accesses land.
+enum DmaTarget {
+    /// Domain-local memory bus (visibility and security checks apply).
+    MemBus(Arc<MemBus>),
+    /// Host-owned machine memory (for example a KVM guest RAM slot).
+    HostMemory(Arc<dyn HostMemory>),
+}
 
 /// Boundary-owned DMA port.
 pub struct DmaPort {
     id: String,
     requester: DmaRequester,
+    /// Effective requester stream/endpoint id; host adapters may rebind it
+    /// once a runtime PCI BDF determines the VIOT endpoint id.
+    stream: AtomicU32,
     translation: Option<Arc<TranslationState>>,
-    target: RwLock<Option<Arc<MemBus>>>,
+    target: RwLock<Option<Arc<DmaTarget>>>,
     enabled: AtomicBool,
     reads: AtomicU64,
     writes: AtomicU64,
@@ -43,9 +55,11 @@ impl DmaPort {
         requester: DmaRequester,
         translation: Option<Arc<TranslationState>>,
     ) -> Self {
+        let stream = AtomicU32::new(requester.stream);
         Self {
             id: id.into(),
             requester,
+            stream,
             translation,
             target: RwLock::new(None),
             enabled: AtomicBool::new(true),
@@ -71,9 +85,26 @@ impl DmaPort {
         self.translation.as_ref()
     }
 
+    /// Effective requester stream/endpoint id.
+    pub fn stream(&self) -> u32 {
+        self.stream.load(Ordering::Acquire)
+    }
+
+    /// Rebind the requester stream/endpoint id.
+    pub fn set_stream(&self, stream: u32) {
+        self.stream.store(stream, Ordering::Release);
+    }
+
     /// Bind the target domain's memory bus.
     pub fn attach_target(&self, bus: Arc<MemBus>) {
-        *self.target.write().expect("DMA port target lock poisoned") = Some(bus);
+        *self.target.write().expect("DMA port target lock poisoned") =
+            Some(Arc::new(DmaTarget::MemBus(bus)));
+    }
+
+    /// Bind a host-owned machine memory target (KVM guest RAM).
+    pub fn attach_host_memory(&self, memory: Arc<dyn HostMemory>) {
+        *self.target.write().expect("DMA port target lock poisoned") =
+            Some(Arc::new(DmaTarget::HostMemory(memory)));
     }
 
     /// Whether a target bus is bound.
@@ -89,7 +120,7 @@ impl DmaPort {
     pub fn reset(&self) {
         self.enabled.store(false, Ordering::Release);
         if let Some(translation) = &self.translation {
-            translation.reset_stream(self.requester.stream);
+            translation.reset_stream(self.stream());
         }
     }
 
@@ -119,16 +150,16 @@ impl DmaPort {
             Ok(len) => len,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
-        // `prepare` succeeded, so a target bus is bound.
-        let bus = self.target().expect("DMA port prepared without a target");
+        // `prepare` succeeded, so a target is bound.
+        let target = self.target().expect("DMA port prepared without a target");
         let pa = match self.translate(request, request.len) {
             Ok(pa) => pa,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
-        if let Err(status) = self.check_security(&bus, pa, request.world) {
+        if let Err(status) = self.check_security(&target, pa, request.world) {
             return (self.fault_status(request, status, pa), Vec::new());
         }
-        match bus.read_bytes(pa, len, self.requester.stream) {
+        match target.read(pa, len, self.stream()) {
             Ok(data) => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -149,15 +180,15 @@ impl DmaPort {
         if let Err(status) = self.prepare(data.len() as u64) {
             return self.fault_status(request, status, 0);
         }
-        let bus = self.target().expect("DMA port prepared without a target");
+        let target = self.target().expect("DMA port prepared without a target");
         let pa = match self.translate(request, data.len() as u64) {
             Ok(pa) => pa,
             Err(status) => return self.fault_status(request, status, 0),
         };
-        if let Err(status) = self.check_security(&bus, pa, request.world) {
+        if let Err(status) = self.check_security(&target, pa, request.world) {
             return self.fault_status(request, status, pa);
         }
-        match bus.write_bytes(pa, data, self.requester.stream) {
+        match target.write(pa, data, self.stream()) {
             Ok(()) => {
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -175,7 +206,7 @@ impl DmaPort {
         }
     }
 
-    fn target(&self) -> Option<Arc<MemBus>> {
+    fn target(&self) -> Option<Arc<DmaTarget>> {
         self.target
             .read()
             .expect("DMA port target lock poisoned")
@@ -201,7 +232,7 @@ impl DmaPort {
             DmaDirection::Write => IommuAccess::Write,
         };
         translation
-            .translate(self.requester.stream, request.iova, len, access)
+            .translate(self.stream(), request.iova, len, access)
             .map_err(|error| match error {
                 OmniError::AddressNotMapped(_) => DmaStatus::TranslationFault,
                 OmniError::PermissionDenied(_) => DmaStatus::PermissionDenied,
@@ -209,19 +240,29 @@ impl DmaPort {
             })
     }
 
-    fn check_security(&self, bus: &MemBus, pa: u64, world: SecurityWorld) -> Result<(), DmaStatus> {
-        match bus.check_security(pa, self.requester.stream, world) {
-            Ok(()) => Ok(()),
-            Err(error) => Err(bus_status(&error)),
+    fn check_security(
+        &self,
+        target: &DmaTarget,
+        pa: u64,
+        world: SecurityWorld,
+    ) -> Result<(), DmaStatus> {
+        match target {
+            DmaTarget::MemBus(bus) => match bus.check_security(pa, self.stream(), world) {
+                Ok(()) => Ok(()),
+                Err(error) => Err(bus_status(&error)),
+            },
+            DmaTarget::HostMemory(_) => Ok(()),
         }
     }
 
     fn completion(&self, status: DmaStatus, bytes: u64, pa: u64, tag: u64) -> DmaCompletion {
+        let mut requester = self.requester.clone();
+        requester.stream = self.stream();
         DmaCompletion {
             status,
             bytes,
             pa,
-            requester: self.requester.clone(),
+            requester,
             tag,
         }
     }
@@ -229,6 +270,44 @@ impl DmaPort {
     fn fault_status(&self, request: &DmaRequest, status: DmaStatus, pa: u64) -> DmaCompletion {
         self.faults.fetch_add(1, Ordering::Relaxed);
         self.completion(status, 0, pa, request.tag)
+    }
+}
+
+impl DmaTarget {
+    fn read(&self, pa: u64, len: usize, stream: u32) -> OmniResult<Vec<u8>> {
+        match self {
+            Self::MemBus(bus) => bus.read_bytes(pa, len, stream),
+            Self::HostMemory(memory) => {
+                let base = memory.base();
+                let size = memory.size();
+                let end = pa
+                    .checked_add(len as u64)
+                    .ok_or(OmniError::AddressNotMapped(pa))?;
+                if pa < base || end > base.saturating_add(size) {
+                    return Err(OmniError::AddressNotMapped(pa));
+                }
+                let mut data = vec![0u8; len];
+                memory.read_bytes(pa - base, &mut data)?;
+                Ok(data)
+            }
+        }
+    }
+
+    fn write(&self, pa: u64, data: &[u8], stream: u32) -> OmniResult<()> {
+        match self {
+            Self::MemBus(bus) => bus.write_bytes(pa, data, stream),
+            Self::HostMemory(memory) => {
+                let base = memory.base();
+                let size = memory.size();
+                let end = pa
+                    .checked_add(data.len() as u64)
+                    .ok_or(OmniError::AddressNotMapped(pa))?;
+                if pa < base || end > base.saturating_add(size) {
+                    return Err(OmniError::AddressNotMapped(pa));
+                }
+                memory.write_bytes(pa - base, data)
+            }
+        }
     }
 }
 
@@ -345,6 +424,14 @@ impl DmaPortLookup for DmaPortRegistry {
             return Err(DmaFault::UnknownPort(port.to_string()));
         };
         port.reset();
+        Ok(())
+    }
+
+    fn dma_set_stream(&self, port: &str, stream: u32) -> Result<(), DmaFault> {
+        let Some(port) = self.get(port) else {
+            return Err(DmaFault::UnknownPort(port.to_string()));
+        };
+        port.set_stream(stream);
         Ok(())
     }
 }

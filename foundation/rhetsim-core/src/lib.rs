@@ -41,11 +41,14 @@ pub mod prelude {
     pub use crate::checker::{Checker, CheckerMode, MemChecker, Violation};
     pub use crate::dataflow::{DataDesc, DataEndpoint, DataOp};
     pub use crate::digest::{sha256_hex, sha256_prefixed};
-    pub use crate::dma_port::{DmaFault, DmaPortLookup};
+    pub use crate::dma_port::{DmaFault, DmaPortGuestMem, DmaPortLookup};
     pub use crate::error::{OmniError, OmniResult};
     pub use crate::function_reset::{FunctionResetLookup, FunctionResetSink};
     pub use crate::host::{ConsoleIo, HostMemory};
-    pub use crate::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable};
+    pub use crate::iommu::{
+        DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IommuProgram, IrqRemapTable,
+        TranslationDomainLookup, TranslationState,
+    };
     pub use crate::irq::{IrqLine, IrqLineSource, IrqSink, IrqSource, MsiSender};
     pub use crate::mem::{MemAccess, MemAccessSize, MemAttrs, MemSpace, MemTarget, MemoryTiming};
     pub use crate::memory_model::{FenceKind, MemoryModel};

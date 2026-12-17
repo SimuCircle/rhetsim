@@ -435,6 +435,215 @@ impl Default for Iommu {
     }
 }
 
+/// Runtime programming interface for a TranslationDomain boundary.
+///
+/// Device models and host adapters mutate the boundary-owned translation state
+/// through this trait instead of owning a private IOVA table. Stream ids are
+/// the requester/endpoint ids used by [`TranslationState::translate`].
+pub trait IommuProgram: Send + Sync {
+    /// Attach `stream` to `domain` (replacing any previous attachment).
+    fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()>;
+    /// Detach `stream`; it can no longer translate.
+    fn detach(&self, stream: u32) -> OmniResult<()>;
+    /// Map `[iova_start, iova_end)` to `pa_start` in `domain`.
+    fn map(
+        &self,
+        domain: DomainId,
+        iova_start: u64,
+        iova_end: u64,
+        pa_start: u64,
+        perms: IommuPerms,
+    ) -> OmniResult<()>;
+    /// Unmap `[iova_start, iova_end)` from `domain`.
+    fn unmap(&self, domain: DomainId, iova_start: u64, iova_end: u64);
+    /// Translate an IOVA for `stream`.
+    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64>;
+    /// Invalidate one stream (FLR scope).
+    fn reset_stream(&self, stream: u32);
+    /// Invalidate every stream and mapping.
+    fn clear(&self);
+}
+
+/// Lookup of TranslationDomain boundary programming handles by boundary id.
+pub trait TranslationDomainLookup: Send + Sync {
+    /// Programming handle for the TranslationDomain boundary `id`.
+    fn translation_domain(&self, id: &str) -> Option<Arc<dyn IommuProgram>>;
+}
+
+/// Stream attachment table over the core [`Iommu`], owned by a
+/// TranslationDomain boundary.
+pub struct TranslationState {
+    iommu: Iommu,
+    streams: Mutex<BTreeMap<u32, DomainId>>,
+}
+
+impl Default for TranslationState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TranslationState {
+    /// Create an empty, default-deny translation state.
+    pub fn new() -> Self {
+        Self {
+            iommu: Iommu::new(),
+            streams: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Create a state reporting IOMMU violations to `checker`.
+    pub fn with_checker(checker: Arc<dyn Checker>) -> Self {
+        Self {
+            iommu: Iommu::with_checker(checker),
+            streams: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn streams(&self) -> OmniResult<std::sync::MutexGuard<'_, BTreeMap<u32, DomainId>>> {
+        self.streams
+            .lock()
+            .map_err(|_| OmniError::Internal("translation streams poisoned".to_string()))
+    }
+
+    /// The underlying core IOMMU (domains, mappings, interrupt remaps).
+    pub fn iommu(&self) -> &Iommu {
+        &self.iommu
+    }
+
+    /// Attach `stream` to `domain`.
+    pub fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
+        self.streams()?.insert(stream, domain);
+        self.iommu.attach(DeviceId(stream), domain);
+        Ok(())
+    }
+
+    /// Detach `stream`.
+    pub fn detach(&self, stream: u32) -> OmniResult<()> {
+        self.streams()?.remove(&stream);
+        self.iommu.detach(DeviceId(stream));
+        Ok(())
+    }
+
+    /// Map an IOVA range in the domain attached to `stream`.
+    pub fn map(
+        &self,
+        stream: u32,
+        iova_start: u64,
+        iova_end: u64,
+        pa_start: u64,
+        perms: IommuPerms,
+    ) -> OmniResult<()> {
+        let domain = self.streams()?.get(&stream).copied().ok_or_else(|| {
+            OmniError::InvalidConfig(format!("stream {stream:#x} is not attached"))
+        })?;
+        self.map_in_domain(domain, iova_start, iova_end, pa_start, perms)
+    }
+
+    /// Map an IOVA range in an explicit domain.
+    pub fn map_in_domain(
+        &self,
+        domain: DomainId,
+        iova_start: u64,
+        iova_end: u64,
+        pa_start: u64,
+        perms: IommuPerms,
+    ) -> OmniResult<()> {
+        self.iommu
+            .map(domain, iova_start, iova_end, pa_start, perms)
+    }
+
+    /// Unmap an IOVA range in the domain attached to `stream`.
+    pub fn unmap(&self, stream: u32, iova_start: u64, iova_end: u64) {
+        if let Ok(Some(domain)) = self.streams().map(|streams| streams.get(&stream).copied()) {
+            self.iommu.unmap(domain, iova_start, iova_end);
+        }
+    }
+
+    /// Unmap an IOVA range in an explicit domain.
+    pub fn unmap_in_domain(&self, domain: DomainId, iova_start: u64, iova_end: u64) {
+        self.iommu.unmap(domain, iova_start, iova_end);
+    }
+
+    /// Translate an IOVA for `stream`.
+    pub fn translate(
+        &self,
+        stream: u32,
+        iova: u64,
+        len: u64,
+        access: IommuAccess,
+    ) -> OmniResult<u64> {
+        self.iommu.translate(DeviceId(stream), iova, len, access)
+    }
+
+    /// Translate an IOVA in an explicit domain (no stream attachment needed).
+    pub fn translate_domain(
+        &self,
+        domain: DomainId,
+        iova: u64,
+        len: u64,
+        access: IommuAccess,
+    ) -> OmniResult<u64> {
+        self.iommu.translate_domain(domain, iova, len, access)
+    }
+
+    /// Invalidate one stream (FLR scope).
+    pub fn reset_stream(&self, stream: u32) {
+        if let Ok(mut streams) = self.streams.lock() {
+            streams.remove(&stream);
+        }
+        self.iommu.reset_device(DeviceId(stream));
+    }
+
+    /// Invalidate every stream and mapping.
+    pub fn clear(&self) {
+        if let Ok(mut streams) = self.streams.lock() {
+            for stream in streams.keys() {
+                self.iommu.reset_device(DeviceId(*stream));
+            }
+            streams.clear();
+        }
+        self.iommu.clear_all();
+    }
+}
+
+impl IommuProgram for TranslationState {
+    fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
+        TranslationState::attach(self, stream, domain)
+    }
+
+    fn detach(&self, stream: u32) -> OmniResult<()> {
+        TranslationState::detach(self, stream)
+    }
+
+    fn map(
+        &self,
+        domain: DomainId,
+        iova_start: u64,
+        iova_end: u64,
+        pa_start: u64,
+        perms: IommuPerms,
+    ) -> OmniResult<()> {
+        self.map_in_domain(domain, iova_start, iova_end, pa_start, perms)
+    }
+
+    fn unmap(&self, domain: DomainId, iova_start: u64, iova_end: u64) {
+        self.unmap_in_domain(domain, iova_start, iova_end);
+    }
+
+    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64> {
+        TranslationState::translate(self, stream, iova, len, access)
+    }
+
+    fn reset_stream(&self, stream: u32) {
+        TranslationState::reset_stream(self, stream);
+    }
+
+    fn clear(&self) {
+        TranslationState::clear(self);
+    }
+}
+
 fn mapping_contains(mapping: &Mapping, iova: u64, len: u64) -> bool {
     iova >= mapping.iova_start
         && iova

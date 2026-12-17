@@ -5,9 +5,11 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
+use rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_component::rhetsim_core::security::SecurityWorld;
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciConfig, PciFunction, PciHost};
 pub use rhetsim_virtio_api::{
@@ -750,12 +752,28 @@ impl Unit for VirtioPciUnit {
             let kicker = virtio_host.0.rx_kicker();
             let backend = self.take_backend(kicker)?;
             let line = ctx.irq_router.get_line(self.id(), "irq")?;
+            let dma_port = if self.iommu.is_some() {
+                let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': iommu requires a boundary DmaPort",
+                        self.id
+                    ))
+                })?;
+                Some(DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    SecurityWorld::Normal,
+                ))
+            } else {
+                None
+            };
             virtio_host.0.attach_virtio_pci(
                 self.id.as_str(),
                 backend,
                 &crate::VirtioPciAttach {
                     gsi: Some(line.irq_num),
                     iommu: self.iommu.clone(),
+                    dma_port,
                 },
             )?;
             return Ok(());
@@ -783,7 +801,7 @@ impl Unit for VirtioPciUnit {
         let mut device = VirtioPci::new(
             bdf,
             backend,
-            Arc::new(crate::BusGuestMem::new(bus)),
+            Arc::new(DmaPortGuestMem::from_mem_bus(bus)),
             Arc::new(NullMsiSender),
         );
         device.set_intx_line(line);

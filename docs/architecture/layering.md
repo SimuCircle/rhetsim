@@ -104,7 +104,12 @@ foundation/
   适配与注册。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
   `VirtioPciHost`、IOMMU translation 与 transport provider 契约；virtio-pci/
   virtio-mmio/virtio-iommu 实现留在 `rhetsim-virtio` 组件，通过
-  `register_virtio_transport!` 绑定。
+  `register_virtio_transport!` 绑定。IOMMU translation 状态归
+  `TranslationDomain` boundary（`TranslationState`/core `Iommu`，经
+  `IommuProgram` 运行时编程 API 操作），`rhetsim-virtio-api` 不再持有私有
+  `IovaMap`；设备边界通过 `DmaPortGuestMem` 走 `DmaPort`，realizer 的
+  `DmaPort` 目标支持 `MemBus` 与 host `HostMemory`（KVM guest RAM），并允许
+  requester/target 同域。
 - `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
   `rhetsim-accel-gpgpu` 共用；`rhetsim-arm-intc-api` 定义 AArch64 CPU 使用的
   `ArmGic` trait，`rhetsim-intc-gicv3` 实现它。

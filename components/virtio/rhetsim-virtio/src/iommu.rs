@@ -4,9 +4,9 @@ use crate::host::{find_virtio_pci_host, VirtioPciAttach};
 use crate::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::iommu::{DomainId, IommuPerms, IommuProgram};
 use rhetsim_component::rhetsim_core::mem::GuestMem;
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_virtio_api::iommu::IovaMap;
 use std::sync::Arc;
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u64 = 1 << 0;
@@ -21,12 +21,12 @@ fn iommu_debug() -> bool {
 }
 
 pub struct VirtioIommu {
-    map: Arc<IovaMap>,
+    program: Arc<dyn IommuProgram>,
 }
 
 impl VirtioIommu {
-    pub fn new(map: Arc<IovaMap>) -> Self {
-        Self { map }
+    pub fn new(program: Arc<dyn IommuProgram>) -> Self {
+        Self { program }
     }
 
     fn config_byte(&self, offset: u64) -> u8 {
@@ -62,7 +62,9 @@ impl VirtioIommu {
                 if iommu_debug() {
                     eprintln!("iommu: attach endpoint {endpoint} domain {domain}");
                 }
-                self.map.attach(endpoint, domain);
+                if self.program.attach(endpoint, DomainId(domain)).is_err() {
+                    return VIRTIO_IOMMU_S_INVAL;
+                }
             }
             0x02 => {
                 // DETACH: same layout as ATTACH.
@@ -73,7 +75,9 @@ impl VirtioIommu {
                 if iommu_debug() {
                     eprintln!("iommu: detach endpoint {endpoint}");
                 }
-                self.map.detach(endpoint);
+                if self.program.detach(endpoint).is_err() {
+                    return VIRTIO_IOMMU_S_INVAL;
+                }
             }
             0x03 => {
                 // MAP: head(4) domain(4) virt_start(8) virt_end(8)
@@ -91,7 +95,19 @@ impl VirtioIommu {
                         "iommu: map domain {domain} virt {virt_start:#x}..{virt_end:#x} phys {phys_start:#x}"
                     );
                 }
-                self.map.add(domain, virt_start, virt_end, phys_start);
+                if self
+                    .program
+                    .map(
+                        DomainId(domain),
+                        virt_start,
+                        virt_end,
+                        phys_start,
+                        IommuPerms::rw(),
+                    )
+                    .is_err()
+                {
+                    return VIRTIO_IOMMU_S_INVAL;
+                }
             }
             0x04 => {
                 // UNMAP: head(4) domain(4) virt_start(8) virt_end(8)
@@ -103,7 +119,7 @@ impl VirtioIommu {
                 let virt_start = u64::from_le_bytes(request[8..16].try_into().unwrap());
                 let virt_end_inclusive = u64::from_le_bytes(request[16..24].try_into().unwrap());
                 let virt_end = virt_end_inclusive.saturating_add(1);
-                self.map.remove(domain, virt_start, virt_end);
+                self.program.unmap(DomainId(domain), virt_start, virt_end);
             }
             0x05 => {
                 // PROBE is not advertised.
@@ -168,7 +184,7 @@ impl VirtioBackend for VirtioIommu {
     }
 
     fn reset(&mut self) {
-        self.map.clear();
+        self.program.clear();
     }
 }
 
@@ -179,11 +195,21 @@ impl VirtioBackend for VirtioIommu {
 pub struct VirtioIommuConfig {
     /// Machine-core host unit id.
     pub host: String,
+    /// Explicit TranslationDomain boundary id; defaults to the unit id.
+    #[serde(default)]
+    pub translation_domain: Option<String>,
 }
 
 fn validate_virtio_iommu_config(config: &VirtioIommuConfig) -> Result<(), String> {
     if config.host.is_empty() {
         return Err("virtio-iommu requires a non-empty host".to_string());
+    }
+    if config
+        .translation_domain
+        .as_deref()
+        .is_some_and(str::is_empty)
+    {
+        return Err("virtio-iommu translation_domain must not be empty".to_string());
     }
     Ok(())
 }
@@ -192,6 +218,7 @@ fn validate_virtio_iommu_config(config: &VirtioIommuConfig) -> Result<(), String
 pub struct VirtioIommuUnit {
     id: UnitId,
     host_id: String,
+    translation_domain: Option<String>,
 }
 
 impl VirtioIommuUnit {
@@ -199,7 +226,14 @@ impl VirtioIommuUnit {
         Self {
             id: UnitId::new(id),
             host_id: host_id.into(),
+            translation_domain: None,
         }
+    }
+
+    /// Bind the unit to an explicit TranslationDomain boundary id.
+    pub fn with_translation_domain(mut self, id: Option<String>) -> Self {
+        self.translation_domain = id;
+        self
     }
 }
 
@@ -224,12 +258,24 @@ impl Unit for VirtioIommuUnit {
             ))
         })?;
         host.prepare_host_io();
+        let boundary = self
+            .translation_domain
+            .as_deref()
+            .unwrap_or(self.id.as_str());
+        let program = ctx.translation_domain(boundary).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "virtio-iommu '{}': TranslationDomain boundary '{}' is not realized",
+                self.id, boundary
+            ))
+        })?;
         let line = ctx.irq_router.get_line(&self.id, "irq")?;
         host.attach_virtio_iommu(
             self.id.as_str(),
+            program,
             &VirtioPciAttach {
                 gsi: Some(line.irq_num),
                 iommu: None,
+                dma_port: None,
             },
         )?;
         Ok(())
@@ -246,7 +292,10 @@ pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
         .config::<VirtioIommuConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioIommuConfig>()?;
-            Ok(Box::new(VirtioIommuUnit::new(ctx.id.as_str(), config.host)))
+            Ok(Box::new(
+                VirtioIommuUnit::new(ctx.id.as_str(), config.host)
+                    .with_translation_domain(config.translation_domain),
+            ))
         })
         .build()
 }
@@ -256,26 +305,9 @@ rhetsim_component::register_component!(virtio_iommu_class, VIRTIO_IOMMU_CLASS_RE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_virtio_api::iommu::{viot_endpoint, IovaGuestMem, IovaMap};
+    use rhetsim_component::rhetsim_core::iommu::{IommuAccess, TranslationState};
+    use rhetsim_virtio_api::iommu::viot_endpoint;
     use std::sync::Mutex;
-
-    struct TestMem(Vec<u8>);
-
-    impl GuestMem for TestMem {
-        fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-            let start = usize::try_from(addr).map_err(|_| OmniError::AddressNotMapped(addr))?;
-            self.0
-                .get(start..start + len)
-                .map(|bytes| bytes.to_vec())
-                .ok_or(OmniError::AddressNotMapped(addr))
-        }
-
-        fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
-            // Interior mutability would obscure the test; writes are not needed here.
-            let _ = (addr, data);
-            Ok(())
-        }
-    }
 
     struct RwMem(Mutex<Vec<u8>>);
 
@@ -313,7 +345,8 @@ mod tests {
         bytes[0x110..0x118].copy_from_slice(&0x1fffu64.to_le_bytes());
         bytes[0x118..0x120].copy_from_slice(&0x8000_0000u64.to_le_bytes());
         let mem = RwMem(Mutex::new(bytes));
-        let mut device = VirtioIommu::new(Arc::new(IovaMap::new()));
+        let state = Arc::new(TranslationState::new());
+        let mut device = VirtioIommu::new(Arc::clone(&state) as Arc<dyn IommuProgram>);
         // The driver posts the fields as out and the 4-byte tail as in.
         let chain = [
             VirtioDesc {
@@ -329,36 +362,79 @@ mod tests {
         ];
         assert_eq!(device.handle(0, &chain, &mem).unwrap(), Some(4));
         assert_eq!(mem.0.lock().unwrap()[0x124], VIRTIO_IOMMU_S_OK);
-        assert_eq!(device.map.translate(0x1fff, 1), Some(0x8000_0fff));
+        assert_eq!(
+            state
+                .translate_domain(DomainId(1), 0x1fff, 1, IommuAccess::Read)
+                .unwrap(),
+            0x8000_0fff
+        );
     }
 
     #[test]
-    fn iova_map_translate_and_unmap() {
-        let map = IovaMap::new();
-        map.add(1, 0x1000, 0x3000, 0x8000_0000);
-        assert_eq!(map.translate(0x1000, 0x10), Some(0x8000_0000));
-        assert_eq!(map.translate(0x2ff0, 0x10), Some(0x8000_1ff0));
-        assert_eq!(map.translate(0x3000, 1), None);
-        map.remove(1, 0x1000, 0x2000);
-        assert_eq!(map.translate(0x1800, 1), None);
+    fn translation_state_map_and_unmap() {
+        let state = TranslationState::new();
+        state
+            .map_in_domain(DomainId(1), 0x1000, 0x3000, 0x8000_0000, IommuPerms::rw())
+            .unwrap();
+        assert_eq!(
+            state
+                .translate_domain(DomainId(1), 0x1000, 0x10, IommuAccess::Read)
+                .unwrap(),
+            0x8000_0000
+        );
+        assert_eq!(
+            state
+                .translate_domain(DomainId(1), 0x2ff0, 0x10, IommuAccess::Read)
+                .unwrap(),
+            0x8000_1ff0
+        );
+        assert!(state
+            .translate_domain(DomainId(1), 0x3000, 1, IommuAccess::Read)
+            .is_err());
+        state.unmap_in_domain(DomainId(1), 0x1000, 0x2000);
+        assert!(state
+            .translate_domain(DomainId(1), 0x1800, 1, IommuAccess::Read)
+            .is_err());
         // The tail keeps its physical offset after a partial UNMAP.
-        assert_eq!(map.translate(0x2000, 1), Some(0x8000_1000));
-        assert_eq!(map.translate(0x2fff, 1), Some(0x8000_1fff));
-        assert_eq!(map.translate(0x3000, 1), None);
+        assert_eq!(
+            state
+                .translate_domain(DomainId(1), 0x2000, 1, IommuAccess::Read)
+                .unwrap(),
+            0x8000_1000
+        );
+        assert_eq!(
+            state
+                .translate_domain(DomainId(1), 0x2fff, 1, IommuAccess::Read)
+                .unwrap(),
+            0x8000_1fff
+        );
+        assert!(state
+            .translate_domain(DomainId(1), 0x3000, 1, IommuAccess::Read)
+            .is_err());
     }
 
     #[test]
     fn endpoint_attach_limits_translation_to_its_domain() {
-        let map = IovaMap::new();
-        map.attach(0, 7);
-        map.attach(1, 9);
-        map.add(7, 0x1000, 0x2000, 0x7000);
-        map.add(9, 0x1000, 0x2000, 0x9000);
-        assert_eq!(map.translate_endpoint(0, 0x1000, 1), Some(0x7000));
-        assert_eq!(map.translate_endpoint(1, 0x1000, 1), Some(0x9000));
-        assert_eq!(map.translate_endpoint(2, 0x1000, 1), None);
-        map.detach(0);
-        assert_eq!(map.translate_endpoint(0, 0x1000, 1), None);
+        let state = TranslationState::new();
+        state.attach(0, DomainId(7)).unwrap();
+        state.attach(1, DomainId(9)).unwrap();
+        state
+            .map_in_domain(DomainId(7), 0x1000, 0x2000, 0x7000, IommuPerms::rw())
+            .unwrap();
+        state
+            .map_in_domain(DomainId(9), 0x1000, 0x2000, 0x9000, IommuPerms::rw())
+            .unwrap();
+        assert_eq!(
+            state.translate(0, 0x1000, 1, IommuAccess::Read).unwrap(),
+            0x7000
+        );
+        assert_eq!(
+            state.translate(1, 0x1000, 1, IommuAccess::Read).unwrap(),
+            0x9000
+        );
+        assert!(state.translate(2, 0x1000, 1, IommuAccess::Read).is_err());
+        state.detach(0).unwrap();
+        assert!(state.translate(0, 0x1000, 1, IommuAccess::Read).is_err());
     }
 
     #[test]
@@ -368,8 +444,8 @@ mod tests {
         bytes[0x104..0x108].copy_from_slice(&7u32.to_le_bytes());
         bytes[0x108..0x10c].copy_from_slice(&0u32.to_le_bytes());
         let mem = RwMem(Mutex::new(bytes));
-        let map = Arc::new(IovaMap::new());
-        let mut device = VirtioIommu::new(Arc::clone(&map));
+        let state = Arc::new(TranslationState::new());
+        let mut device = VirtioIommu::new(Arc::clone(&state) as Arc<dyn IommuProgram>);
         let chain = [
             VirtioDesc {
                 addr: 0x100,
@@ -384,23 +460,13 @@ mod tests {
         ];
         assert_eq!(device.handle(0, &chain, &mem).unwrap(), Some(4));
         assert_eq!(mem.0.lock().unwrap()[0x114], VIRTIO_IOMMU_S_OK);
-        map.add(7, 0x1000, 0x2000, 0x7000);
-        assert_eq!(map.translate_endpoint(0, 0x1000, 1), Some(0x7000));
-    }
-
-    #[test]
-    fn iova_guest_mem_translates_and_rejects_unmapped() {
-        let mut bytes = vec![0u8; 0x8000];
-        bytes[0x7000] = 0x42;
-        bytes[0x7800] = 0x43;
-        // Map IOVA 0x1000..0x2000 to GPA 0x7000..0x8000.
-        let map = Arc::new(IovaMap::new());
-        map.add(1, 0x1000, 0x2000, 0x7000);
-        let mem = IovaGuestMem::new(Arc::new(TestMem(bytes)), Arc::clone(&map));
-        assert_eq!(mem.read_guest(0x1000, 1).unwrap(), vec![0x42]);
-        assert_eq!(mem.read_guest(0x1800, 1).unwrap(), vec![0x43]);
-        assert!(mem.read_guest(0x2000, 1).is_err());
-        assert!(mem.read_guest(0x1fff, 2).is_err());
+        state
+            .map_in_domain(DomainId(7), 0x1000, 0x2000, 0x7000, IommuPerms::rw())
+            .unwrap();
+        assert_eq!(
+            state.translate(0, 0x1000, 1, IommuAccess::Read).unwrap(),
+            0x7000
+        );
     }
 
     #[test]

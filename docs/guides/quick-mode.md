@@ -314,7 +314,9 @@ The same shape comes from the reference machine
 `x86-kvm` quick provider. Additional unit kinds are
 `rhetsim-io-virtio-console-pci`, `rhetsim-io-virtio-rng-pci` and
 `rhetsim-io-virtio-iommu-pci`; the iommu unit is named by the other
-devices' `iommu` config. Relative paths resolve against the manifest
+devices' `iommu` config. Expansion synthesizes an explicit
+`TranslationDomain` boundary plus a `<unit>.dma` DmaPort for every
+referencing device; expanded manifests must declare both explicitly. Relative paths resolve against the manifest
 directory. bzImage manifests default to `--run-time 10000000000 --quantum
 100000000` (10 s and 100 ms, in nanoseconds), so the scheduler hands the
 guest uninterrupted execution slices. Other manifest/Platform runs keep the

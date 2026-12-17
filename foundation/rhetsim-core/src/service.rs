@@ -5,8 +5,10 @@
 //! interrupt sinks or adapter bridge state). Values stay type-erased so
 //! foundation contracts never depend on component crates.
 
+use crate::dma_port::DmaPortLookup;
 use crate::error::{OmniError, OmniResult};
 use crate::host::HostMemory;
+use crate::iommu::TranslationDomainLookup;
 use crate::mem::MemTarget;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -103,6 +105,19 @@ pub struct HostMemoryService(pub Arc<dyn HostMemory>);
 /// Type-erased holder for an address-space target service.
 #[derive(Clone)]
 pub struct MemTargetService(pub Arc<dyn MemTarget>);
+
+/// Service key for the platform's boundary DMA port registry.
+pub const DMA_PORT_SERVICE_KEY: &str = "boundary.dma_ports";
+/// Service key for the platform's TranslationDomain programming registry.
+pub const TRANSLATION_DOMAIN_SERVICE_KEY: &str = "boundary.translation_domains";
+
+/// Type-erased holder for the boundary DMA port lookup service.
+#[derive(Clone)]
+pub struct DmaPortService(pub Arc<dyn DmaPortLookup>);
+
+/// Type-erased holder for the TranslationDomain programming lookup service.
+#[derive(Clone)]
+pub struct TranslationDomainService(pub Arc<dyn TranslationDomainLookup>);
 
 impl std::fmt::Debug for SharedServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

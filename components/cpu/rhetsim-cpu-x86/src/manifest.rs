@@ -14,6 +14,7 @@ use rhetsim_component::rhetsim_core::backend::execution::{BackendKind, Execution
 use rhetsim_component::rhetsim_core::boot::{BootAssetKind, BootContext};
 use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::host::HostMemory;
 use rhetsim_component::rhetsim_core::irq::IrqSink;
 use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_component::{BootProtocol, ComponentBuildCtx};
@@ -249,6 +250,10 @@ impl Unit for X86MachineUnit {
 
     fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
         self.cpu.as_irq_sink()
+    }
+
+    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
+        Some(self.cpu.host_memory())
     }
 
     fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {

@@ -29,7 +29,6 @@ pub use boundary_ext::{
     ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,
     IrqDomainBoundary, IrqDomainState, IrqRoute, LoopbackTransport, PcieFunctionBoundary,
     PcieFunctionRouting, RemapMsiSender, SecurityBoundary, TranslationDomainBoundary,
-    TranslationState,
 };
 pub use dma_port::{DmaPort, DmaPortRegistry};
 pub use fidelity::{legacy_fidelity_request, normalize_legacy_fidelity, resolve_fidelity};
@@ -38,6 +37,7 @@ pub use power_runtime::{apply_scope_power, reset_boundaries_touching};
 pub use realizer::{
     BootBoundaryView, BusSet, ChildBootDomain, ChildDomains, DomainRuntime, Platform, Realizer,
 };
+pub use rhetsim_core::iommu::TranslationState;
 pub use scope_plan::{plan_scopes, ScopePlan, DEFAULT_ROOT_SCOPE_MODE};
 
 /// Boundary/power/scope contract types re-exported for runtime consumers.

@@ -12,7 +12,7 @@ use rhetsim_component::{
     BoundarySideId, BoundaryState, DomainPowerState,
 };
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable};
+use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_core::security::MemSecurity;
 use std::collections::BTreeMap;
@@ -124,88 +124,6 @@ impl Boundary for FabricPortBoundary {
 
     fn reset(&mut self) -> OmniResult<()> {
         Ok(())
-    }
-}
-
-/// IOVA translation state backed by the core `Iommu`.
-pub struct TranslationState {
-    iommu: Iommu,
-    streams: Mutex<BTreeMap<u32, DomainId>>,
-}
-
-impl Default for TranslationState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TranslationState {
-    /// Create an empty, default-deny translation state.
-    pub fn new() -> Self {
-        Self {
-            iommu: Iommu::new(),
-            streams: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn streams(&self) -> OmniResult<std::sync::MutexGuard<'_, BTreeMap<u32, DomainId>>> {
-        self.streams
-            .lock()
-            .map_err(|_| OmniError::Internal("translation streams poisoned".to_string()))
-    }
-
-    /// Attach `stream` to `domain`.
-    pub fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
-        self.streams()?.insert(stream, domain);
-        self.iommu.attach(DeviceId(stream), domain);
-        Ok(())
-    }
-
-    /// Map `[iova_start, iova_end)` for `stream` in its domain.
-    pub fn map(
-        &self,
-        stream: u32,
-        iova_start: u64,
-        iova_end: u64,
-        pa_start: u64,
-        perms: IommuPerms,
-    ) -> OmniResult<()> {
-        let domain = self.streams()?.get(&stream).copied().ok_or_else(|| {
-            OmniError::InvalidConfig(format!("stream {stream:#x} is not attached"))
-        })?;
-        self.iommu
-            .map(domain, iova_start, iova_end, pa_start, perms)
-    }
-
-    /// Translate an IOVA for `stream`.
-    pub fn translate(
-        &self,
-        stream: u32,
-        iova: u64,
-        len: u64,
-        access: IommuAccess,
-    ) -> OmniResult<u64> {
-        self.iommu.translate(DeviceId(stream), iova, len, access)
-    }
-
-    /// Invalidate one stream (FLR scope).
-    pub fn reset_stream(&self, stream: u32) {
-        if let Ok(mut streams) = self.streams.lock() {
-            streams.remove(&stream);
-        }
-        self.iommu.reset_device(DeviceId(stream));
-    }
-
-    /// Invalidate every stream.
-    pub fn clear(&self) {
-        if let Ok(streams) = self.streams.lock() {
-            for stream in streams.keys() {
-                self.iommu.reset_device(DeviceId(*stream));
-            }
-        }
-        if let Ok(mut streams) = self.streams.lock() {
-            streams.clear();
-        }
     }
 }
 
@@ -810,6 +728,7 @@ mod tests {
     use super::*;
     use crate::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
     use rhetsim_component::{BoundaryProbe, DomainPath};
+    use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
     use rhetsim_core::irq::IrqSink;
     use std::sync::atomic::{AtomicU32, Ordering};
 

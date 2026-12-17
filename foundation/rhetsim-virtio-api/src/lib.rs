@@ -12,12 +12,10 @@ pub mod transport;
 
 pub use host::{
     find_virtio_pci_host, PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder,
-    PcieEndpointContext, PcieEndpointIommu, VirtioPciAttach, VirtioPciAttached, VirtioPciHost,
-    VirtioPciHostHandle,
+    PcieEndpointContext, PcieEndpointTranslation, VirtioPciAttach, VirtioPciAttached,
+    VirtioPciHost, VirtioPciHostHandle,
 };
-pub use iommu::{
-    viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap, VIRTIO_F_ACCESS_PLATFORM,
-};
+pub use iommu::{viot_endpoint, AccessPlatformBackend, VIRTIO_F_ACCESS_PLATFORM};
 pub use net::{net_backend, NetBackendKind, VirtioNetOps, VIRTIO_NET_PROVIDERS};
 pub use transport::{
     iommu_function, mmio_unit, pci_function, pci_unit, pci_unit_lazy, virtio_function,

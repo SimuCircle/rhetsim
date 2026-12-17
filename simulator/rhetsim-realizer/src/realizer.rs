@@ -696,6 +696,7 @@ impl Realizer {
         let mut warnings = scope_plan.warnings().to_vec();
         let root_boot = expanded.root_boot();
         let services = SharedServices::new();
+        boundary_set.publish_services(&services)?;
         let domains = self.realize_plans(
             &plans,
             root_boot,
@@ -1132,10 +1133,27 @@ impl Realizer {
                     hart_id: hart_ids.get(id.as_str()).copied(),
                     mem_bus,
                     dma_ports: Some(boundary_set.dma_registry()),
+                    translation_domains: Some(boundary_set.translation_registry()),
                     irq_router: &mut irq_router,
                     registry: &unit_reg,
                 };
                 guard.realize(&mut ctx)?;
+            }
+        }
+        for id in unit_reg.all_ids() {
+            let Some(unit) = unit_reg.get(&id) else {
+                continue;
+            };
+            let host = unit
+                .lock()
+                .map_err(|_| {
+                    rhetsim_core::error::OmniError::RealizeFailed(format!(
+                        "unit registry mutex poisoned while reading host memory of '{id}'"
+                    ))
+                })?
+                .host_memory();
+            if let Some(host) = host {
+                host_memory.insert(id.to_string(), host);
             }
         }
 
@@ -1207,6 +1225,7 @@ impl Realizer {
             .collect();
         let boot = plan.domain.boot.as_ref();
         let services = SharedServices::new();
+        boundary_set.publish_services(&services)?;
         let domain = self.realize_domain_with_bindings(
             plan,
             boot,
@@ -1255,6 +1274,7 @@ impl Realizer {
         let mut warnings = scope_plan.warnings().to_vec();
         let mut domains = Vec::with_capacity(plans.len());
         let services = SharedServices::new();
+        boundary_set.publish_services(&services)?;
         for plan in &plans {
             if reserved.contains(&plan.path) {
                 let scope = scope_plan.domain_scope(&plan.path);
@@ -1378,6 +1398,7 @@ impl Realizer {
             .collect();
         let boot = expanded.root_boot();
         let services = SharedServices::new();
+        boundary_set.publish_services(&services)?;
         let domain = self.realize_domain_with_bindings(
             &root,
             boot,
@@ -1447,6 +1468,7 @@ impl Realizer {
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
         let services = SharedServices::new();
+        boundary_set.publish_services(&services)?;
         let domains = self.realize_plans(
             &realized,
             None,

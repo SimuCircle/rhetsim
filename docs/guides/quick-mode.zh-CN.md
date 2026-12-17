@@ -291,6 +291,9 @@ irq = 17
 或 `x86-kvm` quick provider 生成同构的形态。其他单元 kind 还有
 `rhetsim-io-virtio-console-pci`、`rhetsim-io-virtio-rng-pci` 和
 `rhetsim-io-virtio-iommu-pci`；iommu 单元由其他设备的 `iommu` 配置引用。
+作者 manifest 的 `iommu = "<iommu 单元>"` 糖在展开时合成显式的
+`TranslationDomain` boundary 及每个引用设备的 `<unit>.dma` DmaPort；
+expanded manifest 必须显式声明它们。
 相对路径按 manifest 所在目录解析。含 bzImage 的 manifest 默认使用
 `--run-time 10000000000 --quantum 100000000`（10 s 和 100 ms，单位为纳秒），
 让调度器给客户机连续的运行时间片。其他 manifest/Platform 运行保持

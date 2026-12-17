@@ -312,6 +312,7 @@ impl Validator {
         }
 
         self.check_boundaries(manifest, &plans, &mut report);
+        Self::check_iommu_bindings(manifest, &plans, &mut report);
         self.check_power_grants(manifest, &plans, &mut report);
         self.check_boot_sequence(manifest, &plans, &mut report);
         let template_ids: Vec<String> = manifest
@@ -870,7 +871,9 @@ impl Validator {
                     ));
                     continue;
                 };
-                if !side_domains.insert(side.domain.clone()) {
+                if !side_domains.insert(side.domain.clone())
+                    && boundary.kind != BoundaryKind::TranslationDomain
+                {
                     report.errors.push(format!(
                         "boundary '{}' sides must be in distinct domains; both use '{}'",
                         boundary.id, side.domain
@@ -1107,6 +1110,59 @@ impl Validator {
                 }
             }
             Self::check_boundary_blocks(manifest, boundary, plans, report);
+        }
+    }
+
+    fn check_iommu_bindings(
+        manifest: &ExpandedManifest,
+        plans: &[DomainPlan<'_>],
+        report: &mut ValidationReport,
+    ) {
+        let translation_by_id: HashMap<&str, &BoundaryDesc> = manifest
+            .boundaries
+            .iter()
+            .filter(|boundary| boundary.kind == BoundaryKind::TranslationDomain)
+            .map(|boundary| (boundary.id.as_str(), boundary))
+            .collect();
+        let iommu_overrides: HashMap<&str, &str> = plans
+            .iter()
+            .flat_map(|plan| plan.domain.units.iter())
+            .filter_map(|unit| {
+                unit.config
+                    .get("translation_domain")
+                    .and_then(|value| value.as_str())
+                    .map(|boundary| (unit.id.as_str(), boundary))
+            })
+            .collect();
+        for plan in plans {
+            for unit in &plan.domain.units {
+                let Some(iommu) = unit.config.get("iommu").and_then(|value| value.as_str()) else {
+                    continue;
+                };
+                if iommu.is_empty() {
+                    continue;
+                }
+                let boundary_id = iommu_overrides.get(iommu).copied().unwrap_or(iommu);
+                let unit_boundary = iommu_overrides.get(unit.id.as_str()).copied();
+                let boundary = translation_by_id
+                    .get(boundary_id)
+                    .or_else(|| unit_boundary.and_then(|id| translation_by_id.get(id)))
+                    .copied();
+                match boundary {
+                    None => report.errors.push(format!(
+                        "unit '{}' (domain '{}'): iommu '{iommu}' requires an explicit TranslationDomain boundary '{boundary_id}'",
+                        unit.id,
+                        plan.path.as_str()
+                    )),
+                    Some(boundary) if boundary.dma_ports.is_empty() => report.errors.push(format!(
+                        "unit '{}' (domain '{}'): iommu '{iommu}' requires an explicit DmaPort on boundary '{}'",
+                        unit.id,
+                        plan.path.as_str(),
+                        boundary.id
+                    )),
+                    Some(_) => {}
+                }
+            }
         }
     }
 
@@ -1518,12 +1574,6 @@ impl Validator {
         }
 
         for port in &boundary.dma_ports {
-            if port.requester_side == port.target_side {
-                report.errors.push(format!(
-                    "boundary '{}' DMA port '{}': requester and target sides must differ",
-                    boundary.id, port.id
-                ));
-            }
             let has_translation = port.translation.is_some();
             if port.identity == has_translation {
                 report.errors.push(format!(
@@ -1557,8 +1607,8 @@ impl Validator {
                         "boundary '{}' DMA port '{}': target_bus '{}' is not a memory bus in '{}'",
                         boundary.id, port.id, bus, target_domain
                     )),
-                    None if mem_buses.len() != 1 => report.errors.push(format!(
-                        "boundary '{}' DMA port '{}': domain '{}' must have exactly one memory bus or set target_bus",
+                    None if mem_buses.len() > 1 => report.errors.push(format!(
+                        "boundary '{}' DMA port '{}': domain '{}' has multiple memory buses; set target_bus",
                         boundary.id, port.id, target_domain
                     )),
                     _ => {}

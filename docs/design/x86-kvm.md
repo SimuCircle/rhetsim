@@ -103,8 +103,12 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
   其后完成启动收尾；
 - 经 MMIO/PIO/PCI 挂到平台；组件不持有 CPU/VM 内部指针；
 - DMA 沿 memory 决策走 DmaPort / TranslationDomain；guest RAM 由
-  machine core 以 host memory target 暴露；
-- 设备访问 guest RAM 的接口是平台契约，不是 CPU 私有 API。
+  machine core 以 `HostMemory` target 暴露，DmaPort 可直接绑定该 target；
+- 设备访问 guest RAM 的接口是平台契约，不是 CPU 私有 API：host 传给设备
+  的 `GuestMem` 都是 `DmaPortGuestMem`（`iommu` 设备绑定 manifest 合成的
+  `<unit>.dma` 端口，其他设备使用 host memory 上的 identity DMA 视图）；
+  virtio-iommu 组件经 `IommuProgram` 编程共享 `TranslationDomain` 状态，
+  KVM host 只按运行时 VIOT endpoint 重绑端口 stream。
 
 不做：
 
@@ -191,8 +195,9 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 
 - guest RAM 是 HostDriven 域的 **observed memory**；平台 SC/DmaPort/
   TranslationDomain 决策对模拟内存成立；
-- 设备 DMA 经 DmaPort/TranslationDomain；machine core 暴露 guest
-  memory target，不向组件发裸 host 指针。
+- 设备 DMA 经 DmaPort/TranslationDomain；machine core 暴露 `HostMemory`
+  target（同域 root/root DmaPort），不向组件发裸 host 指针或裸
+  `GuestMem`/私有 `IovaMap`。
 
 ### hotplug
 

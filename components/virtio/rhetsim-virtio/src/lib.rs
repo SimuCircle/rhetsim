@@ -17,16 +17,18 @@ pub mod virtqueue;
 
 pub use host::{
     find_virtio_pci_host, PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder,
-    PcieEndpointContext, PcieEndpointIommu, VirtioPciAttach, VirtioPciAttached, VirtioPciHost,
-    VirtioPciHostHandle,
+    PcieEndpointContext, PcieEndpointTranslation, VirtioPciAttach, VirtioPciAttached,
+    VirtioPciHost, VirtioPciHostHandle,
 };
 pub use iommu::VirtioIommu;
-pub use mmio::{BusGuestMem, VirtioMmio, VirtioMmioUnit};
+pub use mmio::{VirtioMmio, VirtioMmioUnit};
 pub use pci::{
     BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,
     VIRTIO_NET_F_MAC,
 };
-pub use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap};
+pub use rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem;
+pub use rhetsim_component::rhetsim_core::iommu::IommuProgram;
+pub use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 pub use rhetsim_virtio_api::{
     NullKicker, RxKicker, VirtioBackendFactory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_IOMMU_PCI_KIND,
     VIRTIO_MMIO_SIZE,
@@ -80,14 +82,14 @@ fn make_virtio_function(
 fn make_iommu_function(
     bdf: (u8, u8, u8),
     gsi: u32,
-    map: std::sync::Arc<IovaMap>,
+    program: std::sync::Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
     guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
     msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
 ) -> rhetsim_component::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
     make_pci_function(
         bdf,
         gsi,
-        Box::new(iommu::VirtioIommu::new(map)),
+        Box::new(iommu::VirtioIommu::new(program)),
         guest_mem,
         msi,
     )

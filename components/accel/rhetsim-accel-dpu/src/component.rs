@@ -26,7 +26,7 @@ use rhetsim_component::ComponentBuildCtx;
 use rhetsim_component::ComponentConfig;
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio_api::host::{find_virtio_pci_host, PcieEndpointAttach, PcieEndpointContext};
-use rhetsim_virtio_api::iommu::{AccessPlatformBackend, IovaMap};
+use rhetsim_virtio_api::iommu::AccessPlatformBackend;
 use rhetsim_virtio_api::{virtio_function, VirtioBackend, VirtioDesc, VirtioPciFunction};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -313,12 +313,30 @@ impl Unit for DpuEndpointUnit {
             ))
         })?;
         host.prepare_host_io();
+        let dma_port = if self.iommu.is_some() {
+            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "PCIe endpoint '{}': iommu requires a boundary DmaPort",
+                    self.id
+                ))
+            })?;
+            Some(
+                rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    rhetsim_component::rhetsim_core::security::SecurityWorld::Normal,
+                ),
+            )
+        } else {
+            None
+        };
         let builder: rhetsim_virtio_api::host::PcieEndpointBuilder =
             Box::new(move |context| build_endpoint_functions(context, prepared));
         host.attach_pcie_endpoint(
             self.id.as_str(),
             &PcieEndpointAttach {
                 iommu: self.iommu.clone(),
+                dma_port,
             },
             builder,
         )?;
@@ -412,7 +430,8 @@ fn build_endpoint_functions(
 ) -> OmniResult<Vec<Box<dyn PciFunction>>> {
     let bdf = context.bdf;
     let bridge = Arc::clone(&prepared.bridge);
-    bridge.set_guest(Arc::clone(&context.guest_mem), context.guest_size);
+    let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
+    bridge.set_guest(Arc::clone(&guest_mem), context.guest_size);
     let vf_net = prepared
         .vf_net
         .map(|kind| VfNetConfig::new(kind, Arc::clone(&context.rx_kicker)));
@@ -421,7 +440,7 @@ fn build_endpoint_functions(
         Arc::clone(&context.msi),
         context,
         RiscvSocOptions {
-            guest_mem: Some(Arc::clone(&context.guest_mem)),
+            guest_mem: Some(Arc::clone(&guest_mem)),
             guest_size: context.guest_size,
             firmware: None,
             inner_os: None,
@@ -447,25 +466,26 @@ fn build_endpoint_functions(
     let mut functions: Vec<Box<dyn PciFunction>> = vec![Box::new(soc)];
     if prepared.virtio_blk {
         let fallback = SramVirtioBlk::new(Arc::clone(&sram));
-        let iommu_map = context.iommu.as_ref().map(|iommu| Arc::clone(&iommu.map));
-        let endpoint = context
-            .iommu
-            .as_ref()
-            .map(|iommu| iommu.endpoint_id((bdf.0, 0, 1)));
+        let translation = context.translation.as_ref().map(|translation| {
+            (
+                Arc::clone(&translation.program),
+                translation.endpoint_id((bdf.0, 0, 1)),
+            )
+        });
         let backend: Box<dyn VirtioBackend> = if prepared.virtio_inner {
             let service = service.ok_or_else(|| {
                 OmniError::InvalidConfig("inner virtio service was not created".into())
             })?;
-            Box::new(InnerVirtioBlk::new(service, fallback, iommu_map, endpoint))
+            Box::new(InnerVirtioBlk::new(service, fallback, translation))
         } else {
             Box::new(fallback)
         };
-        let backend: Box<dyn VirtioBackend> = if context.iommu.is_some() {
+        let backend: Box<dyn VirtioBackend> = if context.translation.is_some() {
             Box::new(AccessPlatformBackend::new(backend))
         } else {
             backend
         };
-        let mem = context.endpoint_memory((bdf.0, 0, 1));
+        let mem: Arc<dyn GuestMem> = context.endpoint_memory((bdf.0, 0, 1))?;
         let mut function: Box<dyn VirtioPciFunction> =
             virtio_function((bdf.0, 0, 1), backend, mem, Arc::clone(&context.msi))?;
         function.set_multifunction();
@@ -483,22 +503,25 @@ fn build_endpoint_functions(
 struct InnerVirtioBlk {
     service: Arc<crate::VirtioService>,
     fallback: SramVirtioBlk,
-    iova_map: Option<Arc<IovaMap>>,
-    endpoint: Option<u32>,
+    translation: Option<(
+        Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
+        u32,
+    )>,
 }
 
 impl InnerVirtioBlk {
     fn new(
         service: Arc<crate::VirtioService>,
         fallback: SramVirtioBlk,
-        iova_map: Option<Arc<IovaMap>>,
-        endpoint: Option<u32>,
+        translation: Option<(
+            Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
+            u32,
+        )>,
     ) -> Self {
         Self {
             service,
             fallback,
-            iova_map,
-            endpoint,
+            translation,
         }
     }
 }
@@ -536,19 +559,14 @@ impl VirtioBackend for InnerVirtioBlk {
         let descs: Vec<crate::VirtioChainDesc> = chain
             .iter()
             .map(|desc| {
-                let addr = match (&self.iova_map, self.endpoint) {
-                    (Some(map), Some(endpoint)) => map
-                        .translate_endpoint_access(
-                            endpoint,
-                            desc.addr,
-                            u64::from(desc.len),
-                            IommuAccess::Read,
-                        )
-                        .ok_or(OmniError::AddressNotMapped(desc.addr))?,
-                    (Some(map), None) => map
-                        .translate_access(desc.addr, u64::from(desc.len), IommuAccess::Read)
-                        .ok_or(OmniError::AddressNotMapped(desc.addr))?,
-                    (None, _) => desc.addr,
+                let addr = match &self.translation {
+                    Some((program, endpoint)) => program.translate(
+                        *endpoint,
+                        desc.addr,
+                        u64::from(desc.len),
+                        IommuAccess::Read,
+                    )?,
+                    None => desc.addr,
                 };
                 Ok(crate::VirtioChainDesc {
                     addr,

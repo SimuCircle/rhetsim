@@ -1,10 +1,11 @@
 //! Host-attach contract for virtio and generic PCIe endpoint components.
 
-use crate::iommu::{viot_endpoint, IovaGuestMem, IovaMap};
+use crate::iommu::viot_endpoint;
 use crate::{RxKicker, VirtioBackend};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem};
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::iommu::{IommuAccess, IommuProgram};
 use rhetsim_core::irq::MsiSender;
-use rhetsim_core::mem::GuestMem;
 use rhetsim_pci::PciFunction;
 use std::any::Any;
 use std::sync::Arc;
@@ -16,6 +17,8 @@ pub struct VirtioPciAttach {
     pub gsi: Option<u32>,
     /// Optional virtio-iommu unit id for DMA translation.
     pub iommu: Option<String>,
+    /// Boundary-owned DMA port used for guest-memory accesses.
+    pub dma_port: Option<DmaPortGuestMem>,
 }
 
 /// Result of attaching a virtio-pci function to a host machine core.
@@ -36,6 +39,8 @@ pub struct VirtioPciAttached {
 pub struct PcieEndpointAttach {
     /// Optional virtio-iommu unit id for DMA translation.
     pub iommu: Option<String>,
+    /// Boundary-owned DMA port used by translated endpoint functions.
+    pub dma_port: Option<DmaPortGuestMem>,
 }
 
 /// Result of attaching a PCIe endpoint function group to a host machine core.
@@ -51,18 +56,47 @@ pub struct PcieEndpointAttached {
     pub gsi: u32,
 }
 
-/// Named virtio-iommu binding handed to a PCIe endpoint builder.
-pub struct PcieEndpointIommu {
-    /// Shared IOVA mapping table programmed through the virtio-iommu unit.
-    pub map: Arc<IovaMap>,
+/// Shared TranslationDomain programming plus DMA port for an endpoint.
+pub struct PcieEndpointTranslation {
+    /// Boundary-owned TranslationDomain programming handle.
+    pub program: Arc<dyn IommuProgram>,
+    /// Boundary-owned DMA port used by translated functions.
+    pub port: DmaPortGuestMem,
     /// First PCI bus covered by the IOMMU's VIOT range.
     pub range_start_bus: u8,
 }
 
-impl PcieEndpointIommu {
+impl PcieEndpointTranslation {
     /// VIOT endpoint id for a PCI function inside this IOMMU's range.
     pub fn endpoint_id(&self, bdf: (u8, u8, u8)) -> u32 {
         viot_endpoint(bdf, self.range_start_bus)
+    }
+
+    /// Guest-memory view for one function, bound to its VIOT endpoint id.
+    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> OmniResult<Arc<DmaPortGuestMem>> {
+        let mem = self.port.clone();
+        mem.set_stream(self.endpoint_id(bdf)).map_err(port_fault)?;
+        Ok(Arc::new(mem))
+    }
+
+    /// Translate an IOVA for the function at `bdf` through the shared state.
+    pub fn translate(
+        &self,
+        bdf: (u8, u8, u8),
+        addr: u64,
+        len: u64,
+        access: IommuAccess,
+    ) -> OmniResult<u64> {
+        self.program
+            .translate(self.endpoint_id(bdf), addr, len, access)
+    }
+}
+
+fn port_fault(fault: DmaFault) -> OmniError {
+    match fault {
+        DmaFault::Translation(iova) => OmniError::AddressNotMapped(iova),
+        DmaFault::Permission => OmniError::PermissionDenied("DMA port access denied".into()),
+        other => OmniError::InvalidConfig(other.to_string()),
     }
 }
 
@@ -72,29 +106,25 @@ pub struct PcieEndpointContext {
     pub bdf: (u8, u8, u8),
     /// Legacy INTx GSI for the root port.
     pub interrupt_line: u32,
-    /// Raw outer guest memory (DMA view for device-internal engines).
-    pub guest_mem: Arc<dyn GuestMem>,
+    /// Outer guest memory without IOVA translation (DMA-port backed).
+    pub guest_mem: Arc<DmaPortGuestMem>,
     /// Size of outer guest memory in bytes.
     pub guest_size: u64,
     /// MSI/MSI-X sink bound to the host interrupt controller.
     pub msi: Arc<dyn MsiSender>,
     /// Host RX wake-up callback for network backends.
     pub rx_kicker: Arc<dyn RxKicker>,
-    /// Optional virtio-iommu route bound to the endpoint.
-    pub iommu: Option<PcieEndpointIommu>,
+    /// Optional TranslationDomain boundary binding for endpoint functions.
+    pub translation: Option<PcieEndpointTranslation>,
 }
 
 impl PcieEndpointContext {
     /// Guest-memory view for one function, translated through the bound
-    /// virtio-iommu when present.
-    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> Arc<dyn GuestMem> {
-        match &self.iommu {
-            Some(iommu) => Arc::new(IovaGuestMem::with_endpoint(
-                Arc::clone(&self.guest_mem),
-                Arc::clone(&iommu.map),
-                iommu.endpoint_id(bdf),
-            )),
-            None => Arc::clone(&self.guest_mem),
+    /// TranslationDomain when present.
+    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> OmniResult<Arc<DmaPortGuestMem>> {
+        match &self.translation {
+            Some(translation) => translation.endpoint_memory(bdf),
+            None => Ok(Arc::clone(&self.guest_mem)),
         }
     }
 }
@@ -122,11 +152,13 @@ pub trait VirtioPciHost: Send + Sync {
         attach: &VirtioPciAttach,
     ) -> OmniResult<VirtioPciAttached>;
 
-    /// Attach a virtio-iommu function; dependent devices name `id` in their
+    /// Attach a virtio-iommu function programming the shared TranslationDomain
+    /// boundary `program`; dependent devices name `id` in their
     /// [`VirtioPciAttach::iommu`] field.
     fn attach_virtio_iommu(
         &self,
         id: &str,
+        program: Arc<dyn IommuProgram>,
         attach: &VirtioPciAttach,
     ) -> OmniResult<VirtioPciAttached>;
 

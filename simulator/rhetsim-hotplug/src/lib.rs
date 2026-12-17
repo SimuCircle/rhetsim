@@ -586,6 +586,7 @@ impl HotplugController {
                 mem_bus: None,
                 hart_id: None,
                 dma_ports: None,
+                translation_domains: None,
                 irq_router: &mut *env.irq_router,
                 registry: env.registry,
             };
@@ -808,6 +809,7 @@ impl HotplugController {
                         mem_bus: None,
                         hart_id: None,
                         dma_ports: None,
+                        translation_domains: None,
                         irq_router: &mut *env.irq_router,
                         registry: env.registry,
                     };

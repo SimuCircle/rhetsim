@@ -304,7 +304,8 @@ impl RiscvSocDevice {
         bridge: Arc<DpuBridge>,
         timeline: Option<TimelineHandle>,
     ) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
-        options.guest_mem = Some(Arc::clone(&context.guest_mem));
+        let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
+        options.guest_mem = Some(Arc::clone(&guest_mem));
         options.guest_size = context.guest_size;
         options.firmware = None;
         options.inner_os = None;
@@ -321,7 +322,7 @@ impl RiscvSocDevice {
             Some(Arc::clone(&bridge)),
             timeline,
         )?;
-        bridge.set_guest(Arc::clone(&context.guest_mem), context.guest_size);
+        bridge.set_guest(guest_mem, context.guest_size);
         if let Some(timeline) = device.timeline.take() {
             device.timeline = Some(timeline);
         }

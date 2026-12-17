@@ -6,7 +6,9 @@ use rhetsim_component::{
     ComponentBuildCtx, ComponentCatalog, ComponentRole, ModelDesc, ModelGuarantees,
 };
 use rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -106,6 +108,7 @@ impl VirtioPciHost for TestPciHost {
     fn attach_virtio_iommu(
         &self,
         _id: &str,
+        _program: Arc<dyn IommuProgram>,
         _attach: &VirtioPciAttach,
     ) -> OmniResult<VirtioPciAttached> {
         Err(OmniError::NotSupported("test host"))
@@ -119,11 +122,11 @@ impl VirtioPciHost for TestPciHost {
         let context = PcieEndpointContext {
             bdf: (1, 0, 0),
             interrupt_line: 16,
-            guest_mem: Arc::clone(&self.guest),
+            guest_mem: Arc::new(DmaPortGuestMem::from_guest_mem(Arc::clone(&self.guest))),
             guest_size: self.guest_size,
             msi: Arc::new(TestMsi),
             rx_kicker: Arc::new(NullKicker),
-            iommu: None,
+            translation: None,
         };
         let functions = build(&context)?;
         self.functions.lock().unwrap().extend(functions);

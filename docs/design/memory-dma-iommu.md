@@ -44,6 +44,19 @@ v1 保持 **functional translation domain**：
 - `DmaPort` 的 stream/translation/security 走这套；
 - 支持 isolation、translation fault、permission fault、FLR/reset、
   stream reset；
+- **运行时所有权**（step 7）：`TranslationState`/core `Iommu` 归
+  `TranslationDomain` boundary；realizer 经 `TranslationDomainLookup`
+  （`RealizeCtx.translation_domains`）暴露 `IommuProgram` 编程 API。
+  virtio-iommu 组件只通过该 API 操作共享状态，不再持有私有 `IovaMap`；
+- **设备边界**不得持有裸 `GuestMem` 或私有 `IovaMap`：DMA 设备接收
+  `DmaPortGuestMem`（实现 `GuestMem`，内部走 `DmaPortLookup` 的翻译、
+  权限与安全检查）；主机侧对无边界设备也只封装为 `DmaPortGuestMem`；
+- `DmaPort` 目标支持域内 `MemBus` 与 host memory（KVM guest RAM 以
+  `HostMemory` 暴露）；允许 requester/target 同域（root/root），
+  `DmaPort` 可在运行时按 VIOT endpoint id 重绑 stream；
+- expanded manifest 必须显式包含 `TranslationDomain` boundary 与
+  `DmaPort`；author manifest 的 `iommu = "<iommu unit>"` 糖由 expander
+  合成对应 boundary 和每个 requester 的 `<unit>.dma` 端口；
 - **不实现**完整 SMMUv3：stream table、CMDQ、stage-1/2 page walk、
   ATS/PRI、event queue 只声明/test double；
 - guest 不直接编程 SMMU MMIO；只使用平台提供的 translation 契约；
@@ -149,7 +162,7 @@ v1 functional fabric：
 | ID | 决策 |
 |---|---|
 | MEM-M1 | 平台级 SC 覆盖 CPU/DMA/MMIO；cache functional；DMA 天然 coherent；v1 同步 |
-| MEM-IO1 | v1 functional TranslationDomain；完整 SMMUv3 只声明/test double，`◐` |
+| MEM-IO1 | v1 functional TranslationDomain（boundary 持有 TranslationState/IommuProgram，设备只用 DmaPortGuestMem）；完整 SMMUv3 只声明/test double，`◐` |
 | MEM-SC1 | v1 functional SecurityWorld（memory/DMA 接入）；TrustZone/PMR 声明/test double，`◐` |
 | MEM-DA1 | v1 同步 DMA；async 跟 timing model 一起做 |
 | MEM-FB1 | v1 functional fabric（路由/window）；无仲裁/QoS/NoC，`◐` |

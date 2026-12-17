@@ -6,7 +6,6 @@
 //! controlled by the root-port slot model.
 
 use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_component::rhetsim_core::mem::GuestMem;
@@ -59,22 +58,6 @@ impl Default for VirtioPciSlotConfig {
             device: SlotVirtioDevice::Blk,
             disk_bytes: default_disk_bytes(),
         }
-    }
-}
-
-struct BusGuestMem {
-    bus: Option<Arc<MemBus>>,
-}
-
-impl GuestMem for BusGuestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-        let bus = self.bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-        bus.read_bytes(addr, len, 0)
-    }
-
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
-        let bus = self.bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-        bus.write_bytes(addr, data, 0)
     }
 }
 
@@ -328,8 +311,13 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
         .unit_factory(|ctx| {
             let config: VirtioPciSlotConfig = ctx.config()?;
             let backend = build_backend(&config)?;
-            let mem: Arc<dyn GuestMem> = Arc::new(BusGuestMem {
-                bus: ctx.mem_bus.clone(),
+            let mem: Arc<dyn GuestMem> = Arc::new(match &ctx.mem_bus {
+                Some(bus) => {
+                    rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
+                        Arc::clone(bus),
+                    )
+                }
+                None => rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::empty(),
             });
             let msi: SharedMsiSender = Arc::new(Mutex::new(None));
             let device = VirtioPci::new(
@@ -397,6 +385,7 @@ mod tests {
             mem_bus: None,
             hart_id: None,
             dma_ports: None,
+            translation_domains: None,
             irq_router: &mut irq,
             registry: &registry,
         };

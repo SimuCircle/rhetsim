@@ -468,12 +468,30 @@ impl Unit for VirtioConsolePciUnit {
         let input = shared_console_input();
         input.set_kicker(host.rx_kicker());
         let backend = VirtioConsole::with_shared_stdin(input);
+        let dma_port = if self.iommu.is_some() {
+            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "virtio-pci unit '{}': iommu requires a boundary DmaPort",
+                    self.id
+                ))
+            })?;
+            Some(
+                rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    rhetsim_component::rhetsim_core::security::SecurityWorld::Normal,
+                ),
+            )
+        } else {
+            None
+        };
         host.attach_virtio_pci(
             self.id.as_str(),
             Box::new(backend),
             &VirtioPciAttach {
                 gsi: Some(line.irq_num),
                 iommu: self.iommu.clone(),
+                dma_port,
             },
         )?;
         Ok(())

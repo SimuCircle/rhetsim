@@ -9,7 +9,7 @@ use crate::boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary
 use crate::boundary_ext::{
     ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
     LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, SecurityBoundary,
-    TranslationDomainBoundary, TranslationState,
+    TranslationDomainBoundary,
 };
 use crate::dma_port::{DmaPort, DmaPortRegistry};
 use crate::realizer::DomainRuntime;
@@ -17,11 +17,18 @@ use rhetsim_component::registry::DomainPath;
 use rhetsim_component::{
     Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester,
 };
+use rhetsim_core::dma_port::DmaPortLookup;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
-use rhetsim_core::iommu::{DomainId, IommuPerms};
+use rhetsim_core::iommu::{
+    DomainId, IommuPerms, IommuProgram, TranslationDomainLookup, TranslationState,
+};
 use rhetsim_core::irq::MsiDesc;
 use rhetsim_core::security::MemSecurity;
+use rhetsim_core::service::{
+    DmaPortService, SharedServices, TranslationDomainService, DMA_PORT_SERVICE_KEY,
+    TRANSLATION_DOMAIN_SERVICE_KEY,
+};
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_manifest::expanded::{
     BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
@@ -39,6 +46,21 @@ pub(crate) struct BoundarySet {
     dma_ports: Arc<DmaPortRegistry>,
     dma_targets: Vec<DmaPortTarget>,
     pcie_reset: Arc<PcieResetRegistry>,
+    translation_domains: Arc<TranslationDomainRegistry>,
+}
+
+/// Boundary-owned TranslationDomain programming handles keyed by boundary id.
+#[derive(Default)]
+pub(crate) struct TranslationDomainRegistry {
+    domains: BTreeMap<String, Arc<TranslationState>>,
+}
+
+impl TranslationDomainLookup for TranslationDomainRegistry {
+    fn translation_domain(&self, id: &str) -> Option<Arc<dyn IommuProgram>> {
+        self.domains
+            .get(id)
+            .map(|state| Arc::clone(state) as Arc<dyn IommuProgram>)
+    }
 }
 
 /// Where a DMA port's accesses must land.
@@ -347,6 +369,10 @@ impl BoundarySet {
             }
         }
 
+        set.translation_domains = Arc::new(TranslationDomainRegistry {
+            domains: translations.clone(),
+        });
+
         // 2. Boundary-owned DMA ports. Translation states are complete now,
         // so ports may reference any TranslationDomain declared on any
         // boundary. Target buses are bound after the domains are realized.
@@ -428,6 +454,27 @@ impl BoundarySet {
         Arc::clone(&self.dma_ports)
     }
 
+    /// Programming registry handed to `RealizeCtx`.
+    pub(crate) fn translation_registry(&self) -> Arc<dyn TranslationDomainLookup> {
+        Arc::clone(&self.translation_domains) as Arc<dyn TranslationDomainLookup>
+    }
+
+    /// Publish boundary registries into the realization-wide service table.
+    pub(crate) fn publish_services(&self, services: &SharedServices) -> OmniResult<()> {
+        let dma: Arc<dyn DmaPortLookup> = Arc::clone(&self.dma_ports) as Arc<dyn DmaPortLookup>;
+        let translation: Arc<dyn TranslationDomainLookup> =
+            Arc::clone(&self.translation_domains) as Arc<dyn TranslationDomainLookup>;
+        services.replace(
+            DMA_PORT_SERVICE_KEY,
+            Arc::new(DmaPortService(dma)) as Arc<dyn std::any::Any + Send + Sync>,
+        )?;
+        services.replace(
+            TRANSLATION_DOMAIN_SERVICE_KEY,
+            Arc::new(TranslationDomainService(translation)) as Arc<dyn std::any::Any + Send + Sync>,
+        )?;
+        Ok(())
+    }
+
     /// Function-reset routing handed to component factories.
     pub(crate) fn function_reset_registry(&self) -> Arc<dyn FunctionResetLookup> {
         Arc::clone(&self.pcie_reset) as Arc<dyn FunctionResetLookup>
@@ -459,14 +506,27 @@ impl BoundarySet {
                 }
                 None => None,
             };
-            match bus {
-                Some(bus) => port.attach_target(bus),
-                None => warnings.push(format!(
-                    "DMA port '{}': target domain '{}' has no unique memory bus; port stays not-ready",
-                    target.port,
-                    target.domain.as_str()
-                )),
+            if let Some(bus) = bus {
+                port.attach_target(bus);
+                continue;
             }
+            if target.bus.is_none()
+                && runtime.buses.mem_buses.is_empty()
+                && runtime.host_memory.len() == 1
+            {
+                let memory = runtime
+                    .host_memory
+                    .values()
+                    .next()
+                    .expect("host memory len checked");
+                port.attach_host_memory(Arc::clone(memory));
+                continue;
+            }
+            warnings.push(format!(
+                "DMA port '{}': target domain '{}' has no unique memory bus or host memory; port stays not-ready",
+                target.port,
+                target.domain.as_str()
+            ));
         }
         warnings
     }

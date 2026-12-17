@@ -6,7 +6,7 @@
 
 use crate::boundary::BoundarySideId;
 use crate::registry::DomainPath;
-use rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
+use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem, DmaPortLookup};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{RealizeCtx, UnitId};
 use std::sync::Arc;
@@ -134,6 +134,20 @@ impl DmaPortClient {
     /// Port id.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Guest-memory view routed through this DMA port.
+    pub fn guest_mem(&self) -> DmaPortGuestMem {
+        DmaPortGuestMem::new(
+            Arc::clone(&self.lookup),
+            self.id.clone(),
+            SecurityWorld::Normal,
+        )
+    }
+
+    /// Rebind this port's requester stream/endpoint id.
+    pub fn set_stream(&self, stream: u32) -> Result<(), DmaFault> {
+        self.lookup.dma_set_stream(&self.id, stream)
     }
 
     /// Read `len` bytes at `iova`.

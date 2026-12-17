@@ -6,7 +6,6 @@
 //! guest acknowledges them through `InterruptACK`.
 
 use crate::virtqueue;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
@@ -333,35 +332,6 @@ impl VirtioMmio {
     }
 }
 
-/// `GuestMem` view over a domain memory bus for virtio DMA.
-pub struct BusGuestMem {
-    bus: Arc<MemBus>,
-    initiator: u32,
-}
-
-impl BusGuestMem {
-    /// Create a bus-backed guest-memory view.
-    pub fn new(bus: Arc<MemBus>) -> Self {
-        Self { bus, initiator: 0 }
-    }
-
-    /// Set the initiator id used for bus accesses.
-    pub fn with_initiator(mut self, initiator: u32) -> Self {
-        self.initiator = initiator;
-        self
-    }
-}
-
-impl GuestMem for BusGuestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-        self.bus.read_bytes(addr, len, self.initiator)
-    }
-
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
-        self.bus.write_bytes(addr, data, self.initiator)
-    }
-}
-
 /// Catalog-built modern virtio-mmio transport unit.
 ///
 /// The backend is supplied by the device class; the transport binds guest
@@ -444,7 +414,7 @@ impl Unit for VirtioMmioUnit {
             self.base,
             self.size,
             backend,
-            Arc::new(BusGuestMem::new(bus)),
+            Arc::new(rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus)),
             line,
         );
         *self

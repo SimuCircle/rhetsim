@@ -144,6 +144,7 @@ mod tests {
             mem_bus: None,
             hart_id: None,
             dma_ports: None,
+            translation_domains: None,
             irq_router: &mut irq,
             registry: &registry,
         };

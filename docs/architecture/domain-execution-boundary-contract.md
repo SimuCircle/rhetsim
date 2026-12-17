@@ -198,7 +198,10 @@ v1 允许的 kind（可增量扩展）：
 - `FabricPort`：多端口 Fabric 的单个端口；Fabric 本身是 Domain，每个端口一个 Boundary。
 - `TranslationDomain`（IOMMU/stream 翻译）、`IrqDomain`（IRQ/MSI remap）与
   `SecurityDomain`（两侧 world 检查）；运行时为对应契约的
-  functional/test-double 实现。
+  functional/test-double 实现。`TranslationDomain` boundary 持有
+  `TranslationState`/core `Iommu` 并向组件暴露 `IommuProgram` 运行时编程
+  API；跨域/同域 DMA 经显式 `DmaPort`，设备侧 `GuestMem` 为
+  `DmaPortGuestMem`，不传递裸 `GuestMem` 或私有 `IovaMap`。
 - 声明/接口 kind：`ExternalDomain`、`Cxl`、`Chiplet`（含 `COHERENCY`
   capability；运行时为声明/loopback test double）。
 - 未来：`DebugRas`、`MemoryWindow`、`IrqLink`。

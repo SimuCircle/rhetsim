@@ -29,16 +29,19 @@ use kvm_bindings::{
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_component::rhetsim_core::host::HostMemory;
+use rhetsim_component::rhetsim_core::iommu::IommuProgram;
 use rhetsim_component::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize};
 use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
-use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend, IovaGuestMem, IovaMap};
+use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 use rhetsim_virtio_api::{
     PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext,
-    PcieEndpointIommu, RxKicker, VirtioBackend, VirtioPciAttach, VirtioPciAttached, VirtioPciHost,
-    VirtioPciHostHandle,
+    PcieEndpointTranslation, RxKicker, VirtioBackend, VirtioPciAttach, VirtioPciAttached,
+    VirtioPciHost, VirtioPciHostHandle,
 };
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::io::Write as IoWrite;
@@ -268,6 +271,34 @@ impl GuestMem for GuestMemory {
 
     fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
         GuestMemory::write(self, addr, data)
+    }
+}
+
+impl HostMemory for GuestMemory {
+    fn base(&self) -> u64 {
+        0
+    }
+
+    fn size(&self) -> u64 {
+        self.size as u64
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+        let data = GuestMemory::read(self, offset, out.len())?;
+        out.copy_from_slice(&data);
+        Ok(())
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+        GuestMemory::write(self, offset, data)
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        (self.as_ptr(), 0, self.size as u64)
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<rhetsim_component::rhetsim_core::mem::DirectMemory> {
+        None
     }
 }
 
@@ -878,10 +909,10 @@ impl MsiSender for KvmMsiSender {
     }
 }
 
-/// Legacy-default or named virtio-iommu route registered with the host.
+/// Named virtio-iommu route registered with the host.
 #[derive(Clone)]
 struct HostIommuRoute {
-    map: Arc<IovaMap>,
+    program: Arc<dyn IommuProgram>,
     start_bus: u8,
 }
 
@@ -1020,13 +1051,21 @@ impl KvmHostServices {
             }
             backend = Box::new(AccessPlatformBackend::new(backend));
             let endpoint = viot_endpoint(bdf, route.start_bus);
-            Arc::new(IovaGuestMem::with_endpoint(
-                Arc::clone(&self.mem) as Arc<dyn GuestMem>,
-                route.map,
-                endpoint,
-            ))
+            let dma_port = attach.dma_port.clone().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "virtio device '{id}': iommu '{iommu_id}' requires a boundary DmaPort binding"
+                ))
+            })?;
+            dma_port.set_stream(endpoint).map_err(|fault| {
+                OmniError::InvalidConfig(format!(
+                    "virtio device '{id}': DMA port '{}': {fault}",
+                    dma_port.port_id()
+                ))
+            })?;
+            Arc::new(dma_port)
         } else {
-            Arc::clone(&self.mem) as Arc<dyn GuestMem>
+            let memory: Arc<dyn HostMemory> = self.mem.clone();
+            Arc::new(DmaPortGuestMem::from_host_memory(memory))
         };
         drop(routing);
         let function = rhetsim_virtio_api::pci_function(bdf, gsi, backend, mem, msi)?;
@@ -1066,20 +1105,17 @@ impl VirtioPciHost for KvmHostServices {
     fn attach_virtio_iommu(
         &self,
         id: &str,
+        program: Arc<dyn IommuProgram>,
         attach: &VirtioPciAttach,
     ) -> OmniResult<VirtioPciAttached> {
         let (bdf, gsi) = self.allocate_virtio_slot(id, attach, true)?;
-        let map = Arc::new(IovaMap::new());
         let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
             vm: Arc::clone(&self.vm),
         });
-        let function = rhetsim_virtio_api::iommu_function(
-            bdf,
-            gsi,
-            Arc::clone(&map),
-            Arc::clone(&self.mem) as Arc<dyn GuestMem>,
-            msi,
-        )?;
+        let memory: Arc<dyn HostMemory> = self.mem.clone();
+        let mem: Arc<dyn GuestMem> = Arc::new(DmaPortGuestMem::from_host_memory(memory));
+        let function =
+            rhetsim_virtio_api::iommu_function(bdf, gsi, Arc::clone(&program), mem, msi)?;
         {
             let mut bus = self.pci.lock().map_err(|_| PciHost::lock_error())?;
             bus.add_device(function)?;
@@ -1097,7 +1133,7 @@ impl VirtioPciHost for KvmHostServices {
         routing.named.insert(
             id.to_string(),
             HostIommuRoute {
-                map,
+                program,
                 start_bus: attached.bus.wrapping_add(1),
             },
         );
@@ -1124,7 +1160,7 @@ impl VirtioPciHost for KvmHostServices {
             })?
         };
         let root_gsi = u32::from(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0.wrapping_sub(1)));
-        let iommu = if let Some(iommu_id) = attach.iommu.as_deref() {
+        let translation = if let Some(iommu_id) = attach.iommu.as_deref() {
             let routing = self
                 .iommu
                 .lock()
@@ -1140,23 +1176,30 @@ impl VirtioPciHost for KvmHostServices {
                     bdf.0, route.start_bus
                 )));
             }
-            Some(PcieEndpointIommu {
-                map: route.map,
+            let port = attach.dma_port.clone().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "PCIe endpoint '{id}': iommu '{iommu_id}' requires a boundary DmaPort binding"
+                ))
+            })?;
+            Some(PcieEndpointTranslation {
+                program: route.program,
+                port,
                 range_start_bus: route.start_bus,
             })
         } else {
             None
         };
+        let memory: Arc<dyn HostMemory> = self.mem.clone();
         let context = PcieEndpointContext {
             bdf,
             interrupt_line: root_gsi,
-            guest_mem: Arc::clone(&self.mem) as Arc<dyn GuestMem>,
+            guest_mem: Arc::new(DmaPortGuestMem::from_host_memory(memory)),
             guest_size: self.mem.size() as u64,
             msi: Arc::new(KvmMsiSender {
                 vm: Arc::clone(&self.vm),
             }),
             rx_kicker: Arc::clone(&self.rx) as Arc<dyn RxKicker>,
-            iommu,
+            translation,
         };
         let functions = build(&context)?;
         if functions.is_empty() {
@@ -1268,6 +1311,11 @@ impl KvmCpu {
         cpu.load_firmware(firmware)?;
         cpu.enable_fw_cfg(vcpu_count, None)?;
         Ok(cpu)
+    }
+
+    /// Host-side view of this VM's guest RAM.
+    pub fn host_memory(&self) -> Arc<dyn HostMemory> {
+        Arc::clone(&self.mem) as Arc<dyn HostMemory>
     }
 
     /// Publish the ACPI tables through the QEMU fw_cfg interface.
@@ -2461,6 +2509,10 @@ impl Unit for KvmCpu {
         Some(Arc::clone(&self.host.irq_sink) as Arc<dyn IrqSink>)
     }
 
+    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
+        Some(KvmCpu::host_memory(self))
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_hart()
     }
@@ -2546,5 +2598,25 @@ impl ExecutionBackend for KvmCpu {
 
     fn backend_name(&self) -> &'static str {
         "kvm"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_memory_host_view_round_trips() {
+        let memory = GuestMemory::new(4096).expect("guest memory");
+        assert_eq!(memory.base(), 0);
+        assert_eq!(memory.size(), 4096);
+        memory.write_bytes(0x20, &[1, 2, 3, 4]).expect("write");
+        let mut out = [0u8; 4];
+        memory.read_bytes(0x20, &mut out).expect("read");
+        assert_eq!(out, [1, 2, 3, 4]);
+        assert!(memory.read_bytes(4094, &mut out).is_err());
+        let (ptr, base, size) = memory.host_info();
+        assert!(!ptr.is_null());
+        assert_eq!((base, size), (0, 4096));
     }
 }

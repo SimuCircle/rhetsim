@@ -5,7 +5,7 @@ use crate::backend::timing::TimingModel;
 use crate::backend::transaction::TransactionEngine;
 use crate::dataflow::DataEndpoint;
 use crate::error::OmniResult;
-use crate::host::ConsoleIo;
+use crate::host::{ConsoleIo, HostMemory};
 use crate::irq::{IrqSink, IrqSourceDesc};
 use crate::mem::{MemSpace, MemTarget};
 use crate::security::SecurityWorld;
@@ -79,6 +79,8 @@ pub struct RealizeCtx<'a> {
     pub mem_bus: Option<Arc<crate::bus::mem_bus::MemBus>>,
     /// Boundary-owned DMA ports, when the platform hosts any.
     pub dma_ports: Option<Arc<dyn crate::dma_port::DmaPortLookup>>,
+    /// TranslationDomain boundary programming handles, when the platform hosts any.
+    pub translation_domains: Option<Arc<dyn crate::iommu::TranslationDomainLookup>>,
     /// 全局中断路由器引用
     pub irq_router: &'a mut crate::bus::irq_bus::IrqRouter,
     /// 全局 Unit 注册表引用
@@ -95,10 +97,28 @@ impl<'a> RealizeCtx<'a> {
             mem_space: None,
             mem_bus: self.mem_bus.clone(),
             dma_ports: self.dma_ports.clone(),
+            translation_domains: self.translation_domains.clone(),
             irq_router: self.irq_router,
             hart_id: self.hart_id,
             registry: self.registry,
         }
+    }
+
+    /// Boundary DMA port as a `GuestMem` view, when the platform hosts ports.
+    pub fn dma_guest_mem(
+        &self,
+        port: impl Into<String>,
+    ) -> Option<crate::dma_port::DmaPortGuestMem> {
+        self.dma_ports.as_ref().map(|lookup| {
+            crate::dma_port::DmaPortGuestMem::new(Arc::clone(lookup), port, SecurityWorld::Normal)
+        })
+    }
+
+    /// Programming handle for TranslationDomain boundary `id`.
+    pub fn translation_domain(&self, id: &str) -> Option<Arc<dyn crate::iommu::IommuProgram>> {
+        self.translation_domains
+            .as_ref()
+            .and_then(|lookup| lookup.translation_domain(id))
     }
 }
 
@@ -366,6 +386,10 @@ pub trait Unit: Send + Sync {
     }
     /// 以宿主控制台视图访问此 Unit
     fn console_io(&self) -> Option<Arc<dyn ConsoleIo>> {
+        None
+    }
+    /// Host-side view of guest memory owned by a machine-core unit.
+    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
         None
     }
     /// 以宿主执行门控视图访问此 Unit（F1.12 适配器子域）

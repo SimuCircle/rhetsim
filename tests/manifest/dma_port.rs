@@ -1,16 +1,17 @@
 //! A5.2 — boundary-owned DMA port integration tests.
 
 use rhetsim_component::{
-    ComponentCatalog, DmaDirection, DmaRequest, DmaStatus, DomainPath, ExecutionBinding,
+    ComponentCatalog, DmaDirection, DmaPortGuestMem, DmaRequest, DmaStatus, DomainPath,
+    ExecutionBinding,
 };
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_manifest::{
     BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
-    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, IommuPermsDesc,
+    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, Expander, IommuPermsDesc,
     MemTargetDesc, PcieFunctionDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc,
-    EXPANDED_SCHEMA_VERSION,
+    Validator, EXPANDED_SCHEMA_VERSION,
 };
 use rhetsim_realizer::Realizer;
 use std::sync::Arc;
@@ -344,4 +345,160 @@ fn pcie_function_reset_invalidates_the_shared_translation_stream() {
             == DmaStatus::Ok,
         "identity port is unaffected by the function reset"
     );
+}
+
+#[test]
+fn same_domain_root_root_port_targets_host_memory() {
+    let translation = BoundaryDesc {
+        id: "smpu0".to_string(),
+        kind: BoundaryKind::TranslationDomain,
+        owner: BoundaryOwner::Platform,
+        sync: BoundarySync::default(),
+        declarative: false,
+        sides: vec![side("root"), side("root")],
+        dma_ports: vec![DmaPortDesc {
+            id: "root.dma".to_string(),
+            requester_side: BoundarySideId::B,
+            target_side: BoundarySideId::A,
+            stream_id: 7,
+            target_bus: None,
+            translation: Some("smpu0".to_string()),
+            identity: false,
+        }],
+        translation: Some(TranslationDomainDesc {
+            streams: vec![StreamDesc {
+                id: 7,
+                domain: Some("root".to_string()),
+            }],
+            mappings: vec![TranslationMapDesc {
+                stream: 7,
+                iova_start: 0x1000,
+                iova_end: 0x2000,
+                pa_start: 0x0,
+                perms: IommuPermsDesc::Rw,
+            }],
+            default_domain: None,
+            ats: false,
+            pri: false,
+        }),
+        ..BoundaryDesc::default()
+    };
+    let manifest = ExpandedManifest {
+        slots: Vec::new(),
+        slot_templates: Vec::new(),
+        schema_version: EXPANDED_SCHEMA_VERSION,
+        name: "dma-host-memory".to_string(),
+        boot: Default::default(),
+        domains: vec![domain(
+            "root",
+            None,
+            vec![unit(
+                "dram0",
+                "rhetsim-mem-dram",
+                serde_json::json!({"size": 4096, "base": 0}),
+            )],
+            Vec::new(),
+        )],
+        boundaries: vec![translation],
+        power_grants: Vec::new(),
+        profile: None,
+    };
+    let report = Validator::new()
+        .validate_expanded(&manifest)
+        .expect("validate expanded");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(rhetsim_mem_dram::dram_class().expect("dram class"))
+        .expect("insert dram");
+    let platform = Realizer::with_catalog(Arc::new(catalog))
+        .realize_expanded(&manifest, std::path::Path::new("."))
+        .expect("realize platform");
+    let port = platform.dma_ports.get("root.dma").expect("root port");
+    assert!(port.has_target());
+    let memory = DmaPortGuestMem::new(
+        Arc::clone(&platform.dma_ports) as _,
+        "root.dma",
+        SecurityWorld::Normal,
+    );
+    use rhetsim_core::mem::GuestMem;
+    memory.write_guest(0x1010, &[1, 2, 3, 4]).expect("write");
+    let sram = platform.host_memory("dram0").expect("dram0 host memory");
+    let mut bytes = [0u8; 4];
+    sram.read_bytes(0x10, &mut bytes).expect("read backing");
+    assert_eq!(bytes, [1, 2, 3, 4]);
+    assert_eq!(
+        memory.read_guest(0x1010, 4).expect("read"),
+        vec![1, 2, 3, 4]
+    );
+}
+
+#[test]
+fn author_iommu_sugar_synthesizes_translation_domain_and_dma_ports() {
+    let text = r#"name = "iommu-sugar"
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+
+[[units]]
+id = "virtio-iommu0"
+kind = "rhetsim-io-virtio-iommu-pci"
+
+[units.config]
+host = "cpu0"
+
+[[units]]
+id = "virtio-rng0"
+kind = "rhetsim-io-virtio-rng-pci"
+
+[units.config]
+host = "cpu0"
+iommu = "virtio-iommu0"
+
+[[units]]
+id = "virtio-net0"
+kind = "rhetsim-io-virtio-net-pci"
+
+[units.config]
+host = "cpu0"
+backend = "null"
+iommu = "virtio-iommu0"
+"#;
+    let manifest = rhetsim_manifest::load_from_str(text).expect("parse author manifest");
+    let expanded = Expander::new()
+        .expand(&manifest)
+        .expect("expand author manifest");
+    let boundary = expanded
+        .boundaries
+        .iter()
+        .find(|boundary| boundary.id == "virtio-iommu0")
+        .expect("synthesized translation boundary");
+    assert_eq!(boundary.kind, BoundaryKind::TranslationDomain);
+    assert_eq!(boundary.sides[0].domain, "root");
+    assert_eq!(boundary.sides[1].domain, "root");
+    let ports: Vec<_> = boundary
+        .dma_ports
+        .iter()
+        .map(|port| port.id.as_str())
+        .collect();
+    assert_eq!(ports, vec!["virtio-rng0.dma", "virtio-net0.dma"]);
+    assert!(boundary
+        .dma_ports
+        .iter()
+        .all(|port| port.translation.as_deref() == Some("virtio-iommu0")));
+    let report = Validator::new()
+        .validate_expanded(&expanded)
+        .expect("validate expanded");
+    assert!(report.is_ok(), "{:?}", report.errors);
+
+    let mut missing = expanded.clone();
+    missing.boundaries.clear();
+    let report = Validator::new()
+        .validate_expanded(&missing)
+        .expect("validate missing boundaries");
+    assert!(report
+        .errors
+        .iter()
+        .any(|error| error.contains("TranslationDomain boundary 'virtio-iommu0'")));
 }

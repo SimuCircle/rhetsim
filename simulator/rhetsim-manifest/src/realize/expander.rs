@@ -3,9 +3,12 @@
 //! `expand` produces the v2 runtime-facing manifest. `expand_v1` preserves the
 //! old count-only behavior used by `--flatten` and by the author validator.
 
-use crate::expanded::{DomainDesc, ExpandedManifest, ExpandedUnit, SlotTemplateDesc};
+use crate::expanded::{
+    BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, DmaPortDesc, DomainDesc,
+    ExpandedManifest, ExpandedUnit, SlotTemplateDesc, TranslationDomainDesc,
+};
 use crate::manifest::{BusDesc, CountSpec, Manifest, UnitDesc};
-use rhetsim_component::ExecutionBinding;
+use rhetsim_component::{BoundaryKind, BoundarySideId, ExecutionBinding};
 use rhetsim_core::error::{OmniError, OmniResult};
 use std::collections::{BTreeMap, HashSet};
 
@@ -56,7 +59,7 @@ impl Expander {
             .map(|bus| rewrite_bus(bus, &aliases))
             .collect::<OmniResult<Vec<_>>>()?;
 
-        Ok(ExpandedManifest {
+        let mut expanded = ExpandedManifest {
             schema_version: crate::expanded::EXPANDED_SCHEMA_VERSION,
             name: manifest.name.clone(),
             boot: manifest.boot.clone(),
@@ -87,7 +90,9 @@ impl Expander {
                     config: template.config.clone(),
                 })
                 .collect(),
-        })
+        };
+        synthesize_iommu_boundaries(&mut expanded)?;
+        Ok(expanded)
     }
 
     /// Expand an author manifest and component-declared composites.
@@ -97,7 +102,9 @@ impl Expander {
         catalog: &rhetsim_component::ComponentCatalog,
     ) -> OmniResult<ExpandedManifest> {
         let expanded = self.expand(manifest)?;
-        crate::composite::expand_composites(&expanded, catalog)
+        let mut expanded = crate::composite::expand_composites(&expanded, catalog)?;
+        synthesize_iommu_boundaries(&mut expanded)?;
+        Ok(expanded)
     }
 
     /// Old v1 count-only expansion, kept for `--flatten` and author validation.
@@ -304,4 +311,147 @@ fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniRe
         }
     }
     Ok(bus)
+}
+
+/// Author sugar for `config.iommu`: synthesize the explicit TranslationDomain
+/// boundary and one DmaPort per requesting unit in the expanded manifest.
+pub(crate) fn synthesize_iommu_boundaries(manifest: &mut ExpandedManifest) -> OmniResult<()> {
+    // Locate every unit (and the domain that owns it) so references resolve
+    // across domains and the requester/target sides can be derived.
+    let mut locations: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for domain in &manifest.domains {
+        for (index, unit) in domain.units.iter().enumerate() {
+            locations.insert(unit.id.clone(), (domain.id.clone(), index));
+        }
+    }
+
+    // Group requesters by iommu unit id in declaration order.
+    let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for domain in &manifest.domains {
+        for unit in &domain.units {
+            let Some(iommu) = unit.config.get("iommu").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            if iommu.is_empty() {
+                continue;
+            }
+            let index = match groups.iter().position(|(id, _)| id == iommu) {
+                Some(index) => index,
+                None => {
+                    groups.push((iommu.to_string(), Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            groups[index].1.push((domain.id.clone(), unit.id.clone()));
+        }
+    }
+
+    for (iommu_id, requesters) in groups {
+        let Some((target_domain, _)) = locations.get(&iommu_id).cloned() else {
+            return Err(OmniError::InvalidConfig(format!(
+                "unit config `iommu = \"{iommu_id}\"` references an unknown iommu unit"
+            )));
+        };
+        let requester_domain = requesters
+            .first()
+            .map(|(domain, _)| domain.clone())
+            .unwrap_or_else(|| target_domain.clone());
+        if requesters
+            .iter()
+            .any(|(domain, _)| domain != &requester_domain)
+        {
+            return Err(OmniError::InvalidConfig(format!(
+                "iommu '{iommu_id}' has requesters in multiple domains; declare explicit boundaries"
+            )));
+        }
+        if let Some(existing) = manifest
+            .boundaries
+            .iter()
+            .find(|boundary| boundary.id == iommu_id)
+        {
+            if existing.kind != BoundaryKind::TranslationDomain {
+                return Err(OmniError::InvalidConfig(format!(
+                    "iommu '{iommu_id}': boundary id is already used by a {} boundary",
+                    existing.kind.name()
+                )));
+            }
+            continue;
+        }
+        let side = |domain: &str| BoundarySideDesc {
+            domain: domain.to_string(),
+            view: None,
+            bus: None,
+            window_base: 0,
+            window_size: 0,
+            irq: None,
+            irq_sink: None,
+        };
+        let dma_ports = requesters
+            .iter()
+            .enumerate()
+            .map(|(index, (_, unit_id))| DmaPortDesc {
+                id: format!("{unit_id}.dma"),
+                requester_side: BoundarySideId::B,
+                target_side: BoundarySideId::A,
+                stream_id: (index + 1) as u32,
+                target_bus: None,
+                translation: Some(iommu_id.clone()),
+                identity: false,
+            })
+            .collect();
+        manifest.boundaries.push(BoundaryDesc {
+            id: iommu_id.clone(),
+            kind: BoundaryKind::TranslationDomain,
+            owner: BoundaryOwner::Platform,
+            sync: BoundarySync::default(),
+            declarative: false,
+            sides: vec![side(&target_domain), side(&requester_domain)],
+            dma_ports,
+            translation: Some(TranslationDomainDesc::default()),
+            ..BoundaryDesc::default()
+        });
+    }
+
+    // A virtio-iommu unit may be declared without any device referencing it
+    // yet; keep its explicit TranslationDomain boundary available so the
+    // component always programs boundary-owned state.
+    let standalone: Vec<(String, String)> = manifest
+        .domains
+        .iter()
+        .flat_map(|domain| {
+            domain.units.iter().filter_map(move |unit| {
+                (unit.kind == "rhetsim-io-virtio-iommu-pci")
+                    .then(|| (domain.id.clone(), unit.id.clone()))
+            })
+        })
+        .collect();
+    for (domain, iommu_id) in standalone {
+        if manifest
+            .boundaries
+            .iter()
+            .any(|boundary| boundary.id == iommu_id)
+        {
+            continue;
+        }
+        let side = |domain: &str| BoundarySideDesc {
+            domain: domain.to_string(),
+            view: None,
+            bus: None,
+            window_base: 0,
+            window_size: 0,
+            irq: None,
+            irq_sink: None,
+        };
+        manifest.boundaries.push(BoundaryDesc {
+            id: iommu_id,
+            kind: BoundaryKind::TranslationDomain,
+            owner: BoundaryOwner::Platform,
+            sync: BoundarySync::default(),
+            declarative: false,
+            sides: vec![side(&domain), side(&domain)],
+            translation: Some(TranslationDomainDesc::default()),
+            ..BoundaryDesc::default()
+        });
+    }
+    Ok(())
 }

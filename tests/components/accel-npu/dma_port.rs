@@ -68,6 +68,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
         mem_bus: None,
         hart_id: None,
         dma_ports: Some(lookup),
+        translation_domains: None,
         irq_router: &mut irq_router,
         registry: &unit_registry,
     };

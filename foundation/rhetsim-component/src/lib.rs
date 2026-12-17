@@ -57,6 +57,7 @@ pub use power::{DomainPowerState, PowerAction, PowerGrant};
 pub use registry::{DomainPath, ScopedUnitRegistry};
 pub use regs::{Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome};
 pub use rhetsim_core::boot::BootProtocol;
+pub use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem, DmaPortLookup};
 pub use rhetsim_core::profile::{
     CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook, ProfileReportRequest,
 };
@@ -86,6 +87,7 @@ pub mod prelude {
     pub use crate::trace::{Trace, TraceEvent, TraceSink};
     pub use rhetsim_core::backend::timing::FidelityLevel;
     pub use rhetsim_core::diag::TraceCategory;
+    pub use rhetsim_core::dma_port::DmaPortGuestMem;
     pub use rhetsim_core::error::{OmniError, OmniResult};
     pub use rhetsim_core::host::ConsoleIo;
     pub use rhetsim_core::irq::{IrqSink, IrqSourceDesc};
