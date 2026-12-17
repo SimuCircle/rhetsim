@@ -99,8 +99,6 @@ impl ExecutionBackend for MockCpu {
     }
 }
 
-pub fn register() {}
-
 /// Component class metadata and factory for the mock CPU test fixture.
 pub fn mock_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-mock", ComponentCategory::Cpu)

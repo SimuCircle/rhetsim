@@ -603,6 +603,7 @@ dependencies = [
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",
+ "rhetsim-io-dma",
  "rhetsim-io-i2c-dw",
  "rhetsim-io-k230-media",
  "rhetsim-io-mailbox",
@@ -637,10 +638,6 @@ dependencies = [
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "rhetsim-cache"
-version = "0.1.0"
 
 [[package]]
 name = "rhetsim-cli"
@@ -943,6 +940,14 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
  "serde",
+]
+
+[[package]]
+name = "rhetsim-kpu-vm-run"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-accel-kpu",
+ "rhetsim-kit",
 ]
 
 [[package]]

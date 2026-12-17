@@ -42,5 +42,3 @@ pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
 }
 
 rhetsim_kit::register_component!(gicv3_class, GICV3_CLASS_REGISTRATION);
-
-pub fn register() {}

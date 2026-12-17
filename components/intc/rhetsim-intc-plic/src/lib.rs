@@ -599,8 +599,6 @@ impl IrqLineSource for PlicContextLine {
     }
 }
 
-pub fn register() {}
-
 /// Catalog-built PLIC unit holding a shared `Arc<Plic>`.
 ///
 /// The wrapper lets the Realizer own the unit while architecture boot code

@@ -1409,8 +1409,6 @@ mod tests {
 
     #[test]
     fn virtio_net_vfs_expose_virtio_config_and_route_mmio() {
-        rhetsim_virtio::register();
-        rhetsim_virtio_net::register();
         let mut host = PciHost::new();
         let bdf = host.next_bdf().expect("root port");
         let recorder = Arc::new(Recorder::default());

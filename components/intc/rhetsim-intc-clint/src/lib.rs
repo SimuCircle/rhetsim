@@ -534,8 +534,6 @@ fn deposit_bytes(old: u64, byte_off: usize, size: MemAccessSize, val: u64) -> u6
     (old & !mask) | ((val << shift) & mask)
 }
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

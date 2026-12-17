@@ -51,9 +51,6 @@ pub use user::UserBackend;
 mod timing;
 pub use timing::NetTiming;
 
-/// Link anchor for the registered virtio-net provider.
-pub fn register() {}
-
 /// Packet backend for the virtio-net device.
 pub trait NetBackend: Send {
     /// Send one Ethernet frame to the backend.

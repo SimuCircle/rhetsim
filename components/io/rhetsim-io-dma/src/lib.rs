@@ -8,8 +8,7 @@
 //!   0x18  STATUS    (u32, r)    — bit 0: done, bit 1: error
 //!   0x1C  IRQ_EN    (u32, r/w)  — bit 0: raise IRQ on completion
 
-pub fn register() {}
-
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::backend::transaction::{
     transaction_error, Completion, CompletionQueue, Request, RequestOp, TransactionEngine,
     TransactionId,
@@ -19,7 +18,10 @@ use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::memory_model::FenceKind;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
+};
 use std::sync::{Arc, RwLock};
 
 const REG_SIZE: u64 = 0x20;
@@ -35,7 +37,7 @@ struct DmaState {
 pub struct DmaEngine {
     id: UnitId,
     base: u64,
-    bus: Arc<MemBus>,
+    bus: RwLock<Option<Arc<MemBus>>>,
     state: RwLock<DmaState>,
     irq_line: Option<IrqLine>,
     queue: CompletionQueue,
@@ -43,10 +45,18 @@ pub struct DmaEngine {
 
 impl DmaEngine {
     pub fn new(id: &str, base: u64, bus: Arc<MemBus>) -> Self {
+        Self::with_bus(id, base, Some(bus))
+    }
+
+    fn unbound(id: &str, base: u64) -> Self {
+        Self::with_bus(id, base, None)
+    }
+
+    fn with_bus(id: &str, base: u64, bus: Option<Arc<MemBus>>) -> Self {
         Self {
             id: UnitId::new(id),
             base,
-            bus,
+            bus: RwLock::new(bus),
             state: RwLock::new(DmaState {
                 src_addr: 0,
                 dst_addr: 0,
@@ -57,6 +67,11 @@ impl DmaEngine {
             irq_line: None,
             queue: CompletionQueue::new(),
         }
+    }
+
+    /// Attach the initiating memory bus after construction.
+    pub fn set_bus(&self, bus: Arc<MemBus>) {
+        *self.bus.write().expect("dma bus lock poisoned") = Some(bus);
     }
 
     pub fn attach_irq(&mut self, line: IrqLine) {
@@ -92,15 +107,21 @@ impl DmaEngine {
         dst: u64,
         len: u64,
     ) -> OmniResult<Completion> {
+        let bus = self
+            .bus
+            .read()
+            .expect("dma bus lock poisoned")
+            .clone()
+            .ok_or(OmniError::NotSupported("dma bus not attached"))?;
         let mut error = None;
         let full_words = len / 8;
         let tail = len % 8;
 
         for i in 0..full_words {
             let off = i * 8;
-            match self.bus.read(src + off, MemAccessSize::U64, 0) {
+            match bus.read(src + off, MemAccessSize::U64, 0) {
                 Ok(val) => {
-                    if let Err(err) = self.bus.write(dst + off, MemAccessSize::U64, val, 0) {
+                    if let Err(err) = bus.write(dst + off, MemAccessSize::U64, val, 0) {
                         error = Some(transaction_error(&err));
                         break;
                     }
@@ -115,12 +136,9 @@ impl DmaEngine {
         if error.is_none() {
             let base_off = full_words * 8;
             for i in 0..tail {
-                match self.bus.read(src + base_off + i, MemAccessSize::U8, 0) {
+                match bus.read(src + base_off + i, MemAccessSize::U8, 0) {
                     Ok(val) => {
-                        if let Err(err) =
-                            self.bus
-                                .write(dst + base_off + i, MemAccessSize::U8, val, 0)
-                        {
+                        if let Err(err) = bus.write(dst + base_off + i, MemAccessSize::U8, val, 0) {
                             error = Some(transaction_error(&err));
                             break;
                         }
@@ -141,7 +159,7 @@ impl DmaEngine {
 
         // The DMA writes must be visible to the IRQ handler before the line is
         // raised; this is the contract point for weakly ordered targets.
-        self.bus.fence(FenceKind::Full);
+        bus.fence(FenceKind::Full);
         if irq_en & 1 != 0 {
             if let Some(ref line) = self.irq_line {
                 let _ = line.raise();
@@ -182,7 +200,7 @@ impl Unit for DmaEngine {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "dma-engine"
+        "rhetsim-io-dma"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL
@@ -194,6 +212,15 @@ impl Unit for DmaEngine {
 
     fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
         Some(self)
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read().expect("dma bus lock poisoned").is_none() {
+            if let Some(bus) = ctx.mem_bus.clone() {
+                self.set_bus(bus);
+            }
+        }
+        Ok(())
     }
 
     fn reset(&mut self) -> OmniResult<()> {
@@ -254,6 +281,32 @@ impl MemTarget for DmaEngine {
         Ok(())
     }
 }
+
+/// Component class metadata and factory for the DMA engine.
+pub fn dma_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-dma", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL)
+        .roles(&[ComponentRole::MmioDevice])
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
+            .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let dma = DmaEngine::unbound(ctx.id.as_str(), base);
+            if let Some(bus) = ctx.mem_bus.clone() {
+                dma.set_bus(bus);
+            }
+            Ok(Box::new(dma))
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(dma_class, DMA_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

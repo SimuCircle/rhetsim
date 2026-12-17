@@ -511,8 +511,6 @@ impl MemTarget for Uart {
     }
 }
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,8 +10,6 @@
 //! ECAM address decoding:
 //!   addr = ecam_base + (bus << 20 | device << 15 | function << 12 | offset)
 
-pub fn register() {}
-
 pub mod class;
 pub use class::{
     pci_host_class, PciHostConfig, PciHostUnit, DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE,

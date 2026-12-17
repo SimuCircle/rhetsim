@@ -16,6 +16,7 @@ pub use rhetsim_cpu_x86;
 pub use rhetsim_intc_clint;
 pub use rhetsim_intc_gicv3;
 pub use rhetsim_intc_plic;
+pub use rhetsim_io_dma;
 pub use rhetsim_io_i2c_dw;
 pub use rhetsim_io_k230_media;
 pub use rhetsim_io_mailbox;
@@ -47,11 +48,12 @@ use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::class::ComponentError;
 
 /// Build the catalog from all linked component registrations.
+///
+/// The `pub use` anchors above link each component crate into this binary so
+/// its `linkme` `register_component!`/`register_model_provider!` entries
+/// survive section garbage collection; no per-crate `register()` function is
+/// required.
 pub fn builtin_catalog() -> Result<ComponentCatalog, ComponentError> {
-    // Anchor the linkme provider registrations (transport and net backends)
-    // so they survive linker section garbage collection.
-    let _ = rhetsim_virtio::register as fn();
-    let _ = rhetsim_virtio_net::register as fn();
     ComponentCatalog::builtin()
 }
 
@@ -80,6 +82,18 @@ mod tests {
                 "missing DPU child class {kind}"
             );
         }
+    }
+
+    #[test]
+    fn io_dma_class_is_registered() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        let class = catalog.get("rhetsim-io-dma").expect("DMA engine class");
+        assert!(class
+            .caps
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+        assert!(class
+            .caps
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::TRANSACTIONAL));
     }
 
     #[test]

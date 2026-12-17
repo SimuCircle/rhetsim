@@ -14,8 +14,6 @@ pub use sysctl::K230Sysctl;
 
 use rhetsim_kit::rhetsim_core::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-pub fn register() {}
-
 /// Component class metadata and factory for the K230 GPIO bank.
 pub fn gpio_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-gpio-k230", ComponentCategory::Io)

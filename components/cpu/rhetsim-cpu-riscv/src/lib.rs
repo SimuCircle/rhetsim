@@ -25,8 +25,6 @@ pub use mttcg::RiscvMttcgHart;
 pub use profile::{CpuProfile, IsaExtensions, RiscvCpuType};
 pub use smp::AtomicMonitor;
 
-pub fn register() {}
-
 /// Component class metadata and factory for the RISC-V CPU.
 pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)

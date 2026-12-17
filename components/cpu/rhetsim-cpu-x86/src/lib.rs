@@ -89,8 +89,6 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 
 rhetsim_kit::register_component!(x86_class, X86_CLASS_REGISTRATION);
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

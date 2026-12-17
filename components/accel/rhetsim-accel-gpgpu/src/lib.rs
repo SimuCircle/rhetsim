@@ -194,8 +194,6 @@ impl ExecutionBackend for Gpgpu {
     }
 }
 
-pub fn register() {}
-
 rhetsim_kit::register_component!(class::gpgpu_class, GPGPU_CLASS_REGISTRATION);
 
 #[cfg(test)]

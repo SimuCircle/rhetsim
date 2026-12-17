@@ -506,8 +506,6 @@ impl MemTarget for Dram {
     }
 }
 
-pub fn register() {}
-
 /// Transaction adapter that attaches analytical DRAM timing to a memory target.
 ///
 /// Functional data still moves through the target's fast path; the completion

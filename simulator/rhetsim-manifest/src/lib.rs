@@ -1,10 +1,10 @@
 mod data;
+mod pipeline;
 mod plans;
-mod realize;
 
 pub use data::{expanded, layers, manifest, profile, view};
+pub use pipeline::{composite, expander, loader, validator};
 pub use plans::{boot_plan, dtb};
-pub use realize::{composite, expander, loader, validator};
 
 pub use boot_plan::{
     domain_dram, plan_boot_assets, shared_device_group_cpus, BootAssetPlan, BootDescSource,

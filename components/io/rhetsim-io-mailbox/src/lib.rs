@@ -309,8 +309,6 @@ impl MemTarget for Mailbox {
     }
 }
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

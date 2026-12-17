@@ -20,8 +20,6 @@ pub use vse::{K230Vse, K230VseUnit};
 use rhetsim_kit::rhetsim_core::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::Arc;
-pub fn register() {}
-
 /// Component class metadata and factory for the K230 CSI block.
 pub fn csi_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-k230-csi", ComponentCategory::Io)

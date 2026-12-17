@@ -592,8 +592,6 @@ fn update_irq(state: &mut State, irq_line: &Mutex<Option<IrqLine>>) {
     }
 }
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

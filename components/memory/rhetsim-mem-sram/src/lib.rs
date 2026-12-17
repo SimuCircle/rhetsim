@@ -155,8 +155,6 @@ impl MemTarget for Sram {
     }
 }
 
-pub fn register() {}
-
 /// Component configuration for SRAM.
 impl HostMemory for Sram {
     fn base(&self) -> u64 {

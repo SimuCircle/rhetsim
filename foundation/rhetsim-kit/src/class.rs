@@ -421,8 +421,6 @@ impl ModelDesc {
 pub enum ComponentSource {
     /// Linked through `register_component!`.
     Builtin,
-    /// Synthesized from the legacy component registry.
-    Legacy,
     /// Inserted by a conformance harness or an external author.
     External,
 }

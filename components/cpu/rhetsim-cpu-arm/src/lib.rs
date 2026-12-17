@@ -14,8 +14,6 @@ pub use config::ArmCpuConfig;
 pub use cpu::ArmCpu;
 pub use frontend::decode;
 
-pub fn register() {}
-
 /// Component class metadata and factory for the AArch64 CPU.
 pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-arm", ComponentCategory::Cpu)

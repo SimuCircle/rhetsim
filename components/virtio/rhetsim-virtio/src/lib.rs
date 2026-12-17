@@ -7,8 +7,6 @@
 //! engine they share. Device backends live in backend components that depend
 //! only on the API crate; host machine cores implement [`VirtioPciHost`].
 
-pub fn register() {}
-
 pub mod host;
 pub mod iommu;
 pub mod mmio;

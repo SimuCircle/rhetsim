@@ -40,7 +40,6 @@ members = [
     "components/intc/rhetsim-intc-gicv3",
     "components/intc/rhetsim-intc-plic",
     "components/intc/rhetsim-intc-clint",
-    "components/cache/rhetsim-cache",
     "components/memory/rhetsim-mem-dram",
     "components/memory/rhetsim-mem-sram",
     "components/memory/rhetsim-mem-gddr",
@@ -70,6 +69,7 @@ members = [
     "entry/rhetsim-cli",
     "tests",
     "tools/rhetsim-dbg",
+    "tools/rhetsim-kpu-vm-run",
     "tools/rhetsim-test",
 ]
 

@@ -437,8 +437,6 @@ fn dpu_child_inner_virtio_bridge_builds_when_bundle_is_provided() {
         eprintln!("SKIP: {} is not an inner OS bundle", bundle.display());
         return;
     }
-    rhetsim_virtio::register();
-    rhetsim_virtio_net::register();
     let dir = std::env::temp_dir().join(format!("rhetsim-dpu-inner-virtio-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let log = dir.join("inner-uart.log");

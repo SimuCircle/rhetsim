@@ -1,4 +1,5 @@
-//! Cache 统一模型 — L1 / L2 / L3 由参数区分
+//! Archived cache placeholder — not a ComponentClass and not in the workspace.
+//! Former P0 cache shape document; see README.md in this directory.
 //!
 //! P0 阶段：功能仿真透明（访问直接穿透到 DRAM）
 //! P1 阶段：LooseTiming，通过 capacity/latency/associativity 参数区分层级
@@ -58,5 +59,3 @@ impl Cache {
         Self { params }
     }
 }
-
-pub fn register() {}

@@ -170,8 +170,6 @@ impl MemTarget for Gddr {
     }
 }
 
-pub fn register() {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
