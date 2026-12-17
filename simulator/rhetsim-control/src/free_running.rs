@@ -285,10 +285,18 @@ pub(crate) fn build_domain_scopes(
             Some(boot) if !boot.is_empty() => {
                 let view = rhetsim_manifest::DomainView::at(&expanded, &plan.path)
                     .map_err(|error| error.to_string())?;
-                let (dram_base, _) = rhetsim_manifest::domain_dram(&view);
+                let (dram_base, _) = rhetsim_manifest::domain_dram(&view, catalog);
                 Some(
-                    prepare_boot_context(&expanded, &plan.path, boot, manifest_dir, dram_base, &[])
-                        .map_err(|error| error.to_string())?,
+                    prepare_boot_context(
+                        &expanded,
+                        &plan.path,
+                        boot,
+                        manifest_dir,
+                        dram_base,
+                        &[],
+                        catalog,
+                    )
+                    .map_err(|error| error.to_string())?,
                 )
             }
             _ => None,

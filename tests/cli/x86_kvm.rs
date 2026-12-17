@@ -922,6 +922,9 @@ harts = 1
     let mut expanded = rhetsim_manifest::Expander::new()
         .expand(&author)
         .expect("expand author manifest");
+    // Entry policy injects the default x86 device set for author manifests;
+    // expanded manifests are authoritative, so apply it explicitly here.
+    rhetsim_control::ensure_x86_machine_units(&mut expanded);
     expanded.domains[0]
         .units
         .retain(|unit| unit.kind != "rhetsim-x86-com1");

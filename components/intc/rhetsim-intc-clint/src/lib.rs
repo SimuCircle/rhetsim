@@ -11,6 +11,7 @@
 //! K230 vendors use from S-mode (the RT-Smart BSP programs stimecmp directly
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
+use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
 use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
@@ -819,6 +820,7 @@ impl HartIrqProvider for ClintProvider {
 pub fn clint_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-clint", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_boot_role(BootRole::Clint))
         .caps(UnitCaps::ADDRESSABLE)
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {

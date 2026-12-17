@@ -1120,17 +1120,21 @@ fn apply_fidelity_for(document: &mut ManifestDocument, pairs: &[(String, Fidelit
     }
 }
 
-fn apply_kind_model_override(
+fn apply_model_family_override(
     document: &mut ManifestDocument,
-    kind: &str,
+    family: &str,
     model: &str,
+    catalog: &rhetsim_kit::ComponentCatalog,
     warnings: &mut Vec<String>,
 ) {
     let mut apply = |id: &str,
                      unit_kind: &str,
                      config: &mut serde_json::Value,
                      fidelity: &mut Option<FidelityRequest>| {
-        if unit_kind != kind {
+        let declared = catalog
+            .get(unit_kind)
+            .is_some_and(|class| class.behavior.model_family == Some(family));
+        if !declared {
             return;
         }
         if !config.is_object() {
@@ -1182,9 +1186,14 @@ fn expand_document(
     document: &ManifestDocument,
 ) -> Result<rhetsim_manifest::ExpandedManifest, String> {
     let catalog = catalog()?;
-    document
+    let mut expanded = document
         .to_expanded_with_catalog(&catalog)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // Entry-level platform data: x86 machine-core manifests receive the
+    // default device set (control owns the table, entry applies it on every
+    // expansion path for uniform inspect/boot output).
+    rhetsim_control::ensure_x86_machine_units(&mut expanded);
+    Ok(expanded)
 }
 
 fn report_checker(checker: Option<&Arc<MemChecker>>) {

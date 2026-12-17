@@ -19,6 +19,7 @@ use rhetsim_core::error::OmniResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
 use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
+use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config};
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::class::ComponentFactory;
 use rhetsim_kit::registry::DomainPath;
@@ -162,7 +163,7 @@ impl Validator {
             .map(|unit| unit.id.as_str())
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
-        self.check_addresses(manifest, &mut report);
+        self.check_addresses(manifest, &mut report, None);
         for unit in manifest.units.iter().chain(manifest.templates.iter()) {
             check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
         }
@@ -187,6 +188,17 @@ impl Validator {
     /// Validate an expanded v2 manifest: domain tree, per-domain namespaces,
     /// local references and cross-domain isolation.
     pub fn validate_expanded(&self, manifest: &ExpandedManifest) -> OmniResult<ValidationReport> {
+        self.validate_expanded_impl(manifest, None)
+    }
+
+    /// Expanded validation with catalog-derived behavior metadata available
+    /// for capacity resolution (memory classes declare their `size` key
+    /// contract via class metadata).
+    fn validate_expanded_impl(
+        &self,
+        manifest: &ExpandedManifest,
+        catalog: Option<&ComponentCatalog>,
+    ) -> OmniResult<ValidationReport> {
         let mut report = ValidationReport::default();
         if manifest.schema_version != EXPANDED_SCHEMA_VERSION {
             report.errors.push(format!(
@@ -324,10 +336,11 @@ impl Validator {
                 path,
                 &plan.domain.buses,
                 &mut report,
+                catalog,
             );
         }
 
-        self.check_boundaries(manifest, &plans, &mut report);
+        self.check_boundaries(manifest, &plans, &mut report, catalog);
         Self::check_iommu_bindings(manifest, &plans, &mut report);
         self.check_power_grants(manifest, &plans, &mut report);
         self.check_boot_sequence(manifest, &plans, &mut report);
@@ -375,7 +388,7 @@ impl Validator {
         manifest: &ExpandedManifest,
         catalog: &ComponentCatalog,
     ) -> OmniResult<ValidationReport> {
-        let mut report = self.validate_expanded(manifest)?;
+        let mut report = self.validate_expanded_impl(manifest, Some(catalog))?;
         if !report.is_ok() {
             return Ok(report);
         }
@@ -689,20 +702,23 @@ fn cross_domain_match<'a>(
         .map(|(path, _)| path)
 }
 
-fn expanded_unit_size(unit: &ExpandedUnit) -> Option<u64> {
-    match unit.kind.as_str() {
-        "rhetsim-mem-dram" | "rhetsim-mem-sram" | "rhetsim-mem-gddr" => {
-            if let Some(size) = unit.config.get("size").and_then(|value| value.as_u64()) {
-                Some(size)
-            } else {
-                unit.config
-                    .get("size_mb")
-                    .and_then(|value| value.as_u64())
-                    .and_then(|mb| mb.checked_mul(1024 * 1024))
-            }
-        }
-        _ => None,
+/// Capacity in bytes for a unit whose class declares memory behavior.
+///
+/// Resolution order: class metadata from the catalog (authoritative), then the
+/// built-in reference-component defaults (catalog-less validation paths).
+fn memory_unit_size(
+    kind: &str,
+    config: &serde_json::Value,
+    catalog: Option<&ComponentCatalog>,
+) -> Option<u64> {
+    if !memory_behavior_of(catalog, kind) {
+        return None;
     }
+    memory_size_from_config(config)
+}
+
+fn expanded_unit_size(unit: &ExpandedUnit, catalog: Option<&ComponentCatalog>) -> Option<u64> {
+    memory_unit_size(&unit.kind, &unit.config, catalog)
 }
 
 fn check_signal_ref(
@@ -772,20 +788,8 @@ fn collect_unit_ids(units: &[UnitDesc], prefix: &str, ids: &mut HashSet<String>)
     }
 }
 
-fn unit_size(unit: &UnitDesc) -> Option<u64> {
-    match unit.kind.as_str() {
-        "rhetsim-mem-dram" | "rhetsim-mem-sram" | "rhetsim-mem-gddr" => {
-            if let Some(size) = unit.config.get("size").and_then(|value| value.as_u64()) {
-                Some(size)
-            } else {
-                unit.config
-                    .get("size_mb")
-                    .and_then(|value| value.as_u64())
-                    .and_then(|mb| mb.checked_mul(1024 * 1024))
-            }
-        }
-        _ => None,
-    }
+fn unit_size(unit: &UnitDesc, catalog: Option<&ComponentCatalog>) -> Option<u64> {
+    memory_unit_size(&unit.kind, &unit.config, catalog)
 }
 
 /// The profile a CPU unit resolves to: explicit architecture selector,

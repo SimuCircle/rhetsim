@@ -433,7 +433,7 @@ pub(super) fn attach_boot(
         .filter(|unit| unit.lock_or_recover().needs_host_poll())
         .collect();
 
-    let root_dram_base = rhetsim_manifest::boot_plan::domain_dram(&root_view).0;
+    let root_dram_base = rhetsim_manifest::boot_plan::domain_dram(&root_view, &prep.catalog).0;
     let root_dram_host = root_domain
         .host_memory
         .values()
@@ -729,7 +729,7 @@ pub(super) fn attach_boot(
         };
         let child_view = DomainView::at(expanded, child_path).map_err(|error| error.to_string())?;
         let (child_dram_base, child_dram_size) =
-            rhetsim_manifest::boot_plan::domain_dram(&child_view);
+            rhetsim_manifest::boot_plan::domain_dram(&child_view, &prep.catalog);
         let child_dram_host = if is_shared {
             Arc::clone(&root_dram_host)
         } else {

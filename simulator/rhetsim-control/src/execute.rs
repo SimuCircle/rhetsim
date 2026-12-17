@@ -241,7 +241,23 @@ pub fn build_platform(
     }
 
     let mut platform = match document {
-        ManifestDocument::Author(manifest) => realizer.realize_with_dir(manifest, manifest_dir),
+        ManifestDocument::Author(manifest) => {
+            // Control-layer platform data: author manifests for an x86
+            // machine core get the default x86 device set before realization
+            // (the generic expander no longer injects machine defaults).
+            let validator = rhetsim_manifest::Validator::new();
+            let report = validator
+                .validate(manifest)
+                .map_err(|error| error.to_string())?;
+            if !report.is_ok() {
+                return Err(report.errors.join("; "));
+            }
+            let mut expanded = rhetsim_manifest::Expander::new()
+                .expand(manifest)
+                .map_err(|error| error.to_string())?;
+            crate::manifest_overrides::ensure_x86_machine_units(&mut expanded);
+            realizer.realize_expanded_author(&expanded, manifest_dir, manifest)
+        }
         ManifestDocument::Expanded(expanded) => realizer.realize_expanded(expanded, manifest_dir),
     }
     .map_err(|error| error.to_string())?;

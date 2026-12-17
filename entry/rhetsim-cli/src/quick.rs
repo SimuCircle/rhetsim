@@ -313,10 +313,15 @@ fn manifest_cpu_count(manifest: &Manifest) -> usize {
 }
 
 fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {
+    // Quick-mode manifests come from the reference layered machine data, so
+    // the catalog-less reference behavior table resolves the DRAM role.
     let drams: std::collections::HashSet<&str> = manifest
         .units
         .iter()
-        .filter(|unit| unit.kind == "rhetsim-mem-dram")
+        .filter(|unit| {
+            rhetsim_kit::behavior::boot_role_of(None, &unit.kind)
+                == Some(rhetsim_kit::BootRole::Dram)
+        })
         .map(|unit| unit.id.as_str())
         .collect();
     let mut total = 0u64;

@@ -128,8 +128,12 @@ pub(crate) fn boot_plan<'a>(
     }
     validate_root(&root, detected_arch)?;
 
-    let boot_assets = rhetsim_manifest::plan_boot_assets(expanded, manifest_dir)
-        .map_err(|error| format!("invalid boot assets: {error}"))?;
+    let boot_assets = rhetsim_manifest::plan_boot_assets(
+        expanded,
+        manifest_dir,
+        &catalog().map_err(|error| format!("component catalog: {error}"))?,
+    )
+    .map_err(|error| format!("invalid boot assets: {error}"))?;
 
     let child_plans: Vec<&rhetsim_manifest::DomainPlan<'_>> =
         plans.iter().filter(|plan| !plan.path.is_root()).collect();

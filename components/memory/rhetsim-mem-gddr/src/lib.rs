@@ -1,6 +1,7 @@
 //! GDDR memory component — Vec<u8> backed, implements Unit + MemTarget.
 //! Adds channel count and bandwidth parameters for future timing simulation.
 
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::sync::RwLockExt;
@@ -242,6 +243,7 @@ mod tests {
 pub fn gddr_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-mem-gddr", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .caps(UnitCaps::ADDRESSABLE)
         .roles(&[ComponentRole::Memory])
         .memory_factory(|ctx| {

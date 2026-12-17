@@ -1,5 +1,6 @@
 //! Component class metadata and factories.
 
+use crate::behavior::ComponentBehavior;
 use crate::config::{validate_config_impl, ComponentConfig};
 use crate::context::ComponentBuildCtx;
 use crate::execution::{ExecutionBinding, ResolvedExecution};
@@ -455,6 +456,8 @@ pub struct ComponentDescriptor {
     pub schema: Option<serde_json::Value>,
     /// Optional MMIO register map.
     pub registers: Option<RegisterMap>,
+    /// Declarative behavior metadata for generic simulator selection.
+    pub behavior: ComponentBehavior,
 }
 
 /// A memory component's build result.
@@ -607,6 +610,8 @@ pub struct ComponentClass {
     pub boots_linux: Option<fn(&BootContext) -> bool>,
     /// Composite child-domain and port declaration, if any.
     pub composite: Option<CompositeClassDesc>,
+    /// Declarative behavior metadata for generic simulator selection.
+    pub behavior: ComponentBehavior,
 }
 
 impl ComponentClass {
@@ -632,6 +637,7 @@ impl ComponentClass {
             factory: None,
             boots_linux: None,
             composite: None,
+            behavior: ComponentBehavior::new(),
         }
     }
 
@@ -726,6 +732,7 @@ impl ComponentClass {
             config_type: self.config_type,
             schema: self.schema_json.clone(),
             registers: self.registers.clone(),
+            behavior: self.behavior,
         }
     }
 }
@@ -839,6 +846,7 @@ pub struct ComponentClassBuilder {
     factory: Option<ComponentFactory>,
     boots_linux: Option<fn(&BootContext) -> bool>,
     composite: Option<CompositeClassDesc>,
+    behavior: ComponentBehavior,
 }
 
 impl ComponentClassBuilder {
@@ -974,6 +982,12 @@ impl ComponentClassBuilder {
             child_domain_factory: Some(Arc::new(factory)),
             ports,
         });
+        self
+    }
+
+    /// Declare behavior metadata for generic simulator selection.
+    pub fn behavior(mut self, behavior: ComponentBehavior) -> Self {
+        self.behavior = behavior;
         self
     }
 
@@ -1115,6 +1129,7 @@ impl ComponentClassBuilder {
             factory,
             boots_linux: self.boots_linux,
             composite: self.composite,
+            behavior: self.behavior,
         };
         // A1 gate: every class entering a registry must satisfy the model
         // evidence contract, not just the structural coverage checks above.

@@ -30,7 +30,7 @@ pub use execute::{
     SchedulerRuntime,
 };
 pub use free_running::{free_running_platform, FreeRunningPlatformGroup};
-pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
+pub use manifest_overrides::{apply_boot_overrides, ensure_x86_machine_units, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,

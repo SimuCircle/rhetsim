@@ -58,6 +58,7 @@ struct OutputBuffers {
 /// Entry-owned boot configuration parsed once per run.
 pub(crate) struct PreparedBoot {
     pub(crate) expanded: Arc<ExpandedManifest>,
+    pub(crate) catalog: Arc<rhetsim_kit::ComponentCatalog>,
     pub(crate) manifest_dir: PathBuf,
     pub(crate) interactive: bool,
     pub(crate) session_mode: bool,
@@ -177,7 +178,8 @@ impl RunPreparation {
             let mut expanded =
                 crate::expand_document(&document).map_err(crate::cli::CliError::runtime)?;
             let overrides = crate::boot_overrides_from_args(parsed)?;
-            rhetsim_control::apply_boot_overrides(&mut expanded, &overrides)
+            let catalog = crate::catalog().map_err(crate::cli::CliError::runtime)?;
+            rhetsim_control::apply_boot_overrides(&mut expanded, &overrides, &catalog)
                 .map_err(crate::cli::CliError::usage)?;
             let expanded = Arc::new(expanded);
             let plan = boot_plan(&expanded, manifest_dir).map_err(crate::cli::CliError::runtime)?;

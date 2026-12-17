@@ -168,7 +168,10 @@ count = 2
 }
 
 #[test]
-fn x86_author_manifest_synthesizes_explicit_machine_device_units() {
+fn x86_author_manifest_does_not_synthesize_machine_device_units() {
+    // The generic expander no longer injects a default x86 device set: the
+    // x86 machine units are declared by the reference layered machine data
+    // (rhetsim-control providers), not by a manifest-level author sugar.
     let manifest = load_from_str(
         r#"
 name = "x86-sugar"
@@ -180,31 +183,8 @@ kind = "rhetsim-cpu-x86"
     .expect("manifest");
     let expanded = Expander::new().expand(&manifest).expect("expand");
     let root = &expanded.domains[0];
-    for (id, kind) in [
-        ("kvm-service0", "rhetsim-x86-kvm-service"),
-        ("pci0", "rhetsim-bus-pci"),
-        ("pm-timer0", "rhetsim-x86-pm-timer"),
-        ("smi0", "rhetsim-x86-smi"),
-        ("s5", "rhetsim-x86-s5"),
-        ("com1", "rhetsim-x86-com1"),
-        ("cmos0", "rhetsim-x86-cmos"),
-        ("reset0", "rhetsim-x86-reset"),
-        ("fw-cfg0", "rhetsim-x86-fw-cfg"),
-    ] {
-        let unit = root
-            .units
-            .iter()
-            .find(|unit| unit.id == id)
-            .unwrap_or_else(|| panic!("missing synthesized unit {id}"));
-        assert_eq!(unit.kind, kind);
-        assert_eq!(unit.config["host"], "cpu0");
-    }
-    let pci = root.units.iter().find(|unit| unit.id == "pci0").unwrap();
-    assert_eq!(pci.config["ecam_base"], 0xE000_0000u64);
-    assert_eq!(pci.config["ecam_size"], 0x0100_0000u64);
-    let com1 = root.units.iter().find(|unit| unit.id == "com1").unwrap();
-    assert_eq!(com1.config["base"], 0x3F8u64);
-    assert_eq!(com1.config["irq"], 4u64);
+    assert_eq!(root.units.len(), 1);
+    assert_eq!(root.units[0].id, "cpu0");
 }
 
 #[test]
@@ -243,7 +223,7 @@ irq = 3
     assert!(root
         .units
         .iter()
-        .any(|unit| unit.id == "pci0" && unit.kind == "rhetsim-bus-pci"));
+        .all(|unit| unit.id != "pci0" && unit.kind != "rhetsim-bus-pci"));
 }
 
 #[test]

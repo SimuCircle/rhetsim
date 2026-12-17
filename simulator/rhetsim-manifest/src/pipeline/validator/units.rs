@@ -9,6 +9,7 @@ impl Validator {
         path: &DomainPath,
         buses: &[BusDesc],
         report: &mut ValidationReport,
+        catalog: Option<&ComponentCatalog>,
     ) {
         let units: HashMap<&str, &ExpandedUnit> =
             units.iter().map(|unit| (unit.id.as_str(), unit)).collect();
@@ -30,7 +31,7 @@ impl Validator {
                 let size = target.size.or_else(|| {
                     units
                         .get(target.unit.as_str())
-                        .and_then(|unit| expanded_unit_size(unit))
+                        .and_then(|unit| expanded_unit_size(unit, catalog))
                 });
                 let Some(size) = size else {
                     report.warnings.push(format!(
@@ -306,7 +307,12 @@ impl Validator {
         }
     }
 
-    pub(super) fn check_addresses(&self, manifest: &Manifest, report: &mut ValidationReport) {
+    pub(super) fn check_addresses(
+        &self,
+        manifest: &Manifest,
+        report: &mut ValidationReport,
+        catalog: Option<&ComponentCatalog>,
+    ) {
         let units: HashMap<&str, &UnitDesc> = manifest
             .units
             .iter()
@@ -332,7 +338,7 @@ impl Validator {
                 let size = target.size.or_else(|| {
                     units
                         .get(target.unit.as_str())
-                        .and_then(|unit| unit_size(unit))
+                        .and_then(|unit| unit_size(unit, catalog))
                 });
                 let Some(size) = size else {
                     report.warnings.push(format!(

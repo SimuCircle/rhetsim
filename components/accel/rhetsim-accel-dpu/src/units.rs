@@ -14,6 +14,7 @@ use crate::regs::{
     INNER_DOORBELL_LEGACY_ACK, INNER_DOORBELL_QUEUE_ACK, INNER_DOORBELL_RING_MSI,
     PLIC_LEGACY_SOURCE, PLIC_QUEUE_SOURCE,
 };
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
@@ -358,6 +359,7 @@ fn register_bridge_unit(
 ) -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(kind, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_auxiliary())
         .config::<crate::component::DpuSocConfig>()
         .unit_factory(build)
         .build()

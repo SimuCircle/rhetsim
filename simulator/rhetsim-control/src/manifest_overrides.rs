@@ -5,6 +5,8 @@
 //! stays a flag parser and providers/manifest remain the single execution
 //! source.
 
+use rhetsim_kit::behavior::boot_role_of;
+use rhetsim_kit::BootRole;
 use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
 use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
 
@@ -66,9 +68,114 @@ const PCI_MMIO_SIZE: u64 = 0x4000_0000;
 const PCI_INTX_IRQ_BASE: u32 = 32;
 const PCI_INTX_LINES_PER_PORT: u32 = 4;
 
+/// Entry policy for x86 machine-core domains: materialize the default x86
+/// machine device units when the author did not declare them explicitly.
+///
+/// This is control-layer platform data (the generic manifest expander no
+/// longer injects a default device set); quick-mode manifests come from the
+/// reference layered machine data and already declare these units.
+pub fn ensure_x86_machine_units(expanded: &mut rhetsim_manifest::ExpandedManifest) {
+    let cpu_units: Vec<(String, String)> = expanded
+        .domains
+        .iter()
+        .flat_map(|domain| {
+            domain
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-x86")
+                .map(|unit| (domain.id.clone(), unit.id.clone()))
+        })
+        .collect();
+    for (domain_id, cpu_id) in cpu_units {
+        let Some(domain) = expanded
+            .domains
+            .iter_mut()
+            .find(|domain| domain.id == domain_id)
+        else {
+            continue;
+        };
+        let mut defaults: Vec<(&str, String, serde_json::Value)> = vec![
+            (
+                "rhetsim-x86-kvm-service",
+                "kvm-service0".to_string(),
+                serde_json::json!({"host": cpu_id, "irqchip": true, "pit": true}),
+            ),
+            (
+                "rhetsim-bus-pci",
+                "pci0".to_string(),
+                serde_json::json!({
+                    "host": cpu_id,
+                    "ecam_base": 0xE000_0000u64,
+                    "ecam_size": 0x0100_0000u64,
+                }),
+            ),
+            (
+                "rhetsim-x86-pm-timer",
+                "pm-timer0".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+            (
+                "rhetsim-x86-smi",
+                "smi0".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+            (
+                "rhetsim-x86-s5",
+                "s5".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+            (
+                "rhetsim-x86-com1",
+                "com1".to_string(),
+                serde_json::json!({"host": cpu_id, "base": 0x3f8u16, "irq": 4u32}),
+            ),
+            (
+                "rhetsim-x86-cmos",
+                "cmos0".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+            (
+                "rhetsim-x86-reset",
+                "reset0".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+            (
+                "rhetsim-x86-fw-cfg",
+                "fw-cfg0".to_string(),
+                serde_json::json!({"host": cpu_id}),
+            ),
+        ];
+        for (kind, preferred_id, config) in defaults.drain(..) {
+            if domain.units.iter().any(|unit| unit.kind == kind) {
+                continue;
+            }
+            let mut id = preferred_id;
+            let mut suffix = 0u32;
+            while domain.units.iter().any(|unit| unit.id == id) {
+                suffix += 1;
+                id = format!(
+                    "{}_{suffix}",
+                    kind.replace("rhetsim-", "").replace('-', "_")
+                );
+            }
+            domain.units.push(rhetsim_manifest::ExpandedUnit {
+                id,
+                kind: kind.to_string(),
+                config,
+                backend: Default::default(),
+                timing: Default::default(),
+                fidelity: None,
+                execution: None,
+                depends_on: Vec::new(),
+            });
+        }
+    }
+}
+
 pub fn apply_boot_overrides(
     expanded: &mut rhetsim_manifest::ExpandedManifest,
     overrides: &BootOverrides,
+    catalog: &rhetsim_kit::ComponentCatalog,
 ) -> Result<(), String> {
     let Some(root) = expanded
         .domains
@@ -83,7 +190,7 @@ pub fn apply_boot_overrides(
         if let Some(dram) = root
             .units
             .iter_mut()
-            .find(|unit| unit.kind == "rhetsim-mem-dram")
+            .find(|unit| boot_role_of(Some(catalog), &unit.kind) == Some(BootRole::Dram))
         {
             if !dram.config.is_object() {
                 dram.config = serde_json::json!({});
@@ -123,7 +230,7 @@ pub fn apply_boot_overrides(
     let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
         root.units
             .iter()
-            .find(|unit| unit.kind == "rhetsim-intc-plic")
+            .find(|unit| boot_role_of(Some(catalog), &unit.kind) == Some(BootRole::Plic))
             .map(|unit| unit.id.clone())
     };
     let plic_id = find_plic(root);

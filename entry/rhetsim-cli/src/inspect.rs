@@ -95,7 +95,8 @@ pub(crate) fn run(
         }
         InspectAction::PrintBootPlan => {
             let expanded = crate::expand_document(document)?;
-            let plan = rhetsim_manifest::plan_boot_assets(&expanded, manifest_dir)
+            let catalog = crate::catalog()?;
+            let plan = rhetsim_manifest::plan_boot_assets(&expanded, manifest_dir, &catalog)
                 .map_err(|error| format!("Error planning boot assets: {error}"))?;
             let steps = expanded
                 .root_boot()

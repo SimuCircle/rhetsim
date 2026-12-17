@@ -502,16 +502,18 @@ pub(crate) fn apply_document_overrides(
         crate::apply_fidelity_for(document, &pairs);
     }
     let mut fidelity_warnings = Vec::new();
+    let catalog = crate::catalog().map_err(runtime_error)?;
     if let Some(model) = parsed.str("--kpu-model") {
         if model != "functional" && model != "performance" {
             return Err(usage_error(format!(
                 "unknown --kpu-model '{model}' (expected functional or performance)"
             )));
         }
-        crate::apply_kind_model_override(
+        crate::apply_model_family_override(
             document,
-            "rhetsim-accel-kpu",
+            "kpu",
             &model,
+            &catalog,
             &mut fidelity_warnings,
         );
     }
@@ -521,10 +523,11 @@ pub(crate) fn apply_document_overrides(
                 "unknown --ai2d-model '{model}' (expected functional or performance)"
             )));
         }
-        crate::apply_kind_model_override(
+        crate::apply_model_family_override(
             document,
-            "rhetsim-accel-ai2d",
+            "ai2d",
             &model,
+            &catalog,
             &mut fidelity_warnings,
         );
     }

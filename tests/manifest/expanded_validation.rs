@@ -4,7 +4,8 @@ use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
-    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
+    ComponentBehavior, ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding,
+    ExecutionScopeKind, MemoryBehavior,
 };
 use rhetsim_manifest::{
     DomainClockDesc, DomainDesc, ExpandedManifest, ExpandedUnit, SharedDevicesDesc, Validator,
@@ -618,5 +619,67 @@ fn domain_clock_ratio_and_passive_rules_are_validated() {
     assert!(
         errors.contains("domain 'p0' is Passive and cannot declare a clock"),
         "{errors}"
+    );
+}
+
+#[test]
+fn virtual_memory_kind_resolves_overlap_check_from_metadata() {
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(
+            ComponentClass::builder("acme-mem-psram", ComponentCategory::Memory)
+                .caps(UnitCaps::ADDRESSABLE)
+                .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+                .memory_factory(|_| {
+                    Err(rhetsim_core::error::OmniError::InvalidConfig(
+                        "probe".into(),
+                    ))
+                })
+                .build()
+                .expect("virtual memory class"),
+        )
+        .expect("insert virtual class");
+
+    let mut mem = unit("psram0", "acme-mem-psram");
+    mem.config = serde_json::json!({"size_mb": 2});
+    let mut root_domain = root(vec![mem]);
+    root_domain.buses.push(rhetsim_manifest::BusDesc::Mem {
+        id: "sys-bus".to_string(),
+        overlap: false,
+        initiators: Vec::new(),
+        targets: vec![rhetsim_manifest::MemTargetDesc {
+            unit: "psram0".to_string(),
+            base: 0x4000_0000,
+            size: None,
+            visible_to: None,
+        }],
+    });
+
+    let manifest = expanded(vec![root_domain.clone()]);
+
+    // Positive: class metadata resolves the capacity via the standard keys.
+    let report = Validator::new()
+        .validate_expanded_with_catalog(&manifest, &catalog)
+        .expect("validator");
+    assert!(
+        !report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("unknown; overlap not checked")),
+        "{:?}",
+        report.warnings
+    );
+
+    // Negative: catalog-less validation cannot resolve the virtual kind.
+    let report = Validator::new()
+        .validate_expanded(&manifest)
+        .expect("validator");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("unknown; overlap not checked")),
+        "{:?}",
+        report.warnings
     );
 }

@@ -9,6 +9,8 @@ use crate::expanded::{
 };
 use crate::manifest::{BusDesc, CountSpec, Manifest, UnitDesc};
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::behavior::translation_domain_of;
+use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::{BoundaryKind, BoundarySideId, ExecutionBinding};
 use std::collections::{BTreeMap, HashSet};
 
@@ -93,8 +95,7 @@ impl Expander {
                 })
                 .collect(),
         };
-        synthesize_x86_machine_units(&mut expanded)?;
-        synthesize_iommu_boundaries(&mut expanded)?;
+        synthesize_iommu_boundaries(&mut expanded, None)?;
         Ok(expanded)
     }
 
@@ -106,8 +107,7 @@ impl Expander {
     ) -> OmniResult<ExpandedManifest> {
         let expanded = self.expand(manifest)?;
         let mut expanded = crate::composite::expand_composites(&expanded, catalog)?;
-        synthesize_x86_machine_units(&mut expanded)?;
-        synthesize_iommu_boundaries(&mut expanded)?;
+        synthesize_iommu_boundaries(&mut expanded, Some(catalog))?;
         Ok(expanded)
     }
 
@@ -319,7 +319,10 @@ fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniRe
 
 /// Author sugar for `config.iommu`: synthesize the explicit TranslationDomain
 /// boundary and one DmaPort per requesting unit in the expanded manifest.
-pub(crate) fn synthesize_iommu_boundaries(manifest: &mut ExpandedManifest) -> OmniResult<()> {
+pub(crate) fn synthesize_iommu_boundaries(
+    manifest: &mut ExpandedManifest,
+    catalog: Option<&ComponentCatalog>,
+) -> OmniResult<()> {
     // Locate every unit (and the domain that owns it) so references resolve
     // across domains and the requester/target sides can be derived.
     let mut locations: BTreeMap<String, (String, usize)> = BTreeMap::new();
@@ -426,7 +429,7 @@ pub(crate) fn synthesize_iommu_boundaries(manifest: &mut ExpandedManifest) -> Om
             domain
                 .units
                 .iter()
-                .filter(|unit| unit.kind == "rhetsim-io-virtio-iommu-pci")
+                .filter(|unit| translation_domain_of(catalog, &unit.kind))
                 .map(|unit| (domain.id.clone(), unit.id.clone()))
         })
         .collect();
@@ -457,107 +460,6 @@ pub(crate) fn synthesize_iommu_boundaries(manifest: &mut ExpandedManifest) -> Om
             translation: Some(TranslationDomainDesc::default()),
             ..BoundaryDesc::default()
         });
-    }
-    Ok(())
-}
-
-/// Author sugar for x86 machine-core domains: materialize the default legacy
-/// x86 machine device units when the author did not declare them explicitly.
-pub(crate) fn synthesize_x86_machine_units(manifest: &mut ExpandedManifest) -> OmniResult<()> {
-    let cpu_units: Vec<(String, String)> = manifest
-        .domains
-        .iter()
-        .flat_map(|domain| {
-            domain
-                .units
-                .iter()
-                .filter(|unit| unit.kind == "rhetsim-cpu-x86")
-                .map(|unit| (domain.id.clone(), unit.id.clone()))
-        })
-        .collect();
-    for (domain_id, cpu_id) in cpu_units {
-        let Some(domain) = manifest
-            .domains
-            .iter_mut()
-            .find(|domain| domain.id == domain_id)
-        else {
-            continue;
-        };
-        let mut defaults: Vec<(&str, String, serde_json::Value)> = vec![
-            (
-                "rhetsim-x86-kvm-service",
-                "kvm-service0".to_string(),
-                serde_json::json!({"host": cpu_id, "irqchip": true, "pit": true}),
-            ),
-            (
-                "rhetsim-bus-pci",
-                "pci0".to_string(),
-                serde_json::json!({
-                    "host": cpu_id,
-                    "ecam_base": 0xE000_0000u64,
-                    "ecam_size": 0x0100_0000u64,
-                }),
-            ),
-            (
-                "rhetsim-x86-pm-timer",
-                "pm-timer0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-smi",
-                "smi0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-s5",
-                "s5".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-com1",
-                "com1".to_string(),
-                serde_json::json!({"host": cpu_id, "base": 0x3f8u16, "irq": 4u32}),
-            ),
-            (
-                "rhetsim-x86-cmos",
-                "cmos0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-reset",
-                "reset0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-fw-cfg",
-                "fw-cfg0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-        ];
-        for (kind, preferred_id, config) in defaults.drain(..) {
-            if domain.units.iter().any(|unit| unit.kind == kind) {
-                continue;
-            }
-            let mut id = preferred_id;
-            let mut suffix = 0u32;
-            while domain.units.iter().any(|unit| unit.id == id) {
-                suffix += 1;
-                id = format!(
-                    "{}_{suffix}",
-                    kind.replace("rhetsim-", "").replace('-', "_")
-                );
-            }
-            domain.units.push(ExpandedUnit {
-                id,
-                kind: kind.to_string(),
-                config,
-                backend: Default::default(),
-                timing: Default::default(),
-                fidelity: None,
-                execution: None,
-                depends_on: Vec::new(),
-            });
-        }
     }
     Ok(())
 }

@@ -10,6 +10,7 @@ impl Validator {
         manifest: &ExpandedManifest,
         plans: &[DomainPlan<'_>],
         report: &mut ValidationReport,
+        catalog: Option<&ComponentCatalog>,
     ) {
         if manifest.boundaries.is_empty() {
             return;
@@ -36,7 +37,7 @@ impl Validator {
                             .units
                             .iter()
                             .find(|unit| unit.id == target.unit)
-                            .and_then(expanded_unit_size)
+                            .and_then(|unit| expanded_unit_size(unit, catalog))
                     });
                     let Some(size) = size else {
                         continue;

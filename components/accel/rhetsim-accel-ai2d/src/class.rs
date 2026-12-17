@@ -3,6 +3,7 @@
 use crate::Ai2d;
 use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
@@ -25,6 +26,7 @@ fn build_ai2d(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
 pub fn ai2d_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_model_family("ai2d"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .fidelities(&[FidelityLevel::Functional])

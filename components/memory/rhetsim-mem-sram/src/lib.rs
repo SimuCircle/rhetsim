@@ -1,5 +1,6 @@
 //! SRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees,
@@ -196,6 +197,7 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
     const FIDELITIES: &[FidelityLevel] = &[FidelityLevel::Functional, FidelityLevel::Analytical];
     ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE)
         .roles(&[rhetsim_kit::ComponentRole::Memory])
         .fidelities(FIDELITIES)

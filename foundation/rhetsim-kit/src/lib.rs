@@ -8,6 +8,7 @@
 
 extern crate self as rhetsim_kit;
 
+pub mod behavior;
 pub mod boundary;
 pub mod catalog;
 pub mod class;
@@ -28,6 +29,7 @@ pub mod trace;
 pub use rhetsim_core;
 pub use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 
+pub use behavior::{BootRole, ComponentBehavior, MemoryBehavior};
 pub use boundary::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
     BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,

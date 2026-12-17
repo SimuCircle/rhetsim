@@ -8,8 +8,13 @@ use crate::expanded::{DomainPlan, ExpandedManifest};
 use crate::manifest::{BootAssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
 use rhetsim_core::error::OmniResult;
+use rhetsim_kit::behavior::{
+    auxiliary_of, boot_role_of, memory_base_from_config, memory_behavior_of,
+    memory_size_from_config,
+};
+use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
-use rhetsim_kit::ExecutionBinding;
+use rhetsim_kit::{BootRole, ExecutionBinding};
 use std::path::{Path, PathBuf};
 
 /// Default DRAM base when a domain does not configure one.
@@ -129,6 +134,7 @@ impl BootAssetPlan {
 pub fn plan_boot_assets(
     expanded: &ExpandedManifest,
     manifest_dir: &Path,
+    catalog: &ComponentCatalog,
 ) -> OmniResult<BootAssetPlan> {
     expanded.check_boot_selection()?;
     let plans = expanded.domain_plan()?;
@@ -139,7 +145,7 @@ pub fn plan_boot_assets(
 
     for plan in &plans {
         let view = DomainView::at(expanded, &plan.path)?;
-        let (dram_base, dram_size) = domain_dram(&view);
+        let (dram_base, dram_size) = domain_dram(&view, catalog);
         let (boot, source) = effective_boot(plan, root_boot);
         let assets = boot
             .map(|boot| plan_assets(boot, dram_base, manifest_dir))
@@ -175,7 +181,8 @@ pub fn plan_boot_assets(
                 )
             }
             BootDomainRole::ActiveChild => {
-                let reason = active_child_reason(plan, &plans, &view, boot, dram_base, dram_size);
+                let reason =
+                    active_child_reason(plan, &plans, &view, boot, dram_base, dram_size, catalog);
                 (reason.is_none(), reason)
             }
         };
@@ -286,11 +293,22 @@ fn default_offset(kind: BootAssetKind) -> u64 {
     }
 }
 
+/// Boot role declared by the class: catalog metadata first, reference
+/// defaults second (catalog-less planning paths).
+fn boot_role(catalog: &ComponentCatalog, kind: &str) -> Option<BootRole> {
+    boot_role_of(Some(catalog), kind)
+}
+
+/// Whether the class declares memory behavior.
+fn declares_memory(catalog: &ComponentCatalog, kind: &str) -> bool {
+    memory_behavior_of(Some(catalog), kind)
+}
+
 /// DRAM base and size for a domain.
 ///
 /// A shared-device execution domain has no local DRAM unit; its address
 /// space uses the DRAM declared by the shared-device provider domain.
-pub fn domain_dram(view: &DomainView<'_>) -> (u64, u64) {
+pub fn domain_dram(view: &DomainView<'_>, catalog: &ComponentCatalog) -> (u64, u64) {
     let mut dram_view = view.clone();
     let mut seen = std::collections::HashSet::new();
     while seen.insert(dram_view.path().clone()) {
@@ -299,31 +317,25 @@ pub fn domain_dram(view: &DomainView<'_>) -> (u64, u64) {
         };
         dram_view = provider;
     }
-    let Some(dram) = dram_view.first_of_kind("rhetsim-mem-dram") else {
+    let Some(dram) = dram_view
+        .units()
+        .iter()
+        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Dram))
+    else {
         return (DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE);
     };
-    let base = dram
-        .config
-        .get("base")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(DEFAULT_DRAM_BASE);
-    let size = dram
-        .config
-        .get("size")
-        .and_then(|value| value.as_u64())
-        .or_else(|| {
-            dram.config
-                .get("size_mb")
-                .and_then(|value| value.as_u64())
-                .map(|mb| mb.saturating_mul(1024 * 1024))
-        })
-        .unwrap_or(DEFAULT_DRAM_SIZE);
+    let base = memory_base_from_config(&dram.config, DEFAULT_DRAM_BASE);
+    let size = memory_size_from_config(&dram.config).unwrap_or(DEFAULT_DRAM_SIZE);
     (base, size)
 }
 
 /// Total CPUs in the shared-device group rooted at `provider` (provider CPUs
 /// plus every domain whose shared-device provider resolves to it).
-pub fn shared_device_group_cpus(expanded: &ExpandedManifest, provider: &DomainPath) -> usize {
+pub fn shared_device_group_cpus(
+    expanded: &ExpandedManifest,
+    provider: &DomainPath,
+    catalog: &ComponentCatalog,
+) -> usize {
     let Ok(plans) = expanded.domain_plan() else {
         return 0;
     };
@@ -351,7 +363,7 @@ pub fn shared_device_group_cpus(expanded: &ExpandedManifest, provider: &DomainPa
             plan.domain
                 .units
                 .iter()
-                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .filter(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Cpu))
                 .count()
         })
         .sum()
@@ -364,9 +376,10 @@ fn active_child_reason(
     boot: Option<&BootDesc>,
     dram_base: u64,
     dram_size: u64,
+    catalog: &ComponentCatalog,
 ) -> Option<String> {
     if plan.domain.shared_devices.is_some() {
-        return shared_active_child_reason(plan, plans, view, boot, dram_base, dram_size);
+        return shared_active_child_reason(plan, plans, view, boot, dram_base, dram_size, catalog);
     }
     if plan.parent.as_ref() != Some(&DomainPath::root()) {
         return Some("active child boot requires a direct child of the root domain".to_string());
@@ -419,19 +432,20 @@ fn active_child_reason(
     let mut plic = 0usize;
     let mut uart = 0usize;
     for unit in units {
-        match unit.kind.as_str() {
-            "rhetsim-cpu-riscv" => cpu += 1,
-            "rhetsim-mem-dram" => dram += 1,
-            "rhetsim-intc-clint" => clint += 1,
-            "rhetsim-intc-plic" => plic += 1,
-            "rhetsim-io-uart" => uart += 1,
+        match boot_role(catalog, &unit.kind) {
+            Some(BootRole::Cpu) => cpu += 1,
+            Some(BootRole::Dram) => dram += 1,
+            Some(BootRole::Clint) => clint += 1,
+            Some(BootRole::Plic) => plic += 1,
+            Some(BootRole::Console) => uart += 1,
             // Composite child domains may add adapter-owned bridge/service or
             // extra memory units alongside the bootable machine core.
-            other if other.starts_with("rhetsim-accel-dpu-") => {}
-            "rhetsim-mem-sram" => {}
-            other => {
+            None if auxiliary_of(Some(catalog), &unit.kind) => {}
+            None if declares_memory(catalog, &unit.kind) => {}
+            None => {
                 return Some(format!(
-                    "active child boot does not support unit kind '{other}'"
+                    "active child boot does not support unit kind '{}'",
+                    unit.kind
                 ));
             }
         }
@@ -448,7 +462,11 @@ fn active_child_reason(
         ));
     }
     let mut cpu_mem_base = None;
-    for unit in view.units_of_kind("rhetsim-cpu-riscv") {
+    for unit in view
+        .units()
+        .iter()
+        .filter(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Cpu))
+    {
         let mem_base = unit
             .config
             .get("mem_base")
@@ -466,7 +484,9 @@ fn active_child_reason(
         }
     }
     let clint_unit = view
-        .first_of_kind("rhetsim-intc-clint")
+        .units()
+        .iter()
+        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Clint))
         .expect("unit counts were checked above");
     let num_harts = clint_unit
         .config
@@ -479,7 +499,9 @@ fn active_child_reason(
         ));
     }
     let plic_unit = view
-        .first_of_kind("rhetsim-intc-plic")
+        .units()
+        .iter()
+        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
         .expect("unit counts were checked above");
     let num_contexts = plic_unit
         .config
@@ -512,14 +534,16 @@ fn active_child_reason(
             bus.kind_name()
         ));
     }
-    for kind in [
-        "rhetsim-mem-dram",
-        "rhetsim-intc-clint",
-        "rhetsim-intc-plic",
-        "rhetsim-io-uart",
+    for role in [
+        BootRole::Dram,
+        BootRole::Clint,
+        BootRole::Plic,
+        BootRole::Console,
     ] {
         let unit = view
-            .first_of_kind(kind)
+            .units()
+            .iter()
+            .find(|unit| boot_role(catalog, &unit.kind) == Some(role))
             .expect("unit counts were checked above");
         if view.target_base(&unit.id).is_none() {
             return Some(format!(
@@ -531,11 +555,15 @@ fn active_child_reason(
 
     if boot.kernel.is_some() {
         let uart = view
-            .first_of_kind("rhetsim-io-uart")
+            .units()
+            .iter()
+            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Console))
             .expect("unit counts were checked above");
         let uart_irq = view.irq_number(&uart.id).unwrap_or(10) as u64;
         let plic = view
-            .first_of_kind("rhetsim-intc-plic")
+            .units()
+            .iter()
+            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
             .expect("unit counts were checked above");
         let sources = plic
             .config
@@ -590,6 +618,7 @@ fn shared_active_child_reason(
     boot: Option<&BootDesc>,
     dram_base: u64,
     dram_size: u64,
+    catalog: &ComponentCatalog,
 ) -> Option<String> {
     let provider_path = match view.shared_device_provider_path() {
         Some(path) => path,
@@ -652,9 +681,9 @@ fn shared_active_child_reason(
     let mut cpus = 0usize;
     let mut cpu_mem_base = None;
     for unit in view.units() {
-        if unit.kind != "rhetsim-cpu-riscv" {
+        if boot_role(catalog, &unit.kind) != Some(BootRole::Cpu) {
             return Some(format!(
-                "shared-device boot domain supports only rhetsim-cpu-riscv units; found '{}' ({})",
+                "shared-device boot domain supports only CPU units; found '{}' ({})",
                 unit.id, unit.kind
             ));
         }
@@ -682,7 +711,7 @@ fn shared_active_child_reason(
         cpus += 1;
     }
     if cpus == 0 {
-        return Some("shared-device boot requires at least one rhetsim-cpu-riscv unit".to_string());
+        return Some("shared-device boot requires at least one CPU unit".to_string());
     }
 
     let Some(provider) = view.shared_device_provider() else {
@@ -691,23 +720,33 @@ fn shared_active_child_reason(
     if provider.execution() == ExecutionBinding::Passive {
         return Some("shared-device provider domain must not be Passive".to_string());
     }
-    for kind in [
-        "rhetsim-mem-dram",
-        "rhetsim-intc-clint",
-        "rhetsim-intc-plic",
-    ] {
-        if provider.first_of_kind(kind).is_none() {
+    for role in [BootRole::Dram, BootRole::Clint, BootRole::Plic] {
+        if provider
+            .units()
+            .iter()
+            .find(|unit| boot_role(catalog, &unit.kind) == Some(role))
+            .is_none()
+        {
             return Some(format!(
-                "shared-device provider domain requires a {kind} unit"
+                "shared-device provider domain requires a {} unit",
+                role.name()
             ));
         }
     }
-    if boot.kernel.is_some() && provider.first_of_kind("rhetsim-io-uart").is_none() {
+    if boot.kernel.is_some()
+        && provider
+            .units()
+            .iter()
+            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Console))
+            .is_none()
+    {
         return Some("shared-device kernel boot requires a provider UART".to_string());
     }
-    let group_cpus = shared_device_group_cpus(view.expanded(), &provider_path);
+    let group_cpus = shared_device_group_cpus(view.expanded(), &provider_path, catalog);
     let clint = provider
-        .first_of_kind("rhetsim-intc-clint")
+        .units()
+        .iter()
+        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Clint))
         .expect("shared-device provider CLINT was checked above");
     let num_harts = clint
         .config
@@ -720,7 +759,9 @@ fn shared_active_child_reason(
         ));
     }
     let plic = provider
-        .first_of_kind("rhetsim-intc-plic")
+        .units()
+        .iter()
+        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
         .expect("shared-device provider PLIC was checked above");
     let num_contexts = plic
         .config

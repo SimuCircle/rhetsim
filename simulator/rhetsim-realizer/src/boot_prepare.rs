@@ -67,13 +67,20 @@ pub fn prepare_boot_context(
     manifest_dir: &std::path::Path,
     dram_base: u64,
     boundary_nodes: &[BoundaryDtNode<'_>],
+    catalog: &rhetsim_kit::ComponentCatalog,
 ) -> OmniResult<BootContext> {
     let view = DomainView::at(expanded, path)?;
-    let local_cpu_count = view.units_of_kind("rhetsim-cpu-riscv").count();
+    let local_cpu_count = view
+        .units()
+        .iter()
+        .filter(|unit| {
+            rhetsim_kit::behavior::boot_role_of(Some(catalog), &unit.kind)
+                == Some(rhetsim_kit::BootRole::Cpu)
+        })
+        .count();
     let cpu_count = match view.shared_device_provider_path() {
-        Some(provider) => {
-            rhetsim_manifest::shared_device_group_cpus(expanded, &provider).max(local_cpu_count)
-        }
+        Some(provider) => rhetsim_manifest::shared_device_group_cpus(expanded, &provider, catalog)
+            .max(local_cpu_count),
         None => local_cpu_count,
     };
     let ctx = load_boot_context(boot, manifest_dir, dram_base)?;
@@ -81,9 +88,9 @@ pub fn prepare_boot_context(
         return Ok(ctx);
     }
     if path.is_root() {
-        prepare_root_context(&view, expanded, ctx, boundary_nodes)
+        prepare_root_context(&view, expanded, ctx, boundary_nodes, catalog)
     } else {
-        prepare_child_context(&view, ctx, cpu_count)
+        prepare_child_context(&view, ctx, cpu_count, catalog)
     }
 }
 
@@ -92,11 +99,12 @@ fn prepare_root_context(
     expanded: &ExpandedManifest,
     mut ctx: BootContext,
     boundary_nodes: &[BoundaryDtNode<'_>],
+    catalog: &rhetsim_kit::ComponentCatalog,
 ) -> OmniResult<BootContext> {
     let Some(dtb) = ctx.asset(BootAssetKind::Dtb).cloned() else {
         return Ok(ctx);
     };
-    let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view);
+    let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
     let initrd = match ctx.asset(BootAssetKind::Initrd) {
         Some(asset) => {
             let end = asset
@@ -192,8 +200,9 @@ fn prepare_child_context(
     view: &DomainView<'_>,
     mut ctx: BootContext,
     cpu_count: usize,
+    catalog: &rhetsim_kit::ComponentCatalog,
 ) -> OmniResult<BootContext> {
-    let (dram_base, _dram_size) = rhetsim_manifest::boot_plan::domain_dram(view);
+    let (dram_base, _dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
     let kernel = ctx.asset(BootAssetKind::Kernel).cloned();
     let firmware = ctx.asset(BootAssetKind::Firmware).cloned();
     if let Some(firmware) = &firmware {

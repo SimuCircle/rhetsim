@@ -4,6 +4,7 @@
 //! performance models plug in through the model-provider contract.
 
 use crate::Kpu;
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
@@ -27,6 +28,7 @@ fn build_kpu(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
 pub fn kpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_model_family("kpu"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .fidelities(&[FidelityLevel::Functional])

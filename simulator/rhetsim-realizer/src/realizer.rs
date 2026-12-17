@@ -967,7 +967,7 @@ impl Realizer {
             .unwrap_or_default();
         let dram_base = {
             let view = DomainView::at(expanded, path)?;
-            rhetsim_manifest::boot_plan::domain_dram(&view).0
+            rhetsim_manifest::boot_plan::domain_dram(&view, &self.catalog).0
         };
         let component_clock = if domain.clock.is_some() {
             Some(Clock::manual())
@@ -997,6 +997,7 @@ impl Realizer {
                     manifest_dir,
                     dram_base,
                     &boundary_nodes,
+                    &self.catalog,
                 )
             })
             .transpose()?;
@@ -1440,6 +1441,17 @@ impl Realizer {
         manifest_dir: &Path,
     ) -> OmniResult<Platform> {
         self.realize_expanded_domains(expanded, manifest_dir, None)
+    }
+
+    /// Realize an expanded manifest that was expanded from `author`, keeping
+    /// the author context for platform metadata and asset synthesis.
+    pub fn realize_expanded_author(
+        &self,
+        expanded: &ExpandedManifest,
+        manifest_dir: &Path,
+        author: &Manifest,
+    ) -> OmniResult<Platform> {
+        self.realize_expanded_domains(expanded, manifest_dir, Some(author))
     }
 
     /// Realize an expanded manifest while reserving adapter-owned domains

@@ -395,6 +395,7 @@ impl PreparedBoot {
 
         let prep = PreparedBoot {
             expanded,
+            catalog: Arc::new(catalog().map_err(crate::cli::CliError::runtime)?),
             manifest_dir: manifest_dir.to_path_buf(),
             interactive,
             session_mode,

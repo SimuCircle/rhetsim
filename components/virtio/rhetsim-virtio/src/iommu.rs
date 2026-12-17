@@ -2,6 +2,7 @@
 
 use crate::host::{find_virtio_pci_host, VirtioPciAttach};
 use crate::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::iommu::{DomainId, IommuPerms, IommuProgram};
@@ -289,6 +290,7 @@ pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
         .caps(UnitCaps::empty())
         .roles(&[ComponentRole::MmioDevice])
         .singleton(true)
+        .behavior(ComponentBehavior::new().with_translation_domain())
         .config::<VirtioIommuConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioIommuConfig>()?;

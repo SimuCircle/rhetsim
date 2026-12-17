@@ -1,5 +1,6 @@
 //! DRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
+use rhetsim_kit::behavior::{BootRole, ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
     ModelDesc, ModelEvidence, ModelGuarantees,
@@ -869,6 +870,11 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
     ];
     ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            ComponentBehavior::new()
+                .with_memory(MemoryBehavior {})
+                .with_boot_role(BootRole::Dram),
+        )
         .caps(UnitCaps::ADDRESSABLE)
         .roles(&[ComponentRole::Memory])
         .fidelities(TIMED)

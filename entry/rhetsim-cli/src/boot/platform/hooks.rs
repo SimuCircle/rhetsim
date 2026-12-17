@@ -44,6 +44,7 @@ fn profile_jobs(devices: &[ProfileDevice], key: &str) -> u64 {
 struct BootDomainOps {
     expanded: Arc<ExpandedManifest>,
     manifest_dir: PathBuf,
+    catalog: Arc<rhetsim_kit::ComponentCatalog>,
 }
 
 impl BootDomainOps {
@@ -93,7 +94,7 @@ impl BootDomainOps {
                 .boot()
                 .cloned()
                 .ok_or_else(|| format!("child '{}' has no [domains.boot]", domain.as_str()))?;
-            let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view);
+            let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view, &self.catalog);
             let kind = (boot.kernel.is_some(), boot.dtb.is_some());
             let context = rhetsim_realizer::prepare_boot_context(
                 &self.expanded,
@@ -102,6 +103,7 @@ impl BootDomainOps {
                 &self.manifest_dir,
                 dram_base,
                 &[],
+                &self.catalog,
             )
             .map_err(|error| error.to_string())?;
             (Some(context), Some(kind))
@@ -328,6 +330,7 @@ impl PlatformHooks for BootPlatformHooks {
             let mut ops = BootDomainOps {
                 expanded: Arc::clone(&self.prep.expanded),
                 manifest_dir: self.prep.manifest_dir.clone(),
+                catalog: Arc::clone(&self.prep.catalog),
             };
             let mut backend = PlatformBootBackend {
                 built: ctx.built,
@@ -508,6 +511,7 @@ impl PlatformHooks for BootPlatformHooks {
             let mut ops = BootDomainOps {
                 expanded: Arc::clone(&self.prep.expanded),
                 manifest_dir: self.prep.manifest_dir.clone(),
+                catalog: Arc::clone(&self.prep.catalog),
             };
             power::service_power_requests(
                 ctx.built,
