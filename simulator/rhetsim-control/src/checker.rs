@@ -369,4 +369,33 @@ mod tests {
         off.check(&observations).expect("off mode skips");
         assert!(off.violations().is_empty());
     }
+
+    #[test]
+    fn cross_model_checker_treats_empty_and_consistent_observations_as_clean() {
+        use rhetsim_kit::conformance::{CanonicalEvent, CrossModelObservation};
+        use std::collections::BTreeMap;
+
+        // Empty observations: nothing to compare, nothing to report.
+        for mode in [CheckerMode::Off, CheckerMode::Warn, CheckerMode::Fail] {
+            let checker = CrossModelChecker::new(mode);
+            checker.check(&[]).expect("empty observations must pass");
+            assert!(checker.violations().is_empty());
+        }
+
+        // Identical observations: Fail mode must not reject a clean pair.
+        let base = CrossModelObservation {
+            model: "functional".to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events: vec![CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1")],
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+            metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+            tolerances: Vec::new(),
+        };
+        let identical = base.clone();
+        let fail = CrossModelChecker::new(CheckerMode::Fail);
+        fail.check(&[base, identical])
+            .expect("consistent observations must pass Fail mode");
+        assert!(fail.violations().is_empty());
+    }
 }

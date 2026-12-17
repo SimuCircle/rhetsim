@@ -200,9 +200,10 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 - **conformance**：沿用 A3/A4，覆盖 L1 + cross_model + 模型证据准入
   （`models` 用例对高 fidelity 声明校验 `ModelEvidence`，IP install 共用）；
   `cross_model` 按 `docs/design/cross-validation.md`（`A2-CV1`）校验
-  canonical MMIO/IRQ/DMA 事件序列、guarantee 消费与 `ModelTolerance` 偏差包络，
-  `rhetsim-control` 的 `CrossModelChecker` 复用同一比较逻辑写入
-  `Violation`/`CheckerBundle`。
+  canonical MMIO/IRQ/DMA 事件序列、guarantee 消费与 `ModelTolerance` 偏差包络；
+  conformance 阶段复用 kit 比较逻辑，`rhetsim-control` 提供可复用的
+  `CrossModelChecker` 库（finding → `Violation`/`CheckerBundle`），运行时
+  接线为后续项。
 
 ### 9.3 CI 分层
 
@@ -233,7 +234,7 @@ A6 v1 范围：
 | `checker_gate` | `Fail` violation 让 run/evidence 失败；`Warn` 记录但 pass；`Off` 不检查 |
 | `metrics_contract` | model family 的 canonical metrics 出现在 evidence；observed 不进 digest |
 | `model_evidence` | 非 Functional/时序模型带合法 `ModelEvidence`；`cycle_accurate` 需 `rtl_cosim`/`silicon`；conformance 与 IP install 拒绝无证据声明 |
-| `cross_model` | 同 class fidelity 的 canonical MMIO/IRQ/DMA 序列与 invariant metrics 一致（按 guarantee 消费）；非 invariant metric 落在声明 tolerance 内；control checker 可报告并门禁 |
+| `cross_model` | 同 class fidelity 的 canonical MMIO/IRQ/DMA 序列与 invariant metrics 一致（按 guarantee 消费）；非 invariant metric 落在声明 tolerance 内；conformance 门禁校验，control 提供可复用 checker 库（运行时接线为后续项） |
 | `gates` | `a6-closeout` + evidence/replay/coverage/multi-instance/conformance 进入 CI/closeout |
 | `coverage_matrix` | P0 无 `✗`；P1 有明确计划；PMU/RAS/error injection 标 `◐` |
 | `observability` | domain tree 可查询；canonical 因果 trace 带 correlation id；PMU/RAS/error injection 有接口/test double |

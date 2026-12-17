@@ -131,6 +131,12 @@ conformance 覆盖正向工作负载以及 canonical 分歧与 tolerance 越界�
   `CheckerBundle::from_violations` 写入 `checker.json`，沿用现有 Fail 门禁
   与 `summary.by_rule`。
 
+当前状态：以上是**库 API**。`cross_model` 校验在 conformance 阶段执行
+（`Conformance::cross_model` + kit 比较逻辑）；运行时 `checker.json` 尚不
+产生 `cross_model_*` 规则——运行时接线（多趟运行收集
+`CrossModelObservation` 并汇入 `CheckerBundle`）是后续项，见 dev-platform
+`docs/memory/post-review-work-plan-2026-12-18.md` 第 7 步。
+
 ## 5. 决策索引
 
 | ID | 决策 |
