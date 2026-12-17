@@ -281,9 +281,10 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 
 ## 9. 后续扩展
 
-- DPU child domain 的 inner RISC-V SoC 设备进一步从 `RiscvSocDevice`
-  封装拆成通用 child-domain units（当前 child domain 是拓扑/scope/gate
-  锚点）；
+- DPU child domain 已是真实 child-domain units（cpu0..3、DRAM、CLINT、
+  PLIC、UART、virtio SRAM/service/doorbell/hostwin），由通用 FreeRunning
+  scope/lifecycle 驱动；root endpoint 仍保留 `RiscvSocDevice` 承载 PCIe
+  配置/MSI-X/SR-IOV/DMA/virtio functions；
 - RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
 - x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
 - 更多 x86 legacy 设备按需作为 ComponentClass Unit 扩展（沿用 PIO 契约与
@@ -298,6 +299,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 | X86-QUICK-A | `x86-kvm` 收敛为 MachineProvider；quick/manifest 共用 `execute` |
 | X86-MACHINE-A | `rhetsim-cpu-x86` = host-driven machine core（VM/vCPU/guest RAM slot + firmware flash slot + host 服务）；外设独立组件；memory 归 domain；`vcpus`→`harts` |
 | X86-DEV-A | foundation `PioBus`/`IoPortDevice`/`PioHost` + KVM I/O exit 分发；COM1/CMOS/PM timer/SMI/S5/reset/fw_cfg/PCI host 为显式 ComponentClass Unit；KVM 内核 PIC/IOAPIC/LAPIC/PIT 为 KVM service unit；guest RAM/firmware flash 不是 Unit；无 `builtin_devices` 旁路 |
+| X86-PAUSE-A | `ExecutionScope` 单一权威管理 scope 生命周期；deterministic CPU pause no-op 契约；flat payload bounded host slice（deadline checker/SIGUSR1），VcpuFd 与 max_exits 跨 slice 持久 |
 | X86-INNER-A | inner SoC/DPU = composite PCIe endpoint ComponentClass + child domain/pcie_function boundary；参数变组件 config；DC-1 无 CLI fold |
 | X86-IRQ-A | manifest IRQ 路由 → GSI；machine core 配置 KVM routing；ACPI 同映射 |
 

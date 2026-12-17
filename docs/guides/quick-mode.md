@@ -5,8 +5,9 @@ path:
 
 - **Manifest mode** — `rhetsim-cli <manifest.toml> [options]` loads a flat
   manifest or a layered SoC/Board/Machine composition.
-- **Quick mode** — QEMU-style flags select a preset, apply overrides, build a
-  flat manifest in memory, generate a matching DTB and boot.
+- **Quick mode** — QEMU-style flags select a `MachineProvider` preset in
+  `rhetsim-control`, apply overrides to a manifest, generate/patch a matching
+  DTB and run through the same `execute` path.
 
 ## Usage
 
@@ -436,9 +437,12 @@ iommu = "virtio-iommu0"       # requires a block backend
 - The heterogeneous endpoint is x86 KVM only and needs a prepared inner OS
   bundle; the vDPA flow additionally needs matching host modules and the `vdpa`
   tool in the outer rootfs.
-- x86 KVM requires host `/dev/kvm`; it models COM1, the legacy PIC/IOAPIC/PIT,
-  ACPI and a CF8/CFC + MCFG/ECAM PCI host bridge with 64-bit BARs and MSI-X
-  virtio devices (INTx fallback through `_PRT`), but not hotplug or HPET. A
+- x86 KVM requires host `/dev/kvm`; its machine devices (COM1, CMOS/RTC,
+  PM timer, SMI, S5, reset, fw_cfg, KVM service and PCI host) are explicit
+  ComponentClass units over the foundation PIO contract, with the in-kernel
+  PIC/IOAPIC/LAPIC/PIT declared by the KVM service unit. It models ACPI and a
+  CF8/CFC + MCFG/ECAM PCI host bridge with 64-bit BARs and MSI-X virtio devices
+  (INTx fallback through `_PRT`), but not hotplug or HPET. A
   raw or qcow2 ext4 image can be the root
   filesystem; qcow2 writes go to a `<image>.cow` overlay. ACPI resets reboot
   up to `--max-reboots N` times (default 0 ends the run); manifest mode still
@@ -454,5 +458,13 @@ iommu = "virtio-iommu0"       # requires a block backend
 - `simulator/rhetsim-dtb/src/lib.rs` — architecture-dispatched `DtbBuilder`
   maps a `Manifest` to an FDT tree; `riscv.rs` and `aarch64.rs` are the
   per-architecture builders.
-- `entry/rhetsim-cli/src/quick.rs` — flag parsing, presets, DTB source
-  selection and external-DTB validation.
+- `simulator/rhetsim-control/src/providers.rs` — built-in `MachineProvider`
+  presets (reference machine + overrides) for RISC-V, K230 and x86 KVM.
+- `simulator/rhetsim-control/src/execute.rs` — unified `Realizer -> Scheduler`
+  execution and Session runtime shared by quick, manifest and scenario runs.
+- `simulator/rhetsim-manifest` — declaration schema/expander/validator; owns
+  slot schema and does not depend on realizer or hotplug controller.
+- `entry/rhetsim-cli/src/quick.rs` — flag parsing, DTB source selection and
+  external-DTB validation; no per-machine boot assembly.
+- `entry/rhetsim-builtin` — production `ComponentCatalog` link anchor and boot
+  adapter facade; test fixtures are not linked into the production catalog.

@@ -56,7 +56,13 @@ tests/       -> 所有层
 - `simulator/` 通过 `ComponentClass` / `ComponentCatalog` / registry 使用
   组件，不直接依赖具体设备实现；`rhetsim-control` 使用 foundation
   `rhetsim-pci` 的 PCI host/slot 契约类型处理 hotplug。
-- `entry/` 负责把具体组件链接进来（`rhetsim-builtin`）。
+- `entry/` 负责把具体组件链接进来（`rhetsim-builtin`）；CLI 生产依赖只
+  允许 foundation、simulator 与 `rhetsim-builtin`，不直接依赖组件或测试
+  fixture（`scripts/check-layer-deps.sh` 强制）。
+- `foundation/` 不依赖 simulator/components/entry；`simulator/` 不依赖
+  `components/` 或 `entry/`；`rhetsim-manifest` 不依赖 `rhetsim-realizer`。
+  `scripts/check-layer-deps.sh` 与 `scripts/check-component-deps.sh` 一起
+  构成依赖方向门禁。
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
   `rhetsim-component` façade + allowlist foundation（架构基础
   `rhetsim-tcg`/`rhetsim-cpu-profile`/`rhetsim-fdt`/`rhetsim-riscv-isa`/
@@ -151,9 +157,10 @@ simulator/
 ### 4.1 manifest / realizer
 
 - `rhetsim-manifest`：flat/expanded schema、expander、validator、loader、
-  view；只负责声明数据。
-- `rhetsim-realizer`：expanded manifest → units/buses/boundaries/domains/
-  power，以及 boot 资产加载与 DTB 准备（`BootContext`/`BootProtocol`）。
+  view；只负责声明数据，不依赖 realizer 或其他 simulator 实现。
+- `rhetsim-realizer`：已落地的当前 realizer 实现，expanded manifest →
+  units/buses/boundaries/domains/power，以及 boot 资产加载与 DTB 准备
+  （`BootContext`/`BootProtocol`）。
 
 ### 4.2 runtime
 
@@ -334,7 +341,7 @@ tests/
 | ID | 决策 |
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
-| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation；components→foundation（class crate 仅 façade+allowlist foundation/model API/support；model crate 独立经 model-provider 接入） |
+| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
 | LAYER-FOUNDATION | core、component、component-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |

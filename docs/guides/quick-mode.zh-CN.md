@@ -4,8 +4,9 @@
 
 - **Manifest 模式** — `rhetsim-cli <manifest.toml> [options]`，加载扁平
   manifest 或 SoC/Board/Machine 分层组合。
-- **快速模式** — 用 QEMU 风格参数选择预设、覆盖配置、在内存中构建扁平
-  manifest、生成匹配的 DTB 并启动。
+- **快速模式** — 用 QEMU 风格参数选择 `rhetsim-control` 中的
+  `MachineProvider` 预设、对 manifest 应用覆盖、生成/patch 匹配 DTB，并走同一
+  条 `execute` 路径启动。
 
 ## 用法
 
@@ -397,9 +398,12 @@ iommu = "virtio-iommu0"       # 需要块后端
   endpoint。
 - 异构 endpoint 仅支持 x86 KVM，且需要预先准备内层 OS bundle；vDPA 流程还
   需要外层 rootfs 中提供匹配的宿主模块和 `vdpa` 工具。
-- x86 KVM 需要宿主机 `/dev/kvm`；当前建模 COM1、传统 PIC/IOAPIC/PIT、ACPI
-  以及 CF8/CFC + MCFG/ECAM PCI host bridge、64 位 BAR 和 MSI-X virtio
-  设备（INTx 经 `_PRT` 回退），不支持热插拔或 HPET。raw 或 qcow2 ext4 镜像可作为 rootfs，qcow2 写入进入
+- x86 KVM 需要宿主机 `/dev/kvm`；其机器设备（COM1、CMOS/RTC、PM timer、
+  SMI、S5、reset、fw_cfg、KVM service 与 PCI host）都是经 foundation PIO
+  契约挂接的显式 ComponentClass 单元，内核 PIC/IOAPIC/LAPIC/PIT 由 KVM
+  service 单元声明。模型覆盖 ACPI 以及 CF8/CFC + MCFG/ECAM PCI host
+  bridge、64 位 BAR 和 MSI-X virtio 设备（INTx 经 `_PRT` 回退），不支持
+  热插拔或 HPET。raw 或 qcow2 ext4 镜像可作为 rootfs，qcow2 写入进入
   `<镜像>.cow` 覆盖层。ACPI reset 后可用 `--max-reboots N` 重建 VM 并重新
   引导（默认 0 表示结束运行）；manifest 模式仍会结束运行。
   virtio-net 支持 null、loopback、TCP socket 和 TAP 后端；TAP 需要
@@ -412,5 +416,13 @@ iommu = "virtio-iommu0"       # 需要块后端
   patch。
 - `simulator/rhetsim-dtb/src/lib.rs` — 按架构分派的 `DtbBuilder` 把
   `Manifest` 映射成 FDT 树；`riscv.rs` 与 `aarch64.rs` 是各架构的 builder。
-- `entry/rhetsim-cli/src/quick.rs` — 参数解析、预设、DTB 来源选择和外部 DTB
-  校验。
+- `simulator/rhetsim-control/src/providers.rs` — 内建 `MachineProvider`
+  预设（reference machine + overrides），覆盖 RISC-V、K230 与 x86 KVM。
+- `simulator/rhetsim-control/src/execute.rs` — quick/manifest/scenario 共用的
+  统一 `Realizer -> Scheduler` 执行与 Session runtime。
+- `simulator/rhetsim-manifest` — 声明 schema/expander/validator；自持 slot
+  schema，不依赖 realizer 或 hotplug controller。
+- `entry/rhetsim-cli/src/quick.rs` — 参数解析、DTB 来源选择和外部 DTB 校验；
+  不再做 per-machine boot 拼装。
+- `entry/rhetsim-builtin` — 生产 `ComponentCatalog` link anchor 与 boot adapter
+  façade；测试 fixture 不进入生产 catalog。

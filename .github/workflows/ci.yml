@@ -36,6 +36,9 @@ jobs:
       - name: Component dependency rule
         run: scripts/check-component-deps.sh
 
+      - name: Layer dependency rule
+        run: scripts/check-layer-deps.sh
+
       - name: Component template
         run: |
           cargo fmt --manifest-path templates/component-timer/Cargo.toml --all -- --check
