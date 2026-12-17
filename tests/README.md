@@ -6,7 +6,8 @@ tests stay inline in each crate's `src` (`#[cfg(test)]`).
 ```text
 tests/
 ├── support/      shared helpers (repo root, CLI/test binary locator)
-├── fixtures/     conformance harness, mock CPU and plugin-timer fixture
+├── fixtures/     mock CPU, hotplug and plugin-timer fixtures
+├── rhetsim-component-conformance/  component conformance harness
 ├── manifest/     manifest/expander/validator/realizer/domain/boundary tests
 ├── runtime/      platform/runtime/boot/CPU/device tests
 ├── fdt/          device-tree tests

@@ -6,7 +6,7 @@ description = "dlopen loader and ComponentClass bridge for RhetSim ABI v1 plugin
 
 [dependencies]
 rhetsim-plugin-abi = { path = "../rhetsim-plugin-abi" }
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-core = { workspace = true }
 libc = { workspace = true }
 serde_json = { workspace = true }

@@ -6,7 +6,7 @@
 //! registry. It deliberately does not depend on `rhetsim-manifest`: the
 //! manifest layer adapts author manifests into this model.
 
-extern crate self as rhetsim_component;
+extern crate self as rhetsim_kit;
 
 pub mod boundary;
 pub mod catalog;
@@ -65,7 +65,7 @@ pub use scope::{ExecutionScope, ExecutionScopeState, ScopeId, ScopeOrigin};
 pub use trace::{Trace, TraceEvent, TraceSink};
 
 /// Derive macro for typed component configuration and its JSON schema.
-pub use rhetsim_component_macros::ComponentConfig;
+pub use rhetsim_kit_macros::ComponentConfig;
 
 /// Common Component API imports for component authors.
 pub mod prelude {
@@ -105,7 +105,7 @@ pub use linkme;
 /// Register a component class factory in the built-in catalog.
 ///
 /// The macro hides the `linkme` dependency: component crates depend only on
-/// `rhetsim-component` and do not need to declare `linkme` themselves.
+/// `rhetsim-kit` and do not need to declare `linkme` themselves.
 #[macro_export]
 macro_rules! register_component {
     ($factory:path, $name:ident) => {

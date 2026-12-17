@@ -1,13 +1,13 @@
 //! F1.6 — platform PowerManager integration tests.
 
-use rhetsim_component::{
-    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionScopeState,
-    PowerAction,
-};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniError;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{RunGate, RunGatePhase, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionScopeState,
+    PowerAction,
+};
 use rhetsim_manifest::{
     load_document_from_str, BoundarySideId, BoundaryState, DomainPowerState, ManifestDocument,
 };
@@ -271,7 +271,7 @@ fn power_off_stops_scope_and_on_restarts() {
     assert_eq!(platform.power_state(&dpu()), Some(DomainPowerState::Off));
     assert_eq!(
         platform.scope(scope).expect("scope").state(),
-        rhetsim_component::ExecutionScopeState::Stopped
+        rhetsim_kit::ExecutionScopeState::Stopped
     );
     assert_eq!(
         platform.boundary("mbox0").expect("boundary").state(),
@@ -300,7 +300,7 @@ fn suspend_pauses_and_resume_runs() {
     );
     assert_eq!(
         platform.scope(scope).expect("scope").state(),
-        rhetsim_component::ExecutionScopeState::Paused
+        rhetsim_kit::ExecutionScopeState::Paused
     );
     platform
         .set_power(&dpu(), PowerAction::Resume)
@@ -429,7 +429,7 @@ fn power_updates_component_scopes() {
     for scope in &scopes {
         assert_eq!(
             platform.scope(*scope).expect("scope").state(),
-            rhetsim_component::ExecutionScopeState::Stopped
+            rhetsim_kit::ExecutionScopeState::Stopped
         );
     }
     platform

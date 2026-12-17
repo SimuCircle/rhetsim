@@ -1,11 +1,11 @@
 //! F1.1 — expanded manifest validation matrix.
 
-use rhetsim_component::{
-    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
+};
 use rhetsim_manifest::{
     DomainDesc, ExpandedManifest, ExpandedUnit, Validator, EXPANDED_SCHEMA_VERSION,
 };
@@ -304,7 +304,7 @@ fn signal_suffix_references_are_accepted() {
     assert!(errors(&expanded(vec![root_domain])).is_empty());
 }
 
-#[derive(Debug, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_strict_config")]
 struct StrictConfig {

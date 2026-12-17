@@ -14,15 +14,15 @@ mod device;
 
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
 
-use rhetsim_component::rhetsim_core::diag::trace;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::diag::trace;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 const IC_TAR: u64 = 0x04;
 const IC_DATA_CMD: u64 = 0x10;
 const IC_INTR_STAT: u64 = 0x2C;
@@ -516,4 +516,4 @@ pub fn i2c_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(i2c_class, I2C_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(i2c_class, I2C_CLASS_REGISTRATION);

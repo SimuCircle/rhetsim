@@ -23,7 +23,7 @@ transport they happen to use.
 ```text
 foundation/
   rhetsim-core        MemTarget / GuestMem / IrqSink / MsiSender / Unit
-  rhetsim-component   ComponentClass / catalog / ComponentBuildCtx
+  rhetsim-kit   ComponentClass / catalog / ComponentBuildCtx
   rhetsim-pci         PciFunction / PciConfig / root complex / slot contract
   rhetsim-virtio-api  VirtioBackend / VirtioPciHost / IOMMU contract
         ↑
@@ -38,7 +38,7 @@ entry/rhetsim-builtin links classes, model providers and shared transports
 
 Rules of thumb:
 
-- An IP class crate depends only on the `rhetsim-component` façade, allowlisted
+- An IP class crate depends only on the `rhetsim-kit` façade, allowlisted
   foundation crates/contracts, `*-model-api` crates and `rhetsim-disk-image`;
   never directly on `rhetsim-core`, `linkme` or sibling components.
   `scripts/check-component-deps.sh` enforces this for every class/model crate.

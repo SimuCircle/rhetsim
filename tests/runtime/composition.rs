@@ -2,8 +2,6 @@
 //! reset -> run, across components from different classes.
 
 use rhetsim_accel_gpgpu::Gpgpu;
-use rhetsim_component::class::{BuiltMemory, ComponentCategory};
-use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
@@ -12,6 +10,8 @@ use rhetsim_cpu_mock::MockCpu;
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
 use rhetsim_io_uart::Uart;
+use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
+use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
 use rhetsim_mem_dram::Dram;
 use rhetsim_mem_gddr::Gddr;

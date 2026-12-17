@@ -1,6 +1,6 @@
 //! Component catalog composition root.
 
-use rhetsim_component::ComponentClass;
+use rhetsim_kit::ComponentClass;
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -23,7 +23,7 @@ pub(crate) fn register_extra_class(class: ComponentClass) -> Result<(), String> 
     Ok(())
 }
 
-fn insert_extra_into(catalog: &mut rhetsim_component::ComponentCatalog) -> Result<(), String> {
+fn insert_extra_into(catalog: &mut rhetsim_kit::ComponentCatalog) -> Result<(), String> {
     let Some(classes) = EXTRA_CLASSES.get() else {
         return Ok(());
     };
@@ -40,7 +40,7 @@ fn insert_extra_into(catalog: &mut rhetsim_component::ComponentCatalog) -> Resul
     Ok(())
 }
 
-fn base_catalog() -> Result<rhetsim_component::ComponentCatalog, String> {
+fn base_catalog() -> Result<rhetsim_kit::ComponentCatalog, String> {
     let mut catalog = rhetsim_builtin::builtin_catalog().map_err(|error| error.to_string())?;
     insert_extra_into(&mut catalog)?;
     crate::composition::plugins::insert_base_into(&mut catalog)?;
@@ -59,7 +59,7 @@ pub(crate) fn base_known_kinds() -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-pub(crate) fn catalog() -> Result<rhetsim_component::ComponentCatalog, String> {
+pub(crate) fn catalog() -> Result<rhetsim_kit::ComponentCatalog, String> {
     let mut catalog = base_catalog()?;
     crate::composition::plugins::insert_ip_into(&mut catalog)?;
     Ok(catalog)

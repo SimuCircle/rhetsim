@@ -5,12 +5,12 @@
 //! resulting transition to the platform scopes, scheduler scopes and the
 //! entry-supplied cold-boot hooks.
 
-use rhetsim_component::{
+use rhetsim_control::{BuiltPlatform, PlatformBootOps};
+use rhetsim_core::error::OmniError;
+use rhetsim_kit::{
     BoundaryPowerCompletion, BoundaryPowerRequest, BoundaryPowerResult, BoundarySideId, DomainPath,
     ExecutionScopeState, PowerAction,
 };
-use rhetsim_control::{BuiltPlatform, PlatformBootOps};
-use rhetsim_core::error::OmniError;
 use rhetsim_runtime::Scheduler;
 use tracing::{info, warn};
 

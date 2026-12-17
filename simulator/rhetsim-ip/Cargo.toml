@@ -5,8 +5,8 @@ edition = "2021"
 description = "Local IP package format, library store and conformance gate for RhetSim"
 
 [dependencies]
-rhetsim-component = { workspace = true }
-rhetsim-component-test = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-component-conformance = { workspace = true }
 rhetsim-core = { workspace = true }
 rhetsim-plugin-host = { path = "../../foundation/rhetsim-plugin-host" }
 serde = { workspace = true }

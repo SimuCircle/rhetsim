@@ -9,7 +9,7 @@
 //! handles the transition to long mode and the kernel proper.
 
 use crate::KvmCpu;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_pci::{ECAM_BASE, ECAM_SIZE};
 
 /// Conventional boot-params (zero page) address.

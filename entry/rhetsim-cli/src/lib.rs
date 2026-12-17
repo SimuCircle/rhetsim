@@ -31,14 +31,14 @@ mod report;
 mod subcommands;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
-use rhetsim_component::ExecutionBinding;
-#[cfg(test)]
-use rhetsim_component::ScopeId;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::OmniResult;
+use rhetsim_kit::ExecutionBinding;
+#[cfg(test)]
+use rhetsim_kit::ScopeId;
 
 use rhetsim_builtin::boot::RiscvCpu;
 use rhetsim_core::host::{ConsoleIo, HostMemory};
@@ -260,9 +260,7 @@ pub fn run_cli_with_args(args: Vec<String>) {
 
 /// Register an extra component class for this process (fixture/test hook).
 #[doc(hidden)]
-pub fn register_extra_component_class(
-    class: rhetsim_component::ComponentClass,
-) -> Result<(), String> {
+pub fn register_extra_component_class(class: rhetsim_kit::ComponentClass) -> Result<(), String> {
     crate::composition::catalog::register_extra_class(class)
 }
 
@@ -809,7 +807,7 @@ impl SharedTimingModel for UnitTimingModel {
 
 /// Whether the child's dedicated scope is currently executing.
 #[cfg(test)]
-fn child_scope_runs(scopes: &[rhetsim_component::ExecutionScope], id: ScopeId) -> bool {
+fn child_scope_runs(scopes: &[rhetsim_kit::ExecutionScope], id: ScopeId) -> bool {
     scopes
         .iter()
         .find(|scope| scope.id() == id)
@@ -857,7 +855,7 @@ struct ChildUartInputSpec {
 }
 
 /// Resolve a child domain name to its active-child index.
-fn child_index(children: &[rhetsim_component::DomainPath], domain: &str) -> Option<usize> {
+fn child_index(children: &[rhetsim_kit::DomainPath], domain: &str) -> Option<usize> {
     children.iter().position(|path| path.as_str() == domain)
 }
 
@@ -866,7 +864,7 @@ fn child_index(children: &[rhetsim_component::DomainPath], domain: &str) -> Opti
 fn parse_child_uart_inputs(
     parsed: &ParsedArgs,
     timebase_hz: u64,
-    children: &[rhetsim_component::DomainPath],
+    children: &[rhetsim_kit::DomainPath],
 ) -> Result<Vec<ChildUartInputSpec>, String> {
     let mut specs = Vec::new();
     for spec in parsed.str_all("--child-uart-input-at") {
@@ -896,7 +894,7 @@ fn parse_child_uart_inputs(
 /// match a complete child UART output line.
 fn parse_child_stop_markers(
     parsed: &ParsedArgs,
-    children: &[rhetsim_component::DomainPath],
+    children: &[rhetsim_kit::DomainPath],
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {
     let mut markers = Vec::new();
     for spec in parsed.str_all("--child-stop-marker") {
@@ -1799,7 +1797,7 @@ pub(crate) fn cfg_bool(config: &serde_json::Value, key: &str, default: bool) -> 
     config.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
-fn model_guarantees_text(guarantees: &rhetsim_component::class::ModelGuarantees) -> String {
+fn model_guarantees_text(guarantees: &rhetsim_kit::class::ModelGuarantees) -> String {
     let mut flags = Vec::new();
     if guarantees.io_contract {
         flags.push("io");
@@ -2202,8 +2200,8 @@ mod options_tests {
         )
         .expect("parse");
         let children = vec![
-            rhetsim_component::DomainPath::new("dpu0"),
-            rhetsim_component::DomainPath::new("dpu1"),
+            rhetsim_kit::DomainPath::new("dpu0"),
+            rhetsim_kit::DomainPath::new("dpu1"),
         ];
         let specs = super::parse_child_uart_inputs(&parsed, 10_000_000, &children)
             .expect("child input specs");
@@ -2217,7 +2215,7 @@ mod options_tests {
 
     #[test]
     fn child_input_specs_reject_bad_specs() {
-        let children = vec![rhetsim_component::DomainPath::new("dpu0")];
+        let children = vec![rhetsim_kit::DomainPath::new("dpu0")];
         for (spec, needle) in [
             ("dpu0:not-a-number:/tmp/x", "invalid child input delay"),
             ("dpu0:/tmp/x", "want DOMAIN:MS:PATH"),
@@ -2236,7 +2234,7 @@ mod options_tests {
 
     #[test]
     fn child_stop_markers_parse_and_validate() {
-        let children = vec![rhetsim_component::DomainPath::new("dpu0")];
+        let children = vec![rhetsim_kit::DomainPath::new("dpu0")];
         let parsed = super::cli::args::ParsedArgs::parse_for(
             super::cli::Binary::Test,
             &args(&["rhetsim-test", "--child-stop-marker", "dpu0:CHILD:OK"]),
@@ -2536,7 +2534,7 @@ mod options_tests {
 #[cfg(test)]
 mod boot_plan_tests {
     use super::*;
-    use rhetsim_component::BoundarySideId;
+    use rhetsim_kit::BoundarySideId;
     use rhetsim_manifest::ExpandedManifest;
 
     const ROOT_UNITS: &str = r#"
@@ -2700,18 +2698,18 @@ id = "root"
         assert!(plan.children.root_views.is_empty());
         assert_eq!(plan.children.boundaries.len(), 1);
         let caps = plan.children.boundaries[0].capabilities();
-        assert!(caps.contains(rhetsim_component::BoundaryCapabilities::SYNC));
-        assert!(caps.contains(rhetsim_component::BoundaryCapabilities::POWER_CONTROL));
-        assert!(!caps.contains(rhetsim_component::BoundaryCapabilities::ADDRESS_WINDOW));
+        assert!(caps.contains(rhetsim_kit::BoundaryCapabilities::SYNC));
+        assert!(caps.contains(rhetsim_kit::BoundaryCapabilities::POWER_CONTROL));
+        assert!(!caps.contains(rhetsim_kit::BoundaryCapabilities::ADDRESS_WINDOW));
         assert_eq!(plan.children.power.grants().len(), 1);
         let root_assets = plan
             .boot_assets
-            .domain(&rhetsim_component::DomainPath::root())
+            .domain(&rhetsim_kit::DomainPath::root())
             .expect("root assets");
         assert!(root_assets.runnable);
         let little_assets = plan
             .boot_assets
-            .domain(&rhetsim_component::DomainPath::new("little"))
+            .domain(&rhetsim_kit::DomainPath::new("little"))
             .expect("little plan");
         assert_eq!(
             little_assets.role,
@@ -2770,7 +2768,7 @@ actions = ["on", "reset"]
         assert!(plan
             .children
             .power
-            .is_always_on(&rhetsim_component::DomainPath::new("dpu0")));
+            .is_always_on(&rhetsim_kit::DomainPath::new("dpu0")));
         assert_eq!(plan.children.root_views[0].boundary_id, "mbox0");
         assert_eq!(plan.children.root_views[0].side, BoundarySideId::A);
         assert_eq!(plan.children.root_views[0].window_base, 0x1000_0000);
@@ -2780,7 +2778,7 @@ actions = ["on", "reset"]
         let views = std::mem::take(&mut plan.children.root_views);
         let catalog = catalog().expect("catalog");
         let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
-            .with_clock(rhetsim_component::Clock::manual());
+            .with_clock(rhetsim_kit::Clock::manual());
         let root = realizer
             .realize_root_domain_with_views(&expanded, Path::new(""), views)
             .expect("realize root with boundary views");
@@ -2914,7 +2912,7 @@ connections = [{ from = "uart0", to = "plic0", irq = 1 }]
 
         let child_plan = plan
             .boot_assets
-            .domain(&rhetsim_component::DomainPath::new("dpu0"))
+            .domain(&rhetsim_kit::DomainPath::new("dpu0"))
             .expect("child boot plan");
         assert!(child_plan.runnable, "{:?}", child_plan.reason);
         assert_eq!(
@@ -2948,20 +2946,20 @@ kind = "rhetsim-cpu-riscv"
 
     #[test]
     fn child_scope_starts_then_restarts_across_reboots() {
-        let scope = rhetsim_component::ExecutionScope::new(
+        let scope = rhetsim_kit::ExecutionScope::new(
             3,
-            rhetsim_component::ExecutionScopeKind::Deterministic,
-            rhetsim_component::ScopeOrigin::Domain(rhetsim_component::DomainPath::new("dpu0")),
+            rhetsim_kit::ExecutionScopeKind::Deterministic,
+            rhetsim_kit::ScopeOrigin::Domain(rhetsim_kit::DomainPath::new("dpu0")),
         );
         let mut scopes = vec![scope];
         assert!(!child_scope_runs(&scopes, 3));
-        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::On)
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_kit::PowerAction::On)
             .expect("first start");
         assert!(child_scope_runs(&scopes, 3));
-        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::Off)
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_kit::PowerAction::Off)
             .expect("off");
         assert!(!child_scope_runs(&scopes, 3));
-        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_component::PowerAction::On)
+        rhetsim_realizer::apply_scope_power(&mut scopes, 3, rhetsim_kit::PowerAction::On)
             .expect("restart from stopped");
         assert!(child_scope_runs(&scopes, 3));
     }

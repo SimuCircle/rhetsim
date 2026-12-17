@@ -15,17 +15,17 @@ use crate::expanded::{
 use crate::expander::Expander;
 use crate::layers::ResolvedLayers;
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
-use rhetsim_component::catalog::ComponentCatalog;
-use rhetsim_component::class::ComponentFactory;
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::{
-    BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
-    PowerAction,
-};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
 use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
+use rhetsim_kit::catalog::ComponentCatalog;
+use rhetsim_kit::class::ComponentFactory;
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::{
+    BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
+    PowerAction,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 

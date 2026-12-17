@@ -5,14 +5,14 @@
 
 use crate::cmd_proc::GpgpuTiming;
 use crate::Gpgpu;
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::MemoryTiming;
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_component::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::MemoryTiming;
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
+use rhetsim_kit::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind.
 pub const KIND: &str = "rhetsim-accel-gpgpu";
@@ -51,7 +51,7 @@ pub const GPGPU_METRICS: &[MetricDesc] = &[
 
 /// Typed manifest configuration for the GPGPU.
 #[derive(
-    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_component::ComponentConfig,
+    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_kit::ComponentConfig,
 )]
 pub struct GpgpuConfig {
     /// VRAM size in bytes.

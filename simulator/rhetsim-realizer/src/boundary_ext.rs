@@ -7,14 +7,14 @@
 //! reset. None of them models SMMU command queues, ITS/LPI/vGIC, NoC
 //! arbitration or TrustZone world switching.
 
-use rhetsim_component::{
-    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
-    BoundarySideId, BoundaryState, DomainPowerState,
-};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_core::security::MemSecurity;
+use rhetsim_kit::{
+    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
+    BoundarySideId, BoundaryState, DomainPowerState,
+};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -727,9 +727,9 @@ impl Boundary for ExternalDomainBoundary {
 mod tests {
     use super::*;
     use crate::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
-    use rhetsim_component::{BoundaryProbe, DomainPath};
     use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
     use rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::{BoundaryProbe, DomainPath};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn side(id: BoundarySideId, domain: &str, view: &str) -> BoundarySide {

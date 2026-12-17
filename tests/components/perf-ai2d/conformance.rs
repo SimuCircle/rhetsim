@@ -1,14 +1,14 @@
 //! CK conformance suite for the K230 AI2D model family.
 
 use rhetsim_accel_ai2d::REG_CALC_ENABLE_WORD;
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component_test::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_kit::prelude::MemAccessSize;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
-fn ai2d_class() -> rhetsim_component::ComponentClass {
+fn ai2d_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.
     let _ = rhetsim_perf_ai2d::ai2d_model_provider();
-    rhetsim_component::ComponentCatalog::builtin()
+    rhetsim_kit::ComponentCatalog::builtin()
         .expect("built-in catalog")
         .get("rhetsim-accel-ai2d")
         .map(|class| (**class).clone())

@@ -1,9 +1,9 @@
 //! The template ships one manifest; this test proves it realizes unchanged.
 
 use component_timer::timer_class;
-use rhetsim_component::prelude::{MemAccessSize, UnitId};
-use rhetsim_component::ComponentCatalog;
-use rhetsim_manifest::Realizer;
+use rhetsim_kit::prelude::{MemAccessSize, UnitId};
+use rhetsim_kit::ComponentCatalog;
+use rhetsim_realizer::Realizer;
 use std::sync::Arc;
 
 const MANIFEST: &str = r#"

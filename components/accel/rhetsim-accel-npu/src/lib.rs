@@ -6,18 +6,18 @@ pub mod timing;
 
 use crate::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION, DESCRIPTOR_SIZE, FLAG_RELU};
 use crate::timing::{NpuTiming, TimingBreakdown};
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
-use rhetsim_component::regs::{Access, RegSpec, RegisterMap};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::security::SecurityWorld;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::{
+use rhetsim_kit::regs::{Access, RegSpec, RegisterMap};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::security::SecurityWorld;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
     Clock, DmaClient, DmaPortClient, IrqOutput, MetricDesc, MetricKind, MetricSample, MetricUnit,
     MetricsSource, Trace,
 };
@@ -853,7 +853,7 @@ impl MemTarget for Npu {
 }
 
 /// Typed manifest configuration for the NPU.
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct NpuConfig {
     /// MMIO base address.
@@ -1010,7 +1010,7 @@ fn npu_register_map() -> RegisterMap {
     }
 }
 
-rhetsim_component::register_component!(npu_class, NPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(npu_class, NPU_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod class_tests {

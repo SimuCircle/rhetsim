@@ -5,8 +5,8 @@
 //! declarative management channel.  It is the DC-2 accelerator stand-in and
 //! models no accelerator behavior itself.
 
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_component::{
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
     BoundaryKind, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
     CompositeClassDesc, CompositePortDesc, ModelDesc, ModelGuarantees,
 };
@@ -15,7 +15,7 @@ use rhetsim_component::{
 pub const KIND: &str = "rhetsim-misc-composite-npu";
 
 /// Typed manifest configuration (currently empty).
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct CompositeNpuConfig {}
 
@@ -91,7 +91,7 @@ pub fn composite_npu_class() -> Result<ComponentClass, ComponentError> {
         .roles(&[ComponentRole::Composite])
         .models(&[ModelDesc::new(
             "functional",
-            rhetsim_component::rhetsim_core::backend::timing::FidelityLevel::Functional,
+            rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional,
         )
         .guarantees(ModelGuarantees::FUNCTIONAL)])
         .config::<CompositeNpuConfig>()
@@ -100,7 +100,7 @@ pub fn composite_npu_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(composite_npu_class, COMPOSITE_NPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(composite_npu_class, COMPOSITE_NPU_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

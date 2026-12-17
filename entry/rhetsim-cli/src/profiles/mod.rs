@@ -500,10 +500,10 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
     use rhetsim_core::backend::execution::BackendKind;
     use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
     use rhetsim_core::unit::UnitId;
+    use rhetsim_kit::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
     use rhetsim_manifest::ProfileDesc;
     use serde_json::json;
 

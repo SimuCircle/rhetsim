@@ -64,7 +64,7 @@ tests/       -> 所有层
   `scripts/check-layer-deps.sh` 与 `scripts/check-component-deps.sh` 一起
   构成依赖方向门禁。
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
-  `rhetsim-component` façade + allowlist foundation（架构基础
+  `rhetsim-kit` façade + allowlist foundation（架构基础
   `rhetsim-tcg`/`rhetsim-cpu-profile`/`rhetsim-fdt`/`rhetsim-riscv-isa`/
   `rhetsim-arm-intc-api` 与契约 `rhetsim-pci`/`rhetsim-virtio-api`）+
   模型 API crate（`*-model-api`）+ 共享支持库 `rhetsim-disk-image`；禁止直接
@@ -83,9 +83,9 @@ tests/       -> 所有层
 ```text
 foundation/
 ├── rhetsim-core/                 # Unit/MemBus/IRQ/Boundary/ExecutionBackend/TimeSource 契约
-├── rhetsim-component/            # ComponentClass/registry/context/
+├── rhetsim-kit/                  # ComponentClass/registry/context/
 │                                 # lifecycle/scope/power/boundary 契约
-├── rhetsim-component-macros/     # ComponentConfig/register_component 派生
+├── rhetsim-kit-macros/           # ComponentConfig/register_component 派生
 ├── rhetsim-fdt/                  # 通用 FDT 解析/构建
 ├── rhetsim-tcg/                  # 公共 IR/优化/codegen
 ├── rhetsim-cpu-profile/          # generic CPU profile 与 per-arch profile
@@ -134,7 +134,7 @@ foundation/
   报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
   `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
   驱动，不引用具体加速器/性能模型类型。
-- `rhetsim-component` 的 `register_model_provider!`/`ModelProvider` 是独立
+- `rhetsim-kit` 的 `register_model_provider!`/`ModelProvider` 是独立
   模型 crate 接入 class 的契约：`ComponentCatalog::builtin()` 把 provider
   提供的 `ModelDesc` + factory 合并进已有 `ComponentClass`。
 - 插件三 crate 只依赖 foundation 契约；`rhetsim-plugin-host` 把加载的动态库
@@ -281,7 +281,7 @@ entry/
   adapter 经 `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/
   hotplug fixture）不进入生产 catalog。
 - `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
-  依赖具体组件 + `rhetsim-component`；由 entry 链接，control/simulator
+  依赖具体组件 + `rhetsim-kit`；由 entry 链接，control/simulator
   不依赖具体组件。
 - 未来 monitor/GDB 前端也放 entry。
 - `tools/rhetsim-test` 是测试/CI 前端，共享 `rhetsim-control` 与
@@ -305,12 +305,12 @@ tests/
 ├── Cargo.toml            # rhetsim-tests（autotests = false，显式 [[test]]）
 ├── README.md
 ├── support/              # repo_root/cli_bin 等共享 helper
-├── fixtures/             # 横切 fixture/harness（不是测试等级）
-│   ├── conformance/      # rhetsim-component-test
+├── fixtures/             # 横切 fixture（不是测试等级）
 │   ├── hotplug-fixture-cli/ # 注册 hotplug fixture class 的 CLI harness
 │   ├── hotplug-virtio-pci/  # slot-owned virtio-pci 测试 fixture
 │   ├── mock_cpu/
 │   └── plugin-timer/
+├── rhetsim-component-conformance/ # 组件 conformance harness
 ├── manifest/             # manifest/expander/validator/realizer/domain/boundary
 ├── runtime/              # platform/scheduler/boot/CPU/设备 runtime
 ├── fdt/                  # 设备树测试
@@ -342,11 +342,11 @@ tests/
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
 | LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
-| LAYER-FOUNDATION | core、component、component-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
+| LAYER-FOUNDATION | core、kit、kit-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |
 | LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
-| LAYER-FIXTURES | tests/fixtures（conformance、mock_cpu、plugin-timer、hotplug-virtio-pci）横切 |
-| LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock/component-test→tests/fixtures |
+| LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；conformance harness 在 tests/rhetsim-component-conformance |
+| LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock→tests/fixtures；component-test→rhetsim-component-conformance |
 | LAYER-OPEN | 第 8 节后续扩展 |

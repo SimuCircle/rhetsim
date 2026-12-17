@@ -1,14 +1,14 @@
 [workspace]
 resolver = "2"
-exclude = ["templates/component-timer"]
+exclude = ["templates/timer"]
 members = [
     "foundation/rhetsim-core",
-    "foundation/rhetsim-component",
-    "foundation/rhetsim-component-macros",
+    "foundation/rhetsim-kit",
+    "foundation/rhetsim-kit-macros",
     "foundation/rhetsim-plugin",
     "foundation/rhetsim-plugin-abi",
     "foundation/rhetsim-plugin-host",
-    "tests/fixtures/conformance",
+    "tests/rhetsim-component-conformance",
     "entry/rhetsim-builtin",
     "foundation/rhetsim-fdt",
     "foundation/rhetsim-arm-intc-api",
@@ -74,9 +74,9 @@ members = [
 
 [workspace.dependencies]
 rhetsim-core     = { path = "foundation/rhetsim-core" }
-rhetsim-component = { path = "foundation/rhetsim-component" }
-rhetsim-component-macros = { path = "foundation/rhetsim-component-macros" }
-rhetsim-component-test = { path = "tests/fixtures/conformance" }
+rhetsim-kit = { path = "foundation/rhetsim-kit" }
+rhetsim-kit-macros = { path = "foundation/rhetsim-kit-macros" }
+rhetsim-component-conformance = { path = "tests/rhetsim-component-conformance" }
 rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-arm-intc-api = { path = "foundation/rhetsim-arm-intc-api" }

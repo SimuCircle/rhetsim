@@ -1,8 +1,8 @@
 //! Component conformance suite for the timer template.
 
 use component_timer::{timer_class, timer_regs};
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component_test::Conformance;
+use rhetsim_component_conformance::Conformance;
+use rhetsim_kit::prelude::MemAccessSize;
 
 #[test]
 fn timer_conformance() {

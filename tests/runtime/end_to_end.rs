@@ -1,10 +1,10 @@
 //! End-to-end test: load Manifest → realize Platform → schedule execution
 
-use rhetsim_component::class::ComponentCategory;
-use rhetsim_component::{ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::unit::UnitCaps;
 use rhetsim_cpu_mock::MockCpu;
+use rhetsim_kit::class::ComponentCategory;
+use rhetsim_kit::{ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
 use rhetsim_realizer::Realizer;
 use rhetsim_runtime::Scheduler;

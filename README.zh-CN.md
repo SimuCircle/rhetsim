@@ -350,8 +350,8 @@ pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
 rhetsim/
 ├── foundation/              # 稳定契约与可复用机制
 │   ├── rhetsim-core/        # trait 与抽象，零业务依赖
-│   ├── rhetsim-component/   # 组件模型、boundary、scope、power
-│   ├── rhetsim-component-macros/
+│   ├── rhetsim-kit/   # 组件模型、boundary、scope、power
+│   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
 │   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
 │   ├── rhetsim-cpu-profile/ # 通用 CPU profile

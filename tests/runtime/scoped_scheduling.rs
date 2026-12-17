@@ -1,13 +1,13 @@
 //! F1.4 — scope-gated scheduler tests.
 
-use rhetsim_component::{
-    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
-};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
+};
 use rhetsim_runtime::scheduler::{Scheduler, ScopeRunState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -333,7 +333,7 @@ fn shared_execution_scope_is_the_single_lifecycle_authority() {
 
 #[test]
 fn deterministic_cpu_backends_support_noop_pause() {
-    use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend as Backend;
+    use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend as Backend;
 
     let mut riscv = rhetsim_cpu_riscv::RiscvCpu::new("cpu0", 4096, 0x8000_0000);
     assert!(Backend::supports_pause(&riscv));

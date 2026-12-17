@@ -1,10 +1,6 @@
 //! Step 6: DPU composite child domain contains real units and is driven by
 //! the unified Scheduler free-running scope, with Off/On power semantics.
 
-use rhetsim_component::class::{ComponentCategory, ComponentClass};
-use rhetsim_component::{
-    ComponentBuildCtx, ComponentCatalog, ComponentRole, ModelDesc, ModelGuarantees,
-};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -12,6 +8,8 @@ use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{ComponentCategory, ComponentClass};
+use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentRole, ModelDesc, ModelGuarantees};
 use rhetsim_manifest::{load_from_str, ManifestDocument};
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio_api::host::{
@@ -232,7 +230,7 @@ firmware = "{}"
     .expect("build platform");
 
     // The child domain exists with its real units and memory views.
-    let child_path = rhetsim_component::DomainPath::new("dpu");
+    let child_path = rhetsim_kit::DomainPath::new("dpu");
     let child = built
         .platform
         .domain(&child_path)
@@ -348,7 +346,7 @@ firmware = "{}"
         catalog(Arc::clone(&host)),
     )
     .expect("build platform");
-    let child_path = rhetsim_component::DomainPath::new("dpu");
+    let child_path = rhetsim_kit::DomainPath::new("dpu");
     let child_scope = built
         .platform
         .domain(&child_path)
@@ -475,7 +473,7 @@ virtio_inner = true
     .expect("build platform with inner virtio bridge");
     let child = built
         .platform
-        .domain(&rhetsim_component::DomainPath::new("dpu"))
+        .domain(&rhetsim_kit::DomainPath::new("dpu"))
         .expect("child domain");
     assert!(child.units.get(&UnitId::new("dpu.service0")).is_some());
     assert!(child.units.get(&UnitId::new("dpu.hostwin0")).is_some());
@@ -536,7 +534,7 @@ inner_uart_log = "{}"
         catalog(Arc::clone(&host)),
     )
     .expect("build platform");
-    let child_path = rhetsim_component::DomainPath::new("dpu");
+    let child_path = rhetsim_kit::DomainPath::new("dpu");
     let child_scope = built
         .platform
         .domain(&child_path)

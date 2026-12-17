@@ -1,9 +1,9 @@
 //! F1.5 — boundary declaration and validation tests.
 
-use rhetsim_component::{ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding};
 use rhetsim_manifest::{
     load_document_from_str, BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc,
     BoundarySync, BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit, Validator,

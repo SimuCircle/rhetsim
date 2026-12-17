@@ -1,9 +1,9 @@
 //! Manifest / UnitDesc / BusDesc / BootDesc — 平台声明式描述
 
-use rhetsim_component::ExecutionBinding;
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 pub use rhetsim_core::slot::SlotSpec;
+use rhetsim_kit::ExecutionBinding;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

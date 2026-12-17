@@ -8,7 +8,7 @@ default = []
 kvm = ["dep:kvm-ioctls", "dep:kvm-bindings"]
 
 [dependencies]
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rhetsim-pci = { workspace = true }

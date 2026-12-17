@@ -1,6 +1,6 @@
 //! A7.3b — external-domain and CXL/Chiplet boundary declarations.
 
-use rhetsim_component::{BoundaryCapabilities, BoundaryKind};
+use rhetsim_kit::{BoundaryCapabilities, BoundaryKind};
 use rhetsim_manifest::{load_document_from_file, ExpandedManifest, ManifestDocument, Validator};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -307,9 +307,9 @@ size = 0x1000
 target_base = 0
 "#;
     let expanded = parse_expanded(text);
-    let catalog = rhetsim_component::ComponentCatalog::new();
+    let catalog = rhetsim_kit::ComponentCatalog::new();
     let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
-        .with_clock(rhetsim_component::Clock::manual());
+        .with_clock(rhetsim_kit::Clock::manual());
     let platform = realizer
         .realize_expanded(&expanded, Path::new("."))
         .expect("realize interop boundaries");

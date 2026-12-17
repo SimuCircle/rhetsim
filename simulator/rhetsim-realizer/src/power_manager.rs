@@ -1,14 +1,14 @@
-//! Platform power authority (moved from `rhetsim-component`).
+//! Platform power authority (moved from `rhetsim-kit`).
 //!
 //! The platform owns one [`PowerManager`]. It is the only writer of domain
 //! power state and enforces manifest-declared [`PowerGrant`]s. Boundary
 //! requests are represented by the boundary id and side; the platform applies
 //! the resulting [`PowerTransition`] to execution scopes.
 
-use rhetsim_component::{
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::{
     BoundaryId, BoundarySideId, DomainPath, DomainPowerState, PowerAction, PowerGrant,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A validated transition returned by [`PowerManager::begin`].

@@ -6,8 +6,8 @@
 //! backend and publishes completions through the used ring.
 
 use crate::pci::{VirtioBackend, VirtioDesc};
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
 use std::sync::atomic::{fence, Ordering};
 
 pub const VIRTQ_DESC_F_NEXT: u16 = 1;

@@ -3,8 +3,8 @@
 
 #![cfg(all(feature = "kvm", target_arch = "x86_64"))]
 
-use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_x86::KvmCpu;
+use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
 use std::time::{Duration, Instant};
 
 /// 16-bit real-mode code: `mov dx, 0x3f8; mov al, <byte>; out dx, al` per byte,

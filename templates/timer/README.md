@@ -2,7 +2,7 @@
 
 This crate is the external-author starting point for the RhetSim Component
 Kit (RCK). It is an independent workspace: it depends only on
-`rhetsim-component` at runtime, plus `rhetsim-component-test` and
+`rhetsim-kit` at runtime, plus `rhetsim-component-conformance` and
 `rhetsim-manifest` as dev-dependencies for the conformance and manifest
 tests. No simulator core or CLI changes are involved.
 
@@ -20,8 +20,8 @@ tests. No simulator core or CLI changes are involved.
 ## Build and test
 
 ```bash
-cargo fmt --manifest-path templates/component-timer/Cargo.toml -- --check
-cargo test --manifest-path templates/component-timer/Cargo.toml
+cargo fmt --manifest-path templates/timer/Cargo.toml -- --check
+cargo test --manifest-path templates/timer/Cargo.toml
 ```
 
 To start a new component, copy this directory, rename the package and the

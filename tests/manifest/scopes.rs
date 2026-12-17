@@ -1,12 +1,12 @@
 //! F1.4 — execution-scope allocation tests.
 
-use rhetsim_component::{
-    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
-    ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
+    ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
+};
 use rhetsim_manifest::{BusDesc, DomainDesc, ExpandedManifest, ExpandedUnit};
 use rhetsim_realizer::{plan_scopes, DEFAULT_ROOT_SCOPE_MODE};
 

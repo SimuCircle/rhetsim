@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-kpu-model-api = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-rhetsim-component-test = { workspace = true }
+rhetsim-component-conformance = { workspace = true }

@@ -7,12 +7,12 @@
 //! realization: what the realizer reads is the final tree the guest sees.
 
 use crate::boot::load_boot_context;
-use rhetsim_component::DomainPath;
 use rhetsim_core::boot::{BootAssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
+use rhetsim_kit::DomainPath;
 use rhetsim_manifest::boot_plan::DEFAULT_DTB_OFFSET;
 use rhetsim_manifest::expanded::ExpandedManifest;
 use rhetsim_manifest::DomainView;

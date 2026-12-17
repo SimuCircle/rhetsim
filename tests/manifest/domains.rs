@@ -1,15 +1,15 @@
 //! A1 domain-scoped registry, execution metadata and singleton conformance.
 
-use rhetsim_component::{
-    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
-    ExecutionScopeKind,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
+    ExecutionScopeKind,
+};
 use rhetsim_manifest::{
     load_document_from_str, DomainDesc, ExpandedManifest, ExpandedUnit, ManifestDocument,
 };

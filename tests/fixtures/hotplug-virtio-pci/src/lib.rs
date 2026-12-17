@@ -5,14 +5,14 @@
 //! [`PciHost`] at the slot's fixed BDF. Guest visibility and power gating are
 //! controlled by the root-port slot model.
 
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::{MsiDesc, MsiSender};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::{
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::{
     QuiesceStatus, SlotBinding, SlotEndpoint, Unit, UnitCaps, UnitId, UnitPowerState,
 };
-use rhetsim_component::{
+use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
 use rhetsim_pci::{PciFunction, PciHost};
@@ -41,7 +41,7 @@ fn default_disk_bytes() -> u64 {
 }
 
 /// Typed configuration for the slot-owned virtio-pci endpoint.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct VirtioPciSlotConfig {
     /// Backend device type.
@@ -312,12 +312,10 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
             let config: VirtioPciSlotConfig = ctx.config()?;
             let backend = build_backend(&config)?;
             let mem: Arc<dyn GuestMem> = Arc::new(match &ctx.mem_bus {
-                Some(bus) => {
-                    rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
-                        Arc::clone(bus),
-                    )
-                }
-                None => rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::empty(),
+                Some(bus) => rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
+                    Arc::clone(bus),
+                ),
+                None => rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::empty(),
             });
             let msi: SharedMsiSender = Arc::new(Mutex::new(None));
             let device = VirtioPci::new(
@@ -341,9 +339,9 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::registry::DomainPath;
-    use rhetsim_component::rhetsim_core::unit::RealizeCtx;
-    use rhetsim_component::ComponentBuildCtx;
+    use rhetsim_kit::registry::DomainPath;
+    use rhetsim_kit::rhetsim_core::unit::RealizeCtx;
+    use rhetsim_kit::ComponentBuildCtx;
 
     fn unit() -> Box<dyn Unit> {
         let class = hotplug_virtio_pci_class().expect("class");
@@ -367,7 +365,7 @@ mod tests {
             trace_sink: None,
             services: Default::default(),
         };
-        let rhetsim_component::ComponentFactory::Unit(factory) =
+        let rhetsim_kit::ComponentFactory::Unit(factory) =
             class.factory_for(FidelityLevel::Functional)
         else {
             panic!("unit factory");
@@ -378,8 +376,8 @@ mod tests {
     #[test]
     fn attaches_to_host_and_gates_config_on_power() {
         let mut device = unit();
-        let mut irq = rhetsim_component::rhetsim_core::bus::irq_bus::IrqRouter::new();
-        let registry = rhetsim_component::rhetsim_core::registry::UnitRegistry::new();
+        let mut irq = rhetsim_kit::rhetsim_core::bus::irq_bus::IrqRouter::new();
+        let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
         let mut ctx = RealizeCtx {
             mem_space: None,
             mem_bus: None,

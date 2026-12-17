@@ -2,11 +2,11 @@
 
 use crate::host::{find_virtio_pci_host, VirtioPciAttach};
 use crate::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
-use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::iommu::{DomainId, IommuPerms, IommuProgram};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::iommu::{DomainId, IommuPerms, IommuProgram};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u64 = 1 << 0;
@@ -189,7 +189,7 @@ impl VirtioBackend for VirtioIommu {
 }
 
 /// Typed manifest configuration for a host-attached virtio-iommu function.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_iommu_config")]
 pub struct VirtioIommuConfig {
@@ -300,12 +300,12 @@ pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_iommu_class, VIRTIO_IOMMU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_iommu_class, VIRTIO_IOMMU_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::iommu::{IommuAccess, TranslationState};
+    use rhetsim_kit::rhetsim_core::iommu::{IommuAccess, TranslationState};
     use rhetsim_virtio_api::iommu::viot_endpoint;
     use std::sync::Mutex;
 

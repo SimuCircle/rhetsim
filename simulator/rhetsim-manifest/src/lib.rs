@@ -35,11 +35,11 @@ pub use manifest::{
     Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
 pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopDesc};
-pub use rhetsim_component::{
+pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
+pub use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,
     BoundaryState, DomainPowerState, ExecutionScope, ExecutionScopeState, PowerAction, PowerGrant,
     ScopeId, ScopeOrigin,
 };
-pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};
 pub use validator::{ValidationReport, Validator};
 pub use view::DomainView;

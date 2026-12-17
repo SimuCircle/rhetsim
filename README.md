@@ -368,8 +368,8 @@ archived under `docs/archive/legacy/`.
 rhetsim/
 ├── foundation/              # Stable contracts and reusable mechanisms
 │   ├── rhetsim-core/        # traits and abstractions, zero business deps
-│   ├── rhetsim-component/   # component model, boundaries, scope, power
-│   ├── rhetsim-component-macros/
+│   ├── rhetsim-kit/   # component model, boundaries, scope, power
+│   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
 │   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
 │   ├── rhetsim-cpu-profile/ # generic CPU profiles

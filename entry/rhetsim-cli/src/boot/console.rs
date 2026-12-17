@@ -42,7 +42,7 @@ pub(crate) fn prepare_console(
     interactive_console: bool,
     root_capture: bool,
     timebase_hz: u64,
-    active_children: &[rhetsim_component::DomainPath],
+    active_children: &[rhetsim_kit::DomainPath],
     aux_uart_default: Option<&str>,
 ) -> Result<ConsoleState, cli::CliError> {
     let uart_slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>> = Arc::new(Mutex::new(None));

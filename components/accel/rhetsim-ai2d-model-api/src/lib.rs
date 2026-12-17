@@ -38,7 +38,7 @@ pub const INTR_EXCEPTION: u16 = 2;
 
 /// Typed manifest configuration for the AI2D.
 #[derive(
-    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_component::ComponentConfig,
+    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_kit::ComponentConfig,
 )]
 pub struct Ai2dConfig {
     /// MMIO base; the memory map owns placement.

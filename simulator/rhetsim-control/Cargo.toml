@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 rhetsim-core = { workspace = true }
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-cpu-profile = { workspace = true }
 rhetsim-manifest = { workspace = true }
 rhetsim-realizer = { workspace = true }

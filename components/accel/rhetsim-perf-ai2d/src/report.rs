@@ -13,7 +13,7 @@
 use crate::device::PerfSnapshot;
 use crate::timing::{Ai2dTiming, Ai2dTimingBreakdown};
 use crate::work::Ai2dWork;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use std::path::Path;
 
 /// Report inputs captured at the end of a boot.

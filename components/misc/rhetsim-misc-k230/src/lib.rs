@@ -12,8 +12,8 @@ pub use gpio::K230Gpio;
 pub use regs::K230Regs;
 pub use sysctl::K230Sysctl;
 
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub fn register() {}
 
 /// Component class metadata and factory for the K230 GPIO bank.
@@ -33,7 +33,7 @@ pub fn gpio_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(gpio_class, K230_GPIO_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(gpio_class, K230_GPIO_CLASS_REGISTRATION);
 
 /// Component class metadata and factory for the K230 SYSCTL register file.
 pub fn sysctl_class() -> Result<ComponentClass, ComponentError> {
@@ -52,7 +52,7 @@ pub fn sysctl_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(sysctl_class, K230_SYSCTL_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(sysctl_class, K230_SYSCTL_CLASS_REGISTRATION);
 
 /// Component class metadata and factory for the generic K230 register window.
 pub fn regs_class() -> Result<ComponentClass, ComponentError> {
@@ -86,4 +86,4 @@ pub fn regs_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(regs_class, K230_REGS_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(regs_class, K230_REGS_CLASS_REGISTRATION);

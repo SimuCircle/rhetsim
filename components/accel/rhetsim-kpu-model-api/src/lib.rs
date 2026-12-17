@@ -8,7 +8,7 @@
 pub mod isa;
 pub mod vm;
 
-use rhetsim_component::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
+use rhetsim_kit::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind of the KPU component class.
 pub const KIND: &str = "rhetsim-accel-kpu";
@@ -209,7 +209,7 @@ pub const KPU_METRICS: &[MetricDesc] = &[
 
 /// Typed manifest configuration for the KPU.
 #[derive(
-    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_component::ComponentConfig,
+    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_kit::ComponentConfig,
 )]
 pub struct KpuConfig {
     /// MMIO base; the memory map owns placement.

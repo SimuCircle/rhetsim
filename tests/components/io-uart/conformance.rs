@@ -1,8 +1,8 @@
 //! CK conformance suite for the 16550 UART.
 
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component_test::Conformance;
+use rhetsim_component_conformance::Conformance;
 use rhetsim_io_uart::uart_class;
+use rhetsim_kit::prelude::MemAccessSize;
 
 #[test]
 fn uart_conformance() {

@@ -1,4 +1,4 @@
-//! Boundary-owned DMA port runtime (moved from `rhetsim-component`).
+//! Boundary-owned DMA port runtime (moved from `rhetsim-kit`).
 //!
 //! A DMA port is the only cross-domain data path for a device: the requester
 //! side names the domain that issues the accesses, the target side names the
@@ -10,9 +10,6 @@
 //! synchronously and reports faults through [`DmaStatus`]. Components only
 //! see the [`DmaPortClient`] handle and the core [`DmaPortLookup`] contract.
 
-use rhetsim_component::{
-    DmaCompletion, DmaDirection, DmaPortStats, DmaRequest, DmaRequester, DmaStatus,
-};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -20,6 +17,7 @@ use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
 use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::security::SecurityWorld;
+use rhetsim_kit::{DmaCompletion, DmaDirection, DmaPortStats, DmaRequest, DmaRequester, DmaStatus};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -439,12 +437,12 @@ impl DmaPortLookup for DmaPortRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::{BoundarySideId, DmaPortClient, DomainPath};
     use rhetsim_core::error::OmniResult;
     use rhetsim_core::iommu::{DomainId, IommuPerms};
     use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
     use rhetsim_core::security::MemSecurity;
     use rhetsim_core::unit::UnitId;
+    use rhetsim_kit::{BoundarySideId, DmaPortClient, DomainPath};
     use std::sync::RwLock as StdRwLock;
 
     struct Ram {

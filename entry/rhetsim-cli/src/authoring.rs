@@ -7,13 +7,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TEMPLATE_CARGO: &str = include_str!("../../../templates/component-timer/Cargo.toml");
-const TEMPLATE_README: &str = include_str!("../../../templates/component-timer/README.md");
-const TEMPLATE_LIB: &str = include_str!("../../../templates/component-timer/src/lib.rs");
-const TEMPLATE_CONFORMANCE: &str =
-    include_str!("../../../templates/component-timer/tests/conformance.rs");
-const TEMPLATE_MANIFEST: &str =
-    include_str!("../../../templates/component-timer/tests/manifest.rs");
+const TEMPLATE_CARGO: &str = include_str!("../../../templates/timer/Cargo.toml");
+const TEMPLATE_README: &str = include_str!("../../../templates/timer/README.md");
+const TEMPLATE_LIB: &str = include_str!("../../../templates/timer/src/lib.rs");
+const TEMPLATE_CONFORMANCE: &str = include_str!("../../../templates/timer/tests/conformance.rs");
+const TEMPLATE_MANIFEST: &str = include_str!("../../../templates/timer/tests/manifest.rs");
 
 fn validate_component_name(name: &str) -> Result<(), CliError> {
     let mut chars = name.chars();
@@ -44,10 +42,7 @@ fn validate_component_name(name: &str) -> Result<(), CliError> {
 }
 
 fn simulator_root() -> Option<PathBuf> {
-    let valid = |path: &Path| {
-        path.join("foundation/rhetsim-component/Cargo.toml")
-            .is_file()
-    };
+    let valid = |path: &Path| path.join("foundation/rhetsim-kit/Cargo.toml").is_file();
     if let Some(path) = std::env::var_os("RHETSIM_SRC") {
         let path = PathBuf::from(path);
         if valid(&path) {
@@ -73,15 +68,15 @@ fn replace_template(text: &str, name: &str, ident: &str, root: &Path) -> String 
     let text = text
         .replace("component-timer", name)
         .replace("component_timer", ident);
-    let component = root.join("foundation/rhetsim-component");
-    let conformance = root.join("tests/fixtures/conformance");
+    let component = root.join("foundation/rhetsim-kit");
+    let conformance = root.join("tests/rhetsim-component-conformance");
     let manifest = root.join("simulator/rhetsim-manifest");
     text.replace(
-        "path = \"../../foundation/rhetsim-component\"",
+        "path = \"../../foundation/rhetsim-kit\"",
         &format!("path = \"{}\"", component.display()),
     )
     .replace(
-        "path = \"../../tests/fixtures/conformance\"",
+        "path = \"../../tests/rhetsim-component-conformance\"",
         &format!("path = \"{}\"", conformance.display()),
     )
     .replace(

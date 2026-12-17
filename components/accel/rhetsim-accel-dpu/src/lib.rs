@@ -7,16 +7,16 @@
 //! the two sides communicate through [`bridge::DpuBridge`].
 
 use crate::bridge::DpuBridge;
-use rhetsim_component::rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation};
-use rhetsim_component::rhetsim_core::error::OmniError;
-use rhetsim_component::rhetsim_core::function_reset::FunctionResetSink;
-use rhetsim_component::rhetsim_core::iommu::{
+use rhetsim_fdt::{patch_chosen_bytes, ChosenPatch};
+use rhetsim_kit::rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation};
+use rhetsim_kit::rhetsim_core::error::OmniError;
+use rhetsim_kit::rhetsim_core::function_reset::FunctionResetSink;
+use rhetsim_kit::rhetsim_core::iommu::{
     DeviceId, DomainId, Iommu, IommuAccess, IommuPerms, IrqRemapTable,
 };
-use rhetsim_component::rhetsim_core::irq::{MsiDesc, MsiSender};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
-use rhetsim_fdt::{patch_chosen_bytes, ChosenPatch};
+use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_pci::{PciConfig, PciFunction, MAX_VFS};
 use rhetsim_virtio_api::host::PcieEndpointContext;
 use rhetsim_virtio_api::{
@@ -76,7 +76,7 @@ pub struct InnerOsBundle {
 impl InnerOsBundle {
     /// Read `fw_jump.bin`, `Image`, `inner.dtb` and `initramfs.cpio` from a
     /// bundle directory and patch `/chosen` with the initrd range.
-    pub fn load(dir: &Path) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
+    pub fn load(dir: &Path) -> rhetsim_kit::rhetsim_core::error::OmniResult<Self> {
         let firmware = read_bundle_file(dir, INNER_OS_FW_FILE)?;
         let kernel = read_bundle_file(dir, INNER_OS_KERNEL_FILE)?;
         let dtb = read_bundle_file(dir, INNER_OS_DTB_FILE)?;
@@ -84,7 +84,7 @@ impl InnerOsBundle {
         let initrd_end = INNER_OS_INITRD_ADDR
             .checked_add(initrd.len() as u64)
             .ok_or_else(|| {
-                rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(
+                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(
                     "inner OS initrd range overflows".into(),
                 )
             })?;
@@ -96,7 +96,7 @@ impl InnerOsBundle {
             },
         )
         .map_err(|error| {
-            rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                 "patch inner OS DTB {}: {error}",
                 dir.display()
             ))
@@ -113,10 +113,10 @@ impl InnerOsBundle {
 fn read_bundle_file(
     dir: &Path,
     name: &str,
-) -> rhetsim_component::rhetsim_core::error::OmniResult<Vec<u8>> {
+) -> rhetsim_kit::rhetsim_core::error::OmniResult<Vec<u8>> {
     let path = dir.join(name);
     std::fs::read(&path).map_err(|error| {
-        rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+        rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
             "read inner OS bundle file '{}': {error}",
             path.display()
         ))
@@ -245,7 +245,7 @@ impl RiscvSocDevice {
     pub fn new(
         bdf: (u8, u8, u8),
         msi: Arc<dyn MsiSender>,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<Self> {
         Self::new_with_options(bdf, msi, RiscvSocOptions::default())
     }
 
@@ -254,7 +254,7 @@ impl RiscvSocDevice {
         bdf: (u8, u8, u8),
         msi: Arc<dyn MsiSender>,
         options: RiscvSocOptions,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<Self> {
         let os_mode = options.inner_os.is_some();
         let dram_size = if os_mode {
             INNER_OS_DRAM_SIZE
@@ -277,7 +277,7 @@ impl RiscvSocDevice {
             inner_mem.write_bytes(0, firmware)?;
         } else if !os_mode {
             return Err(
-                rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(
+                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(
                     "bare-metal RISC-V SoC endpoint requires firmware (set RHETSIM_RISCV_SOC_FIRMWARE or pass --riscv-soc-firmware)"
                         .into(),
                 ),
@@ -303,7 +303,7 @@ impl RiscvSocDevice {
         mut options: RiscvSocOptions,
         bridge: Arc<DpuBridge>,
         timeline: Option<TimelineHandle>,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<Self> {
         let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
         options.guest_mem = Some(Arc::clone(&guest_mem));
         options.guest_size = context.guest_size;
@@ -339,7 +339,7 @@ impl RiscvSocDevice {
         virtio_sram: Arc<DpuMemory>,
         bridge: Option<Arc<DpuBridge>>,
         timeline: Option<TimelineHandle>,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<Self> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<Self> {
         let mut config = PciConfig::new_64(VENDOR_ID, DEVICE_ID, 1, CLASS_CODE, BAR_SIZE);
         {
             let data = config.data_mut();
@@ -498,7 +498,7 @@ impl RiscvSocDevice {
         &self,
         vector: u32,
         desc: MsiDesc,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         if vector as usize >= MSIX_VECTORS {
             return Err(OmniError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
@@ -515,10 +515,7 @@ impl RiscvSocDevice {
     }
 
     /// Look up the programmed remap entry.
-    pub fn irq_remap(
-        &self,
-        vector: u32,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<MsiDesc> {
+    pub fn irq_remap(&self, vector: u32) -> rhetsim_kit::rhetsim_core::error::OmniResult<MsiDesc> {
         let state = self
             .state
             .lock()
@@ -530,7 +527,7 @@ impl RiscvSocDevice {
     pub fn raise_msi_vector(
         &self,
         vector: u32,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         if vector as usize >= MSIX_VECTORS {
             return Err(OmniError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
@@ -543,7 +540,7 @@ impl RiscvSocDevice {
 
     /// Function-level reset (FLR): invalidate this function's interrupt
     /// remaps and pending MSI-X bits.
-    pub fn reset_function(&self) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    pub fn reset_function(&self) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = {
             let mut state = self
                 .state
@@ -572,7 +569,7 @@ impl RiscvSocDevice {
     }
 
     /// FLR for one VF: detach its IOMMU domain and invalidate only its IRQs.
-    pub fn reset_vf(&self, vf: usize) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    pub fn reset_vf(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = {
             let mut state = self
                 .state
@@ -603,12 +600,10 @@ impl RiscvSocDevice {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = self.ensure_vf_attached(vf)?;
         let state = self.state.lock().map_err(|_| {
-            rhetsim_component::rhetsim_core::error::OmniError::Internal(
-                "riscv-soc state poisoned".into(),
-            )
+            rhetsim_kit::rhetsim_core::error::OmniError::Internal("riscv-soc state poisoned".into())
         })?;
         state
             .vf_iommu
@@ -623,7 +618,7 @@ impl RiscvSocDevice {
         inner_addr: u64,
         len: u32,
         op: u32,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = self.ensure_vf_attached(vf)?;
         let access = if op == DMA_OP_COPY_D2H {
             IommuAccess::Write
@@ -652,7 +647,7 @@ impl RiscvSocDevice {
         vf: usize,
         vector: u32,
         desc: MsiDesc,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         if vector as usize >= MSIX_VECTORS {
             return Err(OmniError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
@@ -672,7 +667,7 @@ impl RiscvSocDevice {
         &self,
         vf: usize,
         vector: u32,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<MsiDesc> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<MsiDesc> {
         let device = self.vf_device_id(vf)?;
         let state = self
             .state
@@ -686,7 +681,7 @@ impl RiscvSocDevice {
         &self,
         vf: usize,
         vector: u32,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         let device = self.vf_device_id(vf)?;
         let (sender, desc) = {
             let state = self
@@ -721,7 +716,7 @@ impl RiscvSocDevice {
             .unwrap_or_default()
     }
 
-    fn vf_device_id(&self, vf: usize) -> rhetsim_component::rhetsim_core::error::OmniResult<u32> {
+    fn vf_device_id(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<u32> {
         let state = self
             .state
             .lock()
@@ -733,10 +728,7 @@ impl RiscvSocDevice {
         Ok(bdf_device_id(bdf))
     }
 
-    fn ensure_vf_attached(
-        &self,
-        vf: usize,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<u32> {
+    fn ensure_vf_attached(&self, vf: usize) -> rhetsim_kit::rhetsim_core::error::OmniResult<u32> {
         let mut state = self
             .state
             .lock()
@@ -760,7 +752,7 @@ impl RiscvSocDevice {
     pub fn sample_time_bridge(
         &self,
         tag: &str,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<u64> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<u64> {
         let outer_ns = self.host_bridge.sim_now_ns();
         let inner_ns = self.inner_time_ns();
         if let Some(timeline) = &self.timeline {
@@ -1130,7 +1122,7 @@ impl Drop for RiscvSocDevice {
 fn load_inner_os_images(
     dram: &DpuMemory,
     bundle: &InnerOsBundle,
-) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
     let images = [
         ("firmware", INNER_OS_FW_ADDR, bundle.firmware.as_slice()),
         ("kernel", INNER_OS_KERNEL_ADDR, bundle.kernel.as_slice()),
@@ -1187,9 +1179,9 @@ fn ranges_overlap(first_start: u64, first_end: u64, second_start: u64, second_en
 #[allow(dead_code)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-    use rhetsim_component::rhetsim_core::irq::MsiDesc;
-    use rhetsim_component::rhetsim_core::time::{ClockDomain, Timeline};
+    use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+    use rhetsim_kit::rhetsim_core::irq::MsiDesc;
+    use rhetsim_kit::rhetsim_core::time::{ClockDomain, Timeline};
     use rhetsim_pci::PciHost;
     use std::time::{Duration, Instant};
 

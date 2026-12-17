@@ -4,7 +4,7 @@
 //! `Realizer`/`Platform`/`DomainRuntime`, the scope/boundary/power plans and
 //! the concrete boundary implementations. `rhetsim-manifest` stays data-only
 //! (schema, loader, expander, validator); component crates keep depending on
-//! the `rhetsim-component` author/contract API only.
+//! the `rhetsim-kit` author/contract API only.
 
 mod boot;
 mod boot_prepare;
@@ -41,7 +41,7 @@ pub use rhetsim_core::iommu::TranslationState;
 pub use scope_plan::{plan_scopes, ScopePlan, DEFAULT_ROOT_SCOPE_MODE};
 
 /// Boundary/power/scope contract types re-exported for runtime consumers.
-pub use rhetsim_component::{
+pub use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId,
     BoundaryState, DomainPowerState, ExecutionScope, ExecutionScopeState, PowerAction, PowerGrant,
     ScopeId, ScopeOrigin,

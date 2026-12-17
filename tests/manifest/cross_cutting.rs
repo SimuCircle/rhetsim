@@ -1,9 +1,9 @@
 //! A5 cross-cutting boundary validation tests.
 
-use rhetsim_component::ExecutionBinding;
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::security::MemSecurity;
+use rhetsim_kit::ExecutionBinding;
 use rhetsim_manifest::{
     BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
     BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FabricPortDesc,

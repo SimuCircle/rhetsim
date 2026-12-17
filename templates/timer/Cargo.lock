@@ -12,9 +12,10 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "component-timer"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component",
- "rhetsim-component-test",
+ "rhetsim-component-conformance",
+ "rhetsim-kit",
  "rhetsim-manifest",
+ "rhetsim-realizer",
  "serde",
  "serde_json",
 ]
@@ -104,34 +105,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-component"
+name = "rhetsim-component-conformance"
 version = "0.1.0"
 dependencies = [
- "linkme",
- "rhetsim-component-macros",
- "rhetsim-core",
- "serde",
- "serde_json",
- "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "rhetsim-component-macros"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "serde_json",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "rhetsim-component-test"
-version = "0.1.0"
-dependencies = [
- "rhetsim-component",
+ "rhetsim-kit",
  "rhetsim-manifest",
+ "rhetsim-realizer",
  "serde_json",
 ]
 
@@ -145,6 +124,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-cpu-profile"
+version = "0.1.0"
+
+[[package]]
+name = "rhetsim-dtb"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-cpu-profile",
+ "rhetsim-fdt",
+ "rhetsim-manifest",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "rhetsim-fdt"
 version = "0.1.0"
 dependencies = [
@@ -152,22 +146,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-kit"
+version = "0.1.0"
+dependencies = [
+ "linkme",
+ "rhetsim-core",
+ "rhetsim-kit-macros",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kit-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "rhetsim-manifest"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component",
  "rhetsim-core",
- "rhetsim-fdt",
  "rhetsim-cpu-profile",
+ "rhetsim-fdt",
+ "rhetsim-kit",
  "serde",
  "serde_json",
  "thiserror",
  "toml",
+ "tracing",
 ]
 
 [[package]]
-name = "rhetsim-cpu-profile"
+name = "rhetsim-realizer"
 version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "rhetsim-dtb",
+ "rhetsim-fdt",
+ "rhetsim-kit",
+ "rhetsim-manifest",
+ "serde_json",
+ "tracing",
+]
 
 [[package]]
 name = "serde"

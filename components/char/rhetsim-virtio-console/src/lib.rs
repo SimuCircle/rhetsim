@@ -5,10 +5,10 @@
 //! written to the configured host output; host input is queued by
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
-use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio_api::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::collections::VecDeque;
@@ -257,7 +257,7 @@ impl VirtioBackend for VirtioConsole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::error::OmniError;
+    use rhetsim_kit::rhetsim_core::error::OmniError;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -404,7 +404,7 @@ mod tests {
 pub const VIRTIO_CONSOLE_PCI_KIND: &str = "rhetsim-io-virtio-console-pci";
 
 /// Typed manifest configuration for a host-attached virtio-console.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_console_pci_config")]
 pub struct VirtioConsolePciConfig {
@@ -457,7 +457,7 @@ impl Unit for VirtioConsolePciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                 "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))
@@ -470,18 +470,16 @@ impl Unit for VirtioConsolePciUnit {
         let backend = VirtioConsole::with_shared_stdin(input);
         let dma_port = if self.iommu.is_some() {
             let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                     self.id
                 ))
             })?;
-            Some(
-                rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::new(
-                    lookup,
-                    format!("{}.dma", self.id),
-                    rhetsim_component::rhetsim_core::security::SecurityWorld::Normal,
-                ),
-            )
+            Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                lookup,
+                format!("{}.dma", self.id),
+                rhetsim_kit::rhetsim_core::security::SecurityWorld::Normal,
+            ))
         } else {
             None
         };
@@ -516,7 +514,7 @@ pub fn virtio_console_pci_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(
+rhetsim_kit::register_component!(
     virtio_console_pci_class,
     VIRTIO_CONSOLE_PCI_CLASS_REGISTRATION
 );

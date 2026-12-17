@@ -41,9 +41,9 @@ jobs:
 
       - name: Component template
         run: |
-          cargo fmt --manifest-path templates/component-timer/Cargo.toml --all -- --check
-          cargo clippy --manifest-path templates/component-timer/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path templates/component-timer/Cargo.toml
+          cargo fmt --manifest-path templates/timer/Cargo.toml --all -- --check
+          cargo clippy --manifest-path templates/timer/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path templates/timer/Cargo.toml
 
       - name: Build
         run: cargo build --workspace

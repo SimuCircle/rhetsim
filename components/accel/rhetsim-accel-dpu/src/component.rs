@@ -11,19 +11,19 @@ use crate::bridge::DpuBridge;
 use crate::regs::*;
 use crate::units::{DOORBELL_KIND, HOSTWIN_KIND, SERVICE_KIND};
 use crate::{RiscvSocDevice, RiscvSocOptions, VfNetConfig};
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, CompositeClassDesc,
     CompositeExpandCtx, CompositePortDesc, ModelDesc,
 };
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::function_reset::FunctionResetSink;
-use rhetsim_component::rhetsim_core::iommu::IommuAccess;
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::BoundaryKind;
-use rhetsim_component::ComponentBuildCtx;
-use rhetsim_component::ComponentConfig;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::function_reset::FunctionResetSink;
+use rhetsim_kit::rhetsim_core::iommu::IommuAccess;
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::BoundaryKind;
+use rhetsim_kit::ComponentBuildCtx;
+use rhetsim_kit::ComponentConfig;
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio_api::host::{find_virtio_pci_host, PcieEndpointAttach, PcieEndpointContext};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
@@ -47,7 +47,7 @@ const PCIE_PORT_SUFFIX: &str = "pf";
 const CHILD_VIEW_ID: &str = "soc0";
 
 /// Typed manifest configuration for the PCIe endpoint owner.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_dpu_config")]
 pub struct DpuConfig {
@@ -131,7 +131,7 @@ fn parse_dpu_config(value: &serde_json::Value) -> OmniResult<DpuConfig> {
 }
 
 /// Typed manifest configuration for the child-domain bridge units (empty).
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct DpuSocConfig {}
 
@@ -272,7 +272,7 @@ struct PreparedDpu {
     virtio_blk: bool,
     vf_net: Option<rhetsim_virtio_api::NetBackendKind>,
     flr_sink: Arc<dyn FunctionResetSink>,
-    timeline: Option<rhetsim_component::rhetsim_core::time::TimelineHandle>,
+    timeline: Option<rhetsim_kit::rhetsim_core::time::TimelineHandle>,
     bridge: Arc<DpuBridge>,
 }
 
@@ -320,13 +320,11 @@ impl Unit for DpuEndpointUnit {
                     self.id
                 ))
             })?;
-            Some(
-                rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::new(
-                    lookup,
-                    format!("{}.dma", self.id),
-                    rhetsim_component::rhetsim_core::security::SecurityWorld::Normal,
-                ),
-            )
+            Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                lookup,
+                format!("{}.dma", self.id),
+                rhetsim_kit::rhetsim_core::security::SecurityWorld::Normal,
+            ))
         } else {
             None
         };
@@ -353,7 +351,7 @@ fn resolve(manifest_dir: &Path, path: &str) -> PathBuf {
     }
 }
 
-fn composite_child_id(domain: &rhetsim_component::registry::DomainPath, unit: &str) -> String {
+fn composite_child_id(domain: &rhetsim_kit::registry::DomainPath, unit: &str) -> String {
     if domain.is_root() {
         unit.to_string()
     } else {
@@ -503,20 +501,14 @@ fn build_endpoint_functions(
 struct InnerVirtioBlk {
     service: Arc<crate::VirtioService>,
     fallback: SramVirtioBlk,
-    translation: Option<(
-        Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
-        u32,
-    )>,
+    translation: Option<(Arc<dyn rhetsim_kit::rhetsim_core::iommu::IommuProgram>, u32)>,
 }
 
 impl InnerVirtioBlk {
     fn new(
         service: Arc<crate::VirtioService>,
         fallback: SramVirtioBlk,
-        translation: Option<(
-            Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
-            u32,
-        )>,
+        translation: Option<(Arc<dyn rhetsim_kit::rhetsim_core::iommu::IommuProgram>, u32)>,
     ) -> Self {
         Self {
             service,
@@ -587,11 +579,11 @@ impl VirtioBackend for InnerVirtioBlk {
     }
 }
 
-rhetsim_component::register_component!(dpu_class, DPU_CLASS_REGISTRATION);
-rhetsim_component::register_component!(dpu_soc_class, DPU_SOC_CLASS_REGISTRATION);
-rhetsim_component::register_component!(dpu_service_class, DPU_SERVICE_CLASS_REGISTRATION);
-rhetsim_component::register_component!(dpu_doorbell_class, DPU_DOORBELL_CLASS_REGISTRATION);
-rhetsim_component::register_component!(dpu_hostwin_class, DPU_HOSTWIN_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dpu_class, DPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dpu_soc_class, DPU_SOC_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dpu_service_class, DPU_SERVICE_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dpu_doorbell_class, DPU_DOORBELL_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dpu_hostwin_class, DPU_HOSTWIN_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

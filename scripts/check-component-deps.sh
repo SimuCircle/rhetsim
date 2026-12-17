@@ -3,7 +3,7 @@
 # crate in the workspace.
 #
 # Rules:
-# - IP class crates depend only on the `rhetsim-component` façade, allowlisted
+# - IP class crates depend only on the `rhetsim-kit` façade, allowlisted
 #   foundation crates (architecture foundations and contract crates), model
 #   API crates and the shared `rhetsim-disk-image` support library. They must
 #   not depend on `rhetsim-core`, `linkme` or sibling component crates.
@@ -112,7 +112,7 @@ for name in targets:
         errors.append(f"component '{name}' is not in the workspace")
         continue
     role = classify(name, package)
-    allowed = {"rhetsim-component"} | FOUNDATION_ALLOWLIST
+    allowed = {"rhetsim-kit"} | FOUNDATION_ALLOWLIST
     if role in ("class", "model"):
         allowed |= {dep for dep in packages if is_model_api(dep)}
         # Model API crates may live outside the workspace metadata (external
@@ -122,7 +122,7 @@ for name in targets:
     if role == "class":
         allowed |= SUPPORT_LIBRARIES
     if role == "support":
-        allowed = {"rhetsim-component", "rhetsim-core"}
+        allowed = {"rhetsim-kit", "rhetsim-core"}
 
     for dependency in package.get("dependencies", []):
         if dependency.get("kind") not in (None, "normal"):
@@ -136,11 +136,11 @@ for name in targets:
             continue
         if dep == "linkme":
             errors.append(
-                f"component '{name}' depends on 'linkme'; use register_component! from rhetsim-component"
+                f"component '{name}' depends on 'linkme'; use register_component! from rhetsim-kit"
             )
         elif dep.startswith("rhetsim-") and dep not in allowed:
             errors.append(
-                f"component '{name}' ({role}) depends on '{dep}'; allowed: rhetsim-component + foundation allowlist"
+                f"component '{name}' ({role}) depends on '{dep}'; allowed: rhetsim-kit + foundation allowlist"
                 + (" + model API" if role in ("class", "model") else "")
                 + (" + shared support" if role == "class" else "")
             )

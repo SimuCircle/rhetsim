@@ -3,7 +3,7 @@
 > 状态：设计决策 · 2026-12-15
 >
 > 本文是 Power/Clock/Reset 子系统的**决策与契约记录**；具体状态机实现见
-> `rhetsim-component` 的 PowerManager/scope 实现。
+> `rhetsim-kit` 的 PowerManager/scope 实现。
 >
 > 相关文档：`docs/design/cpu.md`、`docs/design/hotplug.md`、
 > `docs/design/evidence.md`、`docs/architecture/domain-execution-boundary-contract.md`、

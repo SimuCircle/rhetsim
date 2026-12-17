@@ -8,10 +8,6 @@
 use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
-use rhetsim_component::{
-    Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
-    ExecutionScopeState, ScopeId,
-};
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -23,6 +19,10 @@ use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_hotplug::{
     HotplugController, HotplugSnapshot, SlotChildFactory, SlotCompletion, SlotRealizeEnv,
     SlotRequest, SlotSubmit, SlotTemplateSpec,
+};
+use rhetsim_kit::{
+    Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
+    ExecutionScopeState, ScopeId,
 };
 use rhetsim_manifest::{FidelityRequest, ManifestDocument, SlotTemplateDesc};
 use rhetsim_pci::{PciEcamTarget, PciHost, PciMmioTarget};
@@ -163,8 +163,8 @@ struct TimelineTraceSink {
     timeline: TimelineHandle,
 }
 
-impl rhetsim_component::TraceSink for TimelineTraceSink {
-    fn emit(&self, event: rhetsim_component::TraceEvent) {
+impl rhetsim_kit::TraceSink for TimelineTraceSink {
+    fn emit(&self, event: rhetsim_kit::TraceEvent) {
         let kind = match event.category.as_str() {
             "mmio" => "mmio.event",
             "irq" | "plic" | "clint" => "irq.event",

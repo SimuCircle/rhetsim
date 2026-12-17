@@ -1,11 +1,11 @@
 [package]
-name = "rhetsim-component-test"
+name = "rhetsim-component-conformance"
 version = "0.1.0"
 edition = "2021"
 description = "Conformance harness for the RhetSim Component Kit"
 
 [dependencies]
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-manifest = { workspace = true }
-rhetsim-realizer = { path = "../../../simulator/rhetsim-realizer" }
+rhetsim-realizer = { path = "../../simulator/rhetsim-realizer" }
 serde_json = { workspace = true }

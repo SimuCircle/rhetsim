@@ -5,13 +5,13 @@
 //! plane can assemble a scope without depending on concrete component crates.
 
 use crate::execute::UnitArc;
-use rhetsim_component::{ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::irq::HartIrqProvider;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
+use rhetsim_kit::{ComponentCatalog, ExecutionScopeKind, ScopeId};
 use rhetsim_realizer::{prepare_boot_context, DomainRuntime, Platform};
 use rhetsim_runtime::mttcg::{MttcgClock, MttcgConfig, MttcgMode, MttcgTuning, DEFAULT_SLICE};
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope};

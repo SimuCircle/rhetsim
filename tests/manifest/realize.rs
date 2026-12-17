@@ -1,13 +1,13 @@
 //! Generic Realizer assembly tests: descriptors, buses, units and realize().
 
-use rhetsim_component::class::{BuiltMemory, ComponentCategory};
-use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSink, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_cpu_mock::MockCpu;
+use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
+use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::{load_from_str, FidelityRequest};
 use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

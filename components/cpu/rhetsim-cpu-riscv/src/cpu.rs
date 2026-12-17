@@ -11,15 +11,15 @@ use crate::rvv_census;
 use crate::smp::AtomicMonitor;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
-use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_component::rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::diag::trace as trace_cat;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::IrqLineSource;
-use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
-use rhetsim_component::rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_kit::rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
+use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
+use rhetsim_kit::rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -5788,10 +5788,8 @@ impl Unit for RiscvCpu {
     fn into_mttcg_hart(
         self: Box<Self>,
         hart: usize,
-        platform: std::sync::Arc<
-            dyn rhetsim_component::rhetsim_core::backend::mttcg::MttcgPlatform,
-        >,
-    ) -> Option<Box<dyn rhetsim_component::rhetsim_core::backend::mttcg::MttcgHart>> {
+        platform: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::backend::mttcg::MttcgPlatform>,
+    ) -> Option<Box<dyn rhetsim_kit::rhetsim_core::backend::mttcg::MttcgHart>> {
         Some(Box::new(crate::mttcg::RiscvMttcgHart::new(
             *self, hart, platform,
         )))
@@ -6137,12 +6135,12 @@ mod tests {
 
     #[test]
     fn test_bus_backed_read_write() {
-        use rhetsim_component::rhetsim_core::mem::MemAttrs;
+        use rhetsim_kit::rhetsim_core::mem::MemAttrs;
 
         let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram0", 64 * 1024, 0));
         let mut bus = MemBus::new("sys-bus");
         bus.map(
-            dram.clone() as Arc<dyn rhetsim_component::rhetsim_core::mem::MemTarget>,
+            dram.clone() as Arc<dyn rhetsim_kit::rhetsim_core::mem::MemTarget>,
             0,
             MemAttrs::rw(),
             None,

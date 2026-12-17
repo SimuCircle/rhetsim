@@ -1,7 +1,7 @@
 //! Typed configuration for the RISC-V CPU component.
 
 use crate::{RiscvCpu, RiscvCpuType};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 use std::sync::Arc;
 
 /// Default memory base when a CPU unit omits `mem_base`.
@@ -10,7 +10,7 @@ pub const DEFAULT_MEM_BASE: u64 = 0x8000_0000;
 pub const DEFAULT_MEM_SIZE: usize = 64 * 1024;
 
 /// Typed manifest configuration for a RISC-V CPU unit.
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_config")]
 pub struct RiscvCpuConfig {
@@ -98,7 +98,7 @@ impl RiscvCpuConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::unit::Unit;
+    use rhetsim_kit::rhetsim_core::unit::Unit;
 
     #[test]
     fn reset_restores_boot_state_without_touching_other_instances() {

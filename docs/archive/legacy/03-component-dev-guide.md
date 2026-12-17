@@ -601,8 +601,8 @@ samples; the factory for that level is registered separately, so the
 descriptor stays plain data.
 
 ```rust
-use rhetsim_component::class::{ModelDesc, ModelGuarantees};
-use rhetsim_component::{MetricDesc, MetricKind, MetricUnit};
+use rhetsim_kit::class::{ModelDesc, ModelGuarantees};
+use rhetsim_kit::{MetricDesc, MetricKind, MetricUnit};
 
 const JOBS: MetricDesc = MetricDesc {
     name: "jobs",

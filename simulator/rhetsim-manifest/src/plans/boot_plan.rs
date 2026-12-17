@@ -7,9 +7,9 @@
 use crate::expanded::{DomainPlan, ExpandedManifest};
 use crate::manifest::{BootAssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::ExecutionBinding;
 use rhetsim_core::error::OmniResult;
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::ExecutionBinding;
 use std::path::{Path, PathBuf};
 
 /// Default DRAM base when a domain does not configure one.

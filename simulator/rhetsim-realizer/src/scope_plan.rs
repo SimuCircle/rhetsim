@@ -1,11 +1,11 @@
 //! Execution-scope allocation from an expanded manifest (F1.4).
 
-use rhetsim_component::{
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::unit::{UnitCaps, UnitId};
+use rhetsim_kit::{
     ComponentCatalog, DomainPath, ExecutionBinding, ExecutionScope, ExecutionScopeKind, ScopeId,
     ScopeOrigin,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::unit::{UnitCaps, UnitId};
 use rhetsim_manifest::expanded::ExpandedManifest;
 use rhetsim_manifest::manifest::BusDesc;
 use std::collections::{BTreeMap, BTreeSet};

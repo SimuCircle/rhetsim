@@ -3,10 +3,10 @@
 //! The guest submits device-writable buffers and the device fills them from
 //! the configured host entropy source (by default `/dev/urandom`).
 
-use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::fs::File;
@@ -216,7 +216,7 @@ mod tests {
 pub const VIRTIO_RNG_PCI_KIND: &str = "rhetsim-io-virtio-rng-pci";
 
 /// Typed manifest configuration for a host-attached virtio-rng.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_rng_pci_config")]
 pub struct VirtioRngPciConfig {
@@ -269,7 +269,7 @@ impl Unit for VirtioRngPciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                 "virtio-rng '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))
@@ -279,18 +279,16 @@ impl Unit for VirtioRngPciUnit {
         let backend = VirtioRng::new()?;
         let dma_port = if self.iommu.is_some() {
             let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                     self.id
                 ))
             })?;
-            Some(
-                rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::new(
-                    lookup,
-                    format!("{}.dma", self.id),
-                    rhetsim_component::rhetsim_core::security::SecurityWorld::Normal,
-                ),
-            )
+            Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                lookup,
+                format!("{}.dma", self.id),
+                rhetsim_kit::rhetsim_core::security::SecurityWorld::Normal,
+            ))
         } else {
             None
         };
@@ -325,4 +323,4 @@ pub fn virtio_rng_pci_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_rng_pci_class, VIRTIO_RNG_PCI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_rng_pci_class, VIRTIO_RNG_PCI_CLASS_REGISTRATION);

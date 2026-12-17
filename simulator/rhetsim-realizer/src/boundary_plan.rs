@@ -13,10 +13,6 @@ use crate::boundary_ext::{
 };
 use crate::dma_port::{DmaPort, DmaPortRegistry};
 use crate::realizer::DomainRuntime;
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::{
-    Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester,
-};
 use rhetsim_core::dma_port::DmaPortLookup;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
@@ -30,6 +26,8 @@ use rhetsim_core::service::{
     TRANSLATION_DOMAIN_SERVICE_KEY,
 };
 use rhetsim_core::unit::{Unit, UnitId};
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::{Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester};
 use rhetsim_manifest::expanded::{
     BoundaryDesc, BoundarySideDesc, DomainPlan, ExpandedManifest, IommuPermsDesc,
 };

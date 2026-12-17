@@ -5,11 +5,11 @@
 //! output handle and a deterministic clock. Copy this directory, rename the
 //! package/kind, and keep the `tests/conformance.rs` suite.
 
-use rhetsim_component::prelude::*;
-use rhetsim_component::regs::{RegisterBank, RegisterMap};
+use rhetsim_kit::prelude::*;
+use rhetsim_kit::regs::{RegisterBank, RegisterMap};
 use std::sync::{Mutex, MutexGuard};
 
-rhetsim_component::regs! {
+rhetsim_kit::regs! {
     /// Timer register map.
     pub mod timer_regs {
         CTRL = 0x00, u32, rw, 0x00;
@@ -20,7 +20,7 @@ rhetsim_component::regs! {
 }
 
 /// Typed manifest configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct TimerConfig {
     /// Default period in nanoseconds.
@@ -120,7 +120,7 @@ impl Unit for Timer {
         DESCS.get_or_init(|| {
             vec![IrqSourceDesc {
                 name: "irq".to_string(),
-                kind: rhetsim_component::rhetsim_core::irq::IrqKind::LevelSensitive,
+                kind: rhetsim_kit::rhetsim_core::irq::IrqKind::LevelSensitive,
             }]
         })
     }
@@ -222,4 +222,4 @@ pub fn timer_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(timer_class, TIMER_CLASS_REGISTRATION);

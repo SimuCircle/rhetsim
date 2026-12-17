@@ -4,10 +4,10 @@ use crate::timing::Ai2dTiming;
 use crate::Ai2dPerf;
 use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
-use rhetsim_component::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::unit::Unit;
-use rhetsim_component::{
+use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::unit::Unit;
+use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ModelDesc, ModelGuarantees, ModelProvider,
     UnitFactory,
 };

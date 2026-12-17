@@ -1,7 +1,7 @@
 //! Streaming Multiprocessor — SIMT execution with RV64I hart array.
 
 use crate::vram_ctrl::GpgpuVram;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_riscv_isa::{decode, Instruction};
 use std::sync::Arc;
 

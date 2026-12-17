@@ -37,11 +37,11 @@ pub use manifest::{boot_boots_linux, create as create_unit};
 
 /// Component class for the x86 KVM CPU.
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-pub fn x86_class(
-) -> Result<rhetsim_component::class::ComponentClass, rhetsim_component::class::ComponentError> {
-    use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
-    use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_component::rhetsim_core::unit::UnitCaps;
+pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
+{
+    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
+    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+    use rhetsim_kit::rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
@@ -57,12 +57,12 @@ pub fn x86_class(
 /// Fallback class for hosts without KVM support: the kind stays visible to
 /// manifests, but realization reports why it cannot run.
 #[cfg(not(all(feature = "kvm", target_arch = "x86_64")))]
-pub fn x86_class(
-) -> Result<rhetsim_component::class::ComponentClass, rhetsim_component::class::ComponentError> {
-    use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
-    use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_component::rhetsim_core::error::OmniError;
-    use rhetsim_component::rhetsim_core::unit::UnitCaps;
+pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
+{
+    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
+    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+    use rhetsim_kit::rhetsim_core::error::OmniError;
+    use rhetsim_kit::rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
@@ -78,6 +78,6 @@ pub fn x86_class(
         .build()
 }
 
-rhetsim_component::register_component!(x86_class, X86_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(x86_class, X86_CLASS_REGISTRATION);
 
 pub fn register() {}

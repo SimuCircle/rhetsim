@@ -1,8 +1,8 @@
 //! AArch64 CPU component
 
-use rhetsim_component::rhetsim_core::error::OmniError;
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::OmniError;
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 pub mod config;
 pub mod cpu;
@@ -37,4 +37,4 @@ pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(arm_cpu_class, ARM_CPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(arm_cpu_class, ARM_CPU_CLASS_REGISTRATION);

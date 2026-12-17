@@ -23,7 +23,7 @@ pub use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
 pub use timing::{Ai2dTiming, Ai2dTimingBreakdown};
 pub use work::{prepare, Ai2dWork, PreparedJob};
 
-rhetsim_component::register_model_provider!(
+rhetsim_kit::register_model_provider!(
     provider::ai2d_model_provider,
     AI2D_MODEL_PROVIDER_REGISTRATION
 );

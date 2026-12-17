@@ -4,7 +4,7 @@
 //! description; the unit only declares CPU sizing.
 
 /// Typed manifest configuration for `rhetsim-cpu-x86`.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_x86_cpu_config")]
 pub struct X86CpuConfig {

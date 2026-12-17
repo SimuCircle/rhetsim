@@ -1,6 +1,6 @@
 //! F1.9.1b — pure boot asset planning and active-child policy.
 
-use rhetsim_component::registry::DomainPath;
+use rhetsim_kit::registry::DomainPath;
 use rhetsim_manifest::loader::load_document_from_str;
 use rhetsim_manifest::{
     plan_boot_assets, BootAssetKind, BootDescSource, BootDomainRole, ManifestDocument,

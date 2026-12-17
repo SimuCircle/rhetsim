@@ -135,7 +135,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         None => quote! { ::std::result::Result::Ok(()) },
     };
     Ok(quote! {
-        impl ::rhetsim_component::config::ComponentConfig for #name {
+        impl ::rhetsim_kit::config::ComponentConfig for #name {
             fn validate(&self) -> ::std::result::Result<(), ::std::string::String> {
                 #validate_body
             }

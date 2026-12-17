@@ -10,17 +10,17 @@
 //!
 //! Total size: 0x400000 (4 MiB)
 
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
-use rhetsim_component::regs::{Access, RegSpec, RegisterArray, RegisterMap};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::rhetsim_core::wake::WakeHook;
-use rhetsim_component::Trace;
+use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -697,7 +697,7 @@ impl HartIrqProvider for PlicProvider {
 }
 
 /// Typed manifest configuration for the PLIC.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_plic_config")]
 pub struct PlicConfig {
@@ -821,7 +821,7 @@ pub fn plic_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(plic_class, PLIC_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(plic_class, PLIC_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod class_tests {

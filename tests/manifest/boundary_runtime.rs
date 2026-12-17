@@ -1,11 +1,11 @@
 //! F1.5 — Channel boundary runtime integration tests.
 
-use rhetsim_component::{ComponentCatalog, ComponentCategory, ComponentClass};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass};
 use rhetsim_manifest::{
     load_document_from_str, BoundaryCapabilities, BoundaryKind, BoundarySideId, BoundaryState,
     ManifestDocument,
@@ -412,9 +412,7 @@ fn child_domain_boot_path_retains_boundaries_and_root_views() {
     );
     assert_eq!(children.boundaries[0].state(), BoundaryState::Created);
     assert_eq!(
-        children
-            .power
-            .state(&rhetsim_component::DomainPath::new("dpu0")),
+        children.power.state(&rhetsim_kit::DomainPath::new("dpu0")),
         Some(rhetsim_manifest::DomainPowerState::On)
     );
 }

@@ -553,8 +553,8 @@ fn component_new_scaffolds_the_timer_template() {
     assert!(cargo.contains("name = \"demo-timer\""), "{cargo}");
     let root = support::repo_root();
     for dependency in [
-        root.join("foundation/rhetsim-component"),
-        root.join("tests/fixtures/conformance"),
+        root.join("foundation/rhetsim-kit"),
+        root.join("tests/rhetsim-component-conformance"),
         root.join("simulator/rhetsim-manifest"),
     ] {
         let needle = format!("path = \"{}\"", dependency.display());

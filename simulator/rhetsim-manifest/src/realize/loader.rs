@@ -46,7 +46,7 @@ impl ManifestDocument {
     /// manifest through with composite expansion applied.
     pub fn to_expanded_with_catalog(
         &self,
-        catalog: &rhetsim_component::ComponentCatalog,
+        catalog: &rhetsim_kit::ComponentCatalog,
     ) -> OmniResult<ExpandedManifest> {
         match self {
             Self::Author(manifest) => Expander::new().expand_with_catalog(manifest, catalog),

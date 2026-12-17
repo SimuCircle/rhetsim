@@ -1,18 +1,18 @@
 //! DRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
 };
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::backend::transaction::{
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::backend::transaction::{
     Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::{
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::{
     access_mask, apply_atomic_op, AtomicOp, DirectMemory, MemAccessSize, MemTarget, MemoryTiming,
 };
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -828,7 +828,7 @@ mod tests {
     }
 }
 
-impl rhetsim_component::rhetsim_core::host::HostMemory for Dram {
+impl rhetsim_kit::rhetsim_core::host::HostMemory for Dram {
     fn base(&self) -> u64 {
         self.base
     }
@@ -855,7 +855,7 @@ impl rhetsim_component::rhetsim_core::host::HostMemory for Dram {
 }
 
 /// Typed manifest configuration for DRAM.
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct DramConfig {
     /// Size in bytes.
@@ -919,7 +919,7 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
                 Arc::new(Dram::with_base(ctx.id.as_str(), size, base))
             };
             let target: Arc<dyn MemTarget> = dram.clone();
-            let host: Arc<dyn rhetsim_component::rhetsim_core::host::HostMemory> = dram;
+            let host: Arc<dyn rhetsim_kit::rhetsim_core::host::HostMemory> = dram;
             Ok(BuiltMemory {
                 target,
                 host: Some(host),
@@ -928,7 +928,7 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(dram_class, DRAM_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dram_class, DRAM_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod class_tests {

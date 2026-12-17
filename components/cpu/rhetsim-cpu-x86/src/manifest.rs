@@ -10,18 +10,16 @@ use crate::bzimage::{BzImage, BzImageOptions};
 use crate::config::X86CpuConfig;
 use crate::{CpuMode, KvmCpu};
 use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
-use rhetsim_component::rhetsim_core::backend::execution::{BackendKind, ExecutionBackend};
-use rhetsim_component::rhetsim_core::boot::{BootAssetKind, BootContext};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::host::HostMemory;
-use rhetsim_component::rhetsim_core::irq::IrqSink;
-use rhetsim_component::rhetsim_core::pio::PioHost;
-use rhetsim_component::rhetsim_core::service::{
-    pio_host_service_key, PioHostService, SharedServices,
-};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::{BootProtocol, ComponentBuildCtx};
+use rhetsim_kit::rhetsim_core::backend::execution::{BackendKind, ExecutionBackend};
+use rhetsim_kit::rhetsim_core::boot::{BootAssetKind, BootContext};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::host::HostMemory;
+use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::rhetsim_core::pio::PioHost;
+use rhetsim_kit::rhetsim_core::service::{pio_host_service_key, PioHostService, SharedServices};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{BootProtocol, ComponentBuildCtx};
 use rhetsim_pci::PciHost;
 use std::sync::{Arc, Mutex};
 use tracing::info;

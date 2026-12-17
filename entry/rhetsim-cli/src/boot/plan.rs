@@ -1,8 +1,8 @@
 //! Boot plan: resolve root/child views, assets and reserved child runtimes.
 
 use crate::composition::catalog::catalog;
-use rhetsim_component::{Clock, ExecutionBinding};
 use rhetsim_cpu_profile::CpuArch;
+use rhetsim_kit::{Clock, ExecutionBinding};
 use rhetsim_manifest::{BootAssetPlan, DomainView, ExpandedManifest};
 use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;

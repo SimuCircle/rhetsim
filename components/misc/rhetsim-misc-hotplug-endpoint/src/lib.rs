@@ -4,11 +4,9 @@
 //! framework. Its `quiesce` config selects whether unplug can complete
 //! immediately, stays pending until timeout/force, or reports busy.
 
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::unit::{
-    QuiesceStatus, Unit, UnitCaps, UnitId, UnitPowerState,
-};
-use rhetsim_component::{
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::unit::{QuiesceStatus, Unit, UnitCaps, UnitId, UnitPowerState};
+use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
 
@@ -29,7 +27,7 @@ pub enum QuiesceMode {
 }
 
 /// Typed configuration for the endpoint fixture.
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct HotplugEndpointConfig {
     /// Quiesce behavior reported to the hotplug controller.
@@ -67,11 +65,11 @@ impl Unit for HotplugEndpoint {
     fn set_power(
         &mut self,
         _state: UnitPowerState,
-    ) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> rhetsim_component::rhetsim_core::error::OmniResult<()> {
+    fn shutdown(&mut self) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
         Ok(())
     }
 }
@@ -95,20 +93,20 @@ pub fn hotplug_endpoint_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(hotplug_endpoint_class, HOTPLUG_ENDPOINT_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(hotplug_endpoint_class, HOTPLUG_ENDPOINT_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::unit::RealizeCtx;
-    use rhetsim_component::ComponentBuildCtx;
+    use rhetsim_kit::rhetsim_core::unit::RealizeCtx;
+    use rhetsim_kit::ComponentBuildCtx;
     use serde_json::json;
 
     fn unit(config: serde_json::Value) -> Box<dyn Unit> {
         let class = hotplug_endpoint_class().expect("class");
         assert!(class.validate_config_value(&config).is_ok());
         let id = UnitId::new("slot0");
-        let domain = rhetsim_component::registry::DomainPath::root();
+        let domain = rhetsim_kit::registry::DomainPath::root();
         let ctx = ComponentBuildCtx {
             id: &id,
             domain: &domain,
@@ -126,7 +124,7 @@ mod tests {
             trace_sink: None,
             services: Default::default(),
         };
-        let rhetsim_component::ComponentFactory::Unit(factory) =
+        let rhetsim_kit::ComponentFactory::Unit(factory) =
             class.factory_for(FidelityLevel::Functional)
         else {
             panic!("unit factory");
@@ -137,8 +135,8 @@ mod tests {
     #[test]
     fn quiesce_mode_is_configurable() {
         let mut ready = unit(json!({}));
-        let mut irq = rhetsim_component::rhetsim_core::bus::irq_bus::IrqRouter::new();
-        let registry = rhetsim_component::rhetsim_core::registry::UnitRegistry::new();
+        let mut irq = rhetsim_kit::rhetsim_core::bus::irq_bus::IrqRouter::new();
+        let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
         let mut ctx = RealizeCtx {
             mem_space: None,
             mem_bus: None,

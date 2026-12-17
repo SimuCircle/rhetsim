@@ -17,18 +17,18 @@
 use crate::analyze::{replay_job, AnalyzeError};
 use crate::timing::KpuTiming;
 use crate::work::{KpuInstructionCounts, KpuWork};
-use rhetsim_component::rhetsim_core::backend::timing::{TimingKind, TimingModel};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::metrics::{
+use rhetsim_kit::rhetsim_core::backend::timing::{TimingKind, TimingModel};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::metrics::{
     sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
 };
-use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::Clock;
+use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::Clock;
 use rhetsim_kpu_model_api::KPU_METRICS;
 use rhetsim_kpu_model_api::{
     CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
@@ -848,9 +848,9 @@ impl MemTarget for KpuPerf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::error::OmniResult;
-    use rhetsim_component::rhetsim_core::irq::IrqSink;
-    use rhetsim_component::rhetsim_core::mem::{MemAttrs, MemTarget};
+    use rhetsim_kit::rhetsim_core::error::OmniResult;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::mem::{MemAttrs, MemTarget};
     use rhetsim_kpu_model_api::isa;
     use rhetsim_kpu_model_api::STATUS_INTR;
     use std::sync::atomic::AtomicU32;
@@ -1165,7 +1165,7 @@ mod tests {
 
     #[test]
     fn reset_clears_jobs_and_lowers_the_line() {
-        use rhetsim_component::rhetsim_core::unit::Unit;
+        use rhetsim_kit::rhetsim_core::unit::Unit;
         let clock = Arc::new(AtomicU64::new(0));
         let mut bus = MemBus::new("kpu-perf-reset");
         let ddr = Arc::new(Ram::new(0x1_0000));

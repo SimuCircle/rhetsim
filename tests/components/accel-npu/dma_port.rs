@@ -5,14 +5,14 @@ use rhetsim_accel_npu::{
     Npu, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO, REG_QUEUE_SIZE,
     REG_QUEUE_TAIL, REG_STATUS, STATUS_IDLE,
 };
-use rhetsim_component::rhetsim_core::bus::irq_bus::IrqRouter;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::dma_port::DmaPortLookup;
-use rhetsim_component::rhetsim_core::iommu::{DomainId, IommuPerms};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_component::rhetsim_core::registry::UnitRegistry;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
-use rhetsim_component::{BoundarySideId, DmaRequester, DomainPath};
+use rhetsim_kit::rhetsim_core::bus::irq_bus::IrqRouter;
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::dma_port::DmaPortLookup;
+use rhetsim_kit::rhetsim_core::iommu::{DomainId, IommuPerms};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
+use rhetsim_kit::{BoundarySideId, DmaRequester, DomainPath};
 use rhetsim_mem_dram::Dram;
 use rhetsim_realizer::{DmaPort, DmaPortRegistry, TranslationState};
 use std::sync::Arc;

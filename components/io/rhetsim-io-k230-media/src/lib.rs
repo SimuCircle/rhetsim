@@ -17,8 +17,8 @@ pub use dsi::K230Dsi;
 pub use isp::{K230Isp, K230IspUnit};
 pub use vse::{K230Vse, K230VseUnit};
 
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::Arc;
 pub fn register() {}
 
@@ -39,7 +39,7 @@ pub fn csi_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(csi_class, K230_CSI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(csi_class, K230_CSI_CLASS_REGISTRATION);
 
 /// Component class metadata and factory for the K230 ISP.
 pub fn isp_class() -> Result<ComponentClass, ComponentError> {
@@ -65,7 +65,7 @@ pub fn isp_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(isp_class, K230_ISP_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(isp_class, K230_ISP_CLASS_REGISTRATION);
 
 /// Component class metadata and factory for the K230 VSE.
 pub fn vse_class() -> Result<ComponentClass, ComponentError> {
@@ -91,7 +91,7 @@ pub fn vse_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(vse_class, K230_VSE_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(vse_class, K230_VSE_CLASS_REGISTRATION);
 
 /// Component class metadata and factory for the K230 DSI host.
 pub fn dsi_class() -> Result<ComponentClass, ComponentError> {
@@ -110,4 +110,4 @@ pub fn dsi_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(dsi_class, K230_DSI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(dsi_class, K230_DSI_CLASS_REGISTRATION);

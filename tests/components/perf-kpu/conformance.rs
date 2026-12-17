@@ -3,14 +3,14 @@
 use rhetsim_accel_kpu::{
     isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_IDLE,
 };
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component_test::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_kit::prelude::MemAccessSize;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
-fn kpu_class() -> rhetsim_component::ComponentClass {
+fn kpu_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.
     let _ = rhetsim_perf_kpu::kpu_model_provider();
-    rhetsim_component::ComponentCatalog::builtin()
+    rhetsim_kit::ComponentCatalog::builtin()
         .expect("built-in catalog")
         .get("rhetsim-accel-kpu")
         .map(|class| (**class).clone())

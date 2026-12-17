@@ -30,16 +30,16 @@ pub use rhetsim_kpu_model_api::{
 };
 
 use crate::vm::{Stop, Vm, L2_BANKS, L2_BANK_SIZE};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::diag::trace;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::metrics::{
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::diag::trace;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::metrics::{
     MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
 };
-use rhetsim_component::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -583,4 +583,4 @@ mod tests {
     }
 }
 
-rhetsim_component::register_component!(class::kpu_class, KPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(class::kpu_class, KPU_CLASS_REGISTRATION);

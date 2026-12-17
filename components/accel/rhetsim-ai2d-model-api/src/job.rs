@@ -26,7 +26,7 @@
 //!   35     destination tile origin x/y, bit31 = calc_enable
 
 use crate::work::Ai2dWork;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 
 /// Result of one successfully executed AI2D job.
 pub struct Outcome {
@@ -339,9 +339,9 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-    use rhetsim_component::rhetsim_core::error::OmniResult;
-    use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+    use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+    use rhetsim_kit::rhetsim_core::error::OmniResult;
+    use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
     use std::sync::{Arc, RwLock};
 
     struct Ram {

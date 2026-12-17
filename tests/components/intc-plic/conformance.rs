@@ -1,8 +1,8 @@
 //! CK conformance suite for the PLIC.
 
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component_test::Conformance;
+use rhetsim_component_conformance::Conformance;
 use rhetsim_intc_plic::plic_class;
+use rhetsim_kit::prelude::MemAccessSize;
 
 const PRIORITY_BASE: u64 = 0x0000;
 const PENDING_BASE: u64 = 0x1000;

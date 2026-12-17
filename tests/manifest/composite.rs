@@ -1,8 +1,8 @@
 //! A5.3 — component-declared composite expansion tests.
 
-use rhetsim_component::{ComponentCatalog, ExecutionBinding};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
+use rhetsim_kit::{ComponentCatalog, ExecutionBinding};
 use rhetsim_manifest::{
     expand_composites, BoundaryKind, BoundaryOwner, BusDesc, DomainDesc, ExpandedManifest,
     ExpandedUnit, EXPANDED_SCHEMA_VERSION,
@@ -116,7 +116,7 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
         domains: vec![DomainDesc {
             id: "root".to_string(),
             parent: None,
-            execution: ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::HostDriven),
+            execution: ExecutionBinding::Local(rhetsim_kit::ExecutionScopeKind::HostDriven),
             always_on: false,
             boot: None,
             units: vec![dpu_unit],
@@ -137,7 +137,7 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
     assert_eq!(child.parent.as_deref(), Some("root"));
     assert_eq!(
         child.execution,
-        ExecutionBinding::Local(rhetsim_component::ExecutionScopeKind::FreeRunning)
+        ExecutionBinding::Local(rhetsim_kit::ExecutionScopeKind::FreeRunning)
     );
     let ids: Vec<(&str, &str)> = child
         .units
@@ -189,10 +189,10 @@ fn realize_expanded_expands_composites_implicitly() {
         .realize_expanded(&manifest(), std::path::Path::new("."))
         .expect("realize");
     assert!(platform
-        .domain(&rhetsim_component::DomainPath::new("accel0"))
+        .domain(&rhetsim_kit::DomainPath::new("accel0"))
         .is_some());
     assert!(platform
-        .domain(&rhetsim_component::DomainPath::new("accel0"))
+        .domain(&rhetsim_kit::DomainPath::new("accel0"))
         .expect("child")
         .units
         .get(&rhetsim_core::unit::UnitId::new("accel0.npu0"))

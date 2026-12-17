@@ -6,7 +6,7 @@ description = "Expanded manifest to runtime platform: realizer, platform, plans 
 
 [dependencies]
 rhetsim-core = { workspace = true }
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-manifest = { workspace = true }
 rhetsim-fdt = { workspace = true }
 rhetsim-dtb = { workspace = true }

@@ -3,10 +3,10 @@
 use crate::Ai2d;
 use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_component::{
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
+use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
 };

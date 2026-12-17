@@ -8,16 +8,16 @@
 //! implementation that bridges MMIO, IRQ, DMA, clock, trace and config
 //! validation callbacks.
 
-use rhetsim_component::class::{
-    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ComponentSource,
-};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::Clock;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ComponentSource,
+};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::Clock;
 use rhetsim_plugin_abi::*;
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CString};
@@ -205,10 +205,7 @@ impl std::fmt::Debug for LoadedPlugin {
 
 impl LoadedPlugin {
     /// Insert all classes into `catalog`.
-    pub fn insert_into(
-        &self,
-        catalog: &mut rhetsim_component::ComponentCatalog,
-    ) -> PluginResult<()> {
+    pub fn insert_into(&self, catalog: &mut rhetsim_kit::ComponentCatalog) -> PluginResult<()> {
         for class in &self.classes {
             catalog
                 .insert(class.clone())
@@ -682,7 +679,7 @@ struct HostEnv {
     api: RhHostUnitV1,
     kind: String,
     clock: Clock,
-    trace_sink: Option<Arc<dyn rhetsim_component::TraceSink>>,
+    trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
     state: Mutex<HostState>,
 }
 
@@ -690,7 +687,7 @@ impl HostEnv {
     fn new(
         kind: &'static str,
         clock: Clock,
-        trace_sink: Option<Arc<dyn rhetsim_component::TraceSink>>,
+        trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
         irq_ports: usize,
     ) -> Box<Self> {
         let mut env = Box::new(Self {
@@ -748,7 +745,7 @@ unsafe extern "C" fn host_trace_emit(userdata: *mut c_void, category: RhStr, mes
     let category = unsafe { category.to_string_lossy() };
     let message = unsafe { message.to_string_lossy() };
     if let Some(sink) = &env.trace_sink {
-        sink.emit(rhetsim_component::TraceEvent {
+        sink.emit(rhetsim_kit::TraceEvent {
             target: env.kind.clone(),
             category,
             message,
@@ -907,7 +904,7 @@ impl Drop for PluginUnit {
 }
 
 fn create_plugin_unit(
-    ctx: &rhetsim_component::ComponentBuildCtx<'_>,
+    ctx: &rhetsim_kit::ComponentBuildCtx<'_>,
     kind: &'static str,
     ops: UnitOps,
     irq_ports: Vec<String>,

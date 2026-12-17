@@ -1,6 +1,6 @@
 //! Human-readable listings for domains, scopes, boundaries, power and boot.
 
-use rhetsim_component::ExecutionBinding;
+use rhetsim_kit::ExecutionBinding;
 
 pub(crate) fn print_domains(
     expanded: &rhetsim_manifest::ExpandedManifest,
@@ -173,7 +173,7 @@ pub(crate) fn print_boundaries(
     for boundary in &expanded.boundaries {
         let caps = boundary.capabilities();
         let mut details = Vec::new();
-        if caps.contains(rhetsim_component::BoundaryCapabilities::FUNCTION_RESET) {
+        if caps.contains(rhetsim_kit::BoundaryCapabilities::FUNCTION_RESET) {
             details.push("flr".to_string());
         }
         if !boundary.dma_ports.is_empty() {
@@ -245,13 +245,13 @@ pub(crate) fn print_boundaries(
         );
         let viewless = matches!(
             boundary.kind,
-            rhetsim_component::BoundaryKind::FabricPort
-                | rhetsim_component::BoundaryKind::TranslationDomain
-                | rhetsim_component::BoundaryKind::IrqDomain
-                | rhetsim_component::BoundaryKind::SecurityDomain
-                | rhetsim_component::BoundaryKind::ExternalDomain
-                | rhetsim_component::BoundaryKind::Cxl
-                | rhetsim_component::BoundaryKind::Chiplet
+            rhetsim_kit::BoundaryKind::FabricPort
+                | rhetsim_kit::BoundaryKind::TranslationDomain
+                | rhetsim_kit::BoundaryKind::IrqDomain
+                | rhetsim_kit::BoundaryKind::SecurityDomain
+                | rhetsim_kit::BoundaryKind::ExternalDomain
+                | rhetsim_kit::BoundaryKind::Cxl
+                | rhetsim_kit::BoundaryKind::Chiplet
         );
         for (index, side) in boundary.sides.iter().enumerate() {
             let side_name = if index == 0 { "a" } else { "b" };
@@ -271,7 +271,7 @@ pub(crate) fn print_boundaries(
             // declarative channel keeps the vendor IPCM data path in the
             // machine, and fabric/translation/IRQ/security boundaries are
             // metadata-only routing objects.
-            let window = if boundary.kind == rhetsim_component::BoundaryKind::PcieFunction
+            let window = if boundary.kind == rhetsim_kit::BoundaryKind::PcieFunction
                 || boundary.declarative
                 || viewless
             {
@@ -426,11 +426,11 @@ pub(crate) fn boot_role(plan: &rhetsim_manifest::DomainPlan<'_>) -> &'static str
     }
 }
 
-pub(crate) fn execution_binding_name(binding: rhetsim_component::ExecutionBinding) -> String {
+pub(crate) fn execution_binding_name(binding: rhetsim_kit::ExecutionBinding) -> String {
     match binding {
-        rhetsim_component::ExecutionBinding::Inherit => "inherit".to_string(),
-        rhetsim_component::ExecutionBinding::Passive => "passive".to_string(),
-        rhetsim_component::ExecutionBinding::Local(kind) => {
+        rhetsim_kit::ExecutionBinding::Inherit => "inherit".to_string(),
+        rhetsim_kit::ExecutionBinding::Passive => "passive".to_string(),
+        rhetsim_kit::ExecutionBinding::Local(kind) => {
             format!("local({})", kind.name())
         }
     }

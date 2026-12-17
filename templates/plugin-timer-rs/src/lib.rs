@@ -115,7 +115,7 @@ fn mask_value(value: u64, size: u32) -> Result<u64, String> {
 }
 
 /// Timer configuration shared by static and dynamic wrappers.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct TimerConfig {
     /// Default period in nanoseconds.
@@ -160,9 +160,9 @@ fn parse_config_value(value: &serde_json::Value) -> PluginResult<TimerConfig> {
 
 // ── Static Component API wrapper ───────────────────────────────────────
 
-use rhetsim_component::prelude::*;
-use rhetsim_component::rhetsim_core::irq::IrqKind;
-use rhetsim_component::ComponentClass;
+use rhetsim_kit::prelude::*;
+use rhetsim_kit::rhetsim_core::irq::IrqKind;
+use rhetsim_kit::ComponentClass;
 
 struct StaticTimerUnit {
     id: UnitId,
@@ -278,7 +278,7 @@ fn size_bytes(size: MemAccessSize) -> OmniResult<u32> {
 }
 
 /// Build the static Component API class backed by [`TimerModel`].
-pub fn static_timer_class() -> Result<ComponentClass, rhetsim_component::ComponentError> {
+pub fn static_timer_class() -> Result<ComponentClass, rhetsim_kit::ComponentError> {
     ComponentClass::builder(TIMER_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)

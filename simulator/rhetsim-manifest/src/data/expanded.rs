@@ -5,16 +5,16 @@
 //! `serde(flatten)` with `deny_unknown_fields`, which Serde does not support.
 
 use crate::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, UnitDesc};
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::{
-    BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
-    PowerAction,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::security::MemSecurity;
 pub use rhetsim_core::slot::SlotSpec;
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::{
+    BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
+    PowerAction,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -22,10 +22,10 @@ use std::collections::HashMap;
 pub const EXPANDED_SCHEMA_VERSION: u32 = 2;
 
 /// Default MMIO window size of one boundary side.
-pub const DEFAULT_BOUNDARY_WINDOW_SIZE: u64 = rhetsim_component::CHANNEL_WINDOW_SIZE;
+pub const DEFAULT_BOUNDARY_WINDOW_SIZE: u64 = rhetsim_kit::CHANNEL_WINDOW_SIZE;
 
 /// Minimum MMIO window size of one boundary side (the Channel register block).
-pub const MIN_BOUNDARY_WINDOW_SIZE: u64 = rhetsim_component::CHANNEL_WINDOW_MIN;
+pub const MIN_BOUNDARY_WINDOW_SIZE: u64 = rhetsim_kit::CHANNEL_WINDOW_MIN;
 
 fn default_schema_version() -> u32 {
     EXPANDED_SCHEMA_VERSION

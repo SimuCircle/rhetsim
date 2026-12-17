@@ -11,8 +11,8 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::{runtime_error, CliError};
-use rhetsim_component::ComponentCatalog;
 use rhetsim_ip::{IpLibrary, IpSession, LoadedIp};
+use rhetsim_kit::ComponentCatalog;
 use rhetsim_plugin_host::{load_plugin, LoadedPlugin};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};

@@ -7,7 +7,7 @@
 //! ```ignore
 //! #[test]
 //! fn conformance() {
-//!     rhetsim_component_test::Conformance::new(uart_class().expect("class"))
+//!     rhetsim_component_conformance::Conformance::new(uart_class().expect("class"))
 //!         .config(serde_json::json!({"reg_shift": 0}))
 //!         .case("mmio", |platform| {
 //!             platform

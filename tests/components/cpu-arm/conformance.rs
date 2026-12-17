@@ -1,12 +1,12 @@
 //! CK conformance suite for the AArch64 CPU component class.
 
-use rhetsim_component::class::ComponentFactory;
-use rhetsim_component::rhetsim_core::backend::execution::BackendKind;
-use rhetsim_component::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_component::rhetsim_core::unit::UnitId;
-use rhetsim_component::{ComponentBuildCtx, DomainPath};
-use rhetsim_component_test::Conformance;
+use rhetsim_component_conformance::Conformance;
 use rhetsim_cpu_arm::arm_cpu_class;
+use rhetsim_kit::class::ComponentFactory;
+use rhetsim_kit::rhetsim_core::backend::execution::BackendKind;
+use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
+use rhetsim_kit::rhetsim_core::unit::UnitId;
+use rhetsim_kit::{ComponentBuildCtx, DomainPath};
 
 #[test]
 fn arm_cpu_conformance() {

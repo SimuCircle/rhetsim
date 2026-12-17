@@ -23,10 +23,10 @@ pub use rhetsim_pci::{
     MAX_VFS, ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE,
 };
 
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 const CONFIG_SPACE_SIZE: usize = 256;

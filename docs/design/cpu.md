@@ -3,7 +3,7 @@
 > 状态：设计决策 · 2026-12-10
 >
 > 本文是 CPU 模型与执行契约的**设计决策记录**；具体 trait 签名以
-> `rhetsim-core`/`rhetsim-component` 及各 CPU 组件为准。
+> `rhetsim-core`/`rhetsim-kit` 及各 CPU 组件为准。
 >
 > 相关文档：`docs/design/hotplug.md`、`docs/design/simulator-control-flow.md`、
 > `docs/architecture/domain-execution-boundary-contract.md`、`docs/architecture/ip-model.md`、
@@ -42,7 +42,7 @@
 - MMU/PMP/cache 是 CPU 内部 sub-unit，保留层次 UnitId；CPU container
   不是 Composite Component（没有 child Domain/Boundary）。
 - 公共执行/中断/时间契约（`ExecutionBackend`、`MttcgHart`、`IrqLineSource`、
-  `TimeSource` 等）放 core，`rhetsim-component` re-export。
+  `TimeSource` 等）放 core，`rhetsim-kit` re-export。
 
 ### 2.3 Hart ID
 

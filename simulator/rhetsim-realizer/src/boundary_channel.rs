@@ -1,25 +1,25 @@
-//! Concrete boundary runtimes (moved from `rhetsim-component`).
+//! Concrete boundary runtimes (moved from `rhetsim-kit`).
 //!
 //! The platform owns one of these per manifest boundary: the shared-register
 //! [`ChannelBoundary`] with its side views, and the protocol-free
 //! [`DeclarativeBoundary`] for boundary kinds whose data plane lives in a
 //! component adapter. Boundary contracts (`Boundary` trait and value types)
-//! stay in `rhetsim-component`.
+//! stay in `rhetsim-kit`.
 
-use rhetsim_component::boundary::{
-    CHANNEL_DATA_REGS, CHANNEL_ID, CHANNEL_REG_DOORBELL, CHANNEL_REG_ID, CHANNEL_REG_IRQ_ACK,
-    CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
-    CHANNEL_REG_POWER_STATUS, CHANNEL_REG_STATUS, CHANNEL_STATUS_IRQ,
-};
-use rhetsim_component::{
-    encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
-    BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
-    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, DomainPowerState, PowerAction,
-};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::boundary::{
+    CHANNEL_DATA_REGS, CHANNEL_ID, CHANNEL_REG_DOORBELL, CHANNEL_REG_ID, CHANNEL_REG_IRQ_ACK,
+    CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
+    CHANNEL_REG_POWER_STATUS, CHANNEL_REG_STATUS, CHANNEL_STATUS_IRQ,
+};
+use rhetsim_kit::{
+    encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
+    BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,
+    BoundaryProbe, BoundarySide, BoundarySideId, BoundaryState, DomainPowerState, PowerAction,
+};
 use std::sync::{Arc, Mutex};
 
 /// One queued power request in the boundary-owned shared state.
@@ -575,10 +575,10 @@ impl Boundary for DeclarativeBoundary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::{DomainPath, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE};
     use rhetsim_core::bus::irq_bus::IrqRouter;
     use rhetsim_core::irq::IrqSink;
     use rhetsim_core::registry::UnitRegistry;
+    use rhetsim_kit::{DomainPath, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE};
 
     #[derive(Default)]
     struct RecordingSink {

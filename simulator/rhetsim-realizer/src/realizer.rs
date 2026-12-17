@@ -11,12 +11,6 @@ use crate::dma_port::DmaPortRegistry;
 use crate::power_manager::PowerManager;
 use crate::power_plan::build_power_manager;
 use crate::scope_plan::{plan_scopes, ScopePlan};
-use rhetsim_component::class::{ComponentClass, ComponentFactory};
-use rhetsim_component::{
-    Boundary, BoundaryCapabilities, BoundarySideId, Clock, Component, ComponentBuildCtx,
-    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScope, PowerAction,
-    PowerGrant, ResolvedExecution, ScopeId, ScopeOrigin, ScopedUnitRegistry, TraceSink,
-};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::{
     data_bus::DataBus,
@@ -36,6 +30,12 @@ use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::service::{HostMemoryService, MemTargetService, SharedServices};
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{RealizeCtx, RunGate, Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{ComponentClass, ComponentFactory};
+use rhetsim_kit::{
+    Boundary, BoundaryCapabilities, BoundarySideId, Clock, Component, ComponentBuildCtx,
+    ComponentCatalog, DomainPath, DomainPowerState, ExecutionBinding, ExecutionScope, PowerAction,
+    PowerGrant, ResolvedExecution, ScopeId, ScopeOrigin, ScopedUnitRegistry, TraceSink,
+};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use rhetsim_manifest::expander::Expander;
 use rhetsim_manifest::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest};

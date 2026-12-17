@@ -4,10 +4,10 @@
 //! performance models plug in through the model-provider contract.
 
 use crate::Kpu;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps};
-use rhetsim_component::{
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
+use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
 };

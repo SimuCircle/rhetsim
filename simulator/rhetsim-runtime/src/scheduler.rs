@@ -2,15 +2,15 @@
 //! with an event-driven mode for timed participants.
 
 use crate::mttcg::{run_mttcg_boot, MttcgConfig, MttcgMode, MttcgTuning};
-use rhetsim_component::{
-    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
-};
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::{Unit, UnitId};
+use rhetsim_kit::{
+    DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

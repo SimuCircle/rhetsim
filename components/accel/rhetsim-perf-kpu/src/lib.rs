@@ -29,7 +29,7 @@ pub use provider::kpu_model_provider;
 pub use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
 pub use work::{KpuInstructionCounts, KpuWork};
 
-rhetsim_component::register_model_provider!(
+rhetsim_kit::register_model_provider!(
     provider::kpu_model_provider,
     KPU_MODEL_PROVIDER_REGISTRATION
 );

@@ -1,13 +1,13 @@
 //! SRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ModelDesc, ModelGuarantees,
 };
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::host::HostMemory;
-use rhetsim_component::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::host::HostMemory;
+use rhetsim_kit::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub struct Sram {
@@ -184,7 +184,7 @@ impl HostMemory for Sram {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_sram_config")]
 pub struct SramConfig {
@@ -212,7 +212,7 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE)
-        .roles(&[rhetsim_component::ComponentRole::Memory])
+        .roles(&[rhetsim_kit::ComponentRole::Memory])
         .fidelities(FIDELITIES)
         .models(&[
             ModelDesc::new("functional", FidelityLevel::Functional)
@@ -239,7 +239,7 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(sram_class, SRAM_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(sram_class, SRAM_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-component = { workspace = true }
+rhetsim-kit = { workspace = true }
 rhetsim-pci = { workspace = true }
 rhetsim-virtio = { path = "../../../components/virtio/rhetsim-virtio" }
 rhetsim-virtio-blk = { path = "../../../components/storage/rhetsim-virtio-blk" }

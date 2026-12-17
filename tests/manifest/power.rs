@@ -1,6 +1,6 @@
 //! F1.6 — power grant declaration and validation tests.
 
-use rhetsim_component::{BoundaryKind, BoundarySideId, ExecutionBinding, PowerAction};
+use rhetsim_kit::{BoundaryKind, BoundarySideId, ExecutionBinding, PowerAction};
 use rhetsim_manifest::{
     load_document_from_str, BoundaryDesc, BoundaryOwner, BoundarySideDesc, BoundarySync, BusDesc,
     DomainDesc, ExpandedManifest, PowerGrantDesc, Validator, DEFAULT_BOUNDARY_WINDOW_SIZE,

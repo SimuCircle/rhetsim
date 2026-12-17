@@ -5,10 +5,10 @@
 //! at the VSE output.  Reads return the last write.
 
 use crate::regfile::RegFile;
-use rhetsim_component::rhetsim_core::diag::trace;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::diag::trace;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 pub struct K230Csi {

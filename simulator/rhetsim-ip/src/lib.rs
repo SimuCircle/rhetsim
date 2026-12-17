@@ -15,9 +15,9 @@ mod session;
 pub use library::{InstalledOutcome, IpLibrary, LoadedIp};
 pub use session::IpSession;
 
-use rhetsim_component::ComponentClass;
-use rhetsim_component_test::Conformance;
+use rhetsim_component_conformance::Conformance;
 use rhetsim_core::digest::sha256_prefixed;
+use rhetsim_kit::ComponentClass;
 use rhetsim_plugin_host::{load_plugin, LoadedPlugin};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

@@ -20,9 +20,9 @@
 //!   0x100  TX data port    (W)   byte appended to tx_buf
 //!   0x108  RX data port    (R)   byte popped from rx_buf (0 if empty)
 
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::collections::VecDeque;
 use std::sync::RwLock;
 

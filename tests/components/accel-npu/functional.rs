@@ -11,10 +11,10 @@ use rhetsim_accel_npu::{
     REG_QUEUE_SIZE, REG_QUEUE_TAIL, REG_STATUS, REG_TOTAL_DURATION_HI, REG_TOTAL_DURATION_LO,
     REG_VERSION, STATUS_ERROR, STATUS_IDLE,
 };
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqLine, IrqSink};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_mem_dram::Dram;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -466,8 +466,8 @@ fn functional_npu_reports_work_metrics_without_modeled_time() {
     );
     configure(&npu, 1);
 
-    let samples = rhetsim_component::MetricsSource::sample_metrics(&npu);
-    let sample = |name| rhetsim_component::rhetsim_core::metrics::sample(&samples, name);
+    let samples = rhetsim_kit::MetricsSource::sample_metrics(&npu);
+    let sample = |name| rhetsim_kit::rhetsim_core::metrics::sample(&samples, name);
     assert_eq!(sample("descriptors"), Some(1));
     assert_eq!(sample("total_macs"), Some(8));
     assert_eq!(sample("total_bytes"), Some(24));

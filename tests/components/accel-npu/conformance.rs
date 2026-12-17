@@ -5,9 +5,9 @@ use rhetsim_accel_npu::{
     npu_class, IRQ_QUEUE_EMPTY, REG_CONTROL, REG_DOORBELL, REG_IRQ_ENABLE, REG_QUEUE_BASE_HI,
     REG_QUEUE_BASE_LO, REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL, REG_VERSION,
 };
-use rhetsim_component::prelude::MemAccessSize;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component_test::{Conformance, TestPlatform, RAM_BASE};
+use rhetsim_component_conformance::{Conformance, TestPlatform, RAM_BASE};
+use rhetsim_kit::prelude::MemAccessSize;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
 /// Run one 2x2x2 INT8 GEMM at every model fidelity.
 fn run_gemm(_level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {

@@ -26,15 +26,15 @@ pub use pci::{
     BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,
     VIRTIO_NET_F_MAC,
 };
-pub use rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem;
-pub use rhetsim_component::rhetsim_core::iommu::IommuProgram;
+pub use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
+pub use rhetsim_kit::rhetsim_core::iommu::IommuProgram;
 pub use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 pub use rhetsim_virtio_api::{
     NullKicker, RxKicker, VirtioBackendFactory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_IOMMU_PCI_KIND,
     VIRTIO_MMIO_SIZE,
 };
 
-use rhetsim_component::rhetsim_core::error::OmniError;
+use rhetsim_kit::rhetsim_core::error::OmniError;
 
 static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
     rhetsim_virtio_api::VirtioTransportOps {
@@ -56,9 +56,9 @@ fn make_pci_function(
     bdf: (u8, u8, u8),
     gsi: u32,
     backend: Box<dyn VirtioBackend>,
-    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
-    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_component::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+    guest_mem: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_kit::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
     let mut device = pci::VirtioPci::new(bdf, backend, guest_mem, msi);
     device.set_interrupt_line(
         u8::try_from(gsi).map_err(|_| {
@@ -71,21 +71,19 @@ fn make_pci_function(
 fn make_virtio_function(
     bdf: (u8, u8, u8),
     backend: Box<dyn VirtioBackend>,
-    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
-    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_component::rhetsim_core::error::OmniResult<
-    Box<dyn rhetsim_virtio_api::VirtioPciFunction>,
-> {
+    guest_mem: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_kit::rhetsim_core::error::OmniResult<Box<dyn rhetsim_virtio_api::VirtioPciFunction>> {
     Ok(Box::new(pci::VirtioPci::new(bdf, backend, guest_mem, msi)))
 }
 
 fn make_iommu_function(
     bdf: (u8, u8, u8),
     gsi: u32,
-    program: std::sync::Arc<dyn rhetsim_component::rhetsim_core::iommu::IommuProgram>,
-    guest_mem: std::sync::Arc<dyn rhetsim_component::rhetsim_core::mem::GuestMem>,
-    msi: std::sync::Arc<dyn rhetsim_component::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_component::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+    program: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::iommu::IommuProgram>,
+    guest_mem: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::mem::GuestMem>,
+    msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
+) -> rhetsim_kit::rhetsim_core::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
     make_pci_function(
         bdf,
         gsi,

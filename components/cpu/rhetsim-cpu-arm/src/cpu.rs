@@ -7,11 +7,11 @@ use crate::frontend::sysreg::{
 };
 use crate::frontend::{ArmHelperContext, ArmJitEngine, ArmJitState, EXIT_SVC};
 use rhetsim_arm_intc_api::ArmGic;
-use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::MemAccessSize;
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::MemAccessSize;
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
 enum MemBackend {

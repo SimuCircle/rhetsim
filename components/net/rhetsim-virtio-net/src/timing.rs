@@ -9,7 +9,7 @@
 //! the wire time with the per-frame overhead (a pipelined device); the
 //! approximate level serializes them, so it is never faster.
 
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetTiming {

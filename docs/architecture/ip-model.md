@@ -187,4 +187,4 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 内置组件（链接期注册）与外部插件（加载期注册）共用同一个
 `ComponentRegistry` 和同一份 `ComponentClass`/描述符；差别只是注册发生在
 链接期还是加载期。运行时统一投影是 `ComponentDescriptor` +
-`rhetsim-component`，动态加载复用同一描述符。
+`rhetsim-kit`，动态加载复用同一描述符。

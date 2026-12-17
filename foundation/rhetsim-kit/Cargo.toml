@@ -1,11 +1,11 @@
 [package]
-name = "rhetsim-component"
+name = "rhetsim-kit"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 rhetsim-core = { workspace = true, features = ["serde"] }
-rhetsim-component-macros = { workspace = true }
+rhetsim-kit-macros = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

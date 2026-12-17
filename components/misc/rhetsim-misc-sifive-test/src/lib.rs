@@ -7,10 +7,10 @@
 //! Linux performs poweroff and reboot. The simulator observes the write here
 //! and stops or restarts the machine.
 
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -256,4 +256,4 @@ pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(sifive_test_class, SIFIVE_TEST_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(sifive_test_class, SIFIVE_TEST_CLASS_REGISTRATION);

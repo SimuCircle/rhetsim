@@ -7,15 +7,15 @@
 //! vendor PHY window at `0x9158_5000` is folded into the same bus target so
 //! the Kendryte driver's `ioremap(0x91585000, 0x400)` finds a writable block.
 
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::{Mutex, OnceLock};
 
 /// Standard SDHCI register window.
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const SDHCI_REG_SIZE: u64 = 0x1000;
 /// Full bus window, including the vendor high-system-config registers.
 pub const SDHCI_WINDOW_SIZE: u64 = 0x5400;
@@ -637,7 +637,7 @@ mod tests {
 }
 
 /// Typed manifest configuration for the SDHCI controller.
-#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct SdhciConfig {
     /// MMIO base (placement is owned by the memory map).
@@ -667,7 +667,7 @@ pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
                         ctx.manifest_dir.join(path)
                     };
                     let data = std::fs::read(&resolved).map_err(|error| {
-                        rhetsim_component::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                        rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
                             "read SD card image '{}': {error}",
                             resolved.display()
                         ))
@@ -681,4 +681,4 @@ pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(sdhci_class, SDHCI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(sdhci_class, SDHCI_CLASS_REGISTRATION);

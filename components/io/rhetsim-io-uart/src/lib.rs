@@ -1,23 +1,23 @@
 //! Minimal 16550-style UART component.
 
-use rhetsim_component::class::{
+use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
-use rhetsim_component::regs::{RegisterBank, RegisterMap};
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::host::ConsoleIo;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::rhetsim_core::wake::WakeHook;
-use rhetsim_component::{IrqOutput, Trace};
+use rhetsim_kit::regs::{RegisterBank, RegisterMap};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::host::ConsoleIo;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::{IrqOutput, Trace};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-rhetsim_component::regs! {
+rhetsim_kit::regs! {
     /// 16550 register map at logical offsets (the guest stride is 1 << reg_shift).
     mod uart_regs {
         RBR = 0x00, u8, ro, 0x00, special;
@@ -516,7 +516,7 @@ pub fn register() {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
     use std::sync::Arc;
 
     #[test]
@@ -644,7 +644,7 @@ mod tests {
 
 /// Typed manifest configuration for the 16550-compatible UART.
 #[derive(
-    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_component::ComponentConfig,
+    Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_kit::ComponentConfig,
 )]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_uart_config")]
@@ -693,13 +693,13 @@ pub fn uart_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(uart_class, UART_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(uart_class, UART_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod class_tests {
     use super::*;
-    use rhetsim_component::class::ComponentFactory;
-    use rhetsim_component::{ComponentBuildCtx, DomainPath};
+    use rhetsim_kit::class::ComponentFactory;
+    use rhetsim_kit::{ComponentBuildCtx, DomainPath};
 
     #[test]
     fn register_indices_match_the_table() {

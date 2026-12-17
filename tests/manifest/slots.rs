@@ -1,6 +1,6 @@
 //! A7.3a — manifest-declared hotplug slots/templates validation.
 
-use rhetsim_component::catalog::ComponentCatalog;
+use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_manifest::{
     load_from_str, ExpandedManifest, Expander, SlotBdf, SlotPowerState, SlotSpec, SlotTemplateDesc,
     SlotWindow, Validator,

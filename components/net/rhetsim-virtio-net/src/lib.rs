@@ -17,10 +17,10 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub use rhetsim_virtio_api::NetBackendKind;
 use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
@@ -798,7 +798,7 @@ mod tests {
 }
 
 /// Typed manifest configuration for the virtio-net over MMIO component.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_net_config")]
 pub struct VirtioNetConfig {
@@ -869,10 +869,10 @@ pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_net_class, VIRTIO_NET_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_net_class, VIRTIO_NET_CLASS_REGISTRATION);
 
 /// Typed manifest configuration for a virtio-net PCI function.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_net_pci_config")]
 pub struct VirtioNetPciConfig {
@@ -938,4 +938,4 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_net_pci_class, VIRTIO_NET_PCI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_net_pci_class, VIRTIO_NET_PCI_CLASS_REGISTRATION);

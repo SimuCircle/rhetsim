@@ -5,13 +5,13 @@
 //! model answers with a deterministic xorshift64* sequence, so the guest sees
 //! fresh data on every read while boot remains reproducible.
 
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Data register read by `k230_rng_read()`.
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const TRNG_DATA_OFFSET: u64 = 0x2A0;
 /// MMIO window. The DTB declares 0x2ac bytes; the unit maps a full page.
 pub const RNG_WINDOW_SIZE: u64 = 0x1000;
@@ -131,4 +131,4 @@ pub fn rng_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(rng_class, RNG_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(rng_class, RNG_CLASS_REGISTRATION);

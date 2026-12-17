@@ -4,10 +4,10 @@
 //! formats (in-memory, raw file, qcow2 + COW overlay) live in
 //! `rhetsim-disk-image` so other block transports can share them.
 
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::GuestMem;
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE};
 use std::path::{Path, PathBuf};
 
@@ -147,7 +147,7 @@ impl VirtioBackend for VirtioBlk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::error::OmniError;
+    use rhetsim_kit::rhetsim_core::error::OmniError;
     use std::sync::Mutex;
 
     struct TestMem {
@@ -278,7 +278,7 @@ mod tests {
 }
 
 /// Typed manifest configuration for the virtio-blk over MMIO component.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_blk_config")]
 pub struct VirtioBlkConfig {
@@ -393,10 +393,10 @@ pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_blk_class, VIRTIO_BLK_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_blk_class, VIRTIO_BLK_CLASS_REGISTRATION);
 
 /// Typed manifest configuration for a virtio-blk PCI function.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_virtio_blk_pci_config")]
 pub struct VirtioBlkPciConfig {
@@ -464,4 +464,4 @@ pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(virtio_blk_pci_class, VIRTIO_BLK_PCI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(virtio_blk_pci_class, VIRTIO_BLK_PCI_CLASS_REGISTRATION);

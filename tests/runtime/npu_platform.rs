@@ -6,13 +6,13 @@ use rhetsim_accel_npu::{
     Npu, IRQ_DONE, REG_CONTROL, REG_DOORBELL, REG_IRQ_ENABLE, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
     REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
 };
-use rhetsim_component::class::{BuiltMemory, ComponentCategory};
-use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps};
+use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
+use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
 use rhetsim_realizer::Realizer;
 use std::sync::Arc;

@@ -3,10 +3,10 @@
 //! The generic `Platform` and the Linux boot coordinator share the same
 //! scope/boundary transition semantics; only the domain runtime differs.
 
-use rhetsim_component::{
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::{
     Boundary, BoundaryState, DomainPath, ExecutionScope, ExecutionScopeState, PowerAction, ScopeId,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
 
 /// Apply one power action to an execution scope.
 pub fn apply_scope_power(
@@ -72,7 +72,7 @@ pub fn reset_boundaries_touching(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::{ExecutionScopeKind, ScopeOrigin};
+    use rhetsim_kit::{ExecutionScopeKind, ScopeOrigin};
 
     fn scope() -> ExecutionScope {
         ExecutionScope::new(

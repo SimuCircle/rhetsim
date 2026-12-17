@@ -11,13 +11,13 @@
 //! K230 vendors use from S-mode (the RT-Smart BSP programs stimecmp directly
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
-use rhetsim_component::rhetsim_core::diag::trace as trace_cat;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_component::rhetsim_core::wake::WakeHook;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -783,7 +783,7 @@ impl Unit for ClintUnit {
 
     fn realize(
         &mut self,
-        _ctx: &mut rhetsim_component::rhetsim_core::unit::RealizeCtx,
+        _ctx: &mut rhetsim_kit::rhetsim_core::unit::RealizeCtx,
     ) -> OmniResult<()> {
         Ok(())
     }
@@ -887,4 +887,4 @@ pub fn clint_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(clint_class, CLINT_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(clint_class, CLINT_CLASS_REGISTRATION);

@@ -1,12 +1,12 @@
 //! Component class for the PCI host bridge and its ECAM/MMIO windows.
 
 use crate::PciHost;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::pio::IoPortDevice;
-use rhetsim_component::rhetsim_core::service::{find_any_pio_host, find_pio_host, SharedServices};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::pio::IoPortDevice;
+use rhetsim_kit::rhetsim_core::service::{find_any_pio_host, find_pio_host, SharedServices};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +22,7 @@ pub const DEFAULT_MMIO_BASE: u64 = 0x4000_0000;
 pub const DEFAULT_MMIO_SIZE: u64 = 0x4000_0000;
 
 /// Typed manifest configuration for the PCI host bridge.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_pci_host_config")]
 pub struct PciHostConfig {
@@ -311,7 +311,7 @@ pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(pci_host_class, PCI_HOST_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(pci_host_class, PCI_HOST_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {

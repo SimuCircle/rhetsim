@@ -417,7 +417,7 @@ macro_rules! __reg_access {
 /// Declare a scalar register map.
 ///
 /// ```ignore
-/// rhetsim_component::regs! {
+/// rhetsim_kit::regs! {
 ///     pub mod uart_regs {
 ///         RBR = 0x00, u8, ro, 0x00, special;
 ///         THR = 0x00, u8, wo, 0x00, special;

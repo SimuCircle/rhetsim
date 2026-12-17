@@ -8,11 +8,11 @@
 //! root.
 
 use crate::execute::BuiltPlatform;
-use rhetsim_component::{
-    BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, ExecutionScopeState, PowerAction,
-};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::BootSide;
+use rhetsim_kit::{
+    BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, ExecutionScopeState, PowerAction,
+};
 use rhetsim_runtime::scheduler::ScopeRunState;
 use rhetsim_runtime::{BootBackend, Scheduler};
 

@@ -14,13 +14,13 @@ use crate::regs::{
     INNER_DOORBELL_LEGACY_ACK, INNER_DOORBELL_QUEUE_ACK, INNER_DOORBELL_RING_MSI,
     PLIC_LEGACY_SOURCE, PLIC_QUEUE_SOURCE,
 };
-use rhetsim_component::class::{ComponentCategory, ComponentClass, ComponentError};
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::service::SharedServices;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::ComponentBuildCtx;
+use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError};
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::service::SharedServices;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::ComponentBuildCtx;
 use std::any::Any;
 use std::io::Write;
 use std::sync::Arc;

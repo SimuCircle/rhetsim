@@ -1,12 +1,12 @@
 //! F1.3 — child-domain-only realization for passive multi-domain boot.
 
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::{
-    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::{
+    ComponentCatalog, ComponentCategory, ComponentClass, ExecutionBinding, ExecutionScopeKind,
+};
 use rhetsim_manifest::{BootDesc, DomainDesc, ExpandedManifest, ExpandedUnit, FidelityRequest};
 use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;

@@ -8,7 +8,7 @@ description = "Timer fixture exported both as a static component and an ABI v1 c
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rhetsim-component = { path = "../../../foundation/rhetsim-component" }
+rhetsim-kit = { path = "../../../foundation/rhetsim-kit" }
 rhetsim-plugin = { path = "../../../foundation/rhetsim-plugin" }
 serde = { workspace = true }
 serde_json = { workspace = true }

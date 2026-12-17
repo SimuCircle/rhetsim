@@ -65,11 +65,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-component"
+name = "rhetsim-kit"
 version = "0.1.0"
 dependencies = [
  "linkme",
- "rhetsim-component-macros",
+ "rhetsim-kit-macros",
  "rhetsim-core",
  "serde",
  "serde_json",
@@ -78,7 +78,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-component-macros"
+name = "rhetsim-kit-macros"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -111,7 +111,7 @@ version = "0.1.0"
 name = "rhetsim-plugin-timer-rs"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component",
+ "rhetsim-kit",
  "rhetsim-plugin",
  "serde",
  "serde_json",

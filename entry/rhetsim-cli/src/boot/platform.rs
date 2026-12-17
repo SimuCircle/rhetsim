@@ -22,7 +22,6 @@ use crate::{
     clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
     IDLE_BATCH_ROUNDS, IDLE_HORIZON_TICKS, IDLE_SLICE_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
-use rhetsim_component::{DomainPath, ExecutionScopeKind, ScopeId};
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
     RuntimeContext,
@@ -32,6 +31,7 @@ use rhetsim_core::boot::BootProtocol;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::unit::{Unit, UnitId};
+use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 
 use rhetsim_builtin::boot::{Clint, Plic, ResetRequest, RiscvCpu, SiFiveTest};
 use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
@@ -1427,7 +1427,7 @@ fn attach_boot(
         let power_state = built
             .platform
             .power_state(child_path)
-            .unwrap_or(rhetsim_component::DomainPowerState::On);
+            .unwrap_or(rhetsim_kit::DomainPowerState::On);
         let child_ids = cpu_unit_ids(expanded, child_path);
         remove_unit_from_built(built, &child_ids);
         let mut child_cpus = take_cpus(built, child_path, &child_ids)?;
@@ -1471,8 +1471,8 @@ fn attach_boot(
             child_scope,
             if matches!(
                 power_state,
-                rhetsim_component::DomainPowerState::On
-                    | rhetsim_component::DomainPowerState::Suspended
+                rhetsim_kit::DomainPowerState::On
+                    | rhetsim_kit::DomainPowerState::Suspended
             ) {
                 "built"
             } else {
@@ -1901,9 +1901,8 @@ impl PlatformHooks for BootPlatformHooks {
             .built
             .platform
             .power_state(&root_path)
-            .unwrap_or(rhetsim_component::DomainPowerState::On);
-        let root_allowed =
-            !has_sequence || matches!(root_power, rhetsim_component::DomainPowerState::On);
+            .unwrap_or(rhetsim_kit::DomainPowerState::On);
+        let root_allowed = !has_sequence || matches!(root_power, rhetsim_kit::DomainPowerState::On);
         if root_allowed {
             match ctx.scheduler.scope_state(root_scope) {
                 Some(rhetsim_runtime::scheduler::ScopeRunState::Created) => ctx
@@ -2066,8 +2065,8 @@ impl PlatformHooks for BootPlatformHooks {
                 .is_some_and(|state| {
                     matches!(
                         state,
-                        rhetsim_component::DomainPowerState::On
-                            | rhetsim_component::DomainPowerState::Suspended
+                        rhetsim_kit::DomainPowerState::On
+                            | rhetsim_kit::DomainPowerState::Suspended
                     )
                 });
             if !running {

@@ -9,10 +9,10 @@
 
 use crate::platform::TestPlatform;
 use crate::report::ConformanceReport;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_component::rhetsim_core::metrics::sample as sample_metric;
-use rhetsim_component::rhetsim_core::unit::UnitCaps;
-use rhetsim_component::{ComponentClass, MetricUnit};
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::metrics::sample as sample_metric;
+use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::{ComponentClass, MetricUnit};
 use serde_json::Value;
 
 type CaseFn = Box<dyn Fn(&TestPlatform) -> Result<(), String>>;

@@ -15,7 +15,7 @@ use crate::timing::{
     CalibrationNetwork, CalibrationResult, KpuTiming, KpuTimingBreakdown, CALIBRATION_NETWORKS,
 };
 use crate::work::KpuWork;
-use rhetsim_component::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use std::path::Path;
 
 /// Which model produced the report.

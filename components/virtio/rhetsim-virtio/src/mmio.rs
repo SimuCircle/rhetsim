@@ -6,10 +6,10 @@
 //! guest acknowledges them through `InterruptACK`.
 
 use crate::virtqueue;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -414,7 +414,7 @@ impl Unit for VirtioMmioUnit {
             self.base,
             self.size,
             backend,
-            Arc::new(rhetsim_component::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus)),
+            Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus)),
             line,
         );
         *self
@@ -559,8 +559,8 @@ impl MemTarget for VirtioMmio {
 mod tests {
     use super::*;
     use crate::pci::VirtioDesc;
-    use rhetsim_component::rhetsim_core::irq::IrqSink;
-    use rhetsim_component::rhetsim_core::mem::MemTarget;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::mem::MemTarget;
     use rhetsim_virtio_api::VIRTIO_MMIO_SIZE;
     use std::sync::atomic::AtomicUsize;
 

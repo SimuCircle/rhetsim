@@ -1,6 +1,6 @@
 //! F1.2 — domain-scoped view over an expanded manifest.
 
-use rhetsim_component::{DomainPath, ExecutionBinding};
+use rhetsim_kit::{DomainPath, ExecutionBinding};
 use rhetsim_manifest::{
     BusDesc, DomainDesc, DomainView, ExpandedManifest, ExpandedUnit, IrqConnectionDesc,
     MemTargetDesc,

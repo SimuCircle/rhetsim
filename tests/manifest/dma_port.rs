@@ -1,12 +1,12 @@
 //! A5.2 — boundary-owned DMA port integration tests.
 
-use rhetsim_component::{
-    ComponentCatalog, DmaDirection, DmaPortGuestMem, DmaRequest, DmaStatus, DomainPath,
-    ExecutionBinding,
-};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::security::SecurityWorld;
+use rhetsim_kit::{
+    ComponentCatalog, DmaDirection, DmaPortGuestMem, DmaRequest, DmaStatus, DomainPath,
+    ExecutionBinding,
+};
 use rhetsim_manifest::{
     BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
     BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, Expander, IommuPermsDesc,

@@ -8,8 +8,8 @@ use crate::expanded::{
     ExpandedManifest, ExpandedUnit, SlotTemplateDesc, TranslationDomainDesc,
 };
 use crate::manifest::{BusDesc, CountSpec, Manifest, UnitDesc};
-use rhetsim_component::{BoundaryKind, BoundarySideId, ExecutionBinding};
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::{BoundaryKind, BoundarySideId, ExecutionBinding};
 use std::collections::{BTreeMap, HashSet};
 
 /// Manifest expander.
@@ -68,7 +68,7 @@ impl Expander {
                 parent: None,
                 execution: ExecutionBinding::Inherit,
                 always_on: false,
-                initial_power: rhetsim_component::DomainPowerState::On,
+                initial_power: rhetsim_kit::DomainPowerState::On,
                 wake: Vec::new(),
                 boot: None,
                 units,
@@ -100,7 +100,7 @@ impl Expander {
     pub fn expand_with_catalog(
         &self,
         manifest: &Manifest,
-        catalog: &rhetsim_component::ComponentCatalog,
+        catalog: &rhetsim_kit::ComponentCatalog,
     ) -> OmniResult<ExpandedManifest> {
         let expanded = self.expand(manifest)?;
         let mut expanded = crate::composite::expand_composites(&expanded, catalog)?;

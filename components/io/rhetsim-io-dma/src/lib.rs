@@ -10,16 +10,16 @@
 
 pub fn register() {}
 
-use rhetsim_component::rhetsim_core::backend::transaction::{
+use rhetsim_kit::rhetsim_core::backend::transaction::{
     transaction_error, Completion, CompletionQueue, Request, RequestOp, TransactionEngine,
     TransactionId,
 };
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::irq::IrqLine;
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::memory_model::FenceKind;
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::irq::IrqLine;
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::memory_model::FenceKind;
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 const REG_SIZE: u64 = 0x20;
@@ -258,7 +258,7 @@ impl MemTarget for DmaEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::mem::MemAttrs;
+    use rhetsim_kit::rhetsim_core::mem::MemAttrs;
 
     fn make_bus_with_dram(base: u64, size: usize) -> Arc<MemBus> {
         let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram", size, base));
@@ -402,7 +402,7 @@ mod tests {
             observed: AtomicU64,
         }
 
-        impl rhetsim_component::rhetsim_core::irq::IrqSink for VisibilitySink {
+        impl rhetsim_kit::rhetsim_core::irq::IrqSink for VisibilitySink {
             fn raise(&self, _irq_num: u32) -> OmniResult<()> {
                 self.observed.store(
                     self.bus.read(0x100, MemAccessSize::U8, 0).unwrap(),
@@ -445,7 +445,7 @@ mod tests {
         struct MockSink {
             raised: AtomicU32,
         }
-        impl rhetsim_component::rhetsim_core::irq::IrqSink for MockSink {
+        impl rhetsim_kit::rhetsim_core::irq::IrqSink for MockSink {
             fn raise(&self, irq_num: u32) -> OmniResult<()> {
                 self.raised.store(irq_num + 1, Ordering::SeqCst);
                 Ok(())

@@ -23,7 +23,7 @@
 //! `--print-expanded`, `--list-domains`, `--list-boundaries` and
 //! `--list-power` keep describing the authored topology.
 
-use rhetsim_component::{BoundaryKind, BoundarySideId, ExecutionBinding};
+use rhetsim_kit::{BoundaryKind, BoundarySideId, ExecutionBinding};
 use rhetsim_manifest::{ExpandedManifest, ManifestDocument};
 use std::path::{Path, PathBuf};
 

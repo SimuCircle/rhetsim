@@ -10,13 +10,13 @@ pub use class::{gpgpu_class, GpgpuConfig, GPGPU_METRICS, KIND};
 use crate::cmd_proc::GpgpuCtrl;
 pub use crate::cmd_proc::GpgpuTiming;
 use crate::vram_ctrl::GpgpuVram;
-use rhetsim_component::rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_component::rhetsim_core::backend::transaction::{
+use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_kit::rhetsim_core::backend::transaction::{
     Completion, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
-use rhetsim_component::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
+use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
 pub struct Gpgpu {
@@ -196,12 +196,12 @@ impl ExecutionBackend for Gpgpu {
 
 pub fn register() {}
 
-rhetsim_component::register_component!(class::gpgpu_class, GPGPU_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(class::gpgpu_class, GPGPU_CLASS_REGISTRATION);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget, MemoryTiming};
+    use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget, MemoryTiming};
 
     #[test]
     fn test_gpgpu_vram_read_write() {
@@ -394,7 +394,7 @@ mod tests {
         assert!(completion.is_ok());
 
         let samples = MetricsSource::sample_metrics(&gpu);
-        let sample = |name| rhetsim_component::rhetsim_core::metrics::sample(&samples, name);
+        let sample = |name| rhetsim_kit::rhetsim_core::metrics::sample(&samples, name);
         assert_eq!(sample("kernels"), Some(1));
         assert_eq!(sample("steps"), Some(completion.work_units));
         assert_eq!(sample("last_duration_ns"), Some(completion.duration_ns));
@@ -422,8 +422,8 @@ mod tests {
         let functional_samples = MetricsSource::sample_metrics(&functional);
         let timed_samples = MetricsSource::sample_metrics(&timed);
         assert_eq!(
-            rhetsim_component::rhetsim_core::metrics::sample(&functional_samples, "steps"),
-            rhetsim_component::rhetsim_core::metrics::sample(&timed_samples, "steps")
+            rhetsim_kit::rhetsim_core::metrics::sample(&functional_samples, "steps"),
+            rhetsim_kit::rhetsim_core::metrics::sample(&timed_samples, "steps")
         );
     }
 

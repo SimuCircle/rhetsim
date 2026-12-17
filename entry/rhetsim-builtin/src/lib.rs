@@ -10,7 +10,6 @@ pub use rhetsim_accel_gpgpu;
 pub use rhetsim_accel_kpu;
 pub use rhetsim_accel_npu;
 pub use rhetsim_bus_pci;
-pub use rhetsim_component;
 pub use rhetsim_cpu_arm;
 pub use rhetsim_cpu_riscv;
 pub use rhetsim_cpu_x86;
@@ -23,6 +22,7 @@ pub use rhetsim_io_mailbox;
 pub use rhetsim_io_rng;
 pub use rhetsim_io_sdhci;
 pub use rhetsim_io_uart;
+pub use rhetsim_kit;
 pub use rhetsim_mem_dram;
 pub use rhetsim_mem_gddr;
 pub use rhetsim_mem_sram;
@@ -43,8 +43,8 @@ mod pipeline;
 pub mod profile;
 pub use profile::profile_composers;
 
-use rhetsim_component::catalog::ComponentCatalog;
-use rhetsim_component::class::ComponentError;
+use rhetsim_kit::catalog::ComponentCatalog;
+use rhetsim_kit::class::ComponentError;
 
 /// Build the catalog from all linked component registrations.
 pub fn builtin_catalog() -> Result<ComponentCatalog, ComponentError> {
@@ -96,10 +96,10 @@ mod tests {
         let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
         assert!(x86
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::EXECUTABLE));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::EXECUTABLE));
         assert!(x86
             .roles
-            .contains(&rhetsim_component::class::ComponentRole::Executable));
+            .contains(&rhetsim_kit::class::ComponentRole::Executable));
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -124,10 +124,10 @@ mod tests {
             .expect("KVM service class");
         assert!(service
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
         assert!(service
             .roles
-            .contains(&rhetsim_component::class::ComponentRole::IrqSink));
+            .contains(&rhetsim_kit::class::ComponentRole::IrqSink));
     }
 
     #[test]
@@ -145,7 +145,7 @@ mod tests {
         let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
         assert!(x86
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
     }
 
     #[test]
@@ -155,16 +155,13 @@ mod tests {
             let class = catalog
                 .get(kind)
                 .unwrap_or_else(|| panic!("{kind} CPU class"));
-            assert_eq!(
-                class.category,
-                rhetsim_component::class::ComponentCategory::Cpu
-            );
+            assert_eq!(class.category, rhetsim_kit::class::ComponentCategory::Cpu);
             assert!(class
                 .caps
-                .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::EXECUTABLE));
+                .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::EXECUTABLE));
             assert!(class
                 .roles
-                .contains(&rhetsim_component::class::ComponentRole::Executable));
+                .contains(&rhetsim_kit::class::ComponentRole::Executable));
         }
         let riscv = catalog.get("rhetsim-cpu-riscv").expect("RISC-V CPU class");
         let arm = catalog.get("rhetsim-cpu-arm").expect("ARM CPU class");
@@ -179,7 +176,7 @@ mod tests {
         assert_eq!(uart.kind, "rhetsim-io-uart");
         assert!(uart
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
     }
 
     #[test]
@@ -198,7 +195,7 @@ mod tests {
         let dram = catalog.get("rhetsim-mem-dram").expect("DRAM class");
         assert!(dram
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
     }
 
     #[test]
@@ -207,7 +204,7 @@ mod tests {
         let plic = catalog.get("rhetsim-intc-plic").expect("PLIC class");
         assert!(plic
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
     }
 
     #[test]
@@ -216,7 +213,7 @@ mod tests {
         let npu = catalog.get("rhetsim-accel-npu").expect("NPU class");
         assert!(npu
             .caps
-            .contains(rhetsim_component::rhetsim_core::unit::UnitCaps::IRQ_SOURCE));
+            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SOURCE));
     }
 
     fn assert_model_family(kind: &str) {
@@ -226,11 +223,9 @@ mod tests {
         assert_eq!(class.model_factories.len(), class.fidelities.len() - 1);
         assert!(class
             .model_factories
-            .contains_key(&rhetsim_component::rhetsim_core::backend::timing::FidelityLevel::Loose));
+            .contains_key(&rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Loose));
         assert_eq!(
-            class.model_name(
-                rhetsim_component::rhetsim_core::backend::timing::FidelityLevel::Functional
-            ),
+            class.model_name(rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional),
             Some("functional")
         );
     }

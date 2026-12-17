@@ -1,6 +1,6 @@
 //! Boundary-owned DMA port contract (A5).
 //!
-//! The runtime implementation lives in `rhetsim-component`; this module holds
+//! The runtime implementation lives in `rhetsim-kit`; this module holds
 //! the core-visible lookup so `RealizeCtx` can expose ports to components
 //! without a component dependency in `rhetsim-core`.
 

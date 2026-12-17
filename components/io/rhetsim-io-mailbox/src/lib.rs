@@ -8,14 +8,14 @@
 //! (sources 109..112 on the K230); the line is shared by both directions,
 //! which matches the SoC wiring used by the vendor IPCM driver.
 
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Mailbox MMIO window (the driver ioremaps 64 KiB; the register file is 4 KiB).
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub const MAILBOX_WINDOW_SIZE: u64 = 0x1000;
 /// Number of interrupt groups / PLIC lines.
 pub const MAILBOX_GROUPS: usize = 4;
@@ -420,4 +420,4 @@ pub fn mailbox_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(mailbox_class, MAILBOX_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(mailbox_class, MAILBOX_CLASS_REGISTRATION);

@@ -5,8 +5,8 @@
 //! sides to runtime grants.
 
 use crate::power_manager::PowerManager;
-use rhetsim_component::{BoundaryId, PowerGrant};
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::{BoundaryId, PowerGrant};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest};
 
 /// Resolve `always_on` and `power_grants` into a runtime manager.

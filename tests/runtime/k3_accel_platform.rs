@@ -3,13 +3,13 @@
 
 use rhetsim_accel_ai2d::{Ai2d, REG_CALC_ENABLE_WORD};
 use rhetsim_accel_kpu::{Kpu, REG_CTRL, REG_STATUS, STATUS_INTR};
-use rhetsim_component::class::{BuiltMemory, ComponentCategory};
-use rhetsim_component::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
+use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
 use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicU32, Ordering};

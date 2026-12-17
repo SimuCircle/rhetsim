@@ -1,6 +1,6 @@
 //! F1.9.1a — per-domain boot assets in the expanded v2 manifest.
 
-use rhetsim_component::registry::DomainPath;
+use rhetsim_kit::registry::DomainPath;
 use rhetsim_manifest::loader::load_document_from_str;
 use rhetsim_manifest::{DomainView, ManifestDocument};
 

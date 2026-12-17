@@ -17,12 +17,12 @@ RhetSim 中“组件 = 插件 = IP”。同一个 `ComponentClass` 同时支持�
 
 | 路径 | 适用场景 | 入口 |
 |---|---|---|
-| **静态 Component Kit 组件** | 树内组件、调试、作为模板起点 | `ComponentClass` + `register_component!`；模板 `templates/component-timer` |
+| **静态 Component Kit 组件** | 树内组件、调试、作为模板起点 | `ComponentClass` + `register_component!`；模板 `templates/timer` |
 | **动态 ABI v1 插件** | 不改模拟器/CLI、独立编译后加载与分发 | C ABI `rh_plugin_entry_v1`；模板 `templates/plugin-timer-rs`、`templates/plugin-timer-c` |
 
 两条路径共用同一份元数据、工厂、生命周期与 conformance harness；动态插件
 额外需要 IP 包描述（`ip.toml`）才能安装进本地 IP 库。IP class crate 只依赖
-`rhetsim-component` façade 与 allowlist foundation 契约（`rhetsim-pci`、
+`rhetsim-kit` façade 与 allowlist foundation 契约（`rhetsim-pci`、
 `rhetsim-virtio-api`、架构基础 crate 等；详见
 [`../architecture/layering.md`](../architecture/layering.md)），不得直接依赖
 `rhetsim-core`、`linkme` 或兄弟组件；独立模型 crate 通过
@@ -35,7 +35,7 @@ RhetSim 中“组件 = 插件 = IP”。同一个 `ComponentClass` 同时支持�
 
 ```bash
 rhetsim component new my-timer --dir ./my-timer
-# 或者直接复制 templates/component-timer
+# 或者直接复制 templates/timer
 cargo test --manifest-path ./my-timer/Cargo.toml
 ```
 
@@ -50,7 +50,7 @@ my-timer/
     └── manifest.rs       # 经 Realizer 实例化的最小 Manifest 测试
 ```
 
-`templates/component-timer` 是独立 workspace，演示：
+`templates/timer` 是独立 workspace，演示：
 
 - `#[derive(ComponentConfig)]`（带 draft-07 schema 与 `serde` 默认值）；
 - `regs!` + `RegisterBank` 寄存器存储与访问策略；
@@ -66,7 +66,7 @@ my-timer/
 由 manifest validator 校验。建议：
 
 ```rust
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 pub struct TimerConfig {
     #[serde(default = "default_period")]
@@ -83,11 +83,11 @@ fn default_period() -> u64 { 1_000 }
 
 ### 3.2 寄存器与 MMIO
 
-小设备优先使用 `rhetsim_component::regs!` 定义寄存器表与
+小设备优先使用 `rhetsim_kit::regs!` 定义寄存器表与
 `RegisterBank`：
 
 ```rust
-rhetsim_component::regs! {
+rhetsim_kit::regs! {
     pub mod timer_regs {
         CTRL   = 0x00, u32, rw, 0x00;
         STATUS = 0x04, u32, ro, 0x00, special;
@@ -140,7 +140,7 @@ pub fn timer_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
 ```
 
 `ComponentClass` 的元数据是 manifest 校验、工具发现与 conformance 的单一
@@ -151,8 +151,8 @@ rhetsim_component::register_component!(timer_class, TIMER_CLASS_REGISTRATION);
 每个组件在每种支持的 fidelity 上提供一个 `ModelDesc`，工厂按级别注册：
 
 ```rust
-use rhetsim_component::class::{ModelDesc, ModelGuarantees};
-use rhetsim_component::{MetricDesc, MetricKind, MetricUnit};
+use rhetsim_kit::class::{ModelDesc, ModelGuarantees};
+use rhetsim_kit::{MetricDesc, MetricKind, MetricUnit};
 
 const JOBS: MetricDesc = MetricDesc {
     name: "jobs",
@@ -217,7 +217,7 @@ manifest，确保 kind、配置和总线映射在真实 Realizer 路径上可解
 常用命令：
 
 ```bash
-cargo test --manifest-path templates/component-timer/Cargo.toml
+cargo test --manifest-path templates/timer/Cargo.toml
 rhetsim conformance ./my-timer
 rhetsim validate manifest.toml
 rhetsim inspect manifest.toml --list-domains

@@ -7,8 +7,8 @@
 
 use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use crate::manifest::{BootDesc, BusDesc, Manifest};
-use rhetsim_component::registry::DomainPath;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::registry::DomainPath;
 
 /// Read-only view of one domain's units and buses.
 #[derive(Debug, Clone)]

@@ -15,16 +15,16 @@
 
 use crate::frame::{fnv1a_update, pattern};
 use crate::regfile::{extract, merge};
-use rhetsim_component::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_component::rhetsim_core::diag::trace;
-use rhetsim_component::rhetsim_core::error::OmniResult;
-use rhetsim_component::rhetsim_core::host::BootLimit;
-use rhetsim_component::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_component::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_component::rhetsim_core::metrics::{
+use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::rhetsim_core::diag::trace;
+use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::rhetsim_core::host::BootLimit;
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::metrics::{
     MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
 };
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -477,8 +477,8 @@ impl Unit for K230VseUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_component::rhetsim_core::irq::IrqSink;
-    use rhetsim_component::rhetsim_core::mem::MemAttrs;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::mem::MemAttrs;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 

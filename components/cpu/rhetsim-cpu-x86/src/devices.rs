@@ -7,14 +7,14 @@
 use crate::fwcfg::FwCfg;
 use crate::kvm::KvmHostServices;
 use crate::uart::Serial8250;
-use rhetsim_component::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_component::rhetsim_core::host::ConsoleIo;
-use rhetsim_component::rhetsim_core::irq::IrqSink;
-use rhetsim_component::rhetsim_core::pio::{IoPortDevice, PioHost, PioPowerAction};
-use rhetsim_component::rhetsim_core::service::SharedServices;
-use rhetsim_component::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_component::rhetsim_core::wake::WakeHook;
-use rhetsim_component::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::host::ConsoleIo;
+use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::rhetsim_core::pio::{IoPortDevice, PioHost, PioPowerAction};
+use rhetsim_kit::rhetsim_core::service::SharedServices;
+use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_pci::PciHost;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -276,7 +276,7 @@ impl ConsoleIo for Com1Console {
 }
 
 /// COM1 16550 serial port unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_com1_config")]
 pub struct Com1Config {
@@ -387,7 +387,7 @@ impl Unit for Com1Unit {
 }
 
 /// CMOS/RTC unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_cmos_config")]
 pub struct CmosConfig {
@@ -493,7 +493,7 @@ impl Unit for CmosUnit {
 }
 
 /// PM timer / PM1 block unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_pm_timer_config")]
 pub struct PmTimerConfig {
@@ -585,7 +585,7 @@ impl Unit for PmTimerUnit {
 }
 
 /// ACPI SMI_CMD unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_smi_config")]
 pub struct SmiConfig {
@@ -671,7 +671,7 @@ impl Unit for SmiUnit {
 }
 
 /// ACPI S5 PM1_CNT poweroff unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_s5_config")]
 pub struct S5Config {
@@ -759,7 +759,7 @@ impl Unit for S5Unit {
 }
 
 /// Reset control unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_reset_config")]
 pub struct ResetConfig {
@@ -861,7 +861,7 @@ impl Unit for ResetUnit {
 }
 
 /// fw_cfg unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_fw_cfg_config")]
 pub struct FwCfgConfig {
@@ -928,7 +928,7 @@ impl Unit for FwCfgUnit {
 }
 
 /// KVM in-kernel interrupt/timer service unit configuration.
-#[derive(Debug, Clone, serde::Deserialize, rhetsim_component::ComponentConfig)]
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_kvm_service_config")]
 pub struct KvmServiceConfigSpec {
@@ -1147,14 +1147,14 @@ fn build_kvm_service_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-rhetsim_component::register_component!(build_com1_class, X86_COM1_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_cmos_class, X86_CMOS_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_pm_timer_class, X86_PM_TIMER_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_smi_class, X86_SMI_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_s5_class, X86_S5_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_reset_class, X86_RESET_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_fw_cfg_class, X86_FW_CFG_CLASS_REGISTRATION);
-rhetsim_component::register_component!(build_kvm_service_class, X86_KVM_SERVICE_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_com1_class, X86_COM1_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_cmos_class, X86_CMOS_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_pm_timer_class, X86_PM_TIMER_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_smi_class, X86_SMI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_s5_class, X86_S5_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_reset_class, X86_RESET_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_fw_cfg_class, X86_FW_CFG_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(build_kvm_service_class, X86_KVM_SERVICE_CLASS_REGISTRATION);
 
 /// Read the KVM service configuration published for `host_id`.
 pub(crate) fn service_config(services: &SharedServices, host_id: &str) -> Option<KvmServiceConfig> {

@@ -10,10 +10,10 @@ use crate::expanded::{
     ExpandedUnit,
 };
 use crate::manifest::BusDesc;
-use rhetsim_component::registry::DomainPath;
-use rhetsim_component::ExecutionBinding;
-use rhetsim_component::{BoundaryKind, ComponentCatalog, CompositeExpandCtx, CompositePortDesc};
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::ExecutionBinding;
+use rhetsim_kit::{BoundaryKind, ComponentCatalog, CompositeExpandCtx, CompositePortDesc};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -26,7 +26,7 @@ struct DomainTemplate {
     #[serde(default)]
     always_on: bool,
     #[serde(default = "default_initial_power")]
-    initial_power: rhetsim_component::DomainPowerState,
+    initial_power: rhetsim_kit::DomainPowerState,
     #[serde(default)]
     wake: Vec<crate::expanded::WakeSourceDesc>,
     #[serde(default)]
@@ -129,8 +129,8 @@ pub fn expand_composites(
     Ok(result)
 }
 
-fn default_initial_power() -> rhetsim_component::DomainPowerState {
-    rhetsim_component::DomainPowerState::On
+fn default_initial_power() -> rhetsim_kit::DomainPowerState {
+    rhetsim_kit::DomainPowerState::On
 }
 
 fn child_domain_id(parent: &str, unit: &str) -> String {
