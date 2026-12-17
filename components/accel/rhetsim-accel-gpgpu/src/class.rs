@@ -6,7 +6,8 @@
 use crate::cmd_proc::GpgpuTiming;
 use crate::Gpgpu;
 use rhetsim_kit::class::{
-    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
+    ModelEvidence, ModelGuarantees,
 };
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::OmniResult;
@@ -101,6 +102,12 @@ fn build_gpgpu(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<
     )))
 }
 
+fn gpgpu_evidence(method: &str) -> ModelEvidence {
+    ModelEvidence::analytical(method)
+        .reference("components/accel/rhetsim-accel-gpgpu/src/cmd_proc.rs (GpgpuTiming)")
+        .confidence(ConfidenceLevel::Low, None)
+}
+
 /// Component class for the GPGPU model family.
 pub fn gpgpu_class() -> Result<ComponentClass, ComponentError> {
     let models = [
@@ -109,13 +116,22 @@ pub fn gpgpu_class() -> Result<ComponentClass, ComponentError> {
             .metrics(GPGPU_METRICS),
         ModelDesc::new("analytical", FidelityLevel::Analytical)
             .guarantees(ModelGuarantees::ACCOUNTING)
-            .metrics(GPGPU_METRICS),
+            .metrics(GPGPU_METRICS)
+            .evidence(gpgpu_evidence(
+                "GPGPU resource accounting: warp issue slots vs memory timing, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+            )),
         ModelDesc::new("loose", FidelityLevel::Loose)
             .guarantees(ModelGuarantees::ACCOUNTING)
-            .metrics(GPGPU_METRICS),
+            .metrics(GPGPU_METRICS)
+            .evidence(gpgpu_evidence(
+                "GPGPU resource accounting: warp issue slots vs memory timing, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+            )),
         ModelDesc::new("approximate", FidelityLevel::Approximate)
             .guarantees(ModelGuarantees::ACCOUNTING)
-            .metrics(GPGPU_METRICS),
+            .metrics(GPGPU_METRICS)
+            .evidence(gpgpu_evidence(
+                "GPGPU resource accounting: warp issue slots vs memory timing serialized as a conservative upper bound; defaults are architectural assumptions, not calibrated",
+            )),
     ];
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))

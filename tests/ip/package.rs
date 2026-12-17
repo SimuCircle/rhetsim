@@ -138,6 +138,52 @@ fn installs_lists_loads_removes_with_audit_and_conformance_reports() {
 }
 
 #[test]
+fn install_rejects_non_functional_plugin_without_model_evidence() {
+    let dir = temp_dir("evidence");
+    let library = support::build_workspace_cdylib(
+        "rhetsim-plugin-high-fidelity-fixture",
+        "rhetsim_plugin_high_fidelity_fixture",
+    );
+    let package = dir.join("high-fidelity-ip");
+    std::fs::create_dir_all(package.join("lib")).expect("create lib dir");
+    std::fs::copy(
+        &library,
+        package.join("lib/librhetsim_plugin_high_fidelity_fixture.so"),
+    )
+    .expect("copy fixture library");
+    let manifest = format!(
+        r#"schema_version = 1
+name = "fixture-plugin-high-fidelity"
+version = "0.1.0"
+abi = "1.0"
+license = "MIT"
+source = "unit-test"
+
+[[class]]
+kind = "fixture-plugin-high-fidelity"
+
+[[library]]
+platform = "{}"
+path = "lib/librhetsim_plugin_high_fidelity_fixture.so"
+"#,
+        host_platform()
+    );
+    std::fs::write(package.join("ip.toml"), manifest).expect("write ip.toml");
+
+    let library = IpLibrary::new(library_root(&dir));
+    let error = library.install(&package).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("conformance failed"), "{message}");
+    assert!(
+        message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
+        "{message}"
+    );
+    assert!(library.list().expect("list").is_empty());
+    assert!(!library.root().join("audit.jsonl").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn install_rejects_conformance_failure() {
     let dir = temp_dir("conformance");
     let package = write_package(&dir, Some(("conformance/bad.json", "{\"unknown\":1}")));

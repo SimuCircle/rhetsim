@@ -7,7 +7,8 @@ pub mod timing;
 use crate::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION, DESCRIPTOR_SIZE, FLAG_RELU};
 use crate::timing::{NpuTiming, TimingBreakdown};
 use rhetsim_kit::class::{
-    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
+    ModelEvidence, ModelGuarantees,
 };
 use rhetsim_kit::regs::{Access, RegSpec, RegisterMap};
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
@@ -917,6 +918,12 @@ impl NpuConfig {
     }
 }
 
+fn npu_evidence(method: &str) -> ModelEvidence {
+    ModelEvidence::analytical(method)
+        .reference("components/accel/rhetsim-accel-npu/src/timing.rs (NpuTiming)")
+        .confidence(ConfidenceLevel::Low, None)
+}
+
 /// Component class metadata and factory for the NPU.
 pub fn npu_class() -> Result<ComponentClass, ComponentError> {
     const FIDELITIES: &[FidelityLevel] = &[
@@ -940,13 +947,22 @@ pub fn npu_class() -> Result<ComponentClass, ComponentError> {
                 .metrics(NPU_METRICS),
             ModelDesc::new("analytical", FidelityLevel::Analytical)
                 .guarantees(ModelGuarantees::ACCOUNTING)
-                .metrics(NPU_METRICS),
+                .metrics(NPU_METRICS)
+                .evidence(npu_evidence(
+                    "NPU resource accounting: MAC issue/SRAM bounds vs DMA latency/bandwidth, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+                )),
             ModelDesc::new("loose", FidelityLevel::Loose)
                 .guarantees(ModelGuarantees::ACCOUNTING)
-                .metrics(NPU_METRICS),
+                .metrics(NPU_METRICS)
+                .evidence(npu_evidence(
+                    "NPU resource accounting: MAC issue/SRAM bounds vs DMA latency/bandwidth, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+                )),
             ModelDesc::new("approximate", FidelityLevel::Approximate)
                 .guarantees(ModelGuarantees::ACCOUNTING)
-                .metrics(NPU_METRICS),
+                .metrics(NPU_METRICS)
+                .evidence(npu_evidence(
+                    "NPU resource accounting: MAC issue/SRAM bounds vs DMA latency/bandwidth serialized as a conservative upper bound; defaults are architectural assumptions, not calibrated",
+                )),
         ])
         .config::<NpuConfig>()
         .registers(npu_register_map())

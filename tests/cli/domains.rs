@@ -1140,6 +1140,16 @@ fn list_units_json_reports_descriptors_and_schema() {
         .find(|model| model["fidelity"] == "loose")
         .expect("loose KPU model");
     assert_eq!(loose["guarantees"]["deferred_completion"], true);
+    assert_eq!(loose["evidence"]["kind"], "analytical");
+    assert_eq!(loose["evidence"]["confidence"], "low");
+    assert!(loose["evidence"]["method"]
+        .as_str()
+        .expect("KPU evidence method")
+        .contains("not calibrated"));
+    assert_eq!(
+        loose["evidence"]["reference"],
+        "components/accel/rhetsim-perf-kpu/src/timing.rs (KpuTiming)"
+    );
     assert!(loose["metrics"]
         .as_array()
         .expect("KPU metrics")
@@ -1228,16 +1238,33 @@ fn print_models_reports_families_guarantees_and_metrics() {
         .find(|model| model["fidelity"] == "functional")
         .expect("functional AI2D model");
     assert_eq!(functional["guarantees"]["latency_modeled"], false);
+    assert_eq!(functional["evidence"]["kind"], "unverified");
     let accurate = models
         .iter()
         .find(|model| model["fidelity"] == "approximate")
         .expect("accurate AI2D model");
     assert_eq!(accurate["guarantees"]["deferred_completion"], true);
+    assert_eq!(accurate["evidence"]["kind"], "analytical");
+    assert_eq!(accurate["evidence"]["confidence"], "low");
+    assert_eq!(
+        accurate["evidence"]["reference"],
+        "components/accel/rhetsim-perf-ai2d/src/timing.rs (Ai2dTiming)"
+    );
     assert!(accurate["metrics"]
         .as_array()
         .expect("AI2D metrics")
         .iter()
         .any(|metric| metric["name"] == "output_pixels" && metric["invariant"] == true));
+
+    let human = run(&["--print-models"]);
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(human.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        stdout.contains("evidence=analytical/low"),
+        "human model listing should surface evidence:
+{stdout}"
+    );
 }
 
 const COMPOSITE_NPU: &str = r#"

@@ -104,6 +104,27 @@ A6 的目标：把“验证与证据、可观测与调试”变成默认能力�
   A4 conformance。
 - PMU/RAS/error injection 以后在同一 metrics 面扩展。
 
+### 5.1 模型证据（A1 / `A1-ME1`）
+
+- `ModelDesc.evidence` 记录 `kind`（`unverified|analytical|calibrated|rtl_cosim|silicon`）、
+  `method`、`reference`、`confidence`（`low|medium|high`）与可选
+  `error_bound_pct`；字段规范见 `docs/architecture/ip-model.md` §3.1；
+- 准入规则在 `rhetsim-kit::conformance::check_model_evidence` 实现：
+  - 非 `Functional` 或带 latency/deferred completion 的模型必须有
+    `analytical` 以上证据、非空 method/reference 和显式 confidence；
+  - `analytical` 只允许 low 或无 confidence、不得声明误差界；
+    `calibrated` 要求 medium + 误差界 + reference；`rtl_cosim`/`silicon`
+    要求 medium/high + 误差界 + reference（high 只保留给这两类）；
+  - `cycle_accurate` 必须是 `rtl_cosim`/`silicon` + medium/high +
+    `error_bound_pct`；
+  - 非 `Functional` fidelity 但 `models` 为空直接拒绝（覆盖 ABI v1 动态
+    插件无 `ModelDesc` 的情况）；
+- `Conformance::run` 的 `models` 用例、组件测试和 `ip install` 门禁执行同一
+  检查；证据元数据随 `ComponentDescriptor`/`--print-models` 暴露；
+- 内置解析模型如实标记 `analytical` + low confidence，不把 assumption 写成
+  校准或 RTL/silicon 证据；后续接入真实校准/RTL/silicon 数据时再提升
+  kind/confidence。
+
 ## 6. Checker（CK1）
 
 - 每次 run 有 `CheckerMode`：`Off | Warn | Fail`。
@@ -176,7 +197,8 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
   partial/non-replayable skip（exit 3）与篡改证据拒绝。
 - **coverage**：解析覆盖矩阵；P0 无 `✗`，P1 有明确计划。
 - **multi-instance**：参考实例集启动并检查 evidence bundle。
-- **conformance**：沿用 A3/A4，覆盖 L1 + cross_model。
+- **conformance**：沿用 A3/A4，覆盖 L1 + cross_model + 模型证据准入
+  （`models` 用例对高 fidelity 声明校验 `ModelEvidence`，IP install 共用）。
 
 ### 9.3 CI 分层
 
@@ -206,6 +228,7 @@ A6 v1 范围：
 | `canonical_determinism` | deterministic 实例重跑后 canonical digest/timeline 一致；KVM/host-driven `replayable=false` |
 | `checker_gate` | `Fail` violation 让 run/evidence 失败；`Warn` 记录但 pass；`Off` 不检查 |
 | `metrics_contract` | model family 的 canonical metrics 出现在 evidence；observed 不进 digest |
+| `model_evidence` | 非 Functional/时序模型带合法 `ModelEvidence`；`cycle_accurate` 需 `rtl_cosim`/`silicon`；conformance 与 IP install 拒绝无证据声明 |
 | `gates` | `a6-closeout` + evidence/replay/coverage/multi-instance/conformance 进入 CI/closeout |
 | `coverage_matrix` | P0 无 `✗`；P1 有明确计划；PMU/RAS/error injection 标 `◐` |
 | `observability` | domain tree 可查询；canonical 因果 trace 带 correlation id；PMU/RAS/error injection 有接口/test double |
@@ -220,6 +243,7 @@ A6 v1 范围：
 | A6-TL1 | canonical timeline + observed trace 两层；canonical 进 digest |
 | A6-DG1 | SHA-256 + canonical JSON；observed/host 排除；旧 FNV 逐步迁移 |
 | A6-MT1 | metrics shutdown/on-demand；canonical 标记；observed 不进 digest |
+| A1-ME1 | `ModelDesc` 携带 `ModelEvidence`；conformance/IP install 按 fidelity/guarantee 准入证据 |
 | A6-CK1 | checker Off/Warn/Fail；Fail 门禁；checker.json 进 evidence |
 | A6-RP1 | v1 replay = 确定重跑 + digest/timeline 对比；KVM 不 replayable |
 | A6-EL1 | timeline/logs 增量写；最终 evidence 原子落盘；partial 标记 |

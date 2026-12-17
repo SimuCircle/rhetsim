@@ -1,7 +1,8 @@
 //! SRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
 use rhetsim_kit::class::{
-    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ModelDesc, ModelGuarantees,
+    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
+    ModelEvidence, ModelGuarantees,
 };
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
@@ -218,7 +219,16 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
             ModelDesc::new("functional", FidelityLevel::Functional)
                 .guarantees(ModelGuarantees::FUNCTIONAL),
             ModelDesc::new("analytical", FidelityLevel::Analytical)
-                .guarantees(ModelGuarantees::ACCOUNTING),
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(
+                    ModelEvidence::analytical(
+                        "SRAM resource accounting profile; default latency/bandwidth parameters are architectural assumptions shared with MemoryTiming, not measurements",
+                    )
+                    .reference(
+                        "components/memory/rhetsim-mem-sram/src/lib.rs and foundation/rhetsim-core/src/mem.rs (MemoryTiming)",
+                    )
+                    .confidence(ConfidenceLevel::Low, None),
+                ),
         ])
         .config::<SramConfig>()
         .memory_factory(|ctx| {

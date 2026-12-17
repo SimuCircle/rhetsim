@@ -36,6 +36,7 @@ members = [
     "tests/fixtures/hotplug-virtio-pci",
     "tests/fixtures/hotplug-fixture-cli",
     "tests/fixtures/plugin-timer",
+    "tests/fixtures/plugin-high-fidelity",
     "components/intc/rhetsim-intc-gicv3",
     "components/intc/rhetsim-intc-plic",
     "components/intc/rhetsim-intc-clint",

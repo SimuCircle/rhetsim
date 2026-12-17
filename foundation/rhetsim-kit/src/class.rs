@@ -143,6 +143,175 @@ impl Default for ModelGuarantees {
     }
 }
 
+impl ModelGuarantees {
+    /// Whether this model makes a timing/latency claim.
+    pub fn claims_timing(&self) -> bool {
+        self.latency_modeled || self.deferred_completion
+    }
+}
+
+/// Kind of evidence backing a model's fidelity/timing claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// No evidence declared; admissible only for non-timing functional models.
+    #[default]
+    Unverified,
+    /// Derived analytically from documented architecture parameters/assumptions.
+    Analytical,
+    /// Parameters calibrated against measured benchmark/reference data.
+    Calibrated,
+    /// Validated by co-simulation against an RTL/reference implementation.
+    RtlCosim,
+    /// Validated against silicon measurements.
+    Silicon,
+}
+
+impl EvidenceKind {
+    /// Stable name used in listings and evidence.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::Analytical => "analytical",
+            Self::Calibrated => "calibrated",
+            Self::RtlCosim => "rtl_cosim",
+            Self::Silicon => "silicon",
+        }
+    }
+
+    /// Evidence strength rank (`unverified` = 0 ... `silicon` = 4).
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Unverified => 0,
+            Self::Analytical => 1,
+            Self::Calibrated => 2,
+            Self::RtlCosim => 3,
+            Self::Silicon => 4,
+        }
+    }
+}
+
+/// Confidence level attached to model evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfidenceLevel {
+    /// Architectural assumptions or uncalibrated analytical model.
+    Low,
+    /// Calibrated/validated against reference data with bounded error.
+    Medium,
+    /// Validated against RTL or silicon with bounded error.
+    High,
+}
+
+impl ConfidenceLevel {
+    /// Stable name used in listings and evidence.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Confidence rank (`low` = 0, `medium` = 1, `high` = 2).
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+        }
+    }
+}
+
+/// Evidence attached to a model fidelity/timing claim.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelEvidence {
+    /// Evidence kind.
+    pub kind: EvidenceKind,
+    /// Calibration/derivation methodology (non-empty for timing claims).
+    pub method: String,
+    /// Reference to calibration data, RTL/silicon source or methodology doc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Confidence level for calibrated/RTL/silicon evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<ConfidenceLevel>,
+    /// Maximum reported error bound in percent (required for calibrated+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_bound_pct: Option<u32>,
+}
+
+impl Default for ModelEvidence {
+    fn default() -> Self {
+        Self {
+            kind: EvidenceKind::Unverified,
+            method: String::new(),
+            reference: None,
+            confidence: None,
+            error_bound_pct: None,
+        }
+    }
+}
+
+impl ModelEvidence {
+    /// No evidence declared.
+    pub fn unverified() -> Self {
+        Self::default()
+    }
+
+    /// Analytical derivation from documented parameters/assumptions.
+    pub fn analytical(method: impl Into<String>) -> Self {
+        Self {
+            kind: EvidenceKind::Analytical,
+            method: method.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Calibration against measured benchmark/reference data.
+    pub fn calibrated(method: impl Into<String>, reference: impl Into<String>) -> Self {
+        Self {
+            kind: EvidenceKind::Calibrated,
+            method: method.into(),
+            reference: Some(reference.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Validation against RTL co-simulation.
+    pub fn rtl_cosim(method: impl Into<String>, reference: impl Into<String>) -> Self {
+        Self {
+            kind: EvidenceKind::RtlCosim,
+            method: method.into(),
+            reference: Some(reference.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Validation against silicon measurements.
+    pub fn silicon(method: impl Into<String>, reference: impl Into<String>) -> Self {
+        Self {
+            kind: EvidenceKind::Silicon,
+            method: method.into(),
+            reference: Some(reference.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Set the reference source/dataset/artifact.
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
+        self
+    }
+
+    /// Set the confidence level and optional reported error bound.
+    pub fn confidence(mut self, level: ConfidenceLevel, error_bound_pct: Option<u32>) -> Self {
+        self.confidence = Some(level);
+        self.error_bound_pct = error_bound_pct;
+        self
+    }
+}
+
 /// A named functional or performance model.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ModelDesc {
@@ -154,6 +323,8 @@ pub struct ModelDesc {
     pub guarantees: ModelGuarantees,
     /// Metrics exposed by this model.
     pub metrics: Vec<MetricDesc>,
+    /// Evidence backing the model's fidelity/timing claims.
+    pub evidence: ModelEvidence,
 }
 
 impl ModelDesc {
@@ -164,6 +335,7 @@ impl ModelDesc {
             fidelity,
             guarantees: ModelGuarantees::FUNCTIONAL,
             metrics: Vec::new(),
+            evidence: ModelEvidence::default(),
         }
     }
 
@@ -176,6 +348,12 @@ impl ModelDesc {
     /// Set the metrics exposed by this model.
     pub fn metrics(mut self, metrics: &[MetricDesc]) -> Self {
         self.metrics = metrics.to_vec();
+        self
+    }
+
+    /// Set the evidence backing this model's fidelity/timing claims.
+    pub fn evidence(mut self, evidence: ModelEvidence) -> Self {
+        self.evidence = evidence;
         self
     }
 
@@ -933,6 +1111,28 @@ mod tests {
         assert_eq!(json["guarantees"]["deferred_completion"], false);
         assert_eq!(json["metrics"][0]["name"], "jobs");
         assert_eq!(json["metrics"][0]["invariant"], true);
+        assert_eq!(json["evidence"]["kind"], "unverified");
+    }
+
+    #[test]
+    fn model_desc_serializes_evidence() {
+        let evidence = ModelEvidence::calibrated("benchmark regression", "calib/v1")
+            .confidence(ConfidenceLevel::Medium, Some(5));
+        let model = ModelDesc::new("loose", FidelityLevel::Loose)
+            .guarantees(ModelGuarantees::EVENT_TIMED)
+            .evidence(evidence);
+        assert_eq!(model.evidence.kind, EvidenceKind::Calibrated);
+        assert_eq!(model.evidence.kind.rank(), 2);
+        assert_eq!(
+            model.evidence.confidence.map(ConfidenceLevel::rank),
+            Some(1)
+        );
+        let json = serde_json::to_value(&model).expect("serialize model");
+        assert_eq!(json["evidence"]["kind"], "calibrated");
+        assert_eq!(json["evidence"]["method"], "benchmark regression");
+        assert_eq!(json["evidence"]["reference"], "calib/v1");
+        assert_eq!(json["evidence"]["confidence"], "medium");
+        assert_eq!(json["evidence"]["error_bound_pct"], 5);
     }
 
     struct DummyUnit {

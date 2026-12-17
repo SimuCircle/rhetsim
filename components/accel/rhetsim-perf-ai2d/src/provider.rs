@@ -8,8 +8,8 @@ use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::unit::Unit;
 use rhetsim_kit::{
-    ComponentBuildCtx, ComponentError, ComponentFactory, ModelDesc, ModelGuarantees, ModelProvider,
-    UnitFactory,
+    ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
+    ModelGuarantees, ModelProvider, UnitFactory,
 };
 use std::sync::Arc;
 
@@ -47,9 +47,19 @@ pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
     let entries = levels
         .into_iter()
         .map(|(name, level)| {
+            let method = match level {
+                FidelityLevel::Approximate | FidelityLevel::CycleAccurate => {
+                    "AI2D resource accounting: pixel issue/line-buffer/DMA bounds, compute and memory serialized as a conservative upper bound; defaults are architectural assumptions, not calibrated"
+                }
+                _ => "AI2D resource accounting: pixel issue/line-buffer/DMA bounds, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
+            };
+            let evidence = ModelEvidence::analytical(method)
+                .reference("components/accel/rhetsim-perf-ai2d/src/timing.rs (Ai2dTiming)")
+                .confidence(ConfidenceLevel::Low, None);
             let model = ModelDesc::new(name, level)
                 .guarantees(ModelGuarantees::EVENT_TIMED)
-                .metrics(AI2D_METRICS);
+                .metrics(AI2D_METRICS)
+                .evidence(evidence);
             let factory: UnitFactory =
                 Arc::new(move |ctx: &ComponentBuildCtx<'_>| build_ai2d_perf(ctx, level));
             (model, ComponentFactory::Unit(factory))

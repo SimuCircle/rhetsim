@@ -43,7 +43,8 @@ pub use class::{
     BuiltMemory, Component, ComponentCategory, ComponentClass, ComponentClassBuilder,
     ComponentDescriptor, ComponentError, ComponentFactory, ComponentRole, ComponentSource,
     CompositeChildDomainFactory, CompositeClassDesc, CompositeExpandCtx, CompositePortDesc,
-    MemoryFactory, ModelDesc, ModelGuarantees, UnitFactory,
+    ConfidenceLevel, EvidenceKind, MemoryFactory, ModelDesc, ModelEvidence, ModelGuarantees,
+    UnitFactory,
 };
 pub use clock::{Clock, DomainClock};
 pub use config::ComponentConfig;
@@ -72,8 +73,8 @@ pub use rhetsim_kit_macros::ComponentConfig;
 pub mod prelude {
     pub use crate::catalog::ComponentCatalog;
     pub use crate::class::{
-        BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
-        ModelGuarantees,
+        BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
+        ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence, ModelGuarantees,
     };
     pub use crate::clock::{Clock, DomainClock};
     pub use crate::config::ComponentConfig;

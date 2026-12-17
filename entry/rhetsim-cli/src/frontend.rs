@@ -176,12 +176,19 @@ pub(crate) fn print_models(parsed: &ParsedArgs) -> Result<(), CliError> {
                 .map(|metric| metric.name)
                 .collect::<Vec<_>>()
                 .join(",");
+            let confidence = model
+                .evidence
+                .confidence
+                .map(rhetsim_kit::ConfidenceLevel::name)
+                .unwrap_or("unset");
             println!(
-                "  {}@{}  guarantees={}  metrics={}",
+                "  {}@{}  guarantees={}  metrics={}  evidence={}/{}",
                 model.name,
                 model.fidelity.name(),
                 crate::model_guarantees_text(&model.guarantees),
-                metrics
+                metrics,
+                model.evidence.kind.name(),
+                confidence
             );
         }
     }

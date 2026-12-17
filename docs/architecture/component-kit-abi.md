@@ -221,8 +221,14 @@ canonical Session event，有 live unit 时 unload 拒绝（`busy`）。
 
 - host 平台矩阵：`ip.toml` 支持按 `<os>-<arch>` 声明 library，v1 运行时在
   Linux x86_64 验证；其他宿主平台后续补齐；
-- `ModelDesc`/`RegisterMap`/metrics 的跨 ABI 表示（v1 descriptor 只带
-  fidelities/config schema/IRQ ports，完整模型元数据留后续）；
+- `ModelDesc`/`ModelEvidence`/`RegisterMap`/metrics 的跨 ABI 表示
+  （v1 descriptor 只带 fidelities/config schema/IRQ ports，完整模型元数据
+  留后续）。因此 v1 动态插件只能声明 `RH_FIDELITY_FUNCTIONAL`；声明
+  `analytical` 及以上 fidelity 时 host 构造的 `ComponentClass` 没有
+  `ModelDesc`，会被 `models` conformance 用例以
+  “declared fidelity requires a model declaration with evidence” 拒绝，
+  IP install 不会落库。ABI v2 引入模型证据字段前，非 Functional 动态 IP
+  不能通过门禁；
 - simple-memory/HostMemory 专用 vtable 与 snapshot 可选 ABI；
 - ABI v2 扩展：IRQ sink、quiesce/shutdown、metrics/trace 专用入口；
 - IP package 签名/远程 registry；

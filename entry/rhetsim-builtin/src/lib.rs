@@ -83,6 +83,16 @@ mod tests {
     }
 
     #[test]
+    fn every_builtin_class_meets_model_evidence_contract() {
+        let catalog = builtin_catalog().expect("built-in catalog");
+        for kind in catalog.known_kinds() {
+            let class = catalog.get(kind).expect("class for known kind");
+            rhetsim_kit::conformance::check_models(class)
+                .unwrap_or_else(|error| panic!("class '{kind}' fails model evidence: {error}"));
+        }
+    }
+
+    #[test]
     fn production_catalog_excludes_test_fixtures() {
         let catalog = builtin_catalog().expect("built-in catalog");
         assert!(catalog.get("rhetsim-cpu-mock").is_none());

@@ -1080,6 +1080,13 @@ name = "rhetsim-plugin-abi"
 version = "0.1.0"
 
 [[package]]
+name = "rhetsim-plugin-high-fidelity-fixture"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-plugin",
+]
+
+[[package]]
 name = "rhetsim-plugin-host"
 version = "0.1.0"
 dependencies = [

@@ -6,7 +6,8 @@
 //! multi-instance behavior) live in the conformance harness in the simulator
 //! layer because they require the Realizer.
 
-use crate::class::ComponentClass;
+use crate::class::{ComponentClass, ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence};
+use crate::rhetsim_core::backend::timing::FidelityLevel;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -180,7 +181,193 @@ pub fn check_metadata(class: &ComponentClass) -> Result<(), String> {
     Ok(())
 }
 
+/// Check the evidence metadata attached to one model declaration.
+///
+/// Admission rules (also documented in `docs/architecture/ip-model.md`):
+///
+/// - A `Functional` model must not claim latency/deferred completion and may
+///   leave its evidence `Unverified`.
+/// - Every non-functional model or timing/latency claim requires evidence of
+///   at least `Analytical` strength with a non-empty method, a reference and
+///   an explicit confidence level.
+/// - `Analytical` evidence may only use low confidence and must not claim a
+///   measured error bound.
+/// - `Calibrated` evidence requires medium confidence, a reference and an
+///   error bound; `RtlCosim`/`Silicon` require confidence and an error bound
+///   (high confidence is reserved for RTL co-simulation or silicon).
+/// - `CycleAccurate` requires `RtlCosim` or `Silicon` evidence with medium or
+///   high confidence and an error bound.
+pub fn check_model_evidence(model: &ModelDesc) -> Result<(), String> {
+    let evidence: &ModelEvidence = &model.evidence;
+    let method = evidence.method.trim();
+    let reference = evidence
+        .reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let non_functional = model.fidelity != FidelityLevel::Functional;
+
+    if !non_functional && model.guarantees.claims_timing() {
+        return Err(format!(
+            "functional model must not claim latency/deferred completion (guarantees: latency_modeled={}, deferred_completion={})",
+            model.guarantees.latency_modeled, model.guarantees.deferred_completion
+        ));
+    }
+    let timing_claim = non_functional || model.guarantees.claims_timing();
+
+    match evidence.kind {
+        EvidenceKind::Unverified => {
+            if !method.is_empty()
+                || reference.is_some()
+                || evidence.confidence.is_some()
+                || evidence.error_bound_pct.is_some()
+            {
+                return Err(
+                    "unverified evidence must not declare method/reference/confidence/error_bound_pct"
+                        .to_string(),
+                );
+            }
+            if timing_claim {
+                return Err(format!(
+                    "fidelity '{}' with timing guarantees requires analytical or stronger evidence (found unverified)",
+                    model.fidelity.name()
+                ));
+            }
+            return Ok(());
+        }
+        EvidenceKind::Analytical => {
+            if method.is_empty() {
+                return Err("analytical evidence requires a non-empty method".to_string());
+            }
+            if let Some(confidence) = evidence.confidence {
+                if confidence != ConfidenceLevel::Low {
+                    return Err(format!(
+                        "analytical evidence cannot claim {} confidence (only low or unset is allowed)",
+                        confidence.name()
+                    ));
+                }
+            }
+            if evidence.error_bound_pct.is_some() {
+                return Err(
+                    "analytical evidence must not declare an error_bound_pct; use calibrated/rtl_cosim/silicon for measured bounds"
+                        .to_string(),
+                );
+            }
+        }
+        EvidenceKind::Calibrated => {
+            if method.is_empty() {
+                return Err("calibrated evidence requires a non-empty method".to_string());
+            }
+            match evidence.confidence {
+                Some(ConfidenceLevel::Medium) => {}
+                Some(other) => {
+                    return Err(format!(
+                        "calibrated evidence requires medium confidence (found {})",
+                        other.name()
+                    ));
+                }
+                None => {
+                    return Err(
+                        "calibrated evidence requires an explicit confidence level".to_string()
+                    );
+                }
+            }
+            if evidence.error_bound_pct.is_none() {
+                return Err("calibrated evidence requires error_bound_pct".to_string());
+            }
+            if reference.is_none() {
+                return Err("calibrated evidence requires a reference".to_string());
+            }
+        }
+        EvidenceKind::RtlCosim | EvidenceKind::Silicon => {
+            if method.is_empty() {
+                return Err(format!(
+                    "{} evidence requires a non-empty method",
+                    evidence.kind.name()
+                ));
+            }
+            if evidence.confidence.is_none() {
+                return Err(format!(
+                    "{} evidence requires an explicit confidence level",
+                    evidence.kind.name()
+                ));
+            }
+            if !matches!(
+                evidence.confidence,
+                Some(ConfidenceLevel::Medium | ConfidenceLevel::High)
+            ) {
+                return Err(format!(
+                    "{} evidence requires medium or high confidence",
+                    evidence.kind.name()
+                ));
+            }
+            if evidence.error_bound_pct.is_none() {
+                return Err(format!(
+                    "{} evidence requires error_bound_pct",
+                    evidence.kind.name()
+                ));
+            }
+            if reference.is_none() {
+                return Err(format!(
+                    "{} evidence requires a reference",
+                    evidence.kind.name()
+                ));
+            }
+        }
+    }
+
+    if timing_claim {
+        if method.is_empty() {
+            return Err("timing/latency model requires a non-empty evidence method".to_string());
+        }
+        if reference.is_none() {
+            return Err(
+                "timing/latency model requires an evidence reference (methodology, source or data)"
+                    .to_string(),
+            );
+        }
+        if evidence.confidence.is_none() {
+            return Err("timing/latency model requires an explicit confidence level".to_string());
+        }
+    }
+
+    if model.fidelity == FidelityLevel::CycleAccurate {
+        if !matches!(
+            evidence.kind,
+            EvidenceKind::RtlCosim | EvidenceKind::Silicon
+        ) {
+            return Err(format!(
+                "cycle_accurate fidelity requires rtl_cosim or silicon evidence (found {})",
+                evidence.kind.name()
+            ));
+        }
+        if !matches!(
+            evidence.confidence,
+            Some(ConfidenceLevel::Medium | ConfidenceLevel::High)
+        ) {
+            return Err("cycle_accurate fidelity requires medium or high confidence".to_string());
+        }
+        if evidence.error_bound_pct.is_none() {
+            return Err("cycle_accurate fidelity requires error_bound_pct".to_string());
+        }
+    }
+
+    Ok(())
+}
+
 pub fn check_models(class: &ComponentClass) -> Result<(), String> {
+    if class.models.is_empty() {
+        if let Some(level) = class
+            .fidelities
+            .iter()
+            .find(|level| **level != FidelityLevel::Functional)
+        {
+            return Err(format!(
+                "models are empty but declared fidelity '{}' requires a model declaration with evidence",
+                level.name()
+            ));
+        }
+    }
     let mut levels = Vec::new();
     for model in &class.models {
         if model.name.is_empty() {
@@ -199,6 +386,7 @@ pub fn check_models(class: &ComponentClass) -> Result<(), String> {
                 model.fidelity.name()
             ));
         }
+        check_model_evidence(model).map_err(|error| format!("model '{}': {error}", model.name))?;
         levels.push(model.fidelity);
     }
     if !class.models.is_empty() {
@@ -238,4 +426,254 @@ pub fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String
         }
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::class::{ComponentCategory, ComponentClass, ModelGuarantees};
+    use crate::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
+
+    const METRIC: &[MetricDesc] = &[MetricDesc {
+        name: "jobs",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Counter,
+        invariant: true,
+        description: "test job count",
+    }];
+
+    fn class_with(models: Vec<ModelDesc>, fidelities: &[FidelityLevel]) -> ComponentClass {
+        ComponentClass::builder("test-evidence", ComponentCategory::Misc)
+            .version("1.0.0")
+            .fidelities(fidelities)
+            .models(&models)
+            .unit_factory(|_ctx| {
+                Err(crate::rhetsim_core::error::OmniError::NotSupported(
+                    "test class",
+                ))
+            })
+            .build()
+            .expect("class")
+    }
+
+    fn timed_model(level: FidelityLevel, evidence: ModelEvidence) -> ModelDesc {
+        ModelDesc::new("timed", level)
+            .guarantees(ModelGuarantees::ACCOUNTING)
+            .metrics(METRIC)
+            .evidence(evidence)
+    }
+
+    fn analytical() -> ModelEvidence {
+        ModelEvidence::analytical("resource accounting from architectural assumptions")
+            .reference("docs/design/evidence.md")
+            .confidence(ConfidenceLevel::Low, None)
+    }
+
+    #[test]
+    fn functional_model_can_be_unverified() {
+        let class = class_with(
+            vec![ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC)],
+            &[FidelityLevel::Functional],
+        );
+        assert!(check_models(&class).is_ok());
+    }
+
+    #[test]
+    fn empty_models_allowed_for_functional_only_class() {
+        let class = class_with(Vec::new(), &[FidelityLevel::Functional]);
+        assert!(check_models(&class).is_ok());
+    }
+
+    #[test]
+    fn empty_models_rejected_for_non_functional_class() {
+        let error = check_models(&class_with(
+            Vec::new(),
+            &[FidelityLevel::Functional, FidelityLevel::Loose],
+        ))
+        .expect_err("non-functional empty models must fail");
+        assert!(
+            error.contains("requires a model declaration with evidence"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn functional_model_must_not_claim_timing() {
+        let model = ModelDesc::new("functional", FidelityLevel::Functional)
+            .guarantees(ModelGuarantees::ACCOUNTING)
+            .metrics(METRIC);
+        let class = class_with(vec![model], &[FidelityLevel::Functional]);
+        let error = check_models(&class).expect_err("timed functional model must fail");
+        assert!(
+            error.contains("must not claim latency/deferred completion"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn non_functional_requires_evidence() {
+        let model = timed_model(FidelityLevel::Loose, ModelEvidence::unverified());
+        let class = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                model,
+            ],
+            &[FidelityLevel::Functional, FidelityLevel::Loose],
+        );
+        let error = check_models(&class).expect_err("unverified timing model must fail");
+        assert!(
+            error.contains("requires analytical or stronger evidence"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn analytical_evidence_accepts_explicit_low_confidence() {
+        let class = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                timed_model(FidelityLevel::Approximate, analytical()),
+            ],
+            &[FidelityLevel::Functional, FidelityLevel::Approximate],
+        );
+        assert!(check_models(&class).is_ok());
+    }
+
+    #[test]
+    fn analytical_evidence_rejects_medium_or_high_and_error_bounds() {
+        let medium = ModelEvidence::analytical("assumption")
+            .reference("doc")
+            .confidence(ConfidenceLevel::Medium, None);
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, medium))
+            .expect_err("analytical medium must fail");
+        assert!(error.contains("cannot claim medium confidence"), "{error}");
+
+        let with_bound = ModelEvidence::analytical("assumption")
+            .reference("doc")
+            .confidence(ConfidenceLevel::Low, Some(5));
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, with_bound))
+            .expect_err("analytical error bound must fail");
+        assert!(
+            error.contains("must not declare an error_bound_pct"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn timing_claim_requires_method_reference_and_confidence() {
+        let no_reference =
+            ModelEvidence::analytical("assumption").confidence(ConfidenceLevel::Low, None);
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, no_reference))
+            .expect_err("timing model without reference must fail");
+        assert!(error.contains("requires an evidence reference"), "{error}");
+
+        let no_confidence = ModelEvidence::analytical("assumption").reference("doc");
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, no_confidence))
+            .expect_err("timing model without confidence must fail");
+        assert!(error.contains("explicit confidence level"), "{error}");
+
+        let empty_method = ModelEvidence::analytical("  ")
+            .reference("doc")
+            .confidence(ConfidenceLevel::Low, None);
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, empty_method))
+            .expect_err("empty method must fail");
+        assert!(error.contains("non-empty method"), "{error}");
+    }
+
+    #[test]
+    fn calibrated_evidence_requires_medium_confidence_and_bound() {
+        let ok = ModelEvidence::calibrated("benchmark regression", "bench/results.csv")
+            .confidence(ConfidenceLevel::Medium, Some(7));
+        assert!(check_model_evidence(&timed_model(FidelityLevel::Loose, ok)).is_ok());
+
+        let low = ModelEvidence::calibrated("benchmark regression", "bench/results.csv")
+            .confidence(ConfidenceLevel::Low, Some(7));
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, low))
+            .expect_err("calibrated low must fail");
+        assert!(error.contains("requires medium confidence"), "{error}");
+
+        let no_bound = ModelEvidence::calibrated("benchmark regression", "bench/results.csv")
+            .confidence(ConfidenceLevel::Medium, None);
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, no_bound))
+            .expect_err("calibrated without error bound must fail");
+        assert!(error.contains("requires error_bound_pct"), "{error}");
+    }
+
+    #[test]
+    fn high_confidence_reserved_for_rtl_or_silicon() {
+        let high_calibrated =
+            ModelEvidence::calibrated("benchmark regression", "bench/results.csv")
+                .confidence(ConfidenceLevel::High, Some(2));
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, high_calibrated))
+            .expect_err("calibrated high must fail");
+        assert!(error.contains("requires medium confidence"), "{error}");
+    }
+
+    #[test]
+    fn cycle_accurate_requires_rtl_or_silicon_evidence() {
+        let analytical_cycle = timed_model(FidelityLevel::CycleAccurate, analytical());
+        let error = check_model_evidence(&analytical_cycle)
+            .expect_err("analytical cycle_accurate must fail");
+        assert!(
+            error.contains("requires rtl_cosim or silicon evidence"),
+            "{error}"
+        );
+
+        let rtl = ModelEvidence::rtl_cosim("lockstep co-simulation", "rtl/accel-commit")
+            .confidence(ConfidenceLevel::High, Some(1));
+        let ok = timed_model(FidelityLevel::CycleAccurate, rtl);
+        assert!(check_model_evidence(&ok).is_ok());
+
+        let rtl_low = ModelEvidence::rtl_cosim("lockstep co-simulation", "rtl/accel-commit")
+            .confidence(ConfidenceLevel::Low, Some(1));
+        let error =
+            check_model_evidence(&timed_model(FidelityLevel::CycleAccurate, rtl_low.clone()))
+                .expect_err("low confidence cycle_accurate must fail");
+        assert!(
+            error.contains("requires medium or high confidence"),
+            "{error}"
+        );
+        let error = check_model_evidence(&timed_model(FidelityLevel::Loose, rtl_low))
+            .expect_err("low confidence rtl_cosim must fail");
+        assert!(
+            error.contains("rtl_cosim evidence requires medium or high confidence"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn unverified_evidence_rejects_metadata() {
+        let mut evidence = ModelEvidence::unverified();
+        evidence.method = "looks calibrated".to_string();
+        let model = ModelDesc::new("functional", FidelityLevel::Functional).evidence(evidence);
+        let error = check_model_evidence(&model).expect_err("unverified metadata must fail");
+        assert!(
+            error.contains("unverified evidence must not declare"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn class_models_cover_declared_fidelities_and_evidence() {
+        let bad = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                timed_model(
+                    FidelityLevel::Loose,
+                    ModelEvidence::analytical("assumption"),
+                ),
+            ],
+            &[FidelityLevel::Functional, FidelityLevel::Loose],
+        );
+        let error = check_models(&bad).expect_err("missing reference/confidence must fail");
+        assert!(error.contains("model 'timed'"), "{error}");
+
+        let good = class_with(
+            vec![
+                ModelDesc::new("functional", FidelityLevel::Functional).metrics(METRIC),
+                timed_model(FidelityLevel::Loose, analytical()),
+            ],
+            &[FidelityLevel::Functional, FidelityLevel::Loose],
+        );
+        assert!(check_models(&good).is_ok());
+    }
 }

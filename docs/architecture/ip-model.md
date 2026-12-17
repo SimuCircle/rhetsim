@@ -105,6 +105,45 @@ path = "lib/libacme_uart16550.so"
 内置组件同样使用同一份 `ComponentClass` 元数据，只是以静态注册进入二进制；
 外部组件以动态插件加载。**同一套 class/描述符，两种加载方式。**
 
+### 3.1 Fidelity 证据义务（A1 / `A1-ME1`）
+
+每个非纯功能模型必须在 `ModelDesc.evidence` 中声明证据，不能只写一个
+`fidelity` 名称：
+
+| 字段 | 含义 |
+|---|---|
+| `kind` | `unverified | analytical | calibrated | rtl_cosim | silicon` |
+| `method` | 推导/校准/验证方法，非空 |
+| `reference` | 方法文档、参数来源、benchmark 数据或 RTL/silicon 工件引用 |
+| `confidence` | `low | medium | high`（时序模型必须显式声明） |
+| `error_bound_pct` | 校准/验证声明给出的误差上界（百分比） |
+
+`Conformance::run` 的 `models` 用例与 `ip install` 共用同一套准入规则
+（`rhetsim-kit::conformance::check_model_evidence`）：
+
+| 声明 | 最低证据义务 |
+|---|---|
+| `Functional`，不声明 latency/deferred completion | 可为 `unverified`；若填证据则必须自洽 |
+| 非 `Functional` fidelity（`Analytical`/`Loose`/`Approximate`/`CycleAccurate`）或 `ModelGuarantees` 含 `latency_modeled`/`deferred_completion` | `kind >= analytical`，非空 `method` + `reference` + 显式 `confidence` |
+| `Analytical` 证据 | `confidence` 为空或 `low`；不得声明 `error_bound_pct`（解析推导不是实测误差界） |
+| `Calibrated` 证据 | `confidence = medium`，非空 `reference` 与 `error_bound_pct` |
+| `RtlCosim` / `Silicon` 证据 | `confidence` 为 `medium`/`high`（`high` 只保留给这两类），非空 `reference` 与 `error_bound_pct` |
+| `CycleAccurate` fidelity | 必须是 `rtl_cosim` 或 `silicon`，`confidence` 为 `medium`/`high`，且有 `error_bound_pct` |
+
+补充约束：
+
+- `Functional` 模型不得声明 latency/deferred completion 保证；
+- 类声明了非 `Functional` fidelity 却没有任何 `ModelDesc` 时直接拒绝
+  （防止“声明高 fidelity 但无模型/无证据”的空壳进入注册表）；
+- 内置的解析/accounting 模型（GPGPU/NPU/KPU/AI2D/DRAM/SRAM）如实声明
+  `analytical` + `low` confidence，并引用假设所在的源码/文档；它们不冒充
+  `calibrated`/`rtl_cosim`/`silicon`；
+- 动态 ABI v1 描述符只携带 fidelity 位掩码，不携带 `ModelDesc`/evidence，
+  因此 v1 动态插件只能声明 `Functional`；声明更高 fidelity 会在 IP install
+  conformance 门禁被拒绝（见 `component-kit-abi.md` §16）；
+- `--print-models` 人类输出显示 `evidence=<kind>/<confidence>`，JSON 输出
+  包含完整 `ModelEvidence`。
+
 ## 4. 两段式生命周期
 
 ```text
@@ -147,7 +186,8 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
 - 插件加载/卸载、实例 add/del 都是**拓扑事件**，写入统一时间线，可 replay；
 - IP 必须声明它触碰的能力（MMIO/IRQ/DMA/时间/外部 IO），checker 据此归因；
 - 每个 IP 必须通过 conformance（realize、MMIO、IRQ、DMA、reset、fidelity
-  切换、错误路径、多实例）；**没有证据的 IP 不算交付**；
+  切换、错误路径、多实例）；**没有证据的 IP 不算交付**：模型声明必须满足
+  §3.1 的 `ModelEvidence` 义务，IP install 与组件 conformance 共用同一门禁；
 - 运行证据（manifest、digest、metrics、violations）必须能标注到具体 IP
   和版本。
 

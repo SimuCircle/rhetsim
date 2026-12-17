@@ -1,8 +1,8 @@
 //! DRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
 use rhetsim_kit::class::{
-    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
-    ModelGuarantees,
+    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
+    ModelDesc, ModelEvidence, ModelGuarantees,
 };
 use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::rhetsim_core::backend::transaction::{
@@ -878,6 +878,16 @@ pub struct DramConfig {
     pub queue_depth: Option<u32>,
 }
 
+fn dram_evidence() -> ModelEvidence {
+    ModelEvidence::analytical(
+        "DRAM/memory resource accounting: latency per queue-depth wave plus transfer time at the configured bandwidth; default parameters are architectural assumptions, not measured DRAM calibration",
+    )
+    .reference(
+        "foundation/rhetsim-core/src/mem.rs (MemoryTiming) and components/memory/rhetsim-mem-dram/src/lib.rs",
+    )
+    .confidence(ConfidenceLevel::Low, None)
+}
+
 /// Component class metadata and memory factory for DRAM.
 pub fn dram_class() -> Result<ComponentClass, ComponentError> {
     const TIMED: &[FidelityLevel] = &[
@@ -895,10 +905,14 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
             ModelDesc::new("functional", FidelityLevel::Functional)
                 .guarantees(ModelGuarantees::FUNCTIONAL),
             ModelDesc::new("analytical", FidelityLevel::Analytical)
-                .guarantees(ModelGuarantees::ACCOUNTING),
-            ModelDesc::new("loose", FidelityLevel::Loose).guarantees(ModelGuarantees::ACCOUNTING),
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
+            ModelDesc::new("loose", FidelityLevel::Loose)
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
             ModelDesc::new("approximate", FidelityLevel::Approximate)
-                .guarantees(ModelGuarantees::ACCOUNTING),
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
         ])
         .config::<DramConfig>()
         .memory_factory(|ctx| {
