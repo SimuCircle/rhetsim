@@ -109,7 +109,7 @@ pub(crate) fn run(
     session.attach_timeline(Arc::clone(&timeline));
     let metadata = evidence_metadata(
         document,
-        parsed,
+        &built,
         checker_mode,
         source,
         parsed.num("--seed", 0),
@@ -496,22 +496,6 @@ pub(crate) fn manifest_digest(document: &ManifestDocument) -> Option<String> {
     Some(rhetsim_core::digest::sha256_prefixed(toml.as_bytes()))
 }
 
-pub(crate) fn document_uses_kvm(document: &ManifestDocument) -> bool {
-    let is_kvm = |backend: rhetsim_core::backend::execution::BackendKind| {
-        backend == rhetsim_core::backend::execution::BackendKind::Kvm
-    };
-    match document {
-        ManifestDocument::Author(manifest) => {
-            manifest.units.iter().any(|unit| is_kvm(unit.backend))
-        }
-        ManifestDocument::Expanded(expanded) => expanded
-            .domains
-            .iter()
-            .flat_map(|domain| domain.units.iter())
-            .any(|unit| is_kvm(unit.backend)),
-    }
-}
-
 pub(crate) fn checker_mode_name(mode: CheckerMode) -> &'static str {
     match mode {
         CheckerMode::Off => "off",
@@ -522,7 +506,7 @@ pub(crate) fn checker_mode_name(mode: CheckerMode) -> &'static str {
 
 pub(crate) fn evidence_metadata(
     document: &ManifestDocument,
-    parsed: &ParsedArgs,
+    built: &BuiltPlatform,
     checker_mode: CheckerMode,
     source: Option<&'static str>,
     seed: u64,
@@ -537,7 +521,7 @@ pub(crate) fn evidence_metadata(
         checker_mode: Some(checker_mode_name(checker_mode).to_string()),
         run_time_ns,
         quantum_ns,
-        replayable: !document_uses_kvm(document) && !parsed.flag("--mttcg"),
+        replayable: built.is_replayable(),
         component_pins: std::collections::BTreeMap::new(),
         env: std::collections::BTreeMap::new(),
     };

@@ -842,7 +842,7 @@ mod tests {
             .expect("bus target");
         assert_eq!(
             target.base,
-            crate::VIRTIO_MMIO_FIRST_BASE + crate::VIRTIO_MMIO_SIZE
+            0x1000_1000u64 + rhetsim_virtio_api::VIRTIO_MMIO_SIZE
         );
     }
 

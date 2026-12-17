@@ -8,6 +8,7 @@
 
 use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_kit::class::ModelDesc;
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_realizer::Platform;
 use serde_json::{json, Value};
@@ -348,6 +349,10 @@ fn sample_record(sample: &MetricSample, canonical: bool) -> MetricSampleRecord {
     }
 }
 
+fn model_is_deterministic(model: Option<&ModelDesc>) -> bool {
+    model.is_some_and(|model| model.guarantees.deterministic)
+}
+
 /// Resolve model metadata for every realized component instance.
 pub(crate) fn collect_unit_models(
     platform: &Platform,
@@ -369,7 +374,7 @@ pub(crate) fn collect_unit_models(
                 UnitModelInfo {
                     model: model.map(|model| model.name.clone()),
                     fidelity: Some(level.name().to_string()),
-                    deterministic: model.is_none_or(|model| model.guarantees.deterministic),
+                    deterministic: model_is_deterministic(model),
                 },
             );
         }
@@ -411,7 +416,9 @@ fn snapshot_unit(
     models: &BTreeMap<String, UnitModelInfo>,
 ) -> MetricUnitRecord {
     let info = models.get(id);
-    let deterministic = info.is_none_or(|info| info.deterministic);
+    // An undeclared model is observed by default: only an explicitly
+    // deterministic model may put metrics into canonical evidence.
+    let deterministic = info.is_some_and(|info| info.deterministic);
     let descriptors = source
         .metric_descs()
         .iter()
@@ -521,6 +528,22 @@ mod tests {
         assert_eq!(bundle.unit_count(), 2);
         assert_eq!(bundle.descriptor_count(), 2);
         assert_eq!(bundle.canonical_sample_count(), 2);
+    }
+
+    #[test]
+    fn undeclared_model_metrics_are_observed() {
+        use rhetsim_kit::class::ModelGuarantees;
+        use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+
+        let functional = ModelDesc::new("functional", FidelityLevel::Functional);
+        let host_driven =
+            ModelDesc::new("kvm", FidelityLevel::Functional).guarantees(ModelGuarantees {
+                deterministic: false,
+                ..ModelGuarantees::FUNCTIONAL
+            });
+        assert!(!model_is_deterministic(None));
+        assert!(model_is_deterministic(Some(&functional)));
+        assert!(!model_is_deterministic(Some(&host_driven)));
     }
 
     #[test]

@@ -668,3 +668,96 @@ base = 268435456
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_manifest_session_evidence(manifest: &str, label: &str) -> Value {
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-cli-monitor-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let manifest_path = dir.join("manifest.toml");
+    std::fs::write(&manifest_path, manifest).expect("write manifest");
+    let run_dir = dir.join("run");
+
+    let mut child = Command::new(support::cli_bin())
+        .arg("run")
+        .arg(&manifest_path)
+        .arg("--monitor")
+        .arg("stdio")
+        .arg("--monitor-json")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim-cli");
+    child
+        .stdin
+        .as_mut()
+        .expect("piped stdin")
+        .write_all(b"shutdown\n")
+        .expect("write monitor command");
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    assert!(
+        output.status.success(),
+        "rhetsim-cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let evidence = std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence");
+    let value: Value = serde_json::from_str(&evidence).expect("parse evidence");
+    let _ = std::fs::remove_dir_all(&dir);
+    value
+}
+
+#[test]
+fn deterministic_manifest_evidence_is_replayable() {
+    let evidence = run_manifest_session_evidence(
+        r#"name = "deterministic-evidence"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[units.config]
+base = 2147483648
+size = 1048576
+
+[[units]]
+id = "npu0"
+kind = "rhetsim-accel-npu"
+
+[units.config]
+base = 268435456
+"#,
+        "det",
+    );
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["replayable"], true);
+}
+
+#[test]
+fn free_running_manifest_evidence_is_not_replayable() {
+    let evidence = run_manifest_session_evidence(
+        r#"schema_version = 2
+name = "free-running-evidence"
+
+[[domains]]
+id = "root"
+execution = { local = "free_running" }
+
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[domains.units.config]
+base = 2147483648
+size = 1048576
+"#,
+        "free",
+    );
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["replayable"], false);
+}

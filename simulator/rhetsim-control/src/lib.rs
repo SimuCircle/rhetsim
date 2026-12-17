@@ -7,6 +7,7 @@ pub mod evidence;
 pub mod execute;
 mod free_running;
 mod ip_commands;
+pub mod manifest_overrides;
 pub mod metrics;
 pub mod platform_boot;
 pub mod provider;
@@ -28,6 +29,8 @@ pub use execute::{
     BuiltPlatform, ExecuteError, ExecuteReport, PlatformHooks, RunOptions, RuntimeContext,
     SchedulerRuntime,
 };
+pub use free_running::free_running_platform;
+pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,

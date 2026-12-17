@@ -37,7 +37,9 @@ jobs:
         run: scripts/check-component-deps.sh
 
       - name: Layer dependency rule
-        run: scripts/check-layer-deps.sh
+        run: |
+          scripts/check-layer-deps.sh
+          scripts/check-layer-deps.sh --self-test
 
       - name: Component template
         run: |

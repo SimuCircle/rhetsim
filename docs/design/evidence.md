@@ -124,9 +124,14 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 - observed 不参与；
 - evidence 记录 replay 输入：manifest/scenario digest、组件 pins、seed、
   backend、checker mode、关键 env；
-- KVM/host-driven 标记 `replayable = false`；
-- deterministic 一定 `replayable = true`；
-- free-running/MTTCG 取决于 backend 声明；
+- KVM/host-driven、FreeRunning/MTTCG（含 manifest `free_running` scope、
+  多 hart boot 与 boot path 附加的 free-running scope）标记
+  `replayable = false`；
+- 全部 scope 为 deterministic、无 KVM/free-running、且没有声明为非确定性的
+  模型时 `replayable = true`；
+- 未声明 `ModelDesc` 的组件 metrics 默认按 observed（`canonical = false`
+  处理），只有显式声明 `ModelGuarantees::deterministic` 的模型才进入
+  canonical 证据；
 - 首个 canonical event 分歧输出 diff，而不只是 hash mismatch；
 - 事件驱动 replay / snapshot replay 留以后。
 

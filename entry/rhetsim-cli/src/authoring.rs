@@ -69,14 +69,14 @@ fn replace_template(text: &str, name: &str, ident: &str, root: &Path) -> String 
         .replace("component-timer", name)
         .replace("component_timer", ident);
     let component = root.join("foundation/rhetsim-kit");
-    let conformance = root.join("tests/rhetsim-component-conformance");
+    let conformance = root.join("simulator/rhetsim-component-conformance");
     let manifest = root.join("simulator/rhetsim-manifest");
     text.replace(
         "path = \"../../foundation/rhetsim-kit\"",
         &format!("path = \"{}\"", component.display()),
     )
     .replace(
-        "path = \"../../tests/rhetsim-component-conformance\"",
+        "path = \"../../simulator/rhetsim-component-conformance\"",
         &format!("path = \"{}\"", conformance.display()),
     )
     .replace(

@@ -151,6 +151,7 @@ simulator/
 ├── rhetsim-dtb/                  # DTB builder
 ├── rhetsim-control/              # Request/MachineProvider/execute/Session
 ├── rhetsim-ip/                   # 本地 IP 包、库与 conformance 门禁
+├── rhetsim-component-conformance/ # 组件 conformance harness
 └── rhetsim-qemu-adapter/         # QMP 消息类型（本地 unix 前端在 entry）
 ```
 
@@ -160,7 +161,7 @@ simulator/
   view；只负责声明数据，不依赖 realizer 或其他 simulator 实现。
 - `rhetsim-realizer`：已落地的当前 realizer 实现，expanded manifest →
   units/buses/boundaries/domains/power，以及 boot 资产加载与 DTB 准备
-  （`BootContext`/`BootProtocol`）。
+  （`BootContext`/`BootProtocol`，辅助镜像经 `BootProtocol::load_aux_image`）。
 
 ### 4.2 runtime
 
@@ -187,8 +188,17 @@ simulator/
 ### 4.5 control
 
 - `rhetsim-control`：Request、MachineProvider、ScenarioProvider、execute、
-  Session/monitor 控制面 API、证据/metrics/timeline 编排。
-- entry 保持薄：argv → Request、Inspect/execute 分发。
+  Session/monitor 控制面 API、证据/metrics/timeline 编排；`free_running`
+  提供通用 FreeRunning scope 与 `free_running_platform`（foundation
+  `HartIrqProvider`/`ConsoleIo` 契约），`manifest_overrides` 负责把类型化
+  `BootOverrides` 应用于已加载 manifest。
+- entry 的公共流程保持薄：argv → Request、Inspect/execute 分发。
+- RISC-V firmware boot 的 entry adapter（`boot/`）负责启动 preflight、
+  console/脚本输入、hooks、big-core 固件 handoff 和 free-running scope 配置；
+  MTTCG platform 复用 control 的 `free_running_platform`，hart adapter 复用组件的
+  `Unit::into_mttcg_hart` / `RiscvCpu` 适配器，架构辅助镜像经
+  `BootProtocol::load_aux_image` 加载，不再在 CLI 复制平台实现（明确隔离的
+  Option B 边界）。
 - MachineProvider 注册表放 control 的模块；不再单独建
   `rhetsim-machines`。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
@@ -199,6 +209,10 @@ simulator/
   门禁安装、本地库 store 与 Session 级 load/unload 状态。
 - 通过 `rhetsim-plugin-host` 加载动态库；与 control 的 `ip` 命令/session
   集成；格式见 `docs/architecture/ip-model.md`。
+- 组件 conformance harness 在 simulator 层 `rhetsim-component-conformance`：
+  纯报告/类元数据/模型/配置检查在 foundation `rhetsim-kit::conformance`，
+  需要 `Realizer` 的 realize/fidelity/多实例检查留在 harness；`rhetsim-ip`
+  的安装门禁和组件测试共用同一 harness。
 
 ### 4.7 qemu-adapter
 
@@ -276,10 +290,13 @@ entry/
 ```
 
 - `rhetsim-cli`：`options.toml` + argv → ParsedArgs → Request；Inspect /
-  execute 分发；输出与退出码。不实现设备/执行引擎，不判断 machine。生产
-  依赖只允许 foundation、simulator 与 `rhetsim-builtin`；具体架构 boot
-  adapter 经 `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/
-  hotplug fixture）不进入生产 catalog。
+  execute 分发；输出与退出码。公共流程不判断 machine；生产依赖只允许
+  foundation、simulator 与 `rhetsim-builtin`；具体架构 boot adapter 经
+  `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/hotplug
+  fixture）不进入生产 catalog。RISC-V firmware boot adapter 保留在
+  `entry/rhetsim-cli/src/boot/`（`platform.rs` 的 prepare/run、`platform/attach.rs`
+  的 scope 组装、`platform/hooks.rs` 的 hooks/电源生命周期），其共享 MTTCG
+  platform、boot 镜像加载与 manifest override 已迁至 control/foundation。
 - `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
   依赖具体组件 + `rhetsim-kit`；由 entry 链接，control/simulator
   不依赖具体组件。
@@ -310,7 +327,6 @@ tests/
 │   ├── hotplug-virtio-pci/  # slot-owned virtio-pci 测试 fixture
 │   ├── mock_cpu/
 │   └── plugin-timer/
-├── rhetsim-component-conformance/ # 组件 conformance harness
 ├── manifest/             # manifest/expander/validator/realizer/domain/boundary
 ├── runtime/              # platform/scheduler/boot/CPU/设备 runtime
 ├── fdt/                  # 设备树测试
@@ -343,10 +359,10 @@ tests/
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
 | LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
 | LAYER-FOUNDATION | core、kit、kit-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
-| LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、qemu-adapter |
+| LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |
 | LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
-| LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；conformance harness 在 tests/rhetsim-component-conformance |
+| LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；组件 conformance harness 在 simulator/rhetsim-component-conformance（纯报告/类检查在 foundation/rhetsim-kit::conformance） |
 | LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock→tests/fixtures；component-test→rhetsim-component-conformance |
 | LAYER-OPEN | 第 8 节后续扩展 |

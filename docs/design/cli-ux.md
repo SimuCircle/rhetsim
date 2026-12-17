@@ -184,7 +184,7 @@ rhetsim-test run ./manifest.toml --batch \
   seed/mttcg/no-jit/log/trace、`--print-*`/`--list-*`、help/version/
   list-machines。
 - 边界：测试 fixture/断言/conformance 仍在 `tests/`、`tests/fixtures/`、
-  `tests/rhetsim-component-conformance/`；`tools/rhetsim-dbg` 当前是保留的交互调试接口
+  `simulator/rhetsim-component-conformance/`；`tools/rhetsim-dbg` 当前是保留的交互调试接口
   （仅帮助输出与 `DebugSession` 基础能力，未接入运行会话）；
   `rhetsim-test` 只做测试/CI 前端。
 

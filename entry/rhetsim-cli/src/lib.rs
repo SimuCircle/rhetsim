@@ -34,20 +34,17 @@ use cli::args::ParsedArgs;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
-use rhetsim_core::diag::trace as trace_cat;
 use rhetsim_core::error::OmniResult;
 use rhetsim_kit::ExecutionBinding;
 #[cfg(test)]
 use rhetsim_kit::ScopeId;
 
-use rhetsim_builtin::boot::RiscvCpu;
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::manifest::Manifest;
 #[cfg(test)]
 use rhetsim_manifest::BoundaryState;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
-use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::os::fd::FromRawFd;
 use std::path::Path;
@@ -72,76 +69,7 @@ const IDLE_HORIZON_TICKS: u64 = 3600 * TIMEBASE_HZ;
 const IDLE_BATCH_ROUNDS: u64 = 10_000;
 /// Marker printed by the initramfs /init.
 const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
-use goblin::elf::program_header::PT_LOAD;
-use goblin::elf::Elf;
-use tracing::{error, info, trace, warn};
-
-struct LoadedImage {
-    entry: Option<u64>,
-}
-
-fn load_image(
-    cpu: &mut RiscvCpu,
-    data: &[u8],
-    default_addr: u64,
-    dram_base: u64,
-    label: &str,
-) -> Result<LoadedImage, cli::CliError> {
-    if data.len() >= 4 && &data[..4] == b"\x7fELF" {
-        load_elf(cpu, data, dram_base, label)
-    } else {
-        let offset = default_addr - dram_base;
-        cpu.load_binary(data, offset);
-        info!(target: "loader", "  {label:<10} {:>8} bytes -> 0x{:08X} (raw binary)", data.len(), default_addr);
-        trace!(target: trace_cat::LOADER, label = %label, addr = format_args!("0x{:08X}", default_addr), size = data.len(), "load raw");
-        Ok(LoadedImage { entry: None })
-    }
-}
-
-fn load_elf(
-    cpu: &mut RiscvCpu,
-    data: &[u8],
-    dram_base: u64,
-    label: &str,
-) -> Result<LoadedImage, cli::CliError> {
-    let elf = Elf::parse(data)
-        .map_err(|e| cli::CliError::runtime(format!("Failed to parse {label} ELF: {e}")))?;
-    let mut total_loaded = 0usize;
-    let mut lo = u64::MAX;
-    let mut hi = 0u64;
-    for phdr in &elf.program_headers {
-        if phdr.p_type != PT_LOAD || phdr.p_filesz == 0 {
-            continue;
-        }
-        let file_off = phdr.p_offset as usize;
-        let file_end = file_off + phdr.p_filesz as usize;
-        if file_end > data.len() {
-            return Err(cli::CliError::runtime(format!(
-                "{label} ELF: PT_LOAD segment exceeds file size"
-            )));
-        }
-        let seg_data = &data[file_off..file_end];
-        let vaddr = phdr.p_vaddr;
-        let offset = vaddr - dram_base;
-        cpu.load_binary(seg_data, offset);
-        trace!(
-            target: trace_cat::LOADER,
-            label = %label,
-            vaddr = format_args!("0x{:08X}", vaddr),
-            filesz = phdr.p_filesz,
-            memsz = phdr.p_memsz,
-            "load segment"
-        );
-        total_loaded += seg_data.len();
-        lo = lo.min(vaddr);
-        hi = hi.max(vaddr + phdr.p_memsz);
-    }
-    info!(target: "loader", "  {label:<10} {:>8} bytes -> 0x{:08X}..0x{:08X} (ELF, entry 0x{:X})",
-        total_loaded, lo, hi, elf.entry);
-    Ok(LoadedImage {
-        entry: Some(elf.entry),
-    })
-}
+use tracing::{error, info, warn};
 
 fn print_help(
     binary: cli::Binary,
@@ -727,16 +655,6 @@ fn run_document_inner(
     }
 }
 
-/// First virtio-mmio window and PLIC source used by `--virtio-blk`.
-const VIRTIO_MMIO_FIRST_BASE: u64 = 0x1000_1000;
-/// UART0 occupies PLIC source 10; virtio-mmio devices start at source 1.
-const VIRTIO_MMIO_FIRST_IRQ: u32 = 1;
-
-/// QEMU-virt PCIe host bridge layout: ECAM at 0x3000_0000 (16 buses) and a
-/// 1 GiB 32-bit memory window at 0x4000_0000.
-const PCI_ECAM_BASE: u64 = 0x3000_0000;
-const PCI_MMIO_BASE: u64 = 0x4000_0000;
-const PCI_MMIO_SIZE: u64 = 0x4000_0000;
 /// First PLIC source used for the root ports' INTA#..INTD# lines. Each used
 /// root port reserves four consecutive sources.
 const PCI_INTX_IRQ_BASE: u32 = 32;
@@ -752,6 +670,63 @@ fn memory_override_size(parsed: &ParsedArgs) -> Result<Option<u64>, cli::CliErro
             "invalid memory size '{value}'"
         ))),
     }
+}
+
+/// Convert CLI flags into the control-plane manifest override payload.
+pub(crate) fn boot_overrides_from_args(
+    parsed: &ParsedArgs,
+) -> Result<rhetsim_control::BootOverrides, cli::CliError> {
+    let memory = memory_override_size(parsed)?;
+    let sd_image = match parsed.str("--sd-image") {
+        Some(path) => {
+            let resolved = Path::new(&path);
+            let image = if resolved.is_absolute() {
+                resolved.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|error| cli::CliError::runtime(format!("current dir: {error}")))?
+                    .join(resolved)
+            };
+            Some(image.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    let boot_path = |flag: &str| -> Result<Option<String>, cli::CliError> {
+        match parsed.str(flag) {
+            Some(value) => Ok(Some(
+                std::path::absolute(&value)
+                    .map_err(|error| cli::CliError::runtime(format!("resolve {flag}: {error}")))?
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+            None => Ok(None),
+        }
+    };
+    let addr = |flag: &str| -> Result<Option<u64>, cli::CliError> {
+        if parsed.str(flag).is_some() {
+            Ok(Some(parsed.addr_checked(flag, 0)?))
+        } else {
+            Ok(None)
+        }
+    };
+    Ok(rhetsim_control::BootOverrides {
+        memory,
+        sd_image,
+        virtio_blk: parsed.str_all("--virtio-blk"),
+        virtio_net: parsed.flag("--virtio-net"),
+        net_backend: parsed.str("--net-backend"),
+        pci_virtio_blk: parsed.str_all("--pci-virtio-blk"),
+        pci_virtio_net: parsed.flag("--pci-virtio-net"),
+        pci_net_backend: parsed.str("--pci-net-backend"),
+        firmware: boot_path("--firmware")?,
+        kernel: boot_path("--kernel")?,
+        initrd: boot_path("--initrd")?,
+        dtb: boot_path("--dtb")?,
+        kernel_addr: addr("--kernel-addr")?,
+        dtb_addr: addr("--dtb-addr")?,
+        initrd_addr: addr("--initrd-addr")?,
+        append: parsed.str("--append").or_else(|| parsed.str("-append")),
+    })
 }
 
 /// Shared timing adapter over a realized unit's `TimingModel` view.
@@ -1203,514 +1178,6 @@ fn apply_kind_model_override(
             }
         }
     }
-}
-
-/// Apply CLI boot flags to the expanded manifest before realization.
-///
-/// The boot path no longer assembles devices itself: flags that used to
-/// create devices in the machine builder become manifest units/bus entries
-/// and go through the same `ComponentClass`/`Realizer` pipeline as authored
-/// manifests and quick presets.
-fn apply_boot_overrides(
-    expanded: &mut rhetsim_manifest::ExpandedManifest,
-    parsed: &ParsedArgs,
-    manifest_dir: &Path,
-) -> Result<(), cli::CliError> {
-    use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
-
-    let Some(root) = expanded
-        .domains
-        .iter_mut()
-        .find(|domain| domain.parent.is_none())
-    else {
-        return Ok(());
-    };
-
-    // -m override: resize the first root DRAM and its bus mapping.
-    if let Some(size) = memory_override_size(parsed)? {
-        if let Some(dram) = root
-            .units
-            .iter_mut()
-            .find(|unit| unit.kind == "rhetsim-mem-dram")
-        {
-            if !dram.config.is_object() {
-                dram.config = serde_json::json!({});
-            }
-            dram.config["size"] = serde_json::json!(size);
-            if let Some(config) = dram.config.as_object_mut() {
-                config.remove("size_mb");
-            }
-            let dram_id = dram.id.clone();
-            for bus in &mut root.buses {
-                if let BusDesc::Mem { targets, .. } = bus {
-                    for target in targets {
-                        if target.unit == dram_id {
-                            target.size = Some(size);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // --sd-image: attach the card image to the root SDHCI unit.
-    if let Some(path) = parsed.str("--sd-image") {
-        let resolved = Path::new(&path);
-        let image = if resolved.is_absolute() {
-            resolved.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map_err(|error| cli::CliError::runtime(format!("current dir: {error}")))?
-                .join(resolved)
-        };
-        if let Some(sdhci) = root
-            .units
-            .iter_mut()
-            .find(|unit| unit.kind == "rhetsim-io-sdhci")
-        {
-            if !sdhci.config.is_object() {
-                sdhci.config = serde_json::json!({});
-            }
-            sdhci.config["image"] = serde_json::json!(image.to_string_lossy().into_owned());
-        }
-    }
-
-    // Helper closures over the root manifest.
-    let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
-        root.units
-            .iter()
-            .find(|unit| unit.kind == "rhetsim-intc-plic")
-            .map(|unit| unit.id.clone())
-    };
-    let plic_id = find_plic(root);
-
-    fn ensure_irq_bus(root: &mut rhetsim_manifest::DomainDesc) -> &mut Vec<IrqConnectionDesc> {
-        if !root
-            .buses
-            .iter()
-            .any(|bus| matches!(bus, BusDesc::Irq { .. }))
-        {
-            root.buses.push(BusDesc::Irq {
-                id: "plic-irq".to_string(),
-                connections: Vec::new(),
-            });
-        }
-        let index = root
-            .buses
-            .iter()
-            .position(|bus| matches!(bus, BusDesc::Irq { .. }))
-            .expect("irq bus inserted above");
-        match &mut root.buses[index] {
-            BusDesc::Irq { connections, .. } => connections,
-            _ => unreachable!(),
-        }
-    }
-    let mem_bus_index = root
-        .buses
-        .iter()
-        .position(|bus| matches!(bus, BusDesc::Mem { .. }));
-    let add_target = |root: &mut rhetsim_manifest::DomainDesc, unit: &str, base: u64, size: u64| {
-        let index = root
-            .buses
-            .iter()
-            .position(|bus| matches!(bus, BusDesc::Mem { .. }));
-        if let Some(index) = index {
-            if let BusDesc::Mem { targets, .. } = &mut root.buses[index] {
-                targets.push(MemTargetDesc {
-                    unit: unit.to_string(),
-                    base,
-                    size: Some(size),
-                    visible_to: None,
-                });
-            }
-        }
-    };
-    let _ = mem_bus_index;
-
-    // Normalize manifest-declared virtio-blk units authored against the old
-    // in-tree layout: accept `disk`, strip legacy placement keys and fill in
-    // missing bus target / PLIC IRQ connection defaults.
-    let mut legacy_blk_targets = Vec::new();
-    let mut legacy_blk_irqs = Vec::new();
-    let mut blk_index = 0usize;
-    for unit in root.units.iter_mut() {
-        if unit.kind != "rhetsim-io-virtio-blk" {
-            continue;
-        }
-        let index = blk_index;
-        blk_index += 1;
-        let mut base = VIRTIO_MMIO_FIRST_BASE + index as u64 * VIRTIO_MMIO_SIZE;
-        let mut irq = VIRTIO_MMIO_FIRST_IRQ + index as u32;
-        let mut window_size = VIRTIO_MMIO_SIZE;
-        if !unit.config.is_object() {
-            unit.config = serde_json::json!({});
-        }
-        if let Some(object) = unit.config.as_object_mut() {
-            if !object.contains_key("path") {
-                if let Some(disk) = object.remove("disk") {
-                    object.insert("path".to_string(), disk);
-                }
-            }
-            if let Some(value) = object.remove("base").and_then(|v| v.as_u64()) {
-                base = value;
-            }
-            if let Some(value) = object.remove("irq").and_then(|v| v.as_u64()) {
-                irq = value as u32;
-            }
-            if let Some(value) = object.remove("size").and_then(|v| v.as_u64()) {
-                if object.get("backend").and_then(|v| v.as_str()) == Some("memory") {
-                    object.insert("size".to_string(), serde_json::json!(value));
-                } else if value != 0 {
-                    window_size = value;
-                }
-            }
-        }
-        let has_target = root.buses.iter().any(|bus| match bus {
-            BusDesc::Mem { targets, .. } => targets.iter().any(|target| target.unit == unit.id),
-            _ => false,
-        });
-        if !has_target {
-            legacy_blk_targets.push((unit.id.clone(), base, window_size));
-        }
-        let has_irq = root.buses.iter().any(|bus| match bus {
-            BusDesc::Irq { connections, .. } => connections
-                .iter()
-                .any(|connection| connection.from == unit.id),
-            _ => false,
-        });
-        if !has_irq && plic_id.is_some() {
-            legacy_blk_irqs.push((unit.id.clone(), irq));
-        }
-    }
-    for (id, base, size) in legacy_blk_targets {
-        add_target(root, &id, base, size);
-    }
-    if let Some(plic) = plic_id.clone() {
-        let connections = ensure_irq_bus(root);
-        for (id, irq) in legacy_blk_irqs {
-            connections.push(IrqConnectionDesc {
-                from: id,
-                to: plic.clone(),
-                port: Some("irq".to_string()),
-                irq: Some(irq),
-            });
-        }
-    }
-
-    // Legacy --virtio-blk fallback: only materialize units when the manifest
-    // does not already declare virtio-blk devices.
-    let cli_disks = parsed.str_all("--virtio-blk");
-    let has_virtio_blk = root
-        .units
-        .iter()
-        .any(|unit| unit.kind == "rhetsim-io-virtio-blk");
-    if !cli_disks.is_empty() && !has_virtio_blk {
-        let mut base = VIRTIO_MMIO_FIRST_BASE;
-        let mut irq = VIRTIO_MMIO_FIRST_IRQ;
-        let existing: Vec<(String, u32)> = root
-            .units
-            .iter()
-            .filter(|unit| {
-                unit.kind == "rhetsim-io-virtio-blk" || unit.kind == "rhetsim-io-virtio-net"
-            })
-            .map(|unit| (unit.id.clone(), 0))
-            .collect();
-        for (unit_id, _) in &existing {
-            if let Some(b) = root.buses.iter().find_map(|bus| match bus {
-                BusDesc::Mem { targets, .. } => targets
-                    .iter()
-                    .find(|target| &target.unit == unit_id)
-                    .map(|target| target.base + target.size.unwrap_or(0x1000)),
-                _ => None,
-            }) {
-                base = base.max(b);
-            }
-        }
-        if let Some(plic) = plic_id.clone() {
-            let connections = ensure_irq_bus(root);
-            for connection in connections.iter() {
-                if let Some(line) = connection.irq {
-                    irq = irq.max(line + 1);
-                }
-            }
-            for (index, disk) in cli_disks.iter().enumerate() {
-                let id = format!("virtio-blk{index}");
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: "rhetsim-io-virtio-blk".to_string(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({
-                        "backend": "file",
-                        "path": disk,
-                    }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                add_target(
-                    root,
-                    &id,
-                    base + index as u64 * VIRTIO_MMIO_SIZE,
-                    VIRTIO_MMIO_SIZE,
-                );
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic.clone(),
-                    port: Some("irq".to_string()),
-                    irq: Some(irq + index as u32),
-                });
-            }
-            let _ = base;
-        }
-    }
-
-    // --virtio-net: materialize a virtio-mmio NIC unit when requested.
-    let net_backend = parsed.str("--net-backend");
-    if parsed.flag("--virtio-net") {
-        let spec = net_backend.as_deref().unwrap_or("user");
-        if NetBackendKind::parse(spec).is_none() {
-            return Err(cli::CliError::usage(format!(
-                "unknown --net-backend '{spec}' (expected null, loopback, user/slirp, \
-                 socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-            )));
-        }
-        if !root
-            .units
-            .iter()
-            .any(|unit| unit.kind == "rhetsim-io-virtio-net")
-        {
-            let mut base = VIRTIO_MMIO_FIRST_BASE;
-            let mut irq = VIRTIO_MMIO_FIRST_IRQ;
-            for bus in &root.buses {
-                if let BusDesc::Mem { targets, .. } = bus {
-                    for target in targets {
-                        if let Some(unit) = root.units.iter().find(|unit| {
-                            unit.id == target.unit && unit.kind.starts_with("rhetsim-io-virtio-")
-                        }) {
-                            let _ = unit;
-                            base = base.max(target.base + target.size.unwrap_or(VIRTIO_MMIO_SIZE));
-                        }
-                    }
-                }
-                if let BusDesc::Irq { connections, .. } = bus {
-                    for connection in connections {
-                        if let Some(line) = connection.irq {
-                            irq = irq.max(line + 1);
-                        }
-                    }
-                }
-            }
-            if let Some(plic) = plic_id.clone() {
-                let id = "virtio-net0".to_string();
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: "rhetsim-io-virtio-net".to_string(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({ "backend": spec }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                add_target(root, &id, base, VIRTIO_MMIO_SIZE);
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic,
-                    port: Some("irq".to_string()),
-                    irq: Some(irq),
-                });
-            }
-        }
-    } else if net_backend.is_some() {
-        return Err(cli::CliError::usage("--net-backend requires --virtio-net"));
-    }
-
-    // PCI functions and hotplug slots share one PCI host bridge unit.
-    let pci_blk_disks = parsed.str_all("--pci-virtio-blk");
-    let pci_net = parsed.flag("--pci-virtio-net");
-    let pci_net_backend = parsed
-        .str("--pci-net-backend")
-        .or_else(|| net_backend.clone());
-    if !pci_net && parsed.str("--pci-net-backend").is_some() {
-        return Err(cli::CliError::usage(
-            "--pci-net-backend requires --pci-virtio-net",
-        ));
-    }
-    let pci_net_spec = if pci_net {
-        let spec = pci_net_backend.as_deref().unwrap_or("user");
-        if NetBackendKind::parse(spec).is_none() {
-            return Err(cli::CliError::usage(format!(
-                "unknown --pci-net-backend '{spec}' (expected null, loopback, user/slirp, \
-                 socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])"
-            )));
-        }
-        Some(spec.to_string())
-    } else {
-        None
-    };
-    if !pci_blk_disks.is_empty() || pci_net_spec.is_some() || !expanded.slots.is_empty() {
-        let host_id = root
-            .units
-            .iter()
-            .find(|unit| unit.kind == "rhetsim-bus-pci")
-            .map(|unit| unit.id.clone());
-        let host_id = match host_id {
-            Some(id) => id,
-            None => {
-                let id = "pci0".to_string();
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: "rhetsim-bus-pci".to_string(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({}),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                // One host target covers ECAM + MMIO windows (defaults:
-                // 0x3000_0000..0x8000_0000).
-                add_target(
-                    root,
-                    &id,
-                    PCI_ECAM_BASE,
-                    PCI_MMIO_BASE + PCI_MMIO_SIZE - PCI_ECAM_BASE,
-                );
-                id
-            }
-        };
-        if let Some(plic) = plic_id.clone() {
-            let mut port_index = 0usize;
-            for (index, disk) in pci_blk_disks.iter().enumerate() {
-                let id = format!("pci-virtio-blk{index}");
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: "rhetsim-io-virtio-blk-pci".to_string(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({
-                        "host": host_id,
-                        "backend": "file",
-                        "path": disk,
-                    }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic.clone(),
-                    port: Some("irq".to_string()),
-                    irq: Some(PCI_INTX_IRQ_BASE + port_index as u32 * PCI_INTX_LINES_PER_PORT),
-                });
-                port_index += 1;
-            }
-            if let Some(spec) = pci_net_spec {
-                let id = "pci-virtio-net0".to_string();
-                root.units.push(rhetsim_manifest::ExpandedUnit {
-                    id: id.clone(),
-                    kind: "rhetsim-io-virtio-net-pci".to_string(),
-                    backend: Default::default(),
-                    timing: Default::default(),
-                    fidelity: None,
-                    config: serde_json::json!({
-                        "host": host_id,
-                        "backend": spec,
-                    }),
-                    execution: None,
-                    depends_on: Vec::new(),
-                });
-                ensure_irq_bus(root).push(IrqConnectionDesc {
-                    from: id,
-                    to: plic,
-                    port: Some("irq".to_string()),
-                    irq: Some(PCI_INTX_IRQ_BASE + port_index as u32 * PCI_INTX_LINES_PER_PORT),
-                });
-            }
-        }
-    }
-
-    apply_cli_boot_overrides(expanded, parsed)?;
-    let _ = manifest_dir;
-    Ok(())
-}
-
-fn apply_cli_boot_overrides(
-    expanded: &mut rhetsim_manifest::ExpandedManifest,
-    parsed: &ParsedArgs,
-) -> Result<(), cli::CliError> {
-    use rhetsim_manifest::manifest::BootDesc;
-    let has_flag = |flag: &str| parsed.str(flag).is_some();
-    let has_asset_override = has_flag("--firmware")
-        || has_flag("--kernel")
-        || has_flag("--initrd")
-        || has_flag("--dtb")
-        || has_flag("--kernel-addr")
-        || has_flag("--dtb-addr")
-        || has_flag("--initrd-addr")
-        || has_flag("--append")
-        || has_flag("-append");
-    if !has_asset_override {
-        return Ok(());
-    }
-    let root_idx = expanded
-        .domains
-        .iter()
-        .position(|domain| domain.parent.is_none());
-    let root_has_boot = root_idx
-        .map(|index| expanded.domains[index].boot.is_some())
-        .unwrap_or(false);
-    if !root_has_boot && expanded.boot.is_empty() {
-        expanded.boot = BootDesc::default();
-    }
-    match root_idx {
-        Some(index) if root_has_boot => {
-            let boot = expanded.domains[index]
-                .boot
-                .as_mut()
-                .expect("checked above");
-            apply_overrides_to_boot(boot, parsed)
-        }
-        _ => apply_overrides_to_boot(&mut expanded.boot, parsed),
-    }
-}
-
-fn apply_overrides_to_boot(
-    boot: &mut rhetsim_manifest::manifest::BootDesc,
-    parsed: &ParsedArgs,
-) -> Result<(), cli::CliError> {
-    for (flag, slot) in [
-        ("--firmware", &mut boot.firmware),
-        ("--kernel", &mut boot.kernel),
-        ("--initrd", &mut boot.initrd),
-        ("--dtb", &mut boot.dtb),
-    ] {
-        if let Some(value) = parsed.str(flag) {
-            *slot = Some(
-                std::path::absolute(&value)
-                    .map_err(|error| cli::CliError::runtime(format!("resolve {flag}: {error}")))?
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
-    }
-    if let Some(append) = parsed.str("--append").or_else(|| parsed.str("-append")) {
-        boot.append = Some(append);
-    }
-    if parsed.str("--kernel-addr").is_some() {
-        let default = boot.kernel_addr.unwrap_or(0);
-        boot.kernel_addr = Some(parsed.addr_checked("--kernel-addr", default)?);
-    }
-    if parsed.str("--dtb-addr").is_some() {
-        let default = boot.dtb_addr.unwrap_or(0);
-        boot.dtb_addr = Some(parsed.addr_checked("--dtb-addr", default)?);
-    }
-    if parsed.str("--initrd-addr").is_some() {
-        let default = boot.initrd_addr.unwrap_or(0);
-        boot.initrd_addr = Some(parsed.addr_checked("--initrd-addr", default)?);
-    }
-    Ok(())
 }
 
 fn expand_document(

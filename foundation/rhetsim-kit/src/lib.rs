@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod class;
 pub mod clock;
 pub mod config;
+pub mod conformance;
 pub mod context;
 pub mod dma;
 pub mod dma_port;

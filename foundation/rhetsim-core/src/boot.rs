@@ -81,6 +81,17 @@ impl BootContext {
 pub trait BootProtocol: Send {
     /// Validate `ctx` against this architecture and prepare the machine core.
     fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()>;
+
+    /// Load an auxiliary boot image (for example a secondary-core firmware)
+    /// into the machine memory at `addr`, returning its entry address.
+    ///
+    /// Protocols that do not support auxiliary images return
+    /// [`OmniError::NotSupported`](crate::error::OmniError::NotSupported).
+    fn load_aux_image(&mut self, _data: &[u8], _addr: u64) -> OmniResult<u64> {
+        Err(crate::error::OmniError::NotSupported(
+            "boot protocol does not support auxiliary images",
+        ))
+    }
 }
 
 /// Borrowed declaration of one boot asset.

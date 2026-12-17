@@ -568,7 +568,6 @@ dependencies = [
 name = "rhetsim-accel-npu"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component-conformance",
  "rhetsim-kit",
  "rhetsim-mem-dram",
  "serde",
@@ -647,7 +646,6 @@ version = "0.1.0"
 name = "rhetsim-cli"
 version = "0.1.0"
 dependencies = [
- "goblin",
  "libc",
  "rhetsim-builtin",
  "rhetsim-control",
@@ -694,6 +692,7 @@ dependencies = [
  "rhetsim-pci",
  "rhetsim-realizer",
  "rhetsim-runtime",
+ "rhetsim-virtio-api",
  "serde",
  "serde_json",
  "toml",
@@ -839,7 +838,6 @@ dependencies = [
 name = "rhetsim-intc-plic"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component-conformance",
  "rhetsim-kit",
  "serde",
  "serde_json",
@@ -896,7 +894,6 @@ dependencies = [
 name = "rhetsim-io-uart"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component-conformance",
  "rhetsim-kit",
  "serde",
  "serde_json",
@@ -1054,7 +1051,6 @@ name = "rhetsim-perf-ai2d"
 version = "0.1.0"
 dependencies = [
  "rhetsim-ai2d-model-api",
- "rhetsim-component-conformance",
  "rhetsim-kit",
  "serde",
  "serde_json",
@@ -1065,7 +1061,6 @@ dependencies = [
 name = "rhetsim-perf-kpu"
 version = "0.1.0"
 dependencies = [
- "rhetsim-component-conformance",
  "rhetsim-kit",
  "rhetsim-kpu-model-api",
  "serde",

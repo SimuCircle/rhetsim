@@ -9,4 +9,3 @@ serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-rhetsim-component-conformance = { workspace = true }

@@ -35,11 +35,20 @@ pub use kvm::{
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use manifest::{boot_boots_linux, create as create_unit};
 
+fn kvm_model() -> rhetsim_kit::class::ModelDesc {
+    use rhetsim_kit::class::{ModelDesc, ModelGuarantees};
+    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+    ModelDesc::new("kvm", FidelityLevel::Functional).guarantees(ModelGuarantees {
+        deterministic: false,
+        ..ModelGuarantees::FUNCTIONAL
+    })
+}
+
 /// Component class for the x86 KVM CPU.
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
 {
-    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
+    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
     use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
     use rhetsim_kit::rhetsim_core::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
@@ -48,7 +57,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
         .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
-        .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
+        .models(&[kvm_model()])
         .unit_factory(manifest::create)
         .boots_linux(manifest::boot_boots_linux)
         .build()
@@ -59,7 +68,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 #[cfg(not(all(feature = "kvm", target_arch = "x86_64")))]
 pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
 {
-    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole, ModelDesc};
+    use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
     use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
     use rhetsim_kit::rhetsim_core::error::OmniError;
     use rhetsim_kit::rhetsim_core::unit::UnitCaps;
@@ -69,7 +78,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
         .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
-        .models(&[ModelDesc::new("kvm", FidelityLevel::Functional)])
+        .models(&[kvm_model()])
         .unit_factory(|_ctx| {
             Err(OmniError::NotSupported(
                 "x86 KVM requires an x86_64 host with the kvm feature",
@@ -81,3 +90,18 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 rhetsim_kit::register_component!(x86_class, X86_CLASS_REGISTRATION);
 
 pub fn register() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kvm_model_is_not_deterministic() {
+        let class = x86_class().expect("x86 class");
+        let model = class
+            .model_for(rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional)
+            .expect("x86 model");
+        assert!(!model.guarantees.deterministic);
+        assert!(model.guarantees.io_contract);
+    }
+}

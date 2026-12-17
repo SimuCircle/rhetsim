@@ -1,5 +1,13 @@
-//! Conformance report with deterministic JSON/Markdown evidence.
+//! Pure Component Kit conformance report and class checks.
+//!
+//! These types and checks depend only on the component model: report
+//! serialization, metadata/model declaration validation and typed config
+//! validation. Realization-based checks (MMIO/IRQ/DMA, fidelity resolution,
+//! multi-instance behavior) live in the conformance harness in the simulator
+//! layer because they require the Realizer.
 
+use crate::class::ComponentClass;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// One case result.
@@ -149,4 +157,85 @@ impl ConformanceReport {
         lines.push(String::new());
         lines.join("\n")
     }
+}
+
+pub fn check_metadata(class: &ComponentClass) -> Result<(), String> {
+    if class.kind.is_empty() {
+        return Err("kind is empty".to_string());
+    }
+    if class.version.is_empty() {
+        return Err("version is empty".to_string());
+    }
+    if class.fidelities.is_empty() {
+        return Err("no fidelity levels declared".to_string());
+    }
+    if !class.fidelities.contains(&class.default_fidelity()) {
+        return Err("default fidelity is not declared".to_string());
+    }
+    if let Some(schema) = &class.schema_json {
+        if !schema.is_object() {
+            return Err("config schema is not an object".to_string());
+        }
+    }
+    Ok(())
+}
+
+pub fn check_models(class: &ComponentClass) -> Result<(), String> {
+    let mut levels = Vec::new();
+    for model in &class.models {
+        if model.name.is_empty() {
+            return Err("model name is empty".to_string());
+        }
+        if !class.fidelities.contains(&model.fidelity) {
+            return Err(format!(
+                "model '{}' uses undeclared fidelity '{}'",
+                model.name,
+                model.fidelity.name()
+            ));
+        }
+        if levels.contains(&model.fidelity) {
+            return Err(format!(
+                "duplicate model for fidelity '{}'",
+                model.fidelity.name()
+            ));
+        }
+        levels.push(model.fidelity);
+    }
+    if !class.models.is_empty() {
+        for level in &class.fidelities {
+            if !levels.contains(level) {
+                return Err(format!(
+                    "models do not cover declared fidelity '{}'",
+                    level.name()
+                ));
+            }
+        }
+    }
+    for level in class.model_factories.keys() {
+        if !class.fidelities.contains(level) {
+            return Err(format!(
+                "model factory uses undeclared fidelity '{}'",
+                level.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String> {
+    let empty = Value::Object(serde_json::Map::new());
+    let config = if config.is_null() { &empty } else { config };
+    class
+        .validate_config_value(config)
+        .map_err(|error| format!("config rejected: {error}"))?;
+    if let Some(schema) = &class.schema_json {
+        if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+            let mut unknown = config.as_object().cloned().unwrap_or_default();
+            unknown.insert("conformance_unknown".to_string(), Value::from(1));
+            if class.validate_config_value(&Value::Object(unknown)).is_ok() {
+                return Err("unknown config field was accepted".to_string());
+            }
+        }
+    }
+    Ok(())
 }

@@ -50,7 +50,45 @@ pub struct BuiltScope {
     pub exec_units: usize,
 }
 
+fn replayable_from_parts(
+    scope_modes: impl Iterator<Item = ExecutionScopeKind>,
+    has_free_running: bool,
+    has_kvm_backend: bool,
+    has_non_deterministic_model: bool,
+) -> bool {
+    let all_deterministic = scope_modes
+        .into_iter()
+        .all(|mode| mode == ExecutionScopeKind::Deterministic);
+    all_deterministic && !has_free_running && !has_kvm_backend && !has_non_deterministic_model
+}
+
 impl BuiltPlatform {
+    /// Whether this realized platform can be replayed deterministically.
+    ///
+    /// A run is replayable only when every realized scope is deterministic,
+    /// no free-running/MTTCG scope was attached by the boot path, no unit
+    /// selected the KVM backend, and no declared model reports itself as
+    /// non-deterministic.
+    pub fn is_replayable(&self) -> bool {
+        let kvm_backend = self
+            .platform
+            .expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| unit.backend == rhetsim_core::backend::execution::BackendKind::Kvm);
+        let non_deterministic_model = self
+            .unit_models
+            .values()
+            .any(|info| info.model.is_some() && !info.deterministic);
+        replayable_from_parts(
+            self.scopes.iter().map(|scope| scope.mode),
+            !self.free_running.is_empty(),
+            kvm_backend,
+            non_deterministic_model,
+        )
+    }
+
     /// Mediate guest slot-control requests and advance the hotplug
     /// controller by one deterministic step.
     pub fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
@@ -1130,5 +1168,37 @@ where
             }
         }
         drop(scheduler);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replayable_requires_deterministic_scopes_and_no_host_paths() {
+        let det = [ExecutionScopeKind::Deterministic];
+        assert!(replayable_from_parts(det.into_iter(), false, false, false));
+        assert!(!replayable_from_parts(det.into_iter(), true, false, false));
+        assert!(!replayable_from_parts(det.into_iter(), false, true, false));
+        assert!(!replayable_from_parts(det.into_iter(), false, false, true));
+
+        let free = [
+            ExecutionScopeKind::Deterministic,
+            ExecutionScopeKind::FreeRunning,
+        ];
+        assert!(!replayable_from_parts(
+            free.into_iter(),
+            false,
+            false,
+            false
+        ));
+        let host = [ExecutionScopeKind::HostDriven];
+        assert!(!replayable_from_parts(
+            host.into_iter(),
+            false,
+            false,
+            false
+        ));
     }
 }

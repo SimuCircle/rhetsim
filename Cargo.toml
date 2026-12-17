@@ -8,7 +8,6 @@ members = [
     "foundation/rhetsim-plugin",
     "foundation/rhetsim-plugin-abi",
     "foundation/rhetsim-plugin-host",
-    "tests/rhetsim-component-conformance",
     "entry/rhetsim-builtin",
     "foundation/rhetsim-fdt",
     "foundation/rhetsim-arm-intc-api",
@@ -23,6 +22,7 @@ members = [
     "simulator/rhetsim-control",
     "foundation/rhetsim-tcg",
     "simulator/rhetsim-qemu-adapter",
+    "simulator/rhetsim-component-conformance",
     "simulator/rhetsim-ip",
     "simulator/rhetsim-hotplug",
     "components/accel/rhetsim-ai2d-model-api",
@@ -76,7 +76,7 @@ members = [
 rhetsim-core     = { path = "foundation/rhetsim-core" }
 rhetsim-kit = { path = "foundation/rhetsim-kit" }
 rhetsim-kit-macros = { path = "foundation/rhetsim-kit-macros" }
-rhetsim-component-conformance = { path = "tests/rhetsim-component-conformance" }
+rhetsim-component-conformance = { path = "simulator/rhetsim-component-conformance" }
 rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
 rhetsim-arm-intc-api = { path = "foundation/rhetsim-arm-intc-api" }

@@ -285,7 +285,8 @@ harts = 1
   profile 接口，RISC-V 行为不变。
 - **CPU CK 化（CPU-MOD-C）**：RISC-V/ARM 通过 `ComponentClass`（或等价 CPU
   factory registry）进入 catalog；entry/boot 与 DPU 组件不直接
-  `RiscvCpu::new`/`ArmCpu::new`。
+  `RiscvCpu::new`/`ArmCpu::new`。组件同时实现 `Unit::into_mttcg_hart` 与
+  `BootProtocol::load_aux_image`，boot adapter 不再自建 hart/platform 适配。
 - **boot/DTB 按 arch 分派（CPU-MOD-B）**：RISC-V boot/DTB 保持行为；按 arch
   分模块，新增 ISA 不改 RISC-V 路径。
 - **接缝契约测试（CPU-MOD-T）**：`TcgFrontend` 固定 guest block → IR 在

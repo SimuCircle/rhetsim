@@ -7,5 +7,5 @@ description = "Conformance harness for the RhetSim Component Kit"
 [dependencies]
 rhetsim-kit = { workspace = true }
 rhetsim-manifest = { workspace = true }
-rhetsim-realizer = { path = "../../simulator/rhetsim-realizer" }
+rhetsim-realizer = { workspace = true }
 serde_json = { workspace = true }

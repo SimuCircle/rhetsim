@@ -13,6 +13,7 @@ rhetsim-runtime = { workspace = true }
 rhetsim-ip = { workspace = true }
 rhetsim-hotplug = { workspace = true }
 rhetsim-pci = { workspace = true }
+rhetsim-virtio-api = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

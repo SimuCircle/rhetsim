@@ -5716,6 +5716,10 @@ impl BootProtocol for RiscvCpu {
         self.boot_entry = Some(entry);
         Ok(())
     }
+
+    fn load_aux_image(&mut self, data: &[u8], addr: u64) -> OmniResult<u64> {
+        self.load_image_bytes(data, addr).map(|(entry, _)| entry)
+    }
 }
 
 impl Unit for RiscvCpu {

@@ -554,7 +554,7 @@ fn component_new_scaffolds_the_timer_template() {
     let root = support::repo_root();
     for dependency in [
         root.join("foundation/rhetsim-kit"),
-        root.join("tests/rhetsim-component-conformance"),
+        root.join("simulator/rhetsim-component-conformance"),
         root.join("simulator/rhetsim-manifest"),
     ] {
         let needle = format!("path = \"{}\"", dependency.display());

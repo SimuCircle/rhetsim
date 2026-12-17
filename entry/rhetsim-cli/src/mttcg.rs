@@ -1,33 +1,22 @@
 //! CLI/environment adapter for the runtime MTTCG engine.
 //!
-//! The engine itself lives in `rhetsim-runtime::mttcg`; this module parses the
-//! CLI/environment knobs, adapts `RiscvCpu` to [`MttcgHart`], and wires the
-//! CLINT/PLIC/UART to [`MttcgPlatform`].
+//! Parses CLI/environment knobs into the runtime `MttcgConfig`; the runtime
+//! provides the shared platform and per-CPU adapters.
 
 use crate::cli::args::ParsedArgs;
-
-use rhetsim_builtin::boot::{csr, AtomicMonitor, Clint, Plic, RiscvCpu};
-use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
-use rhetsim_core::host::ConsoleIo;
-use rhetsim_core::wake::WakeHook;
-
-use std::env;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
 
 pub(crate) use rhetsim_runtime::mttcg::{MttcgClock, MttcgConfig, MttcgMode, DEFAULT_SLICE};
 
 /// Parse the MTTCG CLI/environment knobs into runtime configuration.
 pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, String> {
     let enabled = parsed.flag("--mttcg")
-        || env::var("RHETSIM_MTTCG")
+        || std::env::var("RHETSIM_MTTCG")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
     let mode_text = parsed
         .str("--mttcg-mode")
-        .or_else(|| env::var("RHETSIM_MTTCG_MODE").ok());
+        .or_else(|| std::env::var("RHETSIM_MTTCG_MODE").ok());
     let mode = match mode_text.as_deref() {
         None => None,
         Some("safe") => Some(MttcgMode::Safe),
@@ -43,7 +32,7 @@ pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, Strin
         Some(value) => value
             .parse::<u64>()
             .map_err(|_| format!("invalid --mttcg-slice '{value}'"))?,
-        None => env::var("RHETSIM_MTTCG_SLICE")
+        None => std::env::var("RHETSIM_MTTCG_SLICE")
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(DEFAULT_SLICE),
@@ -52,7 +41,7 @@ pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, Strin
 
     let clock_text = parsed
         .str("--mttcg-clock")
-        .or_else(|| env::var("RHETSIM_MTTCG_CLOCK").ok());
+        .or_else(|| std::env::var("RHETSIM_MTTCG_CLOCK").ok());
     let clock = match clock_text.as_deref() {
         None | Some("div") => MttcgClock::Div,
         Some("aggregate") => MttcgClock::Aggregate,
@@ -69,141 +58,4 @@ pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, Strin
         clock,
         slice,
     })
-}
-
-/// One `RiscvCpu` and the timer view its worker needs.
-pub(crate) struct RiscvMttcgHart {
-    pub(crate) cpu: RiscvCpu,
-    clint: Arc<Clint>,
-    hart: usize,
-    monitor: Arc<AtomicMonitor>,
-}
-
-impl MttcgHart for RiscvMttcgHart {
-    fn exec(&mut self, slice: u64) -> Result<u64, String> {
-        self.cpu.exec(slice).map_err(|error| error.to_string())
-    }
-
-    fn is_halted(&self) -> bool {
-        self.cpu.is_halted()
-    }
-
-    fn is_waiting_for_interrupt(&self) -> bool {
-        self.cpu.is_waiting_for_interrupt()
-    }
-
-    fn sync_interrupts(&mut self) {
-        self.cpu.sync_interrupts();
-    }
-
-    fn wake_from_wfi(&mut self) -> bool {
-        self.cpu.wake_from_wfi()
-    }
-
-    fn resume_from_wfi(&mut self) {
-        self.cpu.resume_from_wfi();
-    }
-
-    fn insn_count(&self) -> u64 {
-        self.cpu.insn_count()
-    }
-
-    fn pc(&self) -> u64 {
-        self.cpu.pc()
-    }
-
-    fn wake_deadline(&self, horizon: u64) -> u64 {
-        let file = self.cpu.csr();
-        let now = self.cpu.time();
-        let mut deadline = u64::MAX;
-        if file.mie & csr::MIP_MTIP != 0 {
-            deadline = deadline.min(self.clint.mtimecmp(self.hart));
-        }
-        if file.sstc_active && file.mie & csr::MIP_STIP != 0 {
-            deadline = deadline.min(file.stimecmp);
-        }
-        if deadline != u64::MAX && deadline > now.saturating_add(horizon) {
-            deadline = u64::MAX;
-        }
-        deadline
-    }
-
-    fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>) {
-        self.cpu
-            .enable_mttcg(clock, fence_epoch, self.monitor.clone());
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
-        self
-    }
-}
-
-/// The concrete timer/interrupt/console set of a RISC-V boot.
-struct CliMttcgPlatform {
-    num_harts: usize,
-    clint: Arc<Clint>,
-    plic: Arc<Plic>,
-    uart: Arc<dyn ConsoleIo>,
-}
-
-impl MttcgPlatform for CliMttcgPlatform {
-    fn num_harts(&self) -> usize {
-        self.num_harts
-    }
-
-    fn shared_clock(&self) -> Arc<AtomicU64> {
-        self.clint.shared_clock()
-    }
-
-    fn mtime(&self) -> u64 {
-        self.clint.mtime()
-    }
-
-    fn tick(&self, steps: u64) {
-        self.clint.tick(steps);
-    }
-
-    fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        self.clint.set_wake_hook(hook.clone());
-        self.plic.set_wake_hook(hook.clone());
-        self.uart.set_wake_hook(hook);
-    }
-
-    fn set_smp_claim(&self, enabled: bool) {
-        self.plic.set_smp_claim(enabled);
-    }
-
-    fn take_uart_output(&self) -> Vec<u8> {
-        self.uart.take_output()
-    }
-}
-
-/// Build the boxed harts and the shared device platform for one RISC-V
-/// machine, for the engine or the scheduler's free-running scope.
-pub(crate) fn prepare_harts_and_platform(
-    cpus: &mut Vec<RiscvCpu>,
-    clint: Arc<Clint>,
-    plic: Arc<Plic>,
-    uart: Arc<dyn ConsoleIo>,
-) -> (Vec<Box<dyn MttcgHart>>, Arc<dyn MttcgPlatform>) {
-    let platform: Arc<dyn MttcgPlatform> = Arc::new(CliMttcgPlatform {
-        num_harts: cpus.len(),
-        clint: clint.clone(),
-        plic,
-        uart,
-    });
-    let monitor = Arc::new(AtomicMonitor::new());
-    let harts: Vec<Box<dyn MttcgHart>> = std::mem::take(cpus)
-        .into_iter()
-        .enumerate()
-        .map(|(hart, cpu)| {
-            Box::new(RiscvMttcgHart {
-                cpu,
-                clint: clint.clone(),
-                hart,
-                monitor: monitor.clone(),
-            }) as Box<dyn MttcgHart>
-        })
-        .collect();
-    (harts, platform)
 }

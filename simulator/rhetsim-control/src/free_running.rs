@@ -30,6 +30,24 @@ struct DomainMttcgPlatform {
     fallback_clock: Arc<AtomicU64>,
 }
 
+/// Build the shared MTTCG platform view from foundation contracts.
+///
+/// Both the generic free-running scope builder and the boot adapter use this
+/// single implementation; providers supply timer/interrupt state and the
+/// console supplies buffered UART output.
+pub fn free_running_platform(
+    num_harts: usize,
+    providers: Vec<Arc<dyn HartIrqProvider>>,
+    console: Option<Arc<dyn ConsoleIo>>,
+) -> Arc<dyn MttcgPlatform> {
+    Arc::new(DomainMttcgPlatform {
+        num_harts,
+        providers,
+        console,
+        fallback_clock: Arc::new(AtomicU64::new(0)),
+    })
+}
+
 impl MttcgPlatform for DomainMttcgPlatform {
     fn num_harts(&self) -> usize {
         self.num_harts
@@ -222,12 +240,7 @@ pub(crate) fn build_domain_scopes(
         let host_memories: Vec<Arc<dyn rhetsim_core::host::HostMemory>> =
             domain.host_memory.values().cloned().collect();
         let num_harts = executable_ids.len();
-        let platform_impl: Arc<dyn MttcgPlatform> = Arc::new(DomainMttcgPlatform {
-            num_harts,
-            providers,
-            console,
-            fallback_clock: Arc::new(AtomicU64::new(0)),
-        });
+        let platform_impl = free_running_platform(num_harts, providers, console);
         let mut harts: Vec<Box<dyn MttcgHart>> = Vec::with_capacity(num_harts);
         for (hart, id) in executable_ids.iter().enumerate() {
             let unit = domain.units.take(id).ok_or_else(|| {

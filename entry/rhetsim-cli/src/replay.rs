@@ -354,7 +354,7 @@ pub(crate) fn run(
     session.attach_timeline(Arc::clone(&timeline));
     let mut metadata = monitor::evidence_metadata(
         document,
-        parsed,
+        &built,
         checker_mode,
         Some(source_kind(source)),
         expected.seed,
