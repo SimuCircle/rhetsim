@@ -141,6 +141,26 @@ pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
     candidate
 }
 
+/// Record a test skip in the unified skip report.
+///
+/// Prints the stable `RHETSIM_SKIP <label>: <reason>` line (grep-able in CI
+/// logs) and, when `RHETSIM_SKIP_REPORT` names a file, appends a TSV record
+/// (`<label>\t<reason>`) so CI and evidence gates can aggregate skipped
+/// suites.
+pub fn skip(label: &str, reason: &str) {
+    eprintln!("RHETSIM_SKIP {label}: {reason}");
+    if let Ok(path) = std::env::var("RHETSIM_SKIP_REPORT") {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{label}\t{reason}");
+        }
+    }
+}
+
 /// Whether the KVM-backed test should run.
 ///
 /// When `/dev/kvm` is unavailable the test skips on ordinary hosts. On a KVM
@@ -158,6 +178,6 @@ pub fn require_kvm(test: &str) -> bool {
     if required {
         panic!("{test}: /dev/kvm is required (RHETSIM_REQUIRE_KVM is set) but unavailable");
     }
-    eprintln!("skipping {test}: /dev/kvm is unavailable");
+    skip(test, "/dev/kvm is unavailable");
     false
 }

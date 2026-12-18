@@ -1,9 +1,13 @@
 //! Runs prebuilt `riscv-tests` p-tests under the JIT and the interpreter.
+
 //!
 //! Set `RHETSIM_ISA_TESTS` to the directory containing the `rv64*-p-*` ELF
 //! files (built by `./run.sh test isa` in rhetsim-dev-platform). The test is a
 //! no-op when the variable is absent, matching the `linux_boot` integration
 //! test's behaviour.
+
+#[path = "../../support/mod.rs"]
+mod support;
 
 mod common;
 
@@ -164,15 +168,12 @@ fn riscv_tests_match_the_interpreter() {
     let dir = match std::env::var_os("RHETSIM_ISA_TESTS") {
         Some(dir) => PathBuf::from(dir),
         None => {
-            eprintln!("RHETSIM_ISA_TESTS is not set; skipping riscv-tests compliance run");
+            support::skip("isa_compliance", "RHETSIM_ISA_TESTS is not set");
             return;
         }
     };
     if !dir.is_dir() {
-        eprintln!(
-            "RHETSIM_ISA_TESTS={} is not a directory; skipping",
-            dir.display()
-        );
+        eprintln!("RHETSIM_ISA_TESTS={} is not a directory", dir.display());
         return;
     }
 

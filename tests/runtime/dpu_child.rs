@@ -1,6 +1,9 @@
 //! Step 6: DPU composite child domain contains real units and is driven by
 //! the unified Scheduler free-running scope, with Off/On power semantics.
 
+#[path = "../support/mod.rs"]
+mod support;
+
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -318,7 +321,10 @@ fn dpu_child_runs_baremetal_firmware_through_scheduler() {
     let firmware_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../../../software/hetero/firmware/hetero.bin");
     if !firmware_path.is_file() {
-        eprintln!("SKIP: {} is unavailable", firmware_path.display());
+        support::skip(
+            "dpu_child",
+            &format!("firmware asset unavailable: {}", firmware_path.display()),
+        );
         return;
     }
     let dir = std::env::temp_dir().join(format!("rhetsim-dpu-fw-{}", std::process::id()));
@@ -433,12 +439,15 @@ firmware = "{}"
 #[test]
 fn dpu_child_inner_virtio_bridge_builds_when_bundle_is_provided() {
     let Some(bundle) = std::env::var_os("RHETSIM_INNER_OS_DIR") else {
-        eprintln!("SKIP: set RHETSIM_INNER_OS_DIR to an inner OS bundle");
+        support::skip("dpu_child", "RHETSIM_INNER_OS_DIR is not set");
         return;
     };
     let bundle = Path::new(&bundle);
     if !bundle.join("fw_jump.bin").is_file() {
-        eprintln!("SKIP: {} is not an inner OS bundle", bundle.display());
+        support::skip(
+            "dpu_child",
+            &format!("{} is not an inner OS bundle", bundle.display()),
+        );
         return;
     }
     let dir = std::env::temp_dir().join(format!("rhetsim-dpu-inner-virtio-{}", std::process::id()));
@@ -498,12 +507,15 @@ virtio_inner = true
 #[test]
 fn dpu_child_inner_os_boots_when_bundle_is_provided() {
     let Some(bundle) = std::env::var_os("RHETSIM_INNER_OS_DIR") else {
-        eprintln!("SKIP: set RHETSIM_INNER_OS_DIR to an inner OS bundle");
+        support::skip("dpu_child", "RHETSIM_INNER_OS_DIR is not set");
         return;
     };
     let bundle = Path::new(&bundle);
     if !bundle.join("fw_jump.bin").is_file() {
-        eprintln!("SKIP: {} is not an inner OS bundle", bundle.display());
+        support::skip(
+            "dpu_child",
+            &format!("{} is not an inner OS bundle", bundle.display()),
+        );
         return;
     }
     let dir = std::env::temp_dir().join(format!("rhetsim-dpu-inneros-{}", std::process::id()));

@@ -1,4 +1,5 @@
 //! Instruction-level difftest against Spike.
+
 //!
 //! Set `RHETSIM_SPIKE` to a Spike binary and `RHETSIM_ISA_TESTS` to the
 //! directory containing the prebuilt `rv64*-p-*` ELF files (the same layout
@@ -10,6 +11,9 @@
 //! retired instruction. The test replays the same ELF in the interpreter one
 //! instruction at a time and compares that state before every commit, stopping
 //! at the first instruction of the `write_tohost` pass/fail loop.
+
+#[path = "../../support/mod.rs"]
+mod support;
 
 mod common;
 
@@ -446,7 +450,7 @@ fn riscv_tests_match_spike() {
     let spike = match std::env::var_os("RHETSIM_SPIKE") {
         Some(path) => PathBuf::from(path),
         None => {
-            eprintln!("RHETSIM_SPIKE is not set; skipping Spike difftest");
+            support::skip("spike_difftest", "RHETSIM_SPIKE is not set");
             return;
         }
     };

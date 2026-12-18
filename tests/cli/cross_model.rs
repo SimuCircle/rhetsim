@@ -33,7 +33,7 @@ fn stderr_text(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn scenario_with_kpu(dir: &PathBuf) -> PathBuf {
+fn scenario_with_kpu(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("kpu.toml");
     std::fs::write(
         &path,
