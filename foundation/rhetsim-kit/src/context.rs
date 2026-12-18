@@ -37,6 +37,9 @@ pub struct ComponentBuildCtx<'a> {
     pub boot: Option<&'a rhetsim_core::boot::BootContext>,
     /// DMA/initiator memory bus, if the component participates in one.
     pub mem_bus: Option<Arc<MemBus>>,
+    /// Security world of the owning domain, from the platform's security
+    /// boundary declarations (defaults to Normal).
+    pub world: rhetsim_core::security::SecurityWorld,
     /// Function-reset routing, when the platform hosts `pcie_function`
     /// boundaries.
     pub function_reset: Option<Arc<dyn rhetsim_core::function_reset::FunctionResetLookup>>,

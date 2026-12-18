@@ -12,6 +12,7 @@ use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_cpu_arm::cpu::ArmCpu;
 use rhetsim_intc_gicv3::Gicv3;
 use rhetsim_mem_dram::Dram;
@@ -79,8 +80,14 @@ fn arm_gicv3_spi_interrupt() {
     ];
     let main_bytes: Vec<u8> = main_code.iter().flat_map(|w| w.to_le_bytes()).collect();
     for (i, &b) in main_bytes.iter().enumerate() {
-        bus.write(DRAM_BASE + i as u64, MemAccessSize::U8, b as u64, 0)
-            .unwrap();
+        bus.write(
+            DRAM_BASE + i as u64,
+            MemAccessSize::U8,
+            b as u64,
+            0,
+            SecurityWorld::Root,
+        )
+        .unwrap();
     }
 
     // ── IRQ handler at VBAR + 0x480 = DRAM_BASE + 0x2480 ─────────
@@ -108,6 +115,7 @@ fn arm_gicv3_spi_interrupt() {
             MemAccessSize::U8,
             b as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }

@@ -314,6 +314,7 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
             let mem: Arc<dyn GuestMem> = Arc::new(match &ctx.mem_bus {
                 Some(bus) => rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
                     Arc::clone(bus),
+                    ctx.world,
                 ),
                 None => rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::empty(),
             });
@@ -359,6 +360,7 @@ mod tests {
             manifest_dir: std::path::Path::new("."),
             boot: None,
             mem_bus: None,
+            world: Default::default(),
             function_reset: None,
             clock: None,
             timeline: None,
@@ -387,6 +389,7 @@ mod tests {
             irq_router: &mut irq,
             registry: &registry,
             shared_providers: &[],
+            world: Default::default(),
         };
         device.realize(&mut ctx).expect("realize");
 

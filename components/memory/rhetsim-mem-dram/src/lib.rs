@@ -515,6 +515,7 @@ impl DramTransaction {
                 addr,
                 size,
                 initiator: _,
+                world: _,
             } => {
                 let offset = self.offset_of(addr)?;
                 let value = self.target.read(offset, size)?;
@@ -528,6 +529,7 @@ impl DramTransaction {
                 size,
                 value,
                 initiator: _,
+                world: _,
             } => {
                 let offset = self.offset_of(addr)?;
                 self.target.write(offset, size, value)?;
@@ -564,6 +566,7 @@ impl TransactionEngine for DramTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rhetsim_kit::security::SecurityWorld;
 
     #[test]
     fn test_dram_read_write_u32() {
@@ -699,6 +702,7 @@ mod tests {
                     addr: 0,
                     size: MemAccessSize::U64,
                     initiator: 0,
+                    world: SecurityWorld::Normal,
                 })
                 .at(0),
             )
@@ -723,6 +727,7 @@ mod tests {
                     size: MemAccessSize::U32,
                     value: 0xDEAD_BEEF,
                     initiator: 0,
+                    world: SecurityWorld::Normal,
                 })
                 .at(1000),
             )
@@ -738,6 +743,7 @@ mod tests {
                     addr: 0x1000,
                     size: MemAccessSize::U32,
                     initiator: 0,
+                    world: SecurityWorld::Normal,
                 })
                 .at(2000),
             )
@@ -752,6 +758,7 @@ mod tests {
                     size: MemAccessSize::U32,
                     value,
                     initiator: 0,
+                    world: SecurityWorld::Normal,
                 }))
                 .expect("queued write");
         }

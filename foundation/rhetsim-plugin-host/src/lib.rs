@@ -753,6 +753,8 @@ struct HostEnv {
     api: RhHostUnitV1,
     kind: String,
     clock: Clock,
+    /// Security world the host unit was realized in; enforced on DMA.
+    world: rhetsim_kit::security::SecurityWorld,
     trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
     state: Mutex<HostState>,
 }
@@ -761,6 +763,7 @@ impl HostEnv {
     fn new(
         kind: &'static str,
         clock: Clock,
+        world: rhetsim_kit::security::SecurityWorld,
         trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
         irq_ports: usize,
     ) -> Box<Self> {
@@ -778,6 +781,7 @@ impl HostEnv {
             },
             kind: kind.to_string(),
             clock,
+            world,
             trace_sink,
             state: Mutex::new(HostState {
                 mem_bus: None,
@@ -861,7 +865,7 @@ unsafe extern "C" fn host_dma_read(
             "DMA is not available (no memory bus bound to this unit)",
         );
     };
-    match bus.read_bytes(addr, len, 0) {
+    match bus.read_bytes(addr, len, 0, env.world) {
         Ok(bytes) => {
             if len > 0 {
                 unsafe {
@@ -899,7 +903,7 @@ unsafe extern "C" fn host_dma_write(
     } else {
         unsafe { std::slice::from_raw_parts(data, len) }
     };
-    match bus.write_bytes(addr, bytes, 0) {
+    match bus.write_bytes(addr, bytes, 0, env.world) {
         Ok(()) => RH_OK,
         Err(failure) => set_error(error, RH_ERR_DMA, &failure.to_string()),
     }
@@ -979,7 +983,13 @@ fn create_plugin_unit(
 ) -> OmniResult<Box<dyn Unit>> {
     let clock = ctx.clock();
     let irq_descs = irq_descs(&irq_ports);
-    let env = HostEnv::new(kind, clock, ctx.trace_sink.clone(), irq_descs.len());
+    let env = HostEnv::new(
+        kind,
+        clock,
+        ctx.world,
+        ctx.trace_sink.clone(),
+        irq_descs.len(),
+    );
     let config_json = if ctx.config.is_null() {
         "{}".to_string()
     } else {

@@ -16,6 +16,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms};
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_pci::PciFunction;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -131,7 +132,7 @@ fn memory_bus(checker: Arc<MemChecker>) -> MemBus {
 fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
     let checker = Arc::new(MemChecker::new(CheckerMode::Warn));
     let bus = memory_bus(checker.clone());
-    let _ = bus.read(0x3000, MemAccessSize::U32, 1);
+    let _ = bus.read(0x3000, MemAccessSize::U32, 1, SecurityWorld::Root);
     push_case(
         cases,
         &checker.violations(),
@@ -141,7 +142,7 @@ fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
         "warn",
         false,
     );
-    let _ = bus.read(0x1001, MemAccessSize::U32, 1);
+    let _ = bus.read(0x1001, MemAccessSize::U32, 1, SecurityWorld::Root);
     push_case(
         cases,
         &checker.violations(),
@@ -151,7 +152,7 @@ fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
         "warn",
         false,
     );
-    let _ = bus.read(0x1100, MemAccessSize::U32, 1);
+    let _ = bus.read(0x1100, MemAccessSize::U32, 1, SecurityWorld::Root);
     push_case(
         cases,
         &checker.violations(),
@@ -161,7 +162,7 @@ fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
         "warn",
         false,
     );
-    let _ = bus.write(0x2000, MemAccessSize::U32, 1, 1);
+    let _ = bus.write(0x2000, MemAccessSize::U32, 1, 1, SecurityWorld::Root);
     push_case(
         cases,
         &checker.violations(),
@@ -177,7 +178,7 @@ fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
     let checker = Arc::new(MemChecker::new(CheckerMode::Fail));
     let bus = memory_bus(checker.clone());
     let error = bus
-        .read(0x3000, MemAccessSize::U32, 2)
+        .read(0x3000, MemAccessSize::U32, 2, SecurityWorld::Root)
         .expect_err("fail mode must reject");
     assert!(
         matches!(error, OmniError::CheckerViolation(_)),

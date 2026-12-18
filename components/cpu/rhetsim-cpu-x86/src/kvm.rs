@@ -37,6 +37,7 @@ use rhetsim_kit::mem::{GuestMem, MemAccessSize};
 use rhetsim_kit::pio::{PioBus, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
@@ -1155,7 +1156,7 @@ impl KvmCpu {
         }
         let bus = self.bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
         let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
-        let value = bus.read(addr, size, MMIO_INITIATOR)?;
+        let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
         data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
         Ok(())
     }
@@ -1171,7 +1172,13 @@ impl KvmCpu {
         let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
         let mut bytes = [0u8; 8];
         bytes[..data.len()].copy_from_slice(data);
-        bus.write(addr, size, u64::from_le_bytes(bytes), MMIO_INITIATOR)
+        bus.write(
+            addr,
+            size,
+            u64::from_le_bytes(bytes),
+            MMIO_INITIATOR,
+            SecurityWorld::Normal,
+        )
     }
 
     /// Whether the guest halted.

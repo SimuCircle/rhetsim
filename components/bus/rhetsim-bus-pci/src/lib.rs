@@ -404,6 +404,7 @@ impl MemTarget for PcieRootComplex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rhetsim_kit::security::SecurityWorld;
 
     fn make_ep(bdf: Bdf, vendor: u16, device: u16, bar_base: u64) -> PcieEndpoint {
         let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("vram", 0x1000, 0));
@@ -535,9 +536,17 @@ mod tests {
         rc.map_bars(&mut bus).unwrap();
         let bus = Arc::new(bus);
 
-        bus.write(0xC000_0000, MemAccessSize::U32, 0xDEAD_BEEF, 0)
+        bus.write(
+            0xC000_0000,
+            MemAccessSize::U32,
+            0xDEAD_BEEF,
+            0,
+            SecurityWorld::Root,
+        )
+        .unwrap();
+        let val = bus
+            .read(0xC000_0000, MemAccessSize::U32, 0, SecurityWorld::Root)
             .unwrap();
-        let val = bus.read(0xC000_0000, MemAccessSize::U32, 0).unwrap();
         assert_eq!(val, 0xDEAD_BEEF);
         assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 0xDEAD_BEEF);
     }

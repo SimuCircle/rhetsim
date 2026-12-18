@@ -22,6 +22,7 @@ use rhetsim_kit::host::BootLimit;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
@@ -62,6 +63,7 @@ pub struct K230Vse {
     state: Mutex<VseState>,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: AtomicU32,
+    world: RwLock<SecurityWorld>,
     irq: Mutex<Option<IrqLine>>,
     dwe: Mutex<Option<IrqLine>>,
     irq_asserted: AtomicBool,
@@ -85,6 +87,7 @@ impl K230Vse {
             }),
             bus: RwLock::new(None),
             initiator: AtomicU32::new(4),
+            world: RwLock::new(SecurityWorld::Normal),
             irq: Mutex::new(None),
             dwe: Mutex::new(None),
             irq_asserted: AtomicBool::new(false),
@@ -110,6 +113,7 @@ impl K230Vse {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
+        *self.world.write_or_recover() = ctx.world;
         for (name, slot) in [("dwe", &self.dwe), ("irq", &self.irq)] {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
                 *slot.lock_or_recover() = Some(line);
@@ -212,7 +216,12 @@ impl K230Vse {
             }
             let data = pattern(channel, frames, plane_index, size as usize);
             if bus
-                .write_bytes(plane.address, &data, self.initiator.load(Ordering::Relaxed))
+                .write_bytes(
+                    plane.address,
+                    &data,
+                    self.initiator.load(Ordering::Relaxed),
+                    *self.world.read_or_recover(),
+                )
                 .is_err()
             {
                 tracing::warn!(
@@ -565,7 +574,11 @@ mod tests {
         assert!(sink.level.load(Ordering::Relaxed));
         let expected = pattern(1, 0, 0, 32);
         for (i, byte) in expected.iter().enumerate() {
-            assert_eq!(bus.read_bytes(0x1000 + i as u64, 1, 0).unwrap()[0], *byte);
+            assert_eq!(
+                bus.read_bytes(0x1000 + i as u64, 1, 0, SecurityWorld::Normal)
+                    .unwrap()[0],
+                *byte
+            );
         }
         vse.write(MI_CLEAR, MemAccessSize::U32, 2).unwrap();
         assert_eq!(vse.read(MI_STATUS, MemAccessSize::U32).unwrap() & 2, 0);

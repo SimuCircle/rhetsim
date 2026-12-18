@@ -195,6 +195,8 @@ pub struct Platform {
     pub warnings: Vec<String>,
     /// Composite-owned domain run gates bound by the realizer.
     pub domain_run_gates: BTreeMap<DomainPath, Arc<dyn RunGate>>,
+    /// Domain -> security world derived from the security boundaries.
+    pub world_map: BTreeMap<DomainPath, SecurityWorld>,
 }
 
 impl Platform {

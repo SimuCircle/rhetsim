@@ -19,6 +19,7 @@ use rhetsim_kit::host::{BootLimit, StreamControl};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
@@ -82,6 +83,7 @@ pub struct K230Isp {
     mi_asserted: AtomicBool,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: AtomicU32,
+    world: RwLock<SecurityWorld>,
     frame_limit: AtomicU64,
     frames: AtomicU64,
     first_sum: AtomicU32,
@@ -107,6 +109,7 @@ impl K230Isp {
             mi_asserted: AtomicBool::new(false),
             bus: RwLock::new(None),
             initiator: AtomicU32::new(5),
+            world: RwLock::new(SecurityWorld::Normal),
             frame_limit: AtomicU64::new(0),
             frames: AtomicU64::new(0),
             first_sum: AtomicU32::new(0),
@@ -210,7 +213,12 @@ impl K230Isp {
             }
             let data = pattern(FRAME_CHANNEL, frames, plane_index, size as usize);
             if bus
-                .write_bytes(plane.address, &data, self.initiator.load(Ordering::Relaxed))
+                .write_bytes(
+                    plane.address,
+                    &data,
+                    self.initiator.load(Ordering::Relaxed),
+                    *self.world.read_or_recover(),
+                )
                 .is_err()
             {
                 continue;
@@ -270,6 +278,7 @@ impl K230Isp {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
+        *self.world.write_or_recover() = ctx.world;
         for (name, slot) in [("mi", &self.mi), ("fe", &self.fe), ("irq", &self.irq)] {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
                 *slot.lock_or_recover() = Some(line);
@@ -669,7 +678,11 @@ mod tests {
         assert_ne!(isp.first_checksum(), 0);
         let expected = pattern(FRAME_CHANNEL, 0, 1, 0x20);
         for (i, byte) in expected.iter().enumerate() {
-            assert_eq!(bus.read_bytes(0x1100 + i as u64, 1, 0).unwrap()[0], *byte);
+            assert_eq!(
+                bus.read_bytes(0x1100 + i as u64, 1, 0, SecurityWorld::Normal)
+                    .unwrap()[0],
+                *byte
+            );
         }
         isp.write(PATH_CLEAR, MemAccessSize::U32, 0x3F).unwrap();
         isp.write(CONTROL, MemAccessSize::U32, 0).unwrap();

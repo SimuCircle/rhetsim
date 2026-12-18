@@ -1,5 +1,6 @@
 use super::*;
 
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::BoundarySideId;
 use rhetsim_manifest::ExpandedManifest;
 
@@ -329,8 +330,13 @@ actions = ["on", "reset"]
         .cloned()
         .expect("sys-bus");
     assert_eq!(
-        bus.read(0x1000_0000 + 0x2C, rhetsim_core::mem::MemAccessSize::U32, 0)
-            .expect("read channel id"),
+        bus.read(
+            0x1000_0000 + 0x2C,
+            rhetsim_core::mem::MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("read channel id"),
         0x4348_4E4C
     );
     bus.write(
@@ -338,11 +344,17 @@ actions = ["on", "reset"]
         rhetsim_core::mem::MemAccessSize::U32,
         0x1234_5678,
         0,
+        SecurityWorld::Root,
     )
     .expect("write boundary data");
     assert_eq!(
-        bus.read(0x1000_0000, rhetsim_core::mem::MemAccessSize::U32, 0)
-            .expect("read boundary data"),
+        bus.read(
+            0x1000_0000,
+            rhetsim_core::mem::MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("read boundary data"),
         0x1234_5678
     );
 }

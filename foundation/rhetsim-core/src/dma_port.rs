@@ -98,7 +98,10 @@ enum Backing {
     },
     Guest(Arc<dyn GuestMem>),
     Host(Arc<dyn HostMemory>),
-    Bus(Arc<MemBus>),
+    Bus {
+        bus: Arc<MemBus>,
+        world: SecurityWorld,
+    },
     Unavailable,
 }
 
@@ -127,7 +130,7 @@ impl PartialEq for DmaPortGuestMem {
             ) => Arc::ptr_eq(a, b) && pa == pb && wa == wb,
             (Backing::Guest(a), Backing::Guest(b)) => Arc::ptr_eq(a, b),
             (Backing::Host(a), Backing::Host(b)) => Arc::ptr_eq(a, b),
-            (Backing::Bus(a), Backing::Bus(b)) => Arc::ptr_eq(a, b),
+            (Backing::Bus { bus: a, .. }, Backing::Bus { bus: b, .. }) => Arc::ptr_eq(a, b),
             (Backing::Unavailable, Backing::Unavailable) => true,
             _ => false,
         }
@@ -173,10 +176,11 @@ impl DmaPortGuestMem {
         }
     }
 
-    /// Identity view over a domain memory bus (in-domain transport helper).
-    pub fn from_mem_bus(bus: Arc<MemBus>) -> Self {
+    /// Identity view over a domain memory bus (in-domain transport helper),
+    /// enforced as `world` by the bus.
+    pub fn from_mem_bus(bus: Arc<MemBus>, world: SecurityWorld) -> Self {
         Self {
-            backing: Backing::Bus(bus),
+            backing: Backing::Bus { bus, world },
         }
     }
 
@@ -194,7 +198,7 @@ impl DmaPortGuestMem {
             Backing::Port { port, .. } => port,
             Backing::Guest(_) => "direct",
             Backing::Host(_) => "host",
-            Backing::Bus(_) => "bus",
+            Backing::Bus { .. } => "bus",
             Backing::Unavailable => "none",
         }
     }
@@ -203,6 +207,7 @@ impl DmaPortGuestMem {
     pub fn world(&self) -> SecurityWorld {
         match &self.backing {
             Backing::Port { world, .. } => *world,
+            Backing::Bus { world, .. } => *world,
             _ => SecurityWorld::Normal,
         }
     }
@@ -256,7 +261,7 @@ impl GuestMem for DmaPortGuestMem {
                 memory.read_bytes(addr - base, &mut out)?;
                 Ok(out)
             }
-            Backing::Bus(bus) => bus.read_bytes(addr, len, 0),
+            Backing::Bus { bus, world } => bus.read_bytes(addr, len, 0, *world),
             Backing::Unavailable => Err(OmniError::AddressNotMapped(addr)),
         }
     }
@@ -283,7 +288,7 @@ impl GuestMem for DmaPortGuestMem {
                 }
                 memory.write_bytes(addr - base, data)
             }
-            Backing::Bus(bus) => bus.write_bytes(addr, data, 0),
+            Backing::Bus { bus, world } => bus.write_bytes(addr, data, 0, *world),
             Backing::Unavailable => Err(OmniError::AddressNotMapped(addr)),
         }
     }

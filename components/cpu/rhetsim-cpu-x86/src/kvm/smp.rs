@@ -1,6 +1,7 @@
 //! SMP vCPU threads and shared run state.
 
 use super::*;
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 
 /// State shared by the per-vCPU threads of an SMP VM.
@@ -50,7 +51,7 @@ fn smp_mmio_read(
     }
     let bus = bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
     let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
-    let value = bus.read(addr, size, MMIO_INITIATOR)?;
+    let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
     data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
     Ok(())
 }
@@ -71,7 +72,13 @@ fn smp_mmio_write(
     let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
     let mut bytes = [0u8; 8];
     bytes[..data.len()].copy_from_slice(data);
-    bus.write(addr, size, u64::from_le_bytes(bytes), MMIO_INITIATOR)
+    bus.write(
+        addr,
+        size,
+        u64::from_le_bytes(bytes),
+        MMIO_INITIATOR,
+        SecurityWorld::Normal,
+    )
 }
 
 fn smp_poll_rx(shared: &SmpShared) -> OmniResult<()> {

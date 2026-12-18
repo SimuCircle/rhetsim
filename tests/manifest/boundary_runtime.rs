@@ -4,6 +4,7 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemAccessSize;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass};
 use rhetsim_manifest::{
@@ -243,25 +244,42 @@ fn channel_window_routes_shared_state() {
     let root = bus(&platform, "root", "sys-bus");
     let child = bus(&platform, "dpu0", "dpu-bus");
 
-    root.write(ROOT_WINDOW, MemAccessSize::U32, 0x1234_5678, 0)
-        .expect("root data write");
+    root.write(
+        ROOT_WINDOW,
+        MemAccessSize::U32,
+        0x1234_5678,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("root data write");
     assert_eq!(
         child
-            .read(CHILD_WINDOW, MemAccessSize::U32, 0)
+            .read(CHILD_WINDOW, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("child data read"),
         0x1234_5678
     );
     child
-        .write(CHILD_WINDOW + 4, MemAccessSize::U32, 0xfeed, 0)
+        .write(
+            CHILD_WINDOW + 4,
+            MemAccessSize::U32,
+            0xfeed,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("child data write");
     assert_eq!(
-        root.read(ROOT_WINDOW + 4, MemAccessSize::U32, 0)
+        root.read(ROOT_WINDOW + 4, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("root data read"),
         0xfeed
     );
     assert_eq!(
-        root.read(ROOT_WINDOW + 0x2C, MemAccessSize::U32, 0)
-            .expect("channel id"),
+        root.read(
+            ROOT_WINDOW + 0x2C,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("channel id"),
         0x4348_4E4C
     );
 }
@@ -272,27 +290,55 @@ fn doorbell_raises_and_ack_lowers() {
     let root = bus(&platform, "root", "sys-bus");
     let child = bus(&platform, "dpu0", "dpu-bus");
 
-    root.write(ROOT_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
-        .expect("root doorbell");
+    root.write(
+        ROOT_WINDOW + 0x24,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("root doorbell");
     assert_eq!(*child_sink.raised.lock().expect("raised"), vec![2]);
     assert_eq!(
         child
-            .read(CHILD_WINDOW + 0x20, MemAccessSize::U32, 0)
+            .read(
+                CHILD_WINDOW + 0x20,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root
+            )
             .expect("child status"),
         1
     );
     child
-        .write(CHILD_WINDOW + 0x28, MemAccessSize::U32, 1, 0)
+        .write(
+            CHILD_WINDOW + 0x28,
+            MemAccessSize::U32,
+            1,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("child ack");
     assert_eq!(*child_sink.lowered.lock().expect("lowered"), vec![2]);
     assert_eq!(
         child
-            .read(CHILD_WINDOW + 0x20, MemAccessSize::U32, 0)
+            .read(
+                CHILD_WINDOW + 0x20,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root
+            )
             .expect("child status"),
         0
     );
-    root.write(ROOT_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
-        .expect("root doorbell again");
+    root.write(
+        ROOT_WINDOW + 0x24,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("root doorbell again");
     assert_eq!(*child_sink.raised.lock().expect("raised"), vec![2, 2]);
 }
 
@@ -303,11 +349,23 @@ fn bidirectional_irq_routes() {
     let child = bus(&platform, "dpu0", "dpu-bus");
 
     child
-        .write(CHILD_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
+        .write(
+            CHILD_WINDOW + 0x24,
+            MemAccessSize::U32,
+            1,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("child doorbell");
     assert_eq!(*root_sink.raised.lock().expect("raised"), vec![1]);
-    root.write(ROOT_WINDOW + 0x28, MemAccessSize::U32, 1, 0)
-        .expect("root ack");
+    root.write(
+        ROOT_WINDOW + 0x28,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("root ack");
     assert_eq!(*root_sink.lowered.lock().expect("lowered"), vec![1]);
 }
 
@@ -316,23 +374,40 @@ fn reset_boundary_clears_state_and_lines() {
     let (mut platform, _, _, _, child_sink) = realize();
     {
         let root = bus(&platform, "root", "sys-bus");
-        root.write(ROOT_WINDOW, MemAccessSize::U32, 0xdead_beef, 0)
-            .expect("data");
-        root.write(ROOT_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
-            .expect("doorbell");
+        root.write(
+            ROOT_WINDOW,
+            MemAccessSize::U32,
+            0xdead_beef,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("data");
+        root.write(
+            ROOT_WINDOW + 0x24,
+            MemAccessSize::U32,
+            1,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("doorbell");
     }
     platform.reset_boundaries().expect("reset boundaries");
     let child = bus(&platform, "dpu0", "dpu-bus");
     assert_eq!(child_sink.lowered.lock().expect("lowered").as_slice(), &[2]);
     assert_eq!(
         child
-            .read(CHILD_WINDOW, MemAccessSize::U32, 0)
+            .read(CHILD_WINDOW, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("data"),
         0
     );
     assert_eq!(
         child
-            .read(CHILD_WINDOW + 0x20, MemAccessSize::U32, 0)
+            .read(
+                CHILD_WINDOW + 0x20,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root
+            )
             .expect("status"),
         0
     );
@@ -344,10 +419,22 @@ fn reset_with_pending_irqs_on_both_sides_clears_state() {
     {
         let root = bus(&platform, "root", "sys-bus");
         let child = bus(&platform, "dpu0", "dpu-bus");
-        root.write(ROOT_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
-            .expect("root doorbell");
+        root.write(
+            ROOT_WINDOW + 0x24,
+            MemAccessSize::U32,
+            1,
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("root doorbell");
         child
-            .write(CHILD_WINDOW + 0x24, MemAccessSize::U32, 1, 0)
+            .write(
+                CHILD_WINDOW + 0x24,
+                MemAccessSize::U32,
+                1,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("child doorbell");
     }
     assert_eq!(*root_sink.raised.lock().expect("raised"), vec![1]);
@@ -359,9 +446,13 @@ fn reset_with_pending_irqs_on_both_sides_clears_state() {
     let root = bus(&platform, "root", "sys-bus");
     let child = bus(&platform, "dpu0", "dpu-bus");
     for (bus, window) in [(root, ROOT_WINDOW), (child, CHILD_WINDOW)] {
-        assert_eq!(bus.read(window, MemAccessSize::U32, 0).expect("data"), 0);
         assert_eq!(
-            bus.read(window + 0x20, MemAccessSize::U32, 0)
+            bus.read(window, MemAccessSize::U32, 0, SecurityWorld::Root)
+                .expect("data"),
+            0
+        );
+        assert_eq!(
+            bus.read(window + 0x20, MemAccessSize::U32, 0, SecurityWorld::Root)
                 .expect("status"),
             0
         );
@@ -373,7 +464,7 @@ fn root_bus_cannot_reach_child_view() {
     let (platform, _, _, _, _) = realize();
     let root = bus(&platform, "root", "sys-bus");
     let error = root
-        .read(CHILD_WINDOW, MemAccessSize::U32, 0)
+        .read(CHILD_WINDOW, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect_err("root must not map the child window");
     assert!(matches!(error, OmniError::AddressNotMapped(_)), "{error}");
 }
@@ -402,11 +493,17 @@ fn child_domain_boot_path_retains_boundaries_and_root_views() {
     assert!(child.units.get(&UnitId::new("dpu0.mbox0")).is_some());
     let child_bus = child.buses.mem_buses.get("dpu-bus").expect("child bus");
     child_bus
-        .write(CHILD_WINDOW, MemAccessSize::U32, 0x55aa, 0)
+        .write(
+            CHILD_WINDOW,
+            MemAccessSize::U32,
+            0x55aa,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("child window write");
     assert_eq!(
         child_bus
-            .read(CHILD_WINDOW, MemAccessSize::U32, 0)
+            .read(CHILD_WINDOW, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("child window read"),
         0x55aa
     );

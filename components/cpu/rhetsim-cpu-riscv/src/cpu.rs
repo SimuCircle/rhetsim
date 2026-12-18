@@ -19,6 +19,7 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
@@ -151,6 +152,16 @@ pub enum RiscvIrqLine {
 }
 
 const IRQ_LINE_COUNT: usize = 6;
+
+/// Security world derived from the current privilege (SEC-DEC-A:
+/// M -> Secure, S/U -> Normal).
+fn access_world(priv_mode: u8) -> SecurityWorld {
+    if priv_mode == csr::PRV_M {
+        SecurityWorld::Secure
+    } else {
+        SecurityWorld::Normal
+    }
+}
 
 fn priv_name(mode: u8) -> &'static str {
     match mode {
@@ -362,7 +373,13 @@ impl RiscvCpu {
             MemBackend::Bus { bus } => {
                 let addr = self.mem_base + offset;
                 for (i, &byte) in data.iter().enumerate() {
-                    let _ = bus.write(addr + i as u64, MemAccessSize::U8, byte as u64, 0);
+                    let _ = bus.write(
+                        addr + i as u64,
+                        MemAccessSize::U8,
+                        byte as u64,
+                        0,
+                        access_world(self.priv_mode),
+                    );
                 }
             }
         }
@@ -724,7 +741,12 @@ impl RiscvCpu {
                     8 => MemAccessSize::U64,
                     _ => MemAccessSize::U8,
                 };
-                match bus.read(addr, access_size, self.initiator) {
+                match bus.read(
+                    addr,
+                    access_size,
+                    self.initiator,
+                    access_world(self.priv_mode),
+                ) {
                     Ok(value) => value,
                     Err(_) => {
                         tracing::trace!(
@@ -768,7 +790,16 @@ impl RiscvCpu {
                     8 => MemAccessSize::U64,
                     _ => MemAccessSize::U8,
                 };
-                if bus.write(addr, access_size, val, self.initiator).is_err() {
+                if bus
+                    .write(
+                        addr,
+                        access_size,
+                        val,
+                        self.initiator,
+                        access_world(self.priv_mode),
+                    )
+                    .is_err()
+                {
                     tracing::trace!(
                         target: trace_cat::MMIO,
                         addr = format_args!("0x{addr:X}"),
@@ -786,14 +817,23 @@ impl RiscvCpu {
     fn phys_atomic_load(&self, addr: u64, size: MemAccessSize) -> u64 {
         match &self.backend {
             MemBackend::Flat { .. } => self.phys_read(addr, size as usize),
-            MemBackend::Bus { bus } => bus.atomic_load(addr, size, self.initiator).unwrap_or(0),
+            MemBackend::Bus { bus } => bus
+                .atomic_load(addr, size, self.initiator, access_world(self.priv_mode))
+                .unwrap_or(0),
         }
     }
 
     fn phys_atomic_rmw(&mut self, addr: u64, size: MemAccessSize, op: AtomicOp, src: u64) -> u64 {
         if let MemBackend::Bus { bus } = &self.backend {
             return bus
-                .atomic_rmw(addr, size, op, src, self.initiator)
+                .atomic_rmw(
+                    addr,
+                    size,
+                    op,
+                    src,
+                    self.initiator,
+                    access_world(self.priv_mode),
+                )
                 .unwrap_or(0);
         }
         let old = self.phys_read(addr, size as usize);
@@ -805,7 +845,14 @@ impl RiscvCpu {
     fn phys_atomic_cas(&mut self, addr: u64, size: MemAccessSize, expected: u64, new: u64) -> u64 {
         if let MemBackend::Bus { bus } = &self.backend {
             return bus
-                .atomic_cas(addr, size, expected, new, self.initiator)
+                .atomic_cas(
+                    addr,
+                    size,
+                    expected,
+                    new,
+                    self.initiator,
+                    access_world(self.priv_mode),
+                )
                 .unwrap_or(0);
         }
         let old = self.phys_read(addr, size as usize);

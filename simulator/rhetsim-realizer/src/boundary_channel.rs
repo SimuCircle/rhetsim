@@ -577,6 +577,7 @@ mod tests {
     use rhetsim_core::bus::irq_bus::IrqRouter;
     use rhetsim_core::irq::IrqSink;
     use rhetsim_core::registry::UnitRegistry;
+    use rhetsim_core::security::SecurityWorld;
     use rhetsim_kit::{DomainPath, CHANNEL_WINDOW_MIN, CHANNEL_WINDOW_SIZE};
 
     #[derive(Default)]
@@ -649,6 +650,7 @@ mod tests {
                 irq_router: &mut router,
                 registry: &registry,
                 shared_providers: &[],
+                world: SecurityWorld::Normal,
             };
             view.realize(&mut ctx).expect("realize view");
         }

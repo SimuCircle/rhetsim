@@ -22,6 +22,7 @@
 
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::OmniError;
+use rhetsim_kit::security::SecurityWorld;
 
 use rhetsim_kpu_model_api::isa::{self, Decoded};
 pub use rhetsim_kpu_model_api::vm::{
@@ -127,6 +128,7 @@ pub const L2_BANK_SIZE: usize = 4 << 20;
 pub struct Vm<'a> {
     bus: &'a MemBus,
     initiator: u32,
+    world: SecurityWorld,
     gpr: [u32; 32],
     shape: [u64; 8],
     ccr: [u32; 32],
@@ -151,11 +153,12 @@ pub struct Vm<'a> {
 }
 
 impl<'a> Vm<'a> {
-    /// Create a VM that accesses memory through `bus` as `initiator`.
-    pub fn new(bus: &'a MemBus, initiator: u32) -> Self {
+    /// Create a VM that accesses memory through `bus` as `initiator` in `world`.
+    pub fn new(bus: &'a MemBus, initiator: u32, world: SecurityWorld) -> Self {
         Self::with_l2_storage(
             bus,
             initiator,
+            world,
             (0..L2_BANKS).map(|_| vec![0u8; L2_BANK_SIZE]).collect(),
         )
     }
@@ -163,10 +166,16 @@ impl<'a> Vm<'a> {
     /// Create a VM over caller-owned L2 banks. The KPU's internal L2 is
     /// device state that persists across jobs, so the device moves its
     /// banks into each VM and takes them back after the run.
-    pub fn with_l2_storage(bus: &'a MemBus, initiator: u32, l2: Vec<Vec<u8>>) -> Self {
+    pub fn with_l2_storage(
+        bus: &'a MemBus,
+        initiator: u32,
+        world: SecurityWorld,
+        l2: Vec<Vec<u8>>,
+    ) -> Self {
         Self {
             bus,
             initiator,
+            world,
             gpr: [0; 32],
             shape: [0; 8],
             ccr: [0; 32],
@@ -1058,7 +1067,7 @@ impl<'a> Vm<'a> {
 
     fn read_mem_u64(&self, addr: u64, len: usize) -> Result<Vec<u8>, Fault> {
         self.bus
-            .read_bytes(addr, len, self.initiator)
+            .read_bytes(addr, len, self.initiator, self.world)
             .map_err(|error| Fault::Memory { pc: self.pc, error })
     }
 
@@ -1072,7 +1081,7 @@ impl<'a> Vm<'a> {
 
     fn read_mem(&self, addr: u32, len: usize) -> Result<Vec<u8>, Fault> {
         self.bus
-            .read_bytes(u64::from(addr), len, self.initiator)
+            .read_bytes(u64::from(addr), len, self.initiator, self.world)
             .map_err(|error| Fault::Memory { pc: self.pc, error })
     }
 
@@ -1083,7 +1092,7 @@ impl<'a> Vm<'a> {
 
     fn write_mem(&self, addr: u32, data: &[u8]) -> Result<(), Fault> {
         self.bus
-            .write_bytes(u64::from(addr), data, self.initiator)
+            .write_bytes(u64::from(addr), data, self.initiator, self.world)
             .map_err(|error| Fault::Memory { pc: self.pc, error })
     }
 
@@ -1882,13 +1891,13 @@ mod tests {
         let ram = Arc::new(TestRam::new(u64::from(BASE), RAM_SIZE));
         bus.map(ram, u64::from(BASE), MemAttrs::rw(), None)
             .expect("map test ram");
-        bus.write_bytes(u64::from(BASE), &program.bytes, 2)
+        bus.write_bytes(u64::from(BASE), &program.bytes, 2, SecurityWorld::Normal)
             .expect("program image");
         for (addr, bytes) in data {
-            bus.write_bytes(u64::from(*addr), bytes, 2)
+            bus.write_bytes(u64::from(*addr), bytes, 2, SecurityWorld::Normal)
                 .expect("test data");
         }
-        let mut vm = Vm::new(&bus, 2);
+        let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
         let result = vm.run(BASE, BASE + program.bytes.len() as u32 - 1, max_steps);
         check(&mut vm, &bus, result);
     }
@@ -1923,13 +1932,13 @@ mod tests {
         let ram = Arc::new(TestRam::new(u64::from(BASE), RAM_SIZE));
         bus.map(ram, u64::from(BASE), MemAttrs::rw(), None)
             .expect("map test ram");
-        bus.write_bytes(u64::from(BASE), &program.bytes, 2)
+        bus.write_bytes(u64::from(BASE), &program.bytes, 2, SecurityWorld::Normal)
             .expect("program image");
         for (addr, bytes) in data {
-            bus.write_bytes(u64::from(*addr), bytes, 2)
+            bus.write_bytes(u64::from(*addr), bytes, 2, SecurityWorld::Normal)
                 .expect("test data");
         }
-        let mut vm = Vm::new(&bus, 2);
+        let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
         for (addr, bytes) in l2 {
             vm.l2_write(*addr, bytes).expect("l2 image");
         }
@@ -2244,7 +2253,7 @@ mod tests {
     #[test]
     fn split_conv_uses_per_row_shifts_and_psum() {
         let bus = MemBus::new("vm-test");
-        let mut vm = Vm::new(&bus, 2);
+        let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
         // One input channel with a 3x3 i16 tile (low byte 5, high byte 2).
         let value: i16 = 5 | (2 << 8);
         let mut input = Vec::new();
@@ -2315,7 +2324,7 @@ mod tests {
     #[test]
     fn conv_and_pdp_pipeline_math() {
         let bus = MemBus::new("vm-test");
-        let mut vm = Vm::new(&bus, 2);
+        let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
         vm.l2_write(0x1000_0000, &[1, 2, 3, 4]).expect("input");
         vm.l2_write(0x2000_0000, &[2]).expect("weight");
         vm.l2_write(0x5000_0000, &[0]).expect("zero point");
@@ -2493,7 +2502,9 @@ mod tests {
         with_vm_data(&program, &data, 100, |vm, bus, result| {
             expect_end(&result);
             assert_eq!(vm.l2_read(0x1000_0000, 16).expect("l2"), payload.as_slice());
-            let out = bus.read_bytes(0x2100, 16, 2).expect("ddr");
+            let out = bus
+                .read_bytes(0x2100, 16, 2, SecurityWorld::Normal)
+                .expect("ddr");
             assert_eq!(out, payload);
         });
     }
@@ -2517,7 +2528,9 @@ mod tests {
                 vm.l2_read(0x1000_0000, expected.len()).expect("l2"),
                 expected.as_slice()
             );
-            let out = bus.read_bytes(0x2200, expected.len() * 2, 2).expect("ddr");
+            let out = bus
+                .read_bytes(0x2200, expected.len() * 2, 2, SecurityWorld::Normal)
+                .expect("ddr");
             for (i, value) in values.iter().enumerate() {
                 let got = f32::from_le_bytes([
                     out[i * 4],

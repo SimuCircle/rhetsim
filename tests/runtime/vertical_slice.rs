@@ -8,6 +8,7 @@
 use rhetsim_accel_gpgpu::{Gpgpu, GpgpuTiming};
 use rhetsim_core::backend::transaction::{Request, RequestOp, TransactionEngine};
 use rhetsim_core::mem::{MemAccessSize, MemTarget, MemoryTiming};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_mem_dram::{Dram, DramTransaction};
 use std::sync::Arc;
 
@@ -97,6 +98,7 @@ fn dram_timing_reports_latency_bandwidth_and_queueing() {
             size: MemAccessSize::U32,
             value: 0xCAFE_F00D,
             initiator: 0,
+            world: SecurityWorld::Normal,
         }))
         .expect("timed write");
     assert!(write.is_ok());
@@ -108,6 +110,7 @@ fn dram_timing_reports_latency_bandwidth_and_queueing() {
             addr: 0x1000,
             size: MemAccessSize::U32,
             initiator: 0,
+            world: SecurityWorld::Normal,
         }))
         .expect("timed read");
     assert_eq!(read.value, 0xCAFE_F00D);
@@ -120,6 +123,7 @@ fn dram_timing_reports_latency_bandwidth_and_queueing() {
                 size: MemAccessSize::U32,
                 value: 0,
                 initiator: 0,
+                world: SecurityWorld::Normal,
             }))
             .expect("queued write");
     }

@@ -13,6 +13,7 @@
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use std::sync::Arc;
 
 const SHARED_DRAM_BASE: u64 = 0;
@@ -99,6 +100,7 @@ fn hetero_arm_riscv_shared_dram() {
             MemAccessSize::U32,
             *insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -118,12 +120,29 @@ fn hetero_arm_riscv_shared_dram() {
     );
 
     // Verify data was written to shared DRAM
-    assert_eq!(bus.read(0, MemAccessSize::U64, 0).unwrap(), 10);
-    assert_eq!(bus.read(8, MemAccessSize::U64, 0).unwrap(), 20);
-    assert_eq!(bus.read(16, MemAccessSize::U64, 0).unwrap(), 30);
-    assert_eq!(bus.read(24, MemAccessSize::U64, 0).unwrap(), 40);
     assert_eq!(
-        bus.read(0x80, MemAccessSize::U64, 0).unwrap(),
+        bus.read(0, MemAccessSize::U64, 0, SecurityWorld::Root)
+            .unwrap(),
+        10
+    );
+    assert_eq!(
+        bus.read(8, MemAccessSize::U64, 0, SecurityWorld::Root)
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        bus.read(16, MemAccessSize::U64, 0, SecurityWorld::Root)
+            .unwrap(),
+        30
+    );
+    assert_eq!(
+        bus.read(24, MemAccessSize::U64, 0, SecurityWorld::Root)
+            .unwrap(),
+        40
+    );
+    assert_eq!(
+        bus.read(0x80, MemAccessSize::U64, 0, SecurityWorld::Root)
+            .unwrap(),
         1,
         "ready flag"
     );
@@ -137,6 +156,7 @@ fn hetero_arm_riscv_shared_dram() {
             MemAccessSize::U32,
             *insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -154,7 +174,9 @@ fn hetero_arm_riscv_shared_dram() {
     assert_eq!(rv.reg(5), 100, "RISC-V sum should be 100");
 
     // Result should be written to DRAM at offset 0x100
-    let result = bus.read(0x100, MemAccessSize::U64, 0).unwrap();
+    let result = bus
+        .read(0x100, MemAccessSize::U64, 0, SecurityWorld::Root)
+        .unwrap();
     assert_eq!(
         result, 100,
         "shared DRAM at 0x100 should contain the sum 100"
@@ -174,6 +196,7 @@ fn hetero_arm_riscv_shared_dram() {
             MemAccessSize::U32,
             *insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }

@@ -108,77 +108,95 @@ impl MemBus {
         kind: MemAccessKind,
         initiator_id: u32,
     ) -> OmniResult<()> {
-        if !self.checker_enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Some(checker) = self.checker() else {
-            return Ok(());
+        // The checker records violations; its Fail mode can still abort the
+        // access. Enforcement below is independent of the checker mode, so
+        // Off/Warn no longer let a violating access proceed.
+        let checker = if self.checker_enabled.load(Ordering::Acquire) {
+            self.checker()
+        } else {
+            None
         };
 
         let mapping = match self.find(addr, initiator_id) {
             Ok(mapping) => mapping,
             Err(_) => {
-                let violation = Violation {
-                    rule: "unmapped",
-                    addr,
-                    size,
-                    kind,
-                    initiator: initiator_id,
-                    detail: format!("no mapping covers {addr:#x}"),
-                };
-                checker.report(violation)?;
+                if let Some(checker) = &checker {
+                    checker.report(Violation {
+                        rule: "unmapped",
+                        addr,
+                        size,
+                        kind,
+                        initiator: initiator_id,
+                        detail: format!("no mapping covers {addr:#x}"),
+                    })?;
+                }
                 return Err(OmniError::AddressNotMapped(addr));
             }
         };
 
         let width = size as u64;
-        let misaligned = !addr.is_multiple_of(width);
-        if misaligned {
-            checker.report(Violation {
-                rule: "misaligned",
-                addr,
-                size,
-                kind,
-                initiator: initiator_id,
-                detail: format!("address {addr:#x} is not aligned to {width} bytes"),
-            })?;
+        if !addr.is_multiple_of(width) {
+            if let Some(checker) = &checker {
+                checker.report(Violation {
+                    rule: "misaligned",
+                    addr,
+                    size,
+                    kind,
+                    initiator: initiator_id,
+                    detail: format!("address {addr:#x} is not aligned to {width} bytes"),
+                })?;
+            }
+            // Alignment is the CPU layer's contract (it splits or faults);
+            // this is not an authorization rule, so it stays report-only.
             return Ok(());
         }
 
         let end = addr.saturating_sub(mapping.base).saturating_add(width);
         if end > mapping.size {
-            checker.report(Violation {
-                rule: "out_of_bounds",
-                addr,
-                size,
-                kind,
-                initiator: initiator_id,
-                detail: format!(
-                    "access ends at +{end:#x}, mapping size is {:#x}",
-                    mapping.size
-                ),
-            })?;
-            return Ok(());
+            if let Some(checker) = &checker {
+                checker.report(Violation {
+                    rule: "out_of_bounds",
+                    addr,
+                    size,
+                    kind,
+                    initiator: initiator_id,
+                    detail: format!(
+                        "access ends at +{end:#x}, mapping size is {:#x}",
+                        mapping.size
+                    ),
+                })?;
+            }
+            return Err(OmniError::AddressNotMapped(addr));
         }
 
         if kind == MemAccessKind::Write && !mapping.attrs.writable {
-            checker.report(Violation {
-                rule: "read_only",
-                addr,
-                size,
-                kind,
-                initiator: initiator_id,
-                detail: "write to a read-only mapping".to_string(),
-            })?;
+            if let Some(checker) = &checker {
+                checker.report(Violation {
+                    rule: "read_only",
+                    addr,
+                    size,
+                    kind,
+                    initiator: initiator_id,
+                    detail: "write to a read-only mapping".to_string(),
+                })?;
+            }
+            return Err(OmniError::PermissionDenied(format!(
+                "write to read-only mapping at {addr:#x}"
+            )));
         } else if kind == MemAccessKind::Read && !mapping.attrs.readable {
-            checker.report(Violation {
-                rule: "unreadable",
-                addr,
-                size,
-                kind,
-                initiator: initiator_id,
-                detail: "read from an unreadable mapping".to_string(),
-            })?;
+            if let Some(checker) = &checker {
+                checker.report(Violation {
+                    rule: "unreadable",
+                    addr,
+                    size,
+                    kind,
+                    initiator: initiator_id,
+                    detail: "read from an unreadable mapping".to_string(),
+                })?;
+            }
+            return Err(OmniError::PermissionDenied(format!(
+                "read from unreadable mapping at {addr:#x}"
+            )));
         }
 
         Ok(())
@@ -257,8 +275,15 @@ impl MemBus {
     }
 
     /// 以指定发起者身份读取地址
-    pub fn read(&self, addr: u64, size: MemAccessSize, initiator_id: u32) -> OmniResult<u64> {
+    pub fn read(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> OmniResult<u64> {
         self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
+        self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.read_from(addr - m.base, size, initiator_id)
     }
@@ -270,28 +295,45 @@ impl MemBus {
         size: MemAccessSize,
         val: u64,
         initiator_id: u32,
+        world: SecurityWorld,
     ) -> OmniResult<()> {
         self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
+        self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.write_from(addr - m.base, size, val, initiator_id)
     }
 
-    /// Read a byte range as `initiator_id`, splitting at mapping boundaries.
+    /// Read a byte range as `initiator_id` in `world`, splitting at mapping
+    /// boundaries and re-checking security per chunk.
     ///
     /// Device DMA uses this instead of one `read` per byte so targets can
-    /// serve the transfer through their bulk path.
-    pub fn read_bytes(&self, addr: u64, len: usize, initiator_id: u32) -> OmniResult<Vec<u8>> {
-        let mut data = vec![0u8; len];
+    /// serve the transfer through their bulk path. All chunks are validated
+    /// before any data is read, so a violating request allocates nothing.
+    pub fn read_bytes(
+        &self,
+        addr: u64,
+        len: usize,
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> OmniResult<Vec<u8>> {
+        let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < len {
             let cur = addr
                 .checked_add(done as u64)
                 .ok_or(OmniError::AddressNotMapped(addr))?;
             let mapping = self.find(cur, initiator_id)?;
+            self.check_access(cur, MemAccessSize::U8, MemAccessKind::Read, initiator_id)?;
+            self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| OmniError::AddressNotMapped(cur))?;
             let chunk = room.min(len - done);
-            self.check_access(cur, MemAccessSize::U8, MemAccessKind::Read, initiator_id)?;
+            chunks.push((mapping, cur, chunk));
+            done += chunk;
+        }
+        let mut data = vec![0u8; len];
+        let mut done = 0usize;
+        for (mapping, cur, chunk) in chunks {
             mapping
                 .target
                 .read_bulk(cur - mapping.base, &mut data[done..done + chunk])?;
@@ -300,18 +342,35 @@ impl MemBus {
         Ok(data)
     }
 
-    /// Write a byte range as `initiator_id`, splitting at mapping boundaries.
-    pub fn write_bytes(&self, addr: u64, data: &[u8], initiator_id: u32) -> OmniResult<()> {
+    /// Write a byte range as `initiator_id` in `world`, splitting at mapping
+    /// boundaries and re-checking security per chunk.
+    ///
+    /// All chunks are validated before any data is written, so a violating
+    /// request performs no partial write.
+    pub fn write_bytes(
+        &self,
+        addr: u64,
+        data: &[u8],
+        initiator_id: u32,
+        world: SecurityWorld,
+    ) -> OmniResult<()> {
+        let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < data.len() {
             let cur = addr
                 .checked_add(done as u64)
                 .ok_or(OmniError::AddressNotMapped(addr))?;
             let mapping = self.find(cur, initiator_id)?;
+            self.check_access(cur, MemAccessSize::U8, MemAccessKind::Write, initiator_id)?;
+            self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| OmniError::AddressNotMapped(cur))?;
             let chunk = room.min(data.len() - done);
-            self.check_access(cur, MemAccessSize::U8, MemAccessKind::Write, initiator_id)?;
+            chunks.push((mapping, cur, chunk));
+            done += chunk;
+        }
+        let mut done = 0usize;
+        for (mapping, cur, chunk) in chunks {
             mapping
                 .target
                 .write_bulk(cur - mapping.base, &data[done..done + chunk])?;
@@ -326,8 +385,10 @@ impl MemBus {
         addr: u64,
         size: MemAccessSize,
         initiator_id: u32,
+        world: SecurityWorld,
     ) -> OmniResult<u64> {
         self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
+        self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.atomic_load(addr - m.base, size)
     }
@@ -340,8 +401,10 @@ impl MemBus {
         op: AtomicOp,
         src: u64,
         initiator_id: u32,
+        world: SecurityWorld,
     ) -> OmniResult<u64> {
         self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
+        self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.atomic_rmw(addr - m.base, size, op, src)
     }
@@ -354,8 +417,10 @@ impl MemBus {
         expected: u64,
         new: u64,
         initiator_id: u32,
+        world: SecurityWorld,
     ) -> OmniResult<u64> {
         self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
+        self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.atomic_cas(addr - m.base, size, expected, new)
     }
@@ -450,6 +515,7 @@ impl MemBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checker::{CheckerMode, MemChecker};
     use crate::mem::access_mask;
 
     struct TestRam {
@@ -498,6 +564,136 @@ mod tests {
     }
 
     #[test]
+    fn world_checks_are_enforced_on_read_write() {
+        let mut bus = MemBus::new("secure");
+        bus.map(
+            Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+            0x1000,
+            MemAttrs {
+                security: MemSecurity::Secure,
+                ..MemAttrs::rw()
+            },
+            None,
+        )
+        .expect("map secure");
+        // Normal world is rejected on reads and writes.
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .is_err());
+        assert!(bus
+            .write(0x1000, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
+            .is_err());
+        // Secure and Root worlds may access.
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Secure)
+            .is_ok());
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Root)
+            .is_ok());
+        // Realm is not Secure: rejected.
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Realm)
+            .is_err());
+    }
+
+    #[test]
+    fn range_access_checks_world_per_chunk() {
+        let mut bus = MemBus::new("mixed");
+        bus.map(
+            Arc::new(TestRam::new(0x1000, 8)) as Arc<dyn MemTarget>,
+            0x1000,
+            MemAttrs::rw(),
+            None,
+        )
+        .expect("map nonsecure");
+        bus.map(
+            Arc::new(TestRam::new(0x1008, 8)) as Arc<dyn MemTarget>,
+            0x1008,
+            MemAttrs {
+                security: MemSecurity::Secure,
+                ..MemAttrs::rw()
+            },
+            None,
+        )
+        .expect("map secure");
+        // A range crossing into the Secure mapping fails for Normal and
+        // performs no partial write (nothing lands in either mapping).
+        assert!(bus
+            .write_bytes(0x1004, &[9u8; 12], 0, SecurityWorld::Normal)
+            .is_err());
+        assert_eq!(
+            bus.read_bytes(0x1004, 4, 0, SecurityWorld::Root)
+                .expect("read first mapping"),
+            vec![0u8; 4],
+            "no partial write before the rejected chunk"
+        );
+        assert!(bus
+            .read_bytes(0x1004, 12, 0, SecurityWorld::Normal)
+            .is_err());
+        // Root reads the whole range across both mappings.
+        assert!(bus.read_bytes(0x1004, 12, 0, SecurityWorld::Root).is_ok());
+    }
+
+    #[test]
+    fn hard_rules_reject_regardless_of_checker_mode() {
+        let mut bus = MemBus::new("hard");
+        bus.map(
+            Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+            0x1000,
+            MemAttrs::ro(),
+            None,
+        )
+        .expect("map ro");
+        for mode in [CheckerMode::Off, CheckerMode::Warn] {
+            let bus = {
+                let checker = Arc::new(MemChecker::new(mode));
+                bus.set_checker(checker);
+                &bus
+            };
+            // Read-only write stays rejected even though the checker records
+            // or ignores the violation instead of failing the access.
+            assert!(
+                bus.write(0x1000, MemAccessSize::U32, 1, 0, SecurityWorld::Root)
+                    .is_err(),
+                "{mode:?}: read-only write must be rejected"
+            );
+            // Out-of-bounds stays rejected too.
+            assert!(
+                bus.read(0x1000 + 0x100, MemAccessSize::U32, 0, SecurityWorld::Root)
+                    .is_err(),
+                "{mode:?}: out-of-bounds read must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn realm_mapping_needs_realm_or_root() {
+        let mut bus = MemBus::new("realm");
+        bus.map(
+            Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+            0x1000,
+            MemAttrs {
+                security: MemSecurity::Realm,
+                ..MemAttrs::rw()
+            },
+            None,
+        )
+        .expect("map realm");
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .is_err());
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Secure)
+            .is_err());
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Realm)
+            .is_ok());
+        assert!(bus
+            .read(0x1000, MemAccessSize::U32, 0, SecurityWorld::Root)
+            .is_ok());
+    }
+
+    #[test]
     fn test_map_unmap() {
         let bus = MemBus::new("test");
         assert!(bus.dump_mappings(None).is_empty());
@@ -521,10 +717,16 @@ mod tests {
         )
         .expect("map second");
         let payload = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        bus.write_bytes(0x1004, &payload, 0).expect("write range");
-        assert_eq!(bus.read_bytes(0x1004, 12, 0).expect("read range"), payload);
+        bus.write_bytes(0x1004, &payload, 0, SecurityWorld::Normal)
+            .expect("write range");
         assert_eq!(
-            bus.read(0x1008, MemAccessSize::U8, 0).expect("read byte"),
+            bus.read_bytes(0x1004, 12, 0, SecurityWorld::Normal)
+                .expect("read range"),
+            payload
+        );
+        assert_eq!(
+            bus.read(0x1008, MemAccessSize::U8, 0, SecurityWorld::Normal)
+                .expect("read byte"),
             5
         );
     }
@@ -532,8 +734,10 @@ mod tests {
     #[test]
     fn byte_range_unmapped_errors() {
         let bus = MemBus::new("test");
-        assert!(bus.read_bytes(0x2000, 4, 0).is_err());
-        assert!(bus.write_bytes(0x2000, &[0; 4], 0).is_err());
+        assert!(bus.read_bytes(0x2000, 4, 0, SecurityWorld::Normal).is_err());
+        assert!(bus
+            .write_bytes(0x2000, &[0; 4], 0, SecurityWorld::Normal)
+            .is_err());
     }
     #[test]
     fn dynamic_mappings_route_and_unmap() {
@@ -541,10 +745,16 @@ mod tests {
         let ram = std::sync::Arc::new(TestRam::new(0, 0x1000));
         bus.map_dynamic(ram.clone(), 0x2000, MemAttrs::rw(), None)
             .expect("dynamic map");
-        bus.write(0x2010, MemAccessSize::U32, 0x1234_5678, 0)
-            .expect("write dynamic");
+        bus.write(
+            0x2010,
+            MemAccessSize::U32,
+            0x1234_5678,
+            0,
+            SecurityWorld::Normal,
+        )
+        .expect("write dynamic");
         assert_eq!(
-            bus.read(0x2010, MemAccessSize::U32, 0)
+            bus.read(0x2010, MemAccessSize::U32, 0, SecurityWorld::Normal)
                 .expect("read dynamic"),
             0x1234_5678
         );
@@ -553,6 +763,8 @@ mod tests {
             .map_dynamic(ram.clone(), 0x2000, MemAttrs::rw(), None)
             .is_err());
         bus.unmap_dynamic(0x2000).expect("unmap dynamic");
-        assert!(bus.read(0x2010, MemAccessSize::U32, 0).is_err());
+        assert!(bus
+            .read(0x2010, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .is_err());
     }
 }

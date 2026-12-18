@@ -747,6 +747,7 @@ mod tests {
     use super::*;
     use rhetsim_kit::mem::MemAttrs;
     use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::security::SecurityWorld;
     use std::sync::atomic::AtomicU32;
 
     struct Ram {
@@ -1066,13 +1067,17 @@ mod tests {
         let ram = Arc::new(Ram::new(0x1_0000));
         bus.map(ram.clone(), 0, MemAttrs::rw(), None).unwrap();
         let bus = Arc::new(bus);
-        bus.write_bytes(0x1000, &[0xA5u8; 64], 3).unwrap();
+        bus.write_bytes(0x1000, &[0xA5u8; 64], 3, SecurityWorld::Root)
+            .unwrap();
         let before = ram.bytes(0x1000, 64);
         let (perf, _sink, _clock) = build(Some(bus.clone()));
         write_words(&perf, &valid_words());
         let deadline = perf.next_event_tick().expect("deadline");
         assert!(perf.poll(deadline));
         assert_eq!(ram.bytes(0x1000, 64), before);
-        assert_eq!(bus.read_bytes(0x1000, 64, 3).unwrap(), before);
+        assert_eq!(
+            bus.read_bytes(0x1000, 64, 3, SecurityWorld::Root).unwrap(),
+            before
+        );
     }
 }

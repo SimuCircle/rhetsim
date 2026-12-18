@@ -791,7 +791,7 @@ impl Unit for VirtioPciUnit {
         let mut device = VirtioPci::new(
             bdf,
             backend,
-            Arc::new(DmaPortGuestMem::from_mem_bus(bus)),
+            Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world)),
             Arc::new(NullMsiSender),
         );
         device.set_intx_line(line);

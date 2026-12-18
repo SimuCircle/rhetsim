@@ -25,6 +25,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
@@ -217,6 +218,7 @@ pub struct KpuPerf {
     base: u64,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: u32,
+    world: SecurityWorld,
     state: RwLock<PerfState>,
     irq_line: Option<IrqLine>,
     /// Platform time source.
@@ -305,6 +307,7 @@ impl KpuPerf {
             base,
             bus: RwLock::new(bus),
             initiator: 2,
+            world: SecurityWorld::Normal,
             state: RwLock::new(PerfState::default()),
             irq_line: None,
             clock,
@@ -461,14 +464,16 @@ impl KpuPerf {
             self.fail_job(state, "program snapshot too large");
             return;
         }
-        let program = match bus.read_bytes(u64::from(start), len as usize, self.initiator) {
-            Ok(program) => program,
-            Err(_) => {
-                self.fail_job(state, "program snapshot read failed");
-                return;
-            }
-        };
-        let table = match bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator) {
+        let program =
+            match bus.read_bytes(u64::from(start), len as usize, self.initiator, self.world) {
+                Ok(program) => program,
+                Err(_) => {
+                    self.fail_job(state, "program snapshot read failed");
+                    return;
+                }
+            };
+        let table = match bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
+        {
             Ok(table) => table,
             Err(_) => {
                 self.fail_job(state, "tensor table read failed");
@@ -572,6 +577,7 @@ impl Unit for KpuPerf {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
+        self.world = ctx.world;
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
                 self.irq_line = Some(line);
@@ -942,8 +948,10 @@ mod tests {
         bus.map(ddr.clone(), 0, MemAttrs::rw(), None).unwrap();
         bus.map(l2.clone(), L2_WINDOW_BASE, MemAttrs::rw(), None)
             .unwrap();
-        bus.write_bytes(0x100, program, 2).unwrap();
-        bus.write_bytes(L2_WINDOW_BASE, &table(), 2).unwrap();
+        bus.write_bytes(0x100, program, 2, SecurityWorld::Root)
+            .unwrap();
+        bus.write_bytes(L2_WINDOW_BASE, &table(), 2, SecurityWorld::Root)
+            .unwrap();
         let bus = Arc::new(bus);
         let sink = Arc::new(Sink {
             raises: AtomicU32::new(0),
@@ -968,8 +976,10 @@ mod tests {
         bus.map(ddr.clone(), 0, MemAttrs::rw(), None).unwrap();
         bus.map(l2.clone(), L2_WINDOW_BASE, MemAttrs::rw(), None)
             .unwrap();
-        bus.write_bytes(0x100, program, 2).unwrap();
-        bus.write_bytes(L2_WINDOW_BASE, &table(), 2).unwrap();
+        bus.write_bytes(0x100, program, 2, SecurityWorld::Root)
+            .unwrap();
+        bus.write_bytes(L2_WINDOW_BASE, &table(), 2, SecurityWorld::Root)
+            .unwrap();
         let bus = Arc::new(bus);
         let sink = Arc::new(Sink {
             raises: AtomicU32::new(0),
@@ -1152,7 +1162,11 @@ mod tests {
         assert_eq!(ddr.bytes(0x100, 64), ddr_before);
         assert_eq!(l2.bytes(0, 512), l2_before);
         // The bus contents are still what the guest wrote.
-        assert_eq!(bus.read_bytes(L2_WINDOW_BASE, 512, 2).unwrap(), l2_before);
+        assert_eq!(
+            bus.read_bytes(L2_WINDOW_BASE, 512, 2, SecurityWorld::Root)
+                .unwrap(),
+            l2_before
+        );
     }
 
     #[test]
@@ -1177,8 +1191,10 @@ mod tests {
         let l2 = Arc::new(Ram::new(0x1000));
         bus.map(ddr, 0, MemAttrs::rw(), None).unwrap();
         bus.map(l2, L2_WINDOW_BASE, MemAttrs::rw(), None).unwrap();
-        bus.write_bytes(0x100, &simple_program(), 2).unwrap();
-        bus.write_bytes(L2_WINDOW_BASE, &table(), 2).unwrap();
+        bus.write_bytes(0x100, &simple_program(), 2, SecurityWorld::Root)
+            .unwrap();
+        bus.write_bytes(L2_WINDOW_BASE, &table(), 2, SecurityWorld::Root)
+            .unwrap();
         let bus = Arc::new(bus);
         let sink = Arc::new(Sink {
             raises: AtomicU32::new(0),

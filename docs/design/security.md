@@ -65,6 +65,13 @@ per-arch 映射：
   （initiator id + world）；MemBus 按 mapping 的 `security` 检查。
   CPU、DMA、设备 MMIO 走同一套检查；`DmaPort` 的显式检查保留，
   但 MemBus 检查为权威。
+- **范围访问逐块强制**：`read_bytes`/`write_bytes` 按 mapping 边界分块，
+  每一块单独检查 world，跨 mapping 进入 Secure/Realm 的后续字节同样被
+  拒；全部块校验通过前不读取/不写入任何数据。
+- **越权硬拒绝与 checker 模式无关**：只读写入、不可读读取、越界为规则
+  硬错（`PermissionDenied`/`AddressNotMapped`），Off/Warn 模式下 checker
+  仅记录、不放行；`misaligned` 保持 report-only（对齐拆分是 CPU 层契约，
+  非授权规则）。
 - 拒绝的两种表现：
   - **CPU 发起者**（hart）：映射为架构 fault（RISC-V access fault /
     ARM abort），guest 可处理；
@@ -72,7 +79,7 @@ per-arch 映射：
     `PermissionDenied`/`DmaStatus`），进 checker/evidence。
 - `SecurityBoundary` 的 view 检查保留，作为边界两侧的显式视图约束，
   但不再是唯一执行点；其规则必须与 MemBus 一致（Secure 需
-  Secure/Root；Realm 需 Realm/Root）。
+  Secure；Realm 需 Realm；Root 只存在于平台级、不跨边界）。
 - 现有 `DmaPort` 的显式检查保留，负责翻译后的目标和 typed status；
   MemBus 检查为权威。
 
@@ -211,7 +218,10 @@ validator：
 ### Component Kit
 
 - 外部插件仍是受信任 native 代码（CK-SEC1），不是安全沙箱；
-- 插件通过 host API 访问 MemBus 时使用绑定 initiator 的 world；
+- 插件通过 host API 访问 MemBus 时使用组件绑定 world（`HostEnv` 在
+  realize 时注入）；Normal-world 插件对 Secure/Realm mapping 的 DMA 被
+  MemBus 拒绝；组件级 initiator id 绑定为后续项（当前 host DMA 的
+  initiator 为 0）；
 - `ip install/load` 是 dev 动作，与 guest world 模型无关。
 
 ### Control plane

@@ -15,6 +15,7 @@ use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_mem_dram::Dram;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -81,8 +82,14 @@ fn platform_with_timing(timing: NpuTiming) -> (Arc<MemBus>, Npu, Arc<Sink>) {
 
 fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
     for (offset, byte) in data.iter().enumerate() {
-        bus.write(addr + offset as u64, MemAccessSize::U8, u64::from(*byte), 0)
-            .expect("write byte");
+        bus.write(
+            addr + offset as u64,
+            MemAccessSize::U8,
+            u64::from(*byte),
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("write byte");
     }
 }
 
@@ -116,7 +123,8 @@ fn configure(npu: &Npu, tail: u32) {
 }
 
 fn read_u32(bus: &MemBus, addr: u64) -> u32 {
-    bus.read(addr, MemAccessSize::U32, 0).expect("read u32") as u32
+    bus.read(addr, MemAccessSize::U32, 0, SecurityWorld::Root)
+        .expect("read u32") as u32
 }
 
 #[test]
@@ -262,7 +270,12 @@ fn bad_output_address_reports_bad_address() {
     let mut bytes = [0u8; DESC_SIZE as usize];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = bus
-            .read(QUEUE_BASE + index as u64, MemAccessSize::U8, 0)
+            .read(
+                QUEUE_BASE + index as u64,
+                MemAccessSize::U8,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("descriptor byte") as u8;
     }
     let descriptor = Descriptor::decode(&bytes).expect("descriptor");

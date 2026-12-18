@@ -1269,6 +1269,7 @@ mod tests {
             manifest_dir: std::path::Path::new("."),
             boot: None,
             mem_bus: None,
+            world: Default::default(),
             function_reset: None,
             clock: None,
             timeline: None,

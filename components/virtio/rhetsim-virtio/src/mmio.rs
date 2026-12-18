@@ -408,7 +408,9 @@ impl Unit for VirtioMmioUnit {
             self.base,
             self.size,
             backend,
-            Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus)),
+            Arc::new(
+                rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus, ctx.world),
+            ),
             line,
         );
         *self.mmio.write_or_recover() = Some(Arc::new(mmio));

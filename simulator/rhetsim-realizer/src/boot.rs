@@ -10,6 +10,7 @@ use rhetsim_core::boot::{BootAssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::boot_plan::{
     DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
@@ -84,8 +85,11 @@ pub fn load_boot_context(
 }
 
 /// Materialize one asset into a domain memory bus at its load address.
+///
+/// Asset loading is a platform action and runs as Root, so it can populate
+/// Secure/Realm mappings the guest itself could not touch.
 pub fn write_asset_to_bus(bus: &MemBus, asset: &LoadedBootAsset) -> OmniResult<()> {
-    bus.write_bytes(asset.addr, &asset.data, 0)
+    bus.write_bytes(asset.addr, &asset.data, 0, SecurityWorld::Root)
 }
 
 /// Patch the DTB `/chosen` node with the kernel command line and the initrd
@@ -259,7 +263,7 @@ mod tests {
         bus.map(
             ram,
             0x8000_0000,
-            rhetsim_core::mem::MemAttrs::default(),
+            rhetsim_core::mem::MemAttrs::rw(),
             Some(vec![0]),
         )
         .expect("map ram");
@@ -272,7 +276,9 @@ mod tests {
             data: vec![0x5A; 4],
         };
         write_asset_to_bus(&bus, &asset).expect("write asset");
-        let read_back = bus.read_bytes(0x8000_0100, 4, 0).expect("read back");
+        let read_back = bus
+            .read_bytes(0x8000_0100, 4, 0, SecurityWorld::Root)
+            .expect("read back");
         assert_eq!(read_back, vec![0x5A; 4]);
     }
 }

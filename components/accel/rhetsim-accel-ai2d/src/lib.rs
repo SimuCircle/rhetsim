@@ -29,6 +29,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Trace;
 use std::any::Any;
@@ -99,6 +100,7 @@ pub struct Ai2d {
     base: u64,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: u32,
+    world: SecurityWorld,
     state: RwLock<Ai2dState>,
     irq_line: Option<IrqLine>,
     trace: Trace,
@@ -121,6 +123,7 @@ impl Ai2d {
             base,
             bus: RwLock::new(bus),
             initiator: 3,
+            world: SecurityWorld::Normal,
             state: RwLock::new(Ai2dState::default()),
             irq_line: None,
             trace: Trace::new("rhetsim-accel-ai2d"),
@@ -199,6 +202,7 @@ impl Unit for Ai2d {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
+        self.world = ctx.world;
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
                 self.irq_line = Some(line);
@@ -378,7 +382,7 @@ impl MemTarget for Ai2d {
                     for (index, word) in words.iter_mut().enumerate() {
                         *word = state.read_u32(index as u64 * 4);
                     }
-                    match job::execute(&words, &bus, self.initiator) {
+                    match job::execute(&words, &bus, self.initiator, self.world) {
                         Ok(outcome) => {
                             state.jobs = state.jobs.saturating_add(1);
                             state.work.accumulate(&outcome.work);

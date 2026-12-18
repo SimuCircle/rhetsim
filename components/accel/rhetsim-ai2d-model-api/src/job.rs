@@ -27,6 +27,7 @@
 
 use crate::work::Ai2dWork;
 use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::security::SecurityWorld;
 
 /// Result of one successfully executed AI2D job.
 pub struct Outcome {
@@ -246,7 +247,12 @@ pub(crate) fn plan_tile(cfg: &Config) -> TilePlan {
 }
 
 /// Execute one AI2D tile from the register window words.
-pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcome, &'static str> {
+pub fn execute(
+    words: &[u32; 36],
+    bus: &MemBus,
+    initiator: u32,
+    world: SecurityWorld,
+) -> Result<Outcome, &'static str> {
     let cfg = decode(words)?;
     let plan = plan_tile(&cfg);
     let mut work = Ai2dWork {
@@ -269,6 +275,7 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
                     src_base + (y0 * cfg.src_w + plan.x_min) as u64,
                     plan.span,
                     initiator,
+                    world,
                 )
                 .map_err(|_| "source read")?;
             let row1 = bus
@@ -276,6 +283,7 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
                     src_base + (y1 * cfg.src_w + plan.x_min) as u64,
                     plan.span,
                     initiator,
+                    world,
                 )
                 .map_err(|_| "source read")?;
             work.dma_reads = work.dma_reads.saturating_add(2);
@@ -299,7 +307,7 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
             work.output_pixels = work.output_pixels.saturating_add(cfg.tile_w as u64);
             work.taps = work.taps.saturating_add(4 * cfg.tile_w as u64);
             let at = dst_base + ((plan.content_y + v) * cfg.dst_w + plan.content_x) as u64;
-            bus.write_bytes(at, &out, initiator)
+            bus.write_bytes(at, &out, initiator, world)
                 .map_err(|_| "destination write")?;
             work.dma_writes = work.dma_writes.saturating_add(1);
             work.dst_bytes = work.dst_bytes.saturating_add(cfg.tile_w as u64);
@@ -310,7 +318,7 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
             let row = vec![pad_val; cfg.tile_w];
             for y in 0..plan.top_rows {
                 let at = dst_base + (y * cfg.dst_w + plan.content_x) as u64;
-                bus.write_bytes(at, &row, initiator)
+                bus.write_bytes(at, &row, initiator, world)
                     .map_err(|_| "pad write")?;
                 work.pad_pixels = work.pad_pixels.saturating_add(cfg.tile_w as u64);
                 work.dst_bytes = work.dst_bytes.saturating_add(cfg.tile_w as u64);
@@ -322,7 +330,7 @@ pub fn execute(words: &[u32; 36], bus: &MemBus, initiator: u32) -> Result<Outcom
             for offset in 0..plan.bottom_rows {
                 let y = plan.content_y + cfg.tile_h + offset;
                 let at = dst_base + (y * cfg.dst_w + plan.content_x) as u64;
-                bus.write_bytes(at, &row, initiator)
+                bus.write_bytes(at, &row, initiator, world)
                     .map_err(|_| "pad write")?;
                 work.pad_pixels = work.pad_pixels.saturating_add(cfg.tile_w as u64);
                 work.dst_bytes = work.dst_bytes.saturating_add(cfg.tile_w as u64);
@@ -342,6 +350,7 @@ mod tests {
     use rhetsim_kit::bus::mem_bus::MemBus;
     use rhetsim_kit::error::OmniResult;
     use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
+    use rhetsim_kit::security::SecurityWorld;
     use std::sync::{Arc, RwLock};
 
     struct Ram {
@@ -418,9 +427,10 @@ mod tests {
     fn bilinear_tile_matches_float_reference() {
         let bus = bus();
         let data: Vec<u8> = (0..32).map(|i| (i * 11 + 3) as u8).collect();
-        bus.write_bytes(0x1000, &data, 2).expect("source");
+        bus.write_bytes(0x1000, &data, 2, SecurityWorld::Normal)
+            .expect("source");
         let w = config();
-        let outcome = execute(&w, &bus, 2).expect("job");
+        let outcome = execute(&w, &bus, 2, SecurityWorld::Normal).expect("job");
         assert!(!outcome.cmd_id);
         assert_eq!(outcome.work.jobs, 1);
         assert_eq!(outcome.work.output_pixels, 8);
@@ -429,7 +439,9 @@ mod tests {
         assert_eq!(outcome.work.dst_bytes, 8);
         assert_eq!(outcome.work.dma_reads, 8);
         assert_eq!(outcome.work.dma_writes, 4);
-        let out = bus.read_bytes(0x2000, 8, 2).expect("dest");
+        let out = bus
+            .read_bytes(0x2000, 8, 2, SecurityWorld::Normal)
+            .expect("dest");
         // Content pixel (0,0): src (0.5, 0.5) -> average of the 2x2
         // neighbourhood (3, 14, 47, 58) = 30.5, rounded up.
         assert_eq!(out[0], 31);
@@ -445,18 +457,19 @@ mod tests {
         let bus = bus();
         let mut w = config();
         w[18] = (w[18] & !(3 << 8)) | (3 << 8); // cv2_bilinear
-        assert!(execute(&w, &bus, 2).is_err());
+        assert!(execute(&w, &bus, 2, SecurityWorld::Normal).is_err());
     }
 
     #[test]
     fn measure_matches_execute_on_a_plain_tile() {
         let bus = bus();
         let data: Vec<u8> = (0..32).map(|i| (i * 7 + 1) as u8).collect();
-        bus.write_bytes(0x1000, &data, 2).expect("source");
+        bus.write_bytes(0x1000, &data, 2, SecurityWorld::Normal)
+            .expect("source");
         let w = config();
         let cfg = decode(&w).expect("config");
         let expected = crate::work::measure(&cfg);
-        let outcome = execute(&w, &bus, 2).expect("job");
+        let outcome = execute(&w, &bus, 2, SecurityWorld::Normal).expect("job");
         assert_eq!(outcome.work, expected);
     }
 
@@ -464,7 +477,8 @@ mod tests {
     fn measure_matches_execute_with_padding() {
         let bus = bus();
         let data: Vec<u8> = (0..64).map(|i| (i * 5 + 9) as u8).collect();
-        bus.write_bytes(0x1000, &data, 2).expect("source");
+        bus.write_bytes(0x1000, &data, 2, SecurityWorld::Normal)
+            .expect("source");
         let mut w = [0u32; 36];
         w[0] = 0x1000;
         w[1] = 0x1020;
@@ -485,7 +499,7 @@ mod tests {
         w[35] = 0x8000_0000 | (1 << 16);
         let cfg = decode(&w).expect("config");
         let expected = crate::work::measure(&cfg);
-        let outcome = execute(&w, &bus, 2).expect("job");
+        let outcome = execute(&w, &bus, 2, SecurityWorld::Normal).expect("job");
         assert_eq!(outcome.work, expected);
         assert_eq!(outcome.work.pad_pixels, 8);
     }

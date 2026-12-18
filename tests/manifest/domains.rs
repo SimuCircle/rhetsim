@@ -5,6 +5,7 @@ use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
@@ -303,10 +304,10 @@ size = 0x102
 
     // 0x1000..0x1102 is mapped; a 4-byte read at 0x1100 ends past the
     // target's declared size.
-    bus.read(0x10fc, MemAccessSize::U32, 0)
+    bus.read(0x10fc, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect("in-bounds read");
     let error = bus
-        .read(0x1100, MemAccessSize::U32, 0)
+        .read(0x1100, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect_err("out-of-bounds read");
     assert!(error.to_string().contains("out_of_bounds"), "{error}");
     let violations = checker.violations();

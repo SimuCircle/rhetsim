@@ -19,7 +19,7 @@ use rhetsim_core::security::MemSecurity;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::{
     Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
-    BoundarySideId, BoundaryState, DomainPowerState,
+    BoundarySideId, BoundaryState, DomainPath, DomainPowerState,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -451,11 +451,16 @@ impl SecurityBoundary {
     }
 
     /// Whether `side` may access memory with the `required` attribute.
+    ///
+    /// Mirrors the MemBus world rule: NonSecure memory is open to every
+    /// side, Secure memory needs the Secure side, Realm memory needs the
+    /// Realm side. (Root exists only at the platform level and never
+    /// crosses a boundary, so it has no counterpart here.)
     pub fn check(&self, side: BoundarySideId, required: MemSecurity) -> OmniResult<()> {
         let world = self.worlds[side.index()];
         let allowed = match required {
             MemSecurity::NonSecure => true,
-            MemSecurity::Secure => world != MemSecurity::NonSecure,
+            MemSecurity::Secure => world == MemSecurity::Secure,
             MemSecurity::Realm => world == MemSecurity::Realm,
         };
         if allowed {
@@ -507,6 +512,18 @@ impl Boundary for SecurityBoundary {
 
     fn security_world(&self, side: BoundarySideId) -> OmniResult<MemSecurity> {
         Ok(self.worlds[side.index()])
+    }
+}
+
+impl SecurityBoundary {
+    /// Domain that hosts `side`, for world derivation during realization.
+    pub fn side_domain(&self, side: BoundarySideId) -> &DomainPath {
+        &self.sides[side.index()].domain
+    }
+
+    /// Declared world of `side`.
+    pub fn side_world(&self, side: BoundarySideId) -> MemSecurity {
+        self.worlds[side.index()]
     }
 }
 

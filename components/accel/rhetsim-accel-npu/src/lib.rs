@@ -233,6 +233,7 @@ pub struct Npu {
     base: u64,
     dma: RwLock<Option<NpuDma>>,
     dma_port: Option<String>,
+    world: SecurityWorld,
     state: RwLock<NpuState>,
     irq: IrqOutput,
     clock: Clock,
@@ -270,7 +271,10 @@ impl Npu {
         Self {
             id: UnitId::new(id),
             base,
-            dma: RwLock::new(bus.map(|bus| NpuDma::Local(DmaClient::new(bus, 0)))),
+            dma: RwLock::new(
+                bus.map(|bus| NpuDma::Local(DmaClient::new(bus, 0, SecurityWorld::Normal))),
+            ),
+            world: SecurityWorld::Normal,
             dma_port: None,
             state: RwLock::new(NpuState::default()),
             irq: IrqOutput::default(),
@@ -302,7 +306,7 @@ impl Npu {
 
     /// Attach the DMA bus after the unit has been mapped (boot path).
     pub fn set_bus(&self, bus: Arc<MemBus>) {
-        *self.dma.write_or_recover() = Some(NpuDma::Local(DmaClient::new(bus, 0)));
+        *self.dma.write_or_recover() = Some(NpuDma::Local(DmaClient::new(bus, 0, self.world)));
     }
 
     /// Attach the completion interrupt line.
@@ -666,6 +670,7 @@ impl Unit for Npu {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        self.world = ctx.world;
         if self.dma.read_or_recover().is_none() {
             let port_client = self
                 .dma_port

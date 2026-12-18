@@ -14,6 +14,7 @@ use rhetsim_accel_kpu::vm::Vm;
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::rhetsim_core::sync::RwLockExt;
 use std::env;
 use std::fs;
@@ -216,7 +217,8 @@ fn main() -> ExitCode {
     let ram = std::sync::Arc::new(ImageRam::new(ram_size));
     bus.map(ram, 0, MemAttrs::rw(), None)
         .expect("map image ram");
-    bus.write_bytes(0, &bytes, 2).expect("image");
+    bus.write_bytes(0, &bytes, 2, SecurityWorld::Root)
+        .expect("image");
     if disasm {
         let mut offset = start as usize;
         let limit = end as usize + 1;
@@ -253,7 +255,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let mut vm = Vm::new(&bus, 2);
+    let mut vm = Vm::new(&bus, 2, SecurityWorld::Root);
     if let Some((addr, path)) = l2_image {
         match fs::read(&path) {
             Ok(bytes) => vm.l2_write(addr, &bytes).expect("load L2 image"),
@@ -285,7 +287,7 @@ fn main() -> ExitCode {
         }
     }
     if let Some((addr, len, path)) = ddr_dump {
-        match bus.read_bytes(u64::from(addr), len, 2) {
+        match bus.read_bytes(u64::from(addr), len, 2, SecurityWorld::Root) {
             Ok(data) => {
                 fs::write(&path, data).expect("write DDR dump");
                 println!("DDR {addr:#010x}+{len} -> {path}");

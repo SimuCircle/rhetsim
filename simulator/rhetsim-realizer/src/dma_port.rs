@@ -173,7 +173,7 @@ impl DmaPort {
         if let Err(status) = self.check_security(&target, pa, request.world) {
             return (self.fault_status(request, status, pa), Vec::new());
         }
-        match target.read(pa, len, self.stream()) {
+        match target.read(pa, len, self.stream(), request.world) {
             Ok(data) => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -207,7 +207,7 @@ impl DmaPort {
         if let Err(status) = self.check_security(&target, pa, request.world) {
             return self.fault_status(request, status, pa);
         }
-        match target.write(pa, data, self.stream()) {
+        match target.write(pa, data, self.stream(), request.world) {
             Ok(()) => {
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -290,9 +290,9 @@ impl DmaPort {
 }
 
 impl DmaTarget {
-    fn read(&self, pa: u64, len: usize, stream: u32) -> OmniResult<Vec<u8>> {
+    fn read(&self, pa: u64, len: usize, stream: u32, world: SecurityWorld) -> OmniResult<Vec<u8>> {
         match self {
-            Self::MemBus(bus) => bus.read_bytes(pa, len, stream),
+            Self::MemBus(bus) => bus.read_bytes(pa, len, stream, world),
             Self::HostMemory(memory) => {
                 let base = memory.base();
                 let size = memory.size();
@@ -309,9 +309,9 @@ impl DmaTarget {
         }
     }
 
-    fn write(&self, pa: u64, data: &[u8], stream: u32) -> OmniResult<()> {
+    fn write(&self, pa: u64, data: &[u8], stream: u32, world: SecurityWorld) -> OmniResult<()> {
         match self {
-            Self::MemBus(bus) => bus.write_bytes(pa, data, stream),
+            Self::MemBus(bus) => bus.write_bytes(pa, data, stream, world),
             Self::HostMemory(memory) => {
                 let base = memory.base();
                 let size = memory.size();

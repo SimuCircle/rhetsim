@@ -10,6 +10,7 @@ use rhetsim_accel_gpgpu::cmd_proc;
 use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::Unit;
 use rhetsim_cpu_riscv::RiscvCpu;
 use rhetsim_io_uart::Uart;
@@ -193,14 +194,24 @@ fn cpu_offloads_vector_add_to_gpgpu() {
     let expected: [u32; 4] = [11, 22, 33, 44];
     for (i, &exp) in expected.iter().enumerate() {
         let val = bus
-            .read(result_base + (i as u64) * 4, MemAccessSize::U32, 0)
+            .read(
+                result_base + (i as u64) * 4,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("read result");
         assert_eq!(val as u32, exp, "result mismatch at index {i}");
     }
 
     // Verify GPU status is DONE
     let status = bus
-        .read(GPU_CTRL_BASE + 0x04, MemAccessSize::U32, 0)
+        .read(
+            GPU_CTRL_BASE + 0x04,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
         .unwrap();
     assert_eq!(status as u32, cmd_proc::STATUS_DONE);
 }
@@ -271,6 +282,7 @@ fn cpu_and_gpgpu_on_same_scheduler() {
                 GPU_VRAM_BASE + 0x2000 + (i as u64) * 4,
                 MemAccessSize::U32,
                 0,
+                SecurityWorld::Root,
             )
             .unwrap();
         assert_eq!(val as u32, exp, "result mismatch at index {i}");

@@ -266,7 +266,8 @@ fn translated_and_identity_ports_reach_root_memory() {
         .expect("root domain");
     let bus = root.buses.mem_buses.get("sys").expect("root memory bus");
     assert_eq!(
-        bus.read_bytes(0x8000_0000, 4, 7).expect("root read"),
+        bus.read_bytes(0x8000_0000, 4, 7, SecurityWorld::Normal)
+            .expect("root read"),
         vec![1, 2, 3, 4]
     );
 
@@ -284,7 +285,8 @@ fn translated_and_identity_ports_reach_root_memory() {
     assert_eq!(completion.status, DmaStatus::Ok);
     assert_eq!(completion.pa, 0x8000_0100);
     assert_eq!(
-        bus.read_bytes(0x8000_0100, 4, 9).expect("identity read"),
+        bus.read_bytes(0x8000_0100, 4, 9, SecurityWorld::Normal)
+            .expect("identity read"),
         vec![9, 9, 9, 9]
     );
 }

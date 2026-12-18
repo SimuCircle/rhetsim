@@ -18,6 +18,7 @@ use rhetsim_accel_npu::{
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_mem_dram::Dram;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -151,8 +152,14 @@ fn new_npu(level: &Level) -> (Arc<MemBus>, Npu) {
 
 fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
     for (offset, byte) in data.iter().enumerate() {
-        bus.write(addr + offset as u64, MemAccessSize::U8, u64::from(*byte), 0)
-            .expect("write byte");
+        bus.write(
+            addr + offset as u64,
+            MemAccessSize::U8,
+            u64::from(*byte),
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("write byte");
     }
 }
 
@@ -228,7 +235,12 @@ fn run_gemm(level: &Level, case: &Case, m: u32, n: u32, k: u32) -> Row {
     let mut checksum = 0u64;
     for (index, expected) in golden.iter().enumerate() {
         let actual = bus
-            .read(OUTPUT_BASE + index as u64 * 4, MemAccessSize::U32, 0)
+            .read(
+                OUTPUT_BASE + index as u64 * 4,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("read C") as u32;
         assert_eq!(actual, *expected, "{} C[{index}]", case.name);
         checksum = checksum.wrapping_add(u64::from(actual));
@@ -267,7 +279,12 @@ fn run_softmax(level: &Level, case: &Case, n: u32) -> Row {
     for (index, value) in exps.iter().enumerate() {
         let expected = value / sum;
         let bits = bus
-            .read(OUTPUT_BASE + index as u64 * 4, MemAccessSize::U32, 0)
+            .read(
+                OUTPUT_BASE + index as u64 * 4,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("read softmax") as u32;
         let actual = f32::from_bits(bits);
         assert!(

@@ -91,6 +91,10 @@ pub struct RealizeCtx<'a> {
     /// Executable-unit index inside the domain (0-based); machine cores use
     /// it as the guest hart id. `None` for non-executable units.
     pub hart_id: Option<u32>,
+    /// Security world of the unit, derived from the domain's boundary
+    /// declaration (defaults to Normal). CPU units additionally derive the
+    /// effective world from their runtime privilege state.
+    pub world: crate::security::SecurityWorld,
 }
 
 impl<'a> RealizeCtx<'a> {
@@ -105,6 +109,7 @@ impl<'a> RealizeCtx<'a> {
             hart_id: self.hart_id,
             registry: self.registry,
             shared_providers: self.shared_providers,
+            world: self.world,
         }
     }
 

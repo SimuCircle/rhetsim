@@ -5,6 +5,7 @@ use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_cpu_mock::MockCpu;
 use rhetsim_intc_clint::Clint;
@@ -203,7 +204,7 @@ size = 0x100
     assert_eq!(platform.unit_reg().executable_units().len(), 1);
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
     let lsr = bus
-        .read(0x1000_0005, MemAccessSize::U8, 0)
+        .read(0x1000_0005, MemAccessSize::U8, 0, SecurityWorld::Root)
         .expect("uart LSR");
     assert_eq!(lsr & 0x60, 0x60);
 
@@ -293,7 +294,7 @@ irq = 10
 
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
     let pending = bus
-        .read(0x0c00_1000, MemAccessSize::U32, 0)
+        .read(0x0c00_1000, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect("plic pending");
     assert_eq!(pending & (1 << 10), 1 << 10);
 
@@ -335,7 +336,9 @@ size = 0x100000
 
     assert_eq!(platform.unit_reg().executable_units().len(), 1);
     let bus = platform.buses().mem_buses.get("fb-bus").expect("fb-bus");
-    assert!(bus.read(0, MemAccessSize::U32, 0).is_ok());
+    assert!(bus
+        .read(0, MemAccessSize::U32, 0, SecurityWorld::Root)
+        .is_ok());
 
     reset(&platform);
     let stats = run(&platform, 5_000_000);

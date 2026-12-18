@@ -528,6 +528,7 @@ mod tests {
             manifest_dir: Path::new("."),
             boot: None,
             mem_bus: None,
+            world: Default::default(),
             function_reset: None,
             clock: Some(Clock::manual()),
             timeline: None,

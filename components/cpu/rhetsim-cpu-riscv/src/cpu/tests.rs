@@ -207,6 +207,7 @@ fn test_x0_always_zero() {
 #[test]
 fn test_bus_backed_read_write() {
     use rhetsim_kit::mem::MemAttrs;
+    use rhetsim_kit::security::SecurityWorld;
 
     let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram0", 64 * 1024, 0));
     let mut bus = MemBus::new("sys-bus");
@@ -229,7 +230,9 @@ fn test_bus_backed_read_write() {
     assert_eq!(cpu.reg(1), 99);
     assert_eq!(cpu.reg(3), 99);
     assert!(cpu.is_halted());
-    let val = bus.read(0x100, MemAccessSize::U32, 0).unwrap();
+    let val = bus
+        .read(0x100, MemAccessSize::U32, 0, SecurityWorld::Root)
+        .unwrap();
     assert_eq!(val, 99);
 }
 

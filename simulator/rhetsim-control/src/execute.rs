@@ -98,6 +98,7 @@ impl BuiltPlatform {
         let BuiltPlatform {
             hotplug,
             hotplug_host,
+            platform,
             ..
         } = self;
         let Some(controller) = hotplug.as_mut() else {
@@ -113,6 +114,11 @@ impl BuiltPlatform {
                 host: host_guard
                     .as_deref_mut()
                     .map(|guard| guard as &mut dyn std::any::Any),
+                world_map: platform
+                    .world_map
+                    .iter()
+                    .map(|(path, world)| (path.as_str().to_string(), *world))
+                    .collect(),
             };
             controller.step(&mut env)
         };
@@ -536,6 +542,7 @@ fn build_hotplug(
     let slot_buses = Arc::new(slot_buses);
     let catalog = Arc::clone(catalog);
     let manifest_dir = manifest_dir.to_path_buf();
+    let world_map = platform.world_map.clone();
     let factory: SlotChildFactory = Box::new(move |slot, template_ref| {
         let template = template_configs
             .get(&template_ref.id)
@@ -570,6 +577,7 @@ fn build_hotplug(
             manifest_dir: &manifest_dir,
             boot: None,
             mem_bus: slot_buses.get(&slot.id).cloned(),
+            world: world_map.get(&domain).copied().unwrap_or_default(),
             function_reset: None,
             clock: Some(Clock::manual()),
             timeline: None,
@@ -589,6 +597,11 @@ fn build_hotplug(
         host: host_guard
             .as_deref_mut()
             .map(|guard| guard as &mut dyn std::any::Any),
+        world_map: platform
+            .world_map
+            .iter()
+            .map(|(path, world)| (path.as_str().to_string(), *world))
+            .collect(),
     };
     controller.initialize(&mut env)?;
     drop(host_guard);

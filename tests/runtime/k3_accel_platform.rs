@@ -7,6 +7,7 @@ use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
@@ -254,20 +255,38 @@ irq = 191
 
     // KPU completion raises source 189.
     let kpu_base = 0x8040_0000;
-    bus.write(kpu_base + 0x100, MemAccessSize::U32, 0, 0)
-        .expect("start pc");
-    bus.write(kpu_base + 0x104, MemAccessSize::U32, 4, 0)
-        .expect("end pc");
+    bus.write(
+        kpu_base + 0x100,
+        MemAccessSize::U32,
+        0,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("start pc");
+    bus.write(
+        kpu_base + 0x104,
+        MemAccessSize::U32,
+        4,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("end pc");
     bus.write(
         kpu_base + REG_CTRL,
         MemAccessSize::U64,
         0x0000_0009_0000_0009,
         0,
+        SecurityWorld::Root,
     )
     .expect("enable");
     assert_eq!(sink_core.raises.load(Ordering::SeqCst), 1);
     let status = bus
-        .read(kpu_base + REG_STATUS, MemAccessSize::U64, 0)
+        .read(
+            kpu_base + REG_STATUS,
+            MemAccessSize::U64,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("status");
     assert_ne!(status & STATUS_INTR, 0);
 
@@ -278,13 +297,14 @@ irq = 191
         MemAccessSize::U32,
         0x8000_0000,
         0,
+        SecurityWorld::Root,
     )
     .expect("ai2d trigger");
     assert_eq!(sink_core.raises.load(Ordering::SeqCst), 2);
 
     // The SRAM target is mapped and byte-addressable through the same bus.
     let sram = bus
-        .read(0x8000_0000, MemAccessSize::U8, 0)
+        .read(0x8000_0000, MemAccessSize::U8, 0, SecurityWorld::Root)
         .expect("sram read");
     assert_eq!(sram, 0);
 }

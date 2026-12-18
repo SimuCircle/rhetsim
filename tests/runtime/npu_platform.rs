@@ -10,6 +10,7 @@ use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
@@ -52,8 +53,14 @@ fn npu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
 
 fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
     for (offset, byte) in data.iter().enumerate() {
-        bus.write(addr + offset as u64, MemAccessSize::U8, u64::from(*byte), 0)
-            .expect("write byte");
+        bus.write(
+            addr + offset as u64,
+            MemAccessSize::U8,
+            u64::from(*byte),
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("write byte");
     }
 }
 
@@ -137,35 +144,77 @@ base = 0x10001000
         MemAccessSize::U32,
         QUEUE_BASE,
         0,
+        SecurityWorld::Root,
     )
     .expect("queue base lo");
-    bus.write(NPU_BASE + REG_QUEUE_BASE_HI, MemAccessSize::U32, 0, 0)
-        .expect("queue base hi");
-    bus.write(NPU_BASE + REG_QUEUE_SIZE, MemAccessSize::U32, 16, 0)
-        .expect("queue size");
-    bus.write(NPU_BASE + REG_CONTROL, MemAccessSize::U32, 1, 0)
-        .expect("enable");
+    bus.write(
+        NPU_BASE + REG_QUEUE_BASE_HI,
+        MemAccessSize::U32,
+        0,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("queue base hi");
+    bus.write(
+        NPU_BASE + REG_QUEUE_SIZE,
+        MemAccessSize::U32,
+        16,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("queue size");
+    bus.write(
+        NPU_BASE + REG_CONTROL,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("enable");
     bus.write(
         NPU_BASE + REG_IRQ_ENABLE,
         MemAccessSize::U32,
         u64::from(IRQ_DONE),
         0,
+        SecurityWorld::Root,
     )
     .expect("irq enable");
-    bus.write(NPU_BASE + REG_QUEUE_TAIL, MemAccessSize::U32, 1, 0)
-        .expect("tail");
-    bus.write(NPU_BASE + REG_DOORBELL, MemAccessSize::U32, 1, 0)
-        .expect("doorbell");
+    bus.write(
+        NPU_BASE + REG_QUEUE_TAIL,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("tail");
+    bus.write(
+        NPU_BASE + REG_DOORBELL,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("doorbell");
 
     let head = bus
-        .read(NPU_BASE + REG_QUEUE_HEAD, MemAccessSize::U32, 0)
+        .read(
+            NPU_BASE + REG_QUEUE_HEAD,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("head");
     assert_eq!(head, 1);
 
     let expected = [19u32, 22, 43, 50];
     for (index, value) in expected.iter().enumerate() {
         let actual = bus
-            .read(OUTPUT_BASE + index as u64 * 4, MemAccessSize::U32, 0)
+            .read(
+                OUTPUT_BASE + index as u64 * 4,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("C");
         assert_eq!(actual as u32, *value, "C[{index}]");
     }

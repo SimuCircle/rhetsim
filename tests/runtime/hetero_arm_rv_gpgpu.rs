@@ -18,6 +18,7 @@ use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_cpu_arm::cpu::ArmCpu;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
 use std::sync::Arc;
@@ -140,6 +141,7 @@ fn three_way_arm_rv_gpgpu() {
             MemAccessSize::U32,
             *insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -153,6 +155,7 @@ fn three_way_arm_rv_gpgpu() {
             MemAccessSize::U32,
             *insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -188,7 +191,9 @@ fn three_way_arm_rv_gpgpu() {
     assert!(rv.is_halted(), "RISC-V should halt via ECALL");
 
     // ── Verify: sum = 11+22+33+44 = 110 at DRAM 0x100 ───────────
-    let sum = bus.read(0x100, MemAccessSize::U64, 0).unwrap();
+    let sum = bus
+        .read(0x100, MemAccessSize::U64, 0, SecurityWorld::Root)
+        .unwrap();
     assert_eq!(
         sum, 110,
         "Three-way heterogeneous result: 11+22+33+44 = 110"

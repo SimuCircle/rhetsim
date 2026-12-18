@@ -5,6 +5,7 @@ use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::transaction::{MemTransaction, Request, RequestOp, TransactionEngine};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::Unit;
 use rhetsim_io_dma::DmaEngine;
 use rhetsim_mem_dram::Dram;
@@ -33,12 +34,14 @@ fn memory_transactions_match_the_fast_path() {
             size: MemAccessSize::U32,
             value: 0x1234_5678,
             initiator: 0,
+            world: SecurityWorld::Normal,
         }))
         .expect("write completion");
     assert!(write.is_ok());
     assert_eq!(write.work_units, 4);
     assert_eq!(
-        bus.read(0x40, MemAccessSize::U32, 0).expect("fast read"),
+        bus.read(0x40, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("fast read"),
         0x1234_5678
     );
 
@@ -46,6 +49,7 @@ fn memory_transactions_match_the_fast_path() {
         addr: 0x40,
         size: MemAccessSize::U32,
         initiator: 0,
+        world: SecurityWorld::Normal,
     });
     let async_id = mem.submit_async(read).expect("async read");
     let async_read = mem.poll_completion().expect("read completion");
@@ -61,8 +65,14 @@ fn memory_transactions_match_the_fast_path() {
 #[test]
 fn dma_transactions_match_the_fast_path() {
     let bus = test_bus();
-    bus.write(0x40, MemAccessSize::U32, 0xA5A5_5A5A, 0)
-        .expect("seed source");
+    bus.write(
+        0x40,
+        MemAccessSize::U32,
+        0xA5A5_5A5A,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("seed source");
 
     let dma = DmaEngine::new("dma0", 0x1000_0000, Arc::clone(&bus));
     let engine = (&dma as &dyn Unit)
@@ -91,12 +101,12 @@ fn dma_transactions_match_the_fast_path() {
     assert_eq!(async_copy.work_units, sync.work_units);
 
     assert_eq!(
-        bus.read(0x80, MemAccessSize::U32, 0)
+        bus.read(0x80, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("fast dst 0x80"),
         0xA5A5_5A5A
     );
     assert_eq!(
-        bus.read(0xC0, MemAccessSize::U32, 0)
+        bus.read(0xC0, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("fast dst 0xC0"),
         0xA5A5_5A5A
     );

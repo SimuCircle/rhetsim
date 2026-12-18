@@ -7,6 +7,7 @@
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::MemAccessSize;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::RealizeCtx;
 use std::sync::Arc;
 
@@ -15,17 +16,24 @@ use std::sync::Arc;
 pub struct DmaClient {
     bus: Arc<MemBus>,
     initiator: u32,
+    world: SecurityWorld,
 }
 
 impl DmaClient {
-    /// Build a client for one initiator.
-    pub fn new(bus: Arc<MemBus>, initiator: u32) -> Self {
-        Self { bus, initiator }
+    /// Build a client for one initiator in one world.
+    pub fn new(bus: Arc<MemBus>, initiator: u32, world: SecurityWorld) -> Self {
+        Self {
+            bus,
+            initiator,
+            world,
+        }
     }
 
     /// Build a client from a realize context, when the unit has a bus.
     pub fn from_ctx(ctx: &RealizeCtx<'_>, initiator: u32) -> Option<Self> {
-        ctx.mem_bus.clone().map(|bus| Self::new(bus, initiator))
+        ctx.mem_bus
+            .clone()
+            .map(|bus| Self::new(bus, initiator, ctx.world))
     }
 
     /// Initiator id used for accesses.
@@ -33,27 +41,37 @@ impl DmaClient {
         self.initiator
     }
 
+    /// Security world enforced on accesses.
+    pub fn world(&self) -> SecurityWorld {
+        self.world
+    }
+
     /// Read `len` bytes.
     pub fn read_bytes(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-        self.bus.read_bytes(addr, len, self.initiator)
+        self.bus.read_bytes(addr, len, self.initiator, self.world)
     }
 
     /// Write `data` bytes.
     pub fn write_bytes(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
-        self.bus.write_bytes(addr, data, self.initiator)
+        self.bus.write_bytes(addr, data, self.initiator, self.world)
     }
 
     /// Read one little-endian u32.
     pub fn read_u32(&self, addr: u64) -> OmniResult<u32> {
         self.bus
-            .read(addr, MemAccessSize::U32, self.initiator)
+            .read(addr, MemAccessSize::U32, self.initiator, self.world)
             .map(|value| value as u32)
     }
 
     /// Write one little-endian u32.
     pub fn write_u32(&self, addr: u64, value: u32) -> OmniResult<()> {
-        self.bus
-            .write(addr, MemAccessSize::U32, u64::from(value), self.initiator)
+        self.bus.write(
+            addr,
+            MemAccessSize::U32,
+            u64::from(value),
+            self.initiator,
+            self.world,
+        )
     }
 }
 
@@ -104,13 +122,14 @@ mod tests {
         });
         bus.map(ram, 0x1000, MemAttrs::rw(), None).expect("map");
         let bus = Arc::new(bus);
-        let dma = DmaClient::new(Arc::clone(&bus), 5);
+        let dma = DmaClient::new(Arc::clone(&bus), 5, SecurityWorld::Normal);
         dma.write_bytes(0x1000, &[1, 2, 3, 4]).expect("write");
         assert_eq!(dma.read_bytes(0x1000, 4).expect("read"), vec![1, 2, 3, 4]);
         dma.write_u32(0x1004, 0x1234_5678).expect("u32");
         assert_eq!(dma.read_u32(0x1004).expect("u32 read"), 0x1234_5678);
         assert_eq!(
-            bus.read(0x1004, MemAccessSize::U32, 5).expect("bus read"),
+            bus.read(0x1004, MemAccessSize::U32, 5, SecurityWorld::Normal)
+                .expect("bus read"),
             0x1234_5678
         );
     }
@@ -128,6 +147,7 @@ mod tests {
             irq_router: &mut router,
             registry: &registry,
             shared_providers: &[],
+            world: SecurityWorld::Normal,
         };
         assert!(DmaClient::from_ctx(&ctx, 0).is_none());
     }

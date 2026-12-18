@@ -38,6 +38,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Trace;
 use std::any::Any;
@@ -153,6 +154,7 @@ pub struct Kpu {
     base: u64,
     bus: RwLock<Option<Arc<MemBus>>>,
     initiator: u32,
+    world: SecurityWorld,
     state: RwLock<KpuState>,
     irq_line: Option<IrqLine>,
     trace: Trace,
@@ -175,6 +177,7 @@ impl Kpu {
             base,
             bus: RwLock::new(bus),
             initiator: 2,
+            world: SecurityWorld::Normal,
             state: RwLock::new(KpuState::default()),
             irq_line: None,
             trace: Trace::new("rhetsim-accel-kpu"),
@@ -237,10 +240,11 @@ impl Kpu {
             .l2
             .take()
             .unwrap_or_else(|| (0..L2_BANKS).map(|_| vec![0u8; L2_BANK_SIZE]).collect());
-        let mut vm = Vm::with_l2_storage(&bus, self.initiator, l2);
+        let mut vm = Vm::with_l2_storage(&bus, self.initiator, self.world, l2);
         // Mirror the CPU-visible L2 window into internal bank 0 before the
         // program reads the tensor address table.
-        if let Ok(table) = bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator) {
+        if let Ok(table) = bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
+        {
             let _ = vm.l2_write(0, &table);
         }
         let timeout = u64::from(state.read_u32(REG_TIME_OUT));
@@ -381,6 +385,7 @@ impl Unit for Kpu {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
+        self.world = ctx.world;
         if self.irq_line.is_none() {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
                 self.irq_line = Some(line);

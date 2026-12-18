@@ -115,6 +115,7 @@ mod tests {
             manifest_dir: std::path::Path::new("."),
             boot: None,
             mem_bus: None,
+            world: Default::default(),
             function_reset: None,
             clock: None,
             timeline: None,
@@ -143,6 +144,7 @@ mod tests {
             irq_router: &mut irq,
             registry: &registry,
             shared_providers: &[],
+            world: Default::default(),
         };
         ready.realize(&mut ctx).expect("realize");
         assert_eq!(ready.quiesce(), QuiesceStatus::Ready);

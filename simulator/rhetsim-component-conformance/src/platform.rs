@@ -13,6 +13,7 @@ use rhetsim_kit::conformance::CanonicalEvent;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
@@ -514,7 +515,7 @@ impl TestPlatform {
             .mem_bases
             .get(id)
             .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
-        let value = bus.read(base + offset, size, 0)?;
+        let value = bus.read(base + offset, size, 0, SecurityWorld::Root)?;
         self.canonical.lock_or_recover().push(CanonicalEvent::mmio(
             id.as_str(),
             format!(
@@ -545,17 +546,17 @@ impl TestPlatform {
                 size as u64
             ),
         ));
-        bus.write(base + offset, size, value, 0)
+        bus.write(base + offset, size, value, 0, SecurityWorld::Root)
     }
 
     /// Read through the domain bus (DMA RAM addresses).
     pub fn bus_read(&self, addr: u64, size: MemAccessSize) -> OmniResult<u64> {
-        self.bus()?.read(addr, size, 0)
+        self.bus()?.read(addr, size, 0, SecurityWorld::Root)
     }
 
     /// Write through the domain bus (DMA RAM addresses).
     pub fn bus_write(&self, addr: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-        self.bus()?.write(addr, size, value, 0)
+        self.bus()?.write(addr, size, value, 0, SecurityWorld::Root)
     }
 
     /// IRQ recorder for a DUT source.

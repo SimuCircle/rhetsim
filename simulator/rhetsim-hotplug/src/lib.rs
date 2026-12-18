@@ -10,6 +10,7 @@
 
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{QuiesceStatus, RealizeCtx, SlotBinding, Unit, UnitPowerState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -259,6 +260,8 @@ pub struct SlotRealizeEnv<'a> {
     pub registry: &'a UnitRegistry,
     /// Type-erased container resource host (for PCIe, the root complex).
     pub host: Option<&'a mut dyn std::any::Any>,
+    /// Domain -> security world lookup for hotplugged units.
+    pub world_map: BTreeMap<String, SecurityWorld>,
 }
 
 fn slot_binding(spec: &SlotSpec) -> SlotBinding {
@@ -514,6 +517,12 @@ impl HotplugController {
                 irq_router: &mut *env.irq_router,
                 registry: env.registry,
                 shared_providers: &[],
+                world: spec
+                    .domain
+                    .as_deref()
+                    .and_then(|domain| env.world_map.get(domain))
+                    .copied()
+                    .unwrap_or_default(),
             };
             child
                 .realize(&mut ctx)
@@ -738,6 +747,13 @@ impl HotplugController {
                         irq_router: &mut *env.irq_router,
                         registry: env.registry,
                         shared_providers: &[],
+                        world: slot
+                            .spec
+                            .domain
+                            .as_deref()
+                            .and_then(|domain| env.world_map.get(domain))
+                            .copied()
+                            .unwrap_or_default(),
                     };
                     child.realize(&mut ctx)
                 };
@@ -1133,6 +1149,7 @@ mod tests {
             irq_router: &mut irq_router,
             registry: &registry,
             host: None,
+            world_map: BTreeMap::new(),
         };
         controller.step(&mut env)
     }
@@ -1267,6 +1284,7 @@ mod tests {
                 irq_router: &mut irq_router,
                 registry: &registry,
                 host: None,
+                world_map: BTreeMap::new(),
             };
             controller_raw.0.initialize(&mut env).expect("initialize");
         }
@@ -1470,6 +1488,7 @@ mod tests {
             irq_router: &mut irq_router,
             registry: &registry,
             host: Some(host),
+            world_map: BTreeMap::new(),
         };
         controller.step(&mut env)
     }

@@ -6,6 +6,7 @@
 
 use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole};
 use rhetsim_manifest::load_from_str;
@@ -122,51 +123,84 @@ irq = 32
 
     // GICD_TYPER reports the configured SPI range (64 SPIs -> ITLines 2).
     let typer = bus
-        .read(GIC_BASE + 0x0004, MemAccessSize::U32, 0)
+        .read(
+            GIC_BASE + 0x0004,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("GICD_TYPER");
     assert_eq!(typer, 2);
     assert_eq!(
-        bus.read(GIC_BASE, MemAccessSize::U32, 0)
+        bus.read(GIC_BASE, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("GICD_CTLR"),
         0
     );
 
     // Program distributor and SPI 32 entirely through the platform bus.
-    bus.write(GIC_BASE, MemAccessSize::U32, 1, 0)
+    bus.write(GIC_BASE, MemAccessSize::U32, 1, 0, SecurityWorld::Root)
         .expect("enable distributor");
-    bus.write(GIC_BASE + 0x0104, MemAccessSize::U32, 1, 0)
-        .expect("enable SPI 32");
-    bus.write(GIC_BASE + 0x0420, MemAccessSize::U8, 0x40, 0)
-        .expect("SPI 32 priority");
-    bus.write(GIC_BASE + 0x6000, MemAccessSize::U64, 0, 0)
-        .expect("route SPI 32 to CPU 0");
+    bus.write(
+        GIC_BASE + 0x0104,
+        MemAccessSize::U32,
+        1,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("enable SPI 32");
+    bus.write(
+        GIC_BASE + 0x0420,
+        MemAccessSize::U8,
+        0x40,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("SPI 32 priority");
+    bus.write(
+        GIC_BASE + 0x6000,
+        MemAccessSize::U64,
+        0,
+        0,
+        SecurityWorld::Root,
+    )
+    .expect("route SPI 32 to CPU 0");
 
     assert_eq!(
-        bus.read(GIC_BASE, MemAccessSize::U32, 0)
+        bus.read(GIC_BASE, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("GICD_CTLR"),
         1
     );
     assert_eq!(
-        bus.read(GIC_BASE + 0x0104, MemAccessSize::U32, 0)
-            .expect("GICD_ISENABLER1"),
+        bus.read(
+            GIC_BASE + 0x0104,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("GICD_ISENABLER1"),
         1
     );
     assert_eq!(
-        bus.read(GIC_BASE + 0x0420, MemAccessSize::U8, 0)
+        bus.read(GIC_BASE + 0x0420, MemAccessSize::U8, 0, SecurityWorld::Root)
             .expect("GICD_IPRIORITYR32"),
         0x40
     );
 
     // Redistributor frames for both CPUs are reachable through the bus.
     let cpu1_typer = bus
-        .read(GIC_BASE + 0x10000 + 0x20000 + 0x0014, MemAccessSize::U64, 0)
+        .read(
+            GIC_BASE + 0x10000 + 0x20000 + 0x0014,
+            MemAccessSize::U64,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("GICR_TYPER CPU1");
     assert_eq!(cpu1_typer, (1 << 4) | (1 << 8));
     let sgi_enable = GIC_BASE + 0x10000 + 0x10000 + 0x0100;
-    bus.write(sgi_enable, MemAccessSize::U32, 0x2, 0)
+    bus.write(sgi_enable, MemAccessSize::U32, 0x2, 0, SecurityWorld::Root)
         .expect("GICR_ISENABLER0 CPU0");
     assert_eq!(
-        bus.read(sgi_enable, MemAccessSize::U32, 0)
+        bus.read(sgi_enable, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("GICR_ISENABLER0 CPU0"),
         0x2
     );
@@ -178,14 +212,24 @@ irq = 32
         .expect("source IRQ line");
     line.raise().expect("raise SPI 32");
     assert_eq!(
-        bus.read(GIC_BASE + 0x0204, MemAccessSize::U32, 0)
-            .expect("GICD_ISPENDR1"),
+        bus.read(
+            GIC_BASE + 0x0204,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("GICD_ISPENDR1"),
         1 << (SPI - 32)
     );
     line.lower().expect("lower SPI 32");
     assert_eq!(
-        bus.read(GIC_BASE + 0x0204, MemAccessSize::U32, 0)
-            .expect("GICD_ISPENDR1"),
+        bus.read(
+            GIC_BASE + 0x0204,
+            MemAccessSize::U32,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("GICD_ISPENDR1"),
         0
     );
 }

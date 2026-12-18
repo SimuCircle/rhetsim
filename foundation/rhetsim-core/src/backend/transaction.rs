@@ -11,6 +11,7 @@ use crate::bus::mem_bus::MemBus;
 use crate::error::{OmniError, OmniResult};
 use crate::irq::IrqLine;
 use crate::mem::MemAccessSize;
+use crate::security::SecurityWorld;
 use crate::sync::MutexExt;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +31,8 @@ pub enum RequestOp {
         size: MemAccessSize,
         /// Initiator id used for `visible_to` filtering.
         initiator: u32,
+        /// Security world of the initiator, enforced by the bus.
+        world: SecurityWorld,
     },
     /// Write to a memory bus.
     MemWrite {
@@ -41,6 +44,8 @@ pub enum RequestOp {
         value: u64,
         /// Initiator id used for `visible_to` filtering.
         initiator: u32,
+        /// Security world of the initiator, enforced by the bus.
+        world: SecurityWorld,
     },
     /// Copy `len` bytes from `src` to `dst`.
     DmaCopy {
@@ -343,7 +348,8 @@ impl MemTransaction {
                 addr,
                 size,
                 initiator,
-            } => match self.bus.read(addr, size, initiator) {
+                world,
+            } => match self.bus.read(addr, size, initiator, world) {
                 Ok(value) => Ok(Completion::ok(id, request, 0, size as u64, value)),
                 Err(error) => Ok(Completion::error(id, request, transaction_error(&error))),
             },
@@ -352,7 +358,8 @@ impl MemTransaction {
                 size,
                 value,
                 initiator,
-            } => match self.bus.write(addr, size, value, initiator) {
+                world,
+            } => match self.bus.write(addr, size, value, initiator, world) {
                 Ok(()) => Ok(Completion::ok(id, request, 0, size as u64, 0)),
                 Err(error) => Ok(Completion::error(id, request, transaction_error(&error))),
             },
@@ -520,6 +527,7 @@ mod tests {
             size: MemAccessSize::U32,
             value: 0xDEAD_BEEF,
             initiator: 0,
+            world: SecurityWorld::Normal,
         })
         .at(10);
         let sync_write = engine.submit(write).expect("sync write");
@@ -531,6 +539,7 @@ mod tests {
             addr: 0x1000,
             size: MemAccessSize::U32,
             initiator: 0,
+            world: SecurityWorld::Normal,
         })
         .at(20);
         let async_id = engine.submit_async(read).expect("async read");
@@ -554,6 +563,7 @@ mod tests {
                 addr: 0,
                 size: MemAccessSize::U32,
                 initiator: 0,
+                world: SecurityWorld::Normal,
             }))
             .expect("completion");
         assert_eq!(

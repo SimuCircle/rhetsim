@@ -21,12 +21,13 @@ use rhetsim_core::bus::{
     reset_bus::ResetBus,
     sync_bus::SyncBus,
 };
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::irq::{HartIrqProvider, IrqLine};
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::service::{HostMemoryService, MemTargetService, SharedServices};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
@@ -147,6 +148,7 @@ impl Realizer {
         services: &SharedServices,
         shared_plan: &SharedPlan,
     ) -> OmniResult<Vec<DomainRuntime>> {
+        let world_map = domain_worlds(expanded)?;
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
             let boot = if plan.path.is_root() {
@@ -167,6 +169,7 @@ impl Realizer {
                 services,
                 shared_plan,
                 &domains,
+                &world_map,
             )?;
             domains.push(domain);
         }
@@ -185,6 +188,7 @@ impl Realizer {
         let plans = expanded.domain_plan()?;
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
+        let world_map = domain_worlds(&expanded)?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
         let mut warnings = scope_plan.warnings().to_vec();
@@ -232,6 +236,7 @@ impl Realizer {
             requested_fidelity,
             warnings,
             domain_run_gates,
+            world_map,
         })
     }
 
@@ -250,6 +255,7 @@ impl Realizer {
         services: &SharedServices,
         shared_plan: &SharedPlan,
         prior_domains: &[DomainRuntime],
+        world_map: &BTreeMap<DomainPath, SecurityWorld>,
     ) -> OmniResult<DomainRuntime> {
         let boundary_views = boundary_set.take_bindings(&plan.path);
         self.realize_domain_with_bindings(
@@ -266,6 +272,7 @@ impl Realizer {
             services,
             shared_plan,
             prior_domains,
+            world_map,
         )
     }
 
@@ -285,9 +292,11 @@ impl Realizer {
         services: &SharedServices,
         shared_plan: &SharedPlan,
         prior_domains: &[DomainRuntime],
+        world_map: &BTreeMap<DomainPath, SecurityWorld>,
     ) -> OmniResult<DomainRuntime> {
         let domain = plan.domain;
         let path = &plan.path;
+        let world = world_map.get(path).copied().unwrap_or_default();
         let shared_binding = shared_plan
             .provider(path)
             .map(|provider| SharedDevicesBinding {
@@ -396,6 +405,7 @@ impl Realizer {
                 manifest_dir,
                 boot: boot_ctx.as_ref(),
                 mem_bus: None,
+                world,
                 function_reset: None,
                 clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
@@ -450,6 +460,7 @@ impl Realizer {
                 manifest_dir,
                 boot: boot_ctx.as_ref(),
                 mem_bus: None,
+                world,
                 function_reset: Some(boundary_set.function_reset_registry()),
                 clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
@@ -619,6 +630,7 @@ impl Realizer {
                 manifest_dir,
                 boot: boot_ctx.as_ref(),
                 mem_bus,
+                world,
                 function_reset: Some(boundary_set.function_reset_registry()),
                 clock: component_clock.clone(),
                 timeline: self.timeline.clone(),
@@ -676,6 +688,7 @@ impl Realizer {
                     irq_router: &mut irq_router,
                     registry: &unit_reg,
                     shared_providers: &shared_providers,
+                    world,
                 };
                 guard.realize(&mut ctx)?;
             }
@@ -763,6 +776,7 @@ impl Realizer {
         let boot = plan.domain.boot.as_ref();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
+        let world_map = domain_worlds(&expanded)?;
         let domain = self.realize_domain_with_bindings(
             plan,
             boot,
@@ -777,6 +791,7 @@ impl Realizer {
             &services,
             &shared_plan,
             &[],
+            &world_map,
         )?;
         Ok(domain)
     }
@@ -819,6 +834,7 @@ impl Realizer {
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
         let plans = expanded.domain_plan()?;
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
+        let world_map = domain_worlds(&expanded)?;
         let mut boundary_set = BoundarySet::build(&expanded, &plans)?;
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();
@@ -873,6 +889,7 @@ impl Realizer {
                 &services,
                 &shared_plan,
                 &domains,
+                &world_map,
             )?;
             domains.push(domain);
         }
@@ -900,6 +917,7 @@ impl Realizer {
             requested_fidelity,
             warnings,
             domain_run_gates,
+            world_map,
         })
     }
 
@@ -962,6 +980,7 @@ impl Realizer {
         let boot = expanded.root_boot();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
+        let world_map = domain_worlds(&expanded)?;
         let domain = self.realize_domain_with_bindings(
             &root,
             boot,
@@ -976,6 +995,7 @@ impl Realizer {
             &services,
             &shared_plan,
             &[],
+            &world_map,
         )?;
         Ok(domain)
     }
@@ -1341,6 +1361,36 @@ fn wire_boundary_irqs(
         irq_router.register_line(&view.view_id, "irq", IrqLine::new(sink, irq));
     }
     Ok(())
+}
+
+/// Collect each domain's security world from the platform's security
+/// boundary declarations. A domain that appears on two sides with different
+/// worlds is an authoring error; domains without a declaration are Normal.
+fn domain_worlds(expanded: &ExpandedManifest) -> OmniResult<BTreeMap<DomainPath, SecurityWorld>> {
+    let mut map = BTreeMap::new();
+    for boundary in &expanded.boundaries {
+        let Some(security) = &boundary.security else {
+            continue;
+        };
+        for (index, side) in boundary.sides.iter().enumerate() {
+            let world = SecurityWorld::from(security.worlds[index]);
+            let path = DomainPath::new(side.domain.clone());
+            match map.entry(path.clone()) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(world);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    if *entry.get() != world {
+                        return Err(OmniError::InvalidConfig(format!(
+                            "domain '{}' appears on security boundary sides with conflicting worlds",
+                            path.as_str()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(map)
 }
 
 /// 找到某个 unit 的 MemBus：优先显式 initiator，其次目标映射，最后单总线回退。

@@ -5,6 +5,7 @@ use rhetsim_accel_npu::{
     Npu, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO, REG_QUEUE_SIZE,
     REG_QUEUE_TAIL, REG_STATUS, STATUS_IDLE,
 };
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::bus::irq_bus::IrqRouter;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::iommu::{DomainId, IommuPerms};
@@ -69,6 +70,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
         hart_id: None,
         dma_ports: Some(lookup),
         translation_domains: None,
+        world: SecurityWorld::Normal,
         irq_router: &mut irq_router,
         registry: &unit_registry,
         shared_providers: &[],
@@ -79,8 +81,14 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
 
 fn write_bytes(bus: &MemBus, addr: u64, data: &[u8]) {
     for (offset, byte) in data.iter().enumerate() {
-        bus.write(addr + offset as u64, MemAccessSize::U8, u64::from(*byte), 0)
-            .expect("write byte");
+        bus.write(
+            addr + offset as u64,
+            MemAccessSize::U8,
+            u64::from(*byte),
+            0,
+            SecurityWorld::Root,
+        )
+        .expect("write byte");
     }
 }
 
@@ -130,7 +138,12 @@ fn npu_dma_goes_through_the_translated_port() {
     let expected = [19u32, 22, 43, 50];
     for (index, value) in expected.iter().enumerate() {
         let raw = bus
-            .read(0x3000 + index as u64 * 4, MemAccessSize::U32, 0)
+            .read(
+                0x3000 + index as u64 * 4,
+                MemAccessSize::U32,
+                0,
+                SecurityWorld::Root,
+            )
             .expect("output word") as u32;
         assert_eq!(raw, *value, "C[{index}]");
     }

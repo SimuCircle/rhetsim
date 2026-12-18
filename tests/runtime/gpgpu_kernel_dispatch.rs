@@ -19,6 +19,7 @@ use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
 use std::sync::Arc;
 
@@ -221,6 +222,7 @@ fn cpu_dispatches_kernel_to_gpgpu() {
             MemAccessSize::U32,
             insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -293,6 +295,7 @@ fn cpu_dispatches_kernel_to_gpgpu() {
             MemAccessSize::U32,
             insn as u64,
             0,
+            SecurityWorld::Root,
         )
         .unwrap();
     }
@@ -302,6 +305,8 @@ fn cpu_dispatches_kernel_to_gpgpu() {
     assert!(rv2.is_halted(), "Reader should halt");
 
     // Verify: sum = 11+22+33+44+55+66+77+88 = 396
-    let sum = bus.read(0x200, MemAccessSize::U64, 0).unwrap();
+    let sum = bus
+        .read(0x200, MemAccessSize::U64, 0, SecurityWorld::Root)
+        .unwrap();
     assert_eq!(sum, 396, "Kernel result sum: 11+22+33+44+55+66+77+88 = 396");
 }

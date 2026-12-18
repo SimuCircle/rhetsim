@@ -11,6 +11,7 @@ use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Arc;
 
@@ -110,7 +111,13 @@ impl ArmCpu {
             MemBackend::Bus { bus } => {
                 let addr = self.mem_base + offset;
                 for (i, &byte) in data.iter().enumerate() {
-                    let _ = bus.write(addr + i as u64, MemAccessSize::U8, byte as u64, 0);
+                    let _ = bus.write(
+                        addr + i as u64,
+                        MemAccessSize::U8,
+                        byte as u64,
+                        0,
+                        SecurityWorld::Normal,
+                    );
                 }
             }
         }
@@ -218,7 +225,8 @@ impl ArmCpu {
                     8 => MemAccessSize::U64,
                     _ => MemAccessSize::U8,
                 };
-                bus.read(addr, access_size, 0).unwrap_or(0)
+                bus.read(addr, access_size, 0, SecurityWorld::Normal)
+                    .unwrap_or(0)
             }
         }
     }
@@ -242,7 +250,7 @@ impl ArmCpu {
                     8 => MemAccessSize::U64,
                     _ => MemAccessSize::U8,
                 };
-                let _ = bus.write(addr, access_size, val, 0);
+                let _ = bus.write(addr, access_size, val, 0, SecurityWorld::Normal);
             }
         }
     }

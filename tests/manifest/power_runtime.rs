@@ -3,6 +3,7 @@
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniError;
 use rhetsim_core::mem::MemAccessSize;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{RunGate, RunGatePhase, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionScopeState,
@@ -364,7 +365,13 @@ fn reset_resets_boundary_and_restarts_scope() {
     start_all_scopes(&mut platform);
     let scope = platform.scope_for_domain(&dpu()).expect("scope").id();
     bus(&platform, "root", "root-bus")
-        .write(ROOT_WINDOW, MemAccessSize::U32, 0xdead_beef, 0)
+        .write(
+            ROOT_WINDOW,
+            MemAccessSize::U32,
+            0xdead_beef,
+            0,
+            SecurityWorld::Root,
+        )
         .expect("write boundary data");
 
     platform
@@ -374,7 +381,7 @@ fn reset_resets_boundary_and_restarts_scope() {
     assert!(platform.scope(scope).expect("scope").is_running());
     assert_eq!(
         bus(&platform, "dpu0", "dpu-bus")
-            .read(0, MemAccessSize::U32, 0)
+            .read(0, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("read data"),
         0
     );

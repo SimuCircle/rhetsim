@@ -9,6 +9,7 @@ use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_core::security::SecurityWorld;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -145,9 +146,11 @@ fn kpu_bus(program: &[u8], l2_window: Option<&[u8]>) -> (Kpu, Arc<Sink>, Arc<Mem
         None,
     )
     .expect("map l2 window");
-    bus.write_bytes(0x100, program, 2).expect("program image");
+    bus.write_bytes(0x100, program, 2, SecurityWorld::Root)
+        .expect("program image");
     if let Some(table) = l2_window {
-        bus.write_bytes(0x8000_0000, table, 2).expect("l2 window");
+        bus.write_bytes(0x8000_0000, table, 2, SecurityWorld::Root)
+            .expect("l2 window");
     }
     let bus = Arc::new(bus);
     let (kpu, sink) = attach(Kpu::with_bus("kpu0", 0x8040_0000, Arc::clone(&bus)));

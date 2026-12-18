@@ -142,6 +142,7 @@ impl Checker for MemChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::SecurityWorld;
     use crate::bus::mem_bus::MemBus;
     use crate::mem::{MemAttrs, MemTarget};
     use std::sync::Arc;
@@ -198,22 +199,24 @@ mod tests {
         bus.set_checker(checker.clone());
 
         let error = bus
-            .read(0x1001, MemAccessSize::U32, 1)
+            .read(0x1001, MemAccessSize::U32, 1, SecurityWorld::Normal)
             .expect_err("misaligned read");
         assert!(error.to_string().contains("misaligned"), "{error}");
 
         let error = bus
-            .read(0x1100, MemAccessSize::U32, 1)
+            .read(0x1100, MemAccessSize::U32, 1, SecurityWorld::Normal)
             .expect_err("out-of-bounds read");
+        // In Fail mode the checker aborts first with the violation text;
+        // Warn/Off mode hard rejection is covered by the bus rule tests.
         assert!(error.to_string().contains("out_of_bounds"), "{error}");
 
         let error = bus
-            .write(0x2000, MemAccessSize::U32, 0, 1)
+            .write(0x2000, MemAccessSize::U32, 0, 1, SecurityWorld::Normal)
             .expect_err("read-only write");
         assert!(error.to_string().contains("read_only"), "{error}");
 
         let error = bus
-            .read(0x3000, MemAccessSize::U32, 1)
+            .read(0x3000, MemAccessSize::U32, 1, SecurityWorld::Normal)
             .expect_err("unmapped read");
         assert!(error.to_string().contains("unmapped"), "{error}");
 
@@ -232,7 +235,7 @@ mod tests {
         bus.set_checker(checker.clone());
 
         let value = bus
-            .read(0x1001, MemAccessSize::U32, 1)
+            .read(0x1001, MemAccessSize::U32, 1, SecurityWorld::Normal)
             .expect("warn mode read");
         assert_eq!(value, 0);
         assert_eq!(checker.violations().len(), 1);
@@ -242,7 +245,7 @@ mod tests {
     fn no_checker_means_no_overhead_or_violations() {
         let bus = bus();
         assert!(bus.checker().is_none());
-        bus.read(0x1001, MemAccessSize::U32, 1)
+        bus.read(0x1001, MemAccessSize::U32, 1, SecurityWorld::Normal)
             .expect("unchecked read");
     }
 
@@ -251,9 +254,9 @@ mod tests {
         let bus = bus();
         let checker = Arc::new(MemChecker::new(CheckerMode::Warn));
         bus.set_checker(checker.clone());
-        let _ = bus.read(0x1001, MemAccessSize::U32, 1); // misaligned
-        let _ = bus.read(0x3000, MemAccessSize::U32, 1); // unmapped
-        let _ = bus.read(0x3004, MemAccessSize::U32, 1); // unmapped
+        let _ = bus.read(0x1001, MemAccessSize::U32, 1, SecurityWorld::Normal); // misaligned
+        let _ = bus.read(0x3000, MemAccessSize::U32, 1, SecurityWorld::Normal); // unmapped
+        let _ = bus.read(0x3004, MemAccessSize::U32, 1, SecurityWorld::Normal); // unmapped
         let summary = ViolationSummary::from_violations(&checker.violations());
         assert_eq!(summary.total, 3);
         assert_eq!(

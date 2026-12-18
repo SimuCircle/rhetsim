@@ -4,6 +4,7 @@ use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSink, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
+use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_cpu_mock::MockCpu;
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
@@ -173,7 +174,8 @@ base = 0x80000000
 
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
     assert_eq!(
-        bus.read(0x8000_0000, MemAccessSize::U32, 0).expect("read"),
+        bus.read(0x8000_0000, MemAccessSize::U32, 0, SecurityWorld::Root)
+            .expect("read"),
         0
     );
     assert_eq!(platform.unit_reg().executable_units().len(), 1);
@@ -509,7 +511,7 @@ fn realize_reference_machine_wires_uart_to_plic() {
 
     // Addressable units are mapped into the bus through UnitMemHandle.
     let lsr = bus
-        .read(0x1000_0005, MemAccessSize::U8, 0)
+        .read(0x1000_0005, MemAccessSize::U8, 0, SecurityWorld::Root)
         .expect("uart0 LSR");
     assert_eq!(lsr & 0x60, 0x60, "uart0 THRE/TEMT");
 
@@ -521,7 +523,7 @@ fn realize_reference_machine_wires_uart_to_plic() {
 
     // The PLIC pending word is visible through the same bus.
     let pending = bus
-        .read(0x0c00_1000, MemAccessSize::U32, 0)
+        .read(0x0c00_1000, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect("plic pending");
     assert_eq!(pending & (1 << 10), 1 << 10);
 }

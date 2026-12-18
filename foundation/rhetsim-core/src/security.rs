@@ -29,6 +29,16 @@ pub enum SecurityWorld {
     Root,
 }
 
+impl From<MemSecurity> for SecurityWorld {
+    fn from(value: MemSecurity) -> Self {
+        match value {
+            MemSecurity::NonSecure => SecurityWorld::Normal,
+            MemSecurity::Secure => SecurityWorld::Secure,
+            MemSecurity::Realm => SecurityWorld::Realm,
+        }
+    }
+}
+
 /// CPU 特权级（跨架构统一表示）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivilegeLevel {
