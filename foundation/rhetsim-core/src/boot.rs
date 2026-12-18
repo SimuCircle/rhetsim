@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 /// One boot asset a [`BootDesc`] can declare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum BootAssetKind {
     /// Boot firmware (for example OpenSBI).
     Firmware,

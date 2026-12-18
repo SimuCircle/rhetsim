@@ -11,7 +11,7 @@
 //! Total size: 0x400000 (4 MiB)
 
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
@@ -784,9 +784,13 @@ fn plic_register_map() -> RegisterMap {
 pub fn plic_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-plic", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new().with_boot_role(BootRole::Plic))
+        .behavior(ComponentBehavior::new())
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSink])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSink,
+            ComponentRole::IrqProvider,
+        ])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("plic", FidelityLevel::Functional)])
         .config::<PlicConfig>()

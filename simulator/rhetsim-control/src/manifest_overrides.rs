@@ -5,8 +5,8 @@
 //! stays a flag parser and providers/manifest remain the single execution
 //! source.
 
-use rhetsim_kit::behavior::boot_role_of;
-use rhetsim_kit::BootRole;
+use rhetsim_kit::behavior::class_has_role;
+use rhetsim_kit::ComponentRole;
 use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
 use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
 
@@ -190,7 +190,7 @@ pub fn apply_boot_overrides(
         if let Some(dram) = root
             .units
             .iter_mut()
-            .find(|unit| boot_role_of(Some(catalog), &unit.kind) == Some(BootRole::Dram))
+            .find(|unit| class_has_role(Some(catalog), &unit.kind, ComponentRole::MainMemory))
         {
             if !dram.config.is_object() {
                 dram.config = serde_json::json!({});
@@ -230,7 +230,7 @@ pub fn apply_boot_overrides(
     let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
         root.units
             .iter()
-            .find(|unit| boot_role_of(Some(catalog), &unit.kind) == Some(BootRole::Plic))
+            .find(|unit| class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider))
             .map(|unit| unit.id.clone())
     };
     let plic_id = find_plic(root);

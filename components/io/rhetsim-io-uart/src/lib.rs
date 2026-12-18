@@ -1,7 +1,7 @@
 //! Minimal 16550-style UART component.
 
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
@@ -676,9 +676,13 @@ fn uart_register_map() -> RegisterMap {
 pub fn uart_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-uart", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new().with_boot_role(BootRole::Console))
+        .behavior(ComponentBehavior::new())
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSource,
+            ComponentRole::Console,
+        ])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("16550", FidelityLevel::Functional)])
         .config::<UartConfig>()

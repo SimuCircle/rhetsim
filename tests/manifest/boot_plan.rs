@@ -3,7 +3,9 @@
 use rhetsim_core::unit::UnitCaps;
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
-use rhetsim_kit::{BootRole, ComponentBehavior, ComponentCategory, ComponentClass, MemoryBehavior};
+use rhetsim_kit::{
+    ComponentBehavior, ComponentCategory, ComponentClass, ComponentRole, MemoryBehavior,
+};
 use rhetsim_manifest::loader::load_document_from_str;
 use rhetsim_manifest::{
     plan_boot_assets, BootAssetKind, BootDescSource, BootDomainRole, ManifestDocument,
@@ -200,12 +202,8 @@ initrd = "initramfs.cpio"
 "#,
         "",
     );
-    let plan = plan_boot_assets(
-        &expanded,
-        Path::new("/manifests"),
-        &ComponentCatalog::default(),
-    )
-    .expect("plan");
+    let plan =
+        plan_boot_assets(&expanded, Path::new("/manifests"), &virtual_catalog()).expect("plan");
     let root = plan.domain(&DomainPath::root()).expect("root boot plan");
     assert_eq!(root.role, BootDomainRole::Root);
     assert_eq!(root.boot_source, Some(BootDescSource::TopLevel));
@@ -250,8 +248,7 @@ firmware = "root.fw"
 {ROOT_UNITS}
 "#
     ));
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let root = plan.domain(&DomainPath::root()).expect("root plan");
     assert_eq!(root.boot_source, Some(BootDescSource::Domain));
     assert!(root.runnable);
@@ -271,8 +268,7 @@ firmware_addr = 0x90000000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child plan");
     assert_eq!(child.role, BootDomainRole::ActiveChild);
     assert!(child.runnable, "{:?}", child.reason);
@@ -298,8 +294,7 @@ firmware_addr = 0x90000000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -329,8 +324,7 @@ initrd_addr = 0x900E0000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(child.runnable, "{:?}", child.reason);
     assert!(child.dtb_generated);
@@ -359,8 +353,7 @@ dtb_addr = 0x900C0000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(child.runnable, "{:?}", child.reason);
     assert!(!child.dtb_generated);
@@ -381,8 +374,7 @@ kernel_addr = 0x90080000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -407,8 +399,7 @@ firmware_addr = 0x90000000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -434,8 +425,7 @@ kernel_addr = 0x91000000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -459,8 +449,7 @@ firmware_addr = 0x90000000
             CHILD_UNITS,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert_eq!(child.role, BootDomainRole::PassiveChild);
     assert!(!child.runnable);
@@ -479,8 +468,7 @@ firmware_addr = 0x80000000
 "#,
         "",
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let root = plan.domain(&DomainPath::root()).expect("root");
     assert!(!root.runnable);
     let firmware = root.asset(BootAssetKind::Firmware).expect("hint");
@@ -507,8 +495,7 @@ dtb_addr = 0x900C0000
             &units,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(child.runnable, "{:?}", child.reason);
     assert!(child.dtb_generated);
@@ -529,8 +516,7 @@ firmware_addr = 0x90000000
             &units,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -555,8 +541,7 @@ firmware_addr = 0x90000000
             &units,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -581,8 +566,7 @@ firmware_addr = 0x90000000
             &units,
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(!child.runnable);
     assert!(child
@@ -646,10 +630,16 @@ id = "dpu-irq"
 connections = [{ from = "uart0", to = "plic0", irq = 1 }]
 "#;
 
-fn virtual_class(kind: &str, behavior: ComponentBehavior, caps: UnitCaps) -> ComponentClass {
+fn virtual_class(
+    kind: &str,
+    behavior: ComponentBehavior,
+    caps: UnitCaps,
+    roles: &[ComponentRole],
+) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
         .caps(caps)
         .behavior(behavior)
+        .roles(roles)
         .unit_factory(|_| {
             Err(rhetsim_core::error::OmniError::InvalidConfig(
                 "probe".into(),
@@ -661,37 +651,70 @@ fn virtual_class(kind: &str, behavior: ComponentBehavior, caps: UnitCaps) -> Com
 
 fn virtual_catalog() -> ComponentCatalog {
     let mut catalog = ComponentCatalog::default();
-    for (kind, behavior, caps) in [
+    for (kind, behavior, caps, roles) in [
+        (
+            "rhetsim-cpu-riscv",
+            ComponentBehavior::new(),
+            UnitCaps::EXECUTABLE,
+            &[ComponentRole::Executable][..],
+        ),
+        (
+            "rhetsim-mem-dram",
+            ComponentBehavior::new().with_memory(MemoryBehavior {}),
+            UnitCaps::ADDRESSABLE,
+            &[ComponentRole::Memory, ComponentRole::MainMemory][..],
+        ),
+        (
+            "rhetsim-intc-clint",
+            ComponentBehavior::new(),
+            UnitCaps::ADDRESSABLE,
+            &[ComponentRole::TimerSource, ComponentRole::IrqProvider][..],
+        ),
+        (
+            "rhetsim-intc-plic",
+            ComponentBehavior::new(),
+            UnitCaps::ADDRESSABLE,
+            &[ComponentRole::IrqProvider][..],
+        ),
+        (
+            "rhetsim-io-uart",
+            ComponentBehavior::new(),
+            UnitCaps::ADDRESSABLE,
+            &[ComponentRole::Console][..],
+        ),
         (
             "acme-cpu",
-            ComponentBehavior::new().with_boot_role(BootRole::Cpu),
+            ComponentBehavior::new(),
             UnitCaps::EXECUTABLE,
+            &[ComponentRole::Executable][..],
         ),
         (
             "acme-mem-psram",
-            ComponentBehavior::new()
-                .with_memory(MemoryBehavior {})
-                .with_boot_role(BootRole::Dram),
+            ComponentBehavior::new().with_memory(MemoryBehavior {}),
             UnitCaps::ADDRESSABLE,
+            &[ComponentRole::Memory, ComponentRole::MainMemory][..],
         ),
         (
             "acme-timer",
-            ComponentBehavior::new().with_boot_role(BootRole::Clint),
+            ComponentBehavior::new(),
             UnitCaps::ADDRESSABLE,
+            &[ComponentRole::TimerSource, ComponentRole::IrqProvider][..],
         ),
         (
             "acme-intc",
-            ComponentBehavior::new().with_boot_role(BootRole::Plic),
+            ComponentBehavior::new(),
             UnitCaps::ADDRESSABLE,
+            &[ComponentRole::IrqProvider][..],
         ),
         (
             "acme-console",
-            ComponentBehavior::new().with_boot_role(BootRole::Console),
+            ComponentBehavior::new(),
             UnitCaps::ADDRESSABLE,
+            &[ComponentRole::Console][..],
         ),
     ] {
         catalog
-            .insert(virtual_class(kind, behavior, caps))
+            .insert(virtual_class(kind, behavior, caps, roles))
             .expect("insert virtual class");
     }
     catalog
@@ -728,11 +751,15 @@ fn virtual_kinds_without_metadata_are_rejected() {
 firmware = "dpu.bin"
 firmware_addr = 0x90000000
 "#,
-            VIRTUAL_CHILD_UNITS,
+            &VIRTUAL_CHILD_UNITS
+                .replace("acme-mem-psram", "acme-unknown")
+                .replace("acme-timer", "acme-unknown")
+                .replace("acme-intc", "acme-unknown")
+                .replace("acme-console", "acme-unknown")
+                .replace("acme-cpu", "acme-unknown"),
         ),
     );
-    let plan =
-        plan_boot_assets(&expanded, Path::new("."), &ComponentCatalog::default()).expect("plan");
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child plan");
     assert!(!child.runnable);
     assert!(

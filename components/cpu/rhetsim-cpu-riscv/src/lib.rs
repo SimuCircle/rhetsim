@@ -15,7 +15,7 @@ pub mod smp;
 // stay stable.
 pub use frontend::{decode, fp, jit, profile};
 
-use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
+use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
@@ -30,7 +30,7 @@ pub use smp::AtomicMonitor;
 pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new().with_boot_role(BootRole::Cpu))
+        .behavior(ComponentBehavior::new())
         .caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable, ComponentRole::BootProtocol])
         .config::<RiscvCpuConfig>()

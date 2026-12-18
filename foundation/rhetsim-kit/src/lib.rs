@@ -39,7 +39,10 @@ pub use rhetsim_core::{
     metrics, pio, profile, security, service, sync, time, unit, wake,
 };
 
-pub use behavior::{BootRole, ComponentBehavior, MemoryBehavior};
+pub use behavior::{
+    AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior, MemoryBehavior,
+    ServiceRequirement,
+};
 pub use boundary::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
     BoundaryPowerCompletion, BoundaryPowerPhase, BoundaryPowerRequest, BoundaryPowerResult,

@@ -4,21 +4,56 @@
 //! declared behavior instead of matching kind strings. Component classes
 //! declare their behavior through
 //! [`ComponentClassBuilder::behavior`](crate::class::ComponentClassBuilder::behavior);
-//! [`default_behavior`] covers the built-in reference components for paths
+//! The component catalog is the only source of behavior metadata;
 //! where no catalog is available (documented fallback, not the primary
 //! source).
 
 use serde_json::Value;
 
+/// Asset a bootable unit requires (firmware/kernel/initrd/dtb).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssetRequirement {
+    /// Asset kind the boot flow must provide.
+    pub kind: rhetsim_core::boot::BootAssetKind,
+    /// Whether the asset is mandatory for the unit to boot.
+    pub required: bool,
+}
+
+/// Service requirement: the domain (including its shared-device group) must
+/// provide at least `min` units declaring `role`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ServiceRequirement {
+    /// Generic service role the boot flow must find.
+    pub role: crate::class::ComponentRole,
+    /// Minimum number of providers.
+    pub min: u32,
+}
+
+/// Boot-time requirements declared by a component class.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BootRequirements {
+    /// Assets the unit consumes at boot.
+    pub assets: Vec<AssetRequirement>,
+    /// Generic service roles the domain must provide.
+    pub services: Vec<ServiceRequirement>,
+}
+
+/// Boot-flow declaration of a component class.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BootBehavior {
+    /// Asset/service requirements checked during validation and planning.
+    pub requirements: BootRequirements,
+}
+
 /// Declarative behavior metadata attached to a component class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "snake_case")]
 pub struct ComponentBehavior {
     /// Memory semantics: capacity is readable from the standard
     /// `size`/`size_mb` config keys via [`memory_size_from_config`].
     pub memory: Option<MemoryBehavior>,
-    /// Role in the default boot assembly.
-    pub boot_role: Option<BootRole>,
+    /// Boot-flow requirements (assets and generic service roles).
+    pub boot: Option<BootBehavior>,
     /// Author sugar: synthesize a standalone TranslationDomain boundary for
     /// units of this class when the author did not declare one (IOMMU-style
     /// components).
@@ -36,7 +71,7 @@ impl ComponentBehavior {
     pub const fn new() -> Self {
         Self {
             memory: None,
-            boot_role: None,
+            boot: None,
             translation_domain: false,
             model_family: None,
             auxiliary: false,
@@ -50,8 +85,9 @@ impl ComponentBehavior {
     }
 
     /// Declare a boot role.
-    pub const fn with_boot_role(mut self, role: BootRole) -> Self {
-        self.boot_role = Some(role);
+    /// Declare boot-flow requirements.
+    pub fn with_boot(mut self, boot: BootBehavior) -> Self {
+        self.boot = Some(boot);
         self
     }
 
@@ -79,38 +115,9 @@ impl ComponentBehavior {
 /// The standard config contract is `size` (bytes) or `size_mb` (MiB) for the
 /// capacity and `base` for the base address; see [`memory_size_from_config`]
 /// and [`memory_base_from_config`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct MemoryBehavior {}
-
-/// Role of a component in the default boot assembly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BootRole {
-    /// Executable CPU hart unit.
-    Cpu,
-    /// Domain main memory (DRAM).
-    Dram,
-    /// Timer/interrupt provider (CLINT-style).
-    Clint,
-    /// External interrupt controller (PLIC-style).
-    Plic,
-    /// Console UART.
-    Console,
-}
-
-impl BootRole {
-    /// Stable role name used in diagnostics.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cpu => "cpu",
-            Self::Dram => "dram",
-            Self::Clint => "clint",
-            Self::Plic => "plic",
-            Self::Console => "console",
-        }
-    }
-}
 
 /// Read a memory component's capacity from its config using the standard
 /// `size` (bytes) / `size_mb` (MiB) keys.
@@ -131,43 +138,17 @@ pub fn memory_base_from_config(config: &Value, default_base: u64) -> u64 {
         .unwrap_or(default_base)
 }
 
-/// Behavior declarations for the built-in reference components.
-///
-/// This table is the fallback for generic layers without a catalog
-/// (catalog-less validation and reference-platform planning); component
-/// classes declare the same metadata through their builders and catalogs
-/// always take precedence.
-pub fn default_behavior(kind: &str) -> ComponentBehavior {
-    match kind {
-        "rhetsim-cpu-riscv" => ComponentBehavior::new().with_boot_role(BootRole::Cpu),
-        "rhetsim-mem-dram" => ComponentBehavior::new()
-            .with_memory(MemoryBehavior {})
-            .with_boot_role(BootRole::Dram),
-        "rhetsim-mem-sram" | "rhetsim-mem-gddr" => {
-            ComponentBehavior::new().with_memory(MemoryBehavior {})
-        }
-        "rhetsim-io-virtio-iommu-pci" => ComponentBehavior::new().with_translation_domain(),
-        "rhetsim-accel-dpu-soc"
-        | "rhetsim-accel-dpu-service"
-        | "rhetsim-accel-dpu-doorbell"
-        | "rhetsim-accel-dpu-hostwin" => ComponentBehavior::new().with_auxiliary(),
-        "rhetsim-intc-clint" => ComponentBehavior::new().with_boot_role(BootRole::Clint),
-        "rhetsim-intc-plic" => ComponentBehavior::new().with_boot_role(BootRole::Plic),
-        "rhetsim-io-uart" => ComponentBehavior::new().with_boot_role(BootRole::Console),
-        _ => ComponentBehavior::new(),
-    }
-}
-
-/// Resolve a kind's boot role: catalog metadata first, reference defaults
-/// second (catalog-less paths).
-pub fn boot_role_of(
+/// Whether a kind's class declares `role`. The catalog is the only metadata
+/// source: without a catalog (or without a class entry) the answer is false,
+/// so catalog-less paths must build an explicit catalog.
+pub fn class_has_role(
     catalog: Option<&crate::catalog::ComponentCatalog>,
     kind: &str,
-) -> Option<BootRole> {
+    role: crate::class::ComponentRole,
+) -> bool {
     catalog
         .and_then(|catalog| catalog.get(kind))
-        .and_then(|class| class.behavior.boot_role)
-        .or_else(|| default_behavior(kind).boot_role)
+        .is_some_and(|class| class.roles.contains(&role))
 }
 
 /// Whether a kind's class declares standalone TranslationDomain boundary
@@ -179,7 +160,7 @@ pub fn translation_domain_of(
     catalog
         .and_then(|catalog| catalog.get(kind))
         .map(|class| class.behavior.translation_domain)
-        .unwrap_or_else(|| default_behavior(kind).translation_domain)
+        .unwrap_or(false)
 }
 
 /// Whether a kind's class declares an adapter-owned auxiliary unit.
@@ -187,7 +168,7 @@ pub fn auxiliary_of(catalog: Option<&crate::catalog::ComponentCatalog>, kind: &s
     catalog
         .and_then(|catalog| catalog.get(kind))
         .map(|class| class.behavior.auxiliary)
-        .unwrap_or_else(|| default_behavior(kind).auxiliary)
+        .unwrap_or(false)
 }
 
 /// Whether a kind's class declares memory behavior.
@@ -195,7 +176,7 @@ pub fn memory_behavior_of(catalog: Option<&crate::catalog::ComponentCatalog>, ki
     catalog
         .and_then(|catalog| catalog.get(kind))
         .map(|class| class.behavior.memory.is_some())
-        .unwrap_or_else(|| default_behavior(kind).memory.is_some())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -227,30 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn default_behavior_covers_reference_components() {
-        assert_eq!(
-            default_behavior("rhetsim-mem-dram").boot_role,
-            Some(BootRole::Dram)
-        );
-        assert_eq!(
-            default_behavior("rhetsim-cpu-riscv").boot_role,
-            Some(BootRole::Cpu)
-        );
-        assert!(default_behavior("rhetsim-mem-sram").memory.is_some());
-        assert_eq!(default_behavior("acme-mem-psram").boot_role, None);
-        assert!(default_behavior("rhetsim-io-virtio-iommu-pci").translation_domain);
-        assert!(!default_behavior("rhetsim-io-uart").translation_domain);
-        assert!(default_behavior("rhetsim-accel-dpu-doorbell").auxiliary);
-        assert!(!default_behavior("rhetsim-accel-kpu").auxiliary);
-    }
-
-    #[test]
-    fn resolution_prefers_catalog_metadata() {
+    fn catalog_is_the_only_role_source() {
         use crate::catalog::ComponentCatalog;
-        use crate::class::{ComponentCategory, ComponentClass};
+        use crate::class::{ComponentCategory, ComponentClass, ComponentRole};
         let mut catalog = ComponentCatalog::default();
-        let class = ComponentClass::builder("acme-mem-psram", ComponentCategory::Memory)
+        let dram = ComponentClass::builder("acme-mem-psram", ComponentCategory::Memory)
             .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+            .roles(&[ComponentRole::Memory, ComponentRole::MainMemory])
             .memory_factory(|_| {
                 Err(rhetsim_core::error::OmniError::InvalidConfig(
                     "probe".into(),
@@ -258,25 +222,54 @@ mod tests {
             })
             .build()
             .expect("valid class");
-        catalog.insert(class).expect("insert");
+        catalog.insert(dram).expect("insert");
         assert!(memory_behavior_of(Some(&catalog), "acme-mem-psram"));
-        assert_eq!(boot_role_of(Some(&catalog), "acme-mem-psram"), None);
-        // Catalog-less resolution falls back to the reference table.
-        assert_eq!(boot_role_of(None, "rhetsim-cpu-riscv"), Some(BootRole::Cpu));
-        assert!(memory_behavior_of(None, "rhetsim-mem-dram"));
-        // An unknown kind resolves to nothing.
-        assert_eq!(boot_role_of(None, "acme-unknown"), None);
-        assert!(!memory_behavior_of(None, "acme-unknown"));
+        assert!(class_has_role(
+            Some(&catalog),
+            "acme-mem-psram",
+            ComponentRole::MainMemory
+        ));
+        assert!(!class_has_role(
+            Some(&catalog),
+            "acme-mem-psram",
+            ComponentRole::Executable
+        ));
+        // Without a catalog there is no fallback table: nothing resolves.
+        assert!(!memory_behavior_of(None, "rhetsim-mem-dram"));
+        assert!(!class_has_role(
+            None,
+            "rhetsim-cpu-riscv",
+            ComponentRole::Executable
+        ));
+        assert!(!class_has_role(None, "acme-unknown", ComponentRole::Memory));
     }
 
     #[test]
     fn behavior_serializes_as_pure_data() {
+        let boot = BootBehavior {
+            requirements: BootRequirements {
+                assets: vec![AssetRequirement {
+                    kind: rhetsim_core::boot::BootAssetKind::Firmware,
+                    required: true,
+                }],
+                services: vec![ServiceRequirement {
+                    role: crate::class::ComponentRole::TimerSource,
+                    min: 1,
+                }],
+            },
+        };
         let behavior = ComponentBehavior::new()
             .with_memory(MemoryBehavior {})
-            .with_boot_role(BootRole::Dram);
+            .with_boot(boot);
         let json = serde_json::to_value(behavior).expect("serialize");
-        assert_eq!(json["boot_role"], json!("dram"));
         assert_eq!(json["memory"], json!({}));
-        assert_eq!(BootRole::name(BootRole::Console), "console");
+        assert_eq!(
+            json["boot"]["requirements"]["services"][0]["role"],
+            json!("timer_source")
+        );
+        assert_eq!(
+            json["boot"]["requirements"]["assets"][0]["kind"],
+            json!("firmware")
+        );
     }
 }

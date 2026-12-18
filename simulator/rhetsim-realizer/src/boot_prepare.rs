@@ -76,8 +76,11 @@ pub fn prepare_boot_context(
         .units()
         .iter()
         .filter(|unit| {
-            rhetsim_kit::behavior::boot_role_of(Some(catalog), &unit.kind)
-                == Some(rhetsim_kit::BootRole::Cpu)
+            rhetsim_kit::behavior::class_has_role(
+                Some(catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::Executable,
+            )
         })
         .count();
     let cpu_count = match view.shared_device_provider_path() {

@@ -28,7 +28,7 @@ pub enum ComponentError {
 }
 
 /// Broad component category used for discovery and documentation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentCategory {
     Cpu,
@@ -64,16 +64,23 @@ impl ComponentCategory {
 }
 
 /// Capability roles advertised to the platform and tooling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComponentRole {
     MmioDevice,
     IrqSource,
     IrqSink,
+    IrqProvider,
+    TimerSource,
     DmaInitiator,
     Executable,
     BootProtocol,
+    SystemDescriber,
     Memory,
+    MainMemory,
+    Console,
+    ShutdownSink,
+    Debuggable,
     Composite,
     TimingModel,
 }
@@ -85,10 +92,17 @@ impl ComponentRole {
             Self::MmioDevice => "mmio_device",
             Self::IrqSource => "irq_source",
             Self::IrqSink => "irq_sink",
+            Self::IrqProvider => "irq_provider",
+            Self::TimerSource => "timer_source",
             Self::DmaInitiator => "dma_initiator",
             Self::Executable => "executable",
             Self::BootProtocol => "boot_protocol",
+            Self::SystemDescriber => "system_describer",
             Self::Memory => "memory",
+            Self::MainMemory => "main_memory",
+            Self::Console => "console",
+            Self::ShutdownSink => "shutdown_sink",
+            Self::Debuggable => "debuggable",
             Self::Composite => "composite",
             Self::TimingModel => "timing_model",
         }
@@ -732,7 +746,7 @@ impl ComponentClass {
             config_type: self.config_type,
             schema: self.schema_json.clone(),
             registers: self.registers.clone(),
-            behavior: self.behavior,
+            behavior: self.behavior.clone(),
         }
     }
 }
@@ -1129,7 +1143,7 @@ impl ComponentClassBuilder {
             factory,
             boots_linux: self.boots_linux,
             composite: self.composite,
-            behavior: self.behavior,
+            behavior: self.behavior.clone(),
         };
         // A1 gate: every class entering a registry must satisfy the model
         // evidence contract, not just the structural coverage checks above.

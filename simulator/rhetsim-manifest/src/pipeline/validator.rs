@@ -146,6 +146,24 @@ impl Validator {
     }
 
     pub fn validate(&self, manifest: &Manifest) -> OmniResult<ValidationReport> {
+        self.validate_impl(manifest, None)
+    }
+
+    /// Structural validation with catalog-derived behavior metadata (memory
+    /// sizes, overlap checks) available; the catalog is authoritative.
+    pub fn validate_with_catalog(
+        &self,
+        manifest: &Manifest,
+        catalog: &ComponentCatalog,
+    ) -> OmniResult<ValidationReport> {
+        self.validate_impl(manifest, Some(catalog))
+    }
+
+    fn validate_impl(
+        &self,
+        manifest: &Manifest,
+        catalog: Option<&ComponentCatalog>,
+    ) -> OmniResult<ValidationReport> {
         let mut report = ValidationReport::default();
 
         if manifest.name.is_empty() {
@@ -163,7 +181,7 @@ impl Validator {
             .map(|unit| unit.id.as_str())
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
-        self.check_addresses(manifest, &mut report, None);
+        self.check_addresses(manifest, &mut report, catalog);
         for unit in manifest.units.iter().chain(manifest.templates.iter()) {
             check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
         }
@@ -1026,6 +1044,30 @@ mod tests {
             .expect("validate")
     }
 
+    fn catalog_with_dram() -> ComponentCatalog {
+        use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
+        use rhetsim_kit::class::{ComponentCategory, ComponentClass};
+        let mut catalog = ComponentCatalog::default();
+        let dram = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
+            .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+            .memory_factory(|_| {
+                Err(rhetsim_core::error::OmniError::InvalidConfig(
+                    "probe".into(),
+                ))
+            })
+            .build()
+            .expect("dram class");
+        catalog.insert(dram).expect("insert dram");
+        catalog
+    }
+
+    fn validate_with_catalog(toml: &str) -> ValidationReport {
+        let catalog = catalog_with_dram();
+        Validator::new()
+            .validate_with_catalog(&from_toml(toml).expect("parse manifest"), &catalog)
+            .expect("validate")
+    }
+
     #[test]
     fn rejects_duplicate_units_and_buses() {
         let report = validate(
@@ -1107,7 +1149,7 @@ mod tests {
 
     #[test]
     fn rejects_overlapping_memory_targets() {
-        let report = validate(
+        let report = validate_with_catalog(
             r#"
             name = "overlap"
             [[units]]
@@ -1140,7 +1182,7 @@ mod tests {
 
     #[test]
     fn allows_adjacent_memory_targets() {
-        let report = validate(
+        let report = validate_with_catalog(
             r#"
             name = "adjacent"
             [[units]]

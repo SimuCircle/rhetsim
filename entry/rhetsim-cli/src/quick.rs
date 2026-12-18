@@ -313,14 +313,17 @@ fn manifest_cpu_count(manifest: &Manifest) -> usize {
 }
 
 fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {
-    // Quick-mode manifests come from the reference layered machine data, so
-    // the catalog-less reference behavior table resolves the DRAM role.
+    // The catalog is the only metadata source for roles.
+    let catalog = crate::catalog().map_err(|error| format!("catalog: {error}"))?;
     let drams: std::collections::HashSet<&str> = manifest
         .units
         .iter()
         .filter(|unit| {
-            rhetsim_kit::behavior::boot_role_of(None, &unit.kind)
-                == Some(rhetsim_kit::BootRole::Dram)
+            rhetsim_kit::behavior::class_has_role(
+                Some(&catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::MainMemory,
+            )
         })
         .map(|unit| unit.id.as_str())
         .collect();

@@ -514,6 +514,30 @@ fn parse_roles(mask: u32) -> Result<Vec<ComponentRole>, String> {
     if mask & RH_ROLE_MEMORY != 0 {
         roles.push(ComponentRole::Memory);
     }
+    if mask & RH_ROLE_IRQ_PROVIDER != 0 {
+        roles.push(ComponentRole::IrqProvider);
+    }
+    if mask & RH_ROLE_TIMER_SOURCE != 0 {
+        roles.push(ComponentRole::TimerSource);
+    }
+    if mask & RH_ROLE_BOOT_PROTOCOL != 0 {
+        roles.push(ComponentRole::BootProtocol);
+    }
+    if mask & RH_ROLE_SYSTEM_DESCRIBER != 0 {
+        roles.push(ComponentRole::SystemDescriber);
+    }
+    if mask & RH_ROLE_MAIN_MEMORY != 0 {
+        roles.push(ComponentRole::MainMemory);
+    }
+    if mask & RH_ROLE_CONSOLE != 0 {
+        roles.push(ComponentRole::Console);
+    }
+    if mask & RH_ROLE_SHUTDOWN_SINK != 0 {
+        roles.push(ComponentRole::ShutdownSink);
+    }
+    if mask & RH_ROLE_DEBUGGABLE != 0 {
+        roles.push(ComponentRole::Debuggable);
+    }
     Ok(roles)
 }
 

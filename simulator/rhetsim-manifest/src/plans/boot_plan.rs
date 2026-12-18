@@ -9,12 +9,12 @@ use crate::manifest::{BootAssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
 use rhetsim_core::error::OmniResult;
 use rhetsim_kit::behavior::{
-    auxiliary_of, boot_role_of, memory_base_from_config, memory_behavior_of,
+    auxiliary_of, class_has_role, memory_base_from_config, memory_behavior_of,
     memory_size_from_config,
 };
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
-use rhetsim_kit::{BootRole, ExecutionBinding};
+use rhetsim_kit::{ComponentRole, ExecutionBinding};
 use std::path::{Path, PathBuf};
 
 /// Default DRAM base when a domain does not configure one.
@@ -295,8 +295,15 @@ fn default_offset(kind: BootAssetKind) -> u64 {
 
 /// Boot role declared by the class: catalog metadata first, reference
 /// defaults second (catalog-less planning paths).
-fn boot_role(catalog: &ComponentCatalog, kind: &str) -> Option<BootRole> {
-    boot_role_of(Some(catalog), kind)
+/// External interrupt controller (PLIC-style): an IrqProvider that does not
+/// also declare TimerSource (CLINT-style providers do both).
+fn is_plic(catalog: &ComponentCatalog, kind: &str) -> bool {
+    class_has_role(Some(catalog), kind, ComponentRole::IrqProvider)
+        && !class_has_role(Some(catalog), kind, ComponentRole::TimerSource)
+}
+
+fn boot_role(catalog: &ComponentCatalog, kind: &str, role: ComponentRole) -> bool {
+    class_has_role(Some(catalog), kind, role)
 }
 
 /// Whether the class declares memory behavior.
@@ -320,7 +327,7 @@ pub fn domain_dram(view: &DomainView<'_>, catalog: &ComponentCatalog) -> (u64, u
     let Some(dram) = dram_view
         .units()
         .iter()
-        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Dram))
+        .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::MainMemory))
     else {
         return (DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE);
     };
@@ -363,7 +370,7 @@ pub fn shared_device_group_cpus(
             plan.domain
                 .units
                 .iter()
-                .filter(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Cpu))
+                .filter(|unit| boot_role(catalog, &unit.kind, ComponentRole::Executable))
                 .count()
         })
         .sum()
@@ -432,22 +439,24 @@ fn active_child_reason(
     let mut plic = 0usize;
     let mut uart = 0usize;
     for unit in units {
-        match boot_role(catalog, &unit.kind) {
-            Some(BootRole::Cpu) => cpu += 1,
-            Some(BootRole::Dram) => dram += 1,
-            Some(BootRole::Clint) => clint += 1,
-            Some(BootRole::Plic) => plic += 1,
-            Some(BootRole::Console) => uart += 1,
-            // Composite child domains may add adapter-owned bridge/service or
-            // extra memory units alongside the bootable machine core.
-            None if auxiliary_of(Some(catalog), &unit.kind) => {}
-            None if declares_memory(catalog, &unit.kind) => {}
-            None => {
-                return Some(format!(
-                    "active child boot does not support unit kind '{}'",
-                    unit.kind
-                ));
-            }
+        if boot_role(catalog, &unit.kind, ComponentRole::Executable) {
+            cpu += 1;
+        } else if boot_role(catalog, &unit.kind, ComponentRole::MainMemory) {
+            dram += 1;
+        } else if boot_role(catalog, &unit.kind, ComponentRole::TimerSource) {
+            clint += 1;
+        } else if is_plic(catalog, &unit.kind) {
+            plic += 1;
+        } else if boot_role(catalog, &unit.kind, ComponentRole::Console) {
+            uart += 1;
+        // Composite child domains may add adapter-owned bridge/service or
+        // extra memory units alongside the bootable machine core.
+        } else if auxiliary_of(Some(catalog), &unit.kind) || declares_memory(catalog, &unit.kind) {
+        } else {
+            return Some(format!(
+                "active child boot does not support unit kind '{}'",
+                unit.kind
+            ));
         }
         if unit.execution.is_some() {
             return Some(format!(
@@ -465,7 +474,7 @@ fn active_child_reason(
     for unit in view
         .units()
         .iter()
-        .filter(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Cpu))
+        .filter(|unit| boot_role(catalog, &unit.kind, ComponentRole::Executable))
     {
         let mem_base = unit
             .config
@@ -486,7 +495,7 @@ fn active_child_reason(
     let clint_unit = view
         .units()
         .iter()
-        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Clint))
+        .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::TimerSource))
         .expect("unit counts were checked above");
     let num_harts = clint_unit
         .config
@@ -501,7 +510,7 @@ fn active_child_reason(
     let plic_unit = view
         .units()
         .iter()
-        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
+        .find(|unit| is_plic(catalog, &unit.kind))
         .expect("unit counts were checked above");
     let num_contexts = plic_unit
         .config
@@ -535,15 +544,21 @@ fn active_child_reason(
         ));
     }
     for role in [
-        BootRole::Dram,
-        BootRole::Clint,
-        BootRole::Plic,
-        BootRole::Console,
+        ComponentRole::MainMemory,
+        ComponentRole::TimerSource,
+        ComponentRole::IrqProvider,
+        ComponentRole::Console,
     ] {
         let unit = view
             .units()
             .iter()
-            .find(|unit| boot_role(catalog, &unit.kind) == Some(role))
+            .find(|unit| {
+                if role == ComponentRole::IrqProvider {
+                    is_plic(catalog, &unit.kind)
+                } else {
+                    boot_role(catalog, &unit.kind, role)
+                }
+            })
             .expect("unit counts were checked above");
         if view.target_base(&unit.id).is_none() {
             return Some(format!(
@@ -557,13 +572,13 @@ fn active_child_reason(
         let uart = view
             .units()
             .iter()
-            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Console))
+            .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::Console))
             .expect("unit counts were checked above");
         let uart_irq = view.irq_number(&uart.id).unwrap_or(10) as u64;
         let plic = view
             .units()
             .iter()
-            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
+            .find(|unit| is_plic(catalog, &unit.kind))
             .expect("unit counts were checked above");
         let sources = plic
             .config
@@ -681,7 +696,7 @@ fn shared_active_child_reason(
     let mut cpus = 0usize;
     let mut cpu_mem_base = None;
     for unit in view.units() {
-        if boot_role(catalog, &unit.kind) != Some(BootRole::Cpu) {
+        if !boot_role(catalog, &unit.kind, ComponentRole::Executable) {
             return Some(format!(
                 "shared-device boot domain supports only CPU units; found '{}' ({})",
                 unit.id, unit.kind
@@ -720,11 +735,21 @@ fn shared_active_child_reason(
     if provider.execution() == ExecutionBinding::Passive {
         return Some("shared-device provider domain must not be Passive".to_string());
     }
-    for role in [BootRole::Dram, BootRole::Clint, BootRole::Plic] {
+    for role in [
+        ComponentRole::MainMemory,
+        ComponentRole::TimerSource,
+        ComponentRole::IrqProvider,
+    ] {
         if provider
             .units()
             .iter()
-            .find(|unit| boot_role(catalog, &unit.kind) == Some(role))
+            .find(|unit| {
+                if role == ComponentRole::IrqProvider {
+                    is_plic(catalog, &unit.kind)
+                } else {
+                    boot_role(catalog, &unit.kind, role)
+                }
+            })
             .is_none()
         {
             return Some(format!(
@@ -737,7 +762,7 @@ fn shared_active_child_reason(
         && provider
             .units()
             .iter()
-            .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Console))
+            .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::Console))
             .is_none()
     {
         return Some("shared-device kernel boot requires a provider UART".to_string());
@@ -746,7 +771,7 @@ fn shared_active_child_reason(
     let clint = provider
         .units()
         .iter()
-        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Clint))
+        .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::TimerSource))
         .expect("shared-device provider CLINT was checked above");
     let num_harts = clint
         .config
@@ -761,7 +786,7 @@ fn shared_active_child_reason(
     let plic = provider
         .units()
         .iter()
-        .find(|unit| boot_role(catalog, &unit.kind) == Some(BootRole::Plic))
+        .find(|unit| is_plic(catalog, &unit.kind))
         .expect("shared-device provider PLIC was checked above");
     let num_contexts = plic
         .config

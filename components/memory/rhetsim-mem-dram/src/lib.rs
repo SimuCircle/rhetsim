@@ -4,7 +4,7 @@ use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::backend::transaction::{
     Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_kit::behavior::{BootRole, ComponentBehavior, MemoryBehavior};
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
     ModelDesc, ModelEvidence, ModelGuarantees,
@@ -877,13 +877,9 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
     ];
     ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(
-            ComponentBehavior::new()
-                .with_memory(MemoryBehavior {})
-                .with_boot_role(BootRole::Dram),
-        )
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .caps(UnitCaps::ADDRESSABLE)
-        .roles(&[ComponentRole::Memory])
+        .roles(&[ComponentRole::Memory, ComponentRole::MainMemory])
         .fidelities(TIMED)
         .models(&[
             ModelDesc::new("functional", FidelityLevel::Functional)
