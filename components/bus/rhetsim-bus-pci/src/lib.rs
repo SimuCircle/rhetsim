@@ -10,7 +10,7 @@
 //! ECAM address decoding:
 //!   addr = ecam_base + (bus << 20 | device << 15 | function << 12 | offset)
 
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::sync::RwLockExt;
 pub mod class;
 pub use class::{
     pci_host_class, PciHostConfig, PciHostUnit, DEFAULT_ECAM_BASE, DEFAULT_ECAM_SIZE,
@@ -22,10 +22,10 @@ pub use rhetsim_pci::{
     MAX_VFS, ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE,
 };
 
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 const CONFIG_SPACE_SIZE: usize = 256;

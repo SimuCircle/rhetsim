@@ -184,7 +184,7 @@ fn cpu_offloads_vector_add_to_gpgpu() {
     // 4. Run GPGPU to process the command
     let gpu_arc: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(gpu)));
     let mut scheduler = Scheduler::new(100);
-    scheduler.add_unit(gpu_arc.clone());
+    scheduler.add_unit_in_scope(0, gpu_arc.clone());
     let stats = scheduler.run(100, 100).expect("scheduler run");
     assert_eq!(stats.total_ns_elapsed, 4); // 4 elements processed
 
@@ -254,8 +254,8 @@ fn cpu_and_gpgpu_on_same_scheduler() {
     let gpu_unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(gpu)));
 
     let mut scheduler = Scheduler::new(100);
-    scheduler.add_unit(cpu_unit);
-    scheduler.add_unit(gpu_unit);
+    scheduler.add_unit_in_scope(0, cpu_unit);
+    scheduler.add_unit_in_scope(0, gpu_unit);
 
     // Run enough quanta for both CPU and GPGPU to complete
     let stats = scheduler.run(500, 100).expect("scheduler run");

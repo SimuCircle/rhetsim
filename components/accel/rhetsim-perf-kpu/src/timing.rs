@@ -20,7 +20,7 @@
 //! exposes them together with per-network calibration error.
 
 use crate::work::KpuWork;
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::timing::FidelityLevel;
 
 /// One run's modeled breakdown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

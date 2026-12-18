@@ -36,8 +36,8 @@ pub use kvm::{
 pub use manifest::{boot_boots_linux, create as create_unit};
 
 fn kvm_model() -> rhetsim_kit::class::ModelDesc {
+    use rhetsim_kit::backend::timing::FidelityLevel;
     use rhetsim_kit::class::{ModelDesc, ModelGuarantees};
-    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
     ModelDesc::new("kvm", FidelityLevel::Functional).guarantees(ModelGuarantees {
         deterministic: false,
         ..ModelGuarantees::FUNCTIONAL
@@ -48,9 +48,9 @@ fn kvm_model() -> rhetsim_kit::class::ModelDesc {
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
 {
+    use rhetsim_kit::backend::timing::FidelityLevel;
     use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
-    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+    use rhetsim_kit::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
@@ -68,10 +68,10 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 #[cfg(not(all(feature = "kvm", target_arch = "x86_64")))]
 pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
 {
+    use rhetsim_kit::backend::timing::FidelityLevel;
     use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
-    use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-    use rhetsim_kit::rhetsim_core::error::OmniError;
-    use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+    use rhetsim_kit::error::OmniError;
+    use rhetsim_kit::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
@@ -97,7 +97,7 @@ mod tests {
     fn kvm_model_is_not_deterministic() {
         let class = x86_class().expect("x86 class");
         let model = class
-            .model_for(rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional)
+            .model_for(rhetsim_kit::backend::timing::FidelityLevel::Functional)
             .expect("x86 model");
         assert!(!model.guarantees.deterministic);
         assert!(model.guarantees.io_contract);

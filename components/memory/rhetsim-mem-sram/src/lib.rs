@@ -1,16 +1,16 @@
 //! SRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::host::HostMemory;
-use rhetsim_kit::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::host::HostMemory;
+use rhetsim_kit::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub struct Sram {

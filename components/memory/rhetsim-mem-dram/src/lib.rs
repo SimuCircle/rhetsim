@@ -1,20 +1,20 @@
 //! DRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::transaction::{
+    Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
+};
 use rhetsim_kit::behavior::{BootRole, ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
     ModelDesc, ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::backend::transaction::{
-    Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
-};
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::{
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{
     access_mask, apply_atomic_op, AtomicOp, DirectMemory, MemAccessSize, MemTarget, MemoryTiming,
 };
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -800,7 +800,7 @@ mod tests {
     }
 }
 
-impl rhetsim_kit::rhetsim_core::host::HostMemory for Dram {
+impl rhetsim_kit::host::HostMemory for Dram {
     fn base(&self) -> u64 {
         self.base
     }
@@ -910,7 +910,7 @@ pub fn dram_class() -> Result<ComponentClass, ComponentError> {
                 Arc::new(Dram::with_base(ctx.id.as_str(), size, base))
             };
             let target: Arc<dyn MemTarget> = dram.clone();
-            let host: Arc<dyn rhetsim_kit::rhetsim_core::host::HostMemory> = dram;
+            let host: Arc<dyn rhetsim_kit::host::HostMemory> = dram;
             Ok(BuiltMemory {
                 target,
                 host: Some(host),

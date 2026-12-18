@@ -2,10 +2,10 @@
 //! Adds channel count and bandwidth parameters for future timing simulation.
 
 use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::{Arc, RwLock};
 

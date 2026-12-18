@@ -122,7 +122,7 @@ impl HostMemory for GuestMemory {
         (self.as_ptr(), 0, self.size as u64)
     }
 
-    fn enable_mttcg_raw(&self) -> Option<rhetsim_kit::rhetsim_core::mem::DirectMemory> {
+    fn enable_mttcg_raw(&self) -> Option<rhetsim_kit::mem::DirectMemory> {
         None
     }
 }

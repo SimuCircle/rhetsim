@@ -21,7 +21,7 @@
 //! exposes them alongside the measured work.
 
 use crate::work::Ai2dWork;
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::timing::FidelityLevel;
 
 /// One run's modeled breakdown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

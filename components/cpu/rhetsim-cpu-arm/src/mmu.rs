@@ -1,8 +1,8 @@
 //! ARMv8/v9 MMU — Stage1 + Stage2 地址转换
 //! AddressTranslator 实现，内部模块，不对外暴露为独立 Unit
 
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::{AddressTranslator, MemAccessKind};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{AddressTranslator, MemAccessKind};
 
 pub struct ArmMmu;
 

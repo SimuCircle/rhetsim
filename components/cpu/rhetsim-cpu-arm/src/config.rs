@@ -1,7 +1,7 @@
 //! Typed configuration for the AArch64 CPU component.
 
 use crate::cpu::ArmCpu;
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::bus::mem_bus::MemBus;
 use std::sync::Arc;
 
 /// Default memory base when a CPU unit omits `mem_base`.
@@ -81,7 +81,7 @@ impl ArmCpuConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::unit::Unit;
+    use rhetsim_kit::unit::Unit;
 
     #[test]
     fn reset_restores_boot_state_without_touching_other_instances() {

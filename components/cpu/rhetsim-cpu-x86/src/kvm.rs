@@ -28,17 +28,17 @@ use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY,
 };
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
-use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_kit::backend::execution::ExecutionBackend;
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::host::HostMemory;
+use rhetsim_kit::iommu::IommuProgram;
+use rhetsim_kit::mem::{GuestMem, MemAccessSize};
+use rhetsim_kit::pio::{PioBus, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::host::HostMemory;
-use rhetsim_kit::rhetsim_core::iommu::IommuProgram;
 use rhetsim_kit::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
-use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessSize};
-use rhetsim_kit::rhetsim_core::pio::{PioBus, PioHost, PioPowerAction};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciHost, ROOT_PORT_GSI_BASE};
 use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 use rhetsim_virtio_api::{

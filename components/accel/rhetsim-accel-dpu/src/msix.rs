@@ -6,9 +6,9 @@
 
 use crate::regs::MSIX_VECTORS;
 use crate::State;
-use rhetsim_kit::rhetsim_core::iommu::DeviceId;
+use rhetsim_kit::iommu::DeviceId;
 use rhetsim_kit::rhetsim_core::irq::MsiDesc;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 
 fn msix_control(state: &State) -> u16 {

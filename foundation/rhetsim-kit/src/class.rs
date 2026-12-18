@@ -965,7 +965,6 @@ impl ComponentClassBuilder {
         self
     }
 
-    /// Validate and finish the class.
     /// Declare a composite child domain and its ports.
     pub fn composite(mut self, composite: CompositeClassDesc) -> Self {
         self.composite = Some(composite);
@@ -991,6 +990,7 @@ impl ComponentClassBuilder {
         self
     }
 
+    /// Validate and finish the class.
     pub fn build(self) -> Result<ComponentClass, ComponentError> {
         if self.kind.is_empty() {
             return Err(ComponentError::InvalidClass {

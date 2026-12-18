@@ -531,8 +531,8 @@ mod tests {
 
     #[test]
     fn undeclared_model_metrics_are_observed() {
+        use rhetsim_kit::backend::timing::FidelityLevel;
         use rhetsim_kit::class::ModelGuarantees;
-        use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
         let functional = ModelDesc::new("functional", FidelityLevel::Functional);
         let host_driven =

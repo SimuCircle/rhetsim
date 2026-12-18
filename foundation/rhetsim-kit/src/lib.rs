@@ -27,7 +27,17 @@ pub mod scope;
 pub mod trace;
 
 pub use rhetsim_core;
+
 pub use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+/// Re-exported foundation modules. Components depend on the kit crate only;
+/// these aliases keep the path short (`rhetsim_kit::sync` instead of
+/// `rhetsim_kit::rhetsim_core::sync`). Modules whose names collide with kit
+/// modules (`dma`, `dma_port`, `irq`, `power`, `registry`, `trace`) keep the
+/// nested path.
+pub use rhetsim_core::{
+    backend, boot, bus, checker, diag, error, function_reset, host, iommu, mem, memory_model,
+    metrics, pio, profile, security, service, sync, time, unit, wake,
+};
 
 pub use behavior::{BootRole, ComponentBehavior, MemoryBehavior};
 pub use boundary::{

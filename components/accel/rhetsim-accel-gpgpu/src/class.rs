@@ -5,14 +5,14 @@
 
 use crate::cmd_proc::GpgpuTiming;
 use crate::Gpgpu;
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::MemoryTiming;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::MemoryTiming;
+use rhetsim_kit::unit::{Unit, UnitCaps};
 use rhetsim_kit::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind.

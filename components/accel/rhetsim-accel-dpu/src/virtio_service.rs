@@ -4,8 +4,8 @@ use crate::memory::DpuMemory;
 use crate::regs::{
     M5D_CMD_OFFSET, M5D_CMP_OFFSET, M5D_MAX_DESCS, M5D_READY_MAGIC, M5D_READY_OFFSET, M5D_VERSION,
 };
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};

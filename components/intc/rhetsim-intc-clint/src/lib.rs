@@ -12,13 +12,13 @@
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
 use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
-use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::diag::trace as trace_cat;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -739,10 +739,7 @@ impl Unit for ClintUnit {
         Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
     }
 
-    fn realize(
-        &mut self,
-        _ctx: &mut rhetsim_kit::rhetsim_core::unit::RealizeCtx,
-    ) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut rhetsim_kit::unit::RealizeCtx) -> OmniResult<()> {
         Ok(())
     }
 

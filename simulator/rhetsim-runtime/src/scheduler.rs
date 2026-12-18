@@ -16,9 +16,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-/// Scope used by the legacy `add_unit`/`attach_sync_bus` API.
-pub const DEFAULT_SCOPE: u32 = 0;
-
 /// Instructions a free-running scope may execute per scheduler quantum.
 /// Bounds each engine call so the scheduler can service platform hooks
 /// (scripted input, power requests, boot sequence, console) between slices.
@@ -281,11 +278,6 @@ impl Scheduler {
         }
     }
 
-    /// Register a unit in the legacy default scope.
-    pub fn add_unit(&mut self, unit: UnitArc) {
-        self.add_unit_in_scope(DEFAULT_SCOPE, unit);
-    }
-
     /// Register a unit in a scope. A missing standalone scope is auto-created
     /// Running; an attached platform scope keeps its existing state.
     pub fn add_unit_in_scope(&mut self, scope: u32, unit: UnitArc) {
@@ -296,11 +288,6 @@ impl Scheduler {
             }
         }
         self.units.push(ScopedUnit { scope, unit });
-    }
-
-    /// Attach a SyncBus to the legacy default scope.
-    pub fn attach_sync_bus(&mut self, bus: SyncBus) {
-        self.attach_sync_bus_in_scope(DEFAULT_SCOPE, bus);
     }
 
     /// Attach a SyncBus to a scope. Only units in that scope are bound.
@@ -909,7 +896,7 @@ impl Scheduler {
                 continue;
             }
 
-            let id = if scope == DEFAULT_SCOPE {
+            let id = if scope == 0 {
                 "scheduler-sync".to_string()
             } else {
                 format!("scheduler-sync-{scope}")

@@ -11,16 +11,16 @@ use crate::rvv_census;
 use crate::smp::AtomicMonitor;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
-use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_kit::rhetsim_core::boot::{BootAssetKind, BootContext, BootProtocol};
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::diag::trace as trace_cat;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::backend::execution::ExecutionBackend;
+use rhetsim_kit::boot::{BootAssetKind, BootContext, BootProtocol};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::diag::trace as trace_cat;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
-use rhetsim_kit::rhetsim_core::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -1655,8 +1655,8 @@ impl Unit for RiscvCpu {
     fn into_mttcg_hart(
         self: Box<Self>,
         hart: usize,
-        platform: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::backend::mttcg::MttcgPlatform>,
-    ) -> Option<Box<dyn rhetsim_kit::rhetsim_core::backend::mttcg::MttcgHart>> {
+        platform: std::sync::Arc<dyn rhetsim_kit::backend::mttcg::MttcgPlatform>,
+    ) -> Option<Box<dyn rhetsim_kit::backend::mttcg::MttcgHart>> {
         Some(Box::new(crate::mttcg::RiscvMttcgHart::new(
             *self, hart, platform,
         )))

@@ -20,8 +20,8 @@
 //! return [`Fault::Unsupported`], so a program that reaches one stops with a
 //! diagnosable fault instead of hanging.
 
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::OmniError;
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::OmniError;
 
 use rhetsim_kpu_model_api::isa::{self, Decoded};
 pub use rhetsim_kpu_model_api::vm::{
@@ -1773,8 +1773,8 @@ fn sign_extend(value: u32, bits: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::error::OmniResult;
-    use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+    use rhetsim_kit::error::OmniResult;
+    use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
     use rhetsim_kpu_model_api::isa;
     use std::sync::{Arc, RwLock};
 

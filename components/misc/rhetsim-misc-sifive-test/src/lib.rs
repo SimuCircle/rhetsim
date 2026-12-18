@@ -7,10 +7,10 @@
 //! Linux performs poweroff and reboot. The simulator observes the write here
 //! and stops or restarts the machine.
 
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};

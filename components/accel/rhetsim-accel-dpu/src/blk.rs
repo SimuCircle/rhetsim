@@ -1,8 +1,8 @@
 //! In-memory virtio-blk backend over the endpoint's virtio SRAM.
 
 use crate::memory::DpuMemory;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::GuestMem;
 use rhetsim_virtio_api::{BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::sync::Arc;
 

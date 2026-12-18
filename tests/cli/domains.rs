@@ -1164,7 +1164,10 @@ fn list_units_json_reports_descriptors_and_schema() {
 }
 
 #[test]
-fn legacy_kpu_model_normalizes_to_fidelity_and_warns() {
+fn legacy_kpu_model_key_is_not_normalized() {
+    // The deprecated `config.model` selector was removed: manifests must
+    // declare fidelity explicitly. The unit keeps its default fidelity and
+    // no deprecation warning is produced.
     let path = fixture(
         "legacy-kpu-model",
         r#"
@@ -1181,12 +1184,12 @@ model = "performance"
     assert!(output.status.success(), "{stderr}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("fidelity = \"balanced\""),
-        "expanded manifest should carry the derived fidelity:\n{stdout}"
+        !stdout.contains("fidelity = \"balanced\""),
+        "the legacy model key must not derive fidelity:\n{stdout}"
     );
     assert!(
-        stderr.contains("deprecated") && stderr.contains("fidelity"),
-        "expected a deprecation warning, got:\n{stderr}"
+        !stderr.contains("deprecated"),
+        "the legacy selector path is removed, got:\n{stderr}"
     );
 }
 

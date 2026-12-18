@@ -6,7 +6,7 @@ pub mod gicv3;
 
 pub use gicv3::Gicv3;
 
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 /// Component class metadata and factory for the GICv3.

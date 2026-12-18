@@ -4,9 +4,9 @@
 //! formats (in-memory, raw file, qcow2 + COW overlay) live in
 //! `rhetsim-disk-image` so other block transports can share them.
 
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE};
 use std::path::{Path, PathBuf};
@@ -147,7 +147,7 @@ impl VirtioBackend for VirtioBlk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::error::OmniError;
+    use rhetsim_kit::error::OmniError;
     use std::sync::Mutex;
 
     struct TestMem {

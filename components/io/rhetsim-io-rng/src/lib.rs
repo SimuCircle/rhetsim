@@ -5,10 +5,10 @@
 //! model answers with a deterministic xorshift64* sequence, so the guest sees
 //! fresh data on every read while boot remains reproducible.
 
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Data register read by `k230_rng_read()`.

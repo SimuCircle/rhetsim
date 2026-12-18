@@ -14,8 +14,8 @@
 
 use super::{NetBackend, RxKicker};
 use libslirp_sys as slirp;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::sync::MutexExt;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io::ErrorKind;

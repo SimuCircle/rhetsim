@@ -2,7 +2,7 @@
 
 use super::smp::install_stop_signal;
 use super::*;
-use rhetsim_kit::rhetsim_core::sync::{CondvarExt, MutexExt};
+use rhetsim_kit::sync::{CondvarExt, MutexExt};
 
 /// Host-side RX kick state shared with socket/TAP readers.
 pub(crate) struct RxKickerState {
@@ -408,7 +408,7 @@ impl PioHost for KvmHostServices {
         &self,
         base: u16,
         size: u16,
-        device: Arc<dyn rhetsim_kit::rhetsim_core::pio::IoPortDevice>,
+        device: Arc<dyn rhetsim_kit::pio::IoPortDevice>,
     ) -> OmniResult<()> {
         self.pio.attach(base, size, device)
     }

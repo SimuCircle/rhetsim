@@ -16,7 +16,7 @@
 //! This distributor handles SPIs (Shared Peripheral Interrupts, INTID 32..1020).
 //! SGIs (0..15) and PPIs (16..31) are managed by the Redistributor.
 
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
 const MAX_SPIS: usize = 988; // INTIDs 32..1019

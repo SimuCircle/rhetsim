@@ -8,11 +8,11 @@
 //! (sources 109..112 on the K230); the line is shared by both directions,
 //! which matches the SoC wiring used by the vendor IPCM driver.
 
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// Mailbox MMIO window (the driver ioremaps 64 KiB; the register file is 4 KiB).

@@ -5,11 +5,11 @@
 //! [`PciHost`] at the slot's fixed BDF. Guest visibility and power gating are
 //! controlled by the root-port slot model.
 
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::unit::{
+use rhetsim_kit::unit::{
     QuiesceStatus, SlotBinding, SlotEndpoint, Unit, UnitCaps, UnitId, UnitPowerState,
 };
 use rhetsim_kit::{
@@ -340,7 +340,7 @@ pub fn hotplug_virtio_pci_class() -> Result<ComponentClass, ComponentError> {
 mod tests {
     use super::*;
     use rhetsim_kit::registry::DomainPath;
-    use rhetsim_kit::rhetsim_core::unit::RealizeCtx;
+    use rhetsim_kit::unit::RealizeCtx;
     use rhetsim_kit::ComponentBuildCtx;
 
     fn unit() -> Box<dyn Unit> {
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn attaches_to_host_and_gates_config_on_power() {
         let mut device = unit();
-        let mut irq = rhetsim_kit::rhetsim_core::bus::irq_bus::IrqRouter::new();
+        let mut irq = rhetsim_kit::bus::irq_bus::IrqRouter::new();
         let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
         let mut ctx = RealizeCtx {
             mem_space: None,

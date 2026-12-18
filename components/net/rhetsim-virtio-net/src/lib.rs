@@ -17,10 +17,10 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 pub use rhetsim_virtio_api::NetBackendKind;
 use rhetsim_virtio_api::{

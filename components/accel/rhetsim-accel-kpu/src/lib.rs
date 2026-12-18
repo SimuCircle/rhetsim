@@ -17,7 +17,7 @@
 //! model exposes plain MMIO at `0x8040_0000` with the register file starting
 //! at `0xF0`.
 
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::sync::RwLockExt;
 pub mod class;
 pub use rhetsim_kpu_model_api::isa;
 pub mod vm;
@@ -31,16 +31,14 @@ pub use rhetsim_kpu_model_api::{
 };
 
 use crate::vm::{Stop, Vm, L2_BANKS, L2_BANK_SIZE};
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::diag::trace;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::diag::trace;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::metrics::{
-    MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
-};
-use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};

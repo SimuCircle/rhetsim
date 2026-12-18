@@ -10,10 +10,10 @@
 //! previous unmapped behaviour; set `readback = true` to latch writes for a
 //! window whose driver needs the written value back.
 
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::collections::HashMap;
 use std::sync::Mutex;
 

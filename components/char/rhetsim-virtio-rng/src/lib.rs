@@ -4,9 +4,9 @@
 //! the configured host entropy source (by default `/dev/urandom`).
 
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::fs::File;
@@ -269,7 +269,7 @@ impl Unit for VirtioRngPciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::error::OmniError::InvalidConfig(format!(
                 "virtio-rng '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))
@@ -279,7 +279,7 @@ impl Unit for VirtioRngPciUnit {
         let backend = VirtioRng::new()?;
         let dma_port = if self.iommu.is_some() {
             let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_kit::error::OmniError::InvalidConfig(format!(
                     "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                     self.id
                 ))
@@ -287,7 +287,7 @@ impl Unit for VirtioRngPciUnit {
             Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                 lookup,
                 format!("{}.dma", self.id),
-                rhetsim_kit::rhetsim_core::security::SecurityWorld::Normal,
+                rhetsim_kit::security::SecurityWorld::Normal,
             ))
         } else {
             None

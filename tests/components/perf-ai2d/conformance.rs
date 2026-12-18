@@ -2,8 +2,8 @@
 
 use rhetsim_accel_ai2d::REG_CALC_ENABLE_WORD;
 use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::prelude::MemAccessSize;
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
 fn ai2d_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.

@@ -134,10 +134,10 @@ fn multiple_sync_buses_advance_together() {
     bus_b.add_participant(UnitId::new("b"));
 
     let mut scheduler = Scheduler::new(5);
-    scheduler.add_unit(timed("a", 10, Arc::clone(&fired_a)));
-    scheduler.add_unit(timed("b", 25, Arc::clone(&fired_b)));
-    scheduler.attach_sync_bus(bus_a);
-    scheduler.attach_sync_bus(bus_b);
+    scheduler.add_unit_in_scope(0, timed("a", 10, Arc::clone(&fired_a)));
+    scheduler.add_unit_in_scope(0, timed("b", 25, Arc::clone(&fired_b)));
+    scheduler.attach_sync_bus_in_scope(0, bus_a);
+    scheduler.attach_sync_bus_in_scope(0, bus_b);
 
     let stats = scheduler.run(30, 5).expect("run");
     assert_eq!(stats.total_ns_elapsed, 30);
@@ -333,7 +333,7 @@ fn shared_execution_scope_is_the_single_lifecycle_authority() {
 
 #[test]
 fn deterministic_cpu_backends_support_noop_pause() {
-    use rhetsim_kit::rhetsim_core::backend::execution::ExecutionBackend as Backend;
+    use rhetsim_kit::backend::execution::ExecutionBackend as Backend;
 
     let mut riscv = rhetsim_cpu_riscv::RiscvCpu::new("cpu0", 4096, 0x8000_0000);
     assert!(Backend::supports_pause(&riscv));

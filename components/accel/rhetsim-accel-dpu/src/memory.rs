@@ -4,11 +4,11 @@
 //! units; the endpoint bridges to their host views. Standalone device tests
 //! use local buffers with the same base/size contract.
 
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::host::HostMemory;
-use rhetsim_kit::rhetsim_core::mem::{DirectMemory, MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::host::HostMemory;
+use rhetsim_kit::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::sync::RwLockExt;
 use std::sync::{Arc, Mutex, RwLock};
 
 enum Backing {

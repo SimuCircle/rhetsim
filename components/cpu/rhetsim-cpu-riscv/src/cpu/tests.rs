@@ -206,12 +206,12 @@ fn test_x0_always_zero() {
 
 #[test]
 fn test_bus_backed_read_write() {
-    use rhetsim_kit::rhetsim_core::mem::MemAttrs;
+    use rhetsim_kit::mem::MemAttrs;
 
     let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram0", 64 * 1024, 0));
     let mut bus = MemBus::new("sys-bus");
     bus.map(
-        dram.clone() as Arc<dyn rhetsim_kit::rhetsim_core::mem::MemTarget>,
+        dram.clone() as Arc<dyn rhetsim_kit::mem::MemTarget>,
         0,
         MemAttrs::rw(),
         None,

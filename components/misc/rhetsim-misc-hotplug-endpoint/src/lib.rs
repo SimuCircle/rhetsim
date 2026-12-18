@@ -4,8 +4,8 @@
 //! framework. Its `quiesce` config selects whether unplug can complete
 //! immediately, stays pending until timeout/force, or reports busy.
 
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::unit::{QuiesceStatus, Unit, UnitCaps, UnitId, UnitPowerState};
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::unit::{QuiesceStatus, Unit, UnitCaps, UnitId, UnitPowerState};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
@@ -62,14 +62,11 @@ impl Unit for HotplugEndpoint {
         }
     }
 
-    fn set_power(
-        &mut self,
-        _state: UnitPowerState,
-    ) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
+    fn set_power(&mut self, _state: UnitPowerState) -> rhetsim_kit::error::OmniResult<()> {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> rhetsim_kit::rhetsim_core::error::OmniResult<()> {
+    fn shutdown(&mut self) -> rhetsim_kit::error::OmniResult<()> {
         Ok(())
     }
 }
@@ -98,7 +95,7 @@ rhetsim_kit::register_component!(hotplug_endpoint_class, HOTPLUG_ENDPOINT_CLASS_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::unit::RealizeCtx;
+    use rhetsim_kit::unit::RealizeCtx;
     use rhetsim_kit::ComponentBuildCtx;
     use serde_json::json;
 
@@ -135,7 +132,7 @@ mod tests {
     #[test]
     fn quiesce_mode_is_configurable() {
         let mut ready = unit(json!({}));
-        let mut irq = rhetsim_kit::rhetsim_core::bus::irq_bus::IrqRouter::new();
+        let mut irq = rhetsim_kit::bus::irq_bus::IrqRouter::new();
         let registry = rhetsim_kit::rhetsim_core::registry::UnitRegistry::new();
         let mut ctx = RealizeCtx {
             mem_space: None,

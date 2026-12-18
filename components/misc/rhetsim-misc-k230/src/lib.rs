@@ -12,7 +12,7 @@ pub use gpio::K230Gpio;
 pub use regs::K230Regs;
 pub use sysctl::K230Sysctl;
 
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 /// Component class metadata and factory for the K230 GPIO bank.
 pub fn gpio_class() -> Result<ComponentClass, ComponentError> {

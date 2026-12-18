@@ -4,7 +4,7 @@
 mod support;
 use rhetsim_component_conformance::{Conformance, TestPlatform};
 use rhetsim_kit::class::ComponentSource;
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_plugin_host::{load_plugin, PluginError};
 use serde_json::json;
 
@@ -17,11 +17,11 @@ fn fixture_library() -> std::path::PathBuf {
 
 fn timer_case(platform: &TestPlatform) -> Result<(), String> {
     platform
-        .mmio_write(0x00, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32, 1)
+        .mmio_write(0x00, rhetsim_kit::mem::MemAccessSize::U32, 1)
         .map_err(|error| error.to_string())?;
     platform.clock().advance_by(500);
     let status = platform
-        .mmio_read(0x04, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32)
+        .mmio_read(0x04, rhetsim_kit::mem::MemAccessSize::U32)
         .map_err(|error| error.to_string())?;
     if status != 0 {
         return Err(format!("timer expired early: status={status}"));
@@ -31,7 +31,7 @@ fn timer_case(platform: &TestPlatform) -> Result<(), String> {
     }
     platform.clock().advance_by(500);
     let status = platform
-        .mmio_read(0x04, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32)
+        .mmio_read(0x04, rhetsim_kit::mem::MemAccessSize::U32)
         .map_err(|error| error.to_string())?;
     if status != 1 {
         return Err(format!("timer did not expire: status={status}"));
@@ -40,13 +40,13 @@ fn timer_case(platform: &TestPlatform) -> Result<(), String> {
         return Err("IRQ not asserted after expiry".to_string());
     }
     let count = platform
-        .mmio_read(0x08, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32)
+        .mmio_read(0x08, rhetsim_kit::mem::MemAccessSize::U32)
         .map_err(|error| error.to_string())?;
     if count != 1000 {
         return Err(format!("unexpected count {count}"));
     }
     platform
-        .mmio_write(0x00, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32, 0)
+        .mmio_write(0x00, rhetsim_kit::mem::MemAccessSize::U32, 0)
         .map_err(|error| error.to_string())?;
     if platform.irq().map(|irq| irq.is_asserted()).unwrap_or(true) {
         return Err("IRQ stayed asserted after disable".to_string());
@@ -120,56 +120,38 @@ fn fixture_dma_class_uses_host_dma_callbacks() {
         .case("dma_copy", |platform| {
             let ram_base = rhetsim_component_conformance::RAM_BASE;
             platform
-                .bus_write(
-                    ram_base,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32,
-                    0x1122_3344,
-                )
+                .bus_write(ram_base, rhetsim_kit::mem::MemAccessSize::U32, 0x1122_3344)
                 .map_err(|error| error.to_string())?;
             platform
                 .bus_write(
                     ram_base + 4,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32,
+                    rhetsim_kit::mem::MemAccessSize::U32,
                     0x5566_7788,
                 )
                 .map_err(|error| error.to_string())?;
             platform
-                .mmio_write(
-                    0x00,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U64,
-                    ram_base,
-                )
+                .mmio_write(0x00, rhetsim_kit::mem::MemAccessSize::U64, ram_base)
                 .map_err(|error| error.to_string())?;
             platform
-                .mmio_write(
-                    0x08,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U64,
-                    ram_base + 0x100,
-                )
+                .mmio_write(0x08, rhetsim_kit::mem::MemAccessSize::U64, ram_base + 0x100)
                 .map_err(|error| error.to_string())?;
             platform
-                .mmio_write(0x10, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32, 8)
+                .mmio_write(0x10, rhetsim_kit::mem::MemAccessSize::U32, 8)
                 .map_err(|error| error.to_string())?;
             platform
-                .mmio_write(0x14, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32, 1)
+                .mmio_write(0x14, rhetsim_kit::mem::MemAccessSize::U32, 1)
                 .map_err(|error| error.to_string())?;
             let status = platform
-                .mmio_read(0x18, rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32)
+                .mmio_read(0x18, rhetsim_kit::mem::MemAccessSize::U32)
                 .map_err(|error| error.to_string())?;
             if status != 1 {
                 return Err(format!("DMA did not complete: status={status}"));
             }
             let first = platform
-                .bus_read(
-                    ram_base + 0x100,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32,
-                )
+                .bus_read(ram_base + 0x100, rhetsim_kit::mem::MemAccessSize::U32)
                 .map_err(|error| error.to_string())?;
             let second = platform
-                .bus_read(
-                    ram_base + 0x104,
-                    rhetsim_kit::rhetsim_core::mem::MemAccessSize::U32,
-                )
+                .bus_read(ram_base + 0x104, rhetsim_kit::mem::MemAccessSize::U32)
                 .map_err(|error| error.to_string())?;
             if first != 0x1122_3344 || second != 0x5566_7788 {
                 return Err(format!("DMA copy mismatch: {first:#x} {second:#x}"));

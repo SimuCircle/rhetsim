@@ -7,7 +7,7 @@
 //! reservations whenever any AMO/SC completes. Spurious SC failure is
 //! architecturally allowed; a lost AMO is not.
 
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 

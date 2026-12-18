@@ -10,16 +10,16 @@
 //! (`board/interdrv/i2c/drv_i2c.h`).  Registers without special semantics
 //! read back the last value written.
 
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 mod device;
 
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
 
-use rhetsim_kit::rhetsim_core::diag::trace;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::diag::trace;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 

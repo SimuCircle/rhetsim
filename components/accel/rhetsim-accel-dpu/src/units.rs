@@ -16,12 +16,12 @@ use crate::regs::{
 };
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::registry::DomainPath;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::service::SharedServices;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::service::SharedServices;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::ComponentBuildCtx;
 use std::any::Any;
 use std::io::Write;

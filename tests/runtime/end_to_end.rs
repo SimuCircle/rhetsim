@@ -68,7 +68,7 @@ fn schedule_two_mock_cpus() {
 
     let mut scheduler = Scheduler::new(1_000_000);
     for unit in &executable {
-        scheduler.add_unit(unit.clone());
+        scheduler.add_unit_in_scope(0, unit.clone());
     }
 
     let stats = scheduler.run(10_000_000, 1_000_000).expect("run scheduler");
@@ -94,7 +94,7 @@ fn load_minimal_toml_fixture() {
 
     let mut scheduler = Scheduler::new(1_000_000);
     for unit in platform.unit_reg().executable_units() {
-        scheduler.add_unit(unit);
+        scheduler.add_unit_in_scope(0, unit);
     }
 
     let stats = scheduler.run_default(5_000_000).expect("run default");

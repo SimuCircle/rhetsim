@@ -5,7 +5,7 @@
 //! declarative management channel.  It is the DC-2 accelerator stand-in and
 //! models no accelerator behavior itself.
 
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     BoundaryKind, ComponentCategory, ComponentClass, ComponentError, ComponentRole,
     CompositeClassDesc, CompositePortDesc, ModelDesc, ModelGuarantees,
@@ -91,7 +91,7 @@ pub fn composite_npu_class() -> Result<ComponentClass, ComponentError> {
         .roles(&[ComponentRole::Composite])
         .models(&[ModelDesc::new(
             "functional",
-            rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional,
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
         )
         .guarantees(ModelGuarantees::FUNCTIONAL)])
         .config::<CompositeNpuConfig>()

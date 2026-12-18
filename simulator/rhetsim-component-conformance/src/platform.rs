@@ -5,16 +5,16 @@
 //! MMIO through the domain bus, IRQ through the IRQ router and DMA through
 //! the DUT's initiator bus.
 
+use rhetsim_kit::backend::execution::BackendKind;
+use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::bus::sync_bus::SyncBus;
 use rhetsim_kit::conformance::CanonicalEvent;
-use rhetsim_kit::rhetsim_core::backend::execution::BackendKind;
-use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::bus::sync_bus::SyncBus;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     Clock, ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole, ExecutionBinding,
     TraceEvent, TraceSink,

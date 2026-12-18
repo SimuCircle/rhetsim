@@ -1,0 +1,663 @@
+//! Realized platform model: buses, domains, boundaries and the
+//! `Platform` runtime surface. Extracted from the realizer for size.
+
+use super::*;
+
+pub struct BusSet {
+    pub mem_buses: HashMap<String, Arc<MemBus>>,
+    pub irq_buses: HashMap<String, IrqBus>,
+    pub data_buses: HashMap<String, DataBus>,
+    pub sync_buses: HashMap<String, SyncBus>,
+    pub reset_buses: HashMap<String, ResetBus>,
+    pub power_buses: HashMap<String, PowerBus>,
+    pub interconnect_buses: HashMap<String, InterconnectBus>,
+}
+
+impl BusSet {
+    pub fn new() -> Self {
+        Self {
+            mem_buses: HashMap::new(),
+            irq_buses: HashMap::new(),
+            data_buses: HashMap::new(),
+            sync_buses: HashMap::new(),
+            reset_buses: HashMap::new(),
+            power_buses: HashMap::new(),
+            interconnect_buses: HashMap::new(),
+        }
+    }
+}
+
+impl Default for BusSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Shared-device composition binding of an execution domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedDevicesBinding {
+    /// Domain that owns the shared devices.
+    pub provider: DomainPath,
+    /// First guest hart index / bus initiator assigned to this domain within
+    /// the shared-device group.
+    pub hart_base: u32,
+}
+
+/// Runtime state of one domain.
+pub struct DomainRuntime {
+    /// Domain path.
+    pub path: DomainPath,
+    /// Parent domain path; `None` for the root domain.
+    pub parent: Option<DomainPath>,
+    /// Domain-scoped unit registry.
+    pub units: ScopedUnitRegistry,
+    /// Domain-local buses.
+    pub buses: BusSet,
+    /// Host-side memory views, keyed by qualified unit id.
+    pub host_memory: BTreeMap<String, Arc<dyn HostMemory>>,
+    /// Domain-local IRQ router.
+    pub irq_router: IrqRouter,
+    /// Resolved domain execution binding.
+    pub execution: ResolvedExecution,
+    /// Per-domain clock reference (`None` for Passive domains).
+    pub clock: Option<DomainClock>,
+    /// Shared-device provider binding, when this domain shares devices.
+    pub shared_devices: Option<SharedDevicesBinding>,
+    /// Interrupt/timer providers exposed as views from the shared provider.
+    pub shared_providers: Vec<Arc<dyn HartIrqProvider>>,
+    /// Realized component metadata.
+    pub components: Vec<Component>,
+}
+
+/// Runtime state of the non-root domains realized by a boot that only
+/// executes the root domain (F1.3 passive-child plumbing).
+#[derive(Default)]
+pub struct ChildDomains {
+    /// Non-root domains in canonical plan order (parents before children).
+    pub domains: Vec<DomainRuntime>,
+    /// Non-root domains reserved for the boot machine (F1.9).
+    pub boot_domains: Vec<ChildBootDomain>,
+    /// Platform-wide scope allocation for the expanded document.
+    pub scopes: Vec<ExecutionScope>,
+    /// Root-side boundary views awaiting installation in the boot machine.
+    pub root_views: Vec<BootBoundaryView>,
+    /// Boundary runtimes; unarmed until the boot path installs root views.
+    pub boundaries: Vec<Box<dyn Boundary>>,
+    /// Boundary-owned DMA ports, keyed by port id.
+    pub dma_ports: Arc<DmaPortRegistry>,
+    /// Power state and authorization metadata for the boot path.
+    pub power: PowerManager,
+    /// Qualified unit id -> resolved model fidelity.
+    pub fidelity: BTreeMap<String, FidelityLevel>,
+    /// Qualified unit id -> raw requested fidelity.
+    pub requested_fidelity: BTreeMap<String, Option<FidelityRequest>>,
+    /// Warnings collected while realizing child domains.
+    pub warnings: Vec<String>,
+}
+
+impl ChildDomains {
+    /// Look up an allocated execution scope.
+    pub fn scope(&self, id: ScopeId) -> Option<&ExecutionScope> {
+        self.scopes.iter().find(|scope| scope.id() == id)
+    }
+}
+
+/// One non-root domain whose units are built by the boot machine instead of
+/// the generic Realizer (F1.9 active child).
+pub struct ChildBootDomain {
+    /// Domain path.
+    pub path: DomainPath,
+    /// Parent domain path.
+    pub parent: Option<DomainPath>,
+    /// Resolved execution binding, scope and mode.
+    pub execution: ResolvedExecution,
+    /// Child-side boundary views; the boot machine owns the units.
+    pub boundary_views: Vec<BootBoundaryView>,
+}
+
+/// Root-side boundary view returned to the boot machine.
+#[derive(Clone)]
+pub struct BootBoundaryView {
+    /// Boundary id.
+    pub boundary_id: String,
+    /// Side id (A/B).
+    pub side: BoundarySideId,
+    /// Qualified view unit id.
+    pub view_id: UnitId,
+    /// Root-side resolved memory bus id (diagnostic).
+    pub bus: String,
+    /// Window base in the root domain.
+    pub window_base: u64,
+    /// Window size in bytes.
+    pub window_size: u64,
+    /// IRQ line on the root controller.
+    pub irq: Option<u32>,
+    /// Qualified root IRQ sink unit id.
+    pub irq_sink: Option<UnitId>,
+    /// Shared view unit; a new boot realization reuses the same handle.
+    pub unit: Option<Arc<Mutex<Box<dyn Unit>>>>,
+}
+
+impl BootBoundaryView {
+    pub(crate) fn from_binding(binding: BoundaryViewBinding) -> Self {
+        Self {
+            boundary_id: binding.boundary_id,
+            side: binding.side,
+            view_id: binding.view_id,
+            bus: binding.bus,
+            window_base: binding.window_base,
+            window_size: binding.window_size,
+            irq: binding.irq,
+            irq_sink: binding.irq_sink,
+            unit: binding.unit,
+        }
+    }
+}
+
+impl BootBoundaryView {
+    pub(crate) fn into_binding(self) -> BoundaryViewBinding {
+        BoundaryViewBinding {
+            boundary_id: self.boundary_id,
+            side: self.side,
+            view_id: self.view_id,
+            bus: self.bus,
+            window_base: self.window_base,
+            window_size: self.window_size,
+            irq: self.irq,
+            irq_sink: self.irq_sink,
+            unit: self.unit,
+        }
+    }
+}
+
+/// 运行时平台 — realize 的产物
+pub struct Platform {
+    pub name: String,
+    pub domains: Vec<DomainRuntime>,
+    /// Execution scopes allocated at realization time, in id order.
+    pub scopes: Vec<ExecutionScope>,
+    /// Platform-owned boundaries, in declaration order.
+    pub boundaries: Vec<Box<dyn Boundary>>,
+    /// Boundary-owned DMA ports, keyed by port id.
+    pub dma_ports: Arc<DmaPortRegistry>,
+    /// Platform power state and authorization authority.
+    pub power: PowerManager,
+    pub boot: BootDesc,
+    /// Flat author input, or the root-domain projection of a v2 document.
+    pub manifest: Manifest,
+    /// Full expanded document, including child domains.
+    pub expanded: ExpandedManifest,
+    /// Unit id -> resolved model fidelity.
+    pub fidelity: BTreeMap<String, FidelityLevel>,
+    /// Unit id -> raw requested fidelity (preset or level; None = default).
+    pub requested_fidelity: BTreeMap<String, Option<FidelityRequest>>,
+    /// 未实现或跳过的声明，供 CLI 记录。
+    pub warnings: Vec<String>,
+    /// Composite-owned domain run gates bound by the realizer.
+    pub domain_run_gates: BTreeMap<DomainPath, Arc<dyn RunGate>>,
+}
+
+impl Platform {
+    /// Root domain.
+    pub fn root(&self) -> &DomainRuntime {
+        self.domains
+            .iter()
+            .find(|domain| domain.path.is_root())
+            .expect("platform has no root domain")
+    }
+
+    /// Mutable root domain.
+    pub fn root_mut(&mut self) -> &mut DomainRuntime {
+        self.domains
+            .iter_mut()
+            .find(|domain| domain.path.is_root())
+            .expect("platform has no root domain")
+    }
+
+    /// Find a domain by path.
+    pub fn domain(&self, path: &DomainPath) -> Option<&DomainRuntime> {
+        self.domains.iter().find(|domain| &domain.path == path)
+    }
+
+    /// Find a domain by path, mutably.
+    pub fn domain_mut(&mut self, path: &DomainPath) -> Option<&mut DomainRuntime> {
+        self.domains.iter_mut().find(|domain| &domain.path == path)
+    }
+
+    /// Direct children of a domain, in canonical domain order.
+    pub fn children_of<'a>(
+        &'a self,
+        path: &'a DomainPath,
+    ) -> impl Iterator<Item = &'a DomainRuntime> + 'a {
+        self.domains
+            .iter()
+            .filter(move |domain| domain.parent.as_ref() == Some(path))
+    }
+
+    /// Allocated execution scopes in id order.
+    pub fn scopes(&self) -> &[ExecutionScope] {
+        &self.scopes
+    }
+
+    /// Platform-owned boundaries in declaration order.
+    pub fn boundaries(&self) -> &[Box<dyn Boundary>] {
+        &self.boundaries
+    }
+
+    /// Look up a boundary by id.
+    pub fn boundary(&self, id: &str) -> Option<&dyn Boundary> {
+        self.boundaries
+            .iter()
+            .find(|boundary| boundary.id().as_str() == id)
+            .map(|boundary| boundary.as_ref())
+    }
+
+    /// Bind an adapter-owned execution gate to a domain (F1.12).
+    pub fn bind_domain_run_gate(&mut self, path: DomainPath, gate: Arc<dyn RunGate>) {
+        self.domain_run_gates.insert(path, gate);
+    }
+
+    /// Adapter-owned execution gate for a domain, when one was bound.
+    pub fn domain_run_gate(&self, path: &DomainPath) -> Option<&Arc<dyn RunGate>> {
+        self.domain_run_gates.get(path)
+    }
+
+    /// Reset all boundaries: clear shared state and deassert IRQ lines.
+    pub fn reset_boundaries(&mut self) -> OmniResult<()> {
+        for boundary in &mut self.boundaries {
+            boundary.reset()?;
+        }
+        Ok(())
+    }
+
+    /// Current power state of a domain.
+    pub fn power_state(&self, path: &DomainPath) -> Option<DomainPowerState> {
+        self.power.state(path)
+    }
+
+    /// Whether the domain is declared always-on.
+    pub fn is_always_on(&self, path: &DomainPath) -> bool {
+        self.power.is_always_on(path)
+    }
+
+    /// Manifest power grants resolved to runtime domains.
+    pub fn power_grants(&self) -> &[PowerGrant] {
+        self.power.grants()
+    }
+
+    /// All execution scopes owned by a domain: the primary scope plus
+    /// component-local scopes whose unit belongs to that domain.
+    pub fn scopes_for_domain(&self, path: &DomainPath) -> Vec<ScopeId> {
+        let mut scopes = Vec::new();
+        let Some(domain) = self.domain(path) else {
+            return scopes;
+        };
+        if let Some(primary) = domain.execution.scope {
+            scopes.push(primary);
+        }
+        for scope in &self.scopes {
+            if let ScopeOrigin::Component(unit) = scope.origin() {
+                if domain.units.get(unit).is_some() && !scopes.contains(&scope.id()) {
+                    scopes.push(scope.id());
+                }
+            }
+        }
+        scopes
+    }
+
+    /// Request a power action through a boundary side.  The boundary must
+    /// advertise `power_control` and the manifest must grant the action.
+    pub fn request_power(
+        &mut self,
+        boundary_id: &str,
+        side: BoundarySideId,
+        target: &DomainPath,
+        action: PowerAction,
+    ) -> OmniResult<()> {
+        let (id, capabilities) = {
+            let boundary = self.boundary(boundary_id).ok_or_else(|| {
+                rhetsim_core::error::OmniError::UnitNotFound(format!("boundary '{boundary_id}'"))
+            })?;
+            (boundary.id().clone(), boundary.capabilities())
+        };
+        if !capabilities.contains(BoundaryCapabilities::POWER_CONTROL) {
+            return Err(rhetsim_core::error::OmniError::PermissionDenied(format!(
+                "boundary '{boundary_id}' has no power_control capability"
+            )));
+        }
+        self.power.authorize(&id, side, target, action)?;
+        self.apply_power(target, action)
+    }
+
+    /// Platform-owned power request (no grant check; always-on still applies).
+    pub fn set_power(&mut self, target: &DomainPath, action: PowerAction) -> OmniResult<()> {
+        self.apply_power(target, action)
+    }
+
+    /// Look up an execution scope by id.
+    pub fn scope(&self, id: ScopeId) -> Option<&ExecutionScope> {
+        self.scopes
+            .get(id as usize)
+            .filter(|scope| scope.id() == id)
+    }
+
+    /// Mutable execution scope lookup.
+    pub fn scope_mut(&mut self, id: ScopeId) -> Option<&mut ExecutionScope> {
+        self.scopes
+            .get_mut(id as usize)
+            .filter(|scope| scope.id() == id)
+    }
+
+    /// Primary scope driving a domain; `None` for Passive domains.
+    pub fn scope_for_domain(&self, path: &DomainPath) -> Option<&ExecutionScope> {
+        self.domain(path)
+            .and_then(|domain| domain.execution.scope)
+            .and_then(|id| self.scope(id))
+    }
+
+    /// Domains whose primary scope is `id`.
+    pub fn domains_for_scope<'a>(
+        &'a self,
+        id: ScopeId,
+    ) -> impl Iterator<Item = &'a DomainRuntime> + 'a {
+        self.domains
+            .iter()
+            .filter(move |domain| domain.execution.scope == Some(id))
+    }
+
+    /// Effective scope for a unit (component-local scope wins).
+    pub fn scope_for_unit(&self, id: &UnitId) -> Option<&ExecutionScope> {
+        let domain = self
+            .domains
+            .iter()
+            .find(|domain| domain.units.get(id).is_some())?;
+        if let Some(component) = domain
+            .components
+            .iter()
+            .find(|component| &component.id == id)
+        {
+            return component.execution.scope.and_then(|sid| self.scope(sid));
+        }
+        domain.execution.scope.and_then(|sid| self.scope(sid))
+    }
+
+    /// Start a scope (Created -> Running).
+    pub fn start_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+        self.scope_mut(id)
+            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .start()
+    }
+
+    /// Pause a scope (Running -> Paused).
+    pub fn pause_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+        self.scope_mut(id)
+            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .pause()
+    }
+
+    /// Resume a scope (Paused -> Running).
+    pub fn resume_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+        self.scope_mut(id)
+            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .resume()
+    }
+
+    /// Stop a scope (terminal state; domains are not destroyed).
+    pub fn stop_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+        self.scope_mut(id)
+            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .stop()
+    }
+
+    /// Restart a stopped scope (power-on after a power cycle).
+    pub fn restart_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+        self.scope_mut(id)
+            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .restart()
+    }
+
+    /// Apply a power action: validate the transition, reset boundaries when
+    /// requested, update every scope owned by the domain and commit the state.
+    fn apply_power(&mut self, target: &DomainPath, action: PowerAction) -> OmniResult<()> {
+        if self.domain(target).is_none() {
+            return Err(rhetsim_core::error::OmniError::UnitNotFound(format!(
+                "domain '{}'",
+                target.as_str()
+            )));
+        }
+        if let Some(primary) = self
+            .domain(target)
+            .and_then(|domain| domain.execution.scope)
+        {
+            if let Some(scope) = self.scope(primary) {
+                if scope.domains() != std::slice::from_ref(target) {
+                    return Err(rhetsim_core::error::OmniError::NotSupported(
+                        "power transitions on a shared execution scope",
+                    ));
+                }
+            }
+        }
+
+        let transition = self.power.begin(target, action)?;
+        let gate = self.domain_run_gates.get(target).cloned();
+        if let Some(gate) = &gate {
+            match action {
+                PowerAction::Off => gate.quiesce(),
+                PowerAction::Suspend => gate.suspend(),
+                PowerAction::Reset => gate.request_reset(),
+                PowerAction::On | PowerAction::Resume => {}
+            }
+        }
+        let result = (|| {
+            if action == PowerAction::Reset {
+                crate::power_runtime::reset_boundaries_touching(&mut self.boundaries, target)?;
+            }
+            for scope in self.scopes_for_domain(target) {
+                crate::power_runtime::apply_scope_power(&mut self.scopes, scope, action)?;
+            }
+            if let Some(gate) = &gate {
+                if matches!(
+                    action,
+                    PowerAction::On | PowerAction::Resume | PowerAction::Reset
+                ) {
+                    gate.resume();
+                }
+            }
+            Ok(())
+        })();
+        self.power.finish(&transition, result.is_ok());
+        self.publish_power_states();
+        result
+    }
+
+    /// Publish every boundary side's peer-domain power state.
+    fn publish_power_states(&mut self) {
+        for boundary in &mut self.boundaries {
+            if !boundary
+                .capabilities()
+                .contains(BoundaryCapabilities::POWER_CONTROL)
+            {
+                continue;
+            }
+            let peers = {
+                let sides = boundary.sides();
+                [sides[0].domain.clone(), sides[1].domain.clone()]
+            };
+            for side in [BoundarySideId::A, BoundarySideId::B] {
+                let peer = &peers[side.peer().index()];
+                if let Some(state) = self.power.state(peer) {
+                    let _ = boundary.set_power_state(side, state);
+                }
+            }
+        }
+    }
+
+    /// Root unit registry (compatibility accessor).
+    pub fn unit_reg(&self) -> &UnitRegistry {
+        self.root().units.inner()
+    }
+
+    /// Root bus set (compatibility accessor).
+    pub fn buses(&self) -> &BusSet {
+        &self.root().buses
+    }
+
+    /// Root IRQ router (compatibility accessor).
+    pub fn irq_router(&self) -> &IrqRouter {
+        &self.root().irq_router
+    }
+
+    /// Find a unit in any domain.
+    pub fn unit(&self, id: &UnitId) -> Option<Arc<Mutex<Box<dyn Unit>>>> {
+        self.domains.iter().find_map(|domain| domain.units.get(id))
+    }
+
+    /// Find a host memory view by qualified id.
+    pub fn host_memory(&self, id: &str) -> Option<Arc<dyn HostMemory>> {
+        self.domains
+            .iter()
+            .find_map(|domain| domain.host_memory.get(id).cloned())
+    }
+
+    /// All units across domains, in domain order.
+    pub fn all_units(&self) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
+        self.domains
+            .iter()
+            .flat_map(|domain| domain.units.inner().all_units())
+            .collect()
+    }
+
+    /// All executable units across domains.
+    pub fn executable_units(&self) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
+        self.domains
+            .iter()
+            .flat_map(|domain| domain.units.inner().executable_units())
+            .collect()
+    }
+}
+
+/// Resolved shared-device composition for an expanded manifest.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SharedPlan {
+    providers: HashMap<DomainPath, DomainPath>,
+    hart_bases: HashMap<DomainPath, u32>,
+}
+
+impl SharedPlan {
+    pub(crate) fn build(plans: &[DomainPlan<'_>], catalog: &ComponentCatalog) -> OmniResult<Self> {
+        let mut providers = HashMap::new();
+        for plan in plans {
+            let Some(shared) = &plan.domain.shared_devices else {
+                continue;
+            };
+            let mut current = plan.parent.clone();
+            let mut found = None;
+            while let Some(parent) = current {
+                let Some(candidate) = plans.iter().find(|candidate| candidate.path == parent)
+                else {
+                    break;
+                };
+                if candidate.domain.id == shared.domain || candidate.path.as_str() == shared.domain
+                {
+                    found = Some(candidate.path.clone());
+                    break;
+                }
+                current = candidate.parent.clone();
+            }
+            let provider = found.ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "domain '{}': shared_devices domain '{}' must be an ancestor domain",
+                    plan.path.as_str(),
+                    shared.domain
+                ))
+            })?;
+            providers.insert(plan.path.clone(), provider);
+        }
+        fn ultimate(path: &DomainPath, providers: &HashMap<DomainPath, DomainPath>) -> DomainPath {
+            let mut current = path.clone();
+            let mut seen = std::collections::HashSet::new();
+            while let Some(provider) = providers.get(&current) {
+                if !seen.insert(current.clone()) {
+                    break;
+                }
+                current = provider.clone();
+            }
+            current
+        }
+        let mut next: HashMap<DomainPath, u32> = HashMap::new();
+        let mut hart_bases = HashMap::new();
+        for plan in plans {
+            let group = ultimate(&plan.path, &providers);
+            let base = next.get(&group).copied().unwrap_or(0);
+            hart_bases.insert(plan.path.clone(), base);
+            let executable = plan
+                .domain
+                .units
+                .iter()
+                .filter(|unit| {
+                    catalog
+                        .get(&unit.kind)
+                        .is_some_and(|class| class.caps.contains(UnitCaps::EXECUTABLE))
+                })
+                .count() as u32;
+            next.insert(group, base.saturating_add(executable));
+        }
+        Ok(Self {
+            providers,
+            hart_bases,
+        })
+    }
+
+    pub(crate) fn provider(&self, path: &DomainPath) -> Option<&DomainPath> {
+        self.providers.get(path)
+    }
+
+    pub(crate) fn hart_base(&self, path: &DomainPath) -> u32 {
+        self.hart_bases.get(path).copied().unwrap_or(0)
+    }
+}
+
+pub(crate) fn resolve_domain_clock(
+    plan: &DomainPlan<'_>,
+    scope_plan: &ScopePlan,
+) -> Option<DomainClock> {
+    let scope_id = scope_plan.domain_scope(&plan.path)?;
+    let scope = scope_plan.scope(scope_id)?;
+    let scope_clock = scope
+        .clock()
+        .unwrap_or(rhetsim_core::time::ClockDomain::Sim);
+    let desc = plan.domain.clock.as_ref();
+    Some(match desc {
+        Some(clock) => DomainClock::new(
+            scope_clock,
+            clock.ratio_num,
+            clock.ratio_den,
+            clock.frequency_hz,
+        ),
+        None => DomainClock::new(scope_clock, 1, 1, None),
+    })
+}
+
+pub(crate) fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn HartIrqProvider>> {
+    provider
+        .units
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| provider.units.get(&id))
+        .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
+        .collect()
+}
+
+pub(crate) fn copy_shared_mappings(provider: &DomainRuntime, dest: &mut MemBus) -> OmniResult<()> {
+    let mut buses: Vec<&Arc<MemBus>> = provider.buses.mem_buses.values().collect();
+    buses.sort_by(|left, right| left.id.cmp(&right.id));
+    for bus in buses {
+        bus.copy_static_mappings_into(dest).map_err(|error| {
+            rhetsim_core::error::OmniError::RealizeFailed(format!(
+                "shared-device memory view '{}': {error}",
+                bus.id
+            ))
+        })?;
+    }
+    Ok(())
+}

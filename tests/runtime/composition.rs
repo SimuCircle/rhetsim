@@ -157,7 +157,7 @@ fn reset(platform: &Platform) {
 fn run(platform: &Platform, total_ns: u64) -> SchedulerStats {
     let mut scheduler = Scheduler::new(1_000_000);
     for unit in platform.unit_reg().executable_units() {
-        scheduler.add_unit(unit);
+        scheduler.add_unit_in_scope(0, unit);
     }
     scheduler.run_default(total_ns).expect("run")
 }

@@ -14,10 +14,10 @@ use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ComponentSource,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_kit::Clock;
 use rhetsim_plugin_abi::*;
 use std::collections::BTreeSet;

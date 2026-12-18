@@ -16,8 +16,8 @@ pub mod smp;
 pub use frontend::{decode, fp, jit, profile};
 
 use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
-use rhetsim_kit::rhetsim_core::error::OmniError;
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::error::OmniError;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 pub use config::RiscvCpuConfig;

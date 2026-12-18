@@ -1,18 +1,18 @@
 //! Minimal 16550-style UART component.
 
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::{BootRole, ComponentBehavior};
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::host::ConsoleIo;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{RegisterBank, RegisterMap};
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::host::ConsoleIo;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_kit::rhetsim_core::wake::WakeHook;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{IrqOutput, Trace};
 use std::collections::VecDeque;
 use std::io::Write;

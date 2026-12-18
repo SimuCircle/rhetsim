@@ -2,9 +2,9 @@
 
 use crate::timing::KpuTiming;
 use crate::KpuPerf;
-use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::unit::Unit;
+use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
     ModelGuarantees, ModelProvider, ModelTolerance, UnitFactory,

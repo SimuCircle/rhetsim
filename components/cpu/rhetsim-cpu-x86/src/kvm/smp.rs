@@ -1,7 +1,7 @@
 //! SMP vCPU threads and shared run state.
 
 use super::*;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 
 /// State shared by the per-vCPU threads of an SMP VM.
 struct SmpShared {

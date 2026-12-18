@@ -17,7 +17,7 @@ pub use dsi::K230Dsi;
 pub use isp::{K230Isp, K230IspUnit};
 pub use vse::{K230Vse, K230VseUnit};
 
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::Arc;
 /// Component class metadata and factory for the K230 CSI block.

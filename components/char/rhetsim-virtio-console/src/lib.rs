@@ -6,20 +6,16 @@
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::rhetsim_core::error::OmniResult;
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
 use rhetsim_virtio_api::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-
-pub mod mmio;
-
-pub use mmio::MmioConsole;
 
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 const VIRTIO_CONSOLE_F_SIZE: u64 = 1 << 0;
@@ -251,7 +247,7 @@ impl VirtioBackend for VirtioConsole {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::error::OmniError;
+    use rhetsim_kit::error::OmniError;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -451,7 +447,7 @@ impl Unit for VirtioConsolePciUnit {
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::error::OmniError::InvalidConfig(format!(
                 "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
                 self.id, self.host_id
             ))
@@ -464,7 +460,7 @@ impl Unit for VirtioConsolePciUnit {
         let backend = VirtioConsole::with_shared_stdin(input);
         let dma_port = if self.iommu.is_some() {
             let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_kit::error::OmniError::InvalidConfig(format!(
                     "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                     self.id
                 ))
@@ -472,7 +468,7 @@ impl Unit for VirtioConsolePciUnit {
             Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                 lookup,
                 format!("{}.dma", self.id),
-                rhetsim_kit::rhetsim_core::security::SecurityWorld::Normal,
+                rhetsim_kit::security::SecurityWorld::Normal,
             ))
         } else {
             None

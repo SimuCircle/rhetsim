@@ -1,24 +1,24 @@
 //! NPU functional model — MMIO registers, descriptor queue, INT8 GEMM and
 //! softmax. ABI v0.1: rhetsim-dev-platform:docs/memory/plans/npu-abi.md.
 
-use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
 pub mod desc;
 pub mod timing;
 
 use crate::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION, DESCRIPTOR_SIZE, FLAG_RELU};
 use crate::timing::{NpuTiming, TimingBreakdown};
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees, ModelTolerance,
 };
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{Access, RegSpec, RegisterMap};
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::security::SecurityWorld;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     Clock, DmaClient, DmaPortClient, IrqOutput, MetricDesc, MetricKind, MetricSample, MetricUnit,
     MetricsSource, Trace,

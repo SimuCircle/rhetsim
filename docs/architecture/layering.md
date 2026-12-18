@@ -253,7 +253,6 @@ components/
 ├── accel/    ai2d / ai2d-model-api / dpu / gpgpu / kpu / kpu-model-api /
 │             npu / perf-ai2d / perf-kpu
 ├── bus/      pci
-├── cache/    cache
 ├── char/     virtio-console / virtio-rng
 ├── intc/     clint / gicv3 / plic
 ├── io/       dma / i2c-dw / k230-media / mailbox / rng / uart

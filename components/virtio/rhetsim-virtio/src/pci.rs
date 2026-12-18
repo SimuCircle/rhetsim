@@ -5,13 +5,13 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::security::SecurityWorld;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_pci::{PciConfig, PciFunction, PciHost};
 pub use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
@@ -802,7 +802,7 @@ impl Unit for VirtioPciUnit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::error::OmniError;
+    use rhetsim_kit::error::OmniError;
     use rhetsim_pci::PciHost;
     use std::sync::Mutex;
 

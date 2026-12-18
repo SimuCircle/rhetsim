@@ -31,7 +31,7 @@ pub use boundary_ext::{
     PcieFunctionRouting, RemapMsiSender, SecurityBoundary, TranslationDomainBoundary,
 };
 pub use dma_port::{DmaPort, DmaPortRegistry};
-pub use fidelity::{legacy_fidelity_request, normalize_legacy_fidelity, resolve_fidelity};
+pub use fidelity::resolve_fidelity;
 pub use power_manager::{PowerManager, PowerTransition};
 pub use power_runtime::{apply_scope_power, reset_boundaries_touching};
 pub use realizer::{

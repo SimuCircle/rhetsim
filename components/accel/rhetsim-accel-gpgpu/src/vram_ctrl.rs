@@ -1,8 +1,8 @@
 //! GpgpuVram — VRAM backing store, RwLock<Vec<u8>> backed MemTarget.
 
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
 pub struct GpgpuVram {

@@ -131,8 +131,8 @@ fn scheduler_follows_minimum_next_event() {
     let fired_b = Arc::new(Mutex::new(Vec::new()));
 
     let mut scheduler = Scheduler::new(5);
-    scheduler.add_unit(unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
-    scheduler.add_unit(unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
 
     let stats = scheduler.run(30, 5).expect("event-driven run");
 
@@ -151,9 +151,9 @@ fn explicit_sync_bus_binds_and_advances_participants() {
     bus.add_participant(UnitId::new("b"));
 
     let mut scheduler = Scheduler::new(5);
-    scheduler.add_unit(unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
-    scheduler.add_unit(unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
-    scheduler.attach_sync_bus(bus);
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
+    scheduler.attach_sync_bus_in_scope(0, bus);
 
     let stats = scheduler.run(30, 5).expect("sync bus run");
 
@@ -174,11 +174,14 @@ fn untimed_units_keep_quantum_execution() {
     let calls = Arc::new(AtomicU64::new(0));
     let consumed = Arc::new(AtomicU64::new(0));
     let mut scheduler = Scheduler::new(10);
-    scheduler.add_unit(unit(CountingUnit {
-        id: UnitId::new("cpu0"),
-        calls: Arc::clone(&calls),
-        consumed: Arc::clone(&consumed),
-    }));
+    scheduler.add_unit_in_scope(
+        0,
+        unit(CountingUnit {
+            id: UnitId::new("cpu0"),
+            calls: Arc::clone(&calls),
+            consumed: Arc::clone(&consumed),
+        }),
+    );
 
     let stats = scheduler.run(100, 10).expect("quantum run");
 
@@ -195,12 +198,15 @@ fn mixed_timed_and_untimed_units_advance_together() {
     let consumed = Arc::new(AtomicU64::new(0));
 
     let mut scheduler = Scheduler::new(5);
-    scheduler.add_unit(unit(TimedUnit::new("gpu0", 10, Arc::clone(&fired))));
-    scheduler.add_unit(unit(CountingUnit {
-        id: UnitId::new("cpu0"),
-        calls: Arc::clone(&calls),
-        consumed: Arc::clone(&consumed),
-    }));
+    scheduler.add_unit_in_scope(0, unit(TimedUnit::new("gpu0", 10, Arc::clone(&fired))));
+    scheduler.add_unit_in_scope(
+        0,
+        unit(CountingUnit {
+            id: UnitId::new("cpu0"),
+            calls: Arc::clone(&calls),
+            consumed: Arc::clone(&consumed),
+        }),
+    );
 
     let stats = scheduler.run(30, 5).expect("mixed run");
 
@@ -218,8 +224,8 @@ fn scheduler_timeline_is_deterministic() {
         let timeline = Timeline::handle(0);
         let mut scheduler = Scheduler::new(5);
         scheduler.attach_timeline(Arc::clone(&timeline));
-        scheduler.add_unit(unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
-        scheduler.add_unit(unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
+        scheduler.add_unit_in_scope(0, unit(TimedUnit::new("a", 10, Arc::clone(&fired_a))));
+        scheduler.add_unit_in_scope(0, unit(TimedUnit::new("b", 25, Arc::clone(&fired_b))));
 
         let stats = scheduler.run(30, 5).expect("timed run");
         assert_eq!(stats.total_ns_elapsed, 30);
@@ -246,12 +252,15 @@ fn kvm_budget_exec_and_devices_replay_deterministically() {
         let timeline = Timeline::handle(0);
         let mut scheduler = Scheduler::new(5);
         scheduler.attach_timeline(Arc::clone(&timeline));
-        scheduler.add_unit(unit(CountingUnit {
-            id: UnitId::new("cpu0"),
-            calls,
-            consumed,
-        }));
-        scheduler.add_unit(unit(TimedUnit::new("npu0", 10, Arc::clone(&fired))));
+        scheduler.add_unit_in_scope(
+            0,
+            unit(CountingUnit {
+                id: UnitId::new("cpu0"),
+                calls,
+                consumed,
+            }),
+        );
+        scheduler.add_unit_in_scope(0, unit(TimedUnit::new("npu0", 10, Arc::clone(&fired))));
 
         scheduler.run(30, 5).expect("mixed run");
         let log = timeline.lock().expect("timeline");
@@ -270,11 +279,14 @@ fn scheduler_quantum_advances_unified_time() {
     let timeline = Timeline::handle(0);
     let mut scheduler = Scheduler::new(10);
     scheduler.attach_timeline(Arc::clone(&timeline));
-    scheduler.add_unit(unit(CountingUnit {
-        id: UnitId::new("cpu0"),
-        calls: Arc::clone(&calls),
-        consumed: Arc::clone(&consumed),
-    }));
+    scheduler.add_unit_in_scope(
+        0,
+        unit(CountingUnit {
+            id: UnitId::new("cpu0"),
+            calls: Arc::clone(&calls),
+            consumed: Arc::clone(&consumed),
+        }),
+    );
 
     let stats = scheduler.run(100, 10).expect("quantum run");
 

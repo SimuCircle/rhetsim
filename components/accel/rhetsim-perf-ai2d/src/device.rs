@@ -26,18 +26,16 @@ use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_model_api::{
     INTR_EXCEPTION, INTR_OK, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::{TimingKind, TimingModel};
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::backend::timing::{TimingKind, TimingModel};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::bus::timing_coordinator::SharedTimingModel;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
+use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::metrics::{
-    sample as sample_metric, MetricDesc, MetricSample, MetricsSource,
-};
-use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
 use std::any::Any;
@@ -747,8 +745,8 @@ impl MemTarget for Ai2dPerf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rhetsim_kit::mem::MemAttrs;
     use rhetsim_kit::rhetsim_core::irq::IrqSink;
-    use rhetsim_kit::rhetsim_core::mem::MemAttrs;
     use std::sync::atomic::AtomicU32;
 
     struct Ram {
@@ -1011,7 +1009,7 @@ mod tests {
 
     #[test]
     fn reset_clears_jobs_work_and_lowers_the_line() {
-        use rhetsim_kit::rhetsim_core::unit::Unit;
+        use rhetsim_kit::unit::Unit;
         let (perf, sink, _clock) = build(None);
         write_words(&perf, &valid_words());
         let deadline = perf.next_event_tick().expect("deadline");

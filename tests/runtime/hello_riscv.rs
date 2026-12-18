@@ -56,7 +56,7 @@ fn riscv_hello_via_scheduler() {
     let cpu_arc: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(cpu)));
 
     let mut scheduler = Scheduler::new(100);
-    scheduler.add_unit(cpu_arc.clone());
+    scheduler.add_unit_in_scope(0, cpu_arc.clone());
 
     let stats = scheduler.run(1000, 100).expect("scheduler run");
 

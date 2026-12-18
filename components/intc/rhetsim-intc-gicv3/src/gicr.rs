@@ -10,7 +10,7 @@
 //!   0x0280  GICR_ICPENDR0    — clear-pending
 //!   0x0400  GICR_IPRIORITYR  — priority (1 byte per INTID, INTIDs 0..31)
 
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
 pub struct Gicr {

@@ -8,10 +8,10 @@
 use crate::memory::DpuMemory;
 use crate::regs::*;
 use crate::{State, VirtioService};
-use rhetsim_kit::rhetsim_core::host::{ConsoleIo, HostMemory};
+use rhetsim_kit::host::{ConsoleIo, HostMemory};
+use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
-use rhetsim_kit::rhetsim_core::mem::GuestMem;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -161,13 +161,13 @@ impl DpuBridge {
     }
 
     pub(crate) fn host_memory_for_domain(
-        services: &rhetsim_kit::rhetsim_core::service::SharedServices,
+        services: &rhetsim_kit::service::SharedServices,
         domain: &str,
         unit: &str,
     ) -> Option<Arc<dyn HostMemory>> {
         let key = format!("host_memory:{domain}.{unit}");
         services
-            .get_typed::<rhetsim_kit::rhetsim_core::service::HostMemoryService>(&key)
+            .get_typed::<rhetsim_kit::service::HostMemoryService>(&key)
             .map(|handle| handle.0.clone())
     }
 

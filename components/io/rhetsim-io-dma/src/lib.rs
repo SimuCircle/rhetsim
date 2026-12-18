@@ -8,18 +8,18 @@
 //!   0x18  STATUS    (u32, r)    — bit 0: done, bit 1: error
 //!   0x1C  IRQ_EN    (u32, r/w)  — bit 0: raise IRQ on completion
 
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::backend::transaction::{
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::transaction::{
     transaction_error, Completion, CompletionQueue, Request, RequestOp, TransactionEngine,
     TransactionId,
 };
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::memory_model::FenceKind;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::memory_model::FenceKind;
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
@@ -311,7 +311,7 @@ rhetsim_kit::register_component!(dma_class, DMA_CLASS_REGISTRATION);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_kit::rhetsim_core::mem::MemAttrs;
+    use rhetsim_kit::mem::MemAttrs;
 
     fn make_bus_with_dram(base: u64, size: usize) -> Arc<MemBus> {
         let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram", size, base));

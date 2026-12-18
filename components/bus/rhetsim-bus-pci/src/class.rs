@@ -1,12 +1,12 @@
 //! Component class for the PCI host bridge and its ECAM/MMIO windows.
 
 use crate::PciHost;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::pio::IoPortDevice;
-use rhetsim_kit::rhetsim_core::service::{find_any_pio_host, find_pio_host, SharedServices};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::pio::IoPortDevice;
+use rhetsim_kit::service::{find_any_pio_host, find_pio_host, SharedServices};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::any::Any;
 use std::sync::{Arc, Mutex};

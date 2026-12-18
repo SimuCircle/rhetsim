@@ -4,8 +4,8 @@ use rhetsim_accel_kpu::{
     isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_IDLE,
 };
 use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::prelude::MemAccessSize;
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
 
 fn kpu_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.

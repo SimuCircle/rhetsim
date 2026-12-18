@@ -8,14 +8,14 @@
 //! when `RHETSIM_CONFORMANCE_DIR` is set.
 
 use crate::platform::TestPlatform;
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::conformance::{
     check_config, check_metadata, check_models, compare_cross_model_observations,
     ConformanceReport, CrossModelObservation,
 };
-use rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_kit::rhetsim_core::metrics::sample as sample_metric;
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::UnitCaps;
+use rhetsim_kit::metrics::sample as sample_metric;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentClass, MetricUnit};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -329,12 +329,10 @@ mod tests {
         ModelEvidence, ModelGuarantees,
     };
     use rhetsim_kit::conformance::CaseResult;
-    use rhetsim_kit::rhetsim_core::error::OmniResult;
-    use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-    use rhetsim_kit::rhetsim_core::metrics::{
-        MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
-    };
-    use rhetsim_kit::rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+    use rhetsim_kit::error::OmniResult;
+    use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+    use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+    use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 
     const METRICS: &[MetricDesc] = &[
         MetricDesc {

@@ -90,10 +90,10 @@ mod tests {
         let class = catalog.get("rhetsim-io-dma").expect("DMA engine class");
         assert!(class
             .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+            .contains(rhetsim_kit::unit::UnitCaps::ADDRESSABLE));
         assert!(class
             .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::TRANSACTIONAL));
+            .contains(rhetsim_kit::unit::UnitCaps::TRANSACTIONAL));
     }
 
     #[test]
@@ -118,9 +118,7 @@ mod tests {
     fn x86_class_is_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");
         let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
-        assert!(x86
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::EXECUTABLE));
+        assert!(x86.caps.contains(rhetsim_kit::unit::UnitCaps::EXECUTABLE));
         assert!(x86
             .roles
             .contains(&rhetsim_kit::class::ComponentRole::Executable));
@@ -146,9 +144,7 @@ mod tests {
         let service = catalog
             .get("rhetsim-x86-kvm-service")
             .expect("KVM service class");
-        assert!(service
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+        assert!(service.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SINK));
         assert!(service
             .roles
             .contains(&rhetsim_kit::class::ComponentRole::IrqSink));
@@ -167,9 +163,7 @@ mod tests {
             assert!(catalog.get(kind).is_some(), "missing class {kind}");
         }
         let x86 = catalog.get("rhetsim-cpu-x86").expect("x86 CPU class");
-        assert!(x86
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+        assert!(x86.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SINK));
     }
 
     #[test]
@@ -180,9 +174,7 @@ mod tests {
                 .get(kind)
                 .unwrap_or_else(|| panic!("{kind} CPU class"));
             assert_eq!(class.category, rhetsim_kit::class::ComponentCategory::Cpu);
-            assert!(class
-                .caps
-                .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::EXECUTABLE));
+            assert!(class.caps.contains(rhetsim_kit::unit::UnitCaps::EXECUTABLE));
             assert!(class
                 .roles
                 .contains(&rhetsim_kit::class::ComponentRole::Executable));
@@ -198,9 +190,7 @@ mod tests {
         let catalog = builtin_catalog().expect("built-in catalog");
         let uart = catalog.get("rhetsim-io-uart").expect("UART class");
         assert_eq!(uart.kind, "rhetsim-io-uart");
-        assert!(uart
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+        assert!(uart.caps.contains(rhetsim_kit::unit::UnitCaps::ADDRESSABLE));
     }
 
     #[test]
@@ -217,27 +207,21 @@ mod tests {
     fn dram_class_is_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");
         let dram = catalog.get("rhetsim-mem-dram").expect("DRAM class");
-        assert!(dram
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::ADDRESSABLE));
+        assert!(dram.caps.contains(rhetsim_kit::unit::UnitCaps::ADDRESSABLE));
     }
 
     #[test]
     fn plic_class_is_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");
         let plic = catalog.get("rhetsim-intc-plic").expect("PLIC class");
-        assert!(plic
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SINK));
+        assert!(plic.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SINK));
     }
 
     #[test]
     fn npu_class_is_registered() {
         let catalog = builtin_catalog().expect("built-in catalog");
         let npu = catalog.get("rhetsim-accel-npu").expect("NPU class");
-        assert!(npu
-            .caps
-            .contains(rhetsim_kit::rhetsim_core::unit::UnitCaps::IRQ_SOURCE));
+        assert!(npu.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SOURCE));
     }
 
     fn assert_model_family(kind: &str) {
@@ -247,9 +231,9 @@ mod tests {
         assert_eq!(class.model_factories.len(), class.fidelities.len() - 1);
         assert!(class
             .model_factories
-            .contains_key(&rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Loose));
+            .contains_key(&rhetsim_kit::backend::timing::FidelityLevel::Loose));
         assert_eq!(
-            class.model_name(rhetsim_kit::rhetsim_core::backend::timing::FidelityLevel::Functional),
+            class.model_name(rhetsim_kit::backend::timing::FidelityLevel::Functional),
             Some("functional")
         );
     }

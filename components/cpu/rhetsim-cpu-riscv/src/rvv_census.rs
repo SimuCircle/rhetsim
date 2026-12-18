@@ -8,7 +8,7 @@
 //! `vmv.x.s`/`vcpop`/`vfirst`, zero/sign-extension widths, `vmvNr`) and the
 //! unit-stride `lumop/somop` field are kept.
 
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
+use rhetsim_kit::sync::MutexExt;
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;

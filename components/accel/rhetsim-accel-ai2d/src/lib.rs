@@ -11,7 +11,7 @@
 //! enable path, and unsupported configurations report `intr_num = 2`
 //! instead of hanging.
 
-use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kit::sync::RwLockExt;
 pub mod class;
 
 pub use class::ai2d_class;
@@ -22,14 +22,14 @@ pub use rhetsim_ai2d_model_api::{
     REG_STOP_BUSY, REG_WCD,
 };
 
-use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::diag::trace;
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::diag::trace;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
+use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::metrics::{MetricDesc, MetricSample, MetricsSource};
-use rhetsim_kit::rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};

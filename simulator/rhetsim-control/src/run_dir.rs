@@ -89,11 +89,6 @@ impl RunDir {
         self.root.join("timeline")
     }
 
-    /// Legacy skeleton evidence path (`evidence/evidence.json`).
-    pub fn legacy_evidence_path(&self) -> PathBuf {
-        self.evidence_dir().join("evidence.json")
-    }
-
     /// Create the run directory and its log directory.
     pub fn ensure(&self) -> io::Result<()> {
         fs::create_dir_all(&self.root)?;
@@ -144,18 +139,15 @@ impl RunDir {
         Ok(evidence_path)
     }
 
-    /// Read the active evidence document, falling back to the legacy path.
+    /// Read the active evidence document.
     ///
     /// Returns the resolved path and parsed JSON contents when a bundle
     /// exists.
     pub fn read_evidence_document(&self) -> io::Result<Option<(PathBuf, Value)>> {
-        let path = if self.evidence_path().is_file() {
-            self.evidence_path()
-        } else if self.legacy_evidence_path().is_file() {
-            self.legacy_evidence_path()
-        } else {
+        let path = self.evidence_path();
+        if !path.is_file() {
             return Ok(None);
-        };
+        }
         let text = fs::read_to_string(&path)?;
         let value: Value = serde_json::from_str(&text).map_err(|error| {
             io::Error::new(
@@ -352,40 +344,6 @@ mod tests {
         assert!(!run_dir.evidence_path().exists());
         assert!(!run_dir.timeline_dir().exists());
         assert!(!run_dir.evidence_dir().exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn legacy_evidence_path_is_readable_as_fallback() {
-        let root = std::env::temp_dir().join(format!(
-            "rhetsim-control-run-dir-legacy-{}-{}",
-            std::process::id(),
-            line!()
-        ));
-        let run_dir = RunDir::new(&root);
-        fs::create_dir_all(run_dir.evidence_dir()).unwrap();
-        fs::write(
-            run_dir.legacy_evidence_path(),
-            r#"{"schema_version":1,"complete":false}"#,
-        )
-        .unwrap();
-        let (path, value) = run_dir
-            .read_evidence_document()
-            .unwrap()
-            .expect("legacy evidence");
-        assert_eq!(path, run_dir.legacy_evidence_path());
-        assert_eq!(value["complete"], Value::Bool(false));
-        fs::write(
-            run_dir.evidence_path(),
-            r#"{"schema_version":1,"complete":true}"#,
-        )
-        .unwrap();
-        let (path, value) = run_dir
-            .read_evidence_document()
-            .unwrap()
-            .expect("top-level evidence");
-        assert_eq!(path, run_dir.evidence_path());
-        assert_eq!(value["complete"], Value::Bool(true));
         fs::remove_dir_all(root).unwrap();
     }
 }

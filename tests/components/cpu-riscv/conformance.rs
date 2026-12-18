@@ -2,10 +2,10 @@
 
 use rhetsim_component_conformance::Conformance;
 use rhetsim_cpu_riscv::riscv_cpu_class;
+use rhetsim_kit::backend::execution::BackendKind;
+use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_kit::class::ComponentFactory;
-use rhetsim_kit::rhetsim_core::backend::execution::BackendKind;
-use rhetsim_kit::rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_kit::rhetsim_core::unit::UnitId;
+use rhetsim_kit::unit::UnitId;
 use rhetsim_kit::{ComponentBuildCtx, DomainPath};
 
 #[test]

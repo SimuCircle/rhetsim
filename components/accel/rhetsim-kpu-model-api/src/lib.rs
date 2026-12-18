@@ -8,7 +8,7 @@
 pub mod isa;
 pub mod vm;
 
-use rhetsim_kit::rhetsim_core::metrics::{MetricDesc, MetricKind, MetricUnit};
+use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind of the KPU component class.
 pub const KIND: &str = "rhetsim-accel-kpu";

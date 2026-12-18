@@ -8,11 +8,11 @@
 //! the Kendryte driver's `ioremap(0x91585000, 0x400)` finds a writable block.
 
 use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
-use rhetsim_kit::rhetsim_core::error::OmniResult;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::MutexExt;
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::sync::{Mutex, OnceLock};
 
 /// Standard SDHCI register window.
@@ -666,7 +666,7 @@ pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
                         ctx.manifest_dir.join(path)
                     };
                     let data = std::fs::read(&resolved).map_err(|error| {
-                        rhetsim_kit::rhetsim_core::error::OmniError::InvalidConfig(format!(
+                        rhetsim_kit::error::OmniError::InvalidConfig(format!(
                             "read SD card image '{}': {error}",
                             resolved.display()
                         ))

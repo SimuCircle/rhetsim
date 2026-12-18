@@ -6,11 +6,11 @@
 //! guest acknowledges them through `InterruptACK`.
 
 use crate::virtqueue;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
-use rhetsim_kit::rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -539,8 +539,8 @@ impl MemTarget for VirtioMmio {
 mod tests {
     use super::*;
     use crate::pci::VirtioDesc;
+    use rhetsim_kit::mem::MemTarget;
     use rhetsim_kit::rhetsim_core::irq::IrqSink;
-    use rhetsim_kit::rhetsim_core::mem::MemTarget;
     use rhetsim_virtio_api::VIRTIO_MMIO_SIZE;
     use std::sync::atomic::AtomicUsize;
 
