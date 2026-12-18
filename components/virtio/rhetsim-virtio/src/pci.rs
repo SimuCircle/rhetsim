@@ -78,6 +78,9 @@ pub struct VirtioPci {
     bdf: (u8, u8, u8),
     config: PciConfig,
     backend: Box<dyn VirtioBackend>,
+    /// MSI-X pending bits: a masked or unaddressed vector sets its bit;
+    /// clearing the mask (or writing the PBA) replays the interrupt.
+    msix_pending: u64,
     mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
     common: CommonCfg,
@@ -153,6 +156,7 @@ impl VirtioPci {
             queues: (0..num_queues).map(|_| Queue::new()).collect(),
             isr: 0,
             msix_table: [MsixEntry::default(); MSIX_TABLE_ENTRIES],
+            msix_pending: 0,
             intx_line: None,
             intx: None,
         }
@@ -188,6 +192,7 @@ impl VirtioPci {
         self.reset_device();
         self.config.reset_for_slot();
         self.msix_table = [MsixEntry::default(); MSIX_TABLE_ENTRIES];
+        self.msix_pending = 0;
         self.common = CommonCfg {
             device_feature_select: 0,
             driver_feature_select: 0,
@@ -379,13 +384,69 @@ impl VirtioPci {
             None => return,
         };
         if entry.control & 1 != 0 || entry.address == 0 {
+            // Masked or unaddressed: hold the interrupt as pending instead of
+            // dropping it; unmasking replays it.
+            self.msix_pending |= 1 << vector;
             return;
         }
-        let _ = self.msi.send_msi(&MsiDesc {
-            addr: entry.address,
-            data: entry.data,
-            vector: 0,
-        });
+        if self
+            .msi
+            .send_msi(&MsiDesc {
+                addr: entry.address,
+                data: entry.data,
+                vector: u32::from(vector),
+            })
+            .is_err()
+        {
+            self.msix_pending |= 1 << vector;
+        }
+    }
+
+    /// Replay every pending MSI-X interrupt whose entry is unmasked and
+    /// addressed. Callers invoke this after a table write or PBA write.
+    fn replay_msix_pending(&mut self) {
+        let mut pending = self.msix_pending;
+        for (index, entry) in self.msix_table.iter().enumerate() {
+            let bit = 1u64 << index;
+            if pending & bit == 0 {
+                continue;
+            }
+            if entry.control & 1 != 0 || entry.address == 0 {
+                continue;
+            }
+            if self
+                .msi
+                .send_msi(&MsiDesc {
+                    addr: entry.address,
+                    data: entry.data,
+                    vector: index as u32,
+                })
+                .is_ok()
+            {
+                pending &= !bit;
+            }
+        }
+        self.msix_pending = pending;
+    }
+
+    /// MSI-X PBA byte read: pending bit N is bit (N % 8) of byte (N / 8).
+    fn pba_read_byte(&self, offset: u64) -> u8 {
+        let byte = (offset / 8) as usize;
+        if byte >= 8 {
+            return 0;
+        }
+        (self.msix_pending >> (byte * 8)) as u8
+    }
+
+    /// MSI-X PBA byte write: a 1 bit clears the pending bit (spec behavior),
+    /// then any unmasked pending entries replay.
+    fn pba_write_byte(&mut self, offset: u64, value: u8) {
+        let byte = (offset / 8) as usize;
+        if byte >= 8 {
+            return;
+        }
+        self.msix_pending &= !(u64::from(value) << (byte * 8));
+        self.replay_msix_pending();
     }
 
     /// Assert the legacy INTx line using the GSI the guest programmed into the
@@ -457,6 +518,7 @@ impl VirtioPci {
         entry.address = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
         entry.data = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         entry.control = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+        self.replay_msix_pending();
     }
 }
 
@@ -516,6 +578,8 @@ impl PciFunction for VirtioPci {
                 self.backend.config_read(address - DEVICE_OFFSET)
             } else if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&address) {
                 self.msix_read_byte(address - MSIX_TABLE_OFFSET)
+            } else if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&address) {
+                self.pba_read_byte(address - MSIX_PBA_OFFSET)
             } else {
                 0
             };
@@ -545,6 +609,12 @@ impl PciFunction for VirtioPci {
         if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&offset) {
             for (index, byte) in data.iter().enumerate() {
                 self.msix_write_byte(offset + index as u64 - MSIX_TABLE_OFFSET, *byte);
+            }
+            return true;
+        }
+        if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&offset) {
+            for (index, byte) in data.iter().enumerate() {
+                self.pba_write_byte(offset + index as u64 - MSIX_PBA_OFFSET, *byte);
             }
             return true;
         }
@@ -608,14 +678,6 @@ fn set_u64(field: &mut u64, offset: u64, base: u64, byte: u8) {
     let shift = ((offset - base) * 8) as u32;
     let mask = !(0xffu64 << shift);
     *field = (*field & mask) | ((byte as u64) << shift);
-}
-
-struct NullMsiSender;
-
-impl MsiSender for NullMsiSender {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-        Ok(())
-    }
 }
 
 /// Catalog-built virtio-pci function attaching to a host bridge unit.
@@ -770,32 +832,20 @@ impl Unit for VirtioPciUnit {
             )?;
             return Ok(());
         }
-        let backend = self.take_backend(Arc::new(crate::NullKicker))?;
-        let host_handle = handle.downcast::<Mutex<PciHost>>().map_err(|_| {
-            OmniError::InvalidConfig(format!(
-                "virtio-pci host unit '{}' is not a PCI host bridge",
-                self.host_id
-            ))
-        })?;
-        let bus = ctx.mem_bus.clone().ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
-                "virtio-pci unit '{}' requires a memory bus for DMA",
-                self.id
-            ))
-        })?;
-        let line = ctx.irq_router.get_line(self.id(), "irq")?;
-        let mut host = host_handle.lock_or_recover();
-        let bdf = host
-            .next_bdf()
-            .ok_or_else(|| OmniError::InvalidConfig("no free PCIe root port".into()))?;
-        let mut device = VirtioPci::new(
-            bdf,
-            backend,
-            Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world)),
-            Arc::new(NullMsiSender),
-        );
-        device.set_intx_line(line);
-        host.add_device(Box::new(device))
+        // A generic rhetsim-pci PciHost has no MSI-X routing and no IOMMU
+        // translation path: attaching a virtio-pci function here would
+        // silently drop every completion interrupt (NullMsiSender) and bypass
+        // the translation domain. Refuse instead of degrading silently.
+        if handle.clone().downcast::<Mutex<PciHost>>().is_ok() {
+            return Err(OmniError::InvalidConfig(format!(
+                "virtio-pci unit '{}': host '{}' is a generic PciHost with no MSI-X                  routing or IOMMU translation; use a VirtioPciHost host (x86-kvm) or                  virtio-mmio",
+                self.id, self.host_id
+            )));
+        }
+        Err(OmniError::InvalidConfig(format!(
+            "virtio-pci host unit '{}' is neither a VirtioPciHost nor a PCI host bridge",
+            self.host_id
+        )))
     }
 }
 
@@ -804,6 +854,7 @@ mod tests {
     use super::*;
     use rhetsim_kit::error::OmniError;
     use rhetsim_pci::PciHost;
+    use std::any::Any;
     use std::sync::Mutex;
 
     struct TestMem {
@@ -891,6 +942,135 @@ mod tests {
         let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
         let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
         VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem, msi)
+    }
+
+    /// Records every MSI-X delivery as (vector, data).
+    #[derive(Default)]
+    struct VecMsi {
+        sends: Mutex<Vec<(u32, u32)>>,
+    }
+
+    impl MsiSender for VecMsi {
+        fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+            self.sends.lock().unwrap().push((desc.vector, desc.data));
+            Ok(())
+        }
+    }
+
+    fn msix_device() -> (VirtioPci, Arc<VecMsi>) {
+        let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
+        let msi: Arc<VecMsi> = Arc::new(VecMsi::default());
+        let mut dev = VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem, msi.clone());
+        // Enable MSI-X (control bit 15) and leave the global mask off.
+        dev.config_write(0x42, 2, 0x8000);
+        (dev, msi)
+    }
+
+    fn write_msix_entry(dev: &mut VirtioPci, index: u64, address: u64, data: u32, control: u32) {
+        let mut bytes = [0u8; 16];
+        bytes[0..8].copy_from_slice(&address.to_le_bytes());
+        bytes[8..12].copy_from_slice(&data.to_le_bytes());
+        bytes[12..16].copy_from_slice(&control.to_le_bytes());
+        dev.mmio_write(MSIX_TABLE_OFFSET + index * 16, &bytes);
+    }
+
+    #[test]
+    fn msix_vector_number_flows_into_the_msi_desc() {
+        let (mut dev, msi) = msix_device();
+        write_msix_entry(&mut dev, 1, 0xFEE0_0000, 0x40, 0);
+        dev.signal_vector(1);
+        assert_eq!(&*msi.sends.lock().unwrap(), &[(1, 0x40)]);
+    }
+
+    #[test]
+    fn masked_vectors_pend_until_unmasked_then_replay() {
+        let (mut dev, msi) = msix_device();
+        // Masked entry: the interrupt is held, not dropped.
+        write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
+        dev.signal_vector(0);
+        assert!(msi.sends.lock().unwrap().is_empty(), "masked: no delivery");
+
+        // PBA reports the pending bit.
+        let mut pba = [0u8; 8];
+        assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+        assert_eq!(pba[0] & 1, 1, "vector 0 pending");
+
+        // Unmasking the entry replays the interrupt and clears pending.
+        write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 0);
+        assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x30)]);
+        let mut pba = [0u8; 8];
+        assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+        assert_eq!(pba[0] & 1, 0, "pending cleared after replay");
+    }
+
+    #[test]
+    fn pba_write_clears_pending_bits() {
+        let (mut dev, msi) = msix_device();
+        write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
+        dev.signal_vector(0);
+        // Guest clears the pending bit through the PBA write.
+        let mut clear = [0u8; 8];
+        clear[0] = 1;
+        assert!(dev.mmio_write(MSIX_PBA_OFFSET, &clear));
+        let mut pba = [0u8; 8];
+        assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+        assert_eq!(pba[0] & 1, 0);
+        assert!(msi.sends.lock().unwrap().is_empty());
+    }
+
+    struct FakeHostUnit {
+        id: UnitId,
+        host: Arc<Mutex<PciHost>>,
+    }
+
+    impl rhetsim_kit::unit::Unit for FakeHostUnit {
+        fn id(&self) -> &UnitId {
+            &self.id
+        }
+        fn kind(&self) -> &'static str {
+            "fake-pci-host"
+        }
+        fn caps(&self) -> UnitCaps {
+            UnitCaps::empty()
+        }
+        fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+            Some(Arc::clone(&self.host) as Arc<dyn Any + Send + Sync>)
+        }
+    }
+
+    #[test]
+    fn generic_pci_host_is_rejected_at_realize() {
+        use rhetsim_kit::bus::irq_bus::IrqRouter;
+        use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+        use rhetsim_kit::unit::UnitId;
+
+        let mut registry = UnitRegistry::new();
+        let host = FakeHostUnit {
+            id: UnitId::new("host0"),
+            host: Arc::new(Mutex::new(PciHost::new())),
+        };
+        registry.register(Box::new(host));
+        let mut router = IrqRouter::new();
+        let mut ctx = RealizeCtx {
+            mem_space: None,
+            mem_bus: None,
+            hart_id: None,
+            dma_ports: None,
+            translation_domains: None,
+            irq_router: &mut router,
+            registry: &registry,
+            shared_providers: &[],
+            world: SecurityWorld::Normal,
+        };
+        let mut unit =
+            VirtioPciUnit::new("dev0", "rhetsim-virtio-net", "host0", Box::new(TestBackend));
+        let error = unit
+            .realize(&mut ctx)
+            .expect_err("generic host must be rejected");
+        assert!(
+            error.to_string().contains("generic PciHost"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

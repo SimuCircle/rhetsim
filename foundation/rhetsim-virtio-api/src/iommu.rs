@@ -49,6 +49,14 @@ impl VirtioBackend for AccessPlatformBackend {
         self.inner.num_queues()
     }
 
+    fn handles_queue(&self, queue: u16) -> bool {
+        self.inner.handles_queue(queue)
+    }
+
+    fn rx_queue(&self) -> Option<u16> {
+        self.inner.rx_queue()
+    }
+
     fn config_read(&self, offset: u64) -> u8 {
         self.inner.config_read(offset)
     }
@@ -68,5 +76,59 @@ impl VirtioBackend for AccessPlatformBackend {
 
     fn stats(&self) -> Option<BackendStats> {
         self.inner.stats()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VirtioBackend;
+
+    struct RxBackend;
+
+    impl VirtioBackend for RxBackend {
+        fn device_type(&self) -> u16 {
+            1
+        }
+        fn class_code(&self) -> u32 {
+            0x020000
+        }
+        fn features(&self) -> u64 {
+            0
+        }
+        fn num_queues(&self) -> u16 {
+            3
+        }
+        fn config_read(&self, _offset: u64) -> u8 {
+            0
+        }
+        fn handles_queue(&self, queue: u16) -> bool {
+            queue != 1
+        }
+        fn rx_queue(&self) -> Option<u16> {
+            Some(1)
+        }
+        fn handle(
+            &mut self,
+            _queue: u16,
+            _chain: &[crate::VirtioDesc],
+            _mem: &dyn crate::GuestMem,
+        ) -> OmniResult<Option<u32>> {
+            Ok(None)
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn access_platform_backend_forwards_rx_queue_info() {
+        let wrapped = AccessPlatformBackend::new(Box::new(RxBackend));
+        assert!(!wrapped.handles_queue(1), "handles_queue must forward");
+        assert!(wrapped.handles_queue(0));
+        assert_eq!(wrapped.rx_queue(), Some(1), "rx_queue must forward");
+        assert_ne!(
+            wrapped.features() & crate::VIRTIO_F_ACCESS_PLATFORM,
+            0,
+            "access-platform feature is added"
+        );
     }
 }

@@ -820,8 +820,11 @@ pub struct IrqSinkMsiSender {
 }
 
 impl MsiSender for IrqSinkMsiSender {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-        Ok(())
+    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+        // The slot endpoint has no interrupt-controller remap table; raise
+        // the fixed line, or the MSI-X vector number when none is pinned.
+        let irq = self.fixed_irq.unwrap_or(desc.vector);
+        self.sink.raise(irq)
     }
 
     fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
@@ -2099,6 +2102,54 @@ impl rhetsim_core::mem::MemTarget for PciMmioTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct SinkLog {
+        raises: std::sync::Mutex<Vec<u32>>,
+    }
+
+    impl IrqSink for SinkLog {
+        fn raise(&self, irq_num: u32) -> OmniResult<()> {
+            self.raises.lock().unwrap().push(irq_num);
+            Ok(())
+        }
+        fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+            Ok(())
+        }
+        fn irq_count(&self) -> u32 {
+            64
+        }
+    }
+
+    #[test]
+    fn irq_sink_msi_sender_delivers_msix_vectors() {
+        let sink = std::sync::Arc::new(SinkLog::default());
+        let sender = IrqSinkMsiSender {
+            sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
+            fixed_irq: None,
+        };
+        sender
+            .send_msi(&MsiDesc {
+                addr: 0xFEE0_0000,
+                data: 0x40,
+                vector: 3,
+            })
+            .expect("send");
+        assert_eq!(&*sink.raises.lock().unwrap(), &[3]);
+        // A pinned line wins over the vector number.
+        let pinned = IrqSinkMsiSender {
+            sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
+            fixed_irq: Some(42),
+        };
+        pinned
+            .send_msi(&MsiDesc {
+                addr: 0xFEE0_0000,
+                data: 0x40,
+                vector: 3,
+            })
+            .expect("send");
+        assert_eq!(&*sink.raises.lock().unwrap(), &[3, 42]);
+    }
 
     #[test]
     fn bar_sizing_and_assignment() {
