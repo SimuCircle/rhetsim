@@ -29,7 +29,6 @@ use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::boot::BootProtocol;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::host::{ConsoleIo, HostMemory};
-use rhetsim_core::irq::HartIrqProvider;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};

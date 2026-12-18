@@ -517,6 +517,7 @@ impl HotplugController {
                 irq_router: &mut *env.irq_router,
                 registry: env.registry,
                 shared_providers: &[],
+                shared_timers: &[],
                 world: spec
                     .domain
                     .as_deref()
@@ -747,6 +748,7 @@ impl HotplugController {
                         irq_router: &mut *env.irq_router,
                         registry: env.registry,
                         shared_providers: &[],
+                        shared_timers: &[],
                         world: slot
                             .spec
                             .domain

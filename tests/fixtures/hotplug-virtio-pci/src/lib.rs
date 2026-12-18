@@ -389,6 +389,7 @@ mod tests {
             irq_router: &mut irq,
             registry: &registry,
             shared_providers: &[],
+            shared_timers: &[],
             world: Default::default(),
         };
         device.realize(&mut ctx).expect("realize");

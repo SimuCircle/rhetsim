@@ -1060,6 +1060,7 @@ mod tests {
             irq_router: &mut router,
             registry: &registry,
             shared_providers: &[],
+            shared_timers: &[],
             world: SecurityWorld::Normal,
         };
         let mut unit =

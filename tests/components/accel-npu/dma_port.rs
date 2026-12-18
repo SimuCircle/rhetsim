@@ -74,6 +74,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
         irq_router: &mut irq_router,
         registry: &unit_registry,
         shared_providers: &[],
+        shared_timers: &[],
     };
     npu.realize(&mut ctx).expect("realize NPU");
     npu

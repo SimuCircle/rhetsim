@@ -1,7 +1,7 @@
 //! Build Scheduler free-running scopes for realized domains.
 //!
 //! Components expose free-running support through foundation contracts
-//! (`Unit::into_mttcg_hart`, `HartIrqProvider`, `ConsoleIo`), so the control
+//! (`Unit::into_mttcg_hart`, `IrqProvider`/`TimerSource`, `ConsoleIo`), so the control
 //! plane can assemble a scope without depending on concrete component crates.
 //!
 //! This module is the single scope/lifecycle builder for both execution
@@ -15,7 +15,7 @@ use crate::execute::UnitArc;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::boot::BootContext;
 use rhetsim_core::host::ConsoleIo;
-use rhetsim_core::irq::HartIrqProvider;
+use rhetsim_core::irq::{IrqProvider, TimerSource};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -61,7 +61,8 @@ pub fn default_free_running_tuning() -> MttcgTuning {
 const BOUNDARY_VIEW_KIND: &str = "rhetsim-boundary-channel-view";
 
 struct PlatformGroupInner {
-    providers: Vec<Arc<dyn HartIrqProvider>>,
+    providers: Vec<Arc<dyn IrqProvider>>,
+    timers: Vec<Arc<dyn TimerSource>>,
     fallback_clock: Arc<AtomicU64>,
     hooks: Mutex<Vec<Option<WakeHook>>>,
 }
@@ -80,11 +81,13 @@ pub struct FreeRunningPlatformGroup {
 impl FreeRunningPlatformGroup {
     /// Create a group over the shared providers and optional wake console.
     pub fn new(
-        providers: Vec<Arc<dyn HartIrqProvider>>,
+        providers: Vec<Arc<dyn IrqProvider>>,
+        timers: Vec<Arc<dyn TimerSource>>,
         wake_console: Option<Arc<dyn ConsoleIo>>,
     ) -> Self {
         let inner = Arc::new(PlatformGroupInner {
             providers,
+            timers,
             fallback_clock: Arc::new(AtomicU64::new(0)),
             hooks: Mutex::new(Vec::new()),
         });
@@ -154,10 +157,11 @@ struct DomainMttcgPlatform {
 /// console supplies buffered UART output.
 pub fn free_running_platform(
     num_harts: usize,
-    providers: Vec<Arc<dyn HartIrqProvider>>,
+    providers: Vec<Arc<dyn IrqProvider>>,
+    timers: Vec<Arc<dyn TimerSource>>,
     console: Option<Arc<dyn ConsoleIo>>,
 ) -> Arc<dyn MttcgPlatform> {
-    let group = FreeRunningPlatformGroup::new(providers, console.clone());
+    let group = FreeRunningPlatformGroup::new(providers, timers, console.clone());
     group.platform(num_harts, 1, console, true)
 }
 
@@ -168,18 +172,18 @@ impl MttcgPlatform for DomainMttcgPlatform {
 
     fn shared_clock(&self) -> Arc<AtomicU64> {
         self.group
-            .providers
+            .timers
             .iter()
-            .find_map(|provider| provider.shared_clock())
+            .find_map(|timer| timer.shared_clock())
             .unwrap_or_else(|| Arc::clone(&self.group.fallback_clock))
     }
 
     fn mtime(&self) -> u64 {
         self.group
-            .providers
+            .timers
             .iter()
-            .find_map(|provider| provider.time_source())
-            .map(|source| source())
+            .map(|timer| timer.time_ticks())
+            .max()
             .unwrap_or_else(|| self.shared_clock().load(Ordering::Acquire))
     }
 
@@ -188,8 +192,8 @@ impl MttcgPlatform for DomainMttcgPlatform {
         if delta == 0 {
             return;
         }
-        for provider in &self.group.providers {
-            provider.tick(delta);
+        for timer in &self.group.timers {
+            timer.tick(delta);
         }
     }
 
@@ -215,9 +219,9 @@ impl MttcgPlatform for DomainMttcgPlatform {
 
     fn hart_timer_deadline(&self, hart: usize, horizon: u64) -> u64 {
         self.group
-            .providers
+            .timers
             .iter()
-            .find_map(|provider| provider.hart_timer_deadline(hart as u32, horizon))
+            .find_map(|timer| timer.hart_deadline(hart as u32, horizon))
             .unwrap_or(u64::MAX)
     }
 
@@ -477,6 +481,7 @@ pub(crate) fn build_domain_scopes(
 
         let domain: &mut DomainRuntime = &mut platform.domains[domain_index];
         let mut providers = domain.shared_providers.clone();
+        let mut timers: Vec<Arc<dyn TimerSource>> = Vec::new();
         let mut console = None;
         let mut reset_units: Vec<UnitArc> = Vec::new();
         let all_ids = domain.units.all_ids();
@@ -489,8 +494,11 @@ pub(crate) fn build_domain_scopes(
                 continue;
             }
             reset_units.push(Arc::clone(&unit));
-            if let Some(provider) = guard.as_hart_irq_provider() {
+            if let Some(provider) = guard.as_irq_provider() {
                 providers.push(provider);
+            }
+            if let Some(timer) = guard.as_timer_source() {
+                timers.push(timer);
             }
             if console.is_none() {
                 console = guard.console_io();
@@ -500,7 +508,7 @@ pub(crate) fn build_domain_scopes(
         let host_memories: Vec<Arc<dyn rhetsim_core::host::HostMemory>> =
             domain.host_memory.values().cloned().collect();
         let num_harts = executable_ids.len();
-        let platform_impl = free_running_platform(num_harts, providers, console);
+        let platform_impl = free_running_platform(num_harts, providers, timers, console);
         let mut units: Vec<Box<dyn Unit>> = Vec::with_capacity(num_harts);
         for id in &executable_ids {
             let unit = domain.units.take(id).ok_or_else(|| {
@@ -670,7 +678,7 @@ mod tests {
 
     #[test]
     fn builder_converts_units_and_applies_hart_base() {
-        let platform = free_running_platform(2, Vec::new(), None);
+        let platform = free_running_platform(2, Vec::new(), Vec::new(), None);
         let resets = Arc::new(AtomicUsize::new(0));
         let scope = build_free_running_scope(
             spec(Arc::clone(&platform), 3),
@@ -691,7 +699,7 @@ mod tests {
 
     #[test]
     fn builder_rejects_units_without_mttcg() {
-        let platform = free_running_platform(1, Vec::new(), None);
+        let platform = free_running_platform(1, Vec::new(), Vec::new(), None);
         let resets = Arc::new(AtomicUsize::new(0));
         let error = build_free_running_scope(
             spec(platform, 0),

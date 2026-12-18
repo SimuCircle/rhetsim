@@ -18,7 +18,7 @@ use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
-use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider};
+use rhetsim_kit::rhetsim_core::irq::{IrqLineId, IrqProvider, TimerSource};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
@@ -1556,43 +1556,56 @@ impl RiscvCpu {
 
     fn wire_hart_providers(&mut self, ctx: &RealizeCtx<'_>, hart: u32) {
         let own = ctx.registry.get(self.id());
-        let mut providers: Vec<Arc<dyn HartIrqProvider>> = ctx
-            .registry
-            .all_units()
-            .into_iter()
-            .filter(|unit| {
-                own.as_ref()
-                    .is_none_or(|own_arc| !Arc::ptr_eq(own_arc, unit))
-            })
-            .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
-            .collect();
+        // Collect providers and timers in one pass, never locking this unit
+        // itself (its lock is held by the realize pass).
+        let mut providers: Vec<Arc<dyn IrqProvider>> = Vec::new();
+        let mut timers: Vec<Arc<dyn TimerSource>> = Vec::new();
+        for unit in ctx.registry.all_units() {
+            if own
+                .as_ref()
+                .is_some_and(|own_arc| Arc::ptr_eq(own_arc, &unit))
+            {
+                continue;
+            }
+            let guard = unit.lock_or_recover();
+            if let Some(provider) = guard.as_irq_provider() {
+                providers.push(provider);
+            }
+            if let Some(timer) = guard.as_timer_source() {
+                timers.push(timer);
+            }
+        }
         providers.extend(ctx.shared_providers.iter().cloned());
+        timers.extend(ctx.shared_timers.iter().cloned());
 
-        let line = |providers: &[Arc<dyn HartIrqProvider>], kind: HartIrqLine| {
+        let line = |providers: &[Arc<dyn IrqProvider>], id: &str| {
             providers
                 .iter()
-                .find_map(|provider| provider.hart_irq_line(hart, kind))
+                .find_map(|provider| provider.line(hart, &IrqLineId(id.to_string())))
         };
-        if let Some(source) = line(&providers, HartIrqLine::Timer) {
+        // Line names are the private protocol between this core and the
+        // CLINT/PLIC-class providers; the platform never interprets them.
+        if let Some(source) = line(&providers, "timer") {
             self.set_irq_line(RiscvIrqLine::MTimer, source);
         }
-        if let Some(source) = line(&providers, HartIrqLine::Soft) {
+        if let Some(source) = line(&providers, "soft") {
             self.set_irq_line(RiscvIrqLine::MSoft, source);
         }
-        if let Some(source) = line(&providers, HartIrqLine::External) {
+        if let Some(source) = line(&providers, "external") {
             self.set_irq_line(RiscvIrqLine::MExt, source);
         }
-        if let Some(source) = line(&providers, HartIrqLine::SupervisorSoft) {
+        if let Some(source) = line(&providers, "supervisor_soft") {
             self.set_irq_line(RiscvIrqLine::SSoft, source);
         }
-        if let Some(source) = line(&providers, HartIrqLine::SupervisorTimer) {
+        if let Some(source) = line(&providers, "supervisor_timer") {
             self.set_irq_line(RiscvIrqLine::STimer, source);
         }
-        if let Some(source) = line(&providers, HartIrqLine::SupervisorExternal) {
+        if let Some(source) = line(&providers, "supervisor_external") {
             self.set_irq_line(RiscvIrqLine::SExt, source);
         }
-        if let Some(source) = providers.iter().find_map(|provider| provider.time_source()) {
-            self.set_time_source(source);
+        if let Some(timer) = timers.first() {
+            let timer = Arc::clone(timer);
+            self.set_time_source(Arc::new(move || timer.time_ticks()));
         }
     }
 }

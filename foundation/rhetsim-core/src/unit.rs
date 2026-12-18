@@ -68,6 +68,8 @@ bitflags! {
         const TRANSACTIONAL = 1 << 7;
         /// 参与 SyncBus 时序推进（实现 TimingModel）
         const TIMED = 1 << 8;
+        /// Exposes per-hart interrupt lines (implements IrqProvider).
+        const IRQ_PROVIDER = 1 << 9;
     }
 }
 
@@ -85,9 +87,12 @@ pub struct RealizeCtx<'a> {
     pub irq_router: &'a mut crate::bus::irq_bus::IrqRouter,
     /// 全局 Unit 注册表引用
     pub registry: &'a crate::registry::UnitRegistry,
-    /// Interrupt/timer providers shared from a device domain (shared-device
+    /// Interrupt providers shared from a device domain (shared-device
     /// execution domains); empty for ordinary domains.
-    pub shared_providers: &'a [Arc<dyn crate::irq::HartIrqProvider>],
+    pub shared_providers: &'a [Arc<dyn crate::irq::IrqProvider>],
+    /// Timer sources shared from a device domain (shared-device execution
+    /// domains); empty for ordinary domains.
+    pub shared_timers: &'a [Arc<dyn crate::irq::TimerSource>],
     /// Executable-unit index inside the domain (0-based); machine cores use
     /// it as the guest hart id. `None` for non-executable units.
     pub hart_id: Option<u32>,
@@ -109,6 +114,7 @@ impl<'a> RealizeCtx<'a> {
             hart_id: self.hart_id,
             registry: self.registry,
             shared_providers: self.shared_providers,
+            shared_timers: self.shared_timers,
             world: self.world,
         }
     }
@@ -424,7 +430,12 @@ pub trait Unit: Send + Sync {
 
     /// Optional per-hart interrupt/timer provider (interrupt controllers and
     /// timers), so machine cores can self-wire their hart lines at realize.
-    fn as_hart_irq_provider(&self) -> Option<Arc<dyn crate::irq::HartIrqProvider>> {
+    fn as_irq_provider(&self) -> Option<Arc<dyn crate::irq::IrqProvider>> {
+        None
+    }
+
+    /// Expose this unit as a platform timer source, when it owns one.
+    fn as_timer_source(&self) -> Option<Arc<dyn crate::irq::TimerSource>> {
         None
     }
     /// 以事务引擎视图访问此 Unit

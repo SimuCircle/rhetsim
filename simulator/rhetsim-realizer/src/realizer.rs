@@ -23,7 +23,7 @@ use rhetsim_core::bus::{
 };
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::host::HostMemory;
-use rhetsim_core::irq::{HartIrqProvider, IrqLine};
+use rhetsim_core::irq::IrqLine;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::mem_handle::UnitMemTarget;
 use rhetsim_core::registry::UnitRegistry;
@@ -330,6 +330,9 @@ impl Realizer {
         };
         let shared_providers = provider_runtime
             .map(shared_irq_providers)
+            .unwrap_or_default();
+        let shared_timers = provider_runtime
+            .map(shared_timer_sources)
             .unwrap_or_default();
         let dram_base = {
             let view = DomainView::at(expanded, path)?;
@@ -699,6 +702,7 @@ impl Realizer {
                     irq_router: &mut irq_router,
                     registry: &unit_reg,
                     shared_providers: &shared_providers,
+                    shared_timers: &shared_timers,
                     world,
                 };
                 guard.realize(&mut ctx)?;
@@ -739,6 +743,7 @@ impl Realizer {
             clock: resolve_domain_clock(plan, scope_plan),
             shared_devices: shared_binding,
             shared_providers,
+            shared_timers,
             components,
         })
     }
@@ -878,6 +883,7 @@ impl Realizer {
                         }
                     }),
                     shared_providers: Vec::new(),
+                    shared_timers: Vec::new(),
                     components: Vec::new(),
                 });
                 continue;

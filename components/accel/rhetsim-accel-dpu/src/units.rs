@@ -104,10 +104,10 @@ impl Unit for DpuSocUnit {
                     }
                 }
                 "rhetsim-intc-clint" => {
-                    if let Some(provider) = guard.as_hart_irq_provider() {
-                        if let Some(source) = provider.time_source() {
-                            self.bridge.set_time_source(source);
-                        }
+                    if let Some(timer) = guard.as_timer_source() {
+                        let timer = timer.clone();
+                        self.bridge
+                            .set_time_source(Arc::new(move || timer.time_ticks()));
                     }
                 }
                 _ => {}

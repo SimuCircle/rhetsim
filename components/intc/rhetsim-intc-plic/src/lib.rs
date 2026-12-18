@@ -18,7 +18,7 @@ use rhetsim_kit::class::{
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
-use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
+use rhetsim_kit::rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::wake::WakeHook;
@@ -639,7 +639,7 @@ impl Unit for PlicUnit {
         Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
     }
 
-    fn as_hart_irq_provider(&self) -> Option<Arc<dyn HartIrqProvider>> {
+    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
         Some(Arc::new(PlicProvider {
             plic: Arc::clone(&self.inner),
         }))
@@ -652,15 +652,34 @@ struct PlicProvider {
     plic: Arc<Plic>,
 }
 
-impl HartIrqProvider for PlicProvider {
-    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>> {
+/// Line ids agreed between the RISC-V core and the PLIC.
+const LINE_EXTERNAL: &str = "external";
+const LINE_SUPERVISOR_EXTERNAL: &str = "supervisor_external";
+
+impl IrqProvider for PlicProvider {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        use std::sync::OnceLock;
+        static LINES_CACHED: OnceLock<Vec<IrqLineDesc>> = OnceLock::new();
+        LINES_CACHED.get_or_init(|| {
+            vec![
+                IrqLineDesc {
+                    id: IrqLineId(LINE_EXTERNAL.to_string()),
+                },
+                IrqLineDesc {
+                    id: IrqLineId(LINE_SUPERVISOR_EXTERNAL.to_string()),
+                },
+            ]
+        })
+    }
+
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
         let hart = hart as usize;
-        match line {
-            HartIrqLine::External => Some(Arc::new(PlicContextLine::new(
+        match id.0.as_str() {
+            LINE_EXTERNAL => Some(Arc::new(PlicContextLine::new(
                 Arc::clone(&self.plic),
                 hart * 2,
             ))),
-            HartIrqLine::SupervisorExternal => Some(Arc::new(PlicContextLine::new(
+            LINE_SUPERVISOR_EXTERNAL => Some(Arc::new(PlicContextLine::new(
                 Arc::clone(&self.plic),
                 hart * 2 + 1,
             ))),
@@ -668,16 +687,12 @@ impl HartIrqProvider for PlicProvider {
         }
     }
 
-    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
-        None
+    fn set_smp_claim(&self, enabled: bool) {
+        self.plic.set_smp_claim(enabled);
     }
 
     fn set_wake_hook(&self, hook: Option<crate::WakeHook>) {
         self.plic.set_wake_hook(hook);
-    }
-
-    fn set_smp_claim(&self, enabled: bool) {
-        self.plic.set_smp_claim(enabled);
     }
 }
 

@@ -107,54 +107,59 @@ pub trait MsiSender: Send + Sync {
     }
 }
 
-/// Named per-hart interrupt lines a machine core expects from the domain's
-/// interrupt controller and timer device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HartIrqLine {
-    /// Machine timer interrupt.
-    Timer,
-    /// Machine software interrupt.
-    Soft,
-    /// Machine external interrupt.
-    External,
-    /// Supervisor software interrupt.
-    SupervisorSoft,
-    /// Supervisor timer interrupt.
-    SupervisorTimer,
-    /// Supervisor external interrupt.
-    SupervisorExternal,
+/// Exposed by interrupt controllers so machine cores can wire their
+/// per-hart lines during realize without depending on the concrete device
+/// implementation. Line ids are opaque names agreed between the CPU and the
+/// provider component; the platform never interprets them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct IrqLineId(pub String);
+
+/// Description of one per-hart interrupt line a provider exposes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrqLineDesc {
+    /// Line id the CPU requests through [`IrqProvider::line`].
+    pub id: IrqLineId,
 }
 
-/// Exposed by interrupt controllers and timers so machine cores can wire
-/// their per-hart lines during realize without depending on the concrete
-/// device implementation.
-pub trait HartIrqProvider: Send + Sync {
-    /// The per-hart interrupt line of `hart` for `line`, if the provider
-    /// implements it.
-    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>>;
+/// Exposed by interrupt controllers (PLIC/CLINT-class) for per-hart line
+/// wiring. Timer ownership lives in [`TimerSource`].
+pub trait IrqProvider: Send + Sync {
+    /// Every per-hart line this provider exposes.
+    fn irq_lines(&self) -> &[IrqLineDesc];
 
-    /// The shared time source, if the provider also owns the platform timer.
-    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>>;
+    /// The per-hart interrupt line of `hart` for `id`, if implemented.
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>>;
 
-    /// Advance the provider's timer by `steps` ticks (providers without a
-    /// writable timer keep the default no-op).
+    /// Enable or disable concurrent claim ownership (interrupt controllers).
+    fn set_smp_claim(&self, _enabled: bool) {}
+
+    /// Install or clear the wake hint for halted-hart wakeups.
+    fn set_wake_hook(&self, _hook: Option<crate::wake::WakeHook>) {}
+}
+
+/// Exposed by platform timers so machine cores and the scheduler can read
+/// and advance the shared time base without depending on a concrete timer
+/// device.
+pub trait TimerSource: Send + Sync {
+    /// Current timer value in ticks.
+    fn time_ticks(&self) -> u64;
+
+    /// Advance the timer by `steps` ticks (read-only timers keep the no-op).
     fn tick(&self, _steps: u64) {}
 
-    /// Shared atomic clock handle for MTTCG, when this provider owns the
-    /// platform timer.
+    /// Shared atomic clock handle for MTTCG, when this timer owns it.
     fn shared_clock(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
         None
     }
 
-    /// Earliest timer deadline for `hart` in timer ticks, when the provider
-    /// owns the timer comparator.
-    fn hart_timer_deadline(&self, _hart: u32, _horizon: u64) -> Option<u64> {
+    /// Earliest timer deadline for `hart` in timer ticks, when the timer
+    /// owns the comparator.
+    fn hart_deadline(&self, _hart: u32, _horizon: u64) -> Option<u64> {
         None
     }
 
     /// Install or clear the wake hint on devices that can wake a halted hart.
     fn set_wake_hook(&self, _hook: Option<crate::wake::WakeHook>) {}
-
-    /// Enable or disable concurrent claim ownership (interrupt controllers).
-    fn set_smp_claim(&self, _enabled: bool) {}
 }

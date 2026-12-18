@@ -15,7 +15,9 @@ use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::irq::{HartIrqLine, HartIrqProvider, IrqLineSource, IrqSink};
+use rhetsim_kit::rhetsim_core::irq::{
+    IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
+};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::wake::WakeHook;
@@ -751,7 +753,13 @@ impl Unit for ClintUnit {
         Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
     }
 
-    fn as_hart_irq_provider(&self) -> Option<Arc<dyn HartIrqProvider>> {
+    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
+        Some(Arc::new(ClintProvider {
+            clint: Arc::clone(&self.inner),
+        }))
+    }
+
+    fn as_timer_source(&self) -> Option<Arc<dyn TimerSource>> {
         Some(Arc::new(ClintProvider {
             clint: Arc::clone(&self.inner),
         }))
@@ -764,35 +772,63 @@ struct ClintProvider {
     clint: Arc<Clint>,
 }
 
-impl HartIrqProvider for ClintProvider {
-    fn hart_irq_line(&self, hart: u32, line: HartIrqLine) -> Option<Arc<dyn IrqLineSource>> {
+/// Line ids agreed between the RISC-V core and the CLINT.
+const LINE_TIMER: &str = "timer";
+const LINE_SOFT: &str = "soft";
+const LINE_SUPERVISOR_SOFT: &str = "supervisor_soft";
+const LINE_SUPERVISOR_TIMER: &str = "supervisor_timer";
+
+impl IrqProvider for ClintProvider {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        use std::sync::OnceLock;
+        static LINES_CACHED: OnceLock<Vec<IrqLineDesc>> = OnceLock::new();
+        LINES_CACHED.get_or_init(|| {
+            vec![
+                IrqLineDesc {
+                    id: IrqLineId(LINE_TIMER.to_string()),
+                },
+                IrqLineDesc {
+                    id: IrqLineId(LINE_SOFT.to_string()),
+                },
+                IrqLineDesc {
+                    id: IrqLineId(LINE_SUPERVISOR_SOFT.to_string()),
+                },
+                IrqLineDesc {
+                    id: IrqLineId(LINE_SUPERVISOR_TIMER.to_string()),
+                },
+            ]
+        })
+    }
+
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
         let hart = hart as usize;
-        match line {
-            HartIrqLine::Timer => Some(Arc::new(ClintLine::new(
+        match id.0.as_str() {
+            LINE_TIMER => Some(Arc::new(ClintLine::new(
                 Arc::clone(&self.clint),
                 hart,
                 true,
             ))),
-            HartIrqLine::Soft => Some(Arc::new(ClintLine::new(
+            LINE_SOFT => Some(Arc::new(ClintLine::new(
                 Arc::clone(&self.clint),
                 hart,
                 false,
             ))),
-            HartIrqLine::SupervisorSoft => Some(Arc::new(ClintLine::new_supervisor_soft(
+            LINE_SUPERVISOR_SOFT => Some(Arc::new(ClintLine::new_supervisor_soft(
                 Arc::clone(&self.clint),
                 hart,
             ))),
-            HartIrqLine::SupervisorTimer => Some(Arc::new(ClintLine::new_supervisor_timer(
+            LINE_SUPERVISOR_TIMER => Some(Arc::new(ClintLine::new_supervisor_timer(
                 Arc::clone(&self.clint),
                 hart,
             ))),
-            HartIrqLine::External | HartIrqLine::SupervisorExternal => None,
+            _ => None,
         }
     }
+}
 
-    fn time_source(&self) -> Option<Arc<dyn Fn() -> u64 + Send + Sync>> {
-        let clint = Arc::clone(&self.clint);
-        Some(Arc::new(move || clint.mtime()))
+impl TimerSource for ClintProvider {
+    fn time_ticks(&self) -> u64 {
+        self.clint.mtime()
     }
 
     fn tick(&self, steps: u64) {
@@ -803,7 +839,7 @@ impl HartIrqProvider for ClintProvider {
         Some(self.clint.shared_clock())
     }
 
-    fn hart_timer_deadline(&self, hart: u32, _horizon: u64) -> Option<u64> {
+    fn hart_deadline(&self, hart: u32, _horizon: u64) -> Option<u64> {
         let hart = hart as usize;
         (hart < self.clint.num_harts()).then(|| self.clint.mtimecmp(hart))
     }

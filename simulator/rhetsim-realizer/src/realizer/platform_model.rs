@@ -2,6 +2,7 @@
 //! `Platform` runtime surface. Extracted from the realizer for size.
 
 use super::*;
+use rhetsim_core::irq::{IrqProvider, TimerSource};
 
 pub struct BusSet {
     pub mem_buses: HashMap<String, Arc<MemBus>>,
@@ -63,8 +64,10 @@ pub struct DomainRuntime {
     pub clock: Option<DomainClock>,
     /// Shared-device provider binding, when this domain shares devices.
     pub shared_devices: Option<SharedDevicesBinding>,
-    /// Interrupt/timer providers exposed as views from the shared provider.
-    pub shared_providers: Vec<Arc<dyn HartIrqProvider>>,
+    /// Interrupt providers exposed as views from the shared provider.
+    pub shared_providers: Vec<Arc<dyn IrqProvider>>,
+    /// Timer sources exposed as views from the shared provider.
+    pub shared_timers: Vec<Arc<dyn TimerSource>>,
     /// Realized component metadata.
     pub components: Vec<Component>,
 }
@@ -640,13 +643,23 @@ pub(crate) fn resolve_domain_clock(
     })
 }
 
-pub(crate) fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn HartIrqProvider>> {
+pub(crate) fn shared_timer_sources(provider: &DomainRuntime) -> Vec<Arc<dyn TimerSource>> {
     provider
         .units
         .all_ids()
         .into_iter()
         .filter_map(|id| provider.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
+        .filter_map(|unit| unit.lock_or_recover().as_timer_source())
+        .collect()
+}
+
+pub(crate) fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn IrqProvider>> {
+    provider
+        .units
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| provider.units.get(&id))
+        .filter_map(|unit| unit.lock_or_recover().as_irq_provider())
         .collect()
 }
 

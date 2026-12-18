@@ -13,6 +13,7 @@ use rhetsim_control::{
     discover_console, free_running_platform, FreeRunningPlatformGroup, FreeRunningSpec,
 };
 use rhetsim_core::boot::BootContext;
+use rhetsim_core::irq::{IrqProvider, TimerSource};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::UnitCaps;
 
@@ -246,13 +247,24 @@ fn view_unit_config(view: &DomainView<'_>, id: &UnitId) -> serde_json::Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn hart_irq_providers(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn HartIrqProvider>> {
+fn hart_irq_providers(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn IrqProvider>> {
     domain
         .units
         .all_ids()
         .into_iter()
         .filter_map(|id| domain.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_hart_irq_provider())
+        .filter_map(|unit| unit.lock_or_recover().as_irq_provider())
+        .collect()
+}
+
+/// Collect the domain's platform timers through the foundation contract.
+fn timer_sources(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn TimerSource>> {
+    domain
+        .units
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| domain.units.get(&id))
+        .filter_map(|unit| unit.lock_or_recover().as_timer_source())
         .collect()
 }
 
@@ -348,6 +360,7 @@ pub(super) fn attach_boot(
 
     let root_domain = built.platform.root();
     let root_providers = hart_irq_providers(root_domain);
+    let root_timers = timer_sources(root_domain);
     let clint: Arc<Clint> = find_shared(root_domain)
         .ok_or_else(|| "root machine requires a RISC-V CLINT unit".to_string())?;
     let _plic: Arc<Plic> = find_shared(root_domain)
@@ -554,6 +567,7 @@ pub(super) fn attach_boot(
     let shared_group = if !shared_group_children.is_empty() {
         Some(FreeRunningPlatformGroup::new(
             root_providers.clone(),
+            root_timers.clone(),
             Some(Arc::clone(&root_uart)),
         ))
     } else {
@@ -732,6 +746,7 @@ pub(super) fn attach_boot(
             free_running_platform(
                 root_cpus.len(),
                 root_providers.clone(),
+                root_timers.clone(),
                 Some(Arc::clone(&root_uart)),
             )
         };
@@ -821,6 +836,7 @@ pub(super) fn attach_boot(
             discover_console(child_domain, &declared_unit_ids(expanded, child_path))
                 .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
         };
+        let child_timers = timer_sources(child_domain);
         let child_providers = if is_shared {
             child_domain.shared_providers.clone()
         } else {
@@ -949,6 +965,7 @@ pub(super) fn attach_boot(
             free_running_platform(
                 child_cpus.len(),
                 child_providers,
+                child_timers,
                 Some(Arc::clone(&child_uart)),
             )
         };
