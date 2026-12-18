@@ -20,6 +20,7 @@ use rhetsim_core::iommu::{
     DomainId, IommuPerms, IommuProgram, TranslationDomainLookup, TranslationState,
 };
 use rhetsim_core::irq::MsiDesc;
+use rhetsim_core::qos::TimedQosAdapter;
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::service::{
     DmaPortService, SharedServices, TranslationDomainService, DMA_PORT_SERVICE_KEY,
@@ -39,6 +40,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(crate) struct BoundarySet {
     runtimes: Vec<Box<dyn Boundary>>,
+    fabric_qos: BTreeMap<String, Arc<TimedQosAdapter>>,
     bindings: BTreeMap<DomainPath, Vec<BoundaryViewBinding>>,
     pcie_routing: BTreeMap<String, Arc<PcieFunctionRouting>>,
     dma_ports: Arc<DmaPortRegistry>,
@@ -273,6 +275,9 @@ impl BoundarySet {
                     );
                     if let Some(qos) = desc.fabric.as_ref().and_then(|fabric| fabric.qos.as_ref()) {
                         boundary = boundary.with_qos(qos.qos_profile());
+                        if let Some(adapter) = boundary.timed_qos() {
+                            set.fabric_qos.insert(desc.id.clone(), Arc::clone(adapter));
+                        }
                     }
                     set.runtimes.push(Box::new(boundary));
                 }
@@ -424,11 +429,11 @@ impl BoundarySet {
                     unit: (!view.is_empty()).then(|| requester_plan.path.qualify(&view)),
                     stream: port.stream_id,
                 };
-                dma_ports.insert(Arc::new(DmaPort::new(
-                    port.id.clone(),
-                    requester,
-                    translation,
-                )));
+                let mut dma_port = DmaPort::new(port.id.clone(), requester, translation);
+                if let Some(adapter) = set.fabric_qos.get(&desc.id) {
+                    dma_port = dma_port.with_qos(Arc::clone(adapter));
+                }
+                dma_ports.insert(Arc::new(dma_port));
                 set.dma_targets.push(DmaPortTarget {
                     port: port.id.clone(),
                     domain: target_plan.path.clone(),

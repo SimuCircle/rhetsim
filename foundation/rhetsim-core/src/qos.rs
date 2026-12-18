@@ -12,6 +12,8 @@
 //! `SyncBus`/`TimingCoordinator`/`Scheduler`.
 
 use crate::error::{OmniError, OmniResult};
+use crate::sync::MutexExt;
+use std::sync::Mutex;
 
 /// Arbitration policy for concurrent requests on one timed resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -326,6 +328,134 @@ impl QosModel for DeterministicQos {
     }
 }
 
+/// Runtime QoS shaper wrapping a [`QosModel`] (A3 timed adapter).
+///
+/// Fabric transactions are submitted as requests; the adapter exposes the
+/// [`SharedTimingModel`] contract so `SyncBus`/`TimingCoordinator` (the only
+/// time owners) advance it past deadlines:
+///
+/// - [`TimedQosAdapter::submit`] admits one transaction on the adapter's
+///   current clock axis (the axis is advanced externally by
+///   [`SharedTimingModel::advance_ns`]); a queue overflow propagates
+///   [`OmniError::Busy`] unchanged from the wrapped model;
+/// - [`SharedTimingModel::next_event_ns`] is the earliest uncompleted
+///   `ready_ns`;
+/// - [`SharedTimingModel::advance_ns`] completes every request whose
+///   deadline has passed and [`SharedTimingModel::take_events`] reports the
+///   completed count since the last call;
+/// - [`TimedQosAdapter::drain_completions`] yields the deterministic
+///   `ready_ns` breakdown for evidence/timeline recording.
+///
+/// Determinism: every admission re-plans the wrapped model over the full
+/// submitted stream, so results are identical to a single offline
+/// [`QosModel::plan`] over all transactions, for any submission interleaving
+/// (the completed prefix is skipped by position, never pruned, because
+/// serialization state depends on it). The stream is kept in memory for the
+/// lifetime of the adapter; evidence workloads are bounded.
+pub struct TimedQosAdapter {
+    model: Box<dyn QosModel>,
+    state: Mutex<AdapterState>,
+}
+
+#[derive(Default)]
+struct AdapterState {
+    next_id: u64,
+    now_ns: u64,
+    /// Every submitted request, in submission order (plan input).
+    submitted: Vec<QosRequest>,
+    /// Number of completions already emitted (skip position in the plan).
+    emitted: usize,
+    /// Completed requests not yet drained.
+    ready: Vec<QosCompletion>,
+    /// Completions since the last `take_events`.
+    events: u32,
+    /// Earliest un-emitted `ready_ns`, if any.
+    next_event: Option<u64>,
+}
+
+impl TimedQosAdapter {
+    /// Wrap a QoS model in the runtime timed adapter.
+    pub fn new(model: Box<dyn QosModel>) -> Self {
+        Self {
+            model,
+            state: Mutex::new(AdapterState::default()),
+        }
+    }
+
+    /// Current adapter clock (advanced externally).
+    pub fn now_ns(&self) -> u64 {
+        self.state.lock_or_recover().now_ns
+    }
+
+    /// Submit one fabric transaction of `bytes` at the adapter's current
+    /// clock; returns the transaction id. A queue overflow propagates the
+    /// wrapped model's [`OmniError::Busy`] and admits nothing.
+    pub fn submit(&self, bytes: u64, priority: u8) -> OmniResult<u64> {
+        let mut state = self.state.lock_or_recover();
+        let id = state.next_id;
+        state.next_id += 1;
+        let arrival = state.now_ns;
+        state
+            .submitted
+            .push(QosRequest::new(id, bytes, arrival).priority(priority));
+        if let Err(error) = self.replan(&mut state) {
+            state.submitted.pop();
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    /// Deterministic completion breakdowns of all completed transactions
+    /// since the last drain, in completion order.
+    pub fn drain_completions(&self) -> Vec<QosCompletion> {
+        std::mem::take(&mut self.state.lock_or_recover().ready)
+    }
+
+    /// Re-plan the wrapped model over the full submitted stream and emit
+    /// every completion whose deadline has passed. Completions come in
+    /// completion order, so the not-yet-emitted prefix ends at the first
+    /// future deadline.
+    fn replan(&self, state: &mut AdapterState) -> OmniResult<()> {
+        let completions = self.model.plan(&state.submitted)?;
+        let mut ready = std::mem::take(&mut state.ready);
+        let mut index = state.emitted;
+        while index < completions.len() && completions[index].ready_ns <= state.now_ns {
+            state.events += 1;
+            ready.push(completions[index]);
+            index += 1;
+        }
+        state.emitted = index;
+        state.ready = ready;
+        state.next_event = completions
+            .get(state.emitted)
+            .map(|completion| completion.ready_ns);
+        Ok(())
+    }
+}
+
+impl crate::bus::timing_coordinator::SharedTimingModel for TimedQosAdapter {
+    fn next_event_ns(&self) -> Option<u64> {
+        self.state.lock_or_recover().next_event
+    }
+
+    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+        let mut state = self.state.lock_or_recover();
+        if now_ns <= state.now_ns {
+            return Ok(());
+        }
+        state.now_ns = now_ns;
+        self.replan(&mut state)
+    }
+
+    fn timing_kind(&self) -> crate::backend::timing::TimingKind {
+        crate::backend::timing::TimingKind::Loose
+    }
+
+    fn take_events(&self) -> u32 {
+        std::mem::take(&mut self.state.lock_or_recover().events)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +569,110 @@ mod tests {
             .expect_err("queue overflow");
         assert!(matches!(error, OmniError::Busy(_)), "{error}");
         assert!(error.to_string().contains("queue overflow"), "{error}");
+    }
+
+    #[test]
+    fn adapter_advances_deadlines_and_reports_completions() {
+        use crate::bus::timing_coordinator::SharedTimingModel;
+        // 8 GB/s + 120 ns latency: 64 B => service 128 ns.
+        let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::new(
+            8,
+            120,
+            0,
+            QosArbitration::Fifo,
+        ))));
+        assert_eq!(adapter.next_event_ns(), None);
+        let first = adapter.submit(64, 0).expect("submit");
+        assert_eq!(first, 0);
+        assert_eq!(adapter.next_event_ns(), Some(128));
+        assert_eq!(adapter.take_events(), 0, "not advanced past the deadline");
+        adapter.advance_ns(128).expect("advance");
+        assert_eq!(adapter.take_events(), 1);
+        assert_eq!(adapter.next_event_ns(), None);
+        let completions = adapter.drain_completions();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].ready_ns, 128);
+        assert_eq!(completions[0].latency_ns, 120);
+        assert_eq!(completions[0].transfer_ns, 8);
+        assert_eq!(completions[0].queue_delay_ns, 0);
+        // Drain clears; a second drain is empty.
+        assert!(adapter.drain_completions().is_empty());
+    }
+
+    #[test]
+    fn adapter_queues_fifo_requests_until_advanced() {
+        use crate::bus::timing_coordinator::SharedTimingModel;
+        let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::new(
+            10,
+            0,
+            0,
+            QosArbitration::Fifo,
+        ))));
+        adapter.submit(100, 0).expect("first"); // ready at 10
+        adapter.submit(50, 0).expect("second"); // ready at 15
+        adapter.advance_ns(10).expect("advance");
+        assert_eq!(adapter.take_events(), 1);
+        let completions = adapter.drain_completions();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].id, 0);
+        adapter.advance_ns(15).expect("advance");
+        assert_eq!(adapter.take_events(), 1);
+        let completions = adapter.drain_completions();
+        assert_eq!(completions[0].id, 1);
+        assert_eq!(completions[0].start_ns, 10);
+        assert_eq!(completions[0].queue_delay_ns, 10);
+        assert_eq!(completions[0].ready_ns, 15);
+    }
+
+    #[test]
+    fn adapter_matches_one_shot_plan_for_any_interleaving() {
+        use crate::bus::timing_coordinator::SharedTimingModel;
+        let profile = QosProfile::new(10, 0, 0, QosArbitration::StrictPriority);
+        let requests = [
+            (100u64, 0u8), // active, ready 10
+            (50u64, 1u8),  // low priority waiting
+            (50u64, 5u8),  // high priority waiting
+        ];
+        let model = DeterministicQos::new(profile);
+        let one_shot: Vec<QosCompletion> = model
+            .plan(
+                &requests
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (bytes, priority))| {
+                        QosRequest::new(index as u64, *bytes, 0).priority(*priority)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .expect("plan");
+        let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(profile)));
+        for (bytes, priority) in requests {
+            adapter.submit(bytes, priority).expect("submit");
+        }
+        adapter.advance_ns(u64::MAX).expect("advance all");
+        let incremental = adapter.drain_completions();
+        assert_eq!(incremental, one_shot, "incremental == one-shot plan");
+        assert_eq!(adapter.take_events(), 3);
+    }
+
+    #[test]
+    fn adapter_propagates_busy_on_queue_overflow() {
+        use crate::bus::timing_coordinator::SharedTimingModel;
+        let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::new(
+            10,
+            0,
+            1,
+            QosArbitration::Fifo,
+        ))));
+        adapter.submit(100, 0).expect("active");
+        adapter.submit(10, 0).expect("one waiting fits");
+        let error = adapter.submit(10, 0).expect_err("overflow");
+        assert!(matches!(error, OmniError::Busy(_)), "{error}");
+        assert!(error.to_string().contains("queue overflow"), "{error}");
+        // The rejected transaction was not admitted.
+        assert_eq!(adapter.drain_completions().len(), 0);
+        adapter.advance_ns(u64::MAX).expect("advance");
+        assert_eq!(adapter.take_events(), 2);
     }
 
     #[test]

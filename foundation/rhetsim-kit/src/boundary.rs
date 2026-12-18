@@ -468,6 +468,12 @@ pub trait Boundary: Send {
         Err(OmniError::NotSupported("boundary probe"))
     }
 
+    /// Runtime timed QoS adapter of fabric-port boundaries (A3); other
+    /// boundary kinds return `None`.
+    fn timed_qos(&self) -> Option<std::sync::Arc<rhetsim_core::qos::TimedQosAdapter>> {
+        None
+    }
+
     /// Function-level reset (PCIe FLR), not a domain or device reset.
     fn reset_function(&mut self, _side: BoundarySideId) -> OmniResult<()> {
         Err(OmniError::NotSupported("boundary function reset"))

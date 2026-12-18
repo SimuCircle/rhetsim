@@ -16,6 +16,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
 use rhetsim_core::iommu::TranslationState;
+use rhetsim_core::qos::TimedQosAdapter;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::sync::RwLockExt;
 use rhetsim_kit::{DmaCompletion, DmaDirection, DmaPortStats, DmaRequest, DmaRequester, DmaStatus};
@@ -41,6 +42,7 @@ pub struct DmaPort {
     translation: Option<Arc<TranslationState>>,
     target: RwLock<Option<Arc<DmaTarget>>>,
     enabled: AtomicBool,
+    qos: Option<Arc<TimedQosAdapter>>,
     reads: AtomicU64,
     writes: AtomicU64,
     faults: AtomicU64,
@@ -62,6 +64,7 @@ impl DmaPort {
             translation,
             target: RwLock::new(None),
             enabled: AtomicBool::new(true),
+            qos: None,
             reads: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             faults: AtomicU64::new(0),
@@ -128,6 +131,13 @@ impl DmaPort {
         self.enabled.load(Ordering::Acquire)
     }
 
+    /// Attach the boundary's timed QoS adapter; every successful DMA
+    /// transaction then shapes fabric timing through it.
+    pub fn with_qos(mut self, adapter: Arc<TimedQosAdapter>) -> Self {
+        self.qos = Some(adapter);
+        self
+    }
+
     /// Port counters.
     pub fn stats(&self) -> DmaPortStats {
         DmaPortStats {
@@ -144,6 +154,16 @@ impl DmaPort {
             Ok(len) => len,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
+        // Shape fabric timing: the transaction is admitted to the boundary's
+        // timed QoS adapter (queue overflow faults the access).
+        if let Some(qos) = &self.qos {
+            if let Err(error) = qos.submit(request.len, 0) {
+                return (
+                    self.fault_status(request, bus_status(&error), 0),
+                    Vec::new(),
+                );
+            }
+        }
         // `prepare` succeeded, so a target is bound.
         let target = self.target().expect("DMA port prepared without a target");
         let pa = match self.translate(request, request.len) {
@@ -173,6 +193,11 @@ impl DmaPort {
     pub fn write(&self, request: &DmaRequest, data: &[u8]) -> DmaCompletion {
         if let Err(status) = self.prepare(data.len() as u64) {
             return self.fault_status(request, status, 0);
+        }
+        if let Some(qos) = &self.qos {
+            if let Err(error) = qos.submit(data.len() as u64, 0) {
+                return self.fault_status(request, bus_status(&error), 0);
+            }
         }
         let target = self.target().expect("DMA port prepared without a target");
         let pa = match self.translate(request, data.len() as u64) {
@@ -510,6 +535,54 @@ mod tests {
             ),
             translation,
         )
+    }
+
+    #[test]
+    fn qos_shaped_port_submits_transactions_to_the_timed_adapter() {
+        use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+        use rhetsim_core::qos::{DeterministicQos, QosArbitration, QosProfile, TimedQosAdapter};
+        // 10 GB/s, 0 latency: 100 B => 10 ns service.
+        let adapter = Arc::new(TimedQosAdapter::new(Box::new(DeterministicQos::new(
+            QosProfile::new(10, 0, 0, QosArbitration::Fifo),
+        ))));
+        let port = DmaPort::new("dev0.dma0", requester(7), None).with_qos(Arc::clone(&adapter));
+        port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+        let request = DmaRequest::new(0x1000, 100, DmaDirection::Write);
+        let completion = port.write(&request, &[0u8; 100]);
+        assert_eq!(completion.status, DmaStatus::Ok, "traffic proceeds");
+        // The transaction was admitted: next deadline is the first ready_ns.
+        assert_eq!(adapter.next_event_ns(), Some(10));
+        adapter.advance_ns(10).expect("advance");
+        assert_eq!(adapter.take_events(), 1);
+        let completions = adapter.drain_completions();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].arrival_ns, 0);
+        assert_eq!(completions[0].ready_ns, 10);
+        assert_eq!(completions[0].transfer_ns, 10);
+        assert_eq!(completions[0].queue_delay_ns, 0);
+    }
+
+    #[test]
+    fn qos_overflow_faults_the_transaction() {
+        use rhetsim_core::qos::{DeterministicQos, QosArbitration, QosProfile, TimedQosAdapter};
+        // Depth 0: one active + one waiting fits (waiting never exceeds 0... the
+        // planner's check is waiting > depth), so depth 1 admits one waiting and
+        // rejects the second.
+        let adapter = Arc::new(TimedQosAdapter::new(Box::new(DeterministicQos::new(
+            QosProfile::new(10, 0, 1, QosArbitration::Fifo),
+        ))));
+        let port = DmaPort::new("dev0.dma0", requester(7), None).with_qos(Arc::clone(&adapter));
+        port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+        let first = DmaRequest::new(0x1000, 100, DmaDirection::Write);
+        let second = DmaRequest::new(0x1000, 10, DmaDirection::Write);
+        let third = DmaRequest::new(0x1000, 10, DmaDirection::Write);
+        assert_eq!(port.write(&first, &[0u8; 100]).status, DmaStatus::Ok);
+        assert_eq!(port.write(&second, &[0u8; 10]).status, DmaStatus::Ok);
+        assert_eq!(
+            port.write(&third, &[0u8; 10]).status,
+            DmaStatus::TargetFault,
+            "queue overflow maps into the existing fault model"
+        );
     }
 
     #[test]

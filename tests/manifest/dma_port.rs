@@ -2,6 +2,7 @@
 
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
+use rhetsim_core::qos::QosArbitration;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::{
     ComponentCatalog, DmaDirection, DmaPortGuestMem, DmaRequest, DmaStatus, DomainPath,
@@ -9,9 +10,9 @@ use rhetsim_kit::{
 };
 use rhetsim_manifest::{
     BoundaryDesc, BoundaryKind, BoundaryOwner, BoundarySideDesc, BoundarySideId, BoundarySync,
-    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, Expander, IommuPermsDesc,
-    MemTargetDesc, PcieFunctionDesc, StreamDesc, TranslationDomainDesc, TranslationMapDesc,
-    Validator, EXPANDED_SCHEMA_VERSION,
+    BusDesc, DmaPortDesc, DomainDesc, ExpandedManifest, ExpandedUnit, Expander, FabricPortDesc,
+    FabricQosDesc, FabricRouteDesc, IommuPermsDesc, MemTargetDesc, PcieFunctionDesc, StreamDesc,
+    TranslationDomainDesc, TranslationMapDesc, Validator, EXPANDED_SCHEMA_VERSION,
 };
 use rhetsim_realizer::Realizer;
 use std::sync::Arc;
@@ -503,4 +504,99 @@ iommu = "virtio-iommu0"
         .errors
         .iter()
         .any(|error| error.contains("TranslationDomain boundary 'virtio-iommu0'")));
+}
+
+fn fabric_qos_manifest() -> ExpandedManifest {
+    let fabric = BoundaryDesc {
+        id: "noc0".to_string(),
+        kind: BoundaryKind::FabricPort,
+        owner: BoundaryOwner::Platform,
+        sync: BoundarySync::default(),
+        declarative: false,
+        sides: vec![side("root"), side("dev0")],
+        dma_ports: vec![DmaPortDesc {
+            id: "dev0.dma2".to_string(),
+            requester_side: BoundarySideId::B,
+            target_side: BoundarySideId::A,
+            stream_id: 11,
+            target_bus: Some("sys".to_string()),
+            translation: None,
+            identity: true,
+        }],
+        fabric: Some(FabricPortDesc {
+            routes: vec![FabricRouteDesc {
+                side: BoundarySideId::A,
+                base: 0x8000_0000,
+                size: 0x1000,
+                target_base: 0x8000_0000,
+            }],
+            qos: Some(FabricQosDesc {
+                bandwidth_gbps: Some(10),
+                latency_ns: Some(0),
+                class: Some("best-effort".to_string()),
+                queue_depth: Some(4),
+                arbitration: Some(QosArbitration::Fifo),
+            }),
+        }),
+        ..BoundaryDesc::default()
+    };
+    let mut manifest = manifest();
+    manifest.boundaries = vec![fabric];
+    manifest
+}
+
+fn fabric_qos_platform() -> rhetsim_realizer::Platform {
+    Realizer::with_catalog(Arc::new(catalog()))
+        .realize_expanded(&fabric_qos_manifest(), std::path::Path::new("."))
+        .expect("realize platform")
+}
+
+#[test]
+fn fabric_qos_boundary_shapes_dma_transactions_deterministically() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let platform = fabric_qos_platform();
+    let port = platform
+        .dma_ports
+        .get("dev0.dma2")
+        .expect("fabric dma port");
+    let boundary = platform
+        .boundaries()
+        .iter()
+        .find(|boundary| boundary.id().as_str() == "noc0")
+        .expect("fabric boundary");
+    let adapter = boundary.timed_qos().expect("timed adapter").clone();
+
+    let first = DmaRequest::new(0x8000_0000, 100, DmaDirection::Write);
+    let second = DmaRequest::new(0x8000_0000, 50, DmaDirection::Read);
+    assert_eq!(port.write(&first, &[0u8; 100]).status, DmaStatus::Ok);
+    assert_eq!(port.read(&second).0.status, DmaStatus::Ok);
+
+    // The generic path has no TimingCoordinator; advancing the adapter is the
+    // caller's time advance (the boot path drives it through the coordinator).
+    adapter.advance_ns(u64::MAX).expect("advance");
+    assert_eq!(adapter.take_events(), 2);
+    let completions = adapter.drain_completions();
+    assert_eq!(completions.len(), 2);
+    // 10 GB/s, 0 latency: 100 B => 10 ns, 50 B => 5 ns; FIFO serializes.
+    assert_eq!(completions[0].id, 0);
+    assert_eq!(completions[0].ready_ns, 10);
+    assert_eq!(completions[0].transfer_ns, 10);
+    assert_eq!(completions[1].start_ns, 10);
+    assert_eq!(completions[1].ready_ns, 15);
+    assert_eq!(completions[1].transfer_ns, 5);
+    assert_eq!(completions[1].queue_delay_ns, 10);
+    // The same stream re-plans identically (determinism).
+    let second_platform = fabric_qos_platform();
+    let second_port = second_platform.dma_ports.get("dev0.dma2").expect("port");
+    let second_adapter = second_platform
+        .boundaries()
+        .iter()
+        .find(|boundary| boundary.id().as_str() == "noc0")
+        .and_then(|boundary| boundary.timed_qos())
+        .expect("adapter")
+        .clone();
+    assert_eq!(second_port.write(&first, &[0u8; 100]).status, DmaStatus::Ok);
+    assert_eq!(second_port.read(&second).0.status, DmaStatus::Ok);
+    second_adapter.advance_ns(u64::MAX).expect("advance");
+    assert_eq!(second_adapter.drain_completions(), completions);
 }

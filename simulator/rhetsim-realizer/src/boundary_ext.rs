@@ -12,7 +12,9 @@
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
-use rhetsim_core::qos::{DeterministicQos, QosCompletion, QosModel, QosProfile, QosRequest};
+use rhetsim_core::qos::{
+    DeterministicQos, QosCompletion, QosModel, QosProfile, QosRequest, TimedQosAdapter,
+};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::{
@@ -71,6 +73,7 @@ pub struct FabricPortBoundary {
     routes: Vec<FabricRoute>,
     capabilities: BoundaryCapabilities,
     qos: Option<Box<dyn QosModel>>,
+    timed_qos: Option<Arc<TimedQosAdapter>>,
 }
 
 impl FabricPortBoundary {
@@ -83,14 +86,24 @@ impl FabricPortBoundary {
             routes,
             capabilities: BoundaryKind::FabricPort.capabilities(),
             qos: None,
+            timed_qos: None,
         }
     }
 
-    /// Attach a deterministic QoS accounting test double from `profile`.
+    /// Attach a deterministic QoS accounting model from `profile`, plus the
+    /// runtime timed adapter that shapes boundary DMA traffic.
     pub fn with_qos(mut self, profile: QosProfile) -> Self {
         self.capabilities |= BoundaryCapabilities::QOS;
         self.qos = Some(Box::new(DeterministicQos::new(profile)));
+        self.timed_qos = Some(Arc::new(TimedQosAdapter::new(Box::new(
+            DeterministicQos::new(profile),
+        ))));
         self
+    }
+
+    /// Runtime timed adapter, when QoS is declared.
+    pub fn timed_qos(&self) -> Option<&Arc<TimedQosAdapter>> {
+        self.timed_qos.as_ref()
     }
 
     /// Attached QoS model, when declared.
@@ -153,6 +166,10 @@ impl Boundary for FabricPortBoundary {
 
     fn qos_plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
         self.plan_qos(requests)
+    }
+
+    fn timed_qos(&self) -> Option<Arc<TimedQosAdapter>> {
+        self.timed_qos.clone()
     }
 }
 
@@ -820,6 +837,11 @@ mod tests {
         assert!(!pcie.contains(BoundaryCapabilities::DMA_PORT));
     }
 
+    fn plain_boundary_has_no_timed_qos() -> bool {
+        let plain = FabricPortBoundary::new(BoundaryId::new("plain"), sides(), Vec::new());
+        plain.timed_qos().is_none()
+    }
+
     #[test]
     fn fabric_port_qos_plans_latency_bandwidth_and_priority() {
         let profile = QosProfile::new(8, 120, 2, QosArbitration::StrictPriority);
@@ -837,6 +859,16 @@ mod tests {
         assert!(boundary.capabilities().contains(BoundaryCapabilities::QOS));
         assert_eq!(boundary.qos_profile(), Some(profile));
         assert!(boundary.qos_model().is_some());
+        // The runtime timed adapter is exposed through the Boundary trait so
+        // entry timing can drain deterministic completions.
+        use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+        let adapter = boundary.timed_qos().expect("timed adapter").clone();
+        adapter.submit(64, 0).expect("submit");
+        adapter.advance_ns(128).expect("advance");
+        assert_eq!(adapter.take_events(), 1);
+        assert_eq!(adapter.drain_completions()[0].ready_ns, 128);
+        // Trait default: non-fabric boundaries expose no adapter.
+        assert!(plain_boundary_has_no_timed_qos());
         let completions = boundary
             .qos_plan(&[
                 QosRequest::new(1, 64, 0),

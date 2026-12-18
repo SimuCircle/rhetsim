@@ -470,6 +470,25 @@ pub(super) fn attach_boot(
             .map_err(|error| format!("cannot register timing for {kind}: {error}"))?;
     }
 
+    // Fabric QoS timed adapters join the same coordinator so boundary DMA
+    // traffic shapes fabric timing on the guest clock axis; completions are
+    // drained into the timeline as observed QoS events.
+    let fabric_qos: Vec<Arc<rhetsim_core::qos::TimedQosAdapter>> = built
+        .platform
+        .boundaries()
+        .iter()
+        .filter_map(|boundary| boundary.timed_qos())
+        .collect();
+    for (index, adapter) in fabric_qos.iter().enumerate() {
+        timing
+            .add_model(
+                UnitId::new(format!("fabric-qos-{index}")),
+                "fabric-qos",
+                Arc::clone(adapter) as Arc<dyn SharedTimingModel>,
+            )
+            .map_err(|error| format!("cannot register fabric QoS timing: {error}"))?;
+    }
+
     // PCI host IRQ routing (shared with the hotplug slot controller).
     if let Some(host) = find_pci_host(root_domain) {
         if let Some(sink) = primary_irq_sink(root_domain, &root_view) {
@@ -560,6 +579,8 @@ pub(super) fn attach_boot(
         let clint = Arc::clone(&clint);
         let slot = Arc::clone(&device_error);
         let stop = Arc::clone(&root_stop);
+        let fabric_qos = fabric_qos.clone();
+        let qos_timeline = timeline.clone();
         Arc::new(move || {
             if let Err(error) = timing.advance_ticks(clint.mtime(), ns_per_tick) {
                 {
@@ -569,6 +590,27 @@ pub(super) fn attach_boot(
                     }
                 }
                 stop.store(true, Ordering::Release);
+            }
+            for adapter in &fabric_qos {
+                for completion in adapter.drain_completions() {
+                    if let Some(timeline) = &qos_timeline {
+                        timeline.lock_or_recover().record_observed(
+                            completion.ready_ns,
+                            rhetsim_core::time::ClockDomain::Sim,
+                            "qos.completion",
+                            format!(
+                                "id={} arrival={} start={} ready={} latency={} transfer={} queue_delay={}",
+                                completion.id,
+                                completion.arrival_ns,
+                                completion.start_ns,
+                                completion.ready_ns,
+                                completion.latency_ns,
+                                completion.transfer_ns,
+                                completion.queue_delay_ns
+                            ),
+                        );
+                    }
+                }
             }
         })
     };
