@@ -73,6 +73,10 @@ pub struct FreeRunningScope {
     pub stop: Arc<std::sync::atomic::AtomicBool>,
     /// Instruction budget for the whole run (0 = unlimited).
     pub max_steps: u64,
+    /// Platform-level fence epoch, kept alive across scheduler slices so a
+    /// remote FENCE.I raised in one slice is still observed by every hart in
+    /// the next.
+    pub fence_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Interactive console mode.
     pub interactive: bool,
     /// Console output sink.
@@ -157,6 +161,7 @@ fn run_free_running_slice(
         spec.device_poll.as_deref(),
         spec.device_next_event.as_deref(),
         spec.timeline.clone(),
+        Arc::clone(&spec.fence_epoch),
     );
     spec.harts = restored;
     let stats = result?;

@@ -431,21 +431,27 @@ impl RiscvCpu {
 
     /// Enable opt-in MTTCG on this hart. Must be called before the hart starts
     /// executing so generated blocks use the MTTCG fence semantics.
+    ///
+    /// Idempotent: re-enabling across scheduler slices must not reset
+    /// `last_fence_epoch`, or a remote FENCE.I raised in the previous slice
+    /// would become invisible to this hart.
     pub fn enable_mttcg(
         &mut self,
         clock: Arc<AtomicU64>,
         fence_epoch: Arc<AtomicU64>,
         monitor: Arc<AtomicMonitor>,
     ) {
-        let last_fence_epoch = fence_epoch.load(Ordering::Acquire);
-        self.mttcg = Some(MttcgContext {
-            clock,
-            fence_epoch,
-            last_fence_epoch,
-            monitor,
-        });
-        if let Some(jit) = self.jit.as_mut() {
-            jit.set_mttcg(true);
+        if self.mttcg.is_none() {
+            let last_fence_epoch = fence_epoch.load(Ordering::Acquire);
+            self.mttcg = Some(MttcgContext {
+                clock,
+                fence_epoch,
+                last_fence_epoch,
+                monitor,
+            });
+            if let Some(jit) = self.jit.as_mut() {
+                jit.set_mttcg(true);
+            }
         }
     }
 

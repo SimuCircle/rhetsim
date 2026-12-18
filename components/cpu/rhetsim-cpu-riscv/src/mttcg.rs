@@ -84,6 +84,18 @@ impl MttcgHart for RiscvMttcgHart {
             .enable_mttcg(clock, fence_epoch, self.monitor.clone());
     }
 
+    fn atomic_monitor_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(Arc::clone(&self.monitor) as Arc<dyn std::any::Any + Send + Sync>)
+    }
+
+    fn set_atomic_monitor(&mut self, monitor: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+        if let Some(monitor) = monitor {
+            if let Ok(shared) = monitor.downcast::<AtomicMonitor>() {
+                self.monitor = shared;
+            }
+        }
+    }
+
     fn reset_state(&mut self) -> Result<(), String> {
         Unit::reset(&mut self.cpu).map_err(|error| error.to_string())
     }

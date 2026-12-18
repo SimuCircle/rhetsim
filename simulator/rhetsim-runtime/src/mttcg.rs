@@ -432,6 +432,7 @@ pub fn run_mttcg_boot(
     device_poll: Option<&(dyn Fn() + Send + Sync)>,
     device_next_event: Option<&(dyn Fn() -> Option<u64> + Send + Sync)>,
     timeline: Option<TimelineHandle>,
+    fence_epoch: Arc<AtomicU64>,
 ) -> (Vec<Box<dyn MttcgHart>>, Result<MttcgStats, String>) {
     let num_harts = platform.num_harts();
     if num_harts == 0 || cpus.len() != num_harts {
@@ -443,7 +444,6 @@ pub fn run_mttcg_boot(
 
     let clock = platform.shared_clock();
     let clock_mode = config.clock;
-    let fence_epoch = Arc::new(AtomicU64::new(0));
     let failed = Arc::new(AtomicBool::new(false));
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     // Internal worker stop flag: the caller's `stop` is an input only (the
@@ -463,6 +463,15 @@ pub fn run_mttcg_boot(
         .collect();
 
     if config.enabled {
+        // Share one atomic monitor across the scope: AMO/LR/SC serialization
+        // and reservation epochs must span harts. The first provider's handle
+        // is distributed to every hart before any hart is enabled.
+        let shared_monitor = cpus.iter().find_map(|cpu| cpu.atomic_monitor_handle());
+        if let Some(monitor) = shared_monitor {
+            for cpu in cpus.iter_mut() {
+                cpu.set_atomic_monitor(Some(Arc::clone(&monitor)));
+            }
+        }
         for cpu in cpus.iter_mut() {
             cpu.enable_mttcg(clock.clone(), fence_epoch.clone());
         }
@@ -997,6 +1006,7 @@ mod tests {
             None,
             None,
             None,
+            Arc::new(AtomicU64::new(0)),
         );
         assert_eq!(restored.len(), 2);
         let pcs: Vec<u64> = restored
@@ -1029,9 +1039,200 @@ mod tests {
             None,
             None,
             None,
+            Arc::new(AtomicU64::new(0)),
         );
         assert_eq!(restored.len(), 1);
         assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    /// A hart that records the fence epoch it is wired to and, on exec,
+    /// bumps the shared epoch once per slice (like a FENCE.I publisher).
+    struct EpochHart {
+        epoch: Option<Arc<AtomicU64>>,
+        bumped: bool,
+    }
+
+    impl MttcgHart for EpochHart {
+        fn exec(&mut self, _slice: u64) -> Result<u64, String> {
+            if !self.bumped {
+                if let Some(epoch) = &self.epoch {
+                    epoch.fetch_add(1, Ordering::AcqRel);
+                }
+                self.bumped = true;
+            }
+            Ok(1)
+        }
+        fn is_halted(&self) -> bool {
+            self.bumped
+        }
+        fn is_waiting_for_interrupt(&self) -> bool {
+            false
+        }
+        fn sync_interrupts(&mut self) {}
+        fn wake_from_wfi(&mut self) -> bool {
+            false
+        }
+        fn resume_from_wfi(&mut self) {}
+        fn insn_count(&self) -> u64 {
+            0
+        }
+        fn pc(&self) -> u64 {
+            0
+        }
+        fn wake_deadline(&self, _horizon: u64) -> u64 {
+            u64::MAX
+        }
+        fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>) {
+            self.epoch = Some(fence_epoch);
+        }
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+            self
+        }
+    }
+
+    #[test]
+    fn fence_epoch_survives_across_slices() {
+        let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let harts = vec![Box::new(EpochHart {
+            epoch: None,
+            bumped: false,
+        }) as Box<dyn MttcgHart>];
+        // Slice 1: the hart is wired to the caller-owned epoch and bumps it.
+        let (harts, result) = run_mttcg_boot(
+            harts,
+            Arc::clone(&platform),
+            Arc::new(AtomicBool::new(false)),
+            1,
+            false,
+            &config(),
+            MttcgMode::Safe,
+            &tuning(),
+            &mut None,
+            &mut Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            Arc::clone(&epoch),
+        );
+        result.expect("slice 1");
+        assert_eq!(epoch.load(Ordering::Acquire), 1, "slice 1 bumps the epoch");
+        // Slice 2: the same caller-owned epoch is handed back in; a rebuilt
+        // engine must see the slice-1 value instead of a fresh zero.
+        let (harts, result) = run_mttcg_boot(
+            harts,
+            Arc::clone(&platform),
+            Arc::new(AtomicBool::new(false)),
+            1,
+            false,
+            &config(),
+            MttcgMode::Safe,
+            &tuning(),
+            &mut None,
+            &mut Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            Arc::clone(&epoch),
+        );
+        result.expect("slice 2");
+        assert_eq!(
+            epoch.load(Ordering::Acquire),
+            1,
+            "epoch must stay at 1 across slices (hart already bumped)"
+        );
+        assert!(!harts.is_empty());
+    }
+
+    #[test]
+    fn runtime_distributes_one_shared_monitor() {
+        struct MonitorHart {
+            monitor: Arc<AtomicU64>,
+            received: Option<Arc<dyn std::any::Any + Send + Sync>>,
+        }
+        impl MttcgHart for MonitorHart {
+            fn exec(&mut self, _slice: u64) -> Result<u64, String> {
+                Ok(0)
+            }
+            fn is_halted(&self) -> bool {
+                true
+            }
+            fn is_waiting_for_interrupt(&self) -> bool {
+                false
+            }
+            fn sync_interrupts(&mut self) {}
+            fn wake_from_wfi(&mut self) -> bool {
+                false
+            }
+            fn resume_from_wfi(&mut self) {}
+            fn insn_count(&self) -> u64 {
+                0
+            }
+            fn pc(&self) -> u64 {
+                0
+            }
+            fn wake_deadline(&self, _horizon: u64) -> u64 {
+                u64::MAX
+            }
+            fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _epoch: Arc<AtomicU64>) {}
+            fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+                self
+            }
+            fn atomic_monitor_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+                Some(Arc::clone(&self.monitor) as Arc<dyn std::any::Any + Send + Sync>)
+            }
+            fn set_atomic_monitor(
+                &mut self,
+                monitor: Option<Arc<dyn std::any::Any + Send + Sync>>,
+            ) {
+                self.received = monitor;
+            }
+        }
+        let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::new());
+        let shared = Arc::new(AtomicU64::new(0));
+        let harts: Vec<Box<dyn MttcgHart>> = (0..2)
+            .map(|_| {
+                Box::new(MonitorHart {
+                    monitor: Arc::clone(&shared),
+                    received: None,
+                }) as Box<dyn MttcgHart>
+            })
+            .collect();
+        let (harts, result) = run_mttcg_boot(
+            harts,
+            Arc::clone(&platform),
+            Arc::new(AtomicBool::new(false)),
+            1,
+            false,
+            &config(),
+            MttcgMode::Safe,
+            &tuning(),
+            &mut None,
+            &mut Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            Arc::new(AtomicU64::new(0)),
+        );
+        result.expect("run");
+        for hart in harts {
+            let monitor = hart
+                .into_any()
+                .downcast::<MonitorHart>()
+                .expect("MonitorHart")
+                .received
+                .expect("hart did not receive the shared monitor");
+            let received = monitor
+                .downcast::<AtomicU64>()
+                .expect("monitor type survives the round trip");
+            assert!(
+                Arc::ptr_eq(&received, &shared),
+                "every hart must receive the same monitor instance"
+            );
+        }
     }
 
     #[test]
@@ -1069,6 +1270,7 @@ mod tests {
             None,
             None,
             None,
+            Arc::new(AtomicU64::new(0)),
         );
         let Err(error) = result else {
             panic!("zero harts must fail");

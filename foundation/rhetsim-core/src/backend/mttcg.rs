@@ -32,6 +32,18 @@ pub trait MttcgHart: Send + 'static {
     /// Wire this hart into the shared clock and the host fence epoch.
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>);
 
+    /// Platform-shared atomic monitor, when this hart provides one. The
+    /// runtime takes the first hart's handle and distributes it to every
+    /// hart through [`MttcgHart::set_atomic_monitor`] so AMO/LR/SC
+    /// serialization is shared across the whole scope. Type-erased so the
+    /// core contract stays component-agnostic.
+    fn atomic_monitor_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
+    /// Replace this hart's atomic monitor with the platform-shared one.
+    fn set_atomic_monitor(&mut self, _monitor: Option<Arc<dyn std::any::Any + Send + Sync>>) {}
+
     /// Reset the hart to its power-on state (discard all guest state).
     fn reset_state(&mut self) -> Result<(), String> {
         Ok(())

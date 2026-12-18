@@ -680,6 +680,105 @@ fn test_pmp_denies_s_mode_load() {
     assert_eq!(cpu.csr().mtval, 0x200);
 }
 
+// ── Cold FENCE.I flushes JIT-compiled code (C6) ──────────────────
+
+fn i_type(opcode: u32, rd: u32, funct3: u32, rs1: u32, imm: i32) -> u32 {
+    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn b_type(opcode: u32, funct3: u32, rs1: u32, rs2: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 12 & 1) << 31)
+        | ((imm >> 5 & 0x3F) << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (funct3 << 12)
+        | ((imm >> 1 & 0xF) << 8)
+        | ((imm >> 11 & 1) << 7)
+        | opcode
+}
+
+fn j_type(opcode: u32, rd: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 20 & 1) << 31)
+        | ((imm >> 1 & 0x3FF) << 21)
+        | ((imm >> 11 & 1) << 20)
+        | ((imm >> 12 & 0xFF) << 12)
+        | (rd << 7)
+        | opcode
+}
+
+/// With the default `hot_threshold=64`: phase 1 makes the target hot
+/// (compiled), the host patches it, and phase 2 executes one cold FENCE.I
+/// before re-entering the target. The patched code must run afterwards.
+#[test]
+fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
+    // Phase 1 program:
+    // 0x00: li t0, 100
+    // 0x04: li a0, 0
+    // 0x08: lui t2, 1               (t2 = 0x1000)
+    // 0x0C: jal ra, 0x40
+    // 0x10: addi t0, t0, -1
+    // 0x14: bnez t0, 0x0C
+    // 0x18: jal x0, 0x40            (one more verification call)
+    // 0x1C: ecall
+    // 0x40: addi a0, a0, 1          <- patched to addi a0, a0, 2 by the host
+    // 0x44: sw a0, 0(t2)
+    // 0x48: jalr x0, ra, 0
+    //
+    // Phase 2 program (cold, entered once):
+    // 0x200: fence.i
+    // 0x204: jal ra, 0x40
+    // 0x208: ecall
+    let mut cpu = RiscvCpu::new("cold-fence-i", 65536, 0);
+    cpu.set_jit_enabled(true);
+    // Default hot_threshold (64) is left untouched.
+    let load = |cpu: &mut RiscvCpu, addr: u64, insn: u32| {
+        cpu.load_binary(&insn.to_le_bytes(), addr);
+    };
+    load(&mut cpu, 0x00, i_type(0x13, 5, 0, 0, 100));
+    load(&mut cpu, 0x04, i_type(0x13, 10, 0, 0, 0));
+    load(&mut cpu, 0x08, (1 << 12) | (7 << 7) | 0x37); // lui t2, 1
+    load(&mut cpu, 0x0C, j_type(0x6F, 1, 0x40 - 0x0C));
+    load(&mut cpu, 0x10, i_type(0x13, 5, 0, 5, -1));
+    load(&mut cpu, 0x14, b_type(0x63, 1, 5, 0, 0x0C - 0x14));
+    load(&mut cpu, 0x18, j_type(0x6F, 1, 0x40 - 0x18)); // jal ra, 0x40
+    load(&mut cpu, 0x1C, 0x0000_0073); // ecall
+    load(&mut cpu, 0x40, i_type(0x13, 10, 0, 10, 1)); // addi a0, a0, 1
+    load(&mut cpu, 0x44, (2 << 12) | (7 << 15) | (10 << 20) | 0x23); // sw a0, 0(t2)
+    load(&mut cpu, 0x48, 0x0000_8067); // jalr x0, ra, 0
+
+    cpu.exec(100_000).unwrap();
+    assert!(cpu.is_halted(), "phase 1 must halt (pc=0x{:X})", cpu.pc());
+    assert_eq!(
+        cpu.phys_read(0x1000, 4),
+        101,
+        "100 loop + 1 verification call"
+    );
+
+    // The host patches the compiled target: addi a0, a0, 2.
+    load(&mut cpu, 0x40, i_type(0x13, 10, 0, 10, 2));
+    // Cold phase: one interpreted FENCE.I, then re-enter the target.
+    load(&mut cpu, 0x200, 0x0000_100F); // fence.i
+    load(&mut cpu, 0x204, j_type(0x6F, 1, 0x40 - 0x204));
+    load(&mut cpu, 0x208, 0x0000_0073); // ecall
+    cpu.halted = false;
+    cpu.set_pc(0x200);
+    cpu.exec(100_000).unwrap();
+    assert!(cpu.is_halted(), "phase 2 must halt (pc=0x{:X})", cpu.pc());
+
+    // 103 means the patched (+2) code ran after the cold FENCE.I; 102 would
+    // mean the stale compiled block (+1) survived.
+    let counter = cpu.phys_read(0x1000, 4);
+    assert_eq!(
+        counter,
+        103,
+        "cold FENCE.I must invalidate the compiled target (pc=0x{:X}, a0={})",
+        cpu.pc(),
+        cpu.reg(10)
+    );
+}
+
 // ── JIT / interpreter parity ───────────────────────────────
 
 fn run_jit_parity_program(insns: &[u32], jit_enabled: bool) -> RiscvCpu {

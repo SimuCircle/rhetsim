@@ -526,13 +526,10 @@ impl RiscvCpu {
                 self.pc += self.insn_size;
             }
             Instruction::FenceI => {
-                // The sequential path keeps the historical behavior: FENCE.I
-                // executed by the interpreter does not flush the JIT cache
-                // (compiled FENCE.I exits still do). MTTCG needs the flush and
-                // the shared epoch so remote harts drop stale blocks.
-                if self.mttcg.is_some() {
-                    self.fence_i();
-                }
+                // A cold interpreted FENCE.I must flush this hart's JIT cache
+                // too (the compiled exit does); MTTCG additionally bumps the
+                // shared epoch so remote harts drop stale blocks.
+                self.fence_i();
                 self.pc += self.insn_size;
             }
             Instruction::Vector { raw } => {

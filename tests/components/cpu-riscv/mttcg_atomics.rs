@@ -160,6 +160,137 @@ fn run_atomics(words: &[u32], jit: bool, raw: bool, harts: u64) -> u64 {
     dram.read(COUNTER_OFF, MemAccessSize::U64).unwrap()
 }
 
+/// Minimal MttcgPlatform for driving harts through the production runtime
+/// path (`run_mttcg_boot`), which distributes one shared atomic monitor
+/// itself instead of the tests hand-sharing one.
+struct AdapterPlatform {
+    clock: Arc<AtomicU64>,
+    wake_hooks: Arc<AtomicU64>,
+}
+
+impl rhetsim_core::backend::mttcg::MttcgPlatform for AdapterPlatform {
+    fn num_harts(&self) -> usize {
+        2
+    }
+    fn shared_clock(&self) -> Arc<AtomicU64> {
+        self.clock.clone()
+    }
+    fn mtime(&self) -> u64 {
+        self.clock.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn tick(&self, steps: u64) {
+        self.clock
+            .fetch_add(steps, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn set_wake_hook(&self, _hook: Option<rhetsim_core::wake::WakeHook>) {
+        self.wake_hooks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn set_smp_claim(&self, _enabled: bool) {}
+    fn take_uart_output(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+/// AMO/LR/SC serialization through the production adapter: the runtime
+/// distributes the monitor itself via `atomic_monitor_handle` /
+/// `set_atomic_monitor`; the test never shares a monitor by hand.
+fn run_atomics_via_adapter(words: &[u32], jit: bool) -> u64 {
+    use rhetsim_core::backend::mttcg::MttcgHart;
+    use rhetsim_cpu_riscv::RiscvCpu;
+
+    let dram = Arc::new(Dram::with_base("dram", MEM_SIZE, MEM_BASE));
+    dram.write_bulk(0, &program_bytes(words)).unwrap();
+    let mut bus = MemBus::new("test-bus");
+    bus.map(
+        dram.clone() as Arc<dyn MemTarget>,
+        MEM_BASE,
+        MemAttrs::rw(),
+        None,
+    )
+    .unwrap();
+    let bus = Arc::new(bus);
+
+    let platform: Arc<dyn rhetsim_core::backend::mttcg::MttcgPlatform> =
+        Arc::new(AdapterPlatform {
+            clock: Arc::new(AtomicU64::new(0)),
+            wake_hooks: Arc::new(AtomicU64::new(0)),
+        });
+    let mut harts: Vec<Box<dyn MttcgHart>> = Vec::new();
+    for hart in 0..2u64 {
+        let mut cpu = RiscvCpu::with_bus_type(
+            &format!("hart{hart}"),
+            Arc::clone(&bus),
+            MEM_BASE,
+            RiscvCpuType::default(),
+        );
+        cpu.set_hartid(hart as u64);
+        cpu.set_reg(10, hart as u64);
+        cpu.set_pc(MEM_BASE);
+        cpu.set_jit_enabled(jit);
+        harts.push(
+            rhetsim_core::unit::Unit::into_mttcg_hart(
+                Box::new(cpu),
+                hart as usize,
+                Arc::clone(&platform),
+            )
+            .expect("riscv cpu supports mttcg"),
+        );
+    }
+
+    let (restored, result) = rhetsim_runtime::mttcg::run_mttcg_boot(
+        harts,
+        Arc::clone(&platform),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        MAX_STEPS,
+        false,
+        &rhetsim_runtime::mttcg::MttcgConfig {
+            enabled: true,
+            mode: Some(rhetsim_runtime::mttcg::MttcgMode::Safe),
+            clock: rhetsim_runtime::mttcg::MttcgClock::Div,
+            slice: 1,
+        },
+        rhetsim_runtime::mttcg::MttcgMode::Safe,
+        &rhetsim_runtime::mttcg::MttcgTuning {
+            timebase_hz: 10_000_000,
+            idle_slice_ticks: 100_000,
+            idle_batch_jump: 10_000_000,
+            idle_horizon_ticks: 36_000_000_000,
+            idle_batch_rounds: 10_000,
+            init_marker: b"INIT".to_vec(),
+            early_stop_on_init: false,
+        },
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        Arc::new(AtomicU64::new(0)),
+    );
+    result.expect("mttcg run");
+    for hart in restored {
+        assert!(hart.is_halted(), "hart did not halt (pc=0x{:X})", hart.pc());
+    }
+    dram.read(COUNTER_OFF, MemAccessSize::U64).unwrap()
+}
+
+#[test]
+fn production_adapter_shares_the_monitor_for_amo() {
+    for _ in 0..5 {
+        assert_eq!(run_atomics_via_adapter(&amo_program(2000), true), 4000);
+        assert_eq!(run_atomics_via_adapter(&amo_program(2000), false), 4000);
+    }
+}
+
+#[test]
+fn production_adapter_shares_the_monitor_for_lr_sc() {
+    for _ in 0..5 {
+        assert_eq!(run_atomics_via_adapter(&lrsc_program(1000), true), 2000);
+        assert_eq!(run_atomics_via_adapter(&lrsc_program(1000), false), 2000);
+    }
+}
+
 #[test]
 fn mttcg_amo_add_is_atomic() {
     for _ in 0..10 {

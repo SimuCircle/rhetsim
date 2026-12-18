@@ -332,6 +332,7 @@ pub fn build_free_running_scope(
         device_poll: spec.device_poll,
         device_next_event: spec.device_next_event,
         timeline: spec.timeline,
+        fence_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         last_stats: None,
     })
 }
