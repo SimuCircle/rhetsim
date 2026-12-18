@@ -60,6 +60,7 @@ const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 /// For RISC-V domains this patches the root DTB (bootargs, initrd, memory
 /// size, virtio/boundary/PCIe/finisher nodes) and validates or generates the
 /// active-child DTB. Other architectures keep the loaded assets unchanged.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_boot_context(
     expanded: &ExpandedManifest,
     path: &DomainPath,
@@ -68,6 +69,7 @@ pub fn prepare_boot_context(
     dram_base: u64,
     boundary_nodes: &[BoundaryDtNode<'_>],
     catalog: &rhetsim_kit::ComponentCatalog,
+    memory_override: Option<u64>,
 ) -> OmniResult<BootContext> {
     let view = DomainView::at(expanded, path)?;
     let local_cpu_count = view
@@ -88,7 +90,14 @@ pub fn prepare_boot_context(
         return Ok(ctx);
     }
     if path.is_root() {
-        prepare_root_context(&view, expanded, ctx, boundary_nodes, catalog)
+        prepare_root_context(
+            &view,
+            expanded,
+            ctx,
+            boundary_nodes,
+            catalog,
+            memory_override,
+        )
     } else {
         prepare_child_context(&view, ctx, cpu_count, catalog)
     }
@@ -100,6 +109,7 @@ fn prepare_root_context(
     mut ctx: BootContext,
     boundary_nodes: &[BoundaryDtNode<'_>],
     catalog: &rhetsim_kit::ComponentCatalog,
+    memory_override: Option<u64>,
 ) -> OmniResult<BootContext> {
     let Some(dtb) = ctx.asset(BootAssetKind::Dtb).cloned() else {
         return Ok(ctx);
@@ -186,7 +196,9 @@ fn prepare_root_context(
         &DtbPatchSpec {
             bootargs: ctx.desc.append.as_deref(),
             initrd,
-            memory_size: Some(dram_size),
+            memory_size: memory_override,
+            dram_base,
+            dram_size,
             virtio_nodes: &virtio_nodes,
             boundary_nodes,
             pci: pci_spec.as_ref(),
@@ -367,6 +379,9 @@ struct DtbPatchSpec<'a> {
     bootargs: Option<&'a str>,
     initrd: Option<(u64, u64)>,
     memory_size: Option<u64>,
+    /// Domain DRAM range for validating a memory override.
+    dram_base: u64,
+    dram_size: u64,
     virtio_nodes: &'a [(u64, u64, u32)],
     boundary_nodes: &'a [BoundaryDtNode<'a>],
     pci: Option<&'a PciDtSpec>,
@@ -387,6 +402,19 @@ fn patch_boot_dtb(data: &[u8], spec: &DtbPatchSpec<'_>) -> Result<Vec<u8>, Strin
                 _ => None,
             });
             if let Some(base) = base {
+                let dram_end = spec
+                    .dram_base
+                    .checked_add(spec.dram_size)
+                    .ok_or_else(|| "domain DRAM range overflows".to_string())?;
+                let end = base
+                    .checked_add(size)
+                    .ok_or_else(|| "memory override range overflows".to_string())?;
+                if base < spec.dram_base || end > dram_end {
+                    return Err(format!(
+                        "memory override {size:#x} at DTB base {base:#x} exceeds the domain DRAM range {:#x}..{:#x}",
+                        spec.dram_base, dram_end
+                    ));
+                }
                 node.set_property(Property::cells("reg", &address_size_cells(base, size)));
             }
         }
@@ -579,6 +607,107 @@ mod tests {
         Fdt { root }.to_bytes().expect("build base DTB")
     }
 
+    fn dtb_with_memory(base: u64, size: u64) -> Vec<u8> {
+        let mut memory = Node::new(format!("memory@{base:x}"));
+        memory.set_property(Property::strings("device_type", &["memory"]));
+        memory.set_property(Property::cells("reg", &address_size_cells(base, size)));
+        let mut root = Node::new("");
+        root.add_child(memory);
+        Fdt { root }.to_bytes().expect("build memory DTB")
+    }
+
+    fn dtb_memory_reg(data: &[u8]) -> Option<(u64, u64)> {
+        let fdt = Fdt::parse(data).expect("parse");
+        let node = fdt
+            .root
+            .children
+            .iter()
+            .find(|child| child.name.starts_with("memory@"))?;
+        let cells = node.cells("reg")?;
+        match cells.as_slice() {
+            [high, low, high2, low2] => Some((
+                (u64::from(*high) << 32) | u64::from(*low),
+                (u64::from(*high2) << 32) | u64::from(*low2),
+            )),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn memory_node_is_untouched_without_an_override() {
+        // The K230 board DTB deliberately declares less than the board DRAM;
+        // without -m the node must stay exactly as authored.
+        let data = dtb_with_memory(0x8200_0000, 0x07E0_0000);
+        let patched = patch_boot_dtb(
+            &data,
+            &DtbPatchSpec {
+                bootargs: None,
+                initrd: None,
+                memory_size: None,
+                dram_base: 0x0,
+                dram_size: 0x2000_0000,
+                virtio_nodes: &[],
+                boundary_nodes: &[],
+                pci: None,
+                reset_mmio: None,
+            },
+        )
+        .expect("patch");
+        assert_eq!(
+            dtb_memory_reg(&patched),
+            Some((0x8200_0000, 0x07E0_0000)),
+            "memory node must be untouched without an override"
+        );
+    }
+
+    #[test]
+    fn memory_override_within_dram_range_patches_the_node() {
+        let data = dtb_with_memory(0x8000_0000, 0x2000_0000);
+        let patched = patch_boot_dtb(
+            &data,
+            &DtbPatchSpec {
+                bootargs: None,
+                initrd: None,
+                memory_size: Some(0x4000_0000),
+                dram_base: 0x8000_0000,
+                dram_size: 0x4000_0000,
+                virtio_nodes: &[],
+                boundary_nodes: &[],
+                pci: None,
+                reset_mmio: None,
+            },
+        )
+        .expect("patch");
+        assert_eq!(
+            dtb_memory_reg(&patched),
+            Some((0x8000_0000, 0x4000_0000)),
+            "override must resize the node in place"
+        );
+    }
+
+    #[test]
+    fn memory_override_beyond_dram_range_is_rejected() {
+        let data = dtb_with_memory(0x8200_0000, 0x07E0_0000);
+        // 0x8200_0000 + 0x2000_0000 = 0xA200_0000 lies beyond the 512MiB
+        // DRAM at 0x0..0x2000_0000.
+        let error = patch_boot_dtb(
+            &data,
+            &DtbPatchSpec {
+                bootargs: None,
+                initrd: None,
+                memory_size: Some(0x2000_0000),
+                dram_base: 0x0,
+                dram_size: 0x2000_0000,
+                virtio_nodes: &[],
+                boundary_nodes: &[],
+                pci: None,
+                reset_mmio: None,
+            },
+        )
+        .expect_err("out-of-range override must fail");
+        assert!(error.contains("exceeds the domain DRAM range"), "{error}");
+    }
+
     #[test]
     fn boundary_boot_dtb_node_is_generated() {
         let base = Fdt::parse(&base_dtb()).expect("parse base");
@@ -596,6 +725,8 @@ mod tests {
                 bootargs: None,
                 initrd: None,
                 memory_size: None,
+                dram_base: 0x8000_0000,
+                dram_size: 0x4000_0000,
                 virtio_nodes: &[],
                 boundary_nodes: &specs,
                 pci: None,
@@ -633,6 +764,8 @@ mod tests {
                 bootargs: None,
                 initrd: None,
                 memory_size: None,
+                dram_base: 0x8000_0000,
+                dram_size: 0x4000_0000,
                 virtio_nodes: &[],
                 boundary_nodes: &specs,
                 pci: None,

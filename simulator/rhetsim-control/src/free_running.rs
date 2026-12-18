@@ -467,6 +467,7 @@ pub(crate) fn build_domain_scopes(
                         dram_base,
                         &[],
                         catalog,
+                        None,
                     )
                     .map_err(|error| error.to_string())?,
                 )

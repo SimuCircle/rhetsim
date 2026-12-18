@@ -155,6 +155,8 @@ pub(crate) struct RunPreparation {
     pub(crate) canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     pub(crate) expanded: Option<Arc<ExpandedManifest>>,
     pub(crate) boot: Option<Arc<PreparedBoot>>,
+    /// Explicit `-m` memory override for DTB memory-node patching.
+    pub(crate) memory_override: Option<u64>,
     buffers: Arc<Mutex<OutputBuffers>>,
     shared: Option<Arc<Mutex<BootShared>>>,
 }
@@ -183,6 +185,7 @@ impl RunPreparation {
             let catalog = crate::catalog().map_err(crate::cli::CliError::runtime)?;
             rhetsim_control::apply_boot_overrides(&mut expanded, &overrides, &catalog)
                 .map_err(crate::cli::CliError::usage)?;
+            let memory_override = overrides.memory;
             let expanded = Arc::new(expanded);
             let plan = boot_plan(&expanded, manifest_dir).map_err(crate::cli::CliError::runtime)?;
             let (prep, hooks) = PreparedBoot::prepare(
@@ -227,6 +230,7 @@ impl RunPreparation {
                 canonical,
                 expanded: Some(expanded),
                 boot: Some(Arc::new(prep)),
+                memory_override,
                 buffers,
                 shared: Some(shared),
             })
@@ -237,6 +241,7 @@ impl RunPreparation {
                 canonical,
                 expanded: None,
                 boot: None,
+                memory_override: None,
                 buffers: Arc::new(Mutex::new(buffers)),
                 shared: None,
             })
@@ -271,6 +276,7 @@ impl RunPreparation {
             timeline.clone(),
             component_catalog,
             self.canonical.clone(),
+            self.memory_override,
         )?;
         if let Some(prep) = &self.boot {
             let shared = self.shared.as_ref().expect("boot shared state");

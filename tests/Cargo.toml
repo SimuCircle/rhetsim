@@ -342,6 +342,10 @@ name = "runtime-boot_sequence"
 path = "runtime/boot_sequence.rs"
 
 [[test]]
+name = "runtime-boot_slot_pci"
+path = "runtime/boot_slot_pci.rs"
+
+[[test]]
 name = "runtime-checker_v1"
 path = "runtime/checker_v1.rs"
 

@@ -239,10 +239,13 @@ pub fn build_platform(
     timeline: Option<TimelineHandle>,
     catalog: ComponentCatalog,
     canonical: Option<Arc<CanonicalEventRecorder>>,
+    memory_override: Option<u64>,
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
     let timeline_for_scopes = timeline.clone();
-    let mut realizer = Realizer::with_catalog(Arc::clone(&catalog)).with_clock(Clock::manual());
+    let mut realizer = Realizer::with_catalog(Arc::clone(&catalog))
+        .with_clock(Clock::manual())
+        .with_memory_override(memory_override);
     let mut trace_sinks: Vec<Arc<dyn TraceSink>> = Vec::new();
     if let Some(recorder) = &canonical {
         trace_sinks.push(Arc::clone(recorder) as Arc<dyn TraceSink>);
@@ -447,13 +450,23 @@ fn build_hotplug(
         .collect();
 
     let bound = expanded.slots.iter().any(|slot| slot.domain.is_some());
-    let host = if bound {
-        Some(Arc::new(Mutex::new(PciHost::with_ecam_base(
-            SLOT_PCI_ECAM_BASE,
-        ))))
-    } else {
-        None
-    };
+    let host =
+        if bound {
+            // Boot documents inject a `pci0` bus-pci unit whose host owns the
+            // static ECAM/MMIO windows; reuse that host so slots and boot devices
+            // share one root complex (IRQ routing and windows stay consistent).
+            let existing = platform.root().units.all_ids().into_iter().find_map(|id| {
+                let unit = platform.root().units.get(&id)?;
+                let guard = unit.lock_or_recover();
+                let handle = guard.shared_handle()?;
+                handle.downcast::<Mutex<PciHost>>().ok()
+            });
+            Some(existing.unwrap_or_else(|| {
+                Arc::new(Mutex::new(PciHost::with_ecam_base(SLOT_PCI_ECAM_BASE)))
+            }))
+        } else {
+            None
+        };
     let mut slot_buses: BTreeMap<String, Arc<MemBus>> = BTreeMap::new();
     let mut mapped_domains: BTreeSet<String> = BTreeSet::new();
     if let Some(host) = &host {
@@ -502,38 +515,48 @@ fn build_hotplug(
             )
             .map_err(|error| format!("slot '{}': {error}", slot.id))?;
             if mapped_domains.insert(domain_path.clone()) {
-                bus.map_dynamic(
-                    Arc::new(PciEcamTarget {
-                        pci: Arc::clone(host),
-                        base: SLOT_PCI_ECAM_BASE,
-                        size: SLOT_PCI_ECAM_SIZE,
-                    }),
-                    SLOT_PCI_ECAM_BASE,
-                    MemAttrs::rw(),
-                    None,
-                )
-                .map_err(|error| {
-                    format!(
-                        "slot '{}' domain '{}': cannot map PCIe ECAM: {error}",
-                        slot.id, domain_path
+                // A boot-injected `pci0` host already owns a static window
+                // covering the ECAM base in the root domain; mapping again
+                // would overlap. Only dynamic-map the windows when they are
+                // not already covered.
+                let ecam_covered = bus
+                    .dump_mappings(None)
+                    .iter()
+                    .any(|m| m.base <= SLOT_PCI_ECAM_BASE && m.base + m.size > SLOT_PCI_ECAM_BASE);
+                if !ecam_covered {
+                    bus.map_dynamic(
+                        Arc::new(PciEcamTarget {
+                            pci: Arc::clone(host),
+                            base: SLOT_PCI_ECAM_BASE,
+                            size: SLOT_PCI_ECAM_SIZE,
+                        }),
+                        SLOT_PCI_ECAM_BASE,
+                        MemAttrs::rw(),
+                        None,
                     )
-                })?;
-                bus.map_dynamic(
-                    Arc::new(PciMmioTarget {
-                        pci: Arc::clone(host),
-                        base: SLOT_PCI_MMIO_BASE,
-                        size: SLOT_PCI_MMIO_SIZE,
-                    }),
-                    SLOT_PCI_MMIO_BASE,
-                    MemAttrs::rw(),
-                    None,
-                )
-                .map_err(|error| {
-                    format!(
-                        "slot '{}' domain '{}': cannot map PCIe MMIO: {error}",
-                        slot.id, domain_path
+                    .map_err(|error| {
+                        format!(
+                            "slot '{}' domain '{}': cannot map PCIe ECAM: {error}",
+                            slot.id, domain_path
+                        )
+                    })?;
+                    bus.map_dynamic(
+                        Arc::new(PciMmioTarget {
+                            pci: Arc::clone(host),
+                            base: SLOT_PCI_MMIO_BASE,
+                            size: SLOT_PCI_MMIO_SIZE,
+                        }),
+                        SLOT_PCI_MMIO_BASE,
+                        MemAttrs::rw(),
+                        None,
                     )
-                })?;
+                    .map_err(|error| {
+                        format!(
+                            "slot '{}' domain '{}': cannot map PCIe MMIO: {error}",
+                            slot.id, domain_path
+                        )
+                    })?;
+                }
             }
         }
     }

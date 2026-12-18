@@ -292,6 +292,7 @@ fn child_boot_provider(
             dram_base,
             &[],
             &catalog,
+            None,
         )
         .map_err(|error| error.to_string())?;
         info!(

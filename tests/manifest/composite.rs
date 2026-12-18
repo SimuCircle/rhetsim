@@ -180,10 +180,14 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
 }
 
 #[test]
-fn expansion_is_idempotence_guarded() {
+fn expansion_is_idempotent_over_already_expanded_input() {
     let expanded = expand_composites(&manifest(), &catalog()).expect("expand");
-    let error = expand_composites(&expanded, &catalog()).expect_err("double expansion");
-    assert!(error.to_string().contains("existing domain"), "{error}");
+    // Re-expanding an already-expanded document skips the existing child
+    // domains instead of failing (boot documents are expanded before the
+    // realizer runs its own expansion pass).
+    let again = expand_composites(&expanded, &catalog()).expect("double expansion is a no-op");
+    assert_eq!(again.domains.len(), expanded.domains.len());
+    assert_eq!(again.boundaries.len(), expanded.boundaries.len());
 }
 
 #[test]

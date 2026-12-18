@@ -21,5 +21,6 @@ pub(crate) fn build_platform(
         timeline,
         catalog,
         None,
+        None,
     )
 }

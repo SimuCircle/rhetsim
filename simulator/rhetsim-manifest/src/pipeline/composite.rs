@@ -68,6 +68,17 @@ pub fn expand_composites(
             };
             let child_id = child_domain_id(&domain.id, &unit.id);
             if !domain_ids.insert(child_id.clone()) {
+                // Idempotent re-expansion: an already-expanded input still
+                // contains the composite unit while its child domain exists.
+                // A child whose parent matches is the expansion of this very
+                // unit, so skip it; anything else is a real id conflict.
+                let is_own_child = result.domains.iter().any(|existing| {
+                    existing.id == child_id
+                        && existing.parent.as_deref() == Some(domain.id.as_str())
+                });
+                if is_own_child {
+                    continue;
+                }
                 return Err(OmniError::InvalidConfig(format!(
                     "composite unit '{}' in domain '{}' would create existing domain '{}'",
                     unit.id, domain.id, child_id

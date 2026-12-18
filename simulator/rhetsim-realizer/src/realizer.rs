@@ -62,6 +62,9 @@ pub struct Realizer {
     timeline: Option<TimelineHandle>,
     /// Optional trace sink injected into component build contexts.
     trace_sink: Option<Arc<dyn TraceSink>>,
+    /// Explicit `-m` memory override; when set, boot DTB memory nodes are
+    /// patched to this size (range-checked) instead of left untouched.
+    memory_override: Option<u64>,
 }
 
 impl Realizer {
@@ -73,12 +76,19 @@ impl Realizer {
             clock: None,
             timeline: None,
             trace_sink: None,
+            memory_override: None,
         }
     }
 
     /// Inject a deterministic clock into every component build context.
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = Some(clock);
+        self
+    }
+
+    /// Record an explicit memory override for DTB memory-node patching.
+    pub fn with_memory_override(mut self, size: Option<u64>) -> Self {
+        self.memory_override = size;
         self
     }
 
@@ -354,6 +364,7 @@ impl Realizer {
                     dram_base,
                     &boundary_nodes,
                     &self.catalog,
+                    self.memory_override,
                 )
             })
             .transpose()?;

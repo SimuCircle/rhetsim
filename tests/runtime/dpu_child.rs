@@ -232,6 +232,7 @@ firmware = "{}"
         None,
         catalog(Arc::clone(&host)),
         None,
+        None,
     )
     .expect("build platform");
 
@@ -353,6 +354,7 @@ firmware = "{}"
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
         None,
     )
     .expect("build platform");
@@ -481,6 +483,7 @@ virtio_inner = true
         None,
         catalog(Arc::clone(&host)),
         None,
+        None,
     )
     .expect("build platform with inner virtio bridge");
     let child = built
@@ -547,6 +550,7 @@ inner_uart_log = "{}"
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
         None,
     )
     .expect("build platform");
