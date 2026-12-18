@@ -6,7 +6,7 @@
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
@@ -30,6 +30,9 @@ const INPUT_LIMIT: usize = 64 * 1024;
 ///
 /// The queue and its stdin reader can outlive one VM, so a reboot loop can
 /// replace the kicker with the new vCPU threads.
+/// Guest-controllable per-descriptor cap (C4 hardening).
+const MAX_DESC_LEN: usize = 1 << 20;
+
 pub struct ConsoleInput {
     bytes: Mutex<VecDeque<u8>>,
     kicker: Mutex<Option<Arc<dyn RxKicker>>>,
@@ -165,6 +168,11 @@ impl VirtioConsole {
         for desc in chain {
             if desc.flags & VIRTQ_DESC_F_WRITE == 0 {
                 continue;
+            }
+            if desc.len as usize > MAX_DESC_LEN {
+                return Err(OmniError::InvalidState(
+                    "virtio-console descriptor exceeds the 1MiB cap".to_string(),
+                ));
             }
             let mut data = vec![0u8; desc.len as usize];
             let count = input.take(&mut data);
@@ -318,6 +326,17 @@ mod tests {
             len,
             flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
         }
+    }
+
+    #[test]
+    fn oversized_descriptor_is_rejected_without_allocating() {
+        let mem = TestMem::new(0x4000);
+        let console = VirtioConsole::with_input(
+            Arc::new(ConsoleInput::default()),
+            Box::new(SharedSink::default()),
+        );
+        let chain = [descriptor(0x2000, u32::MAX, true)];
+        assert!(console.receive(&chain, &mem).is_err());
     }
 
     #[test]

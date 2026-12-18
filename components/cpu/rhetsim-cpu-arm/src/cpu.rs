@@ -205,8 +205,13 @@ impl ArmCpu {
     fn mem_read(&self, addr: u64, size: usize) -> u64 {
         match &self.backend {
             MemBackend::Flat { memory } => {
-                let mem_end = self.mem_base + memory.len() as u64;
-                if addr >= self.mem_base && addr + size as u64 <= mem_end {
+                let Some(mem_end) = self.mem_base.checked_add(memory.len() as u64) else {
+                    return 0;
+                };
+                let Some(end) = addr.checked_add(size as u64) else {
+                    return 0;
+                };
+                if addr >= self.mem_base && end <= mem_end {
                     let off = (addr - self.mem_base) as usize;
                     let mut val = 0u64;
                     for i in 0..size {
@@ -234,8 +239,13 @@ impl ArmCpu {
     fn mem_write(&mut self, addr: u64, size: usize, val: u64) {
         match &mut self.backend {
             MemBackend::Flat { memory } => {
-                let mem_end = self.mem_base + memory.len() as u64;
-                if addr >= self.mem_base && addr + size as u64 <= mem_end {
+                let Some(mem_end) = self.mem_base.checked_add(memory.len() as u64) else {
+                    return;
+                };
+                let Some(end) = addr.checked_add(size as u64) else {
+                    return;
+                };
+                if addr >= self.mem_base && end <= mem_end {
                     let off = (addr - self.mem_base) as usize;
                     for i in 0..size {
                         memory[off + i] = (val >> (i * 8)) as u8;
@@ -1245,6 +1255,21 @@ mod tests {
         }
         cpu.set_pc(0);
         cpu
+    }
+
+    #[test]
+    fn flat_backend_wrapping_addresses_do_not_panic() {
+        let mut cpu = ArmCpu::new("wrap", 4096, 0);
+        // addr + size wraps past u64::MAX; the old check passed the wrapped
+        // value and indexed out of bounds.
+        assert_eq!(cpu.mem_read(0xFFFF_FFFF_FFFF_FFFE, 4), 0);
+        cpu.mem_write(0xFFFF_FFFF_FFFF_FFFE, 4, 0xDEAD_BEEF);
+        // addr + size exactly overflowing the memory window end.
+        assert_eq!(cpu.mem_read(0x1000 - 2, 4), 0);
+        cpu.mem_write(0x1000 - 2, 4, 0xDEAD_BEEF);
+        // In-range access still works.
+        cpu.load_binary(&[1, 2, 3, 4], 0);
+        assert_eq!(cpu.mem_read(0, 4), 0x0403_0201);
     }
 
     #[test]

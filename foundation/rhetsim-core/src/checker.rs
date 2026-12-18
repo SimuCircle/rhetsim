@@ -142,9 +142,9 @@ impl Checker for MemChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::security::SecurityWorld;
     use crate::bus::mem_bus::MemBus;
     use crate::mem::{MemAttrs, MemTarget};
+    use crate::security::SecurityWorld;
     use std::sync::Arc;
 
     struct TestRam {

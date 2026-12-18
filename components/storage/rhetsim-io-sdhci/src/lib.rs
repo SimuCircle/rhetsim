@@ -37,6 +37,10 @@ const SDHCI_CAPABILITIES: u64 = 0x40;
 const SDHCI_VERSION: u64 = 0xFE;
 
 const INT_RESPONSE: u32 = 1 << 0;
+const INT_ERROR: u32 = 1 << 15;
+/// Guest-controllable transfer cap (C4 hardening): block_size x block_count
+/// above this fails the command instead of allocating.
+const SDHCI_MAX_TRANSFER: usize = 16 << 20;
 const INT_DATA_END: u32 = 1 << 1;
 const INT_BUF_WR_READY: u32 = 1 << 4;
 const INT_BUF_RD_READY: u32 = 1 << 5;
@@ -336,6 +340,10 @@ impl State {
         let mut data: Option<Vec<u8>> = None;
         let mut write_len = 0usize;
         let data_len = block_size.saturating_mul(block_count);
+        if data_len > SDHCI_MAX_TRANSFER {
+            self.set_ints(INT_ERROR);
+            return;
+        }
 
         match index {
             0 => {
@@ -389,7 +397,12 @@ impl State {
                 };
                 let mut buf = vec![0u8; data_len];
                 if let Some(disk) = self.disk.as_mut() {
-                    let _ = disk.read_at(self.data_lba * SECTOR_SIZE as u64, &mut buf);
+                    if disk
+                        .read_at(self.data_lba * SECTOR_SIZE as u64, &mut buf)
+                        .is_err()
+                    {
+                        self.set_ints(INT_ERROR);
+                    }
                 }
                 data = Some(buf);
             }
@@ -507,7 +520,7 @@ impl MemTarget for Sdhci {
             let index = ((offset - HS_REG_BASE) / 4) as usize;
             return Ok(state.hs_regs.get(index).copied().unwrap_or(0) as u64);
         }
-        if offset >= SDHCI_REG_SIZE {
+        if offset >= SDHCI_REG_SIZE || offset as usize + width > REG_SPACE {
             return Ok(0);
         }
         let value = match offset {
@@ -541,7 +554,7 @@ impl MemTarget for Sdhci {
             }
             return Ok(());
         }
-        if offset >= SDHCI_REG_SIZE {
+        if offset >= SDHCI_REG_SIZE || offset as usize + width > REG_SPACE {
             return Ok(());
         }
         match offset {
@@ -618,6 +631,41 @@ mod tests {
         assert_eq!(
             dev.read(SDHCI_CAPABILITIES, MemAccessSize::U32).unwrap() & CAP_VDD_330 as u64,
             CAP_VDD_330 as u64
+        );
+    }
+
+    #[test]
+    fn guest_mmio_outside_register_space_does_not_panic() {
+        let dev = device();
+        // 0x600..0xFFF was previously an indexing panic path into regs.
+        for offset in [0x600u64, 0x800, 0xFFC, 0x600 + 0x1000, 0xFFFF] {
+            assert!(
+                dev.read(offset, MemAccessSize::U32).is_ok(),
+                "read {offset:#x}"
+            );
+            assert!(
+                dev.write(offset, MemAccessSize::U32, 0xDEAD_BEEF).is_ok(),
+                "write {offset:#x}"
+            );
+        }
+        // Cross-boundary width at the top of the register mirror.
+        assert!(dev.read(REG_SPACE as u64 - 2, MemAccessSize::U32).is_ok());
+        assert!(dev
+            .write(REG_SPACE as u64 - 2, MemAccessSize::U32, 1)
+            .is_ok());
+    }
+
+    #[test]
+    fn oversized_transfer_fails_without_allocating() {
+        let dev = device();
+        // block_size (12-bit) x block_count (16-bit) far above the 16MiB cap.
+        dev.write(0x04, MemAccessSize::U16, 0x0FFF).unwrap();
+        dev.write(0x06, MemAccessSize::U16, 0xFFFF).unwrap();
+        command(&dev, 0x0001 | 0x0800 | 0x0120, 0); // CMD17 with data
+        let ints = dev.read(SDHCI_INT_STATUS, MemAccessSize::U32).unwrap();
+        assert!(
+            ints & INT_ERROR as u64 != 0,
+            "oversized transfer must raise INT_ERROR"
         );
     }
 

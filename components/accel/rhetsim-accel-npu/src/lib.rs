@@ -26,6 +26,12 @@ use rhetsim_kit::{
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// MMIO register offsets.
+/// Model-level caps that bound guest-controllable allocations before any
+/// Vec/read is attempted (C4 hardening): requests above these are
+/// OUT_OF_RANGE, never an allocation.
+pub const GEMM_MAX_BYTES: u64 = 64 << 20;
+pub const SOFTMAX_MAX_ELEMENTS: usize = 4 << 20;
+
 pub const REG_VERSION: u64 = 0x000;
 /// Capability register.
 pub const REG_CAPS: u64 = 0x004;
@@ -530,6 +536,9 @@ impl Npu {
         let Ok(total_len) = usize::try_from(total_len) else {
             return completion::OUT_OF_RANGE;
         };
+        if total_len as u64 > GEMM_MAX_BYTES {
+            return completion::OUT_OF_RANGE;
+        }
         let Ok(m_usize) = usize::try_from(m) else {
             return completion::OUT_OF_RANGE;
         };
@@ -575,7 +584,7 @@ impl Npu {
             return completion::INVALID_OPCODE;
         }
         let n = descriptor.n as usize;
-        if n == 0 {
+        if n == 0 || n > SOFTMAX_MAX_ELEMENTS {
             return completion::OUT_OF_RANGE;
         }
         let bytes = match u64::try_from(n).ok().and_then(|n| n.checked_mul(4)) {

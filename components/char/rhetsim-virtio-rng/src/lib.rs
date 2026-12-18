@@ -20,6 +20,9 @@ pub trait RngSource: Send {
 }
 
 /// Reads entropy from the host's `/dev/urandom`.
+/// Guest-controllable per-descriptor cap (C4 hardening).
+const MAX_DESC_LEN: usize = 1 << 20;
+
 pub struct Urandom {
     file: File,
 }
@@ -88,6 +91,11 @@ impl VirtioBackend for VirtioRng {
         for desc in chain {
             if desc.flags & VIRTQ_DESC_F_WRITE == 0 {
                 continue;
+            }
+            if desc.len as usize > MAX_DESC_LEN {
+                return Err(OmniError::InvalidState(
+                    "virtio-rng descriptor exceeds the 1MiB cap".to_string(),
+                ));
             }
             let mut data = vec![0u8; desc.len as usize];
             self.source.fill(&mut data)?;
@@ -169,6 +177,14 @@ mod tests {
             len,
             flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
         }
+    }
+
+    #[test]
+    fn oversized_descriptor_is_rejected_without_allocating() {
+        let mem = TestMem::new(0x4000);
+        let mut rng = VirtioRng::with_source(Box::new(FixedSource(0x5A)));
+        let chain = [descriptor(0x2000, u32::MAX, true)];
+        assert!(rng.handle(0, &chain, &mem).is_err());
     }
 
     #[test]

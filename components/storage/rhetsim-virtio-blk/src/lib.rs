@@ -16,6 +16,10 @@ pub use rhetsim_disk_image::{
     SECTOR_SIZE,
 };
 
+/// Guest-controllable per-descriptor cap (C4 hardening): reject before
+/// allocating anything the request above this.
+const MAX_DESC_LEN: usize = 16 << 20;
+
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 
@@ -103,6 +107,10 @@ impl VirtioBackend for VirtioBlk {
                     if index == 0 || index == status_index || desc.flags & VIRTQ_DESC_F_WRITE == 0 {
                         continue;
                     }
+                    if desc.len as usize > MAX_DESC_LEN {
+                        status = 1;
+                        break;
+                    }
                     let mut buffer = vec![0u8; desc.len as usize];
                     if self.disk.read_at(position, &mut buffer).is_err() {
                         status = 1;
@@ -121,6 +129,11 @@ impl VirtioBackend for VirtioBlk {
                     }
                     if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                         continue;
+                    }
+                    if desc.len as usize > MAX_DESC_LEN {
+                        return Err(OmniError::InvalidState(
+                            "virtio-blk descriptor exceeds the 16MiB transfer cap".to_string(),
+                        ));
                     }
                     let data = mem.read_guest(desc.addr, desc.len as usize)?;
                     if self.disk.write_at(position, &data).is_err() {
@@ -194,6 +207,37 @@ mod tests {
             len,
             flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
         }
+    }
+
+    #[test]
+    fn oversized_descriptor_is_rejected_without_allocating() {
+        let mem = TestMem::new(0x4000);
+        let mut blk = VirtioBlk::new(vec![0u8; 1024]);
+        let header = [0u8; 16];
+        mem.write_guest(0x1000, &header).unwrap();
+        // Read path: a >16MiB buffer descriptor fails the request (status=1)
+        // instead of attempting the allocation.
+        let chain = [
+            descriptor(0x1000, 16, false),
+            descriptor(0x2000, u32::MAX, true),
+            descriptor(0x2200, 1, true),
+        ];
+        let result = blk.handle(0, &chain, &mem).unwrap();
+        let Some(written) = result else {
+            panic!("request should complete with a status byte");
+        };
+        assert_eq!(written, 1, "only the status byte is written");
+        assert_eq!(mem.read_guest(0x2200, 1).unwrap(), vec![1], "status=1");
+        // Write path: oversized source descriptor is an error, no allocation.
+        let mut header = [0u8; 16];
+        header[0..4].copy_from_slice(&1u32.to_le_bytes());
+        mem.write_guest(0x1000, &header).unwrap();
+        let chain = [
+            descriptor(0x1000, 16, false),
+            descriptor(0x3000, u32::MAX, false),
+            descriptor(0x2200, 1, true),
+        ];
+        assert!(blk.handle(0, &chain, &mem).is_err());
     }
 
     #[test]

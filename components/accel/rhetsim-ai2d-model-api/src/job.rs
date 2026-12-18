@@ -101,11 +101,14 @@ pub fn decode(words: &[u32; 36]) -> Result<Config, &'static str> {
     if scale_x <= 0.0 || scale_y <= 0.0 {
         return Err("scale");
     }
-    let src_stride = u64::from(src[1]) - u64::from(src[0]);
-    let dst_stride = u64::from(dst[1]) - u64::from(dst[0]);
-    if src_stride == 0 || dst_stride == 0 {
-        return Err("channel stride");
-    }
+    let src_stride = match u64::from(src[1]).checked_sub(u64::from(src[0])) {
+        Some(stride) if stride != 0 => stride,
+        _ => return Err("channel stride"),
+    };
+    let dst_stride = match u64::from(dst[1]).checked_sub(u64::from(dst[0])) {
+        Some(stride) if stride != 0 => stride,
+        _ => return Err("channel stride"),
+    };
     let src_h = (src_stride / src_w as u64) as usize;
     let dst_h = (dst_stride / dst_w as u64) as usize;
     if src_h == 0 || dst_h == 0 {
@@ -180,6 +183,9 @@ pub fn decode(words: &[u32; 36]) -> Result<Config, &'static str> {
 }
 
 fn clamp_index(value: i64, limit: usize) -> usize {
+    if limit == 0 {
+        return 0;
+    }
     value.clamp(0, limit as i64 - 1) as usize
 }
 
@@ -346,6 +352,33 @@ pub fn execute(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn negative_strides_are_rejected_not_panics() {
+        let bus = bus();
+        // src[1] < src[0] underflows the old plain subtraction.
+        let mut w = config();
+        w[1] = w[0].saturating_sub(0x80); // src[1] below src[0]
+        assert!(matches!(
+            execute(&w, &bus, 2, SecurityWorld::Normal),
+            Err("channel stride")
+        ));
+        // Same for the destination stride.
+        let mut w = config();
+        w[5] = w[4].saturating_sub(0x100);
+        assert!(matches!(
+            execute(&w, &bus, 2, SecurityWorld::Normal),
+            Err("channel stride")
+        ));
+    }
+
+    #[test]
+    fn clamp_index_survives_zero_limit() {
+        assert_eq!(clamp_index(5, 0), 0);
+        assert_eq!(clamp_index(-5, 0), 0);
+        assert_eq!(clamp_index(2, 3), 2);
+        assert_eq!(clamp_index(9, 3), 2);
+    }
+
     use super::*;
     use rhetsim_kit::bus::mem_bus::MemBus;
     use rhetsim_kit::error::OmniResult;

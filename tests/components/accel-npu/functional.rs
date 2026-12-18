@@ -128,6 +128,59 @@ fn read_u32(bus: &MemBus, addr: u64) -> u32 {
 }
 
 #[test]
+fn oversized_gemm_is_rejected_without_allocating() {
+    let (bus, npu, _sink) = platform();
+    // m=n=k=64k: a_len alone is 4GiB, above the 64MiB model cap. The old
+    // path would attempt a multi-GiB allocation; the model must reject it.
+    write_descriptor(
+        &bus,
+        0,
+        &Descriptor {
+            opcode: opcode::GEMM_INT8,
+            input_addr: INPUT_BASE,
+            input_len: 0,
+            output_addr: OUTPUT_BASE,
+            output_len: 0,
+            m: 0x1_0000,
+            n: 0x1_0000,
+            k: 0x1_0000,
+            dtype: dtype::INT8,
+            ..Descriptor::default()
+        },
+    );
+    configure(&npu, 1);
+    assert_eq!(
+        npu.read(REG_ERROR, MemAccessSize::U32).expect("error") as u32,
+        completion::OUT_OF_RANGE
+    );
+}
+
+#[test]
+fn oversized_softmax_is_rejected_without_allocating() {
+    let (bus, npu, _sink) = platform();
+    // n above SOFTMAX_MAX_ELEMENTS (4M) would allocate ~17GiB unguarded.
+    write_descriptor(
+        &bus,
+        0,
+        &Descriptor {
+            opcode: opcode::SOFTMAX,
+            input_addr: INPUT_BASE,
+            input_len: 0,
+            output_addr: OUTPUT_BASE,
+            output_len: 0,
+            n: 5_000_000,
+            dtype: dtype::FP32,
+            ..Descriptor::default()
+        },
+    );
+    configure(&npu, 1);
+    assert_eq!(
+        npu.read(REG_ERROR, MemAccessSize::U32).expect("error") as u32,
+        completion::OUT_OF_RANGE
+    );
+}
+
+#[test]
 fn registers_report_version_and_caps() {
     let (_bus, npu, _sink) = platform();
     assert_eq!(
