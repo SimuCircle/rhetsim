@@ -14,10 +14,7 @@ use std::time::{Duration, Instant};
 fn temp_dir(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-ip-{label}-{}-{id}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-ip-{label}-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -78,7 +75,7 @@ fn run_cli_env(ip_root: &Path, args: &[&str]) -> Output {
         .env("RHETSIM_IP_DIR", ip_root)
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -281,7 +278,7 @@ fn spawn_monitor(
     if let Some(spec) = preload {
         command.arg("--ip").arg(spec);
     }
-    let child = command.spawn().expect("spawn rhetsim-cli");
+    let child = command.spawn().expect("spawn rhetsim");
     wait_for_socket(&socket);
     (child, socket, run_dir)
 }

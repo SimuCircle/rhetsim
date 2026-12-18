@@ -89,7 +89,7 @@ fn help_all_and_topic_help_filter_by_audience() {
 #[test]
 fn binary_scoped_options_and_help_filter_by_binary() {
     use super::options_generated;
-    let cli = options_generated::help_text_for("rhetsim-cli", false, None).expect("cli user help");
+    let cli = options_generated::help_text_for("rhetsim", false, None).expect("cli user help");
     assert!(cli.contains("--list-machines"));
     assert!(!cli.contains("--report-json"));
     assert!(!cli.contains("Test frontend:"));
@@ -101,7 +101,7 @@ fn binary_scoped_options_and_help_filter_by_binary() {
     assert!(test.contains("--child-stop-marker <domain>:<marker>"));
     assert!(test.contains("Exit codes: 0 pass, 1 fail/runtime, 2 usage, 3 skip/partial"));
     assert!(test.contains("Test frontend:"));
-    assert!(!test.contains("Use 'rhetsim-cli"));
+    assert!(!test.contains("Use 'rhetsim --help"));
     assert!(!cli.contains("--report-json"));
     for needle in [
         "--child-stop-marker <domain>:<marker>",
@@ -114,8 +114,8 @@ fn binary_scoped_options_and_help_filter_by_binary() {
         assert!(!cli.contains(needle), "CLI help leaked {needle:?}");
     }
 
-    let report = args(&["rhetsim-cli", "--report-json", "out.json"]);
-    let error = options_generated::validate_args_for("rhetsim-cli", &report)
+    let report = args(&["rhetsim", "--report-json", "out.json"]);
+    let error = options_generated::validate_args_for("rhetsim", &report)
         .expect_err("CLI accepted report option");
     assert!(error.contains("--report-json"), "{error}");
     options_generated::validate_args_for(
@@ -124,8 +124,8 @@ fn binary_scoped_options_and_help_filter_by_binary() {
     )
     .expect("test binary rejected report option");
     let error = options_generated::validate_args_for(
-        "rhetsim-cli",
-        &args(&["rhetsim-cli", "--child-stop-marker", "dpu0:OK"]),
+        "rhetsim",
+        &args(&["rhetsim", "--child-stop-marker", "dpu0:OK"]),
     )
     .expect_err("CLI accepted test-driver flag");
     assert!(error.contains("--child-stop-marker"), "{error}");
@@ -139,18 +139,15 @@ fn binary_scoped_options_and_help_filter_by_binary() {
         "rhetsim-test",
         "-machine"
     ));
-    assert!(options_generated::is_quick_flag_for(
-        "rhetsim-cli",
-        "-machine"
-    ));
+    assert!(options_generated::is_quick_flag_for("rhetsim", "-machine"));
     assert!(options_generated::version_text_for("rhetsim-test").starts_with("rhetsim-test "));
-    assert!(options_generated::version_text_for("rhetsim-cli").starts_with("rhetsim-cli "));
+    assert!(options_generated::version_text_for("rhetsim").starts_with("rhetsim "));
 }
 
 #[test]
 fn version_text_carries_version_commit_and_pin() {
     let text = options_generated::version_text();
-    assert!(text.starts_with(&format!("rhetsim-cli {}", options_generated::VERSION)));
+    assert!(text.starts_with(&format!("rhetsim {}", options_generated::VERSION)));
     assert!(text.contains("build commit: "));
     assert!(text.contains("simulator pin: "));
 }
@@ -158,25 +155,18 @@ fn version_text_carries_version_commit_and_pin() {
 #[test]
 fn nographic_keeps_historical_non_interactive_semantics() {
     let parse = |items: &[&str]| super::cli::args::ParsedArgs::parse(&args(items)).unwrap();
-    assert!(super::interactive_enabled(&parse(&[
-        "rhetsim-cli",
-        "m.toml"
+    assert!(super::interactive_enabled(&parse(&["rhetsim", "m.toml"])));
+    assert!(!super::interactive_enabled(&parse(&[
+        "rhetsim", "m.toml", "--batch"
     ])));
     assert!(!super::interactive_enabled(&parse(&[
-        "rhetsim-cli",
-        "m.toml",
-        "--batch"
-    ])));
-    assert!(!super::interactive_enabled(&parse(&[
-        "rhetsim-cli",
+        "rhetsim",
         "-machine",
         "virt",
         "-nographic"
     ])));
     assert!(super::interactive_enabled(&parse(&[
-        "rhetsim-cli",
-        "-machine",
-        "virt"
+        "rhetsim", "-machine", "virt"
     ])));
 }
 
@@ -216,10 +206,10 @@ fn run_context_defaults_follow_terminal_and_explicit_flags() {
 
 #[test]
 fn unknown_options_are_rejected() {
-    let error = options_generated::validate_args(&args(&["rhetsim-cli", "--bogus"]))
+    let error = options_generated::validate_args(&args(&["rhetsim", "--bogus"]))
         .expect_err("unknown option accepted");
     assert!(error.contains("--bogus"), "{error}");
-    let error = options_generated::validate_args(&args(&["rhetsim-cli", "--kernel=Image", "-x"]))
+    let error = options_generated::validate_args(&args(&["rhetsim", "--kernel=Image", "-x"]))
         .expect_err("unknown short option accepted");
     assert!(error.contains("-x"), "{error}");
 }
@@ -228,7 +218,7 @@ fn unknown_options_are_rejected() {
 fn known_manifest_and_quick_options_are_accepted() {
     for command in [
         &[
-            "rhetsim-cli",
+            "rhetsim",
             "manifest.toml",
             "--kernel",
             "Image",
@@ -239,7 +229,7 @@ fn known_manifest_and_quick_options_are_accepted() {
             "uart.log",
         ][..],
         &[
-            "rhetsim-cli",
+            "rhetsim",
             "-machine",
             "virt",
             "-cpu",
@@ -271,7 +261,7 @@ fn known_manifest_and_quick_options_are_accepted() {
     )
     .expect("test options rejected");
     let error =
-        options_generated::validate_args(&args(&["rhetsim-cli", "--k230-pipeline-frames", "3"]))
+        options_generated::validate_args(&args(&["rhetsim", "--k230-pipeline-frames", "3"]))
             .expect_err("CLI accepted test option");
     assert!(error.contains("--k230-pipeline-frames"), "{error}");
 }
@@ -295,7 +285,7 @@ fn quick_detection_comes_from_the_generated_table() {
 #[test]
 fn parsed_args_use_first_occurrence_and_aliases() {
     let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-        "rhetsim-cli",
+        "rhetsim",
         "manifest.toml",
         "--kernel",
         "first",
@@ -315,7 +305,7 @@ fn parsed_args_use_first_occurrence_and_aliases() {
 #[test]
 fn parsed_args_support_inline_and_repeatable_values() {
     let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-        "rhetsim-cli",
+        "rhetsim",
         "--manifest-out=a.toml",
         "--manifest-out",
         "b.toml",
@@ -460,7 +450,7 @@ fn slot_action_specs_parse_and_validate() {
 
     let error = super::cli::args::ParsedArgs::parse_for(
         super::cli::Binary::Cli,
-        &args(&["rhetsim-cli", "--slot-action-at", "9000:slot0:plug"]),
+        &args(&["rhetsim", "--slot-action-at", "9000:slot0:plug"]),
     )
     .expect_err("CLI accepted test-only option");
     assert!(error.contains("--slot-action-at"), "{error}");
@@ -489,7 +479,7 @@ fn marker_matching_requires_a_complete_line() {
 #[test]
 fn parsed_args_parse_numbers_and_addresses() {
     let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-        "rhetsim-cli",
+        "rhetsim",
         "--steps=5",
         "--big-core-addr",
         "0x200000",
@@ -500,15 +490,14 @@ fn parsed_args_parse_numbers_and_addresses() {
     assert_eq!(parsed.num("--steps", 1), 5);
     assert_eq!(parsed.num("--run-time", 10), 10);
     assert_eq!(parsed.num("--time", 10), 10);
-    let alias = super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--time", "25"]))
+    let alias = super::cli::args::ParsedArgs::parse(&args(&["rhetsim", "--time", "25"]))
         .expect("parse alias");
     assert_eq!(alias.num("--run-time", 10), 25);
     assert_eq!(alias.num("--time", 10), 25);
     assert!(alias.flag("--run-time"));
     assert!(alias.flag("--time"));
-    let canonical =
-        super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--run-time", "30"]))
-            .expect("parse canonical");
+    let canonical = super::cli::args::ParsedArgs::parse(&args(&["rhetsim", "--run-time", "30"]))
+        .expect("parse canonical");
     assert_eq!(canonical.num("--time", 10), 30);
     assert_eq!(
         parsed.addr_checked("--big-core-addr", 0).unwrap(),
@@ -521,7 +510,7 @@ fn parsed_args_parse_numbers_and_addresses() {
 #[test]
 fn parsed_numeric_helpers_reject_malformed_values_as_usage() {
     let parsed = super::cli::args::ParsedArgs::parse(&args(&[
-        "rhetsim-cli",
+        "rhetsim",
         "--run-time",
         "slow",
         "--steps=1x",
@@ -552,7 +541,7 @@ fn time_budget_resolution_preserves_defaults_aliases_and_modes() {
     use rhetsim_control::ScenarioRunDefaults;
 
     let parse = |extra: &[&str]| {
-        let mut argv = vec!["rhetsim-cli", "manifest.toml"];
+        let mut argv = vec!["rhetsim", "manifest.toml"];
         argv.extend_from_slice(extra);
         super::cli::args::ParsedArgs::parse(&args(&argv)).expect("parse")
     };
@@ -615,7 +604,7 @@ fn time_budget_resolution_preserves_defaults_aliases_and_modes() {
 #[test]
 fn time_budget_resolution_rejects_conflicts_and_wrong_mode() {
     let parse = |extra: &[&str]| {
-        let mut argv = vec!["rhetsim-cli", "manifest.toml"];
+        let mut argv = vec!["rhetsim", "manifest.toml"];
         argv.extend_from_slice(extra);
         super::cli::args::ParsedArgs::parse(&args(&argv)).expect("parse")
     };
@@ -660,13 +649,13 @@ fn time_budget_resolution_rejects_conflicts_and_wrong_mode() {
 
 #[test]
 fn parsed_args_reject_unknown_missing_and_flag_values() {
-    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--bogus"]))
+    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim", "--bogus"]))
         .expect_err("unknown option accepted");
     assert!(error.contains("--bogus"), "{error}");
-    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--kernel"]))
+    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim", "--kernel"]))
         .expect_err("missing value accepted");
     assert!(error.contains("--kernel"), "{error}");
-    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim-cli", "--no-jit=true"]))
+    let error = super::cli::args::ParsedArgs::parse(&args(&["rhetsim", "--no-jit=true"]))
         .expect_err("flag value accepted");
     assert!(error.contains("--no-jit"), "{error}");
 }

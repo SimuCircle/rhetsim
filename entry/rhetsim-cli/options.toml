@@ -1,4 +1,4 @@
-# rhetsim-cli option metadata (single source of truth).
+# rhetsim option metadata (single source of truth).
 #
 # build.rs generates the OPTIONS table, audience-aware --help / --help-all
 # text, --version metadata, quick-mode flag detection and unknown-option
@@ -18,10 +18,10 @@ lines = [
     "  rhetsim ip install <dir> [--json]           Install a conformance-gated IP package",
     "  rhetsim ip remove <name[@version]> [--json] Remove an installed IP package",
     "  rhetsim ip list [--json]                    List installed IP packages",
-    "  rhetsim-cli <manifest.toml> [options]       Manifest / topology mode",
-    "  rhetsim-cli -machine virt -cpu rv64imac ... Quick mode (QEMU-style)",
-    "  rhetsim-cli --help [<topic>] | --help-all | --version",
-    "  rhetsim-cli --list-machines | --list-units [--json] | --print-models",
+    "  rhetsim <manifest.toml> [options]       Manifest / topology mode",
+    "  rhetsim -machine virt -cpu rv64imac ... Quick mode (QEMU-style)",
+    "  rhetsim --help [<topic>] | --help-all | --version",
+    "  rhetsim --list-machines | --list-units [--json] | --print-models",
     "",
 ]
 
@@ -1111,7 +1111,7 @@ audience = "user"
 title = "Quick mode"
 lines = [
     "  Quick mode builds a flat manifest and DTB from QEMU-style flags, e.g.:",
-    "    rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \\",
+    "    rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \\",
     "      -bios fw_jump.bin -kernel Image -initrd initramfs.cpio -append \"console=ttyS0\" -nographic",
     "  -nographic is currently equivalent to --batch (non-interactive UART output).",
     "  --batch is the normative non-interactive flag for scripts and CI; this differs",

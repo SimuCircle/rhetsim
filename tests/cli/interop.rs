@@ -10,7 +10,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -88,7 +88,7 @@ fn references_validate_and_list_interop_boundaries() {
 
 #[test]
 fn invalid_interop_manifest_is_rejected() {
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-interop-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-interop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let bad = dir.join("bad.toml");

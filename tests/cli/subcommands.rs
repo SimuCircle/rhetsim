@@ -159,14 +159,14 @@ fn validate_accepts_valid_and_rejects_invalid_sources() {
     assert_eq!(invalid.status.code(), Some(1), "{}", stderr(&invalid));
     assert!(invalid.stdout.is_empty());
     let error = stderr(&invalid);
-    assert!(error.starts_with("rhetsim-cli: error:"), "{error}");
+    assert!(error.starts_with("rhetsim: error:"), "{error}");
     assert!(error.contains("duplicate unit id"), "{error}");
 
     let invalid_json = run_cli(&["--error-json", "validate", bad.to_str().unwrap()]);
     assert_eq!(invalid_json.status.code(), Some(1));
     assert!(invalid_json.stdout.is_empty());
     let payload: Value = serde_json::from_str(&stderr(&invalid_json)).expect("error JSON");
-    assert_eq!(payload["error"]["binary"], "rhetsim-cli");
+    assert_eq!(payload["error"]["binary"], "rhetsim");
     assert_eq!(payload["error"]["kind"], "runtime");
     assert_eq!(payload["error"]["exit_code"], 1);
     assert!(payload["error"]["message"]
@@ -383,7 +383,7 @@ fn error_json_covers_usage_runtime_and_both_binaries() {
     assert_eq!(usage.status.code(), Some(2));
     assert!(usage.stdout.is_empty());
     let payload: Value = serde_json::from_str(&stderr(&usage)).expect("usage error JSON");
-    assert_eq!(payload["error"]["binary"], "rhetsim-cli");
+    assert_eq!(payload["error"]["binary"], "rhetsim");
     assert_eq!(payload["error"]["kind"], "usage");
     assert_eq!(payload["error"]["exit_code"], 2);
     assert!(payload["error"]["message"]
@@ -401,7 +401,7 @@ fn error_json_covers_usage_runtime_and_both_binaries() {
     assert_eq!(runtime.status.code(), Some(1));
     assert!(runtime.stdout.is_empty());
     let payload: Value = serde_json::from_str(&stderr(&runtime)).expect("runtime error JSON");
-    assert_eq!(payload["error"]["binary"], "rhetsim-cli");
+    assert_eq!(payload["error"]["binary"], "rhetsim");
     assert_eq!(payload["error"]["kind"], "runtime");
     assert_eq!(payload["error"]["exit_code"], 1);
 
@@ -417,7 +417,7 @@ fn error_json_covers_usage_runtime_and_both_binaries() {
     let success = run_cli(&["--error-json", "--version"]);
     assert_eq!(success.status.code(), Some(0));
     assert!(success.stderr.is_empty());
-    assert!(stdout(&success).starts_with("rhetsim-cli "));
+    assert!(stdout(&success).starts_with("rhetsim "));
 
     let manifest = write_file(&dir, "manifest.toml", MANIFEST);
     let valid = run_cli(&["--error-json", "validate", manifest.to_str().unwrap()]);

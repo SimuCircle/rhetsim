@@ -37,7 +37,7 @@ fn quick_mode_runs_real_mode_payload() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let payload_path = dir.join("hello.bin");
     let marker = b"RHETSIM_X86_KVM_OK\n";
@@ -50,12 +50,12 @@ fn quick_mode_runs_real_mode_payload() {
         .arg(&payload_path)
         .arg("-nographic")
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -67,7 +67,7 @@ fn quick_mode_runs_protected32_payload() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-p32-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-p32-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let payload_path = dir.join("hello.bin");
     let marker = b"RHETSIM_X86_PROTECTED_OK\n";
@@ -80,12 +80,12 @@ fn quick_mode_runs_protected32_payload() {
         .arg(&payload_path)
         .args(["--mode", "protected32", "-nographic"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -97,7 +97,7 @@ fn quick_mode_runs_long64_payload() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-lm64-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-lm64-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let payload_path = dir.join("hello.bin");
     let marker = b"RHETSIM_X86_LONG64_OK\n";
@@ -110,12 +110,12 @@ fn quick_mode_runs_long64_payload() {
         .arg(&payload_path)
         .args(["--mode", "long64", "-nographic"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -127,7 +127,7 @@ fn manifest_mode_runs_kvm_unit() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-manifest-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-manifest-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_X86_MANIFEST_OK\n";
     std::fs::write(dir.join("hello.bin"), com1_payload(marker)).expect("write payload");
@@ -156,12 +156,12 @@ harts = 1
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -173,7 +173,7 @@ fn manifest_mode_routes_mmio_through_bus() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-mmio-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-mmio-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     // mov byte ptr [0x20000000], 0x5a; mov al, byte ptr [0x20000000];
     // mov edx, 0x3f8; out dx, al; hlt
@@ -226,12 +226,12 @@ targets = [{ unit = "sram0", base = 0x20000000 }]
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout, vec![0x5a]);
@@ -243,10 +243,8 @@ fn manifest_mode_runs_long64_unit() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-x86-manifest-lm64-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("rhetsim-x86-manifest-lm64-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_X86_MANIFEST_LONG64_OK\n";
     std::fs::write(dir.join("hello.bin"), com1_payload32(marker)).expect("write payload");
@@ -276,12 +274,12 @@ harts = 1
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -328,7 +326,7 @@ fn quick_mode_boots_bzimage() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-bzimage-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-bzimage-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_CLI_BZIMAGE_OK\n";
     let image = synthetic_bzimage(&com1_payload32_debug_exit(marker), 0x20_0000);
@@ -342,12 +340,12 @@ fn quick_mode_boots_bzimage() {
         .arg(&kernel_path)
         .args(["-m", "16M", "-append", "console=ttyS0", "-nographic"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -359,7 +357,7 @@ fn quick_mode_boots_smp_bzimage() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-smp-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-smp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_CLI_SMP_BZIMAGE_OK\n";
     let image = synthetic_bzimage(&com1_payload32_debug_exit(marker), 0x20_0000);
@@ -383,12 +381,12 @@ fn quick_mode_boots_smp_bzimage() {
             "-nographic",
         ])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -400,7 +398,7 @@ fn manifest_mode_boots_smp_bzimage() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-mp-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-mp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_MANIFEST_SMP_BZIMAGE_OK\n";
     let image = synthetic_bzimage(&com1_payload32_debug_exit(marker), 0x20_0000);
@@ -430,12 +428,12 @@ harts = 2
         .arg(dir.join("platform.toml"))
         .args(["--time", "200000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -466,8 +464,7 @@ fn manifest_mode_enumerates_virtio_net() {
         return;
     }
 
-    let dir =
-        std::env::temp_dir().join(format!("rhetsim-cli-x86-virtio-net-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-virtio-net-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let image = synthetic_bzimage(&pci_enum_payload(0x1041_1af4), 0x20_0000);
     std::fs::write(dir.join("fake.bzImage"), image).expect("write bzImage");
@@ -513,12 +510,12 @@ irq = 16
         .arg(dir.join("platform.toml"))
         .args(["--time", "200000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), b"P");
@@ -530,8 +527,7 @@ fn manifest_mode_enumerates_virtio_blk() {
         return;
     }
 
-    let dir =
-        std::env::temp_dir().join(format!("rhetsim-cli-x86-virtio-blk-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-virtio-blk-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let image = synthetic_bzimage(&pci_enum_payload(0x1042_1af4), 0x20_0000);
     std::fs::write(dir.join("fake.bzImage"), image).expect("write bzImage");
@@ -579,12 +575,12 @@ irq = 16
         .arg(dir.join("platform.toml"))
         .args(["--time", "200000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), b"P");
@@ -596,7 +592,7 @@ fn manifest_mode_attaches_virtio_iommu_units() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-iommu-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-iommu-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"RHETSIM_CLI_IOMMU_OK\n";
     let image = synthetic_bzimage(&com1_payload32_debug_exit(marker), 0x20_0000);
@@ -684,12 +680,12 @@ irq = 19
         .arg(dir.join("platform.toml"))
         .args(["--time", "200000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), marker.as_slice());
@@ -701,7 +697,7 @@ fn manifest_mode_rejects_mismatched_virtio_irq_gsi() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-irq-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-irq-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     std::fs::write(dir.join("hello.bin"), com1_payload(b"ok")).expect("write payload");
     std::fs::write(
@@ -746,7 +742,7 @@ irq = 17
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
@@ -766,10 +762,7 @@ fn manifest_mode_requires_explicit_virtio_irq_route() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-x86-irq-missing-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-irq-missing-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     std::fs::write(dir.join("hello.bin"), com1_payload(b"ok")).expect("write payload");
     std::fs::write(
@@ -805,7 +798,7 @@ backend = "null"
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
@@ -825,8 +818,7 @@ fn manifest_mode_enumerates_riscv_soc() {
         return;
     }
 
-    let dir =
-        std::env::temp_dir().join(format!("rhetsim-cli-x86-riscv-soc-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-riscv-soc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let image = synthetic_bzimage(&pci_enum_payload(0x5256_1af4), 0x20_0000);
     std::fs::write(dir.join("fake.bzImage"), image).expect("write bzImage");
@@ -862,12 +854,12 @@ host = "cpu0"
         .arg(dir.join("platform.toml"))
         .args(["--time", "200000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(output.stdout.as_slice(), b"P");
@@ -880,7 +872,7 @@ fn quick_mode_requires_kernel() {
         .arg("x86-kvm")
         .arg("-nographic")
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -896,7 +888,7 @@ fn expanded_manifest_without_com1_unit_has_no_builtin_console() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-x86-no-com1-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-no-com1-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let marker = b"SHOULD_NOT_PRINT\n";
     std::fs::write(dir.join("hello.bin"), com1_payload(marker)).expect("write payload");
@@ -938,12 +930,12 @@ harts = 1
         .arg(dir.join("platform.toml"))
         .args(["--time", "10000000000"])
         .output()
-        .expect("run rhetsim-cli");
+        .expect("run rhetsim");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(

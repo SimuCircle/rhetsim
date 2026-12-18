@@ -14,10 +14,7 @@ mod support;
 fn temp_dir(label: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-qmp-{label}-{}-{id}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-qmp-{label}-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }

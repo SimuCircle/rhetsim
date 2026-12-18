@@ -297,7 +297,7 @@ impl PreparedBoot {
                 } else {
                     return Err(crate::cli::CliError::runtime(format!(
                         "DTB describes {dtb_harts} CPUs but the manifest has {num_harts} harts; \
-                         regenerate the DTB with `rhetsim-cli -machine ... -smp {num_harts} --dtb-out <file>` \
+                         regenerate the DTB with `rhetsim -machine ... -smp {num_harts} --dtb-out <file>` \
                          or fix the manifest"
                     )));
                 }

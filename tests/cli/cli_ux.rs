@@ -9,7 +9,7 @@ fn run(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -203,8 +203,8 @@ fn version_reports_version_commit_and_pin_on_stdout() {
     let text = stdout(&output);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3, "unexpected version output: {text}");
-    assert!(lines[0].starts_with("rhetsim-cli "), "{text}");
-    assert!(lines[0].len() > "rhetsim-cli ".len());
+    assert!(lines[0].starts_with("rhetsim "), "{text}");
+    assert!(lines[0].len() > "rhetsim ".len());
     assert!(lines[1].starts_with("build commit: "), "{text}");
     assert!(lines[2].starts_with("simulator pin: "), "{text}");
     for line in &lines[1..] {
@@ -281,7 +281,7 @@ fn usage_and_runtime_errors_use_distinct_streams_and_exit_codes() {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
     let text = stderr(&unknown);
-    assert!(text.starts_with("rhetsim-cli: error:"), "{text}");
+    assert!(text.starts_with("rhetsim: error:"), "{text}");
     assert!(text.contains("unknown option '--bogus'"), "{text}");
 
     let missing_value = run(&["--kernel"]);
@@ -305,7 +305,7 @@ fn usage_and_runtime_errors_use_distinct_streams_and_exit_codes() {
     );
     assert!(missing_file.stdout.is_empty());
     let text = stderr(&missing_file);
-    assert!(text.starts_with("rhetsim-cli: error:"), "{text}");
+    assert!(text.starts_with("rhetsim: error:"), "{text}");
 
     let log_runtime = run(&[
         "--log-file",
@@ -320,7 +320,7 @@ fn usage_and_runtime_errors_use_distinct_streams_and_exit_codes() {
     );
     assert!(log_runtime.stdout.is_empty());
     let text = stderr(&log_runtime);
-    assert!(text.starts_with("rhetsim-cli: error:"), "{text}");
+    assert!(text.starts_with("rhetsim: error:"), "{text}");
     assert!(text.contains("failed to create"), "{text}");
 
     let quick_usage = run(&["-machine", "x86-kvm"]);
@@ -361,7 +361,7 @@ fn nographic_remains_a_non_interactive_quick_flag() {
     assert!(text.contains("equivalent to --batch"), "{text}");
     assert!(text.contains("normative non-interactive"), "{text}");
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-ux-nographic-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-ux-nographic-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let dtb = dir.join("virt.dtb");
     let output = run(&[

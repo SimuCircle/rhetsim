@@ -747,7 +747,7 @@ mod tests {
     #[test]
     fn parses_quick_flags() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "advanced".to_string(),
             "-m".to_string(),
@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn scalar_options_take_the_last_occurrence() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "virt".to_string(),
             "-m".to_string(),
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn parses_virtio_blk_flags() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "advanced".to_string(),
             "--virtio-blk".to_string(),
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn parses_inner_os_flags() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "x86-kvm".to_string(),
             "-kernel".to_string(),
@@ -872,7 +872,7 @@ mod tests {
     #[test]
     fn parses_riscv_soc_virtio_blk() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "x86-kvm".to_string(),
             "-kernel".to_string(),
@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn parses_inner_uart_input() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "x86-kvm".to_string(),
             "-kernel".to_string(),
@@ -908,7 +908,7 @@ mod tests {
     #[test]
     fn parses_riscv_soc_vdpa() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "x86-kvm".to_string(),
             "-kernel".to_string(),
@@ -925,7 +925,7 @@ mod tests {
     #[test]
     fn parses_riscv_soc_virtio_inner() {
         let args = vec![
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-machine".to_string(),
             "x86-kvm".to_string(),
             "-kernel".to_string(),
@@ -1048,7 +1048,7 @@ mod tests {
     #[test]
     fn assigns_sockets_in_manifest() {
         let config = parse(&[
-            "rhetsim-cli".to_string(),
+            "rhetsim".to_string(),
             "-smp".to_string(),
             "4,sockets=2".to_string(),
         ])

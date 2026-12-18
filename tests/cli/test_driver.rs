@@ -17,7 +17,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -31,10 +31,8 @@ fn stderr(output: &Output) -> String {
 fn temp_dir(label: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-test-{label}-{}-{id}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("rhetsim-test-{label}-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -94,7 +92,7 @@ fn test_binary_help_and_version_are_scoped() {
     ] {
         assert!(text.contains(needle), "test help is missing {needle:?}");
     }
-    assert!(!text.contains("Use 'rhetsim-cli"), "{text}");
+    assert!(!text.contains("Use 'rhetsim --help"), "{text}");
 
     let topic = run_test(&["--help", "test"]);
     assert_eq!(topic.status.code(), Some(0), "{}", stderr(&topic));
@@ -134,7 +132,7 @@ fn option_metadata_filters_by_binary() {
             .and_then(toml::Value::as_str)
             .expect("option binary metadata");
         match binary {
-            "rhetsim-cli" => {
+            "rhetsim" => {
                 assert!(cli_help.contains(name), "CLI help missing {name}");
                 assert!(!test_help.contains(name), "test help leaked {name}");
             }
@@ -164,7 +162,7 @@ fn option_metadata_filters_by_binary() {
     );
     assert!(cli_rejected.stdout.is_empty());
     let error = stderr(&cli_rejected);
-    assert!(error.starts_with("rhetsim-cli: error:"), "{error}");
+    assert!(error.starts_with("rhetsim: error:"), "{error}");
     assert!(error.contains("unknown option '--report-json'"), "{error}");
 }
 

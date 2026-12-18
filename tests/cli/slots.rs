@@ -13,10 +13,8 @@ use std::time::{Duration, Instant};
 fn temp_dir(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-slots-{label}-{}-{id}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("rhetsim-slots-{label}-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -76,7 +74,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -112,7 +110,7 @@ fn spawn_monitor(dir: &Path, manifest: &Path) -> (Child, PathBuf, PathBuf) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn rhetsim-cli");
+        .expect("spawn rhetsim");
     wait_for_socket(&socket);
     (child, socket, run_dir)
 }

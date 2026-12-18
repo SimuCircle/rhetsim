@@ -10,7 +10,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-domains-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-domains-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -27,7 +27,7 @@ fn run(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 const TWO_DOMAINS: &str = r#"
@@ -866,7 +866,7 @@ fn single_domain_boot_reaches_asset_loading_after_preflight() {
     );
     assert!(stderr.contains("read firmware asset"), "{stderr}");
     assert!(
-        stderr.contains("rhetsim-cli: error: invalid config: read firmware asset"),
+        stderr.contains("rhetsim: error: invalid config: read firmware asset"),
         "{stderr}"
     );
 }
@@ -883,7 +883,7 @@ fn boot_path_usage_errors_exit_2_through_the_cli_entry() {
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(output.stdout.is_empty(), "{stderr}");
         assert!(
-            stderr.contains(&format!("rhetsim-cli: error: {needle}")),
+            stderr.contains(&format!("rhetsim: error: {needle}")),
             "{stderr}"
         );
     }

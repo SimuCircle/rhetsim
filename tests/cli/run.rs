@@ -8,10 +8,7 @@ use std::process::{Command, Output};
 fn temp_dir(label: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-run-{label}-{}-{id}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-run-{label}-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
@@ -191,7 +188,7 @@ fn run_rejects_invalid_time_budgets_as_usage() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         assert!(
-            stderr.contains(&format!("rhetsim-cli: error: {needle}")),
+            stderr.contains(&format!("rhetsim: error: {needle}")),
             "{args:?}: {stderr}"
         );
     }

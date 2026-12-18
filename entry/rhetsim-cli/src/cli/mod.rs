@@ -24,7 +24,7 @@ pub(crate) const EXIT_SKIP_PARTIAL: i32 = 3;
 /// Which binary entry point is dispatching the shared frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Binary {
-    /// `rhetsim-cli` / `rhetsim` user binary.
+    /// `rhetsim` user binary.
     Cli,
     /// `rhetsim-test` test/CI binary.
     Test,
@@ -34,7 +34,7 @@ impl Binary {
     /// Canonical binary name used by generated option metadata and errors.
     pub(crate) const fn key(self) -> &'static str {
         match self {
-            Self::Cli => "rhetsim-cli",
+            Self::Cli => "rhetsim",
             Self::Test => "rhetsim-test",
         }
     }
@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(runtime_error("read failed").exit_code(), 1);
         assert_eq!(skip_error("not replayable").exit_code(), 3);
         assert_eq!(EXIT_SKIP_PARTIAL, 3);
-        assert_eq!(Binary::Cli.key(), "rhetsim-cli");
+        assert_eq!(Binary::Cli.key(), "rhetsim");
         assert_eq!(Binary::Test.key(), "rhetsim-test");
         assert!(!Binary::Cli.includes_dev_help_by_default());
         assert!(Binary::Test.includes_dev_help_by_default());

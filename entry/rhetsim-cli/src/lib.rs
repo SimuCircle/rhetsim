@@ -1,4 +1,4 @@
-//! rhetsim-cli — load manifest, instantiate platform, run simulation
+//! rhetsim — load manifest, instantiate platform, run simulation
 
 mod authoring;
 mod boot;
@@ -170,7 +170,7 @@ fn document_uses_kvm_backend(document: &ManifestDocument) -> bool {
 
 /// Run the rhetsim CLI frontend with the process arguments.
 ///
-/// Shared by the `rhetsim-cli` and `rhetsim` entry points (and available as a
+/// Shared by the `rhetsim` entry point (and available as a
 /// library for other frontends).
 pub fn run_cli() {
     run_cli_for(cli::Binary::Cli, std::env::args().collect());
@@ -1073,9 +1073,7 @@ fn flat_manifest(document: &ManifestDocument) -> Option<Manifest> {
                 .root()
                 .is_some_and(|root| root.execution != ExecutionBinding::Inherit)
             {
-                eprintln!(
-                    "rhetsim-cli: warning: --flatten drops the root domain execution binding"
-                );
+                eprintln!("rhetsim: warning: --flatten drops the root domain execution binding");
             }
             expanded.root_manifest()
         }

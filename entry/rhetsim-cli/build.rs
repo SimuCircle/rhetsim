@@ -1,4 +1,4 @@
-//! Generate the rhetsim-cli option table, help text and version metadata
+//! Generate the rhetsim option table, help text and version metadata
 //! from options.toml.
 //!
 //! options.toml is the single source of truth for option names, aliases,
@@ -273,8 +273,8 @@ fn main() {
         );
         let binary = string(option, "binary", "both");
         assert!(
-            binary == "rhetsim-cli" || binary == "rhetsim-test" || binary == "both",
-            "option {name} needs binary = \"rhetsim-cli\", \"rhetsim-test\" or \"both\""
+            binary == "rhetsim" || binary == "rhetsim-test" || binary == "both",
+            "option {name} needs binary = \"rhetsim\", \"rhetsim-test\" or \"both\""
         );
         writeln!(
             out,
@@ -302,8 +302,8 @@ fn main() {
         );
         let binary = string(section, "binary", "both");
         assert!(
-            binary == "rhetsim-cli" || binary == "rhetsim-test" || binary == "both",
-            "static_section needs binary = \"rhetsim-cli\", \"rhetsim-test\" or \"both\""
+            binary == "rhetsim" || binary == "rhetsim-test" || binary == "both",
+            "static_section needs binary = \"rhetsim\", \"rhetsim-test\" or \"both\""
         );
         let title = string(section, "title", "");
         assert!(!title.is_empty(), "static_section without a title");
@@ -338,7 +338,7 @@ fn main() {
 
 #[cfg(test)]
 pub fn version_text() -> String {
-    version_text_for("rhetsim-cli")
+    version_text_for("rhetsim")
 }
 
 pub fn usage_lines(binary: &str) -> &'static [&'static str] {
@@ -355,7 +355,7 @@ pub fn usage_text_for(binary: &str) -> String {
 
 #[cfg(test)]
 pub fn usage_text() -> String {
-    usage_text_for("rhetsim-cli")
+    usage_text_for("rhetsim")
 }
 
 pub fn print_usage_for(binary: &str) {
@@ -493,7 +493,7 @@ pub fn help_text_for(
 
 #[cfg(test)]
 pub fn help_text(include_dev: bool, topic: Option<&str>) -> Result<String, String> {
-    help_text_for("rhetsim-cli", include_dev, topic)
+    help_text_for("rhetsim", include_dev, topic)
 }
 
 pub fn is_quick_flag_for(binary: &str, arg: &str) -> bool {
@@ -506,7 +506,7 @@ pub fn is_quick_flag_for(binary: &str, arg: &str) -> bool {
 
 #[cfg(test)]
 pub fn is_quick_flag(arg: &str) -> bool {
-    is_quick_flag_for("rhetsim-cli", arg)
+    is_quick_flag_for("rhetsim", arg)
 }
 
 pub fn validate_args_for(binary: &str, args: &[String]) -> Result<(), String> {
@@ -538,7 +538,7 @@ pub fn validate_args_for(binary: &str, args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 pub fn validate_args(args: &[String]) -> Result<(), String> {
-    validate_args_for("rhetsim-cli", args)
+    validate_args_for("rhetsim", args)
 }
 "#,
     );

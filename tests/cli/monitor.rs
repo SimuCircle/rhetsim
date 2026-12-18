@@ -31,7 +31,7 @@ fn monitor_applies_commands_and_writes_evidence() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-monitor-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-monitor-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let payload = dir.join("hello.bin");
@@ -52,7 +52,7 @@ fn monitor_applies_commands_and_writes_evidence() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn rhetsim-cli");
+        .expect("spawn rhetsim");
     child
         .stdin
         .as_mut()
@@ -60,11 +60,11 @@ fn monitor_applies_commands_and_writes_evidence() {
         .write_all(b"status\nshutdown\n")
         .expect("write monitor commands");
     drop(child.stdin.take());
-    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    let output = child.wait_with_output().expect("wait for rhetsim");
 
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -172,7 +172,7 @@ fn dev_monitor_accepts_unix_json_commands() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-dev-monitor-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-dev-monitor-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let payload = dir.join("hello.bin");
@@ -193,7 +193,7 @@ fn dev_monitor_accepts_unix_json_commands() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn rhetsim-cli");
+        .expect("spawn rhetsim");
     wait_for_socket(&socket);
 
     let mode = std::fs::metadata(&socket)
@@ -223,10 +223,10 @@ fn dev_monitor_accepts_unix_json_commands() {
     let shutdown = call_collecting(&mut reader, &mut writer, 2, "shutdown", &mut events);
     assert_eq!(shutdown["result"], "destroyed");
 
-    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    let output = child.wait_with_output().expect("wait for rhetsim");
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!events.is_empty(), "dev monitor did not broadcast events");
@@ -260,10 +260,7 @@ fn dev_monitor_accepts_unix_json_commands() {
 
 #[test]
 fn monitor_runs_user_commands_and_lifecycle() {
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-monitor-commands-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-monitor-commands-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let manifest = dir.join("manifest.toml");
@@ -295,7 +292,7 @@ size = 1048576
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn rhetsim-cli");
+        .expect("spawn rhetsim");
     child
         .stdin
         .as_mut()
@@ -305,10 +302,10 @@ size = 1048576
         )
         .expect("write monitor commands");
     drop(child.stdin.take());
-    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    let output = child.wait_with_output().expect("wait for rhetsim");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "rhetsim-cli failed: {stderr}");
+    assert!(output.status.success(), "rhetsim failed: {stderr}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let responses: Vec<Value> = stdout
         .lines()
@@ -401,10 +398,7 @@ size = 1048576
 
 #[test]
 fn dev_monitor_metrics_query_writes_bundle_and_checker() {
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-monitor-metrics-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-monitor-metrics-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let scenario = dir.join("metrics.toml");
@@ -667,10 +661,7 @@ base = 268435456
 }
 
 fn run_manifest_session_evidence(manifest: &str, label: &str) -> Value {
-    let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-monitor-{label}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rhetsim-monitor-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let manifest_path = dir.join("manifest.toml");
@@ -689,7 +680,7 @@ fn run_manifest_session_evidence(manifest: &str, label: &str) -> Value {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn rhetsim-cli");
+        .expect("spawn rhetsim");
     child
         .stdin
         .as_mut()
@@ -697,10 +688,10 @@ fn run_manifest_session_evidence(manifest: &str, label: &str) -> Value {
         .write_all(b"shutdown\n")
         .expect("write monitor command");
     drop(child.stdin.take());
-    let output = child.wait_with_output().expect("wait for rhetsim-cli");
+    let output = child.wait_with_output().expect("wait for rhetsim");
     assert!(
         output.status.success(),
-        "rhetsim-cli failed: {}",
+        "rhetsim failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let evidence = std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence");

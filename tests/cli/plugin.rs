@@ -9,7 +9,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -49,7 +49,7 @@ targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
 
 #[test]
 fn cli_lists_loads_and_validates_plugin_classes() {
-    let dir = std::env::temp_dir().join(format!("rhetsim-cli-plugin-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let library = plugin_library();

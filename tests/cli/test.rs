@@ -1,6 +1,6 @@
 //! CLI-UX P2.A — user CLI option boundary tests.
 //!
-//! Test-driver flags live on `rhetsim-test` only; `rhetsim-cli` must reject
+//! Test-driver flags live on `rhetsim-test` only; `rhetsim` must reject
 //! them immediately and must not advertise them in help.
 
 #[path = "../support/mod.rs"]
@@ -11,7 +11,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -125,7 +125,7 @@ fn cli_rejects_every_test_driver_flag() {
         assert!(output.stdout.is_empty(), "{name}: wrote stdout");
         let error = stderr(&output);
         assert!(
-            error.starts_with("rhetsim-cli: error:"),
+            error.starts_with("rhetsim: error:"),
             "{name}: missing CLI error prefix: {error}"
         );
         assert!(

@@ -13,7 +13,7 @@ mod support;
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-cross-model-{label}-{}",
+        "rhetsim-cross-model-{label}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
@@ -26,7 +26,7 @@ fn run_in(dir: &std::path::Path, args: &[&str]) -> Output {
         .current_dir(dir)
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stderr_text(output: &Output) -> String {
