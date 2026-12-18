@@ -183,13 +183,15 @@ fn prepare_root_context(
     });
     let patched = patch_boot_dtb(
         &dtb.data,
-        ctx.desc.append.as_deref(),
-        initrd,
-        Some(dram_size),
-        &virtio_nodes,
-        boundary_nodes,
-        pci_spec.as_ref(),
-        (test_base != 0).then_some(test_base),
+        &DtbPatchSpec {
+            bootargs: ctx.desc.append.as_deref(),
+            initrd,
+            memory_size: Some(dram_size),
+            virtio_nodes: &virtio_nodes,
+            boundary_nodes,
+            pci: pci_spec.as_ref(),
+            reset_mmio: (test_base != 0).then_some(test_base),
+        },
     )
     .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
     replace_dtb_asset(&mut ctx, &dtb, patched);
@@ -360,20 +362,25 @@ fn replace_dtb_asset(ctx: &mut BootContext, previous: &LoadedBootAsset, data: Ve
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn patch_boot_dtb(
-    data: &[u8],
-    bootargs: Option<&str>,
+/// Context for one boot DTB patch pass.
+struct DtbPatchSpec<'a> {
+    bootargs: Option<&'a str>,
     initrd: Option<(u64, u64)>,
     memory_size: Option<u64>,
-    virtio_nodes: &[(u64, u64, u32)],
-    boundary_nodes: &[BoundaryDtNode<'_>],
-    pci: Option<&PciDtSpec>,
+    virtio_nodes: &'a [(u64, u64, u32)],
+    boundary_nodes: &'a [BoundaryDtNode<'a>],
+    pci: Option<&'a PciDtSpec>,
     reset_mmio: Option<u64>,
-) -> Result<Vec<u8>, String> {
-    let mut fdt = Fdt::parse(&crate::boot::patch_chosen(data, bootargs, initrd)?)
-        .map_err(|error| error.to_string())?;
-    if let Some(size) = memory_size {
+}
+
+fn patch_boot_dtb(data: &[u8], spec: &DtbPatchSpec<'_>) -> Result<Vec<u8>, String> {
+    let mut fdt = Fdt::parse(&crate::boot::patch_chosen(
+        data,
+        spec.bootargs,
+        spec.initrd,
+    )?)
+    .map_err(|error| error.to_string())?;
+    if let Some(size) = spec.memory_size {
         if let Some(node) = find_node_with_device_type(&mut fdt.root, "memory") {
             let base = node.cells("reg").and_then(|cells| match cells.as_slice() {
                 [high, low, ..] => Some((u64::from(*high) << 32) | u64::from(*low)),
@@ -384,7 +391,7 @@ fn patch_boot_dtb(
             }
         }
     }
-    if let Some(base) = reset_mmio {
+    if let Some(base) = spec.reset_mmio {
         if let Some(node) = find_test_node(&mut fdt.root) {
             node.name = format!("test@{base:x}");
             node.set_property(Property::cells(
@@ -393,9 +400,10 @@ fn patch_boot_dtb(
             ));
         }
     }
-    if !virtio_nodes.is_empty() {
+    if !spec.virtio_nodes.is_empty() {
         let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
-        let nodes: Vec<Node> = virtio_nodes
+        let nodes: Vec<Node> = spec
+            .virtio_nodes
             .iter()
             .map(|(base, size, irq)| {
                 let mut node = Node::new(format!("virtio_mmio@{base:x}"));
@@ -421,13 +429,14 @@ fn patch_boot_dtb(
             }
         }
     }
-    if !boundary_nodes.is_empty() {
-        let plic = if boundary_nodes.iter().any(|node| node.irq.is_some()) {
+    if !spec.boundary_nodes.is_empty() {
+        let plic = if spec.boundary_nodes.iter().any(|node| node.irq.is_some()) {
             Some(plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?)
         } else {
             None
         };
-        let nodes: Vec<Node> = boundary_nodes
+        let nodes: Vec<Node> = spec
+            .boundary_nodes
             .iter()
             .map(|spec| {
                 let mut node = Node::new(format!("channel@{:x}", spec.base));
@@ -464,7 +473,7 @@ fn patch_boot_dtb(
             }
         }
     }
-    if let Some(pci) = pci {
+    if let Some(pci) = spec.pci {
         let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
         let mut node = Node::new(format!("pci@{:x}", pci.ecam_base));
         node.set_property(Property::strings("compatible", &["pci-host-ecam-generic"]));
@@ -581,8 +590,19 @@ mod tests {
             boundary_id: "mbox0",
             side: "a",
         }];
-        let patched = patch_boot_dtb(&base_dtb(), None, None, None, &[], &specs, None, None)
-            .expect("patch DTB");
+        let patched = patch_boot_dtb(
+            &base_dtb(),
+            &DtbPatchSpec {
+                bootargs: None,
+                initrd: None,
+                memory_size: None,
+                virtio_nodes: &[],
+                boundary_nodes: &specs,
+                pci: None,
+                reset_mmio: None,
+            },
+        )
+        .expect("patch DTB");
         let fdt = Fdt::parse(&patched).expect("parse patched DTB");
         let node = fdt.find("/soc/channel@30000000").expect("channel node");
         assert_eq!(
@@ -607,8 +627,19 @@ mod tests {
             boundary_id: "mbox1",
             side: "b",
         }];
-        let patched = patch_boot_dtb(&base_dtb(), None, None, None, &[], &specs, None, None)
-            .expect("patch DTB");
+        let patched = patch_boot_dtb(
+            &base_dtb(),
+            &DtbPatchSpec {
+                bootargs: None,
+                initrd: None,
+                memory_size: None,
+                virtio_nodes: &[],
+                boundary_nodes: &specs,
+                pci: None,
+                reset_mmio: None,
+            },
+        )
+        .expect("patch DTB");
         let fdt = Fdt::parse(&patched).expect("parse patched DTB");
         let node = fdt.find("/soc/channel@30001000").expect("channel node");
         assert_eq!(
