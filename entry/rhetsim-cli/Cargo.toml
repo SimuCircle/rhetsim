@@ -8,12 +8,8 @@ name = "rhetsim_cli"
 path = "src/lib.rs"
 
 [[bin]]
-name = "rhetsim-cli"
-path = "src/main.rs"
-
-[[bin]]
 name = "rhetsim"
-path = "src/bin/rhetsim.rs"
+path = "src/main.rs"
 
 [build-dependencies]
 toml = "0.8"

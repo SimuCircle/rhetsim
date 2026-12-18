@@ -11,7 +11,7 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Path to the `rhetsim-cli` binary, building it on demand when needed.
+/// Path to the `rhetsim` binary, building it on demand when needed.
 ///
 /// `CARGO_BIN_EXE_<name>` is only defined for integration tests of the
 /// package that owns the binary. The root test package spans the workspace,
@@ -31,12 +31,12 @@ pub fn cli_bin() -> PathBuf {
         .args(["build", "-p", "rhetsim-cli", "--bins"])
         .current_dir(repo_root())
         .status()
-        .expect("invoke cargo to build rhetsim-cli");
+        .expect("invoke cargo to build rhetsim");
     assert!(status.success(), "cargo build -p rhetsim-cli --bins failed");
-    let candidate = target_dir.join("debug").join("rhetsim-cli");
+    let candidate = target_dir.join("debug").join("rhetsim");
     assert!(
         candidate.is_file(),
-        "rhetsim-cli was not produced at {}",
+        "rhetsim was not produced at {}",
         candidate.display()
     );
     candidate
@@ -98,20 +98,10 @@ pub fn hotplug_fixture_cli_bin() -> PathBuf {
     build_workspace_bin("rhetsim-hotplug-fixture-cli", "rhetsim-hotplug-fixture-cli")
 }
 
-/// Path to the unified `rhetsim` binary (built alongside `rhetsim-cli`).
+/// Path to the unified `rhetsim` binary (alias of `cli_bin`).
 #[allow(dead_code)]
 pub fn rhetsim_bin() -> PathBuf {
-    let cli = cli_bin();
-    let candidate = cli
-        .parent()
-        .expect("CLI binary has a parent directory")
-        .join("rhetsim");
-    assert!(
-        candidate.is_file(),
-        "rhetsim binary was not produced at {}",
-        candidate.display()
-    );
-    candidate
+    cli_bin()
 }
 
 /// Build a workspace library package and return the produced `.so` path.
