@@ -131,11 +131,17 @@ conformance 覆盖正向工作负载以及 canonical 分歧与 tolerance 越界�
   `CheckerBundle::from_violations` 写入 `checker.json`，沿用现有 Fail 门禁
   与 `summary.by_rule`。
 
-当前状态：以上是**库 API**。`cross_model` 校验在 conformance 阶段执行
-（`Conformance::cross_model` + kit 比较逻辑）；运行时 `checker.json` 尚不
-产生 `cross_model_*` 规则——运行时接线（多趟运行收集
-`CrossModelObservation` 并汇入 `CheckerBundle`）是后续项，见 dev-platform
-`docs/memory/post-review-work-plan-2026-12-18.md` 第 7 步。
+运行时接线（`--cross-model`）：`rhetsim-cli` 提供独立的多趟运行入口
+（默认关闭），对 manifest 中 class 声明多 fidelity 的组件逐档重跑同一
+workload——每趟经 `CanonicalEventRecorder`（trace 类别 `dma`/`mmio`/`irq`
+翻译为 canonical 事件）与 platform 指标快照（`invariant=true` 的采样 +
+全部采样 + class `ModelDesc.tolerances`）组装 `CrossModelObservation`；
+全部趟次结束后 `CrossModelChecker` 按 `--checker` 模式比较（`Fail` 即
+非零退出），violations 与首趟内存检查 violation 合并为
+`CheckerBundle::from_violations_with_cross_model`，`checker.json` 带
+`cross_model` 摘要段（models + 三条规则名）与稳定 digest，evidence 写入
+`./rhetsim-runs/<name>-cross-model/`。当前 canonical 事件覆盖组件 trace
+派生类别（加速器 `dma` 完成序列构成 IO 契约）；MMIO 总线级 tap 未接线。
 
 ## 5. 决策索引
 

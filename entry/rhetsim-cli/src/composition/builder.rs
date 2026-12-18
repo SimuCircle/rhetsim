@@ -20,5 +20,6 @@ pub(crate) fn build_platform(
         checker_mode,
         timeline,
         catalog,
+        None,
     )
 }

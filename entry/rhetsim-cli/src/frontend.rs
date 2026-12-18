@@ -364,16 +364,29 @@ pub(crate) fn run_command(
             let scenario = resolved.scenario.clone();
             let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let context = crate::RunContext::for_run(parsed, is_tty, scenario);
-            crate::run_document(
-                &resolved.document,
-                &resolved.manifest_dir,
-                &source,
-                parsed,
-                diag,
-                checker_mode,
-                context,
-                binary,
-            )?;
+            if parsed.flag("--cross-model") {
+                crate::cross_model::run(
+                    &resolved.document,
+                    &resolved.manifest_dir,
+                    &source,
+                    parsed,
+                    diag,
+                    checker_mode,
+                    context,
+                    binary,
+                )?;
+            } else {
+                crate::run_document(
+                    &resolved.document,
+                    &resolved.manifest_dir,
+                    &source,
+                    parsed,
+                    diag,
+                    checker_mode,
+                    context,
+                    binary,
+                )?;
+            }
         }
         Request::Quick { .. } | Request::Manifest { .. } => {
             unreachable!("run command built an unexpected request")
@@ -463,16 +476,29 @@ pub(crate) fn run_manifest_mode(
             .map_err(runtime_error)?;
         }
         Request::Manifest { .. } => {
-            crate::run_document(
-                &resolved.document,
-                &resolved.manifest_dir,
-                &source,
-                parsed,
-                diag,
-                checker_mode,
-                crate::RunContext::default(),
-                binary,
-            )?;
+            if parsed.flag("--cross-model") {
+                crate::cross_model::run(
+                    &resolved.document,
+                    &resolved.manifest_dir,
+                    &source,
+                    parsed,
+                    diag,
+                    checker_mode,
+                    crate::RunContext::default(),
+                    binary,
+                )?;
+            } else {
+                crate::run_document(
+                    &resolved.document,
+                    &resolved.manifest_dir,
+                    &source,
+                    parsed,
+                    diag,
+                    checker_mode,
+                    crate::RunContext::default(),
+                    binary,
+                )?;
+            }
         }
         Request::Scenario { .. } => unreachable!("manifest mode built a scenario request"),
         Request::Quick { .. } => unreachable!("manifest mode built a non-quick request"),

@@ -228,6 +228,7 @@ firmware = "{}"
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
     )
     .expect("build platform");
 
@@ -346,6 +347,7 @@ firmware = "{}"
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
     )
     .expect("build platform");
     let child_path = rhetsim_kit::DomainPath::new("dpu");
@@ -469,6 +471,7 @@ virtio_inner = true
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
     )
     .expect("build platform with inner virtio bridge");
     let child = built
@@ -532,6 +535,7 @@ inner_uart_log = "{}"
         rhetsim_core::checker::CheckerMode::Off,
         None,
         catalog(Arc::clone(&host)),
+        None,
     )
     .expect("build platform");
     let child_path = rhetsim_kit::DomainPath::new("dpu");

@@ -277,6 +277,7 @@ pub(crate) fn run(
         true,
         true,
         0,
+        None,
     )?;
     let document = &preparation.document;
     let actual_manifest_digest = monitor::manifest_digest(document);

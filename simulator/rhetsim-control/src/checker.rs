@@ -9,7 +9,9 @@ use rhetsim_core::checker::{Checker, CheckerMode, Violation, ViolationSummary};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
 use rhetsim_core::sync::MutexExt;
-use rhetsim_kit::conformance::{compare_cross_model_observations, CrossModelObservation};
+use rhetsim_kit::conformance::{
+    compare_cross_model_observations, CrossModelObservation, CrossModelRule,
+};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -44,6 +46,15 @@ pub fn cross_model_violations(observations: &[CrossModelObservation]) -> Vec<Vio
             detail: finding.detail,
         })
         .collect()
+}
+
+/// Cross-model check summary recorded in `checker.json`.
+#[derive(Clone, Debug)]
+pub struct CrossModelSummary {
+    /// Model names compared, in pass order.
+    pub models: Vec<String>,
+    /// A2 rules applied (stable checker rule names).
+    pub rules: Vec<&'static str>,
 }
 
 /// Checker adapter for functional/performance cross-model validation.
@@ -93,6 +104,21 @@ impl Checker for CrossModelChecker {
     }
 }
 
+/// Summary of the A2 rules applied to a cross-model comparison.
+pub fn cross_model_summary(observations: &[CrossModelObservation]) -> CrossModelSummary {
+    CrossModelSummary {
+        models: observations
+            .iter()
+            .map(|observation| observation.model.clone())
+            .collect(),
+        rules: vec![
+            CrossModelRule::CanonicalEvent.name(),
+            CrossModelRule::InvariantMetric.name(),
+            CrossModelRule::MetricTolerance.name(),
+        ],
+    }
+}
+
 /// Stable mode name (`off`, `warn`, `fail`).
 pub fn mode_name(mode: CheckerMode) -> &'static str {
     match mode {
@@ -117,6 +143,15 @@ fn kind_name(kind: MemAccessKind) -> &'static str {
 impl CheckerBundle {
     /// Build a checker bundle from recorded violations.
     pub fn from_violations(mode: CheckerMode, violations: Vec<Violation>) -> Self {
+        Self::from_violations_with_cross_model(mode, violations, None)
+    }
+
+    /// Build a checker bundle including the cross-model summary section.
+    pub fn from_violations_with_cross_model(
+        mode: CheckerMode,
+        violations: Vec<Violation>,
+        cross_model: Option<CrossModelSummary>,
+    ) -> Self {
         let violations = if mode == CheckerMode::Off {
             Vec::new()
         } else {
@@ -144,7 +179,7 @@ impl CheckerBundle {
             .iter()
             .map(|(rule, count)| json!({ "rule": rule, "count": count }))
             .collect();
-        let body = json!({
+        let mut body = json!({
             "schema_version": CHECKER_SCHEMA_VERSION,
             "mode": mode_name(mode),
             "checked": mode != CheckerMode::Off,
@@ -156,6 +191,12 @@ impl CheckerBundle {
                 "by_rule": by_rule,
             },
         });
+        if let Some(cross) = cross_model {
+            body["cross_model"] = json!({
+                "models": cross.models,
+                "rules": cross.rules,
+            });
+        }
         let digest = canonical_sha256(&body);
         let mut document = body;
         if let Some(object) = document.as_object_mut() {
@@ -368,6 +409,64 @@ mod tests {
         let off = CrossModelChecker::new(CheckerMode::Off);
         off.check(&observations).expect("off mode skips");
         assert!(off.violations().is_empty());
+    }
+
+    #[test]
+    fn cross_model_bundle_records_summary_and_stable_digest() {
+        let violations = vec![
+            Violation {
+                rule: "cross_model_invariant_metric",
+                addr: 0,
+                size: MemAccessSize::U32,
+                kind: MemAccessKind::Read,
+                initiator: 0,
+                detail: "invariant metric 'jobs' differs: functional=1 loose=2".to_string(),
+            },
+            violation("unmapped", 0x3000),
+        ];
+        let summary = CrossModelSummary {
+            models: vec!["functional".to_string(), "loose".to_string()],
+            rules: vec![
+                "cross_model_canonical_event",
+                "cross_model_invariant_metric",
+                "cross_model_tolerance",
+            ],
+        };
+        let first = CheckerBundle::from_violations_with_cross_model(
+            CheckerMode::Warn,
+            violations.clone(),
+            Some(summary.clone()),
+        );
+        let document = first.document();
+        assert_eq!(
+            document["cross_model"]["models"],
+            json!(["functional", "loose"])
+        );
+        assert_eq!(
+            document["cross_model"]["rules"].as_array().unwrap().len(),
+            3
+        );
+        assert!(document["cross_model"]["rules"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cross_model_canonical_event")));
+        assert!(document["digest"].is_string());
+        // The digest covers the cross_model section: removing it changes the
+        // digest, and identical inputs produce identical digests.
+        let second = CheckerBundle::from_violations_with_cross_model(
+            CheckerMode::Warn,
+            violations.clone(),
+            Some(summary.clone()),
+        );
+        assert_eq!(second.document()["digest"], document["digest"]);
+        let without = CheckerBundle::from_violations(CheckerMode::Warn, violations.clone());
+        assert_ne!(without.document()["digest"], document["digest"]);
+        // The cross-model rules show up in the rule summary.
+        assert!(first
+            .summary()
+            .by_rule
+            .iter()
+            .any(|(rule, count)| rule == "cross_model_invariant_metric" && *count == 1));
     }
 
     #[test]

@@ -152,6 +152,7 @@ pub(crate) struct BootPlatformHooks {
 pub(crate) struct RunPreparation {
     pub(crate) document: ManifestDocument,
     pub(crate) manifest_dir: PathBuf,
+    pub(crate) canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     pub(crate) expanded: Option<Arc<ExpandedManifest>>,
     pub(crate) boot: Option<Arc<PreparedBoot>>,
     buffers: Arc<Mutex<OutputBuffers>>,
@@ -168,6 +169,7 @@ impl RunPreparation {
         interactive: bool,
         session_mode: bool,
         max_reboots: u64,
+        canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     ) -> Result<Self, crate::cli::CliError> {
         let document = document.clone();
         let mut buffers = OutputBuffers {
@@ -222,6 +224,7 @@ impl RunPreparation {
             Ok(Self {
                 document,
                 manifest_dir: manifest_dir.to_path_buf(),
+                canonical,
                 expanded: Some(expanded),
                 boot: Some(Arc::new(prep)),
                 buffers,
@@ -231,6 +234,7 @@ impl RunPreparation {
             Ok(Self {
                 document,
                 manifest_dir: manifest_dir.to_path_buf(),
+                canonical,
                 expanded: None,
                 boot: None,
                 buffers: Arc::new(Mutex::new(buffers)),
@@ -266,6 +270,7 @@ impl RunPreparation {
             checker_mode,
             timeline.clone(),
             component_catalog,
+            self.canonical.clone(),
         )?;
         if let Some(prep) = &self.boot {
             let shared = self.shared.as_ref().expect("boot shared state");

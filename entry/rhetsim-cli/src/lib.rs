@@ -5,6 +5,7 @@ mod boot;
 mod cli;
 mod completion;
 mod composition;
+pub(crate) mod cross_model;
 mod dev_monitor;
 mod frontend;
 mod inspect;
@@ -372,6 +373,8 @@ pub(crate) struct RunContext {
     pub auto_monitor: bool,
     /// Optional scenario metadata and default run options.
     pub scenario: Option<rhetsim_control::ScenarioMeta>,
+    /// Cross-model pass state (internal to `--cross-model` runs).
+    pub cross_model: Option<crate::cross_model::CrossModelPass>,
 }
 
 impl RunContext {
@@ -389,6 +392,7 @@ impl RunContext {
             auto_batch,
             auto_monitor,
             scenario,
+            cross_model: None,
         }
     }
 }
@@ -550,6 +554,10 @@ fn run_document_inner(
         boot_interactive,
         session_mode,
         max_reboots,
+        context
+            .cross_model
+            .as_ref()
+            .map(|pass| Arc::clone(&pass.recorder)),
     )?;
     let document = &preparation.document;
     let manifest_dir = preparation.manifest_dir.as_path();
@@ -623,6 +631,10 @@ fn run_document_inner(
     match result {
         Ok(report) => {
             report_context.executed = report.executed;
+            if let Some(pass) = &context.cross_model {
+                let catalog = crate::catalog().map_err(cli::CliError::runtime)?;
+                crate::cross_model::record_pass(pass, &report.built, &catalog);
+            }
             let finish_result = preparation.finish(timeline_output.as_ref());
             if report.executed {
                 if let Some(output) = &timeline_output {

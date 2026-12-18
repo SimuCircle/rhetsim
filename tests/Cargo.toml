@@ -107,6 +107,10 @@ name = "cli-run"
 path = "cli/run.rs"
 
 [[test]]
+name = "cli-cross_model"
+path = "cli/cross_model.rs"
+
+[[test]]
 name = "cli-test"
 path = "cli/test.rs"
 

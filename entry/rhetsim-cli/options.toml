@@ -612,6 +612,13 @@ binary = "both"
 help_section = "fidelity"
 help = "Access checker: off|warn|fail"
 
+[[option]]
+name = "--cross-model"
+audience = "user"
+binary = "both"
+help_section = "fidelity"
+help = "Run each multi-fidelity component once per fidelity level and compare the cross-model observations (requires --checker warn|fail)"
+
 
 [[help_section]]
 id = "platform"

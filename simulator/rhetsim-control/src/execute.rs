@@ -6,6 +6,7 @@
 //! [`SessionRuntime`] used by incremental session execution.
 
 use crate::checker::CheckerBundle;
+use crate::cross_model::{CanonicalEventRecorder, FanoutTraceSink};
 use crate::metrics::{collect_metrics, collect_unit_models, MetricsBundle, UnitModelInfo};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
 use rhetsim_core::bus::irq_bus::IrqRouter;
@@ -21,6 +22,7 @@ use rhetsim_hotplug::{
     HotplugController, HotplugSnapshot, SlotChildFactory, SlotCompletion, SlotRealizeEnv,
     SlotRequest, SlotSubmit, SlotTemplateSpec,
 };
+use rhetsim_kit::TraceSink;
 use rhetsim_kit::{
     Clock, ComponentBuildCtx, ComponentCatalog, ComponentFactory, DomainPath, ExecutionScopeKind,
     ExecutionScopeState, ScopeId,
@@ -199,7 +201,7 @@ struct TimelineTraceSink {
     timeline: TimelineHandle,
 }
 
-impl rhetsim_kit::TraceSink for TimelineTraceSink {
+impl TraceSink for TimelineTraceSink {
     fn emit(&self, event: rhetsim_kit::TraceEvent) {
         let kind = match event.category.as_str() {
             "mmio" => "mmio.event",
@@ -230,14 +232,23 @@ pub fn build_platform(
     checker_mode: CheckerMode,
     timeline: Option<TimelineHandle>,
     catalog: ComponentCatalog,
+    canonical: Option<Arc<CanonicalEventRecorder>>,
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
     let timeline_for_scopes = timeline.clone();
     let mut realizer = Realizer::with_catalog(Arc::clone(&catalog)).with_clock(Clock::manual());
+    let mut trace_sinks: Vec<Arc<dyn TraceSink>> = Vec::new();
+    if let Some(recorder) = &canonical {
+        trace_sinks.push(Arc::clone(recorder) as Arc<dyn TraceSink>);
+    }
+    if let Some(timeline) = timeline.clone() {
+        trace_sinks.push(Arc::new(TimelineTraceSink { timeline }) as Arc<dyn TraceSink>);
+    }
+    if !trace_sinks.is_empty() {
+        realizer = realizer.with_trace_sink(Arc::new(FanoutTraceSink::new(trace_sinks)));
+    }
     if let Some(timeline) = timeline {
-        realizer = realizer
-            .with_timeline(timeline.clone())
-            .with_trace_sink(Arc::new(TimelineTraceSink { timeline }));
+        realizer = realizer.with_timeline(timeline);
     }
 
     let mut platform = match document {

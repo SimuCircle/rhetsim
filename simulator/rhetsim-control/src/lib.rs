@@ -3,6 +3,7 @@
 
 pub mod checker;
 pub mod command;
+mod cross_model;
 pub mod evidence;
 pub mod execute;
 mod free_running;
@@ -19,8 +20,15 @@ pub mod scenario;
 pub mod session;
 mod slot_commands;
 
-pub use checker::{cross_model_violations, CheckerBundle, CrossModelChecker};
+pub use checker::{
+    cross_model_summary, cross_model_violations, CheckerBundle, CrossModelChecker,
+    CrossModelSummary,
+};
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
+pub use cross_model::{
+    built_mem_violations, built_metrics_bundle, collect_cross_model_observation,
+    write_cross_model_evidence, CanonicalEventRecorder, FanoutTraceSink,
+};
 pub use evidence::{
     canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,
     EVIDENCE_SCHEMA_VERSION,
