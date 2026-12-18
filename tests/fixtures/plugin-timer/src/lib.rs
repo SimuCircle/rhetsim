@@ -330,7 +330,7 @@ unsafe extern "C" fn plugin_create(
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            let config = parse_config(text)?;
+            let config = parse_config(&text)?;
             let unit = Box::new(PluginTimerUnit {
                 model: TimerModel::new(config.period_ns),
                 host,
@@ -357,7 +357,7 @@ unsafe extern "C" fn plugin_validate_config(config_json: RhStr, err: *mut RhErro
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_config(text).map(|_| ())
+            parse_config(&text).map(|_| ())
         })
     }
 }
@@ -475,7 +475,7 @@ unsafe extern "C" fn dma_create(
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_empty_config(text)?;
+            parse_empty_config(&text)?;
             let unit = Box::new(DmaUnit {
                 host,
                 src: 0,
@@ -504,7 +504,7 @@ unsafe extern "C" fn dma_validate_config(config_json: RhStr, err: *mut RhErrorV1
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_empty_config(text)
+            parse_empty_config(&text)
         })
     }
 }

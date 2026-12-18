@@ -3,6 +3,9 @@
  *
  * All entry points are `extern "C"` and must not unwind. Strings are
  * borrowed (pointer, length) UTF-8 views; a null pointer with length 0 is
+ * empty. Host-side Rust conversions (`RhStr::to_str`/`to_string_lossy`)
+ * copy into owned values, so no reference outlives the host call; the
+ * plugin must keep the pointed-to bytes valid until the call returns.
  * an empty string. Host-owned error buffers are written in place.
  */
 #ifndef RHETSIM_PLUGIN_H

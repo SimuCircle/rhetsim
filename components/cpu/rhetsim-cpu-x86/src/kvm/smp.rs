@@ -317,6 +317,9 @@ impl KvmCpu {
                 if tid != 0 {
                     // SAFETY: `tid` is the live pthread_t of a vCPU thread.
                     // SIGUSR1 makes a blocked KVM_RUN return EINTR.
+                    // SAFETY: `tid` is the vCPU worker thread id
+                    // recorded at spawn; pthread_kill has no further
+                    // preconditions.
                     unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
                 }
             }

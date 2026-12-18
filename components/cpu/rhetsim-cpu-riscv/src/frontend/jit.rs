@@ -69,6 +69,12 @@ const _: () = {
 
 pub type JitBlockFn = unsafe extern "C" fn(*mut JitCpuState, *mut u8);
 
+// The extern "C" helper shims below are called only from JIT-generated
+// code; the pointers they receive are the state/context values the host
+// handed to the compiled block in `execute` (never foreign memory).
+// SAFETY invariant: every deref casts back a pointer the host produced
+// from live `JitCpuState`/`HelperContext` references.
+
 extern "C" fn helper_load(mem_ctx: *mut u8, addr: u64, size: u64) -> u64 {
     let ctx = unsafe { &mut *(mem_ctx as *mut HelperContext) };
     ctx.fault = 0;
@@ -1163,8 +1169,13 @@ impl TcgFrontend for RiscvFrontend {
     }
 
     fn execute(&self, block: &CompiledBlock, state: &mut JitCpuState, context: &mut HelperContext) {
+        // SAFETY: `block.code` is executable machine code produced by the
+        // host backend for this exact JitBlockFn ABI; the transmute only
+        // reinterprets the pointer as a function pointer.
         let code: JitBlockFn = unsafe { std::mem::transmute::<*const u8, JitBlockFn>(block.code) };
         state.insn_count = 0;
+        // SAFETY: `state`/`context` are the live references the backend
+        // layout contract requires (offsets asserted at compile time).
         unsafe {
             code(state, context as *mut HelperContext as *mut u8);
         }
@@ -1177,7 +1188,12 @@ pub struct JitEngine {
     engine: TcgEngine<RiscvFrontend, NativeHostBackend>,
 }
 
+// SAFETY: the engine's native backend and caches are internally
+// synchronized; concurrent `execute` calls share state through the
+// caller-provided per-hart references.
 unsafe impl Send for JitEngine {}
+// SAFETY: shared engine state is immutable after construction or guarded
+// internally (the compile cache), never the per-hart execution state.
 unsafe impl Sync for JitEngine {}
 
 impl Default for JitEngine {

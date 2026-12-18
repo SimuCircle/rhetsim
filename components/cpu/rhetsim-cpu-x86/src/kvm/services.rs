@@ -45,6 +45,8 @@ impl RxKicker for RxKickerState {
                 if tid != 0 {
                     // SAFETY: tid was registered by a live vCPU thread. The
                     // SIGUSR1 handler is a no-op; KVM_RUN returns EINTR.
+                    // SAFETY: `tid` is the thread id recorded at register
+                    // time; pthread_kill has no further preconditions.
                     unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
                 }
             }
@@ -107,6 +109,8 @@ impl DeadlineChecker {
             // SAFETY: target_tid is the caller thread's live pthread_t; the
             // installed SIGUSR1 handler is a no-op and makes a blocked
             // KVM_RUN return EINTR.
+            // SAFETY: `target_tid` is a registered worker thread id;
+            // pthread_kill has no further preconditions.
             unsafe { libc::pthread_kill(target_tid, libc::SIGUSR1) };
         });
         Self {

@@ -98,6 +98,7 @@ impl PluginLibrary {
                 path: display.clone(),
                 message: format!("path contains NUL: {error}"),
             })?;
+        // SAFETY: `c_path` is a NUL-terminated C string valid for the call.
         let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if handle.is_null() {
             let message = unsafe { dlerror_string() };
@@ -148,6 +149,8 @@ impl PluginLibrary {
 
 #[cfg(unix)]
 unsafe fn dlerror_string() -> String {
+    // SAFETY: `dlerror` returns a NUL-terminated static loader-owned string,
+    // valid until the next loader call; it is copied immediately.
     let pointer = libc::dlerror();
     if pointer.is_null() {
         return "unknown dynamic loader error".to_string();
@@ -238,6 +241,9 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
             symbol: RH_PLUGIN_ENTRY_SYMBOL,
         });
     };
+    // SAFETY: `symbol` came from `dlsym`; the plugin declares its entry
+    // signature in the ABI contract, and `RhPluginEntryV1` is a plain fn
+    // pointer with the same representation as `*mut c_void`.
     let entry: RhPluginEntryV1 = unsafe { std::mem::transmute_copy(&symbol) };
     let host_api = RhHostApiV1 {
         struct_size: size_of::<RhHostApiV1>() as u32,
@@ -247,6 +253,8 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     };
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
+    // SAFETY: `entry` is the plugin's declared entry function and `host_api`
+    // is a static v1 host table; `error` is an owned out-buffer.
     let plugin_ptr = unsafe { entry(&host_api, &mut error) };
     if plugin_ptr.is_null() {
         let code = if error.code == 0 {
@@ -267,6 +275,9 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
             }
         });
     }
+    // SAFETY: a non-null `plugin_ptr` points to a plugin-owned RhPluginV1
+    // that the plugin keeps alive for the lifetime of the host process
+    // (ABI v1 lifetime contract, CK-PL1).
     let plugin = unsafe { &*plugin_ptr };
     validate_headers(
         path,
@@ -285,9 +296,12 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     }
     validate_str_view(plugin.name, "plugin name", &display)?;
     validate_str_view(plugin.version, "plugin version", &display)?;
+    // SAFETY: `plugin.name` points into the plugin-owned table, valid for
+    // the host-process lifetime (CK-PL1); `to_str` copies immediately.
     let name = unsafe { plugin.name.to_str() }
         .map_err(|error| invalid(&display, format!("plugin name is not UTF-8: {error}")))?
         .to_string();
+    // SAFETY: same lifetime contract as `plugin.name`.
     let version = unsafe { plugin.version.to_str() }
         .map_err(|error| invalid(&display, format!("plugin version is not UTF-8: {error}")))?
         .to_string();
@@ -307,6 +321,9 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
             ),
         ));
     }
+    // SAFETY: `plugin.classes` points to `class_count` readable RhClassV1
+    // entries owned by the plugin for the host-process lifetime; the count
+    // is clamped below against the ABI limit.
     let class_slice = unsafe { std::slice::from_raw_parts(plugin.classes, class_count) };
     let mut classes = Vec::with_capacity(class_count);
     let mut seen = BTreeSet::new();
@@ -388,12 +405,16 @@ fn validate_headers(
 }
 
 fn take_error(error: &RhErrorV1, fallback: &str) -> String {
+    // SAFETY: `error` is the owned error out-buffer filled by the failed
+    // plugin call immediately before this read.
     unsafe { error.message() }
         .filter(|message| !message.trim().is_empty())
         .unwrap_or_else(|| fallback.to_string())
 }
 
 unsafe extern "C" fn host_log(level: u32, message: RhStr) {
+    // SAFETY: the plugin passes a borrowed string view valid for the
+    // callback duration; the copy owns the result.
     let text = unsafe { message.to_string_lossy() };
     match level {
         RH_LOG_ERROR => tracing::error!(target: "rhetsim.plugin", "{text}"),
@@ -546,6 +567,8 @@ fn parse_irq_ports(caps: UnitCaps, raw: RhStr, display: &str) -> Result<Vec<Stri
         return Ok(Vec::new());
     }
     validate_str_view(raw, "irq_ports", display)?;
+    // SAFETY: `raw` came from the converted class table and is valid for
+    // the duration of the conversion call; `to_str` copies immediately.
     let text = unsafe { raw.to_str() }
         .map_err(|error| invalid(display, format!("irq_ports is not UTF-8: {error}")))?;
     let ports: Vec<String> = if text.trim().is_empty() {
@@ -584,9 +607,12 @@ fn convert_class(
     validate_str_view(desc.kind, "class kind", display)?;
     validate_str_view(desc.version, "class version", display)?;
     validate_str_view(desc.config_schema, "class config_schema", display)?;
+    // SAFETY: `desc.kind` points into the plugin-owned class entry, valid
+    // for the host-process lifetime (CK-PL1).
     let kind = unsafe { desc.kind.to_str() }
         .map_err(|error| invalid(display, format!("kind is not UTF-8: {error}")))?
         .to_string();
+    // SAFETY: same lifetime contract as `desc.kind`.
     let version = unsafe { desc.version.to_str() }
         .map_err(|error| invalid(display, format!("version is not UTF-8: {error}")))?
         .to_string();
@@ -615,6 +641,8 @@ fn convert_class(
     if desc.ops.is_null() {
         return Err(invalid(display, "class ops vtable is null"));
     }
+    // SAFETY: `desc.ops` points to the plugin-owned v1 ops table, valid for
+    // the host-process lifetime (CK-PL1); it is read-only here.
     let ops_ptr = unsafe { &*desc.ops };
     validate_headers(
         Path::new(&kind),
@@ -641,6 +669,8 @@ fn convert_class(
     let schema = if desc.config_schema.is_empty() {
         None
     } else {
+        // SAFETY: `desc.config_schema` points into the plugin-owned class
+        // entry, valid for the host-process lifetime (CK-PL1).
         let text = unsafe { desc.config_schema.to_str() }
             .map_err(|error| invalid(display, format!("config_schema is not UTF-8: {error}")))?
             .to_string();
@@ -699,6 +729,9 @@ fn validate_external_config(
         .map_err(|error| format!("serialize config for validation: {error}"))?;
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
+    // SAFETY: `validate` is the plugin's declared class validator and both
+    // arguments are valid for the call (`json` is host-owned, `error` is an
+    // owned out-buffer).
     let status = unsafe { validate(RhStr::from_str(&json), &mut error) };
     let code = if error.code != 0 { error.code } else { status };
     if code == RH_OK {
@@ -756,6 +789,13 @@ impl HostEnv {
     }
 }
 
+/// Recover the [`HostEnv`] handed to a plugin callback.
+///
+/// # Safety
+///
+/// `userdata` must be the opaque pointer the host passed to the plugin's
+/// `create` call and must still be alive (the host owns it for the plugin
+/// lifetime).
 unsafe fn env_from_raw<'a>(userdata: *mut c_void) -> Option<&'a HostEnv> {
     if userdata.is_null() {
         None

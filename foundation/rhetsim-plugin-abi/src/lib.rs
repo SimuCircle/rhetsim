@@ -184,18 +184,23 @@ impl RhStr {
         self.len == 0 || self.data.is_null()
     }
 
-    /// Decode as UTF-8.
+    /// Decode as UTF-8, returning an owned copy.
+    ///
+    /// The returned `String` owns its data, so no reference escapes the
+    /// call: a plugin-owned buffer can never outlive its owner through this
+    /// API. Use [`RhStr::to_string_lossy`] to tolerate invalid UTF-8.
     ///
     /// # Safety
     ///
     /// `data` must point to `len` readable bytes valid for the duration of
-    /// the call.
-    pub unsafe fn to_str(self) -> Result<&'static str, std::str::Utf8Error> {
+    /// the call. The ABI trust boundary must validate plugin-provided
+    /// pointers before construction.
+    pub unsafe fn to_str(self) -> Result<String, std::str::Utf8Error> {
         if self.len == 0 || self.data.is_null() {
-            return Ok("");
+            return Ok(String::new());
         }
         let bytes = std::slice::from_raw_parts(self.data as *const u8, self.len);
-        std::str::from_utf8(bytes)
+        std::str::from_utf8(bytes).map(str::to_owned)
     }
 
     /// Copy into an owned string (lossy on invalid UTF-8).

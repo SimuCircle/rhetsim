@@ -237,7 +237,11 @@ pub struct RiscvCpu {
     cur_raw: u32,
 }
 
+// SAFETY: RiscvCpu's JIT/kernel handles synchronize internally; the CPU is
+// driven by exactly one hart thread at a time (Scheduler contract).
 unsafe impl Send for RiscvCpu {}
+// SAFETY: shared CPU state is either immutable after realize or internally
+// synchronized (backend locks); see the Send justification.
 unsafe impl Sync for RiscvCpu {}
 
 impl RiscvCpu {
@@ -971,12 +975,17 @@ impl RiscvCpu {
     }
 
     fn jit_load(cpu_ptr: *mut u8, va: u64, size: usize, fault_out: *mut u64) -> u64 {
+        // SAFETY: `cpu_ptr` is the pointer the host passed into the JIT
+        // helper context (`&mut RiscvCpu` in `execute`), alive for the block
+        // execution; `fault_out` is the host-owned fault slot.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_loads += 1;
         let pa = match cpu.translate(va, mmu::AccessType::Load, size as u64) {
             Ok(pa) => pa,
             Err(f) => {
                 cpu.jit_fault = Some((f.cause, f.tval));
+                // SAFETY: `fault_out` is the host-owned fault slot (see the
+                // jit_load/jit_store pointer contract).
                 unsafe {
                     *fault_out = 1;
                 }
@@ -988,12 +997,15 @@ impl RiscvCpu {
     }
 
     fn jit_store(cpu_ptr: *mut u8, va: u64, size: usize, val: u64, fault_out: *mut u64) -> u64 {
+        // SAFETY: same pointer contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_stores += 1;
         let pa = match cpu.translate(va, mmu::AccessType::Store, size as u64) {
             Ok(pa) => pa,
             Err(f) => {
                 cpu.jit_fault = Some((f.cause, f.tval));
+                // SAFETY: `fault_out` is the host-owned fault slot (see the
+                // jit_load/jit_store pointer contract).
                 unsafe {
                     *fault_out = 1;
                 }

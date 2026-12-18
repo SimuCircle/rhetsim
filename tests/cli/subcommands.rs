@@ -12,7 +12,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(support::cli_bin())
         .args(args)
         .output()
-        .expect("run rhetsim-cli")
+        .expect("run rhetsim")
 }
 
 fn stdout(output: &Output) -> String {
@@ -27,7 +27,7 @@ fn temp_dir(label: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "rhetsim-cli-subcommands-{label}-{}-{id}",
+        "rhetsim-subcommands-{label}-{}-{id}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -433,7 +433,7 @@ fn run_cli_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().expect("run rhetsim-cli")
+    command.output().expect("run rhetsim")
 }
 
 #[test]
@@ -443,11 +443,11 @@ fn completion_generates_deterministic_shell_scripts() {
     assert!(bash.stderr.is_empty(), "{}", stderr(&bash));
     let bash_text = stdout(&bash);
     assert!(
-        bash_text.starts_with("# bash completion for rhetsim-cli"),
+        bash_text.starts_with("# bash completion for rhetsim"),
         "{bash_text}"
     );
     for needle in [
-        "complete -o default -F _rhetsim_cli_completions rhetsim-cli",
+        "complete -o default -F _rhetsim_completions rhetsim",
         "run inspect validate evidence completion component conformance",
         "--error-json",
         "bash zsh fish",
@@ -480,8 +480,8 @@ fn completion_generates_deterministic_shell_scripts() {
     assert_eq!(zsh.status.code(), Some(0), "{}", stderr(&zsh));
     let zsh_text = stdout(&zsh);
     for needle in [
-        "#compdef rhetsim-cli",
-        "compdef _rhetsim_cli rhetsim-cli",
+        "#compdef rhetsim",
+        "compdef _rhetsim rhetsim",
         "completion)",
         "bash zsh fish",
         "--error-json",
@@ -496,8 +496,8 @@ fn completion_generates_deterministic_shell_scripts() {
     assert_eq!(fish.status.code(), Some(0), "{}", stderr(&fish));
     let fish_text = stdout(&fish);
     for needle in [
-        "# fish completion for rhetsim-cli",
-        "complete -c 'rhetsim-cli' -f",
+        "# fish completion for rhetsim",
+        "complete -c 'rhetsim' -f",
         "'__fish_use_subcommand'",
         "'completion' -d 'Generate shell completion'",
         "'--error-json'",
