@@ -12,7 +12,7 @@ const ARM64_IMAGE_HEADER_LEN: usize = 64;
 
 enum ImageFormat {
     Elf,
-    Arm64Image { text_offset: u64 },
+    Arm64Image { text_offset: u64, image_size: u64 },
     Flat,
 }
 
@@ -41,13 +41,18 @@ impl ArmCpu {
                     "AArch64 CPU: big-endian ARM64 Image is not supported".to_string(),
                 ));
             }
-            if image_size < ARM64_IMAGE_HEADER_LEN as u64 || image_size > data.len() as u64 {
+            if image_size < ARM64_IMAGE_HEADER_LEN as u64 {
                 return Err(OmniError::InvalidConfig(format!(
-                    "AArch64 CPU: ARM64 Image header image_size {image_size} does not fit the {} byte image",
-                    data.len()
+                    "AArch64 CPU: ARM64 Image header image_size {image_size} is smaller than the {ARM64_IMAGE_HEADER_LEN} byte header"
                 )));
             }
-            return Ok(ImageFormat::Arm64Image { text_offset });
+            // Linux arm64 Image sets image_size to the full memory image
+            // (including BSS) while the file itself only stores initialized
+            // data. The loader loads the file payload and zero-fills the tail.
+            return Ok(ImageFormat::Arm64Image {
+                text_offset,
+                image_size,
+            });
         }
         Ok(ImageFormat::Flat)
     }
@@ -56,7 +61,10 @@ impl ArmCpu {
     fn load_image_bytes(&mut self, data: &[u8], addr: u64, label: &str) -> OmniResult<u64> {
         match Self::classify_image(data)? {
             ImageFormat::Elf => self.load_elf_bytes(data, label),
-            ImageFormat::Arm64Image { text_offset } => {
+            ImageFormat::Arm64Image {
+                text_offset,
+                image_size,
+            } => {
                 let entry = addr.checked_add(text_offset).ok_or_else(|| {
                     OmniError::InvalidConfig(format!(
                         "AArch64 CPU '{}': {label} entry address overflows",
@@ -64,7 +72,29 @@ impl ArmCpu {
                     ))
                 })?;
                 let offset = self.mem_offset(entry, label)?;
-                self.load_binary_checked(data, offset, label)?;
+                let file_len = u64::try_from(data.len()).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "AArch64 CPU '{}': {label} image length overflows u64",
+                        self.id.as_str()
+                    ))
+                })?;
+                let loaded_len = file_len.min(image_size);
+                let loaded = usize::try_from(loaded_len).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "AArch64 CPU '{}': {label} image length does not fit host usize",
+                        self.id.as_str()
+                    ))
+                })?;
+                self.load_binary_checked(&data[..loaded], offset, label)?;
+                if image_size > loaded_len {
+                    let zero_offset = offset.checked_add(loaded_len).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "AArch64 CPU '{}': {label} zero-fill offset overflows",
+                            self.id.as_str()
+                        ))
+                    })?;
+                    self.fill_zero_checked(zero_offset, image_size - loaded_len)?;
+                }
                 Ok(entry)
             }
             ImageFormat::Flat => {

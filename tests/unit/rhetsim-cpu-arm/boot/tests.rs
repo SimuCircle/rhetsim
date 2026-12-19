@@ -157,13 +157,23 @@ fn arm64_image_honours_text_offset_and_validates_header() {
 
     let bad_size = {
         let mut image = arm64_image(0, &[0; 4], 0);
-        image[16..24].copy_from_slice(&4096u64.to_le_bytes());
+        image[16..24].copy_from_slice(&32u64.to_le_bytes());
         image
     };
     let error = cpu
         .load_aux_image(&bad_size, MEM_BASE)
-        .expect_err("oversized image_size rejected");
+        .expect_err("undersized image_size rejected");
     assert!(error.to_string().contains("image_size"), "{error}");
+
+    let mut zero_tail = arm64_image(0, &[1, 2, 3, 4], 0);
+    zero_tail[16..24].copy_from_slice(&0x2000u64.to_le_bytes());
+    let aux_base = MEM_BASE + 0x6000;
+    cpu.mem_write(aux_base + 0x1000, 8, u64::MAX);
+    let entry = cpu
+        .load_aux_image(&zero_tail, aux_base)
+        .expect("image_size larger than file zero-fills BSS");
+    assert_eq!(entry, aux_base);
+    assert_eq!(cpu.read_memory(aux_base + 0x1000, 8), 0);
 }
 
 #[test]

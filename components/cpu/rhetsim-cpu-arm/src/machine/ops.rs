@@ -6,8 +6,9 @@ use crate::isa::decode::{AtomicOp, BarrierKind};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessFault, AccessType, ArmMmu, TlbInvalidation};
 use crate::isa::sysreg::{
-    SysRegFile, SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1, SYSREG_ICC_IGRPEN1,
-    SYSREG_ICC_PMR,
+    SysRegFile, SYSREG_ICC_AP1R0_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_CTLR_EL1, SYSREG_ICC_DIR_EL1,
+    SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1, SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_ICC_RPR_EL1,
+    SYSREG_ICC_SGI1R_EL1, SYSREG_ICC_SRE_EL1,
 };
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::mem::MemAccessSize;
@@ -168,6 +169,9 @@ impl MemoryOps for MachineOps<'_> {
             SYSREG_ICC_PMR => u64::from(controller.priority_mask(self.hart_id)),
             SYSREG_ICC_BPR1 => u64::from(controller.binary_point(self.hart_id)),
             SYSREG_ICC_IGRPEN1 => u64::from(controller.group_enabled(self.hart_id)),
+            SYSREG_ICC_SRE_EL1 => 1,
+            SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1 | SYSREG_ICC_DIR_EL1
+            | SYSREG_ICC_RPR_EL1 | SYSREG_ICC_SGI1R_EL1 => 0,
             _ => 0,
         })
     }
@@ -184,6 +188,9 @@ impl MemoryOps for MachineOps<'_> {
             SYSREG_ICC_EOIR1 => controller.end_of_interrupt(self.hart_id, value as u32),
             SYSREG_ICC_BPR1 => controller.set_binary_point(self.hart_id, value as u8),
             SYSREG_ICC_IGRPEN1 => controller.set_group_enabled(self.hart_id, value & 1 != 0),
+            SYSREG_ICC_DIR_EL1 => controller.end_of_interrupt(self.hart_id, value as u32),
+            SYSREG_ICC_SRE_EL1 | SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1
+            | SYSREG_ICC_SGI1R_EL1 => {}
             _ => {}
         }
         true

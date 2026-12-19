@@ -197,8 +197,10 @@ impl Gicd {
             }
             0x0004 => {
                 let it_lines = (self.num_intids().div_ceil(32) - 1) as u64;
-                it_lines & 0x1F
+                // 32 + num_spis INTIDs need 7 identifier bits for 64 SPIs.
+                (it_lines & 0x1F) | (6u64 << 19)
             }
+            0xFFE8 => 0x30, // GICD_PIDR2: GICv3 architecture
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
                 let v = self.enable.read_or_recover();
@@ -269,9 +271,9 @@ impl Gicd {
                 }
             }
             o if (0x6000..0x8000).contains(&o) => {
-                let spi_idx = ((o - 0x6000) / 8) as usize;
-                if spi_idx < self.num_spis {
-                    self.target_cpu.write_or_recover()[spi_idx] = (val & 0xFF) as u8;
+                let intid = ((o - 0x6000) / 8) as usize;
+                if intid >= 32 && intid < self.num_intids() {
+                    self.target_cpu.write_or_recover()[intid - 32] = (val & 0xFF) as u8;
                 }
             }
             _ => {}

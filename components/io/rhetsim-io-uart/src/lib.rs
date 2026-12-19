@@ -527,6 +527,10 @@ pub struct UartConfig {
     /// Register stride shift: 0 for byte-spaced 16550, 2 for reg-shift=2.
     #[serde(default)]
     pub reg_shift: u32,
+    /// Number of cells in the DTB `interrupts` property (1 for simple
+    /// controllers, 3 for GIC-style specifiers).
+    #[serde(default)]
+    pub irq_cells: Option<u32>,
 }
 
 fn validate_uart_config(config: &UartConfig) -> Result<(), String> {
@@ -535,6 +539,11 @@ fn validate_uart_config(config: &UartConfig) -> Result<(), String> {
             "reg_shift {} is invalid; expected a shift below 8",
             config.reg_shift
         ));
+    }
+    if let Some(cells) = config.irq_cells {
+        if !matches!(cells, 1 | 3) {
+            return Err(format!("irq_cells {cells} is invalid; expected 1 or 3"));
+        }
     }
     Ok(())
 }

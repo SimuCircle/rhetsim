@@ -23,6 +23,7 @@ struct UartDescriber {
     reg_shift: u32,
     irq: u32,
     irq_parent: Option<String>,
+    irq_cells: u32,
 }
 
 pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
@@ -53,6 +54,12 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
         reg_shift,
         irq: unit.irq.unwrap_or(DEFAULT_IRQ),
         irq_parent: unit.irq_parent.clone(),
+        irq_cells: unit
+            .config
+            .get("irq_cells")
+            .and_then(|value| value.as_u64())
+            .map(|value| value as u32)
+            .unwrap_or(1),
     }))
 }
 
@@ -87,7 +94,20 @@ impl SystemDescriber for UartDescriber {
                 PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(parent.clone()))]),
             )?;
         }
-        out.set_property(&path, "interrupts", PropValue::cells(&[self.irq]))?;
+        if self.irq_cells == 3 {
+            // GIC-style interrupt specifier derived from the controller INTID:
+            // SPI (0) / PPI (1) / SGI (2), local number, level-high (4).
+            let (kind, number) = if self.irq >= 32 {
+                (0, self.irq - 32)
+            } else if self.irq >= 16 {
+                (1, self.irq - 16)
+            } else {
+                (2, self.irq)
+            };
+            out.set_property(&path, "interrupts", PropValue::cells(&[kind, number, 4]))?;
+        } else {
+            out.set_property(&path, "interrupts", PropValue::cells(&[self.irq]))?;
+        }
         out.set_property(&path, "reg-shift", PropValue::cells(&[self.reg_shift]))?;
         let reg_width = if self.reg_shift > 0 { 4 } else { 1 };
         out.set_property(&path, "reg-io-width", PropValue::cells(&[reg_width]))?;

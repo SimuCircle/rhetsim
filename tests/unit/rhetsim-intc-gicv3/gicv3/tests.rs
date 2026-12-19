@@ -144,3 +144,50 @@ fn gicv3_exposes_shared_timer_source_and_resets_clock() {
     gic.reset().expect("reset GIC");
     assert_eq!(timer.time_ticks(), 0);
 }
+
+#[test]
+fn mem_mapped_gicv3_linux_discovery_and_byte_lanes() {
+    let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
+    // GICD_TYPER: IT_LINES low field plus 7-bit IDbits field.
+    let typer = gic.read(0x0004, MemAccessSize::U32).unwrap();
+    assert_eq!(typer & 0x1F, 2, "96 INTIDs -> 2 IT_LINES words");
+    assert_eq!((typer >> 19) & 0x1F, 6, "7 identifier bits");
+    assert_eq!(gic.read(0xFFE8, MemAccessSize::U8).unwrap(), 0x30);
+
+    // GICR RD_base TYPER, WAKER and PIDR2.
+    let r0 = GICD_SIZE;
+    assert_eq!(
+        gic.read(r0 + 0x0008, MemAccessSize::U64).unwrap(),
+        1 << 4,
+        "single redistributor is last"
+    );
+    gic.write(r0 + 0x0014, MemAccessSize::U32, 0).unwrap();
+    assert_eq!(gic.read(r0 + 0x0014, MemAccessSize::U32).unwrap(), 0);
+    assert_eq!(gic.read(r0 + 0xFFE8, MemAccessSize::U8).unwrap(), 0x30);
+
+    // Byte-lane priority writes update every byte in the 32-bit lane.
+    let sgi_base = GICD_SIZE + 0x10000;
+    gic.write(sgi_base + 0x0400, MemAccessSize::U32, 0xA0B0_C0D0)
+        .unwrap();
+    assert_eq!(gic.gicrs[0].priority(0), 0xD0);
+    assert_eq!(gic.gicrs[0].priority(1), 0xC0);
+    assert_eq!(gic.gicrs[0].priority(2), 0xB0);
+    assert_eq!(gic.gicrs[0].priority(3), 0xA0);
+    assert_eq!(
+        gic.read(sgi_base + 0x0400, MemAccessSize::U32).unwrap(),
+        0xA0B0_C0D0
+    );
+
+    // GICR_IGROUPR0, enable, active and IROUTER routing.
+    gic.write(sgi_base + 0x0080, MemAccessSize::U32, 0xFFFF_FFFF)
+        .unwrap();
+    assert_eq!(
+        gic.read(sgi_base + 0x0080, MemAccessSize::U32).unwrap(),
+        0xFFFF_FFFF
+    );
+    gic.write(sgi_base + 0x0100, MemAccessSize::U32, 1 << 5)
+        .unwrap();
+    assert!(gic.gicrs[0].is_enabled(5));
+    gic.write(0x6000 + 32 * 8, MemAccessSize::U64, 1).unwrap();
+    assert_eq!(gic.gicd.read().unwrap().spi_target(32), 1);
+}

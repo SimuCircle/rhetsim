@@ -460,3 +460,41 @@ fn decode_fp_simd_lse_and_cache_extensions() {
         );
     }
 }
+
+#[test]
+fn decode_adrp_negative_page_offset() {
+    // ADRP X1, #-4096 (imm21 all ones: immlo=3, immhi=0x7ffff)
+    assert_eq!(
+        decode(0xF0FF_FFE1),
+        Instruction::Adrp {
+            rd: 1,
+            offset: -4096,
+        }
+    );
+}
+
+#[test]
+fn decode_extr_and_tbz_forms() {
+    // EXTR X5, X1, X2, #16
+    assert_eq!(
+        decode(0x93C2_4025),
+        Instruction::Extr {
+            sf: true,
+            rd: 5,
+            rn: 1,
+            rm: 2,
+            imm6: 16,
+        }
+    );
+    // TBZ W16, #2, +8
+    assert_eq!(
+        decode(0x3610_0050),
+        Instruction::TestBranch {
+            is_64: false,
+            nz: false,
+            bit: 2,
+            rt: 16,
+            offset: 8,
+        }
+    );
+}

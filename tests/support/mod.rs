@@ -160,6 +160,19 @@ pub fn skip(label: &str, reason: &str) {
     }
 }
 
+/// Record a missing ARM64 asset skip, or fail the test when assets are
+/// mandatory (`RHETSIM_REQUIRE_ARM64=1`).
+#[allow(dead_code)]
+pub fn skip_missing_arm64_asset(test: &str, reason: &str) {
+    let required = std::env::var("RHETSIM_REQUIRE_ARM64")
+        .map(|value| value != "0" && !value.is_empty())
+        .unwrap_or(false);
+    if required {
+        panic!("{test}: {reason} (RHETSIM_REQUIRE_ARM64 is set)");
+    }
+    skip(test, reason);
+}
+
 /// Whether the KVM-backed test should run.
 ///
 /// When `/dev/kvm` is unavailable the test skips on ordinary hosts. On a KVM

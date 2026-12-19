@@ -95,6 +95,10 @@ name = "cli-arm_boot"
 path = "cli/arm_boot.rs"
 
 [[test]]
+name = "cli-arm_linux_boot"
+path = "cli/arm_linux_boot.rs"
+
+[[test]]
 name = "cli-x86_kvm"
 path = "cli/x86_kvm.rs"
 

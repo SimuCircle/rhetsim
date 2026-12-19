@@ -466,3 +466,76 @@ fn ldxr_decode_roundtrip() {
         }
     );
 }
+
+#[test]
+fn bitfield_extract_carry_conditional_and_signed_loads() {
+    let insns = [
+        0xD28A_CF01, // MOVZ X1, #0x5678
+        0xF2A2_4681, // MOVK X1, #0x1234, LSL #16 -> 0x12345678
+        0xD280_1562, // MOVZ X2, #0xab
+        0xD344_2C23, // UBFX X3, X1, #4, #8
+        0x937C_1C44, // SBFIZ X4, X2, #4, #8
+        0xB378_0C41, // BFI X1, X2, #8, #4 -> 0x12345b78
+        0x93C2_4025, // EXTR X5, X1, X2, #16
+        0x93C1_2026, // ROR X6, X1, #8
+        0xEB08_011F, // CMP X8, X8 -> C=1
+        0x9A02_0029, // ADC X9, X1, X2
+        0xEB01_005F, // CMP X2, X1 -> C=0, N=1
+        0xDA02_002A, // SBC X10, X1, X2
+        0x9A82_402B, // CSEL X11, X1, X2, MI
+        0x9A82_542C, // CSINC X12, X1, X2, PL
+        0xDA82_402D, // CSINV X13, X1, X2, MI
+        0xDA82_542E, // CSNEG X14, X1, X2, PL
+        0xFA45_0823, // CCMP X1, #5, #3, EQ (false)
+        0xD53B_420F, // MRS X15, NZCV
+        0xD280_0030, // MOVZ X16, #1 (bit 2 clear)
+        0x3610_0050, // TBZ W16, #2, +8
+        0xD281_75B1, // skipped MOVZ X17, #0xbad
+        0xD28C_01B2, // MOVZ X18, #0x600d
+        0x3708_0070, // TBNZ W16, #1, +12 (not taken)
+        0xD282_4693, // MOVZ X19, #0x1234
+        0x1400_0002, // B +8
+        0xD281_75B3, // skipped MOVZ X19, #0xbad
+        0xD284_0014, // MOVZ X20, #0x2000
+        0xD280_1015, // MOVZ X21, #0x80
+        0x3900_0295, // STRB W21, [X20]
+        0xD29F_EFF5, // MOVZ X21, #0xff7f
+        0x7900_0695, // STRH W21, [X20, #2]
+        0xD290_0015, // MOVZ X21, #0x8000
+        0xF2BF_FFF5, // MOVK X21, #0xffff, LSL #16
+        0xB900_0695, // STR W21, [X20, #4]
+        0x3980_0296, // LDRSB X22, [X20]
+        0x7980_0697, // LDRSH X23, [X20, #2]
+        0xB980_0698, // LDRSW X24, [X20, #4]
+        0x39C0_0299, // LDRSB W25, [X20]
+        0xD280_003A, // MOVZ X26, #1
+        0x78BA_7A9B, // LDRSH X27, [X20, X26, LSL #1]
+        0xD280_0B5C, // MOVZ X28, #0x5a
+        0xB800_8A9C, // STTR W28, [X20, #8]
+        0xB840_8A80, // LDTR W0, [X20, #8]
+        svc(0),
+    ];
+    let mut cpu = cpu_with(&insns, false);
+    cpu.exec(1000).unwrap();
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.reg(3), 0x67, "UBFX");
+    assert_eq!(cpu.reg(4), 0xFFFF_FFFF_FFFF_FAB0, "SBFIZ");
+    assert_eq!(cpu.reg(5), 0x5B78_0000_0000_0000, "EXTR");
+    assert_eq!(cpu.reg(6), 0x7800_0000_0012_345B, "ROR alias");
+    assert_eq!(cpu.reg(9), 0x1234_5C24, "ADC with carry-in 1");
+    assert_eq!(cpu.reg(10), 0x1234_5ACC, "SBC with borrow");
+    assert_eq!(cpu.reg(11), 0x1234_5B78, "CSEL MI taken");
+    assert_eq!(cpu.reg(12), 0xAC, "CSINC PL not taken");
+    assert_eq!(cpu.reg(13), 0x1234_5B78, "CSINV MI taken");
+    assert_eq!(cpu.reg(14), 0xFFFF_FFFF_FFFF_FF55, "CSNEG PL not taken");
+    assert_eq!(cpu.reg(15), 0x3000_0000, "CCMP false writes NZCV");
+    assert_eq!(cpu.reg(17), 0, "TBZ taken skips instruction");
+    assert_eq!(cpu.reg(18), 0x600D);
+    assert_eq!(cpu.reg(19), 0x1234, "TBNZ not taken");
+    assert_eq!(cpu.reg(22), 0xFFFF_FFFF_FFFF_FF80, "LDRSB X");
+    assert_eq!(cpu.reg(23), 0xFFFF_FFFF_FFFF_FF7F, "LDRSH X");
+    assert_eq!(cpu.reg(24), 0xFFFF_FFFF_FFFF_8000, "LDRSW X");
+    assert_eq!(cpu.reg(25), 0x0000_0000_FFFF_FF80, "LDRSB W");
+    assert_eq!(cpu.reg(27), 0xFFFF_FFFF_FFFF_FF7F, "LDRSH register offset");
+    assert_eq!(cpu.reg(0), 0x5A, "LDTR/STTR roundtrip");
+}

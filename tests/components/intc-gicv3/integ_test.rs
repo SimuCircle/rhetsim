@@ -121,7 +121,8 @@ irq = 32
 
     let bus = platform.buses().mem_buses.get("sys-bus").expect("sys-bus");
 
-    // GICD_TYPER reports the configured SPI range (64 SPIs -> ITLines 2).
+    // GICD_TYPER reports the configured SPI range (64 SPIs -> ITLines 2)
+    // and a 7-bit interrupt-ID field (IDbits = 6).
     let typer = bus
         .read(
             GIC_BASE + 0x0004,
@@ -130,7 +131,7 @@ irq = 32
             SecurityWorld::Root,
         )
         .expect("GICD_TYPER");
-    assert_eq!(typer, 2);
+    assert_eq!(typer, (6 << 19) | 2);
     assert_eq!(
         bus.read(GIC_BASE, MemAccessSize::U32, 0, SecurityWorld::Root)
             .expect("GICD_CTLR"),
@@ -189,13 +190,13 @@ irq = 32
     // Redistributor frames for both CPUs are reachable through the bus.
     let cpu1_typer = bus
         .read(
-            GIC_BASE + 0x10000 + 0x20000 + 0x0014,
+            GIC_BASE + 0x10000 + 0x20000 + 0x0008,
             MemAccessSize::U64,
             0,
             SecurityWorld::Root,
         )
         .expect("GICR_TYPER CPU1");
-    assert_eq!(cpu1_typer, (1 << 4) | (1 << 8));
+    assert_eq!(cpu1_typer, (1 << 32) | (1 << 4));
     let sgi_enable = GIC_BASE + 0x10000 + 0x10000 + 0x0100;
     bus.write(sgi_enable, MemAccessSize::U32, 0x2, 0, SecurityWorld::Root)
         .expect("GICR_ISENABLER0 CPU0");

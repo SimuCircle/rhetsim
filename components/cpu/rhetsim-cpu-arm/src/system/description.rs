@@ -62,6 +62,11 @@ impl SystemDescriber for ArmCpuDescriber {
         if is_first {
             out.add_node("/")?;
             out.set_property("/", "compatible", PropValue::string("arm,virt"))?;
+            out.add_node("/soc")?;
+            out.set_property("/soc", "#address-cells", PropValue::cells(&[2]))?;
+            out.set_property("/soc", "#size-cells", PropValue::cells(&[2]))?;
+            out.set_property("/soc", "compatible", PropValue::string("simple-bus"))?;
+            out.set_property("/soc", "ranges", PropValue::empty())?;
             out.add_node("/cpus")?;
             out.set_property("/cpus", "#address-cells", PropValue::cells(&[1]))?;
             out.set_property("/cpus", "#size-cells", PropValue::cells(&[0]))?;

@@ -15,6 +15,53 @@ pub enum ShiftType {
     Ror,
 }
 
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldOp {
+    Sbfm,
+    Bfm,
+    Ubfm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneSourceOp {
+    Rbit,
+    Rev16,
+    Rev32,
+    Rev,
+    Clz,
+    Cls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtendType {
+    Uxtb,
+    Uxth,
+    Uxtw,
+    Uxtx,
+    Sxtb,
+    Sxth,
+    Sxtw,
+    Sxtx,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadStoreKind {
+    Ldr64,
+    Ldr32,
+    Str64,
+    Str32,
+    Ldrb,
+    Strb,
+    Ldrh,
+    Strh,
+    Ldrsw,
+    Ldrsb64,
+    Ldrsb32,
+    Ldrsh64,
+    Ldrsh32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cond {
     Eq,
@@ -219,6 +266,38 @@ pub enum Instruction {
         shift: ShiftType,
         amount: u8,
     },
+    AddExt {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        amount: u8,
+    },
+    SubExt {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        amount: u8,
+    },
+    AddsExt {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        amount: u8,
+    },
+    SubsExt {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        amount: u8,
+    },
     AndReg {
         sf: bool,
         rd: u8,
@@ -242,6 +321,140 @@ pub enum Instruction {
         rm: u8,
         shift: ShiftType,
         amount: u8,
+    },
+    AndsReg {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+    BicReg {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+    OrnReg {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+    EonReg {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+    BicsReg {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: ShiftType,
+        amount: u8,
+    },
+    // Bitfield
+    Bitfield {
+        sf: bool,
+        op: BitfieldOp,
+        rd: u8,
+        rn: u8,
+        immr: u8,
+        imms: u8,
+    },
+    // Add/subtract with carry
+    AddCarry {
+        sf: bool,
+        sub: bool,
+        set_flags: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    // Extract register
+    Extr {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        imm6: u8,
+    },
+    // One-source data processing
+    OneSource {
+        op: OneSourceOp,
+        sf: bool,
+        rd: u8,
+        rn: u8,
+    },
+    // RORV
+    Rorv {
+        sf: bool,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    // Three-source long multiply variants
+    Smaddl {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    Smsubl {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    Umaddl {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    Umsubl {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+    },
+    Smulh {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    Umulh {
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    // Conditional select/compare
+    CondSelect {
+        sf: bool,
+        op: bool,
+        op2: bool,
+        cond: Cond,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+    },
+    CondCompare {
+        sf: bool,
+        op: bool,
+        immediate: bool,
+        cond: Cond,
+        rn: u8,
+        operand: u8,
+        nzcv: u8,
     },
     // Multiply
     Madd {
@@ -356,6 +569,28 @@ pub enum Instruction {
         offset: i64,
         wb: WriteBack,
     },
+    LdrsbImm {
+        sf: bool,
+        rt: u8,
+        rn: u8,
+        offset: i64,
+        wb: WriteBack,
+    },
+    LdrshImm {
+        sf: bool,
+        rt: u8,
+        rn: u8,
+        offset: i64,
+        wb: WriteBack,
+    },
+    LoadStoreReg {
+        kind: LoadStoreKind,
+        rt: u8,
+        rn: u8,
+        rm: u8,
+        extend: ExtendType,
+        shift: u8,
+    },
     // Load/store exclusive and acquire/release
     Ldxr {
         size: u8,
@@ -407,6 +642,13 @@ pub enum Instruction {
     },
     Cbnz {
         sf: bool,
+        rt: u8,
+        offset: i64,
+    },
+    TestBranch {
+        is_64: bool,
+        nz: bool,
+        bit: u8,
         rt: u8,
         offset: i64,
     },
@@ -693,6 +935,54 @@ fn sign_extend(val: u32, bits: u32) -> i64 {
     ((val as u64 as i64) << shift) >> shift
 }
 
+fn decode_extend(option: u32) -> Option<ExtendType> {
+    Some(match option & 7 {
+        0 => ExtendType::Uxtb,
+        1 => ExtendType::Uxth,
+        2 => ExtendType::Uxtw,
+        3 => ExtendType::Uxtx,
+        4 => ExtendType::Sxtb,
+        5 => ExtendType::Sxth,
+        6 => ExtendType::Sxtw,
+        7 => ExtendType::Sxtx,
+        _ => return None,
+    })
+}
+
+fn load_store_kind(size: u32, opc: u32) -> Option<LoadStoreKind> {
+    Some(match (size, opc) {
+        (3, 0) => LoadStoreKind::Str64,
+        (3, 1) => LoadStoreKind::Ldr64,
+        (2, 0) => LoadStoreKind::Str32,
+        (2, 1) => LoadStoreKind::Ldr32,
+        (2, 2) => LoadStoreKind::Ldrsw,
+        (0, 0) => LoadStoreKind::Strb,
+        (0, 1) => LoadStoreKind::Ldrb,
+        (0, 2) => LoadStoreKind::Ldrsb64,
+        (0, 3) => LoadStoreKind::Ldrsb32,
+        (1, 0) => LoadStoreKind::Strh,
+        (1, 1) => LoadStoreKind::Ldrh,
+        (1, 2) => LoadStoreKind::Ldrsh64,
+        (1, 3) => LoadStoreKind::Ldrsh32,
+        _ => return None,
+    })
+}
+
+fn load_store_scale_bits(kind: LoadStoreKind) -> u8 {
+    match kind {
+        LoadStoreKind::Ldr64 | LoadStoreKind::Str64 => 3,
+        LoadStoreKind::Ldr32 | LoadStoreKind::Str32 | LoadStoreKind::Ldrsw => 2,
+        LoadStoreKind::Ldrh
+        | LoadStoreKind::Strh
+        | LoadStoreKind::Ldrsh64
+        | LoadStoreKind::Ldrsh32 => 1,
+        LoadStoreKind::Ldrb
+        | LoadStoreKind::Strb
+        | LoadStoreKind::Ldrsb64
+        | LoadStoreKind::Ldrsb32 => 0,
+    }
+}
+
 fn decode_bitmask_imm(sf: bool, n: u32, immr: u32, imms: u32) -> Option<u64> {
     if !sf && n != 0 {
         return None;
@@ -788,6 +1078,20 @@ pub fn decode(insn: u32) -> Instruction {
             }
         };
     }
+    // TBZ/TBNZ: b5 011011 op b40 imm14 Rt
+    if (insn >> 25) & 0x3F == 0b011011 {
+        let is_64 = (insn >> 31) & 1 != 0;
+        let bit = (((insn >> 31) & 1) << 5) | ((insn >> 19) & 0x1F);
+        let imm14 = (insn >> 5) & 0x3FFF;
+        return Instruction::TestBranch {
+            is_64,
+            nz: (insn >> 24) & 1 != 0,
+            bit: bit as u8,
+            rt: rd(insn),
+            offset: sign_extend(imm14 << 2, 16),
+        };
+    }
+
     // BR/BLR/RET: 1101011 opc 11111 000000 Rn 00000
     if (insn >> 25) == 0b1101011
         && (insn >> 16) & 0x1F == 0b11111
@@ -813,6 +1117,11 @@ pub fn decode(insn: u32) -> Instruction {
         return Instruction::Wfi;
     }
     if insn == 0xD503209F || insn == 0xD50320BF {
+        return Instruction::Nop;
+    }
+    // HINT space (BTI, CSDB, PAC/AUT hints, etc.): architectural no-ops when
+    // the corresponding optional feature is absent.
+    if (insn & 0xFFFF_F01F) == 0xD503_201F {
         return Instruction::Nop;
     }
     if (insn & 0xFFFF_F0FF) == 0xD503_309F {
@@ -1085,9 +1394,58 @@ pub fn decode(insn: u32) -> Instruction {
         } else {
             return Instruction::Adrp {
                 rd: rd_val,
-                offset: sign_extend(imm << 12, 33),
+                offset: sign_extend(imm, 21) << 12,
             };
         }
+    }
+
+    // ═══ Bitfield ═══════════════════════════════════════════
+    if (insn >> 23) & 0x3F == 0b100110 {
+        let opc = (insn >> 29) & 0x3;
+        let op = match opc {
+            0 => Some(BitfieldOp::Sbfm),
+            1 => Some(BitfieldOp::Bfm),
+            2 => Some(BitfieldOp::Ubfm),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Instruction::Bitfield {
+                sf: sf(insn),
+                op,
+                rd: rd(insn),
+                rn: rn(insn),
+                immr: ((insn >> 16) & 0x3F) as u8,
+                imms: ((insn >> 10) & 0x3F) as u8,
+            };
+        }
+    }
+
+    // ═══ Extract register ══════════════════════════════════════
+    // EXTR: sf 00 100111 N 0 Rm imm6 Rn Rd (N == sf)
+    if (insn & 0x7F80_0000) == 0x1380_0000 {
+        let is_sf = sf(insn);
+        if ((insn >> 22) & 1) == u32::from(is_sf) {
+            return Instruction::Extr {
+                sf: is_sf,
+                rd: rd(insn),
+                rn: rn(insn),
+                rm: rm(insn),
+                imm6: ((insn >> 10) & 0x3F) as u8,
+            };
+        }
+    }
+
+    // ═══ Add/subtract with carry ══════════════════════════════
+    // ADC/ADCS/SBC/SBCS: sf op S 11010000 Rm 000000 Rn Rd
+    if (insn & 0x1FE0_FC00) == 0x1A00_0000 {
+        return Instruction::AddCarry {
+            sf: sf(insn),
+            sub: (insn >> 30) & 1 != 0,
+            set_flags: (insn >> 29) & 1 != 0,
+            rd: rd(insn),
+            rn: rn(insn),
+            rm: rm(insn),
+        };
     }
 
     // ═══ Data processing — immediate (bits[28:26] = 100) ═════
@@ -1337,8 +1695,8 @@ pub fn decode(insn: u32) -> Instruction {
         };
         let type_field = (insn >> 23) & 0x7;
         let wb = match type_field {
+            0b000 | 0b010 => WriteBack::None,
             0b001 => WriteBack::Post,
-            0b010 => WriteBack::None,
             0b011 => WriteBack::Pre,
             _ => return Instruction::Unknown(insn),
         };
@@ -1381,8 +1739,8 @@ pub fn decode(insn: u32) -> Instruction {
         let rn_val = rn(insn);
         let rt_val = rd(insn);
         let wb = match type_field {
+            0b000 | 0b010 => WriteBack::None,
             0b001 => WriteBack::Post,
-            0b010 => WriteBack::None,
             0b011 => WriteBack::Pre,
             _ => return Instruction::Unknown(insn),
         };
@@ -1529,8 +1887,61 @@ pub fn decode(insn: u32) -> Instruction {
                     wb: WriteBack::None,
                 }
             }
+            (0, 2) | (0, 3) => {
+                return Instruction::LdrsbImm {
+                    sf: opc == 2,
+                    rt: rt_val,
+                    rn: rn_val,
+                    offset: imm12,
+                    wb: WriteBack::None,
+                }
+            }
+            (1, 2) | (1, 3) => {
+                return Instruction::LdrshImm {
+                    sf: opc == 2,
+                    rt: rt_val,
+                    rn: rn_val,
+                    offset: imm12 * 2,
+                    wb: WriteBack::None,
+                }
+            }
+            (3, 2) => return Instruction::Nop, // PRFM unsigned offset
             _ => {}
         }
+    }
+
+    // LDR/STR (register offset): size 111 V=0 00 opc 1 Rm option S 10 Rn Rt
+    if (insn >> 27) & 0x7 == 0b111
+        && (insn >> 26) & 1 == 0
+        && (insn >> 24) & 0x3 == 0b00
+        && (insn >> 21) & 1 == 1
+        && (insn >> 10) & 0x3 == 0b10
+    {
+        let size = (insn >> 30) & 3;
+        let opc = (insn >> 22) & 3;
+        if size == 3 && opc == 2 {
+            return Instruction::Nop; // PRFM register offset
+        }
+        let Some(kind) = load_store_kind(size, opc) else {
+            return Instruction::Unknown(insn);
+        };
+        let option = (insn >> 13) & 7;
+        let Some(extend) = decode_extend(option) else {
+            return Instruction::Unknown(insn);
+        };
+        let shift = if (insn >> 12) & 1 != 0 {
+            load_store_scale_bits(kind)
+        } else {
+            0
+        };
+        return Instruction::LoadStoreReg {
+            kind,
+            rt: rd(insn),
+            rn: rn(insn),
+            rm: rm(insn),
+            extend,
+            shift,
+        };
     }
 
     // LDR/STR (pre/post-index, SIMD&FP): size 111 V=1 00 opc imm9 wb Rn Rt
@@ -1540,6 +1951,7 @@ pub fn decode(insn: u32) -> Instruction {
         let imm9 = (insn >> 12) & 0x1FF;
         let wb_type = (insn >> 10) & 3;
         let wb = match wb_type {
+            0b00 | 0b10 => WriteBack::None,
             0b01 => WriteBack::Post,
             0b11 => WriteBack::Pre,
             _ => return Instruction::Unknown(insn),
@@ -1586,6 +1998,7 @@ pub fn decode(insn: u32) -> Instruction {
         let rt_val = rd(insn);
         let offset = sign_extend(imm9, 9);
         let wb = match wb_type {
+            0b00 | 0b10 => WriteBack::None,
             0b01 => WriteBack::Post,
             0b11 => WriteBack::Pre,
             _ => return Instruction::Unknown(insn),
@@ -1667,6 +2080,25 @@ pub fn decode(insn: u32) -> Instruction {
                     wb,
                 }
             }
+            (0, 2) | (0, 3) => {
+                return Instruction::LdrsbImm {
+                    sf: opc == 2,
+                    rt: rt_val,
+                    rn: rn_val,
+                    offset,
+                    wb,
+                }
+            }
+            (1, 2) | (1, 3) => {
+                return Instruction::LdrshImm {
+                    sf: opc == 2,
+                    rt: rt_val,
+                    rn: rn_val,
+                    offset,
+                    wb,
+                }
+            }
+            (3, 2) => return Instruction::Nop, // PRFUM
             _ => {}
         }
     }
@@ -1857,20 +2289,103 @@ pub fn decode(insn: u32) -> Instruction {
                 shift: sh,
                 amount,
             },
+            (3, 0) => Instruction::AndsReg {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                shift: sh,
+                amount,
+            },
+            (0, 1) => Instruction::BicReg {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                shift: sh,
+                amount,
+            },
+            (1, 1) => Instruction::OrnReg {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                shift: sh,
+                amount,
+            },
+            (2, 1) => Instruction::EonReg {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                shift: sh,
+                amount,
+            },
+            (3, 1) => Instruction::BicsReg {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                shift: sh,
+                amount,
+            },
             _ => Instruction::Unknown(insn),
         };
     }
 
     // Add/Sub shifted register: sf op S 01011 shift 0 Rm imm6 Rn Rd
+    // Add/Sub extended register: sf op S 01011 0 01 Rm option imm3 Rn Rd
     if (insn >> 24) & 0x1F == 0b01011 {
         let is_sf = sf(insn);
         let op = (insn >> 30) & 1;
         let s = (insn >> 29) & 1;
-        let sh = decode_shift((insn >> 22) & 3);
         let rm_val = rm(insn);
-        let amount = ((insn >> 10) & 0x3F) as u8;
         let rn_val = rn(insn);
         let rd_val = rd(insn);
+        if (insn >> 21) & 1 != 0 {
+            let option = (insn >> 13) & 7;
+            let Some(extend) = decode_extend(option) else {
+                return Instruction::Unknown(insn);
+            };
+            let amount = ((insn >> 10) & 7) as u8;
+            return match (op, s) {
+                (0, 0) => Instruction::AddExt {
+                    sf: is_sf,
+                    rd: rd_val,
+                    rn: rn_val,
+                    rm: rm_val,
+                    extend,
+                    amount,
+                },
+                (0, 1) => Instruction::AddsExt {
+                    sf: is_sf,
+                    rd: rd_val,
+                    rn: rn_val,
+                    rm: rm_val,
+                    extend,
+                    amount,
+                },
+                (1, 0) => Instruction::SubExt {
+                    sf: is_sf,
+                    rd: rd_val,
+                    rn: rn_val,
+                    rm: rm_val,
+                    extend,
+                    amount,
+                },
+                (1, 1) => Instruction::SubsExt {
+                    sf: is_sf,
+                    rd: rd_val,
+                    rn: rn_val,
+                    rm: rm_val,
+                    extend,
+                    amount,
+                },
+                _ => Instruction::Unknown(insn),
+            };
+        }
+        let sh = decode_shift((insn >> 22) & 3);
+        let amount = ((insn >> 10) & 0x3F) as u8;
         return match (op, s) {
             (0, 0) => Instruction::AddReg {
                 sf: is_sf,
@@ -1905,6 +2420,55 @@ pub fn decode(insn: u32) -> Instruction {
                 amount,
             },
             _ => Instruction::Unknown(insn),
+        };
+    }
+
+    // One-source data processing: sf 10 11010110 opcode 000000 Rn Rd
+    if (insn >> 16) & 0x7FFF == 0x5AC0 {
+        let opcode = (insn >> 10) & 0x3F;
+        let op = match opcode {
+            0 => Some(OneSourceOp::Rbit),
+            1 => Some(OneSourceOp::Rev16),
+            2 => Some(OneSourceOp::Rev32),
+            3 => Some(OneSourceOp::Rev),
+            4 => Some(OneSourceOp::Clz),
+            5 => Some(OneSourceOp::Cls),
+            _ => None,
+        };
+        if let Some(op) = op {
+            return Instruction::OneSource {
+                op,
+                sf: sf(insn),
+                rd: rd(insn),
+                rn: rn(insn),
+            };
+        }
+    }
+
+    // Conditional select: sf op 11010100 Rm cond 0 op2 Rn Rd
+    if (insn & 0x1FE0_0000) == 0x1A80_0000 {
+        return Instruction::CondSelect {
+            sf: sf(insn),
+            op: (insn >> 30) & 1 != 0,
+            op2: (insn >> 10) & 1 != 0,
+            cond: decode_cond((insn >> 12) & 0xF),
+            rd: rd(insn),
+            rn: rn(insn),
+            rm: rm(insn),
+        };
+    }
+
+    // Conditional compare: sf op 1 11010010 Rm/imm5 cond 0 imm1 Rn 0 nzcv
+    if (insn & 0x3FE0_0410) == 0x3A40_0000 {
+        let immediate = (insn >> 11) & 1 != 0;
+        return Instruction::CondCompare {
+            sf: sf(insn),
+            op: (insn >> 30) & 1 != 0,
+            immediate,
+            cond: decode_cond((insn >> 12) & 0xF),
+            rn: rn(insn),
+            operand: ((insn >> 16) & 0x1F) as u8,
+            nzcv: (insn & 0xF) as u8,
         };
     }
 
@@ -1946,34 +2510,75 @@ pub fn decode(insn: u32) -> Instruction {
                 rn: rn_val,
                 rm: rm_val,
             },
+            0b001011 => Instruction::Rorv {
+                sf: is_sf,
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+            },
             _ => Instruction::Unknown(insn),
         };
     }
 
-    // Data processing 3-source (MADD/MSUB): sf op54 11011 op31 Rm o0 Ra Rn Rd
-    if (insn >> 24) & 0x1F == 0b11011 {
+    // Data processing 3-source: sf op54 11011 op31 Rm o0 Ra Rn Rd
+    if (insn >> 24) & 0x1F == 0b11011 && (insn >> 29) & 0x3 == 0 {
         let is_sf = sf(insn);
+        let op31 = (insn >> 21) & 0x7;
         let o0 = (insn >> 15) & 1;
         let ra = ((insn >> 10) & 0x1F) as u8;
         let rm_val = rm(insn);
         let rn_val = rn(insn);
         let rd_val = rd(insn);
-        return if o0 == 0 {
-            Instruction::Madd {
+        return match (op31, o0, is_sf) {
+            (0, 0, _) => Instruction::Madd {
                 sf: is_sf,
                 rd: rd_val,
                 rn: rn_val,
                 rm: rm_val,
                 ra,
-            }
-        } else {
-            Instruction::Msub {
+            },
+            (0, 1, _) => Instruction::Msub {
                 sf: is_sf,
                 rd: rd_val,
                 rn: rn_val,
                 rm: rm_val,
                 ra,
-            }
+            },
+            (1, 0, true) => Instruction::Smaddl {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                ra,
+            },
+            (1, 1, true) => Instruction::Smsubl {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                ra,
+            },
+            (2, 0, true) => Instruction::Smulh {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+            },
+            (5, 0, true) => Instruction::Umaddl {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                ra,
+            },
+            (5, 1, true) => Instruction::Umsubl {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+                ra,
+            },
+            (6, 0, true) => Instruction::Umulh {
+                rd: rd_val,
+                rn: rn_val,
+                rm: rm_val,
+            },
+            _ => Instruction::Unknown(insn),
         };
     }
 

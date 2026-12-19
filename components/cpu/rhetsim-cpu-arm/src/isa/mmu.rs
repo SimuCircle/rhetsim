@@ -304,7 +304,9 @@ impl ArmMmu {
         if epd {
             return Err(AccessFault::translation(access, va, 0));
         }
-        if ((tcr >> tg_shift) & 0x3) != 0 {
+        let tg = (tcr >> tg_shift) & 0x3;
+        let tg_is_4k = if t1_selected { tg == 0b10 } else { tg == 0b00 };
+        if !tg_is_4k {
             // Only the 4 KiB granule is implemented in this milestone.
             return Err(AccessFault::translation(access, va, 0));
         }

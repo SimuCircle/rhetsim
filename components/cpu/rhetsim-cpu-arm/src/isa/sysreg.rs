@@ -35,6 +35,53 @@ pub const SYSREG_CNTV_TVAL_EL0: u16 = 0xDF18;
 pub const SYSREG_CNTV_CTL_EL0: u16 = 0xDF19;
 pub const SYSREG_CNTV_CVAL_EL0: u16 = 0xDF1A;
 pub const SYSREG_CNTKCTL_EL1: u16 = 0xC708;
+pub const SYSREG_SP_EL0: u16 = 0xC208;
+pub const SYSREG_SP_EL1: u16 = 0xE208;
+pub const SYSREG_MDSCR_EL1: u16 = 0x8012;
+pub const SYSREG_OSLAR_EL1: u16 = 0x8084;
+pub const SYSREG_OSLSR_EL1: u16 = 0x808C;
+pub const SYSREG_OSDLR_EL1: u16 = 0x809C;
+pub const SYSREG_PAR_EL1: u16 = 0xC3A0;
+pub const SYSREG_CLIDR_EL1: u16 = 0xC801;
+pub const SYSREG_DCZID_EL0: u16 = 0xD807;
+pub const SYSREG_CNTPCTSS_EL0: u16 = 0xDF05;
+pub const SYSREG_CNTVCTSS_EL0: u16 = 0xDF06;
+// Armv8 identification registers (read-only).
+pub const SYSREG_ID_PFR0_EL1: u16 = 0xC008;
+pub const SYSREG_ID_PFR1_EL1: u16 = 0xC009;
+pub const SYSREG_ID_DFR0_EL1: u16 = 0xC00A;
+pub const SYSREG_ID_MMFR0_EL1: u16 = 0xC00C;
+pub const SYSREG_ID_MMFR1_EL1: u16 = 0xC00D;
+pub const SYSREG_ID_MMFR2_EL1: u16 = 0xC00E;
+pub const SYSREG_ID_MMFR3_EL1: u16 = 0xC00F;
+pub const SYSREG_ID_ISAR0_EL1: u16 = 0xC010;
+pub const SYSREG_ID_ISAR1_EL1: u16 = 0xC011;
+pub const SYSREG_ID_ISAR2_EL1: u16 = 0xC012;
+pub const SYSREG_ID_ISAR3_EL1: u16 = 0xC013;
+pub const SYSREG_ID_ISAR4_EL1: u16 = 0xC014;
+pub const SYSREG_ID_ISAR5_EL1: u16 = 0xC015;
+pub const SYSREG_ID_MMFR4_EL1: u16 = 0xC016;
+pub const SYSREG_ID_ISAR6_EL1: u16 = 0xC017;
+pub const SYSREG_MVFR0_EL1: u16 = 0xC018;
+pub const SYSREG_MVFR1_EL1: u16 = 0xC019;
+pub const SYSREG_MVFR2_EL1: u16 = 0xC01A;
+pub const SYSREG_ID_PFR2_EL1: u16 = 0xC01C;
+pub const SYSREG_ID_DFR1_EL1: u16 = 0xC01D;
+pub const SYSREG_ID_MMFR5_EL1: u16 = 0xC01E;
+pub const SYSREG_ID_AA64PFR0_EL1: u16 = 0xC020;
+pub const SYSREG_ID_AA64PFR1_EL1: u16 = 0xC021;
+pub const SYSREG_ID_AA64ZFR0_EL1: u16 = 0xC024;
+pub const SYSREG_ID_AA64SMFR0_EL1: u16 = 0xC025;
+pub const SYSREG_ID_AA64DFR0_EL1: u16 = 0xC028;
+pub const SYSREG_ID_AA64DFR1_EL1: u16 = 0xC029;
+pub const SYSREG_ID_AA64ISAR0_EL1: u16 = 0xC030;
+pub const SYSREG_ID_AA64ISAR1_EL1: u16 = 0xC031;
+pub const SYSREG_ID_AA64ISAR2_EL1: u16 = 0xC032;
+pub const SYSREG_ID_AA64MMFR0_EL1: u16 = 0xC038;
+pub const SYSREG_ID_AA64MMFR1_EL1: u16 = 0xC039;
+pub const SYSREG_ID_AA64MMFR2_EL1: u16 = 0xC03A;
+pub const SYSREG_GMID_EL1: u16 = 0xC804;
+pub const SYSREG_SMIDR_EL1: u16 = 0xC806;
 pub const SYSREG_FPSR: u16 = 0xDA20;
 pub const SYSREG_FPCR: u16 = 0xDA21;
 pub const SYSREG_ICC_IAR1: u16 = 0xC660;
@@ -42,6 +89,12 @@ pub const SYSREG_ICC_PMR: u16 = 0xC230;
 pub const SYSREG_ICC_EOIR1: u16 = 0xC661;
 pub const SYSREG_ICC_BPR1: u16 = 0xC663;
 pub const SYSREG_ICC_IGRPEN1: u16 = 0xC667;
+pub const SYSREG_ICC_CTLR_EL1: u16 = 0xC664;
+pub const SYSREG_ICC_SRE_EL1: u16 = 0xC665;
+pub const SYSREG_ICC_AP1R0_EL1: u16 = 0xC648;
+pub const SYSREG_ICC_DIR_EL1: u16 = 0xC659;
+pub const SYSREG_ICC_RPR_EL1: u16 = 0xC65B;
+pub const SYSREG_ICC_SGI1R_EL1: u16 = 0xC65D;
 
 pub const DEFAULT_CNTFRQ: u64 = 62_500_000;
 
@@ -105,6 +158,8 @@ pub struct SysRegFile {
     pub mpidr_el1: u64,
     pub revidr_el1: u64,
     pub ctr_el0: u64,
+    pub mdscr_el1: u64,
+    pub par_el1: u64,
 }
 
 impl Default for SysRegFile {
@@ -141,6 +196,8 @@ impl SysRegFile {
             mpidr_el1: 0x8000_0000,
             revidr_el1: 0,
             ctr_el0: 0x8444_C004,
+            mdscr_el1: 0,
+            par_el1: 0,
         }
     }
 
@@ -173,6 +230,8 @@ impl SysRegFile {
                 | SYSREG_CNTV_CTL_EL0
                 | SYSREG_CNTV_CVAL_EL0
                 | SYSREG_CNTKCTL_EL1
+                | SYSREG_CNTPCTSS_EL0
+                | SYSREG_CNTVCTSS_EL0
         )
     }
 
@@ -184,6 +243,12 @@ impl SysRegFile {
                 | SYSREG_ICC_EOIR1
                 | SYSREG_ICC_BPR1
                 | SYSREG_ICC_IGRPEN1
+                | SYSREG_ICC_CTLR_EL1
+                | SYSREG_ICC_SRE_EL1
+                | SYSREG_ICC_AP1R0_EL1
+                | SYSREG_ICC_DIR_EL1
+                | SYSREG_ICC_RPR_EL1
+                | SYSREG_ICC_SGI1R_EL1
         )
     }
 
@@ -193,7 +258,7 @@ impl SysRegFile {
             return true;
         }
         match encoding {
-            SYSREG_NZCV | SYSREG_DAIF | SYSREG_TPIDR_EL0 | SYSREG_CURRENTEL => {
+            SYSREG_NZCV | SYSREG_DAIF | SYSREG_TPIDR_EL0 | SYSREG_CURRENTEL | SYSREG_SP_EL0 => {
                 !(encoding == SYSREG_CURRENTEL && is_write)
             }
             SYSREG_FPSR | SYSREG_FPCR => (self.cpacr_el1 >> 20) & 3 == 3,
@@ -234,6 +299,30 @@ impl SysRegFile {
             SYSREG_MPIDR_EL1 => self.mpidr_el1,
             SYSREG_REVIDR_EL1 => self.revidr_el1,
             SYSREG_CTR_EL0 => self.ctr_el0,
+            SYSREG_MDSCR_EL1 => self.mdscr_el1,
+            SYSREG_PAR_EL1 => self.par_el1,
+            SYSREG_CLIDR_EL1 => 0,
+            SYSREG_OSLAR_EL1 | SYSREG_OSLSR_EL1 | SYSREG_OSDLR_EL1 => 0,
+            SYSREG_DCZID_EL0 => 4,
+            SYSREG_ID_AA64PFR0_EL1 => 0x0000_0000_0000_0011,
+            SYSREG_ID_AA64PFR1_EL1 => 0,
+            SYSREG_ID_AA64ZFR0_EL1 => 0,
+            SYSREG_ID_AA64SMFR0_EL1 => 0,
+            SYSREG_ID_AA64DFR0_EL1 => 0x0000_0000_0000_0060,
+            SYSREG_ID_AA64DFR1_EL1 => 0,
+            SYSREG_ID_AA64ISAR0_EL1 => 0,
+            SYSREG_ID_AA64ISAR1_EL1 => 0,
+            SYSREG_ID_AA64ISAR2_EL1 => 0,
+            SYSREG_ID_AA64MMFR0_EL1 => 0x0000_0000_0000_0025,
+            SYSREG_ID_AA64MMFR1_EL1 => 0,
+            SYSREG_ID_AA64MMFR2_EL1 => 0,
+            SYSREG_ID_PFR0_EL1 | SYSREG_ID_PFR1_EL1 | SYSREG_ID_DFR0_EL1 | SYSREG_ID_DFR1_EL1
+            | SYSREG_ID_PFR2_EL1 | SYSREG_ID_MMFR0_EL1 | SYSREG_ID_MMFR1_EL1
+            | SYSREG_ID_MMFR2_EL1 | SYSREG_ID_MMFR3_EL1 | SYSREG_ID_MMFR4_EL1
+            | SYSREG_ID_MMFR5_EL1 | SYSREG_ID_ISAR0_EL1 | SYSREG_ID_ISAR1_EL1
+            | SYSREG_ID_ISAR2_EL1 | SYSREG_ID_ISAR3_EL1 | SYSREG_ID_ISAR4_EL1
+            | SYSREG_ID_ISAR5_EL1 | SYSREG_ID_ISAR6_EL1 | SYSREG_MVFR0_EL1 | SYSREG_MVFR1_EL1
+            | SYSREG_MVFR2_EL1 | SYSREG_GMID_EL1 | SYSREG_SMIDR_EL1 => 0,
             _ => return None,
         })
     }
@@ -261,6 +350,9 @@ impl SysRegFile {
             SYSREG_CNTP_CVAL_EL0 => self.cntp_cval_el0 = value,
             SYSREG_CNTV_CTL_EL0 => self.cntv_ctl_el0 = value & 0x3,
             SYSREG_CNTV_CVAL_EL0 => self.cntv_cval_el0 = value,
+            SYSREG_MDSCR_EL1 => self.mdscr_el1 = value,
+            SYSREG_OSLAR_EL1 | SYSREG_OSDLR_EL1 => {}
+            SYSREG_PAR_EL1 => self.par_el1 = value,
             _ => return false,
         }
         true

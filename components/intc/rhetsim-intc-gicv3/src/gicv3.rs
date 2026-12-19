@@ -27,6 +27,16 @@ pub const GICD_SIZE: u64 = 0x10000;
 const GICR_FRAME_SIZE: u64 = 0x20000; // RD_base + SGI_base, each 64 KiB
 const LINE_IRQ: &str = "irq";
 
+fn access_bytes(size: MemAccessSize) -> usize {
+    match size {
+        MemAccessSize::U8 => 1,
+        MemAccessSize::U16 => 2,
+        MemAccessSize::U32 => 4,
+        MemAccessSize::U64 => 8,
+        MemAccessSize::U128 => 16,
+    }
+}
+
 pub struct Gicv3 {
     id: UnitId,
     base: u64,
@@ -369,9 +379,21 @@ impl MemTarget for Gicv3 {
         self.total_size()
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let bytes = access_bytes(size);
         if offset < GICD_SIZE {
-            return Ok(self.gicd.read_or_recover().read_reg(offset));
+            let gicd = self.gicd.read_or_recover();
+            if (0x0400..0x0800).contains(&offset) && bytes > 1 {
+                let mut value = 0u64;
+                for i in 0..bytes {
+                    if offset + i as u64 >= 0x0800 {
+                        break;
+                    }
+                    value |= (gicd.read_reg(offset + i as u64) & 0xFF) << (8 * i);
+                }
+                return Ok(value);
+            }
+            return Ok(gicd.read_reg(offset));
         }
         let gicr_offset = offset - GICD_SIZE;
         let cpu = (gicr_offset / GICR_FRAME_SIZE) as usize;
@@ -380,36 +402,81 @@ impl MemTarget for Gicv3 {
             if frame_offset < 0x10000 {
                 // RD_base frame
                 match frame_offset {
-                    0x0014 => {
-                        // GICR_TYPER: last bit indicates if this is the last redistributor
+                    0x0008 => {
                         let last = if cpu == self.num_cpus - 1 {
                             1u64 << 4
                         } else {
                             0
                         };
-                        return Ok(last | ((cpu as u64) << 8));
+                        let typer = ((cpu as u64) << 32) | last;
+                        if bytes <= 4 {
+                            return Ok(typer & 0xFFFF_FFFF);
+                        }
+                        return Ok(typer);
                     }
+                    0x000C => {
+                        return Ok((cpu as u64) & 0xFFFF_FFFF);
+                    }
+                    0x0014 => return Ok(u64::from(self.gicrs[cpu].waker())),
+                    0xFFE8 => return Ok(0x30), // GICR_PIDR2: GICv3 architecture
                     _ => return Ok(0),
                 }
             } else {
                 // SGI_base frame
                 let sgi_offset = frame_offset - 0x10000;
+                if (0x0400..0x0420).contains(&sgi_offset) && bytes > 1 {
+                    let mut value = 0u64;
+                    for i in 0..bytes {
+                        if sgi_offset + i as u64 >= 0x0420 {
+                            break;
+                        }
+                        value |=
+                            (self.gicrs[cpu].read_sgi_reg(sgi_offset + i as u64) & 0xFF) << (8 * i);
+                    }
+                    return Ok(value);
+                }
                 return Ok(self.gicrs[cpu].read_sgi_reg(sgi_offset));
             }
         }
         Ok(0)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let bytes = access_bytes(size);
         if offset < GICD_SIZE {
+            if (0x0400..0x0800).contains(&offset) && bytes > 1 {
+                let mut gicd = self.gicd.write_or_recover();
+                for i in 0..bytes {
+                    if offset + i as u64 >= 0x0800 {
+                        break;
+                    }
+                    gicd.write_reg(offset + i as u64, (val >> (8 * i)) & 0xFF);
+                }
+                return Ok(());
+            }
             self.gicd.write_or_recover().write_reg(offset, val);
             return Ok(());
         }
         let gicr_offset = offset - GICD_SIZE;
         let cpu = (gicr_offset / GICR_FRAME_SIZE) as usize;
         let frame_offset = gicr_offset % GICR_FRAME_SIZE;
-        if cpu < self.num_cpus && frame_offset >= 0x10000 {
+        if cpu < self.num_cpus {
+            if frame_offset < 0x10000 {
+                if frame_offset == 0x0014 {
+                    self.gicrs[cpu].set_waker(val as u32);
+                }
+                return Ok(());
+            }
             let sgi_offset = frame_offset - 0x10000;
+            if (0x0400..0x0420).contains(&sgi_offset) && bytes > 1 {
+                for i in 0..bytes {
+                    if sgi_offset + i as u64 >= 0x0420 {
+                        break;
+                    }
+                    self.gicrs[cpu].write_sgi_reg(sgi_offset + i as u64, (val >> (8 * i)) & 0xFF);
+                }
+                return Ok(());
+            }
             self.gicrs[cpu].write_sgi_reg(sgi_offset, val);
         }
         Ok(())

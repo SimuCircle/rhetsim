@@ -1,7 +1,10 @@
 //! AArch64 instruction execution semantics over `ArchState` + `MemoryOps`.
 
 use crate::isa::arch::{ArchState, ExceptionLevel, StepOutcome};
-use crate::isa::decode::{BarrierKind, Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::decode::{
+    BarrierKind, BitfieldOp, Cond, ExtendType, Instruction, LoadStoreKind, OneSourceOp, ShiftType,
+    WriteBack,
+};
 use crate::isa::fp::{
     dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
     fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
@@ -9,10 +12,11 @@ use crate::isa::fp::{
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessFault, AccessType, TlbInvalidation};
 use crate::isa::sysreg::{
-    self, SYSREG_CNTFRQ_EL0, SYSREG_CNTKCTL_EL1, SYSREG_CNTPCT_EL0, SYSREG_CNTP_CTL_EL0,
-    SYSREG_CNTP_CVAL_EL0, SYSREG_CNTP_TVAL_EL0, SYSREG_CNTVCT_EL0, SYSREG_CNTV_CTL_EL0,
-    SYSREG_CNTV_CVAL_EL0, SYSREG_CNTV_TVAL_EL0, SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_FPCR,
-    SYSREG_FPSR, SYSREG_NZCV, SYSREG_SPSEL,
+    self, SYSREG_CNTFRQ_EL0, SYSREG_CNTKCTL_EL1, SYSREG_CNTPCTSS_EL0, SYSREG_CNTPCT_EL0,
+    SYSREG_CNTP_CTL_EL0, SYSREG_CNTP_CVAL_EL0, SYSREG_CNTP_TVAL_EL0, SYSREG_CNTVCTSS_EL0,
+    SYSREG_CNTVCT_EL0, SYSREG_CNTV_CTL_EL0, SYSREG_CNTV_CVAL_EL0, SYSREG_CNTV_TVAL_EL0,
+    SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_FPCR, SYSREG_FPSR, SYSREG_NZCV, SYSREG_SPSEL,
+    SYSREG_SP_EL0, SYSREG_SP_EL1,
 };
 
 impl ArchState {
@@ -58,6 +62,30 @@ impl ArchState {
             let z = (r32 == 0) as u64;
             let c = ((a32 as u64) + (b32 as u64) > 0xFFFF_FFFF) as u64;
             let v = ((((a32 ^ !b32) & (a32 ^ r32)) >> 31) & 1) as u64;
+            (n, z, c, v)
+        };
+        self.pstate.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
+    }
+
+    fn set_nzcv_add_carry(&mut self, a: u64, b: u64, carry: bool, result: u64, sf: bool) {
+        let (n, z, c, v) = if sf {
+            let n = (result >> 63) & 1;
+            let z = (result == 0) as u64;
+            let sum = u128::from(a) + u128::from(b) + u128::from(carry);
+            let c = ((sum >> 64) & 1) as u64;
+            let signed = (a as i64 as i128) + (b as i64 as i128) + i128::from(carry);
+            let v = (signed != (result as i64 as i128)) as u64;
+            (n, z, c, v)
+        } else {
+            let a32 = a as u32;
+            let b32 = b as u32;
+            let r32 = result as u32;
+            let n = ((r32 >> 31) & 1) as u64;
+            let z = (r32 == 0) as u64;
+            let sum = u64::from(a32) + u64::from(b32) + u64::from(carry);
+            let c = (sum >> 32) & 1;
+            let signed = i64::from(a32 as i32) + i64::from(b32 as i32) + i64::from(carry);
+            let v = (signed != i64::from(r32 as i32)) as u64;
             (n, z, c, v)
         };
         self.pstate.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
@@ -143,6 +171,103 @@ impl ArchState {
         }
     }
 
+    fn extend_register(value: u64, extend: ExtendType) -> u64 {
+        match extend {
+            ExtendType::Uxtb => value & 0xFF,
+            ExtendType::Uxth => value & 0xFFFF,
+            ExtendType::Uxtw => value & 0xFFFF_FFFF,
+            ExtendType::Uxtx => value,
+            ExtendType::Sxtb => (value as u8 as i8 as i64) as u64,
+            ExtendType::Sxth => (value as u16 as i16 as i64) as u64,
+            ExtendType::Sxtw => (value as u32 as i32 as i64) as u64,
+            ExtendType::Sxtx => value,
+        }
+    }
+
+    fn signed_load_value(raw: u64, bytes: usize, sf: bool) -> u64 {
+        let value = match bytes {
+            1 => raw as u8 as i8 as i64 as u64,
+            2 => raw as u16 as i16 as i64 as u64,
+            4 => raw as u32 as i32 as i64 as u64,
+            _ => raw,
+        };
+        if sf {
+            value
+        } else {
+            Self::trunc32(value)
+        }
+    }
+
+    fn exec_load_store_reg(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        kind: LoadStoreKind,
+        rt: u8,
+        addr: u64,
+    ) -> bool {
+        match kind {
+            LoadStoreKind::Str64 => self.try_store(mem, addr, 8, self.read_gpr(rt)),
+            LoadStoreKind::Str32 => self.try_store(mem, addr, 4, self.read_gpr(rt)),
+            LoadStoreKind::Strb => self.try_store(mem, addr, 1, self.read_gpr(rt) & 0xFF),
+            LoadStoreKind::Strh => self.try_store(mem, addr, 2, self.read_gpr(rt) & 0xFFFF),
+            LoadStoreKind::Ldr64 => match self.try_load(mem, addr, 8) {
+                Some(val) => {
+                    self.write_gpr(rt, val);
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldr32 => match self.try_load(mem, addr, 4) {
+                Some(val) => {
+                    self.write_gpr(rt, Self::trunc32(val));
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldrb => match self.try_load(mem, addr, 1) {
+                Some(val) => {
+                    self.write_gpr(rt, val & 0xFF);
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldrh => match self.try_load(mem, addr, 2) {
+                Some(val) => {
+                    self.write_gpr(rt, val & 0xFFFF);
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldrsw => match self.try_load(mem, addr, 4) {
+                Some(raw) => {
+                    self.write_gpr(rt, raw as u32 as i32 as i64 as u64);
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldrsb64 | LoadStoreKind::Ldrsb32 => match self.try_load(mem, addr, 1) {
+                Some(raw) => {
+                    self.write_gpr(
+                        rt,
+                        Self::signed_load_value(raw, 1, kind == LoadStoreKind::Ldrsb64),
+                    );
+                    true
+                }
+                None => false,
+            },
+            LoadStoreKind::Ldrsh64 | LoadStoreKind::Ldrsh32 => match self.try_load(mem, addr, 2) {
+                Some(raw) => {
+                    self.write_gpr(
+                        rt,
+                        Self::signed_load_value(raw, 2, kind == LoadStoreKind::Ldrsh64),
+                    );
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
     fn effective_address(&self, rn: u8, offset: i64, wb: WriteBack) -> (u64, Option<u64>) {
         let base = self.read_gpr_or_sp(rn);
         let updated = base.wrapping_add(offset as u64);
@@ -191,6 +316,8 @@ impl ArchState {
         match sysreg {
             SYSREG_NZCV => Some(self.pstate.nzcv as u64),
             SYSREG_DAIF => Some(self.pstate.daif as u64),
+            SYSREG_SP_EL0 => Some(self.sp_el0),
+            SYSREG_SP_EL1 => Some(self.sp_el1),
             SYSREG_SPSEL => Some(u64::from(
                 self.pstate.el == ExceptionLevel::El1 && self.pstate.sp_sel,
             )),
@@ -198,7 +325,9 @@ impl ArchState {
             SYSREG_CNTFRQ_EL0 | SYSREG_CNTKCTL_EL1 => self.sysregs.read_plain(sysreg),
             SYSREG_FPCR => Some(self.fp_simd.fpcr),
             SYSREG_FPSR => Some(self.fp_simd.fpsr),
-            SYSREG_CNTPCT_EL0 | SYSREG_CNTVCT_EL0 => Some(mem.timer_ticks(self)),
+            SYSREG_CNTPCT_EL0 | SYSREG_CNTVCT_EL0 | SYSREG_CNTPCTSS_EL0 | SYSREG_CNTVCTSS_EL0 => {
+                Some(mem.timer_ticks(self))
+            }
             SYSREG_CNTP_CTL_EL0 => {
                 let counter = mem.timer_ticks(self);
                 let status = Self::timer_istatus(counter, self.sysregs.cntp_cval_el0);
@@ -234,6 +363,14 @@ impl ArchState {
                 self.pstate.daif = (val as u32) & 0x3C0;
                 true
             }
+            SYSREG_SP_EL0 => {
+                self.sp_el0 = val;
+                true
+            }
+            SYSREG_SP_EL1 => {
+                self.sp_el1 = val;
+                true
+            }
             SYSREG_SPSEL => {
                 self.pstate.sp_sel = val & 1 != 0;
                 true
@@ -264,7 +401,14 @@ impl ArchState {
     fn known_sysreg(&self, encoding: u16) -> bool {
         matches!(
             encoding,
-            SYSREG_NZCV | SYSREG_DAIF | SYSREG_SPSEL | SYSREG_CURRENTEL | SYSREG_FPCR | SYSREG_FPSR
+            SYSREG_NZCV
+                | SYSREG_DAIF
+                | SYSREG_SPSEL
+                | SYSREG_CURRENTEL
+                | SYSREG_SP_EL0
+                | SYSREG_SP_EL1
+                | SYSREG_FPCR
+                | SYSREG_FPSR
         ) || self.sysregs.is_known(encoding)
     }
 
@@ -490,6 +634,74 @@ impl ArchState {
                 self.write_gpr(rd, result);
                 self.pc += 4;
             }
+            Instruction::AddExt {
+                sf,
+                rd,
+                rn,
+                rm,
+                extend,
+                amount,
+            }
+            | Instruction::SubExt {
+                sf,
+                rd,
+                rn,
+                rm,
+                extend,
+                amount,
+            }
+            | Instruction::AddsExt {
+                sf,
+                rd,
+                rn,
+                rm,
+                extend,
+                amount,
+            }
+            | Instruction::SubsExt {
+                sf,
+                rd,
+                rn,
+                rm,
+                extend,
+                amount,
+            } => {
+                let a = self.read_gpr_or_sp(rn);
+                let b = Self::extend_register(self.read_gpr(rm), extend)
+                    .wrapping_shl(u32::from(amount));
+                let width_mask = if sf { u64::MAX } else { 0xFFFF_FFFF };
+                let a = a & width_mask;
+                let b = b & width_mask;
+                let subtract = matches!(
+                    insn,
+                    Instruction::SubExt { .. } | Instruction::SubsExt { .. }
+                );
+                let result = if subtract {
+                    a.wrapping_sub(b)
+                } else {
+                    a.wrapping_add(b)
+                };
+                let result = if sf { result } else { Self::trunc32(result) };
+                if matches!(
+                    insn,
+                    Instruction::AddsExt { .. } | Instruction::SubsExt { .. }
+                ) {
+                    if subtract {
+                        self.set_nzcv_sub(a, b, result, sf);
+                    } else {
+                        self.set_nzcv_add(a, b, result, sf);
+                    }
+                }
+                if matches!(
+                    insn,
+                    Instruction::AddsExt { .. } | Instruction::SubsExt { .. }
+                ) {
+                    self.write_gpr(rd, result);
+                } else {
+                    self.write_gpr_or_sp(rd, result);
+                }
+                self.pc += 4;
+            }
             Instruction::AndReg {
                 sf,
                 rd,
@@ -533,6 +745,353 @@ impl ArchState {
                     self.read_gpr(rn) ^ Self::apply_shift(self.read_gpr(rm), shift, amount, width);
                 let result = if sf { result } else { Self::trunc32(result) };
                 self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::AndsReg {
+                sf,
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                let width = if sf { 64 } else { 32 };
+                let result =
+                    self.read_gpr(rn) & Self::apply_shift(self.read_gpr(rm), shift, amount, width);
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.set_nzcv_logic(result, sf);
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::BicReg {
+                sf,
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                let width = if sf { 64 } else { 32 };
+                let shifted = Self::apply_shift(self.read_gpr(rm), shift, amount, width);
+                let result = self.read_gpr(rn) & !shifted;
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::OrnReg {
+                sf,
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                let width = if sf { 64 } else { 32 };
+                let shifted = Self::apply_shift(self.read_gpr(rm), shift, amount, width);
+                let result = self.read_gpr(rn) | !shifted;
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::EonReg {
+                sf,
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                let width = if sf { 64 } else { 32 };
+                let shifted = Self::apply_shift(self.read_gpr(rm), shift, amount, width);
+                let result = self.read_gpr(rn) ^ !shifted;
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::BicsReg {
+                sf,
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                let width = if sf { 64 } else { 32 };
+                let shifted = Self::apply_shift(self.read_gpr(rm), shift, amount, width);
+                let result = self.read_gpr(rn) & !shifted;
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.set_nzcv_logic(result, sf);
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::AddCarry {
+                sf,
+                sub,
+                set_flags,
+                rd,
+                rn,
+                rm,
+            } => {
+                let carry_in = (self.pstate.nzcv >> 29) & 1 != 0;
+                let a = self.read_gpr(rn);
+                let b = if sub {
+                    !self.read_gpr(rm)
+                } else {
+                    self.read_gpr(rm)
+                };
+                let b = if sf { b } else { b & 0xFFFF_FFFF };
+                let a = if sf { a } else { a & 0xFFFF_FFFF };
+                let sum = a.wrapping_add(b).wrapping_add(u64::from(carry_in));
+                let result = if sf { sum } else { Self::trunc32(sum) };
+                self.write_gpr(rd, result);
+                if set_flags {
+                    self.set_nzcv_add_carry(a, b, carry_in, result, sf);
+                }
+                self.pc += 4;
+            }
+            Instruction::Extr {
+                sf,
+                rd,
+                rn,
+                rm,
+                imm6,
+            } => {
+                let rn_val = self.read_gpr(rn);
+                let rm_val = self.read_gpr(rm);
+                let result = if sf {
+                    let lsb = u32::from(imm6 & 63);
+                    if lsb == 0 {
+                        rn_val
+                    } else {
+                        (rn_val << (64 - lsb)) | (rm_val >> lsb)
+                    }
+                } else {
+                    let lsb = u32::from(imm6 & 31);
+                    let rn32 = rn_val & 0xFFFF_FFFF;
+                    let rm32 = rm_val & 0xFFFF_FFFF;
+                    let v = if lsb == 0 {
+                        rn32
+                    } else {
+                        (rn32 << (32 - lsb)) | (rm32 >> lsb)
+                    };
+                    v & 0xFFFF_FFFF
+                };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::Bitfield {
+                sf,
+                op,
+                rd,
+                rn,
+                immr,
+                imms,
+            } => {
+                let width = if sf { 64u32 } else { 32u32 };
+                let width_mask = if sf { u64::MAX } else { 0xFFFF_FFFF };
+                let r = u32::from(immr) & (width - 1);
+                let s = u32::from(imms) & (width - 1);
+                let rn_val = self.read_gpr(rn) & width_mask;
+                let low_mask = |bits: u32| -> u64 {
+                    if bits >= 64 {
+                        u64::MAX
+                    } else if bits == 0 {
+                        0
+                    } else {
+                        (1u64 << bits) - 1
+                    }
+                };
+                let (field_mask, field_val, sign_bit) = if s >= r {
+                    let field_width = s - r + 1;
+                    let mask = low_mask(field_width);
+                    ((mask), (rn_val >> r) & mask, field_width - 1)
+                } else {
+                    let shift = width - r;
+                    let field_width = s + 1;
+                    let mask = (low_mask(field_width) << shift) & width_mask;
+                    (
+                        mask,
+                        ((rn_val & low_mask(field_width)) << shift) & width_mask,
+                        shift + s,
+                    )
+                };
+                let result = match op {
+                    BitfieldOp::Ubfm => field_val,
+                    BitfieldOp::Sbfm => {
+                        let pad = 64 - (sign_bit + 1);
+                        ((((field_val << pad) as i64) >> pad) as u64) & width_mask
+                    }
+                    BitfieldOp::Bfm => {
+                        let rd_val = self.read_gpr(rd) & width_mask;
+                        ((rd_val & !field_mask) | (field_val & field_mask)) & width_mask
+                    }
+                };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::OneSource { op, sf, rd, rn } => {
+                let mask = if sf { u64::MAX } else { 0xFFFF_FFFF };
+                let v = self.read_gpr(rn) & mask;
+                let result = match op {
+                    OneSourceOp::Rbit => {
+                        if sf {
+                            v.reverse_bits()
+                        } else {
+                            u64::from((v as u32).reverse_bits())
+                        }
+                    }
+                    OneSourceOp::Rev16 => {
+                        if sf {
+                            ((v & 0x00FF_00FF_00FF_00FF) << 8) | ((v >> 8) & 0x00FF_00FF_00FF_00FF)
+                        } else {
+                            let x = v as u32;
+                            u64::from(((x & 0x00FF_00FF) << 8) | ((x >> 8) & 0x00FF_00FF))
+                        }
+                    }
+                    OneSourceOp::Rev32 => {
+                        if sf {
+                            let lo = u64::from((v as u32).swap_bytes());
+                            let hi = u64::from(((v >> 32) as u32).swap_bytes());
+                            (hi << 32) | lo
+                        } else {
+                            u64::from((v as u32).swap_bytes())
+                        }
+                    }
+                    OneSourceOp::Rev => {
+                        if sf {
+                            v.swap_bytes()
+                        } else {
+                            u64::from((v as u32).swap_bytes())
+                        }
+                    }
+                    OneSourceOp::Clz => {
+                        if sf {
+                            u64::from(v.leading_zeros())
+                        } else {
+                            u64::from((v as u32).leading_zeros())
+                        }
+                    }
+                    OneSourceOp::Cls => {
+                        if sf {
+                            let x = if (v >> 63) & 1 != 0 { !v } else { v };
+                            u64::from(x.leading_zeros().saturating_sub(1))
+                        } else {
+                            let x32 = v as u32;
+                            let x = if (x32 >> 31) & 1 != 0 { !x32 } else { x32 };
+                            u64::from(x.leading_zeros().saturating_sub(1))
+                        }
+                    }
+                };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::Rorv { sf, rd, rn, rm } => {
+                let width = if sf { 64u32 } else { 32 };
+                let shift = (self.read_gpr(rm) as u32) & (width - 1);
+                let result = if sf {
+                    self.read_gpr(rn).rotate_right(shift)
+                } else {
+                    u64::from((self.read_gpr(rn) as u32).rotate_right(shift))
+                };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::Smaddl { rd, rn, rm, ra } => {
+                let a = self.read_gpr(rn) as u32 as i32 as i64;
+                let b = self.read_gpr(rm) as u32 as i32 as i64;
+                let c = self.read_gpr(ra) as i64;
+                self.write_gpr(rd, c.wrapping_add(a.wrapping_mul(b)) as u64);
+                self.pc += 4;
+            }
+            Instruction::Smsubl { rd, rn, rm, ra } => {
+                let a = self.read_gpr(rn) as u32 as i32 as i64;
+                let b = self.read_gpr(rm) as u32 as i32 as i64;
+                let c = self.read_gpr(ra) as i64;
+                self.write_gpr(rd, c.wrapping_sub(a.wrapping_mul(b)) as u64);
+                self.pc += 4;
+            }
+            Instruction::Umaddl { rd, rn, rm, ra } => {
+                let a = u64::from(self.read_gpr(rn) as u32);
+                let b = u64::from(self.read_gpr(rm) as u32);
+                let c = self.read_gpr(ra);
+                self.write_gpr(rd, c.wrapping_add(a.wrapping_mul(b)));
+                self.pc += 4;
+            }
+            Instruction::Umsubl { rd, rn, rm, ra } => {
+                let a = u64::from(self.read_gpr(rn) as u32);
+                let b = u64::from(self.read_gpr(rm) as u32);
+                let c = self.read_gpr(ra);
+                self.write_gpr(rd, c.wrapping_sub(a.wrapping_mul(b)));
+                self.pc += 4;
+            }
+            Instruction::Smulh { rd, rn, rm } => {
+                let a = self.read_gpr(rn) as i64 as i128;
+                let b = self.read_gpr(rm) as i64 as i128;
+                self.write_gpr(rd, ((a * b) >> 64) as u64);
+                self.pc += 4;
+            }
+            Instruction::Umulh { rd, rn, rm } => {
+                let a = u128::from(self.read_gpr(rn));
+                let b = u128::from(self.read_gpr(rm));
+                self.write_gpr(rd, ((a * b) >> 64) as u64);
+                self.pc += 4;
+            }
+            Instruction::CondSelect {
+                sf,
+                op,
+                op2,
+                cond,
+                rd,
+                rn,
+                rm,
+            } => {
+                let result = if self.cond_holds(cond) {
+                    self.read_gpr(rn)
+                } else {
+                    let rm_val = self.read_gpr(rm);
+                    match (op, op2) {
+                        (false, false) => rm_val,
+                        (false, true) => rm_val.wrapping_add(1),
+                        (true, false) => !rm_val,
+                        (true, true) => rm_val.wrapping_neg(),
+                    }
+                };
+                let result = if sf { result } else { Self::trunc32(result) };
+                self.write_gpr(rd, result);
+                self.pc += 4;
+            }
+            Instruction::CondCompare {
+                sf,
+                op,
+                immediate,
+                cond,
+                rn,
+                operand,
+                nzcv,
+            } => {
+                if self.cond_holds(cond) {
+                    let a = self.read_gpr(rn);
+                    let b = if immediate {
+                        u64::from(operand)
+                    } else {
+                        self.read_gpr(operand)
+                    };
+                    let a = if sf { a } else { Self::trunc32(a) };
+                    let b = if sf { b } else { Self::trunc32(b) };
+                    let result = if op {
+                        a.wrapping_sub(b)
+                    } else {
+                        a.wrapping_add(b)
+                    };
+                    let result = if sf { result } else { Self::trunc32(result) };
+                    if op {
+                        self.set_nzcv_sub(a, b, result, sf);
+                    } else {
+                        self.set_nzcv_add(a, b, result, sf);
+                    }
+                } else {
+                    self.pstate.nzcv = (u32::from(nzcv) & 0xF) << 28;
+                }
                 self.pc += 4;
             }
             // ── Multiply/Divide ────────────────────────────────
@@ -801,6 +1360,72 @@ impl ArchState {
                 }
                 self.pc += 4;
             }
+            Instruction::LdrsbImm {
+                sf,
+                rt,
+                rn,
+                offset,
+                wb,
+            } => {
+                let base = self.read_gpr_or_sp(rn);
+                let (eff, new_base) = match wb {
+                    WriteBack::Pre => {
+                        let addr = base.wrapping_add(offset as u64);
+                        (addr, Some(addr))
+                    }
+                    WriteBack::Post => (base, Some(base.wrapping_add(offset as u64))),
+                    WriteBack::None => (base.wrapping_add(offset as u64), None),
+                };
+                let Some(raw) = self.try_load(mem, eff, 1) else {
+                    return;
+                };
+                self.write_gpr(rt, Self::signed_load_value(raw, 1, sf));
+                if let Some(addr) = new_base {
+                    self.write_gpr_or_sp(rn, addr);
+                }
+                self.pc += 4;
+            }
+            Instruction::LdrshImm {
+                sf,
+                rt,
+                rn,
+                offset,
+                wb,
+            } => {
+                let base = self.read_gpr_or_sp(rn);
+                let (eff, new_base) = match wb {
+                    WriteBack::Pre => {
+                        let addr = base.wrapping_add(offset as u64);
+                        (addr, Some(addr))
+                    }
+                    WriteBack::Post => (base, Some(base.wrapping_add(offset as u64))),
+                    WriteBack::None => (base.wrapping_add(offset as u64), None),
+                };
+                let Some(raw) = self.try_load(mem, eff, 2) else {
+                    return;
+                };
+                self.write_gpr(rt, Self::signed_load_value(raw, 2, sf));
+                if let Some(addr) = new_base {
+                    self.write_gpr_or_sp(rn, addr);
+                }
+                self.pc += 4;
+            }
+            Instruction::LoadStoreReg {
+                kind,
+                rt,
+                rn,
+                rm,
+                extend,
+                shift,
+            } => {
+                let base = self.read_gpr_or_sp(rn);
+                let offset = Self::extend_register(self.read_gpr(rm), extend) << shift;
+                let addr = base.wrapping_add(offset);
+                if !self.exec_load_store_reg(mem, kind, rt, addr) {
+                    return;
+                }
+                self.pc += 4;
+            }
             Instruction::LdrLit { sf, rt, offset } => {
                 let addr = self.pc.wrapping_add(offset as u64);
                 let size = if sf { 8 } else { 4 };
@@ -981,6 +1606,25 @@ impl ArchState {
                     self.pc += 4;
                 }
             }
+            Instruction::TestBranch {
+                is_64,
+                nz,
+                bit,
+                rt,
+                offset,
+            } => {
+                let value = if is_64 {
+                    self.read_gpr(rt)
+                } else {
+                    self.read_gpr(rt) & 0xFFFF_FFFF
+                };
+                let set = (value >> bit) & 1 != 0;
+                if set == nz {
+                    self.pc = self.pc.wrapping_add(offset as u64);
+                } else {
+                    self.pc += 4;
+                }
+            }
             // ── Address generation ─────────────────────────────
             Instruction::Adr { rd, offset } => {
                 self.write_gpr(rd, self.pc.wrapping_add(offset as u64));
@@ -1061,7 +1705,10 @@ impl ArchState {
                 }
                 let operand = self.read_gpr(rt);
                 let asid = (operand >> 48) as u16;
-                let va = (operand & 0x0000_0FFF_FFFF_FFFF) << 12;
+                let va_field = (operand & 0x0000_0FFF_FFFF_FFFF) << 12;
+                // The TLBI VA operand carries VA[55:12]; sign-extend bit 55
+                // to recover the canonical 64-bit virtual address.
+                let va = (((va_field << 8) as i64) >> 8) as u64;
                 let op = match (crm, op2) {
                     (7 | 3, 0) | (7 | 3, 4) | (7 | 3, 6) => TlbInvalidation::All,
                     (7 | 3, 1) => TlbInvalidation::Va {

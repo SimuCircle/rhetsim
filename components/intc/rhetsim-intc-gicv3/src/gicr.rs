@@ -19,6 +19,8 @@ pub struct Gicr {
     pending: RwLock<u32>,
     active: RwLock<u32>,
     priority: RwLock<[u8; 32]>,
+    group: RwLock<u32>,
+    waker: RwLock<u32>,
 }
 
 impl Gicr {
@@ -29,6 +31,8 @@ impl Gicr {
             pending: RwLock::new(0),
             active: RwLock::new(0),
             priority: RwLock::new([0xFF; 32]),
+            group: RwLock::new(0),
+            waker: RwLock::new(0),
         }
     }
 
@@ -128,8 +132,10 @@ impl Gicr {
     /// Read SGI_base register (offset within the SGI frame, i.e., second 64K frame)
     pub fn read_sgi_reg(&self, offset: u64) -> u64 {
         match offset {
+            0x0080 => *self.group.read_or_recover() as u64,
             0x0100 => *self.enable.read_or_recover() as u64,
             0x0200 => *self.pending.read_or_recover() as u64,
+            0x0300 => *self.active.read_or_recover() as u64,
             o if (0x0400..0x0420).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
                 if idx < 32 {
@@ -145,10 +151,13 @@ impl Gicr {
     /// Write SGI_base register
     pub fn write_sgi_reg(&self, offset: u64, val: u64) {
         match offset {
+            0x0080 => *self.group.write_or_recover() = val as u32,
             0x0100 => *self.enable.write_or_recover() |= val as u32,
             0x0180 => *self.enable.write_or_recover() &= !(val as u32),
             0x0200 => *self.pending.write_or_recover() |= val as u32,
             0x0280 => *self.pending.write_or_recover() &= !(val as u32),
+            0x0300 => *self.active.write_or_recover() |= val as u32,
+            0x0380 => *self.active.write_or_recover() &= !(val as u32),
             o if (0x0400..0x0420).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
                 if idx < 32 {
@@ -159,10 +168,24 @@ impl Gicr {
         }
     }
 
+    pub fn waker(&self) -> u32 {
+        *self.waker.read_or_recover()
+    }
+
+    pub fn set_waker(&self, value: u32) {
+        *self.waker.write_or_recover() = value;
+    }
+
+    pub fn set_group(&self, value: u32) {
+        *self.group.write_or_recover() = value;
+    }
+
     pub fn reset(&self) {
         *self.enable.write_or_recover() = 0;
         *self.pending.write_or_recover() = 0;
         *self.active.write_or_recover() = 0;
         self.priority.write_or_recover().fill(0xFF);
+        *self.group.write_or_recover() = 0;
+        *self.waker.write_or_recover() = 0;
     }
 }
