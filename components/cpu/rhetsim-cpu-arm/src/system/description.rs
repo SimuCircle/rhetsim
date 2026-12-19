@@ -1,11 +1,13 @@
 //! AArch64 CPU system description contributor (device-tree nodes).
 
+use crate::isa::profile::ArmProfileTable;
 use crate::system::config::{ArmCpuConfig, DEFAULT_MEM_BASE, SPIN_TABLE_HART_STRIDE};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
 };
+use std::sync::Arc;
 
 struct ArmCpuDescriber {
     unit_id: String,
@@ -15,17 +17,26 @@ struct ArmCpuDescriber {
     spin_table_base: u64,
 }
 
-/// Factory for one AArch64 CPU unit describer.
+/// Factory for one AArch64 CPU unit describer using the built-in profiles.
 pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+    describer_with_profiles(unit, Arc::new(ArmProfileTable::builtin()))
+}
+
+/// Factory for one AArch64 CPU unit describer using a component profile table.
+pub fn describer_with_profiles(
+    unit: &SystemDescUnit,
+    profiles: Arc<ArmProfileTable>,
+) -> OmniResult<Box<dyn SystemDescriber>> {
     let hart_index = unit.hart_index.ok_or_else(|| {
         OmniError::InvalidConfig(format!(
             "AArch64 CPU '{}': unit is not an executable boot core",
             unit.id
         ))
     })?;
-    let config = ArmCpuConfig::from_json(&unit.config).map_err(OmniError::InvalidConfig)?;
+    let config = ArmCpuConfig::from_json_with_profiles(&unit.config, &profiles)
+        .map_err(OmniError::InvalidConfig)?;
     let compatible = config
-        .resolved_compatible()
+        .resolved_compatible_from(&profiles)
         .map_err(OmniError::InvalidConfig)?;
     let mem_base = config.resolved_mem_base(DEFAULT_MEM_BASE);
     Ok(Box::new(ArmCpuDescriber {

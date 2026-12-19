@@ -39,3 +39,37 @@ fn profile_descriptors_are_exposed_by_the_class() {
     let class = rhetsim_cpu_arm::arm_cpu_class().expect("arm class");
     assert_eq!(class.profiles.len(), 4);
 }
+
+#[test]
+fn custom_profile_table_drives_class_validation() {
+    use rhetsim_cpu_arm::arm_cpu_class_with_profiles;
+    use rhetsim_cpu_arm::config::ArmCpuConfig;
+    use rhetsim_cpu_arm::profile::{ArmCpuProfile, ArmProfileTable};
+
+    let mut profiles = ArmProfileTable::builtin();
+    profiles.push(
+        ArmCpuProfile::new("cortex-test", "arm,cortex-test", ArmCpuType::CortexA53)
+            .with_aliases(&["a-test"])
+            .with_summary("synthetic ARM profile"),
+    );
+    let class = arm_cpu_class_with_profiles(profiles.clone()).expect("class");
+    assert!(class
+        .profiles
+        .iter()
+        .any(|descriptor| descriptor.name == "cortex-test"));
+    assert!(class
+        .validate_config_value(&serde_json::json!({"cpu": "cortex-test"}))
+        .is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"cpu": "unknown-profile"}))
+        .is_err());
+    let config =
+        ArmCpuConfig::from_json_with_profiles(&serde_json::json!({"cpu": "a-test"}), &profiles)
+            .expect("config resolves alias from table");
+    assert_eq!(
+        config
+            .resolved_compatible_from(&profiles)
+            .expect("compatible"),
+        "arm,cortex-test"
+    );
+}

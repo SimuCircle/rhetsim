@@ -121,6 +121,17 @@ fn installs_lists_loads_removes_with_audit_and_conformance_reports() {
     let loaded = library.load("fixture-plugin-timer").expect("load package");
     assert_eq!(loaded.record.digest, first.package.digest);
     assert_eq!(loaded.plugin.classes.len(), 2);
+    let timer = loaded
+        .plugin
+        .class("fixture-plugin-timer")
+        .expect("timer class from IP package");
+    assert!(timer
+        .roles
+        .contains(&rhetsim_kit::ComponentRole::MmioDevice));
+    assert!(timer.roles.contains(&rhetsim_kit::ComponentRole::IrqSource));
+    assert_eq!(timer.profiles.len(), 1);
+    assert_eq!(timer.profiles[0].name, "timer-v1");
+    assert!(timer.behavior.boot.is_none());
 
     let removed = library
         .remove("fixture-plugin-timer@0.1.0")

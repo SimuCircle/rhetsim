@@ -70,6 +70,21 @@ fn fixture_plugin_conformance_matches_static_class() {
     assert!(class.caps.contains(UnitCaps::IRQ_SOURCE));
     assert_eq!(class.fidelities.len(), 1);
     assert!(class
+        .roles
+        .contains(&rhetsim_kit::ComponentRole::MmioDevice));
+    assert!(class.roles.contains(&rhetsim_kit::ComponentRole::IrqSource));
+    assert_eq!(class.profiles.len(), 1);
+    assert_eq!(class.profiles[0].name, "timer-v1");
+    let descriptor = serde_json::to_value(class.descriptor()).expect("class descriptor");
+    assert!(descriptor["roles"]
+        .as_array()
+        .expect("roles array")
+        .contains(&json!("mmio_device")));
+    assert_eq!(descriptor["profiles"][0]["name"], "timer-v1");
+    // ABI v1 carries roles/caps/profiles as discovery metadata, but not
+    // ComponentBehavior (boot.requirements etc.).
+    assert!(class.behavior.boot.is_none());
+    assert!(class
         .validate_config_value(&json!({"period_ns": 1000}))
         .is_ok());
     let error = class
@@ -729,6 +744,40 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
                 message.contains("models are empty but declared fidelity 'analytical' requires a model declaration with evidence"),
                 "{message}"
             );
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plugin_rejects_unsupported_role_bits() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-roles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let class = minimal_class(r#"{ "bad-roles", 10 }"#, "&OPS")
+        .replace(".roles = RH_ROLE_MMIO_DEVICE,", ".roles = 1u << 20,");
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &class,
+        r#"
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "bad-roles", sizeof("bad-roles") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+"#,
+    );
+    let lib = compile_c(&src, &include, &dir, "bad_roles_plugin");
+    let error = load_plugin(&lib).expect_err("unsupported role bits");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(message.contains("unsupported role bits"), "{message}");
         }
         other => panic!("expected PluginError::Invalid, got {other}"),
     }

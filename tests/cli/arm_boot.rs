@@ -258,6 +258,45 @@ fn arm_bare_metal_boots_through_generic_platform() {
 }
 
 #[test]
+fn arm_manifest_only_soc_validates_dry_runs_and_boots() {
+    let dir = temp_dir("manifest-only");
+    let marker = b"MANIFEST_ONLY_OK\n";
+    std::fs::write(dir.join("kernel.bin"), bare_metal_program(marker)).expect("write kernel");
+    write_manifest(&dir, 1, "kernel.bin", "");
+    let manifest = dir.join("manifest.toml");
+    let path = manifest.to_str().expect("manifest path");
+
+    let validated = run(&["validate", path]);
+    let stderr = String::from_utf8_lossy(&validated.stderr);
+    assert!(validated.status.success(), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&validated.stdout).contains("valid: arm-baremetal-platform"),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+
+    let dry = run(&["run", path, "--dry-run"]);
+    let stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(dry.status.success(), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&dry.stdout)
+            .contains("Boot asset plan for 'arm-baremetal-platform':"),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+
+    let booted = run(&[path, "--batch", "--steps", "1000000"]);
+    let stderr = String::from_utf8_lossy(&booted.stderr);
+    assert!(booted.status.success(), "{stderr}");
+    assert_eq!(booted.stdout, marker);
+    assert!(
+        stderr.contains("Boot SUCCESS: guest powered off"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn arm64_image_with_initrd_boots_through_generic_platform() {
     let dir = temp_dir("image");
     let marker = b"ARM64_IMAGE_OK\n";

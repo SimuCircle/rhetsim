@@ -14,7 +14,7 @@ pub use machine::debug::{
 };
 pub use machine::snapshot::ARM_SNAPSHOT_VERSION;
 pub use machine::state::ArmCpu;
-pub use system::class::arm_cpu_class;
+pub use system::class::{arm_cpu_class, arm_cpu_class_with_profiles};
 pub use system::config;
 pub use system::config::ArmCpuConfig;
 pub use system::description as system_desc;

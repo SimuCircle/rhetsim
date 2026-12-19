@@ -402,6 +402,10 @@ name = "runtime-cpu_as_unit"
 path = "runtime/cpu_as_unit.rs"
 
 [[test]]
+name = "runtime-cpu_profiles"
+path = "runtime/cpu_profiles.rs"
+
+[[test]]
 name = "runtime-end_to_end"
 path = "runtime/end_to_end.rs"
 

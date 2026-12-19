@@ -66,6 +66,8 @@ fn cli_lists_loads_and_validates_plugin_classes() {
     assert_eq!(timer["category"], "io");
     assert_eq!(timer["fidelities"], serde_json::json!(["functional"]));
     assert_eq!(timer["caps"], 0x6); // ADDRESSABLE | IRQ_SOURCE
+    assert_eq!(timer["profiles"][0]["name"], "timer-v1");
+    assert!(timer["behavior"]["boot"].is_null());
     let dma = units
         .iter()
         .find(|unit| unit["kind"] == "fixture-plugin-dma")

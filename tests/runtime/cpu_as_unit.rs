@@ -4,12 +4,16 @@
 use rhetsim_control::execute::build_platform;
 use rhetsim_control::{RunOptions, SchedulerRuntime, SessionRuntime};
 use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::error::OmniError;
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::UnitId;
 use rhetsim_fixture_vcpu::{virtual_cpu_class, OP_POWEROFF, OP_WRITE8};
-use rhetsim_kit::behavior::ComponentBehavior;
-use rhetsim_kit::{ComponentCatalog, DomainPath};
+use rhetsim_kit::behavior::{BootBehavior, BootRequirements, ComponentBehavior};
+use rhetsim_kit::system_desc::{
+    SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
+};
+use rhetsim_kit::{ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole, DomainPath};
 use rhetsim_manifest::{
     load_from_str, plan_boot_assets, validate_boot_requirements, DomainView, Expander,
     ManifestDocument, Validator,
@@ -248,4 +252,67 @@ fn missing_services_and_assets_fail_generic_validation() {
         .reason
         .as_deref()
         .is_some_and(|reason| reason.contains("firmware")));
+}
+
+#[test]
+fn unsupported_description_format_is_rejected_by_catalog_and_conformance() {
+    let behavior = ComponentBehavior::new()
+        .with_system_description(SystemDescriptionBehavior {
+            formats: vec![SystemDescFormat::Dtb],
+        })
+        .with_boot(BootBehavior {
+            description: Some(SystemDescriptionRequirement {
+                format: SystemDescFormat::Acpi,
+            }),
+            requirements: BootRequirements::default(),
+        });
+    let error = match ComponentClass::builder("bad-format", ComponentCategory::Cpu)
+        .behavior(behavior)
+        .roles(&[
+            ComponentRole::Executable,
+            ComponentRole::BootProtocol,
+            ComponentRole::SystemDescriber,
+        ])
+        .unit_factory(|_| Err(OmniError::InvalidConfig("unused".to_string())))
+        .build()
+    {
+        Ok(_) => panic!("mismatched system description format must be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("system description format 'acpi'"),
+        "{error}"
+    );
+
+    let mut class = virtual_cpu_class().expect("vcpu class");
+    class
+        .behavior
+        .boot
+        .as_mut()
+        .expect("boot behavior")
+        .description = Some(SystemDescriptionRequirement {
+        format: SystemDescFormat::Acpi,
+    });
+    let error = rhetsim_kit::conformance::check_metadata(&class)
+        .expect_err("conformance metadata must reject the unsupported format");
+    assert!(
+        error.contains("system description format 'acpi'"),
+        "{error}"
+    );
+    let report = rhetsim_component_conformance::Conformance::new(class)
+        .config(serde_json::json!({}))
+        .run();
+    let metadata = report
+        .cases
+        .iter()
+        .find(|case| case.name == "metadata")
+        .expect("metadata case");
+    assert!(!metadata.ok, "metadata case unexpectedly passed");
+    assert!(
+        metadata.detail.contains("system description format 'acpi'"),
+        "{}",
+        metadata.detail
+    );
 }

@@ -1,5 +1,6 @@
 //! Typed configuration for the RISC-V CPU component.
 
+use crate::isa::profile::{RiscvCpuProfile, RiscvProfileTable};
 use crate::{RiscvCpu, RiscvCpuType};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use std::sync::Arc;
@@ -33,14 +34,22 @@ pub struct RiscvCpuConfig {
 }
 
 fn validate_config(config: &RiscvCpuConfig) -> Result<(), String> {
-    let _ = config.resolved_cpu_type()?;
-    let _ = config.resolved_mem_size()?;
-    Ok(())
+    config.validate_with_profiles(&RiscvProfileTable::builtin())
 }
 
 impl RiscvCpuConfig {
-    /// Parse and validate a raw manifest configuration object.
+    /// Parse and validate a raw manifest configuration object against the
+    /// built-in component profile table.
     pub fn from_json(config: &serde_json::Value) -> Result<Self, String> {
+        Self::from_json_with_profiles(config, &RiscvProfileTable::builtin())
+    }
+
+    /// Parse and validate a raw manifest configuration object against a
+    /// component-owned profile table.
+    pub fn from_json_with_profiles(
+        config: &serde_json::Value,
+        profiles: &RiscvProfileTable,
+    ) -> Result<Self, String> {
         let value = if config.is_null() {
             serde_json::json!({})
         } else {
@@ -48,20 +57,33 @@ impl RiscvCpuConfig {
         };
         let parsed: Self = serde_json::from_value(value)
             .map_err(|error| format!("invalid RISC-V CPU config: {error}"))?;
-        validate_config(&parsed)?;
+        parsed.validate_with_profiles(profiles)?;
         Ok(parsed)
+    }
+
+    /// Validate this configuration against a component-owned profile table.
+    pub fn validate_with_profiles(&self, profiles: &RiscvProfileTable) -> Result<(), String> {
+        let _ = self.resolved_profile(profiles)?;
+        let _ = self.resolved_mem_size()?;
+        Ok(())
+    }
+
+    /// Resolve and validate the configured CPU profile from `profiles`.
+    pub fn resolved_profile<'a>(
+        &self,
+        profiles: &'a RiscvProfileTable,
+    ) -> Result<&'a RiscvCpuProfile, String> {
+        let selector = self.cpu_type.as_deref().or(self.isa.as_deref());
+        let profile = profiles.resolve_optional(selector)?;
+        profile.ensure_implemented()?;
+        Ok(profile)
     }
 
     /// Resolve and validate the configured CPU profile.
     pub fn resolved_cpu_type(&self) -> Result<RiscvCpuType, String> {
-        let name = self
-            .cpu_type
-            .as_deref()
-            .or(self.isa.as_deref())
-            .unwrap_or_else(|| RiscvCpuType::default().name());
-        let cpu_type = RiscvCpuType::parse(name)?;
-        cpu_type.ensure_implemented()?;
-        Ok(cpu_type)
+        Ok(self
+            .resolved_profile(&RiscvProfileTable::builtin())?
+            .execution)
     }
 
     /// Resolved memory base, falling back to the caller-provided default.
@@ -87,12 +109,28 @@ impl RiscvCpuConfig {
         mem_bus: Option<Arc<MemBus>>,
         default_mem_base: u64,
     ) -> Result<RiscvCpu, String> {
-        let cpu_type = self.resolved_cpu_type()?;
+        self.build_with_profiles(id, mem_bus, default_mem_base, &RiscvProfileTable::builtin())
+    }
+
+    /// Build the concrete RISC-V CPU using a component-owned profile table.
+    pub fn build_with_profiles(
+        &self,
+        id: &str,
+        mem_bus: Option<Arc<MemBus>>,
+        default_mem_base: u64,
+        profiles: &RiscvProfileTable,
+    ) -> Result<RiscvCpu, String> {
+        let profile = self.resolved_profile(profiles)?;
         let _ = self.resolved_mem_size()?;
         let mem_base = self.resolved_mem_base(default_mem_base);
         // The realizer supplies the domain memory bus; catalog/conformance
         // callers without a bus get an unmapped one.
         let bus = mem_bus.unwrap_or_else(|| Arc::new(MemBus::new("unmapped")));
-        Ok(RiscvCpu::with_bus_type(id, bus, mem_base, cpu_type))
+        Ok(RiscvCpu::with_bus_type(
+            id,
+            bus,
+            mem_base,
+            profile.execution,
+        ))
     }
 }

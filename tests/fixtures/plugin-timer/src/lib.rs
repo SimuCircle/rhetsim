@@ -31,6 +31,8 @@ pub const DEFAULT_PERIOD_NS: u64 = 1000;
 pub const TIMER_KIND: &str = "fixture-plugin-timer";
 
 const CONFIG_SCHEMA: &str = r#"{"$schema":"http://json-schema.org/draft-07/schema#","title":"TimerConfig","type":"object","properties":{"period_ns":{"type":"integer","default":1000}},"additionalProperties":false}"#;
+const PROFILES_JSON: &str =
+    r#"[{"name":"timer-v1","aliases":["periodic"],"summary":"fixture timer profile"}]"#;
 
 /// Shared timer register model.
 #[derive(Debug, Clone)]
@@ -163,7 +165,7 @@ fn parse_config_value(value: &serde_json::Value) -> PluginResult<TimerConfig> {
 
 use rhetsim_kit::prelude::*;
 use rhetsim_kit::rhetsim_core::irq::IrqKind;
-use rhetsim_kit::ComponentClass;
+use rhetsim_kit::{ComponentClass, ProfileDescriptor};
 
 struct StaticTimerUnit {
     id: UnitId,
@@ -284,6 +286,11 @@ pub fn static_timer_class() -> Result<ComponentClass, rhetsim_kit::ComponentErro
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .profiles(&[ProfileDescriptor::new(
+            "timer-v1",
+            &["periodic"],
+            "fixture timer profile",
+        )])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
         .config::<TimerConfig>()
@@ -649,7 +656,7 @@ static PLUGIN_CLASS: RhClassDescV1 = RhClassDescV1 {
     config_schema: RhStr::from_str(CONFIG_SCHEMA),
     irq_ports: RhStr::from_str("irq"),
     ops: &PLUGIN_OPS,
-    profiles: RhStr::empty(),
+    profiles: RhStr::from_str(PROFILES_JSON),
 };
 
 static PLUGIN_CLASSES: [RhClassDescV1; 2] = [PLUGIN_CLASS, DMA_CLASS];

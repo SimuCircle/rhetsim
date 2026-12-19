@@ -508,10 +508,223 @@ impl RiscvCpuType {
     }
 }
 
+/// One semantic RISC-V CPU profile owned by the CPU component.
+///
+/// Unlike [`ProfileDescriptor`] (which is display-only metadata in the kit),
+/// this entry carries the attributes needed by configuration validation and
+/// system description generation. Built-in profiles mirror [`RiscvCpuType`];
+/// a test catalog can add a same-ISA profile without changing platform code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RiscvCpuProfile {
+    /// Canonical profile name.
+    pub name: String,
+    /// Accepted selector aliases.
+    pub aliases: Vec<String>,
+    /// Profile vendor.
+    pub vendor: String,
+    /// Extensions the real CPU advertises.
+    pub declared: IsaExtensions,
+    /// Extensions this simulator implements for the profile.
+    pub implemented: IsaExtensions,
+    /// Device-tree `riscv,isa` string.
+    pub dts_isa: String,
+    /// Device-tree compatible strings.
+    pub dts_compatible: Vec<String>,
+    /// `mvendorid` value.
+    pub mvendorid: u64,
+    /// `marchid` value.
+    pub marchid: u64,
+    /// `mimpid` value.
+    pub mimpid: u64,
+    /// Runtime ISA execution baseline used by this CPU component.
+    pub execution: RiscvCpuType,
+    /// One-line tooling summary.
+    pub summary: String,
+}
+
+impl RiscvCpuProfile {
+    /// Build a semantic profile entry for an existing execution baseline.
+    pub fn new(
+        name: impl Into<String>,
+        dts_isa: impl Into<String>,
+        execution: RiscvCpuType,
+        implemented: IsaExtensions,
+    ) -> Self {
+        let name = name.into();
+        let dts_isa = dts_isa.into();
+        Self {
+            name,
+            aliases: Vec::new(),
+            vendor: "RhetSim".to_string(),
+            declared: implemented,
+            implemented,
+            summary: format!("RhetSim — {dts_isa}"),
+            dts_isa,
+            dts_compatible: Vec::new(),
+            mvendorid: 0,
+            marchid: 0,
+            mimpid: 0,
+            execution,
+        }
+    }
+
+    /// Convert a built-in execution profile into a semantic table entry.
+    pub fn from_cpu_type(cpu_type: RiscvCpuType) -> Self {
+        let profile = cpu_type.profile();
+        let descriptor = cpu_type.descriptor();
+        Self {
+            name: profile.name.to_string(),
+            aliases: cpu_type
+                .aliases()
+                .iter()
+                .map(|alias| (*alias).to_string())
+                .collect(),
+            vendor: profile.vendor.to_string(),
+            declared: profile.declared,
+            implemented: profile.implemented,
+            dts_isa: profile.dts_isa.to_string(),
+            dts_compatible: profile
+                .dts_compatible
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            mvendorid: profile.mvendorid,
+            marchid: profile.marchid,
+            mimpid: profile.mimpid,
+            execution: cpu_type,
+            summary: descriptor.summary,
+        }
+    }
+
+    /// Set accepted selector aliases.
+    pub fn with_aliases(mut self, aliases: &[&str]) -> Self {
+        self.aliases = aliases.iter().map(|alias| (*alias).to_string()).collect();
+        self
+    }
+
+    /// Set the profile vendor.
+    pub fn with_vendor(mut self, vendor: impl Into<String>) -> Self {
+        self.vendor = vendor.into();
+        self
+    }
+
+    /// Set the tooling summary.
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self
+    }
+
+    /// Serializable display descriptor generated from this semantic entry.
+    pub fn descriptor(&self) -> ProfileDescriptor {
+        let aliases: Vec<&str> = self.aliases.iter().map(String::as_str).collect();
+        ProfileDescriptor::new(self.name.clone(), &aliases, self.summary.clone())
+    }
+
+    /// Extensions declared but not implemented by this profile.
+    pub fn missing(&self) -> IsaExtensions {
+        self.declared.difference(self.implemented)
+    }
+
+    /// Reject a profile whose declared extensions are not all implemented.
+    pub fn ensure_implemented(&self) -> Result<(), String> {
+        let missing = self.missing();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "CPU type '{}' declares unimplemented extensions: {}",
+                self.name,
+                missing.names().join(", ")
+            ))
+        }
+    }
+
+    /// `misa` value for this profile.
+    pub fn misa(&self) -> u64 {
+        self.implemented.misa()
+    }
+}
+
+/// Component-owned table of semantic RISC-V CPU profiles.
+#[derive(Clone, Debug)]
+pub struct RiscvProfileTable {
+    profiles: Vec<RiscvCpuProfile>,
+}
+
+impl RiscvProfileTable {
+    /// Built-in public profiles in canonical [`RiscvCpuType::ALL`] order.
+    pub fn builtin() -> Self {
+        Self {
+            profiles: RiscvCpuType::ALL
+                .iter()
+                .map(|cpu_type| RiscvCpuProfile::from_cpu_type(*cpu_type))
+                .collect(),
+        }
+    }
+
+    /// Build a table from explicit entries.
+    pub fn from_profiles(profiles: Vec<RiscvCpuProfile>) -> Self {
+        Self { profiles }
+    }
+
+    /// All entries in registration order.
+    pub fn profiles(&self) -> &[RiscvCpuProfile] {
+        &self.profiles
+    }
+
+    /// Register another profile entry.
+    pub fn push(&mut self, profile: RiscvCpuProfile) {
+        self.profiles.push(profile);
+    }
+
+    /// Builder-style registration of another profile entry.
+    pub fn with_profile(mut self, profile: RiscvCpuProfile) -> Self {
+        self.push(profile);
+        self
+    }
+
+    /// Display descriptors for all registered profiles.
+    pub fn descriptors(&self) -> Vec<ProfileDescriptor> {
+        self.profiles
+            .iter()
+            .map(RiscvCpuProfile::descriptor)
+            .collect()
+    }
+
+    /// Resolve one selector by canonical name or alias.
+    pub fn resolve(&self, selector: &str) -> Result<&RiscvCpuProfile, String> {
+        let selector = selector.trim();
+        self.profiles
+            .iter()
+            .find(|profile| {
+                profile.name.eq_ignore_ascii_case(selector)
+                    || profile
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(selector))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "unknown RISC-V CPU type '{selector}' (known: {})",
+                    self.profiles
+                        .iter()
+                        .map(|profile| profile.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+    }
+
+    /// Resolve an optional selector, falling back to the default profile.
+    pub fn resolve_optional(&self, selector: Option<&str>) -> Result<&RiscvCpuProfile, String> {
+        match selector {
+            Some(value) if !value.trim().is_empty() => self.resolve(value),
+            _ => self.resolve(RiscvCpuType::default().name()),
+        }
+    }
+}
+
 /// Tooling descriptors for every public RISC-V profile.
 pub fn profile_descriptors() -> Vec<ProfileDescriptor> {
-    RiscvCpuType::ALL
-        .iter()
-        .map(|cpu_type| cpu_type.descriptor())
-        .collect()
+    RiscvProfileTable::builtin().descriptors()
 }

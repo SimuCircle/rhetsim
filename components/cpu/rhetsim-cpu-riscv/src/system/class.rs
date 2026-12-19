@@ -11,9 +11,10 @@ use rhetsim_kit::system_desc::{
 use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
-use crate::isa::profile;
-use crate::system::config::{self, RiscvCpuConfig};
+use crate::isa::profile::RiscvProfileTable;
+use crate::system::config::RiscvCpuConfig;
 use crate::system::description;
+use std::sync::Arc;
 
 /// Boot-flow requirements of a RISC-V machine core: firmware is mandatory and
 /// the domain must provide main memory, a timer source and an interrupt
@@ -64,8 +65,26 @@ fn riscv_boot_behavior() -> ComponentBehavior {
         })
 }
 
-/// Component class metadata and factory for the RISC-V CPU.
+/// Component class metadata and factory for the RISC-V CPU using the
+/// built-in component profile table.
 pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
+    riscv_cpu_class_with_profiles(RiscvProfileTable::builtin())
+}
+
+/// Component class metadata and factory for the RISC-V CPU with a
+/// component-owned profile table.
+///
+/// The same table drives configuration validation, system description and
+/// unit construction, so a test catalog can register a same-ISA profile
+/// without touching platform code.
+pub fn riscv_cpu_class_with_profiles(
+    profiles: RiscvProfileTable,
+) -> Result<ComponentClass, ComponentError> {
+    let profiles = Arc::new(profiles);
+    let descriptors = profiles.descriptors();
+    let validate_profiles = Arc::clone(&profiles);
+    let describer_profiles = Arc::clone(&profiles);
+    let factory_profiles = Arc::clone(&profiles);
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(riscv_boot_behavior())
@@ -75,16 +94,24 @@ pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
             ComponentRole::BootProtocol,
             ComponentRole::SystemDescriber,
         ])
-        .system_describer(description::describer)
-        .profiles(&profile::profile_descriptors())
+        .system_describer(move |unit| {
+            description::describer_with_profiles(unit, Arc::clone(&describer_profiles))
+        })
+        .profiles(&descriptors)
         .config::<RiscvCpuConfig>()
-        .unit_factory(|ctx| {
-            let config: RiscvCpuConfig = ctx.config()?;
+        .config_validator(move |value| {
+            let _ = RiscvCpuConfig::from_json_with_profiles(value, &validate_profiles)?;
+            Ok(())
+        })
+        .unit_factory(move |ctx| {
+            let config = RiscvCpuConfig::from_json_with_profiles(ctx.config, &factory_profiles)
+                .map_err(OmniError::InvalidConfig)?;
             let cpu = config
-                .build(
+                .build_with_profiles(
                     ctx.id.as_str(),
                     ctx.mem_bus.clone(),
-                    config::DEFAULT_MEM_BASE,
+                    crate::system::config::DEFAULT_MEM_BASE,
+                    &factory_profiles,
                 )
                 .map_err(OmniError::InvalidConfig)?;
             Ok(Box::new(cpu))

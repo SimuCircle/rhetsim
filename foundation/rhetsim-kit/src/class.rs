@@ -1205,6 +1205,12 @@ impl ComponentClassBuilder {
         // evidence contract, not just the structural coverage checks above.
         // This is the single choke point for builtin, plugin and
         // harness-registered classes alike.
+        crate::conformance::check_behavior(&class).map_err(|message| {
+            ComponentError::InvalidClass {
+                kind: class.kind.clone(),
+                message,
+            }
+        })?;
         crate::conformance::check_models(&class).map_err(|message| {
             ComponentError::InvalidClass {
                 kind: class.kind.clone(),

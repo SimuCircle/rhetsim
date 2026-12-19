@@ -45,6 +45,11 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
   `{name, aliases, summary}`）；旧插件用较小的 `struct_size` 表示无
   profiles，host 按插件声明的 `struct_size` 步进 class 表并忽略不存在的
   尾部字段；
+- `RhClassDescV1` v1 不携带 `ComponentBehavior`（`boot.requirements`、
+  `system_description`、`companions` 等）；动态插件 class 的 behavior 保持
+  空默认值。roles、caps、fidelities 与 profiles 作为发现/展示元数据跨
+  plugin/IP 边界保留；需要 behavior 编排的组件使用静态 `ComponentClass`，
+  后续 ABI 版本如需支持可追加字段；
 - config 用 **JSON bytes + schema**，不把每个组件的 typed config 映射成
   C struct；
 - unit 用 opaque handle + `RhUnitOpsV1` vtable；

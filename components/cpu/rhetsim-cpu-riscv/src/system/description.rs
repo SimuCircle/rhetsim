@@ -1,11 +1,13 @@
 //! RISC-V CPU system description contributor (device-tree nodes).
 
-use crate::isa::profile::RiscvCpuType;
+use crate::isa::profile::RiscvProfileTable;
+use crate::system::config::RiscvCpuConfig;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
 };
+use std::sync::Arc;
 
 const TIMEBASE_FREQUENCY: u32 = 10_000_000;
 const CPU_COMPATIBLE: &str = "riscv-virtio";
@@ -14,10 +16,19 @@ struct RiscvCpuDescriber {
     unit_id: String,
     hart_index: usize,
     config: serde_json::Value,
+    profiles: Arc<RiscvProfileTable>,
 }
 
-/// Factory for one RISC-V CPU unit describer.
+/// Factory for one RISC-V CPU unit describer using the built-in profiles.
 pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+    describer_with_profiles(unit, Arc::new(RiscvProfileTable::builtin()))
+}
+
+/// Factory for one RISC-V CPU unit describer using a component profile table.
+pub fn describer_with_profiles(
+    unit: &SystemDescUnit,
+    profiles: Arc<RiscvProfileTable>,
+) -> OmniResult<Box<dyn SystemDescriber>> {
     let hart_index = unit.hart_index.ok_or_else(|| {
         OmniError::InvalidConfig(format!(
             "RISC-V CPU '{}': unit is not an executable boot core",
@@ -28,6 +39,7 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
         unit_id: unit.id.clone(),
         hart_index,
         config: unit.config.clone(),
+        profiles,
     }))
 }
 
@@ -72,19 +84,12 @@ impl SystemDescriber for RiscvCpuDescriber {
             out.set_property("/soc", "ranges", PropValue::empty())?;
         }
 
-        let model = self
-            .config
-            .get("cpu_type")
-            .and_then(|value| value.as_str())
-            .or_else(|| self.config.get("isa").and_then(|value| value.as_str()));
-        let cpu_type = match model {
-            Some(model) => RiscvCpuType::parse(model).map_err(OmniError::InvalidConfig)?,
-            None => RiscvCpuType::default(),
-        };
-        cpu_type
-            .ensure_implemented()
+        let config = RiscvCpuConfig::from_json_with_profiles(&self.config, &self.profiles)
             .map_err(OmniError::InvalidConfig)?;
-        let isa = cpu_type.profile().dts_isa;
+        let profile = config
+            .resolved_profile(&self.profiles)
+            .map_err(OmniError::InvalidConfig)?;
+        let isa = profile.dts_isa.clone();
         let index = self.hart_index;
         let cpu_path = format!("/cpus/cpu@{index}");
         out.bind_unit(&self.unit_id, &cpu_path);

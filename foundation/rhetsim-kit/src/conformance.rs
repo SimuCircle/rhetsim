@@ -7,7 +7,8 @@
 //! layer because they require the Realizer.
 
 use crate::class::{
-    ComponentClass, ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence, ModelTolerance,
+    ComponentClass, ComponentRole, ConfidenceLevel, EvidenceKind, ModelDesc, ModelEvidence,
+    ModelTolerance,
 };
 use crate::rhetsim_core::backend::timing::FidelityLevel;
 use serde_json::Value;
@@ -179,6 +180,54 @@ pub fn check_metadata(class: &ComponentClass) -> Result<(), String> {
     if let Some(schema) = &class.schema_json {
         if !schema.is_object() {
             return Err("config schema is not an object".to_string());
+        }
+    }
+    check_behavior(class)?;
+    Ok(())
+}
+
+/// Check declarative behavior metadata for consistency with roles and
+/// supported system-description formats.
+pub fn check_behavior(class: &ComponentClass) -> Result<(), String> {
+    if let Some(description) = &class.behavior.system_description {
+        if description.formats.is_empty() {
+            return Err("system_description behavior declares no formats".to_string());
+        }
+        for (index, format) in description.formats.iter().enumerate() {
+            if description.formats[..index].contains(format) {
+                return Err(format!(
+                    "system_description behavior duplicates format '{}'",
+                    format.name()
+                ));
+            }
+        }
+        if !class.roles.contains(&ComponentRole::SystemDescriber) {
+            return Err(
+                "system_description behavior requires the system_describer role".to_string(),
+            );
+        }
+    }
+    if let Some(boot) = &class.behavior.boot {
+        if let Some(requirement) = &boot.description {
+            if !(class.roles.contains(&ComponentRole::Executable)
+                && class.roles.contains(&ComponentRole::BootProtocol))
+            {
+                return Err(
+                    "boot system description requires executable and boot_protocol roles"
+                        .to_string(),
+                );
+            }
+            let declared = class
+                .behavior
+                .system_description
+                .as_ref()
+                .is_some_and(|description| description.formats.contains(&requirement.format));
+            if !declared {
+                return Err(format!(
+                    "boot requires system description format '{}' but the class does not declare it",
+                    requirement.format.name()
+                ));
+            }
         }
     }
     Ok(())

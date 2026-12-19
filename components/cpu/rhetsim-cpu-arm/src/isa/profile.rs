@@ -177,10 +177,169 @@ pub fn lookup(family: ArmProfileFamily, model: &str) -> Result<&'static str, Str
     }
 }
 
+/// One semantic AArch64 CPU profile owned by the CPU component.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArmCpuProfile {
+    /// Canonical profile name.
+    pub name: String,
+    /// Accepted selector aliases.
+    pub aliases: Vec<String>,
+    /// Profile vendor.
+    pub vendor: String,
+    /// Device-tree `compatible` string.
+    pub compatible: String,
+    /// ISA architecture level.
+    pub architecture: String,
+    /// Runtime execution baseline for this profile.
+    pub execution: ArmCpuType,
+    /// One-line tooling summary.
+    pub summary: String,
+}
+
+impl ArmCpuProfile {
+    /// Build a semantic profile entry for an existing implementation.
+    pub fn new(
+        name: impl Into<String>,
+        compatible: impl Into<String>,
+        execution: ArmCpuType,
+    ) -> Self {
+        let name = name.into();
+        let compatible = compatible.into();
+        Self {
+            name,
+            aliases: Vec::new(),
+            vendor: "Arm".to_string(),
+            compatible,
+            architecture: "armv8-a".to_string(),
+            execution,
+            summary: "Arm — armv8-a".to_string(),
+        }
+    }
+
+    /// Convert a built-in execution profile into a semantic table entry.
+    pub fn from_cpu_type(cpu_type: ArmCpuType) -> Self {
+        let profile = cpu_type.profile();
+        let descriptor = cpu_type.descriptor();
+        Self {
+            name: profile.name.to_string(),
+            aliases: cpu_type
+                .aliases()
+                .iter()
+                .map(|alias| (*alias).to_string())
+                .collect(),
+            vendor: profile.vendor.to_string(),
+            compatible: profile.compatible.to_string(),
+            architecture: profile.architecture.to_string(),
+            execution: cpu_type,
+            summary: descriptor.summary,
+        }
+    }
+
+    /// Set accepted selector aliases.
+    pub fn with_aliases(mut self, aliases: &[&str]) -> Self {
+        self.aliases = aliases.iter().map(|alias| (*alias).to_string()).collect();
+        self
+    }
+
+    /// Set the profile vendor.
+    pub fn with_vendor(mut self, vendor: impl Into<String>) -> Self {
+        self.vendor = vendor.into();
+        self
+    }
+
+    /// Set the tooling summary.
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self
+    }
+
+    /// Serializable display descriptor generated from this semantic entry.
+    pub fn descriptor(&self) -> ProfileDescriptor {
+        let aliases: Vec<&str> = self.aliases.iter().map(String::as_str).collect();
+        ProfileDescriptor::new(self.name.clone(), &aliases, self.summary.clone())
+    }
+}
+
+/// Component-owned table of semantic AArch64 CPU profiles.
+#[derive(Clone, Debug)]
+pub struct ArmProfileTable {
+    profiles: Vec<ArmCpuProfile>,
+}
+
+impl ArmProfileTable {
+    /// Built-in public profiles in canonical [`ArmCpuType::ALL`] order.
+    pub fn builtin() -> Self {
+        Self {
+            profiles: ArmCpuType::ALL
+                .iter()
+                .map(|cpu_type| ArmCpuProfile::from_cpu_type(*cpu_type))
+                .collect(),
+        }
+    }
+
+    /// Build a table from explicit entries.
+    pub fn from_profiles(profiles: Vec<ArmCpuProfile>) -> Self {
+        Self { profiles }
+    }
+
+    /// All entries in registration order.
+    pub fn profiles(&self) -> &[ArmCpuProfile] {
+        &self.profiles
+    }
+
+    /// Register another profile entry.
+    pub fn push(&mut self, profile: ArmCpuProfile) {
+        self.profiles.push(profile);
+    }
+
+    /// Builder-style registration of another profile entry.
+    pub fn with_profile(mut self, profile: ArmCpuProfile) -> Self {
+        self.push(profile);
+        self
+    }
+
+    /// Display descriptors for all registered profiles.
+    pub fn descriptors(&self) -> Vec<ProfileDescriptor> {
+        self.profiles
+            .iter()
+            .map(ArmCpuProfile::descriptor)
+            .collect()
+    }
+
+    /// Resolve one selector by canonical name or alias.
+    pub fn resolve(&self, selector: &str) -> Result<&ArmCpuProfile, String> {
+        let selector = selector.trim();
+        self.profiles
+            .iter()
+            .find(|profile| {
+                profile.name.eq_ignore_ascii_case(selector)
+                    || profile
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.eq_ignore_ascii_case(selector))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "unknown AArch64 CPU profile '{selector}' (known: {})",
+                    self.profiles
+                        .iter()
+                        .map(|profile| profile.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+    }
+
+    /// Resolve an optional selector, falling back to the default profile.
+    pub fn resolve_optional(&self, selector: Option<&str>) -> Result<&ArmCpuProfile, String> {
+        match selector {
+            Some(value) if !value.trim().is_empty() => self.resolve(value),
+            _ => self.resolve(ArmCpuType::default().name()),
+        }
+    }
+}
+
 /// Tooling descriptors for registered ARM/AArch64 profiles.
 pub fn profile_descriptors() -> Vec<ProfileDescriptor> {
-    ArmCpuType::ALL
-        .iter()
-        .map(|profile| profile.descriptor())
-        .collect()
+    ArmProfileTable::builtin().descriptors()
 }

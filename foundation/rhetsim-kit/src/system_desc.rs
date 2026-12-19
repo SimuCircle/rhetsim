@@ -54,6 +54,14 @@ pub enum SystemDescFormat {
 }
 
 impl SystemDescFormat {
+    /// Stable format name for diagnostics and descriptors.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Dtb => "dtb",
+            Self::Acpi => "acpi",
+        }
+    }
+
     /// Format bit for this format.
     pub const fn formats(self) -> SystemDescFormats {
         match self {

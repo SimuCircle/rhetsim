@@ -1,6 +1,6 @@
 //! Typed configuration for the AArch64 CPU component.
 
-use crate::isa::profile::ArmCpuType;
+use crate::isa::profile::{ArmCpuProfile, ArmCpuType, ArmProfileTable};
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use std::sync::Arc;
@@ -41,28 +41,22 @@ pub struct ArmCpuConfig {
 }
 
 fn validate_config(config: &ArmCpuConfig) -> Result<(), String> {
-    let _ = config.resolved_mem_size()?;
-    let _ = config.resolved_compatible()?;
-    if let Some(method) = config.enable_method.as_deref() {
-        if !matches!(method, "spin-table" | "psci") {
-            return Err(format!(
-                "CPU config 'enable_method' must be 'spin-table' or 'psci', got '{method}'"
-            ));
-        }
-    }
-    if let Some(addr) = config.spin_table_addr {
-        if addr % 8 != 0 {
-            return Err(format!(
-                "CPU config 'spin_table_addr' 0x{addr:x} must be 8-byte aligned"
-            ));
-        }
-    }
-    Ok(())
+    config.validate_with_profiles(&ArmProfileTable::builtin())
 }
 
 impl ArmCpuConfig {
-    /// Parse and validate a raw manifest configuration object.
+    /// Parse and validate a raw manifest configuration object against the
+    /// built-in component profile table.
     pub fn from_json(config: &serde_json::Value) -> Result<Self, String> {
+        Self::from_json_with_profiles(config, &ArmProfileTable::builtin())
+    }
+
+    /// Parse and validate a raw manifest configuration object against a
+    /// component-owned profile table.
+    pub fn from_json_with_profiles(
+        config: &serde_json::Value,
+        profiles: &ArmProfileTable,
+    ) -> Result<Self, String> {
         let value = if config.is_null() {
             serde_json::json!({})
         } else {
@@ -70,8 +64,29 @@ impl ArmCpuConfig {
         };
         let parsed: Self = serde_json::from_value(value)
             .map_err(|error| format!("invalid ARM CPU config: {error}"))?;
-        validate_config(&parsed)?;
+        parsed.validate_with_profiles(profiles)?;
         Ok(parsed)
+    }
+
+    /// Validate this configuration against a component-owned profile table.
+    pub fn validate_with_profiles(&self, profiles: &ArmProfileTable) -> Result<(), String> {
+        let _ = self.resolved_profile_from(profiles)?;
+        let _ = self.resolved_mem_size()?;
+        if let Some(method) = self.enable_method.as_deref() {
+            if !matches!(method, "spin-table" | "psci") {
+                return Err(format!(
+                    "CPU config 'enable_method' must be 'spin-table' or 'psci', got '{method}'"
+                ));
+            }
+        }
+        if let Some(addr) = self.spin_table_addr {
+            if addr % 8 != 0 {
+                return Err(format!(
+                    "CPU config 'spin_table_addr' 0x{addr:x} must be 8-byte aligned"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Resolved memory base, falling back to the caller-provided default.
@@ -79,17 +94,32 @@ impl ArmCpuConfig {
         self.mem_base.unwrap_or(default)
     }
 
-    /// Resolve the configured AArch64 profile.
+    /// Resolve the configured AArch64 execution profile using built-in data.
     pub fn resolved_profile(&self) -> Result<ArmCpuType, String> {
-        match self.cpu.as_deref() {
-            Some(model) => ArmCpuType::parse(model),
-            None => Ok(ArmCpuType::default()),
-        }
+        Ok(self
+            .resolved_profile_from(&ArmProfileTable::builtin())?
+            .execution)
+    }
+
+    /// Resolve the configured semantic profile from a component table.
+    pub fn resolved_profile_from<'a>(
+        &self,
+        profiles: &'a ArmProfileTable,
+    ) -> Result<&'a ArmCpuProfile, String> {
+        profiles.resolve_optional(self.cpu.as_deref())
     }
 
     /// Resolved CPU compatible string for system descriptions.
     pub fn resolved_compatible(&self) -> Result<String, String> {
-        Ok(self.resolved_profile()?.compatible().to_string())
+        Ok(self
+            .resolved_profile_from(&ArmProfileTable::builtin())?
+            .compatible
+            .clone())
+    }
+
+    /// Resolved CPU compatible string from a component profile table.
+    pub fn resolved_compatible_from(&self, profiles: &ArmProfileTable) -> Result<String, String> {
+        Ok(self.resolved_profile_from(profiles)?.compatible.clone())
     }
 
     /// Resolved SMP enable-method advertised in the DTB.
@@ -121,7 +151,18 @@ impl ArmCpuConfig {
         mem_bus: Option<Arc<MemBus>>,
         default_mem_base: u64,
     ) -> Result<ArmCpu, String> {
-        let _ = self.resolved_mem_size()?;
+        self.build_with_profiles(id, mem_bus, default_mem_base, &ArmProfileTable::builtin())
+    }
+
+    /// Build the concrete AArch64 CPU using a component-owned profile table.
+    pub fn build_with_profiles(
+        &self,
+        id: &str,
+        mem_bus: Option<Arc<MemBus>>,
+        default_mem_base: u64,
+        profiles: &ArmProfileTable,
+    ) -> Result<ArmCpu, String> {
+        self.validate_with_profiles(profiles)?;
         let mem_base = self.resolved_mem_base(default_mem_base);
         // The realizer supplies the domain memory bus; catalog/conformance
         // callers without a bus get an unmapped one.

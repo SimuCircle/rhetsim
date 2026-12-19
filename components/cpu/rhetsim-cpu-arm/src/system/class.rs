@@ -11,9 +11,10 @@ use rhetsim_kit::system_desc::{
 use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
-use crate::isa::profile;
-use crate::system::config::{self, ArmCpuConfig};
+use crate::isa::profile::ArmProfileTable;
+use crate::system::config::ArmCpuConfig;
 use crate::system::description;
+use std::sync::Arc;
 
 /// Boot-flow requirements of an AArch64 machine core: a kernel image is
 /// mandatory; a DTB may be supplied or generated; main memory, an interrupt
@@ -64,8 +65,22 @@ fn arm_boot_behavior() -> ComponentBehavior {
         })
 }
 
-/// Component class metadata and factory for the AArch64 CPU.
+/// Component class metadata and factory for the AArch64 CPU using the
+/// built-in component profile table.
 pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
+    arm_cpu_class_with_profiles(ArmProfileTable::builtin())
+}
+
+/// Component class metadata and factory for the AArch64 CPU with a
+/// component-owned profile table.
+pub fn arm_cpu_class_with_profiles(
+    profiles: ArmProfileTable,
+) -> Result<ComponentClass, ComponentError> {
+    let profiles = Arc::new(profiles);
+    let descriptors = profiles.descriptors();
+    let validate_profiles = Arc::clone(&profiles);
+    let describer_profiles = Arc::clone(&profiles);
+    let factory_profiles = Arc::clone(&profiles);
     ComponentClass::builder("rhetsim-cpu-arm", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(arm_boot_behavior())
@@ -75,16 +90,24 @@ pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
             ComponentRole::BootProtocol,
             ComponentRole::SystemDescriber,
         ])
-        .system_describer(description::describer)
-        .profiles(&profile::profile_descriptors())
+        .system_describer(move |unit| {
+            description::describer_with_profiles(unit, Arc::clone(&describer_profiles))
+        })
+        .profiles(&descriptors)
         .config::<ArmCpuConfig>()
-        .unit_factory(|ctx| {
-            let config: ArmCpuConfig = ctx.config()?;
+        .config_validator(move |value| {
+            let _ = ArmCpuConfig::from_json_with_profiles(value, &validate_profiles)?;
+            Ok(())
+        })
+        .unit_factory(move |ctx| {
+            let config = ArmCpuConfig::from_json_with_profiles(ctx.config, &factory_profiles)
+                .map_err(OmniError::InvalidConfig)?;
             let cpu = config
-                .build(
+                .build_with_profiles(
                     ctx.id.as_str(),
                     ctx.mem_bus.clone(),
-                    config::DEFAULT_MEM_BASE,
+                    crate::system::config::DEFAULT_MEM_BASE,
+                    &factory_profiles,
                 )
                 .map_err(OmniError::InvalidConfig)?;
             Ok(Box::new(cpu))
