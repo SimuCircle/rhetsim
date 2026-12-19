@@ -1,2 +1,0 @@
-# rule-id | relative-path | normalized-fragment
-# Empty in P0: all architecture contract rules must hold without exemptions.

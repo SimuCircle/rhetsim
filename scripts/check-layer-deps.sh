@@ -78,7 +78,7 @@ TOML
     printf '%s\n' 't = { path = "../../tests/t" }' >> "$tmp/simulator/s/Cargo.toml"
     printf '%s\n' 'c = { path = "../../components/c" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
     printf '%s\n' 't = { path = "../../tests/t" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
-    printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' >> "$tmp/foundation/f/Cargo.toml"
+    printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' 'c = { path = "../../components/c" }' >> "$tmp/foundation/f/Cargo.toml"
     if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
         echo "layer-deps self-test: forbidden dependencies were accepted" >&2
         exit 1
@@ -87,7 +87,8 @@ TOML
         "simulator crate 's' depends on tests crate 't'" \
         "CLI must not depend directly on components crate 'c'" \
         "CLI must not depend directly on tests crate 't'" \
-        "foundation crate 'f' depends on simulator crate 's'"; do
+        "foundation crate 'f' depends on simulator crate 's'" \
+        "foundation crate 'f' depends on components crate 'c'"; do
         if ! grep -Fq "$needle" "$tmp/err"; then
             echo "layer-deps self-test: missing diagnostic: $needle" >&2
             cat "$tmp/err" >&2

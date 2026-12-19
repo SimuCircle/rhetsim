@@ -18,6 +18,7 @@ from pathlib import Path
 ARCH_EXCLUSIVE = {
     "rhetsim-riscv-isa",
     "rhetsim-cpu-profile",
+    "rhetsim-arm-intc-api",
 }
 
 RULES = [
@@ -42,7 +43,7 @@ RULES = [
         "id": "ARCH-003",
         "roots": ("simulator", "entry/rhetsim-cli", "foundation"),
         "pattern": re.compile(
-            r"\b(?:CpuArch|rhetsim_cpu_profile|rhetsim_arm_intc_api)\b|rhetsim-cpu-profile"
+            r"\b(?:CpuArch|rhetsim_cpu_profile|rhetsim_arm_intc_api)\b|rhetsim-cpu-profile|rhetsim-arm-intc-api"
         ),
         "message": "architecture enum/contract crate reference",
     },
@@ -63,7 +64,9 @@ RULES = [
     {
         "id": "ARCH-006",
         "roots": ("simulator", "entry/rhetsim-cli"),
-        "pattern": re.compile(r"CpuArch::|detect_root_arch|\bRiscvCpuType\b"),
+        "pattern": re.compile(
+            r"CpuArch::|detect_root_arch|\b(?:RiscvCpuType|ArmCpuType|ArmProfileFamily)\b"
+        ),
         "message": "architecture dispatch in platform code",
     },
     {
@@ -73,9 +76,6 @@ RULES = [
         "message": "architecture profile table/enum in foundation",
     },
 ]
-
-BASELINE_NAME = "arch-contracts-baseline.txt"
-
 
 def strip_comments(text: str) -> str:
     """Remove Rust comments while keeping string literals intact."""
@@ -159,8 +159,9 @@ def iter_sources(src: Path, root: str):
 
 def path_violations(src: Path):
     failures = []
-    if (src / "foundation" / "rhetsim-cpu-profile").exists():
-        failures.append(("FOUND-001", "foundation/rhetsim-cpu-profile", "architecture profile crate remains"))
+    for rel in ("foundation/rhetsim-cpu-profile", "foundation/rhetsim-arm-intc-api"):
+        if (src / rel).exists():
+            failures.append(("FOUND-001", rel, "architecture-specific foundation crate remains"))
     for pattern in ("riscv.rs", "arm.rs", "aarch64.rs"):
         for path in sorted((src / "foundation").rglob(pattern)) if (src / "foundation").is_dir() else []:
             failures.append(("FOUND-001", path.relative_to(src).as_posix(), "architecture-specific foundation file remains"))
@@ -250,48 +251,12 @@ def foundation_dependency_violations(src: Path):
     return failures
 
 
-def load_baseline(path: Path):
-    entries = {}
-    if not path.is_file():
-        return entries
-    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [part.strip() for part in raw.split("|", 2)]
-        if len(parts) != 3:
-            raise ValueError(f"{path}:{lineno}: invalid baseline entry")
-        entries[f"{parts[0]} | {parts[1]} | {parts[2]}"] = lineno
-    return entries
-
-
-def violation_key(v):
-    return f"{v['rule']} | {v['path']} | {' '.join(v['fragment'].split())}"
-
-
-def baseline_key_from_line(v):
-    return violation_key(v)
-
-
-def check_tree(src: Path, baseline_path: Path | None = None):
+def check_tree(src: Path):
     violations = text_violations(src) + foundation_dependency_violations(src)
-    baseline = load_baseline(baseline_path) if baseline_path else {}
-    failures = []
-    matched_baseline = set()
-    for v in violations:
-        key = violation_key(v)
-        if key in baseline:
-            matched_baseline.add(key)
-            continue
-        failures.append(
-            f"{v['path']}:{v['line']}: {v['rule']}: {v['message']}: {v['fragment']}"
-        )
-    for key, lineno in baseline.items():
-        if key not in matched_baseline:
-            failures.append(
-                f"{BASELINE_NAME}:{lineno}: BASELINE-STALE: {key}"
-            )
-    return failures
+    return [
+        f"{v['path']}:{v['line']}: {v['rule']}: {v['message']}: {v['fragment']}"
+        for v in violations
+    ]
 
 
 def self_test() -> int:
@@ -347,7 +312,7 @@ def self_test() -> int:
         (tmp / "simulator/rhetsim-test/src/lib.rs").write_text(
             'const K: &str = "rhetsim-cpu-riscv";\n'
             "fn f(u: &dyn Unit) { let _ = u.into_any(); }\n"
-            "fn g() { let _ = BootRole::Root; let _ = CpuArch::Riscv; }\n",
+            "fn g() { let _ = BootRole::Root; let _ = CpuArch::Riscv; let _ = RiscvCpuType::default(); let _ = ArmCpuType::default(); }\n",
             encoding="utf-8",
         )
         (tmp / "entry/rhetsim-cli/src/lib.rs").write_text(
@@ -355,8 +320,10 @@ def self_test() -> int:
             encoding="utf-8",
         )
         (tmp / "foundation/rhetsim-kit/src/lib.rs").write_text(
-            "pub enum CpuArch { Riscv }\n", encoding="utf-8"
+            'pub const LEGACY: &str = "rhetsim-arm-intc-api";\npub enum CpuArch { Riscv }\n',
+            encoding="utf-8",
         )
+        (tmp / "foundation/rhetsim-arm-intc-api").mkdir(parents=True, exist_ok=True)
         (tmp / "foundation/rhetsim-kit/Cargo.toml").write_text(
             '[package]\nname = "rhetsim-kit"\nversion = "0.1.0"\nedition = "2021"\n'
             "[dependencies]\nrhetsim-riscv-isa = { path = \"../rhetsim-riscv-isa\" }\n",
@@ -383,31 +350,18 @@ def self_test() -> int:
             print(joined, file=sys.stderr)
             return 1
 
-        baseline = tmp / "baseline.txt"
-        baseline.write_text(
-            "\n".join(key_for(v) for v in text_violations(tmp) + foundation_dependency_violations(tmp))
-            + "\n",
-            encoding="utf-8",
-        )
-        ratcheted = check_tree(tmp, baseline)
-        if ratcheted:
-            print("arch-contracts self-test: baseline failed to allow violations", file=sys.stderr)
-            for line in ratcheted:
-                print(f"  {line}", file=sys.stderr)
-            return 1
-        baseline.write_text("ARCH-001 | missing.rs | stale\n", encoding="utf-8")
-        stale = check_tree(tmp, baseline)
-        if not any("BASELINE-STALE" in line for line in stale):
-            print("arch-contracts self-test: stale baseline was not rejected", file=sys.stderr)
-            return 1
+        for needle in ("rhetsim-arm-intc-api", "ArmCpuType", "foundation/rhetsim-arm-intc-api"):
+            if needle not in joined:
+                print(
+                    f"arch-contracts self-test: missing specific diagnostic for {needle}",
+                    file=sys.stderr,
+                )
+                print(joined, file=sys.stderr)
+                return 1
         print("arch-contracts self-test: ok")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-
-
-def key_for(v):
-    return f"{v['rule']} | {v['path']} | {' '.join(v['fragment'].split())}"
 
 
 def main() -> int:
@@ -421,8 +375,7 @@ def main() -> int:
     if not src.is_dir():
         print(f"missing rhetsim source directory: {src}", file=sys.stderr)
         return 1
-    baseline_path = Path(__file__).resolve().parent / BASELINE_NAME
-    failures = check_tree(src, baseline_path if baseline_path.is_file() else None)
+    failures = check_tree(src)
     if failures:
         for line in failures:
             print(line)

@@ -134,6 +134,9 @@ FOUNDATION_ALLOWLIST = {
 ARCH_FOUNDATION_CRATES = {
     "rhetsim-riscv-isa",
 }
+# CPU components plus explicitly approved architecture-coupled accelerators.
+# The GPGPU SIMT engine executes an RV64I subset and shares the foundation
+# decoder; it must not depend on the sibling CPU component.
 ARCH_DEP_ALLOWLIST = {
     "rhetsim-cpu-riscv": {"rhetsim-riscv-isa"},
     "rhetsim-accel-gpgpu": {"rhetsim-riscv-isa"},
