@@ -134,7 +134,7 @@ conformance 覆盖正向工作负载以及 canonical 分歧与 tolerance 越界�
   `CheckerBundle::from_violations` 写入 `checker.json`，沿用现有 Fail 门禁
   与 `summary.by_rule`。
 
-运行时接线（`--cross-model`）：`rhetsim-cli` 提供独立的多趟运行入口
+运行时接线（`--cross-model`）：`rhetsim` 提供独立的多趟运行入口
 （默认关闭），先将文档按 catalog 完整展开（含 component companions、
 composite 子域与 `slot_templates`），再对声明多 fidelity 的 unit kind
 逐档重跑同一 workload；每趟只给声明该 fidelity 的类应用 override，并按

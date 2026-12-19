@@ -5,7 +5,7 @@
  *   cc -shared -fPIC -std=c11 -I foundation/rhetsim-plugin-abi/include \
  *      templates/plugin-timer-c/timer_plugin.c -o librhetsim-timer-c.so
  *
- * Load with: rhetsim-cli --plugin ./librhetsim-timer-c.so --list-units
+ * Load with: rhetsim --plugin ./librhetsim-timer-c.so --list-units
  */
 #include "rhetsim_plugin.h"
 

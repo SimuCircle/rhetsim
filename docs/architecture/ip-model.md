@@ -193,8 +193,11 @@ host API 与 IP package。本节不重复维护 ABI 细节；早期 ABI v0.1 草
   `replayable = false`，只保证 canonical 控制/拓扑事件与不变量检查；
 - 插件加载/卸载、实例 add/del 都是**拓扑事件**，写入统一时间线，可 replay；
 - IP 必须声明它触碰的能力（MMIO/IRQ/DMA/时间/外部 IO），checker 据此归因；
-- 每个 IP 必须通过 conformance（realize、MMIO、IRQ、DMA、reset、fidelity
-  切换、错误路径、多实例）；**没有证据的 IP 不算交付**：模型声明必须满足
+- 每个 IP 必须通过 Component Kit conformance 的自动用例（metadata、models、
+  config、realize、reset、unrealize、fidelity 切换、多实例）；MMIO/IRQ/DMA
+  与错误路径由组件作者在仓库测试中通过 `.case(...)` / `.cross_model(...)`
+  补充（`ip install` 当前运行自动用例与 `ip.toml` 指定的代表 config，不执行
+  包外自定义测试）；**没有证据的 IP 不算交付**：模型声明必须满足
   §3.1 的 `ModelEvidence` 义务，class 构造（build）、IP install 与组件
   conformance 共用同一套 `check_models` 门禁；
 - 运行证据（manifest、digest、metrics、violations）必须能标注到具体 IP

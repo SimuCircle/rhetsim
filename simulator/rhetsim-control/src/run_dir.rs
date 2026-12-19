@@ -12,8 +12,7 @@
 //! └── report.md        # human-readable deterministic summary
 //! ```
 //!
-//! Legacy skeleton bundles stored `evidence/evidence.json`; readers fall back
-//! to that path when no top-level `evidence.json` exists.
+//! Readers use only the top-level `evidence.json` path.
 
 pub use crate::evidence::EVIDENCE_SCHEMA_VERSION;
 use crate::evidence::{self, ArtifactRecord, EvidenceInput};

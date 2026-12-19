@@ -232,9 +232,11 @@ rhetsim validate manifest.toml
 rhetsim inspect manifest.toml --list-domains
 ```
 
-Conformance 覆盖 realize、MMIO、IRQ、reset、fidelity/multi-instance 等
-通用行为；新增组件时补上设备特定的 case，并保证 `reset()` 后状态与上电
-默认一致、IRQ 正确撤销。
+Conformance 自动覆盖 metadata、models、config、realize、reset、unrealize、
+fidelity/multi-instance；MMIO/IRQ/DMA 与错误路径由组件通过 `.case(...)` /
+`.cross_model(...)` 补充；`ip install` 当前运行自动用例与包内代表 config。
+新增组件时应补上设备特定 case，并保证 `reset()` 后状态与上电默认一致、
+IRQ 正确撤销。
 
 ## 6. 动态插件（ABI v1）
 
@@ -250,12 +252,12 @@ Conformance 覆盖 realize、MMIO、IRQ、reset、fidelity/multi-instance 等
 
 ```bash
 cargo build --manifest-path templates/plugin-timer-rs/Cargo.toml
-rhetsim-cli --plugin <target>/libplugin_timer_rs.so --list-units --json
-rhetsim-cli --plugin <target>/libplugin_timer_rs.so validate manifest.toml
+rhetsim --plugin <target>/libplugin_timer_rs.so --list-units --json
+rhetsim --plugin <target>/libplugin_timer_rs.so validate manifest.toml
 
 cc -shared -fPIC -std=c11 -I foundation/rhetsim-plugin-abi/include \
    templates/plugin-timer-c/timer_plugin.c -o /tmp/librhetsim-timer-c.so
-rhetsim-cli --plugin /tmp/librhetsim-timer-c.so --list-units --json
+rhetsim --plugin /tmp/librhetsim-timer-c.so --list-units --json
 ```
 
 ABI v1 的关键约定（详见

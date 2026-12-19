@@ -111,7 +111,7 @@ RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 
 **场景 / manifest 运行主路径**
 
-`rhetsim` 是统一 CLI 入口（保留 `rhetsim-cli` 兼容名），可直接运行场景或 manifest：
+`rhetsim` 是统一 CLI 入口，可直接运行场景或 manifest：
 
 ```bash
 rhetsim run ./manifest.toml
@@ -146,7 +146,7 @@ rhetsim run ./scenario.toml --dry-run   # 只校验并打印 boot plan
 最常见的“启动一个 Linux 镜像”场景可以直接用 QEMU 风格参数，CLI 会从 manifest 生成匹配的 DTB：
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
@@ -158,11 +158,11 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 - DTB 由 manifest 生成。`--print-dtb` 查看 DTS，`--dtb-out <path>` 写出，
   `-dtb <path>` 使用外部 DTB；`-append` 会 patch 其 `/chosen/bootargs`。
 - `--print-manifest` 输出扁平 TOML，便于过渡到 manifest/拓扑模式。
-  Manifest 模式不变：`rhetsim-cli <manifest.toml> [options]`。
+  Manifest 模式不变：`rhetsim <manifest.toml> [options]`。
 - `-nographic` 当前等价于 `--batch`（非交互 UART 输出），与 QEMU 仅关闭图形
   显示的语义不同；脚本和 CI 的规范非交互参数是 `--batch`。详见
   [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
-- `rhetsim-cli --help` 显示用户选项，`--help-all` 包含开发者/测试开关，
+- `rhetsim --help` 显示用户选项，`--help-all` 包含开发者/测试开关，
   `--help <topic>` 只显示一个分组。`--version` 输出版本、构建 commit 和模拟器
   pin；`--list-machines` 列出快速机器及别名、默认 CPU 和描述。help/version
   输出到 stdout；用法错误退出码 2，运行失败退出码 1。
@@ -170,7 +170,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 x86-64 客户机改用 KVM 后端：
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
@@ -220,7 +220,7 @@ dtb = "soc/riscv-virt.dtb"
 machine、board、SoC 三层合并成同一个扁平 manifest，并校验重复 ID、悬空总线
 引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。分层参考机器位于
 `platforms/reference/{embedded,server,hetero}/<machine>/`，每个分层机器有自己的
-board 和 `soc/` 目录。可用 `rhetsim-cli <machine.toml> --flatten` 生成扁平
+board 和 `soc/` 目录。可用 `rhetsim <machine.toml> --flatten` 生成扁平
 manifest；schema v2 域参考 manifest 见
 [`platforms/README.md`](./platforms/README.md)。
 
@@ -231,7 +231,7 @@ x86 KVM 机器可以挂载一个内嵌 4-hart RISC-V SoC 的 PCIe endpoint
 OpenSBI/Linux，并把 virtio-blk function 暴露给外层 x86 Linux：
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \
@@ -291,13 +291,13 @@ x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
 [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md#时间预算与退出码)。
 
 退出码：`0` 成功，`1` 运行/启动失败，`2` 用法/参数错误。错误输出到 stderr，
-并带有 `rhetsim-cli: error:` 前缀。
+并带有 `rhetsim: error:` 前缀。
 
 **测试前端（`rhetsim-test`）**
 
-`rhetsim-test` 二进制（`tools/rhetsim-test`）与 `rhetsim-cli` 共用同一个
+`rhetsim-test` 二进制（`tools/rhetsim-test`）与 `rhetsim` 共用同一个
 frontend 库和选项表，不进入 SDK release 资产。测试专用选项只在
-`rhetsim-test` 暴露，`rhetsim-cli` 会拒绝。
+`rhetsim-test` 暴露，`rhetsim` 会拒绝。
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \
@@ -365,7 +365,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
 │   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
-│   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 rhetsim-cli）
+│   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 entry/rhetsim-cli）
 ├── components/              # 硬件组件库
 │   ├── cpu/                 # ARM、RISC-V、x86 KVM
 │   ├── intc/                # GICv3、PLIC、CLINT
@@ -377,7 +377,7 @@ rhetsim/
 │   ├── cache/ misc/         # 缓存模型、composite/hotplug fixtures
 │   └── accel/               # AI2D、DPU、GPGPU、KPU、NPU 与性能模型
 ├── entry/                   # 产品入口
-│   ├── rhetsim-cli/         # CLI 入口（rhetsim / rhetsim-cli）
+│   ├── rhetsim-cli/         # CLI 入口（rhetsim）
 │   └── rhetsim-builtin/     # 内置组件注册表
 ├── tests/                   # 集成测试与 fixtures（rhetsim-tests）
 ├── platforms/               # 参考机器（embedded/server/hetero）

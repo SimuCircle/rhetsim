@@ -114,8 +114,7 @@ RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 
 **Scenario / manifest run path**
 
-`rhetsim` is the unified CLI entry (`rhetsim-cli` remains available as the
-compatibility name). It runs a scenario or manifest directly:
+`rhetsim` is the unified CLI entry. It runs a scenario or manifest directly:
 
 ```bash
 rhetsim run ./manifest.toml
@@ -152,7 +151,7 @@ For the common "boot a Linux image" case, the CLI builds the platform from
 QEMU-style flags and generates a matching DTB from the manifest:
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
@@ -166,12 +165,12 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
   DTB instead; `-append` patches its `/chosen/bootargs`.
 - `--print-manifest` prints the flat TOML when you want to move to
   manifest/topology mode. Manifest mode is unchanged:
-  `rhetsim-cli <manifest.toml> [options]`.
+  `rhetsim <manifest.toml> [options]`.
 - `-nographic` is currently equivalent to `--batch` (non-interactive UART
   output); this differs from QEMU, where it only disables the graphical
   display. Use `--batch` as the normative non-interactive flag for scripts and
   CI. See [docs/guides/quick-mode.md](./docs/guides/quick-mode.md).
-- Run `rhetsim-cli --help` for user options, `--help-all` for developer and
+- Run `rhetsim --help` for user options, `--help-all` for developer and
   test hooks, or `--help <topic>` for one section. `--version` prints the
   version, build commit and simulator pin, and `--list-machines [--json]` lists
   the quick machines with aliases, default CPUs and descriptions. Help and
@@ -180,7 +179,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 x86-64 guests use the KVM backend instead:
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
@@ -234,7 +233,7 @@ duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
 profile and the DTB `riscv,isa` string. Layered reference machines live in
 `platforms/reference/{embedded,server,hetero}/<machine>/`; each has its own
 board and `soc/` directory. Generate a flat manifest from a machine with
-`rhetsim-cli <machine.toml> --flatten`. Schema-v2 domain reference manifests
+`rhetsim <machine.toml> --flatten`. Schema-v2 domain reference manifests
 are listed in [`platforms/README.md`](./platforms/README.md).
 
 **Heterogeneous RISC-V PCIe endpoint**
@@ -244,7 +243,7 @@ The x86 KVM machine can attach a PCIe endpoint (`1af4:5256`) containing a
 inside the endpoint and exposes a virtio-blk function to the outer x86 Linux:
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \
@@ -305,13 +304,13 @@ override them; interactive monitors have no time limit unless set. See
 [docs/guides/quick-mode.md](./docs/guides/quick-mode.md#time-budgets-and-exit-codes).
 
 Exit codes: `0` success, `1` runtime/startup failure, `2` usage/argument error.
-Errors go to stderr with a `rhetsim-cli: error:` prefix.
+Errors go to stderr with a `rhetsim: error:` prefix.
 
 **Test frontend (`rhetsim-test`)**
 
 The `rhetsim-test` binary (`tools/rhetsim-test`) is built from the same shared
-frontend library and option table as `rhetsim-cli`; it is not part of the SDK
-release assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim-cli` rejects them.
+frontend library and option table as `rhetsim`; it is not part of the SDK
+release assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim` rejects them.
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \
@@ -383,7 +382,7 @@ rhetsim/
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # local IP packages, library and conformance gate
 │   ├── rhetsim-dtb/         # DTB builder from platform manifests
-│   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in rhetsim-cli)
+│   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in entry/rhetsim-cli)
 ├── components/              # Hardware component library
 │   ├── cpu/                 # ARM, RISC-V, x86 KVM
 │   ├── intc/                # GICv3, PLIC, CLINT
@@ -395,7 +394,7 @@ rhetsim/
 │   ├── cache/ misc/         # cache model, composite/hotplug fixtures
 │   └── accel/               # AI2D, DPU, GPGPU, KPU, NPU and perf models
 ├── entry/                   # Product entry points
-│   ├── rhetsim-cli/         # CLI entry (rhetsim / rhetsim-cli)
+│   ├── rhetsim-cli/         # CLI entry (rhetsim)
 │   └── rhetsim-builtin/     # built-in component registry
 ├── tests/                   # Integration tests and fixtures (rhetsim-tests)
 ├── platforms/               # Reference machines (embedded/server/hetero)

@@ -28,7 +28,7 @@ QosModel / DeterministicQos                边界或共享资源上的排队/仲
   `arrival_ns`，`plan()` 返回同一时间轴上的确定性 `ready_ns`/分解字段。
 - **全局时钟仍由时钟契约拥有**：`SyncBus`/`TimingCoordinator` 决定何时推进；
   设备 `TimingModel::next_event_ns` 暴露下一个 deadline；`QosModel` 只提供
-  延迟/带宽/队列/仲裁结果，供边界或未来的 timed adapter 转成 deadline。
+  延迟/带宽/队列/仲裁结果，供边界 timed adapter 转成 deadline。
 - **不重复计时**：同一路径只在一个注入点计延迟；若边界已按
   `QosProfile` 注入 fabric latency，下游组件不应再次叠加同一跳延迟。
 

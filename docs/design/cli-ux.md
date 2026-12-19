@@ -2,12 +2,12 @@
 
 > 状态：设计决策 · 2026-12-15
 >
-> 本文记录 `rhetsim-cli` / `rhetsim` 的用户可见表面决策：help/version、
+> 本文记录 `rhetsim` 的用户可见表面决策：help/version、
 > 发现、参数命名、时间预算、输出流与退出码、交互 monitor 的接口体验
 > （运行时语义见 `docs/design/control-plane.md`）。不包含组件 API/ABI
 > （见 `docs/architecture/component-kit-abi.md`）。
 >
-> 范围：`rhetsim-cli` 的用户可见表面——help/version、发现、参数命名、
+> 范围：`rhetsim` 的用户可见表面——help/version、发现、参数命名、
 > 时间预算、输出流与退出码、交互 monitor。计划阶段与实现收口记录在
 > dev-platform。
 
@@ -45,7 +45,7 @@ rhetsim run ./manifest.toml
   自动 batch；显式覆盖用 `--batch` / `--monitor stdio`。
 - 少量常用覆盖项：`--fidelity`、`--checker`、`--timeline`、`--monitor`、
   `--dev-monitor`、`--run-dir`；`--dry-run` 只解析/校验并打印 boot plan。
-- 统一二进制名为 `rhetsim`；保留 `rhetsim-cli` 兼容名。
+- 统一二进制名为 `rhetsim`；不提供 `rhetsim-cli` 兼容二进制（`entry/rhetsim-cli` 仅为 crate 路径名）。
 
 ### 2.2 兼容路径：无子命令的 QEMU 风格 quick mode
 
@@ -99,11 +99,11 @@ state=running  sim_time=...  domains=...
 
 ### 2.5 测试/CI 路径：`rhetsim-test`
 
-- 独立于 `rhetsim-cli` 的测试/CI 前端，二进制 `rhetsim-test`；与
-  `rhetsim-cli`（用户）、`rhetsim-dbg`（保留的交互调试接口）并列。不进
+- 独立于用户 CLI `rhetsim` 的测试/CI 前端，二进制 `rhetsim-test`；与
+  `rhetsim`（用户）、`rhetsim-dbg`（保留的交互调试接口）并列。不进
   SDK release 资产。
 - **不是测试端口**：它复用 `rhetsim-control` 的
-  Request/MachineProvider/Session/execute，与 `rhetsim-cli` 共享同一套
+  Request/MachineProvider/Session/execute，与 `rhetsim` 共享同一套
   执行内核；不复制 manifest/boot/run 路径。
 - 示例：
 
@@ -171,12 +171,11 @@ rhetsim-test run ./manifest.toml --batch \
   闭环组件作者循环。
 
 **CLI-UX-TEST — `rhetsim-test` 测试前端**
-- 目标：把测试驱动器职责从 `rhetsim-cli` 拆到独立二进制
+- 目标：把测试驱动器职责从 `rhetsim` 拆到独立二进制
   `rhetsim-test`；CLI 只保留用户面。两个前端共享 `rhetsim-control`，
   不开测试端口。
-- 选项表：`options.toml` 增加 `audience` 与 `binary`
-  （`rhetsim-cli` / `rhetsim-test` / both），由 build.rs 生成两套
-  OPTIONS/help/校验；不维护第二份参数表。
+- 选项表：`entry/rhetsim-cli/options.toml` 保留用户选项（`audience` 分层），
+  `tools/rhetsim-test/src/test_options.rs` 追加测试专用选项；不维护第二份参数表。
 - 测试专用选项（例如停机器标记、dump-mem、UART/child 注入、K230 workload
   与报告、测试报告路径等）只在测试前端暴露；用户 CLI 拒绝。
 - 留在 CLI：machine/cpu/mem/smp/bios/kernel/initrd/dtb/append、

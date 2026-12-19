@@ -303,11 +303,11 @@ components/
 
 ```text
 entry/
-├── rhetsim-cli/                  # rhetsim-cli / rhetsim 二进制的入口
+├── rhetsim-cli/                  # rhetsim 二进制的入口（crate 路径名）
 └── rhetsim-builtin/              # 内置组件聚合/link anchor
 ```
 
-- `rhetsim-cli`：`options.toml` + argv → ParsedArgs → Request；Inspect /
+- `entry/rhetsim-cli`（crate）：`options.toml` + argv → ParsedArgs → Request；Inspect /
   execute 分发；输出与退出码。公共流程不判断 machine；生产依赖只允许
   foundation、simulator 与 `rhetsim-builtin`；具体架构 boot adapter 经
   `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/hotplug

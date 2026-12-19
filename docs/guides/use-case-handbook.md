@@ -46,7 +46,7 @@ Manifest 的作者面/展开面规则见 dev-platform
 
 ## 2. CLI 入口
 
-主路径是统一二进制 `rhetsim`（保留 `rhetsim-cli` 兼容名）：
+主路径是统一二进制 `rhetsim`：
 
 ```bash
 rhetsim --list-machines
@@ -64,7 +64,7 @@ rhetsim inspect ./manifest.toml --print-boot-plan
 rhetsim evidence show ./rhetsim-runs/<id>/
 ```
 
-QEMU 风格 quick mode 仍由 `rhetsim-cli`/`rhetsim` 的 `-machine ...` 参数
+QEMU 风格 quick mode 仍由 `rhetsim` 的 `-machine ...` 参数
 提供；完整选项、时间预算与退出码见 [`quick-mode.md`](./quick-mode.md)。
 
 ## 3. 常见用法
@@ -72,7 +72,7 @@ QEMU 风格 quick mode 仍由 `rhetsim-cli`/`rhetsim` 的 `-machine ...` 参数
 ### 3.1 Quick mode 启动 RISC-V Linux
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```
@@ -90,7 +90,7 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
 
 ```bash
 # 分层 machine/board/soc
-rhetsim-cli platforms/reference/embedded/riscv-virt/machine.toml --print-expanded
+rhetsim platforms/reference/embedded/riscv-virt/machine.toml --print-expanded
 rhetsim inspect platforms/reference/embedded/riscv-virt/machine.toml --list-domains
 
 # 域/边界/启动序列结构检查

@@ -3,11 +3,12 @@
 #
 # Rules:
 # - foundation/ crates may depend only on foundation crates (and externals);
-#   no dependency kind may point at simulator/, components/, entry/ or tests/.
+#   no dependency kind may point at simulator/, components/, entry/, tests/
+#   or tools/.
 # - simulator/ crates' normal/build dependencies may not point at concrete
-#   components/, entry/ or tests/; they may depend on foundation/, simulator/
-#   and externals. Simulator dev-dependencies may use concrete components as
-#   test fixtures.
+#   components/, entry/, tests/ or tools/; they may depend on foundation/,
+#   simulator/ and externals. Simulator dev-dependencies may use concrete
+#   components as test fixtures.
 # - entry/rhetsim-cli dependencies may point at foundation, simulator,
 #   externals, or the entry rhetsim-builtin (and tools only as dev-deps);
 #   no dependency kind may point at components/ or tests/ fixtures.
@@ -36,13 +37,13 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    mkdir -p "$tmp/foundation/f/src" "$tmp/simulator/s/src" "$tmp/tests/t/src" "$tmp/components/c/src" "$tmp/entry/rhetsim-cli/src"
+    mkdir -p "$tmp/foundation/f/src" "$tmp/simulator/s/src" "$tmp/tests/t/src" "$tmp/components/c/src" "$tmp/entry/rhetsim-cli/src" "$tmp/tools/tool/src"
     cat > "$tmp/Cargo.toml" <<'TOML'
 [workspace]
 resolver = "2"
-members = ["foundation/f", "simulator/s", "tests/t", "components/c", "entry/rhetsim-cli"]
+members = ["foundation/f", "simulator/s", "tests/t", "components/c", "entry/rhetsim-cli", "tools/tool"]
 TOML
-    for spec in "foundation/f:f" "tests/t:t" "components/c:c"; do
+    for spec in "foundation/f:f" "tests/t:t" "components/c:c" "tools/tool:tool"; do
         dir="${spec%%:*}"; name="${spec##*:}"
         cat > "$tmp/$dir/Cargo.toml" <<TOML
 [package]
@@ -76,19 +77,22 @@ TOML
     fi
     # Inject every forbidden edge and check the expected diagnostics.
     printf '%s\n' 't = { path = "../../tests/t" }' >> "$tmp/simulator/s/Cargo.toml"
+    printf '%s\n' 'tool = { path = "../../tools/tool" }' >> "$tmp/simulator/s/Cargo.toml"
     printf '%s\n' 'c = { path = "../../components/c" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
     printf '%s\n' 't = { path = "../../tests/t" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
-    printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' 'c = { path = "../../components/c" }' >> "$tmp/foundation/f/Cargo.toml"
+    printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' 'c = { path = "../../components/c" }' 'tool = { path = "../../tools/tool" }' >> "$tmp/foundation/f/Cargo.toml"
     if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
         echo "layer-deps self-test: forbidden dependencies were accepted" >&2
         exit 1
     fi
     for needle in \
         "simulator crate 's' depends on tests crate 't'" \
+        "simulator crate 's' depends on tools crate 'tool'" \
         "CLI must not depend directly on components crate 'c'" \
         "CLI must not depend directly on tests crate 't'" \
         "foundation crate 'f' depends on simulator crate 's'" \
-        "foundation crate 'f' depends on components crate 'c'"; do
+        "foundation crate 'f' depends on components crate 'c'" \
+        "foundation crate 'f' depends on tools crate 'tool'"; do
         if ! grep -Fq "$needle" "$tmp/err"; then
             echo "layer-deps self-test: missing diagnostic: $needle" >&2
             cat "$tmp/err" >&2
@@ -158,7 +162,7 @@ for name, package in sorted(packages.items()):
         checked += 1
         for dependency in dependencies:
             dep_layer = dependency_layer(dependency)
-            if dep_layer in ("simulator", "components", "entry", "tests"):
+            if dep_layer in ("simulator", "components", "entry", "tests", "tools"):
                 errors.append(
                     f"foundation crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
                 )
@@ -169,7 +173,7 @@ for name, package in sorted(packages.items()):
             if not is_normal_or_build(dependency):
                 continue
             dep_layer = dependency_layer(dependency)
-            if dep_layer in ("components", "entry", "tests"):
+            if dep_layer in ("components", "entry", "tests", "tools"):
                 errors.append(
                     f"simulator crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
                 )

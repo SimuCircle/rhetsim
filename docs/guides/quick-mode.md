@@ -1,9 +1,9 @@
 # Quick Mode and DTB Generation
 
-`rhetsim-cli` has two entry points over the same manifest, validation and boot
+`rhetsim` has two entry points over the same manifest, validation and boot
 path:
 
-- **Manifest mode** — `rhetsim-cli <manifest.toml> [options]` loads a flat
+- **Manifest mode** — `rhetsim <manifest.toml> [options]` loads a flat
   manifest or a layered SoC/Board/Machine composition.
 - **Quick mode** — QEMU-style flags select a `MachineProvider` preset in
   `rhetsim-control`, apply overrides to a manifest, generate/patch a matching
@@ -12,7 +12,7 @@ path:
 ## Usage
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```
@@ -46,7 +46,7 @@ non-interactive flag for scripts and CI.
 
 ### Discovery and version
 
-`rhetsim-cli --help` prints user-facing options grouped by topic;
+`rhetsim --help` prints user-facing options grouped by topic;
 `--help-all` adds developer options and test hooks; `--help <topic>` shows one
 section (`general`, `boot`, `devices`, `debug`, `fidelity`, `platform`, `x86`,
 `test`, `inspection`; developer topics `test` and `inspection` require
@@ -70,7 +70,7 @@ Time budget flags are route-specific and use explicit units:
 The manifest/Platform default of `10000` ns (10 µs) is preserved for
 compatibility; pass `--run-time` (or a scenario default) for longer runs.
 
-Exit codes are stable across `rhetsim` and `rhetsim-cli`:
+Exit codes are stable for `rhetsim`:
 
 | Code | Meaning |
 |---:|---|
@@ -78,13 +78,12 @@ Exit codes are stable across `rhetsim` and `rhetsim-cli`:
 | `1` | runtime or startup failure |
 | `2` | usage or argument error |
 
-Runtime and usage errors are reported on stderr with the `rhetsim-cli: error:`
+Runtime and usage errors are reported on stderr with the `rhetsim: error:`
 prefix.
 
 ## Run path and scenarios
 
-The unified `rhetsim` binary (built next to `rhetsim-cli`, which remains the
-compatibility name) adds the main run path:
+The unified `rhetsim` binary adds the main run path:
 
 ```bash
 rhetsim run ./manifest.toml
@@ -126,8 +125,8 @@ from the monitor when one is attached.
 ## Test frontend (`rhetsim-test`)
 
 `rhetsim-test` is built from `tools/rhetsim-test` and shares the same frontend
-library and option table as `rhetsim-cli`; it is not part of the SDK release
-assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim-cli`
+library and option table as `rhetsim`; it is not part of the SDK release
+assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim`
 rejects them. The test binary provides deterministic reports:
 
 ```bash
@@ -213,13 +212,13 @@ cpu-map.
 
 ```bash
 # 2-vCPU Linux bzImage with ACPI and an initramfs
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
 
 # Flat real-mode payload
-rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
+rhetsim -machine x86-kvm -kernel payload.bin --mode real16 -nographic
 ```
 
 - Flat payloads: `--mode real16|protected32|long64`, `--load-addr`, `--entry`,
@@ -367,7 +366,7 @@ exposes its bare-metal job interface and loads the platform firmware image
 `fw_jump.bin`, `Image`, `inner.dtb` and `initramfs.cpio`.
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \

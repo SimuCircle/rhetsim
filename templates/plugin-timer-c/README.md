@@ -14,8 +14,8 @@ cc -shared -fPIC -std=c11 -I foundation/rhetsim-plugin-abi/include \
 Inspect/load it with the CLI:
 
 ```bash
-rhetsim-cli --plugin /tmp/librhetsim-timer-c.so --list-units --json
-rhetsim-cli --plugin /tmp/librhetsim-timer-c.so validate manifest.toml
+rhetsim --plugin /tmp/librhetsim-timer-c.so --list-units --json
+rhetsim --plugin /tmp/librhetsim-timer-c.so validate manifest.toml
 ```
 
 The ABI header is `foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h`.

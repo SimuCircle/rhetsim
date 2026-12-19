@@ -104,10 +104,12 @@ Manifest/CLI 覆盖顺序（`entry/rhetsim-cli`）：
    - `--fidelity`：设置所有 unit/template fidelity；
    - `--fidelity-for kind=level`：按 kind 覆盖上一步（对同 kind 优先于
      `--fidelity`）；
-   - `--kpu-model` / `--ai2d-model`：对对应 kind 设置旧 `config.model` 并写
-     入 legacy 对应 fidelity（带 deprecated warning），覆盖前面同 kind 设置；
-   - `normalize_legacy_fidelity`：仅在 unit fidelity 仍为空时，用
-     `config.model`/`config.timing_profile` 推导（已显式设置的 fidelity 胜出）；
+   - `--kpu-model` / `--ai2d-model`：仅匹配 catalog 中
+     `behavior.model_family` 对应 family 的 unit/template，只映射到
+     `FidelityRequest`（`functional` → `Functional`；其余按 unit config 的
+     `timing_profile`：`accurate`/`approximate` → `Accurate`，其他 →
+     `Balanced`），不再写 `config.model`，并输出 deprecated warning 提示改用
+     `--fidelity-for`；
 3. 需要 boot 时，`RunPreparation` 在 expand 后的 root 上应用
    `apply_boot_overrides`（`-m` 改 DRAM/bus target、`--sd-image`、legacy
    virtio 规范化；`--virtio-blk` 仅在 manifest 未声明 virtio-blk 时作为

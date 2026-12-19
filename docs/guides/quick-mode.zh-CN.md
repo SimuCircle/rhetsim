@@ -1,8 +1,8 @@
 # 快速模式与 DTB 生成
 
-`rhetsim-cli` 有两个入口，共用同一套 manifest、校验和启动路径：
+`rhetsim` 有两个入口，共用同一套 manifest、校验和启动路径：
 
-- **Manifest 模式** — `rhetsim-cli <manifest.toml> [options]`，加载扁平
+- **Manifest 模式** — `rhetsim <manifest.toml> [options]`，加载扁平
   manifest 或 SoC/Board/Machine 分层组合。
 - **快速模式** — 用 QEMU 风格参数选择 `rhetsim-control` 中的
   `MachineProvider` 预设、对 manifest 应用覆盖、生成/patch 匹配 DTB，并走同一
@@ -11,7 +11,7 @@
 ## 用法
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```
@@ -43,7 +43,7 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 
 ### 发现与版本
 
-`rhetsim-cli --help` 按主题打印用户选项；`--help-all` 额外包含开发者选项和
+`rhetsim --help` 按主题打印用户选项；`--help-all` 额外包含开发者选项和
 测试开关；`--help <topic>` 只显示一个分组（`general`、`boot`、`devices`、
 `debug`、`fidelity`、`platform`、`x86`、`test`、`inspection`；开发者分组
 `test`、`inspection` 需配合 `--help-all`）。
@@ -66,7 +66,7 @@ UART 输出写到 stdout。这与 QEMU 不同：QEMU 的 `-nographic` 只关闭�
 manifest/Platform 默认值 `10000` ns（10 µs）为兼容性保留；需要更长运行时间时
 请传入 `--run-time`（或使用场景默认值）。
 
-`rhetsim` 与 `rhetsim-cli` 的退出码保持稳定：
+`rhetsim` 的退出码保持稳定：
 
 | 退出码 | 含义 |
 |---:|---|
@@ -74,12 +74,11 @@ manifest/Platform 默认值 `10000` ns（10 µs）为兼容性保留；需要更
 | `1` | 运行或启动失败 |
 | `2` | 用法或参数错误 |
 
-运行时错误和用法错误都输出到 stderr，并带有 `rhetsim-cli: error:` 前缀。
+运行时错误和用法错误都输出到 stderr，并带有 `rhetsim: error:` 前缀。
 
 ## 运行主路径与场景
 
-统一入口 `rhetsim`（与 `rhetsim-cli` 构建在同一目录，后者保留为兼容名）
-提供运行主路径：
+统一入口 `rhetsim` 提供运行主路径：
 
 ```bash
 rhetsim run ./manifest.toml
@@ -118,9 +117,9 @@ monitor 间切换；有 guest 控制台时，`console` 命令从 monitor 切到 
 
 ## 测试前端（`rhetsim-test`）
 
-`rhetsim-test` 由 `tools/rhetsim-test` 构建，与 `rhetsim-cli` 共用同一个
+`rhetsim-test` 由 `tools/rhetsim-test` 构建，与 `rhetsim` 共用同一个
 frontend 库和选项表，不进入 SDK release 资产。测试专用选项只在
-`rhetsim-test` 暴露，`rhetsim-cli` 会拒绝；测试二进制提供确定性报告：
+`rhetsim-test` 暴露，`rhetsim` 会拒绝；测试二进制提供确定性报告：
 
 ```bash
 rhetsim-test run ./manifest.toml --batch \
@@ -199,13 +198,13 @@ Linux 会把该层级映射为 `physical_package_id`（socket）、`cluster_id` 
 
 ```bash
 # 2 vCPU Linux bzImage，带 ACPI 和 initramfs
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
 
 # 扁平实模式负载
-rhetsim-cli -machine x86-kvm -kernel payload.bin --mode real16 -nographic
+rhetsim -machine x86-kvm -kernel payload.bin --mode real16 -nographic
 ```
 
 - 扁平负载：`--mode real16|protected32|long64`、`--load-addr`、`--entry`、
@@ -336,7 +335,7 @@ endpoint 内含 4-hart RISC-V SoC；只给 `--riscv-soc` 时暴露裸机作业�
 `initramfs.cpio` 的 bundle 中启动内层 OpenSBI/Linux。
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \

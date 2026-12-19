@@ -12,7 +12,8 @@
 #   on the façade, foundation crates, model API crates and their own stack.
 # - `rhetsim-disk-image` is a shared support library: no sibling component
 #   dependencies.
-# - Dev/build dependencies are ignored (test fixtures may use sibling crates).
+# - Dev dependencies are ignored (test fixtures may use sibling crates);
+#   build dependencies are checked like normal dependencies.
 #
 # The default check covers every package under `components/`; pass --all to
 # check every package in a (nested) workspace, which is what the
@@ -96,6 +97,25 @@ TOML
     fi
     if ! grep -Fq "architecture-exclusive" "$tmp/err"; then
         echo "component-deps self-test: missing diagnostic" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
+    cat > "$tmp/components/rhetsim-generic/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-generic"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+[build-dependencies]
+rhetsim-cpu-riscv = { path = "../rhetsim-cpu-riscv" }
+TOML
+    if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
+        echo "component-deps self-test: build dependency was accepted" >&2
+        exit 1
+    fi
+    if ! grep -Fq "component 'rhetsim-generic' (class) depends on 'rhetsim-cpu-riscv'" "$tmp/err"; then
+        echo "component-deps self-test: missing build-dependency diagnostic" >&2
         cat "$tmp/err" >&2
         exit 1
     fi
@@ -199,7 +219,7 @@ for name in targets:
         allowed = {"rhetsim-kit", "rhetsim-core"}
 
     for dependency in package.get("dependencies", []):
-        if dependency.get("kind") not in (None, "normal"):
+        if dependency.get("kind") not in (None, "normal", "build"):
             continue
         dep = dependency["name"]
         if role == "support":

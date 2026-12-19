@@ -16,8 +16,8 @@ The cdylib is written to the active Cargo target directory
 when `CARGO_TARGET_DIR` is set). Inspect/load it with the CLI:
 
 ```bash
-rhetsim-cli --plugin <target>/libplugin_timer_rs.so --list-units --json
-rhetsim-cli --plugin <target>/libplugin_timer_rs.so validate manifest.toml
+rhetsim --plugin <target>/libplugin_timer_rs.so --list-units --json
+rhetsim --plugin <target>/libplugin_timer_rs.so validate manifest.toml
 ```
 
 For a C plugin without the Rust SDK, see `templates/plugin-timer-c`.
