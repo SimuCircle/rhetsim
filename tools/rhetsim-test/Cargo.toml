@@ -9,3 +9,4 @@ path = "src/main.rs"
 
 [dependencies]
 rhetsim-cli = { path = "../../entry/rhetsim-cli" }
+serde_json = { workspace = true }

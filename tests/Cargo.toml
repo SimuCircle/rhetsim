@@ -432,3 +432,7 @@ path = "runtime/transaction_completion.rs"
 [[test]]
 name = "runtime-vertical_slice"
 path = "runtime/vertical_slice.rs"
+
+[[test]]
+name = "unit-rhetsim-fdt-tests"
+path = "unit/rhetsim-fdt/tests.rs"

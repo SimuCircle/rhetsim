@@ -1163,6 +1163,7 @@ name = "rhetsim-test"
 version = "0.1.0"
 dependencies = [
  "rhetsim-cli",
+ "serde_json",
 ]
 
 [[package]]
