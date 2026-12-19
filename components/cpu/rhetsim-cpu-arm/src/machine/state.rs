@@ -3,6 +3,7 @@
 use crate::engine::jit::ArmJitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::mmu::ArmMmu;
+use crate::machine::debug::DebugState;
 use crate::machine::ops::MachineOps;
 use crate::system::config::{DEFAULT_SPIN_TABLE_OFFSET, SPIN_TABLE_HART_STRIDE};
 use rhetsim_kit::bus::mem_bus::MemBus;
@@ -29,6 +30,10 @@ pub struct ArmCpu {
     /// When set, the hart polls this mailbox address before executing.
     pub(crate) spin_table_wait: Option<u64>,
     pub(crate) jit: Option<ArmJitEngine>,
+    pub(crate) debug: DebugState,
+    pub(crate) tlb_invalidations: u64,
+    pub(crate) exceptions: u64,
+    pub(crate) interrupts: u64,
 }
 
 impl Deref for ArmCpu {
@@ -74,6 +79,10 @@ impl ArmCpu {
             spin_table_base: mem_base.wrapping_add(DEFAULT_SPIN_TABLE_OFFSET),
             spin_table_wait: None,
             jit: default_jit(),
+            debug: DebugState::default(),
+            tlb_invalidations: 0,
+            exceptions: 0,
+            interrupts: 0,
         }
     }
 
@@ -176,6 +185,7 @@ impl ArmCpu {
             irq_controller,
             time_source,
             hart_id,
+            tlb_invalidations,
             ..
         } = self;
         let bus_ref: &MemBus = bus;
@@ -188,6 +198,7 @@ impl ArmCpu {
                 irq_controller,
                 time_source,
                 hart_id: *hart_id,
+                tlb_invalidations,
             },
         )
     }

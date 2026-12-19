@@ -76,6 +76,7 @@ impl ArmCpu {
         if !pending {
             return false;
         }
+        self.interrupts += 1;
         self.arch.take_irq();
         true
     }

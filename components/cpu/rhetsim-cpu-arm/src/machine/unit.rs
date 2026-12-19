@@ -3,17 +3,24 @@
 use crate::engine::mttcg::ArmMttcgHart;
 use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
+use crate::machine::metrics::ARM_CPU_METRICS;
+use crate::machine::snapshot::{
+    load_arm_snapshot_data, save_arm_snapshot_data, ARM_SNAPSHOT_VERSION,
+};
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::backend::mttcg::MttcgPlatform;
 use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
 use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::metrics::{MetricSample, MetricsSource};
+use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 
-const OLD_STATE_LEN: usize = 31 * 8 + 8 + 8 + 4 + 1;
+pub(crate) const OLD_STATE_LEN: usize = 31 * 8 + 8 + 8 + 4 + 1;
 const EXT_HEADER_LEN: usize = 4 + 8 + 8 + 1 + 1;
+const FP_STATE_LEN: usize = 32 * 2 * 8 + 8 + 8;
 
-fn sysreg_list(regs: &SysRegFile) -> [u64; 25] {
+pub(crate) fn sysreg_list(regs: &SysRegFile) -> [u64; 25] {
     [
         regs.sctlr_el1,
         regs.ttbr0_el1,
@@ -43,7 +50,7 @@ fn sysreg_list(regs: &SysRegFile) -> [u64; 25] {
     ]
 }
 
-fn set_sysreg_list(regs: &mut SysRegFile, values: &[u64; 25]) {
+pub(crate) fn set_sysreg_list(regs: &mut SysRegFile, values: &[u64; 25]) {
     regs.sctlr_el1 = values[0];
     regs.ttbr0_el1 = values[1];
     regs.ttbr1_el1 = values[2];
@@ -112,7 +119,35 @@ impl Unit for ArmCpu {
         "rhetsim-cpu-arm"
     }
     fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
+        UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
+    }
+
+    fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
+        Ok(UnitSnapshot {
+            unit_id: self.id.clone(),
+            version: ARM_SNAPSHOT_VERSION,
+            data: save_arm_snapshot_data(self),
+        })
+    }
+
+    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> OmniResult<()> {
+        if snap.unit_id != self.id {
+            return Err(OmniError::SnapshotError(format!(
+                "AArch64 snapshot unit id '{}' does not match '{}'",
+                snap.unit_id, self.id
+            )));
+        }
+        if snap.version != ARM_SNAPSHOT_VERSION {
+            return Err(OmniError::SnapshotError(format!(
+                "unsupported AArch64 snapshot version {} (expected {})",
+                snap.version, ARM_SNAPSHOT_VERSION
+            )));
+        }
+        load_arm_snapshot_data(self, &snap.data)
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -145,6 +180,9 @@ impl Unit for ArmCpu {
         self.timer_ppi_asserted = [false; 2];
         self.spin_table_wait = None;
         self.mmu.flush_all();
+        self.tlb_invalidations = 0;
+        self.exceptions = 0;
+        self.interrupts = 0;
         if let Some(jit) = self.jit.as_mut() {
             jit.invalidate_all();
         }
@@ -153,6 +191,59 @@ impl Unit for ArmCpu {
 
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
         Some(self)
+    }
+}
+
+impl MetricsSource for ArmCpu {
+    fn metric_descs(&self) -> &[rhetsim_kit::metrics::MetricDesc] {
+        ARM_CPU_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        let (compiled, executed, invalidations) = self
+            .jit
+            .as_ref()
+            .map(|jit| jit.stats())
+            .unwrap_or((0, 0, 0));
+        let fallbacks = self
+            .jit
+            .as_ref()
+            .map(|jit| jit.fallback_count())
+            .unwrap_or(0);
+        vec![
+            MetricSample {
+                name: "instructions",
+                value: self.arch.insn_count,
+            },
+            MetricSample {
+                name: "jit_blocks_compiled",
+                value: compiled,
+            },
+            MetricSample {
+                name: "jit_blocks_executed",
+                value: executed,
+            },
+            MetricSample {
+                name: "jit_invalidations",
+                value: invalidations,
+            },
+            MetricSample {
+                name: "jit_fallbacks",
+                value: fallbacks,
+            },
+            MetricSample {
+                name: "tlb_invalidations",
+                value: self.tlb_invalidations,
+            },
+            MetricSample {
+                name: "exceptions",
+                value: self.exceptions,
+            },
+            MetricSample {
+                name: "interrupts",
+                value: self.interrupts,
+            },
+        ]
     }
 }
 
@@ -195,6 +286,13 @@ impl ExecutionBackend for ArmCpu {
         for value in sysreg_list(&self.arch.sysregs) {
             state.extend_from_slice(&value.to_le_bytes());
         }
+        for reg in &self.arch.fp_simd.v {
+            for value in reg {
+                state.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        state.extend_from_slice(&self.arch.fp_simd.fpcr.to_le_bytes());
+        state.extend_from_slice(&self.arch.fp_simd.fpsr.to_le_bytes());
         Ok(state)
     }
 
@@ -240,11 +338,26 @@ impl ExecutionBackend for ArmCpu {
                     *slot = read_u64(sys_base + i * 8);
                 }
                 set_sysreg_list(&mut arch.sysregs, &values);
+                let fp_base = sys_base + 25 * 8;
+                if data.len() >= fp_base + FP_STATE_LEN {
+                    let mut offset = fp_base;
+                    for reg in &mut arch.fp_simd.v {
+                        for value in reg.iter_mut() {
+                            *value = read_u64(offset);
+                            offset += 8;
+                        }
+                    }
+                    arch.fp_simd.fpcr = read_u64(offset);
+                    arch.fp_simd.fpsr = read_u64(offset + 8);
+                }
             }
         }
         self.arch = arch;
         self.timer_ppi_asserted = [false; 2];
         self.mmu.flush_all();
+        self.tlb_invalidations = 0;
+        self.exceptions = 0;
+        self.interrupts = 0;
         if let Some(jit) = self.jit.as_mut() {
             jit.invalidate_all();
         }

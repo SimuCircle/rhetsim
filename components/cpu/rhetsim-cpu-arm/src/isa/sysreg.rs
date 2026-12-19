@@ -35,6 +35,8 @@ pub const SYSREG_CNTV_TVAL_EL0: u16 = 0xDF18;
 pub const SYSREG_CNTV_CTL_EL0: u16 = 0xDF19;
 pub const SYSREG_CNTV_CVAL_EL0: u16 = 0xDF1A;
 pub const SYSREG_CNTKCTL_EL1: u16 = 0xC708;
+pub const SYSREG_FPSR: u16 = 0xDA20;
+pub const SYSREG_FPCR: u16 = 0xDA21;
 pub const SYSREG_ICC_IAR1: u16 = 0xC660;
 pub const SYSREG_ICC_PMR: u16 = 0xC230;
 pub const SYSREG_ICC_EOIR1: u16 = 0xC661;
@@ -151,7 +153,11 @@ impl SysRegFile {
     }
 
     pub fn is_known(&self, encoding: u16) -> bool {
-        self.read_plain(encoding).is_some() || Self::is_timer(encoding) || Self::is_icc(encoding)
+        self.read_plain(encoding).is_some()
+            || Self::is_timer(encoding)
+            || Self::is_icc(encoding)
+            || encoding == SYSREG_FPCR
+            || encoding == SYSREG_FPSR
     }
 
     pub fn is_timer(encoding: u16) -> bool {
@@ -190,6 +196,7 @@ impl SysRegFile {
             SYSREG_NZCV | SYSREG_DAIF | SYSREG_TPIDR_EL0 | SYSREG_CURRENTEL => {
                 !(encoding == SYSREG_CURRENTEL && is_write)
             }
+            SYSREG_FPSR | SYSREG_FPCR => (self.cpacr_el1 >> 20) & 3 == 3,
             SYSREG_TPIDRRO_EL0 => !is_write,
             SYSREG_CNTFRQ_EL0 => !is_write,
             SYSREG_CNTPCT_EL0 => !is_write && self.cntkctl_el1 & (1 << 0) != 0,

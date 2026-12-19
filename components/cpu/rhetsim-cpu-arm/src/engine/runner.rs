@@ -13,6 +13,15 @@ impl ArmCpu {
             self.arch.insn_count += 1;
             return;
         }
+        let before_esr = self.arch.sysregs.esr_el1;
+        let was_halted = self.arch.halted;
+        self.execute_one_instruction();
+        if self.arch.sysregs.esr_el1 != before_esr || (!was_halted && self.arch.halted) {
+            self.exceptions += 1;
+        }
+    }
+
+    pub(crate) fn execute_one_instruction(&mut self) {
         let pc = self.arch.pc;
         let raw = {
             let (state, mut ops) = self.split_for_isa();
@@ -115,6 +124,7 @@ impl ArmCpu {
             self.arch.apply_spsr_mode();
         }
         if state.exit_reason == EXIT_SVC {
+            self.exceptions += 1;
             if self.arch.sysregs.vbar_el1 == 0 {
                 self.arch.halted = true;
             } else {

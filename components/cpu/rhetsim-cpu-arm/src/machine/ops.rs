@@ -2,7 +2,7 @@
 
 use crate::engine::jit::ArmJitEngine;
 use crate::isa::arch::{ArchState, StepOutcome};
-use crate::isa::decode::BarrierKind;
+use crate::isa::decode::{AtomicOp, BarrierKind};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessFault, AccessType, ArmMmu, TlbInvalidation};
 use crate::isa::sysreg::{
@@ -13,7 +13,14 @@ use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, TimerSource};
 use rhetsim_kit::security::SecurityWorld;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Serializes atomic read-modify-write operations across harts in one
+/// process so LSE atomics behave atomically on shared memory.
+pub(crate) fn lse_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 pub(crate) struct MachineOps<'a> {
     pub(crate) bus: &'a MemBus,
@@ -22,6 +29,7 @@ pub(crate) struct MachineOps<'a> {
     pub(crate) irq_controller: &'a Option<Arc<dyn IrqController>>,
     pub(crate) time_source: &'a Option<Arc<dyn TimerSource>>,
     pub(crate) hart_id: u32,
+    pub(crate) tlb_invalidations: &'a mut u64,
 }
 
 fn access_size(size: usize) -> MemAccessSize {
@@ -200,7 +208,48 @@ impl MemoryOps for MachineOps<'_> {
         StepOutcome::Wfi
     }
 
+    fn atomic_rmw(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        operand: u64,
+        op: AtomicOp,
+    ) -> Result<u64, AccessFault> {
+        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let old = self.load(state, va, size, crate::isa::mmu::AccessType::Load)?;
+        let mask = crate::isa::atomic::size_mask(size as u8);
+        let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8);
+        self.store(state, va, size, new & mask)?;
+        Ok(old & mask)
+    }
+
+    fn compare_and_swap(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        expected: u64,
+        new: u64,
+    ) -> Result<u64, AccessFault> {
+        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let old = self.load(state, va, size, crate::isa::mmu::AccessType::Load)?;
+        let mask = crate::isa::atomic::size_mask(size as u8);
+        let old_masked = old & mask;
+        if old_masked == expected & mask {
+            self.store(state, va, size, new & mask)?;
+        }
+        Ok(old_masked)
+    }
+
+    fn invalidate_icache(&mut self, _state: &mut ArchState, _va: Option<u64>) {
+        if let Some(jit) = self.jit.as_mut() {
+            jit.invalidate_all();
+        }
+    }
+
     fn invalidate_tlb(&mut self, state: &mut ArchState, op: TlbInvalidation) {
+        *self.tlb_invalidations += 1;
         self.mmu.invalidate(&state.sysregs, op);
     }
 }

@@ -48,6 +48,22 @@ fn strb_wt(wn: u32, rn: u32) -> u32 {
     0x3900_0000 | (rn << 5) | wn
 }
 
+fn ldrb_wt(wn: u32, rn: u32, imm12: u32) -> u32 {
+    0x3940_0000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | wn
+}
+
+fn wrap_arm64_image(code: &[u32]) -> Vec<u8> {
+    let mut image = vec![0u8; 64];
+    image[0..4].copy_from_slice(&b(16).to_le_bytes());
+    let image_size = (64 + code.len() * 4) as u64;
+    image[8..16].copy_from_slice(&0x1000u64.to_le_bytes());
+    image[16..24].copy_from_slice(&image_size.to_le_bytes());
+    image[24..32].copy_from_slice(&0u64.to_le_bytes());
+    image[56..60].copy_from_slice(b"ARM\x64");
+    image.extend_from_slice(&bytes(code));
+    image
+}
+
 fn str_wt(wn: u32, rn: u32) -> u32 {
     0xB900_0000 | (rn << 5) | wn
 }
@@ -291,6 +307,98 @@ fn arm_smp_two_harts_release_through_spin_table() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains('P'), "primary output missing: {stdout:?}");
     assert!(stdout.contains('S'), "secondary output missing: {stdout:?}");
+    assert!(
+        stderr.contains("Boot SUCCESS: guest powered off"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn arm_initramfs_boot_runs_init_equivalent_milestone() {
+    let dir = temp_dir("initramfs");
+    let marker = b"Run /init as init process\n";
+    // Code copies the initrd payload from 0x80C00000 to the UART, proving the
+    // platform materialized /chosen initrd before jumping to the kernel.
+    let mut code = vec![
+        movz_x(2, 0x1000, 1), // UART @ 0x1000_0000
+        movz_x(4, 0x80C0, 1), // initrd @ 0x80C0_0000
+    ];
+    for offset in 0..marker.len() as u32 {
+        code.push(ldrb_wt(1, 4, offset));
+        code.push(strb_wt(1, 2));
+    }
+    finish_to_sifive_test(&mut code, 0x5555);
+    code.push(b(0));
+    std::fs::write(dir.join("Image"), wrap_arm64_image(&code)).expect("write Image");
+    std::fs::write(dir.join("initramfs.cpio"), marker).expect("write initrd");
+    write_manifest(
+        &dir,
+        1,
+        "Image",
+        "initrd = \"initramfs.cpio\"\ninitrd_addr = 0x80C00000\nappend = \"console=ttyAMA0\"",
+    );
+    let manifest = dir.join("manifest.toml");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--steps",
+        "1000000",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.stdout, marker);
+    assert!(
+        stderr.contains("Boot SUCCESS: guest powered off"),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn arm_platform_executes_fp_neon_lse_and_cache_ops() {
+    let dir = temp_dir("fp-lse-platform");
+    let marker = b"FP_LSE_OK\n";
+    let mut code = vec![
+        movz_x(2, 0x1000, 1), // UART
+        movz_x(5, 0x8000, 1), // DRAM scratch @ 0x8000_0000
+        movk_x(5, 0x2000, 0), // -> 0x8000_2000
+        movz_w(6, 10),
+        str_xt(6, 5),
+        movz_w(0, 7),
+        0xF820_00A1, // ldadd x0, x1, [x5]
+        // Scalar FP: d0=2.0, d1=d0+d0=4.0, x8=bits(4.0)
+        movz_x(7, 0x4000, 3),
+        0x9E67_00E0, // fmov d0, x7
+        0x1E60_2801, // fadd d1, d0, d0
+        0x9E66_0028, // fmov x8, d1
+        // NEON: v0=1 lanes, v1=v0+v0, store at [x5,#16]
+        0x4F00_0420, // movi v0.4s, #1
+        0x4EA0_8401, // add v1.4s, v0.4s, v0.4s
+        0x3D80_04A1, // str q1, [x5, #16]
+        // DC ZVA zeros 64 bytes at 0x8000_3000
+        movz_x(9, 0x8000, 1),
+        movk_x(9, 0x3000, 0),
+        0xD50B_7520, // dc zva, x9 (using x0 field? use x9 encoding below)
+    ];
+    // Correct dc zva operand: D50B7420 | Rt=9
+    code.pop();
+    code.push(0xD50B_7429);
+    write_uart_bytes(&mut code, marker);
+    finish_to_sifive_test(&mut code, 0x5555);
+    code.push(b(0));
+    std::fs::write(dir.join("kernel.bin"), bytes(&code)).expect("write kernel");
+    write_manifest(&dir, 1, "kernel.bin", "");
+    let manifest = dir.join("manifest.toml");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--steps",
+        "1000000",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.stdout, marker);
     assert!(
         stderr.contains("Boot SUCCESS: guest powered off"),
         "{stderr}"

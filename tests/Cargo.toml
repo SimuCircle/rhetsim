@@ -886,6 +886,14 @@ name = "unit-rhetsim-cpu-arm-boot-tests"
 path = "unit/rhetsim-cpu-arm/boot/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cpu-arm-contracts-tests"
+path = "unit/rhetsim-cpu-arm/contracts/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-fp_lse-tests"
+path = "unit/rhetsim-cpu-arm/fp_lse/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cpu-arm-cpu-tests"
 path = "unit/rhetsim-cpu-arm/cpu/tests.rs"
 

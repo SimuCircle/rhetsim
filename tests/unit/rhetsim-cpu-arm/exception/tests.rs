@@ -335,3 +335,62 @@ fn brk_sets_esr_iss_and_vectors() {
     assert_eq!(cpu.reg(10) & 0xFFFF, 0x123, "BRK imm16 in ISS");
     assert_eq!(cpu.reg(11), 8, "ELR points at BRK");
 }
+
+#[test]
+fn el0_fp_simd_traps_until_cpacr_enables_fpen() {
+    let mut trapped = cpu();
+    load_at(
+        &mut trapped,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            movz(1, 0x200, 0),
+            msr(SYSREG_ELR_EL1, 1),
+            movz(2, 0, 0),
+            msr(SYSREG_SPSR_EL1, 2),
+            eret(),
+        ],
+    );
+    load_at(&mut trapped, 0x200, &[0x1E61_2802, 0x1400_0000]); // FADD D2,D0,D1
+    load_at(
+        &mut trapped,
+        0x1400,
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            mrs(12, SYSREG_SPSR_EL1),
+            movz(14, 0x55, 0),
+            0x1400_0000,
+        ],
+    );
+    run_until(&mut trapped, 100, |c| c.reg(14) == 0x55);
+    assert_eq!((trapped.reg(10) >> 26) & 0x3F, 0x07, "EC = FP/SIMD trap");
+    assert_eq!(trapped.reg(11), 0x200, "ELR points at trapped instruction");
+    assert_eq!(trapped.reg(12) & 0xF, 0, "trapped from EL0");
+
+    // With CPACR_EL1.FPEN=0b11 the same instruction runs at EL0.
+    let mut enabled = cpu();
+    load_at(
+        &mut enabled,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            movz(3, 0x30, 16), // 0x30 << 16 = 0x300000 (FPEN=11)
+            msr(SYSREG_CPACR_EL1, 3),
+            movz(1, 0x200, 0),
+            msr(SYSREG_ELR_EL1, 1),
+            movz(2, 0, 0),
+            msr(SYSREG_SPSR_EL1, 2),
+            eret(),
+        ],
+    );
+    load_at(
+        &mut enabled,
+        0x200,
+        &[0x1E61_2802, movz(14, 0x77, 0), 0x1400_0000],
+    );
+    run_until(&mut enabled, 100, |c| c.reg(14) == 0x77);
+    assert_eq!(enabled.el(), ExceptionLevel::El0);
+}

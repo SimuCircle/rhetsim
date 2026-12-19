@@ -2,13 +2,17 @@
 
 use crate::isa::arch::{ArchState, ExceptionLevel, StepOutcome};
 use crate::isa::decode::{BarrierKind, Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::fp::{
+    dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
+    fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
+};
 use crate::isa::memory::MemoryOps;
-use crate::isa::mmu::{AccessType, TlbInvalidation};
+use crate::isa::mmu::{AccessFault, AccessType, TlbInvalidation};
 use crate::isa::sysreg::{
     self, SYSREG_CNTFRQ_EL0, SYSREG_CNTKCTL_EL1, SYSREG_CNTPCT_EL0, SYSREG_CNTP_CTL_EL0,
     SYSREG_CNTP_CVAL_EL0, SYSREG_CNTP_TVAL_EL0, SYSREG_CNTVCT_EL0, SYSREG_CNTV_CTL_EL0,
-    SYSREG_CNTV_CVAL_EL0, SYSREG_CNTV_TVAL_EL0, SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_NZCV,
-    SYSREG_SPSEL,
+    SYSREG_CNTV_CVAL_EL0, SYSREG_CNTV_TVAL_EL0, SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_FPCR,
+    SYSREG_FPSR, SYSREG_NZCV, SYSREG_SPSEL,
 };
 
 impl ArchState {
@@ -139,6 +143,46 @@ impl ArchState {
         }
     }
 
+    fn effective_address(&self, rn: u8, offset: i64, wb: WriteBack) -> (u64, Option<u64>) {
+        let base = self.read_gpr_or_sp(rn);
+        let updated = base.wrapping_add(offset as u64);
+        match wb {
+            WriteBack::None => (updated, None),
+            WriteBack::Pre => (updated, Some(updated)),
+            WriteBack::Post => (base, Some(updated)),
+        }
+    }
+
+    fn fp_read_mem(&mut self, mem: &mut dyn MemoryOps, addr: u64, bytes: u8) -> Option<[u64; 2]> {
+        match bytes {
+            16 => {
+                let lo = self.try_load(mem, addr, 8)?;
+                let hi = self.try_load(mem, addr.wrapping_add(8), 8)?;
+                Some([lo, hi])
+            }
+            8 => Some([self.try_load(mem, addr, 8)?, 0]),
+            4 => Some([self.try_load(mem, addr, 4)? & 0xFFFF_FFFF, 0]),
+            2 => Some([self.try_load(mem, addr, 2)? & 0xFFFF, 0]),
+            _ => Some([0, 0]),
+        }
+    }
+
+    fn fp_write_mem(&mut self, mem: &mut dyn MemoryOps, addr: u64, bytes: u8, reg: u8) -> bool {
+        let [lo, hi] = self.fp_simd.v[reg as usize];
+        match bytes {
+            16 => {
+                if !self.try_store(mem, addr, 8, lo) {
+                    return false;
+                }
+                self.try_store(mem, addr.wrapping_add(8), 8, hi)
+            }
+            8 => self.try_store(mem, addr, 8, lo),
+            4 => self.try_store(mem, addr, 4, lo),
+            2 => self.try_store(mem, addr, 2, lo),
+            _ => true,
+        }
+    }
+
     fn timer_istatus(counter: u64, cval: u64) -> u64 {
         u64::from(counter >= cval)
     }
@@ -152,6 +196,8 @@ impl ArchState {
             )),
             SYSREG_CURRENTEL => Some(u64::from(self.pstate.el.as_u8()) << 2),
             SYSREG_CNTFRQ_EL0 | SYSREG_CNTKCTL_EL1 => self.sysregs.read_plain(sysreg),
+            SYSREG_FPCR => Some(self.fp_simd.fpcr),
+            SYSREG_FPSR => Some(self.fp_simd.fpsr),
             SYSREG_CNTPCT_EL0 | SYSREG_CNTVCT_EL0 => Some(mem.timer_ticks(self)),
             SYSREG_CNTP_CTL_EL0 => {
                 let counter = mem.timer_ticks(self);
@@ -192,6 +238,14 @@ impl ArchState {
                 self.pstate.sp_sel = val & 1 != 0;
                 true
             }
+            SYSREG_FPCR => {
+                self.fp_simd.fpcr = val;
+                true
+            }
+            SYSREG_FPSR => {
+                self.fp_simd.fpsr = val;
+                true
+            }
             SYSREG_CNTP_TVAL_EL0 => {
                 let counter = mem.timer_ticks(self);
                 self.sysregs.cntp_cval_el0 = counter.wrapping_add(val as i32 as i64 as u64);
@@ -210,11 +264,18 @@ impl ArchState {
     fn known_sysreg(&self, encoding: u16) -> bool {
         matches!(
             encoding,
-            SYSREG_NZCV | SYSREG_DAIF | SYSREG_SPSEL | SYSREG_CURRENTEL
+            SYSREG_NZCV | SYSREG_DAIF | SYSREG_SPSEL | SYSREG_CURRENTEL | SYSREG_FPCR | SYSREG_FPSR
         ) || self.sysregs.is_known(encoding)
     }
 
     pub fn execute(&mut self, mem: &mut dyn MemoryOps, insn: Instruction) {
+        if self.pstate.el == ExceptionLevel::El0
+            && (self.sysregs.cpacr_el1 >> 20) & 3 != 3
+            && insn.is_fp_simd()
+        {
+            self.take_sync_exception(0x07, 0, None, self.pc);
+            return;
+        }
         match insn {
             // ── Data processing immediate ──────────────────────
             Instruction::AddImm {
@@ -1040,6 +1101,370 @@ impl ArchState {
                 StepOutcome::Halt => self.halted = true,
                 _ => self.pc += 4,
             },
+            // ── Scalar floating point and Advanced SIMD ────────
+            Instruction::Fp3 { op, dp, rd, rn, rm } => {
+                let a = fp_read(&self.fp_simd, rn, dp);
+                let b = fp_read(&self.fp_simd, rm, dp);
+                let result = fp_binary(op, dp, a, b);
+                fp_write(&mut self.fp_simd, rd, dp, result);
+                self.pc += 4;
+            }
+            Instruction::FpFma {
+                dp,
+                rd,
+                rn,
+                rm,
+                ra,
+                negate,
+                subtract,
+            } => {
+                let a = fp_read(&self.fp_simd, rn, dp);
+                let b = fp_read(&self.fp_simd, rm, dp);
+                let c = fp_read(&self.fp_simd, ra, dp);
+                let result = fp_fma(dp, a, b, c, negate, subtract);
+                fp_write(&mut self.fp_simd, rd, dp, result);
+                self.pc += 4;
+            }
+            Instruction::Fp1 { op, dp, rd, rn } => {
+                let a = fp_read(&self.fp_simd, rn, dp);
+                let result = fp_unary(op, dp, a, self.fp_simd.fpcr);
+                fp_write(&mut self.fp_simd, rd, dp, result);
+                self.pc += 4;
+            }
+            Instruction::FpMovReg { dp, rd, rn } => {
+                let bits = fp_read(&self.fp_simd, rn, dp);
+                fp_write(&mut self.fp_simd, rd, dp, bits);
+                self.pc += 4;
+            }
+            Instruction::FpMovImm { dp, rd, imm8 } => {
+                let bits = fp_expand_imm(imm8, dp);
+                fp_write(&mut self.fp_simd, rd, dp, bits);
+                self.pc += 4;
+            }
+            Instruction::FpMovGpr { dp, to_fp, gpr, fp } => {
+                if to_fp {
+                    let value = self.read_gpr(gpr);
+                    let bits = if dp { value } else { value & 0xFFFF_FFFF };
+                    fp_write(&mut self.fp_simd, fp, dp, bits);
+                } else {
+                    let bits = fp_read(&self.fp_simd, fp, dp);
+                    self.write_gpr(gpr, bits);
+                }
+                self.pc += 4;
+            }
+            Instruction::FpCvtPrecision { to_double, rd, rn } => {
+                let source = fp_read(&self.fp_simd, rn, !to_double);
+                let result = fp_cvt_precision(to_double, source);
+                fp_write(&mut self.fp_simd, rd, to_double, result);
+                self.pc += 4;
+            }
+            Instruction::FpCvtInt {
+                dp,
+                sf,
+                unsigned,
+                round,
+                rd,
+                rn,
+            } => {
+                let source = fp_read(&self.fp_simd, rn, dp);
+                let result = fp_cvt_int(dp, source, sf, unsigned, round);
+                self.write_gpr(rd, if sf { result } else { result & 0xFFFF_FFFF });
+                self.pc += 4;
+            }
+            Instruction::FpCvtFp {
+                dp,
+                sf,
+                unsigned,
+                rd,
+                rn,
+            } => {
+                let value = self.read_gpr(rn);
+                let result = fp_cvt_from_int(dp, value, sf, unsigned);
+                fp_write(&mut self.fp_simd, rd, dp, result);
+                self.pc += 4;
+            }
+            Instruction::FpCompare {
+                dp,
+                rn,
+                rm,
+                to_zero,
+                signal: _,
+            } => {
+                let a = fp_read(&self.fp_simd, rn, dp);
+                let b = if to_zero {
+                    0
+                } else {
+                    fp_read(&self.fp_simd, rm, dp)
+                };
+                self.pstate.nzcv = fp_compare(dp, a, b);
+                self.pc += 4;
+            }
+            Instruction::FpCsel {
+                dp,
+                rd,
+                rn,
+                rm,
+                cond,
+            } => {
+                let bits = if self.cond_holds(cond) {
+                    fp_read(&self.fp_simd, rn, dp)
+                } else {
+                    fp_read(&self.fp_simd, rm, dp)
+                };
+                fp_write(&mut self.fp_simd, rd, dp, bits);
+                self.pc += 4;
+            }
+            Instruction::FpLdr {
+                bytes,
+                rt,
+                rn,
+                offset,
+                wb,
+            } => {
+                let (addr, updated) = self.effective_address(rn, offset, wb);
+                let Some(low_high) = self.fp_read_mem(mem, addr, bytes) else {
+                    return;
+                };
+                self.fp_simd.v[rt as usize] = low_high;
+                if let Some(value) = updated {
+                    self.write_gpr_or_sp(rn, value);
+                }
+                self.pc += 4;
+            }
+            Instruction::FpStr {
+                bytes,
+                rt,
+                rn,
+                offset,
+                wb,
+            } => {
+                let (addr, updated) = self.effective_address(rn, offset, wb);
+                if !self.fp_write_mem(mem, addr, bytes, rt) {
+                    return;
+                }
+                if let Some(value) = updated {
+                    self.write_gpr_or_sp(rn, value);
+                }
+                self.pc += 4;
+            }
+            Instruction::FpLdp {
+                bytes,
+                rt,
+                rt2,
+                rn,
+                offset,
+                wb,
+            } => {
+                let (addr, updated) = self.effective_address(rn, offset, wb);
+                let Some(first) = self.fp_read_mem(mem, addr, bytes) else {
+                    return;
+                };
+                let Some(second) =
+                    self.fp_read_mem(mem, addr.wrapping_add(u64::from(bytes)), bytes)
+                else {
+                    return;
+                };
+                self.fp_simd.v[rt as usize] = first;
+                self.fp_simd.v[rt2 as usize] = second;
+                if let Some(value) = updated {
+                    self.write_gpr_or_sp(rn, value);
+                }
+                self.pc += 4;
+            }
+            Instruction::FpStp {
+                bytes,
+                rt,
+                rt2,
+                rn,
+                offset,
+                wb,
+            } => {
+                let (addr, updated) = self.effective_address(rn, offset, wb);
+                if !self.fp_write_mem(mem, addr, bytes, rt) {
+                    return;
+                }
+                if !self.fp_write_mem(mem, addr.wrapping_add(u64::from(bytes)), bytes, rt2) {
+                    return;
+                }
+                if let Some(value) = updated {
+                    self.write_gpr_or_sp(rn, value);
+                }
+                self.pc += 4;
+            }
+            Instruction::VecBin {
+                op,
+                size,
+                q,
+                rd,
+                rn,
+                rm,
+            } => {
+                let accum = vec_bits(&self.fp_simd, rd);
+                let a = vec_bits(&self.fp_simd, rn);
+                let b = vec_bits(&self.fp_simd, rm);
+                let result = vec_bin(&self.fp_simd, op, size, q, accum, a, b);
+                set_vec_bits(&mut self.fp_simd, rd, result);
+                self.pc += 4;
+            }
+            Instruction::VecMovi {
+                q,
+                rd,
+                imm8,
+                cmode,
+                op,
+            } => {
+                let Some((bits, _)) = vec_movi(q, imm8, cmode, op) else {
+                    self.take_undefined_instruction();
+                    return;
+                };
+                set_vec_bits(&mut self.fp_simd, rd, bits);
+                self.pc += 4;
+            }
+            Instruction::VecDupElement {
+                q,
+                rd,
+                rn,
+                size,
+                lane,
+            } => {
+                let bits = dup_element(&self.fp_simd, q, rn, size, lane);
+                set_vec_bits(&mut self.fp_simd, rd, bits);
+                self.pc += 4;
+            }
+            Instruction::VecDupGeneral { q, rd, rn, size } => {
+                let raw = self.read_gpr(rn);
+                let value = if size == 3 { raw } else { raw & 0xFFFF_FFFF };
+                let bits = dup_general(q, value, size);
+                set_vec_bits(&mut self.fp_simd, rd, bits);
+                self.pc += 4;
+            }
+            Instruction::NeonLd1 {
+                q,
+                rt,
+                size: _,
+                rn,
+                post,
+                post_rm,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let bytes = if q { 16 } else { 8 };
+                let Some(low_high) = self.fp_read_mem(mem, addr, bytes) else {
+                    return;
+                };
+                self.fp_simd.v[rt as usize] = low_high;
+                if post {
+                    let offset = if post_rm == 31 {
+                        u64::from(bytes)
+                    } else {
+                        self.read_gpr_or_sp(post_rm)
+                    };
+                    self.write_gpr_or_sp(rn, addr.wrapping_add(offset));
+                }
+                self.pc += 4;
+            }
+            Instruction::NeonSt1 {
+                q,
+                rt,
+                size: _,
+                rn,
+                post,
+                post_rm,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let bytes = if q { 16 } else { 8 };
+                if !self.fp_write_mem(mem, addr, bytes, rt) {
+                    return;
+                }
+                if post {
+                    let offset = if post_rm == 31 {
+                        u64::from(bytes)
+                    } else {
+                        self.read_gpr_or_sp(post_rm)
+                    };
+                    self.write_gpr_or_sp(rn, addr.wrapping_add(offset));
+                }
+                self.pc += 4;
+            }
+            // ── LSE atomics ────────────────────────────────────
+            Instruction::Atomic {
+                size,
+                acquire,
+                release,
+                rs,
+                op,
+                rn,
+                rt,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let operand = self.read_gpr(rs);
+                match mem.atomic_rmw(self, addr, usize::from(size), operand, op) {
+                    Ok(old) => {
+                        if acquire || release {
+                            mem.barrier(self, BarrierKind::Dmb);
+                        }
+                        self.write_gpr(rt, old);
+                        self.pc += 4;
+                    }
+                    Err(fault) => self.take_access_fault(fault),
+                }
+            }
+            Instruction::Cas {
+                size,
+                acquire,
+                release,
+                rs,
+                rt,
+                rn,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let expected = self.read_gpr(rs);
+                let new = self.read_gpr(rt);
+                match mem.compare_and_swap(self, addr, usize::from(size), expected, new) {
+                    Ok(old) => {
+                        if acquire || release {
+                            mem.barrier(self, BarrierKind::Dmb);
+                        }
+                        self.write_gpr(rs, old);
+                        self.pc += 4;
+                    }
+                    Err(fault) => self.take_access_fault(fault),
+                }
+            }
+            Instruction::Ldapr { size, rt, rn } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let Some(value) = self.try_load(mem, addr, usize::from(size)) else {
+                    return;
+                };
+                let mask = crate::isa::atomic::size_mask(size);
+                mem.barrier(self, BarrierKind::Dmb);
+                self.write_gpr(rt, value & mask);
+                self.pc += 4;
+            }
+            // ── Cache maintenance ──────────────────────────────
+            Instruction::CacheOp { op1, crm, op2, rt } => {
+                if op1 == 3 && crm == 4 && op2 == 1 {
+                    // DC ZVA: zero the 64-byte cache line containing Xt.
+                    let va = self.read_gpr(rt);
+                    if va & 63 != 0 {
+                        self.take_access_fault(AccessFault::alignment(AccessType::Store, va));
+                        return;
+                    }
+                    let base = va & !63;
+                    for offset in (0..64u64).step_by(8) {
+                        if !self.try_store(mem, base + offset, 8, 0) {
+                            return;
+                        }
+                    }
+                } else if crm == 5 || crm == 1 {
+                    let va = if op2 == 1 {
+                        Some(self.read_gpr(rt))
+                    } else {
+                        None
+                    };
+                    mem.invalidate_icache(self, va);
+                }
+                self.pc += 4;
+            }
             Instruction::Unknown(_) => {
                 self.take_undefined_instruction();
             }

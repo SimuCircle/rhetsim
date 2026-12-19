@@ -5,10 +5,19 @@ use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, FuncRef, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
-use crate::isa::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::atomic::{apply_atomic, size_mask};
+use crate::isa::decode::{
+    decode, AtomicOp, Cond, FpOp, FpRound, Instruction, ShiftType, VecOp, WriteBack,
+};
+use crate::isa::fp::{
+    dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
+    fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
+};
 use crate::isa::sysreg::{
     SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
 };
+use crate::machine::ops::lse_lock;
+use crate::machine::state::ArmCpu;
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
@@ -76,6 +85,317 @@ extern "C" fn arm_helper_sdiv(a: u64, b: u64) -> u64 {
 
 extern "C" fn arm_helper_udiv(a: u64, b: u64) -> u64 {
     a.checked_div(b).unwrap_or(0)
+}
+
+const FP_HELPER_FP3: u64 = 1;
+const FP_HELPER_FP1: u64 = 2;
+const FP_HELPER_MOV_REG: u64 = 3;
+const FP_HELPER_MOV_IMM: u64 = 4;
+const FP_HELPER_CVT_PRECISION: u64 = 5;
+const FP_HELPER_MOV_GPR: u64 = 6;
+const FP_HELPER_CVT_INT: u64 = 7;
+const FP_HELPER_CVT_FP: u64 = 8;
+const FP_HELPER_COMPARE: u64 = 9;
+const FP_HELPER_CSEL: u64 = 10;
+const FP_HELPER_VEC_BIN: u64 = 11;
+const FP_HELPER_VEC_MOVI: u64 = 12;
+const FP_HELPER_DUP_ELEMENT: u64 = 13;
+const FP_HELPER_DUP_GENERAL: u64 = 14;
+const FP_HELPER_SET_REG: u64 = 15;
+const FP_HELPER_GET_REG: u64 = 16;
+const FP_HELPER_ATOMIC: u64 = 17;
+const FP_HELPER_CAS: u64 = 18;
+const FP_HELPER_DC_ZVA: u64 = 19;
+const FP_HELPER_FP_FMA: u64 = 20;
+
+fn fp_op_from_code(code: u64) -> FpOp {
+    match code {
+        0 => FpOp::Add,
+        1 => FpOp::Sub,
+        2 => FpOp::Mul,
+        3 => FpOp::Div,
+        4 => FpOp::Nmul,
+        5 => FpOp::Max,
+        6 => FpOp::Min,
+        7 => FpOp::MaxNm,
+        8 => FpOp::MinNm,
+        9 => FpOp::Sqrt,
+        10 => FpOp::Abs,
+        11 => FpOp::Neg,
+        12 => FpOp::RoundA,
+        13 => FpOp::RoundZ,
+        14 => FpOp::RoundM,
+        15 => FpOp::RoundP,
+        16 => FpOp::RoundN,
+        17 => FpOp::RoundI,
+        _ => FpOp::Add,
+    }
+}
+
+fn fp_round_from_code(code: u64) -> FpRound {
+    match code {
+        0 => FpRound::NearestEven,
+        1 => FpRound::Away,
+        2 => FpRound::PlusInf,
+        3 => FpRound::MinusInf,
+        _ => FpRound::Zero,
+    }
+}
+
+fn vec_op_from_code(code: u64) -> VecOp {
+    match code {
+        0 => VecOp::Add,
+        1 => VecOp::Sub,
+        2 => VecOp::And,
+        3 => VecOp::Orr,
+        4 => VecOp::Eor,
+        5 => VecOp::FAdd,
+        6 => VecOp::FSub,
+        7 => VecOp::FMul,
+        8 => VecOp::FDiv,
+        9 => VecOp::FMax,
+        10 => VecOp::FMin,
+        11 => VecOp::FMaxNm,
+        12 => VecOp::FMinNm,
+        13 => VecOp::Mul,
+        14 => VecOp::Mla,
+        15 => VecOp::Mls,
+        16 => VecOp::Fmla,
+        _ => VecOp::Fmls,
+    }
+}
+
+fn atomic_op_from_code(code: u64) -> AtomicOp {
+    match code {
+        0 => AtomicOp::Add,
+        1 => AtomicOp::Clr,
+        2 => AtomicOp::Eor,
+        3 => AtomicOp::Set,
+        4 => AtomicOp::SMax,
+        5 => AtomicOp::SMin,
+        6 => AtomicOp::UMax,
+        7 => AtomicOp::UMin,
+        _ => AtomicOp::Swap,
+    }
+}
+
+extern "C" fn arm_helper_fp(ctx_ptr: u64, tag: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
+    // SAFETY: helper calls pass the live HelperContext pointer, whose cpu_ptr
+    // points at the ArmCpu currently executing the translated block.
+    let ctx = unsafe { &mut *(ctx_ptr as *mut HelperContext) };
+    // SAFETY: same lifetime contract as helper_load/helper_store; FP/SIMD
+    // state lives in the ArmCpu and is not aliased by ArmJitState.
+    let cpu = unsafe { &mut *(ctx.cpu_ptr as *mut ArmCpu) };
+    match tag {
+        FP_HELPER_FP3 => {
+            let op = fp_op_from_code(a & 0xFF);
+            let dp = (a >> 8) & 1 != 0;
+            let rd = ((a >> 9) & 0x1F) as u8;
+            let rn = ((a >> 14) & 0x1F) as u8;
+            let rm = ((a >> 19) & 0x1F) as u8;
+            let x = fp_read(&cpu.arch.fp_simd, rn, dp);
+            let y = fp_read(&cpu.arch.fp_simd, rm, dp);
+            let result = fp_binary(op, dp, x, y);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, result);
+            0
+        }
+        FP_HELPER_FP_FMA => {
+            let dp = a & 1 != 0;
+            let negate = (a >> 1) & 1 != 0;
+            let subtract = (a >> 2) & 1 != 0;
+            let rd = ((a >> 3) & 0x1F) as u8;
+            let rn = ((a >> 8) & 0x1F) as u8;
+            let rm = ((a >> 13) & 0x1F) as u8;
+            let ra = (b & 0x1F) as u8;
+            let x = fp_read(&cpu.arch.fp_simd, rn, dp);
+            let y = fp_read(&cpu.arch.fp_simd, rm, dp);
+            let z = fp_read(&cpu.arch.fp_simd, ra, dp);
+            let result = fp_fma(dp, x, y, z, negate, subtract);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, result);
+            0
+        }
+        FP_HELPER_FP1 => {
+            let op = fp_op_from_code(a & 0xFF);
+            let dp = (a >> 8) & 1 != 0;
+            let rd = ((a >> 9) & 0x1F) as u8;
+            let rn = ((a >> 14) & 0x1F) as u8;
+            let x = fp_read(&cpu.arch.fp_simd, rn, dp);
+            let result = fp_unary(op, dp, x, cpu.arch.fp_simd.fpcr);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, result);
+            0
+        }
+        FP_HELPER_MOV_REG => {
+            let dp = a & 1 != 0;
+            let rd = ((a >> 1) & 0x1F) as u8;
+            let rn = ((a >> 6) & 0x1F) as u8;
+            let value = fp_read(&cpu.arch.fp_simd, rn, dp);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, value);
+            0
+        }
+        FP_HELPER_MOV_IMM => {
+            let imm8 = (a & 0xFF) as u8;
+            let dp = (a >> 8) & 1 != 0;
+            let rd = ((a >> 9) & 0x1F) as u8;
+            let value = fp_expand_imm(imm8, dp);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, value);
+            0
+        }
+        FP_HELPER_CVT_PRECISION => {
+            let to_double = a & 1 != 0;
+            let rd = ((a >> 1) & 0x1F) as u8;
+            let rn = ((a >> 6) & 0x1F) as u8;
+            let source = fp_read(&cpu.arch.fp_simd, rn, !to_double);
+            let value = fp_cvt_precision(to_double, source);
+            fp_write(&mut cpu.arch.fp_simd, rd, to_double, value);
+            0
+        }
+        FP_HELPER_MOV_GPR => {
+            let dp = a & 1 != 0;
+            let to_fp = (a >> 1) & 1 != 0;
+            let fp = ((a >> 2) & 0x1F) as u8;
+            if to_fp {
+                let value = if dp { b } else { b & 0xFFFF_FFFF };
+                fp_write(&mut cpu.arch.fp_simd, fp, dp, value);
+                0
+            } else {
+                let value = fp_read(&cpu.arch.fp_simd, fp, dp);
+                if dp {
+                    value
+                } else {
+                    value & 0xFFFF_FFFF
+                }
+            }
+        }
+        FP_HELPER_CVT_INT => {
+            let dp = a & 1 != 0;
+            let sf = (a >> 1) & 1 != 0;
+            let unsigned = (a >> 2) & 1 != 0;
+            let round = fp_round_from_code((a >> 3) & 7);
+            let rn = ((a >> 8) & 0x1F) as u8;
+            let source = fp_read(&cpu.arch.fp_simd, rn, dp);
+            let result = fp_cvt_int(dp, source, sf, unsigned, round);
+            if sf {
+                result
+            } else {
+                result & 0xFFFF_FFFF
+            }
+        }
+        FP_HELPER_CVT_FP => {
+            let dp = a & 1 != 0;
+            let sf = (a >> 1) & 1 != 0;
+            let unsigned = (a >> 2) & 1 != 0;
+            let rd = ((a >> 8) & 0x1F) as u8;
+            let result = fp_cvt_from_int(dp, b, sf, unsigned);
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, result);
+            0
+        }
+        FP_HELPER_COMPARE => {
+            let dp = a & 1 != 0;
+            let to_zero = (a >> 1) & 1 != 0;
+            let rn = ((a >> 2) & 0x1F) as u8;
+            let rm = ((a >> 7) & 0x1F) as u8;
+            let x = fp_read(&cpu.arch.fp_simd, rn, dp);
+            let y = if to_zero {
+                0
+            } else {
+                fp_read(&cpu.arch.fp_simd, rm, dp)
+            };
+            u64::from(fp_compare(dp, x, y))
+        }
+        FP_HELPER_CSEL => {
+            let dp = a & 1 != 0;
+            let rd = ((a >> 1) & 0x1F) as u8;
+            let rn = ((a >> 6) & 0x1F) as u8;
+            let rm = ((a >> 11) & 0x1F) as u8;
+            let value = if b & 1 != 0 {
+                fp_read(&cpu.arch.fp_simd, rn, dp)
+            } else {
+                fp_read(&cpu.arch.fp_simd, rm, dp)
+            };
+            fp_write(&mut cpu.arch.fp_simd, rd, dp, value);
+            0
+        }
+        FP_HELPER_VEC_BIN => {
+            let op = vec_op_from_code(a & 0xFF);
+            let size = ((a >> 8) & 3) as u8;
+            let q = (a >> 16) & 1 != 0;
+            let rd = ((a >> 17) & 0x1F) as u8;
+            let rn = ((a >> 22) & 0x1F) as u8;
+            let rm = ((a >> 27) & 0x1F) as u8;
+            let accum = vec_bits(&cpu.arch.fp_simd, rd);
+            let av = vec_bits(&cpu.arch.fp_simd, rn);
+            let bv = vec_bits(&cpu.arch.fp_simd, rm);
+            let result = vec_bin(&cpu.arch.fp_simd, op, size, q, accum, av, bv);
+            set_vec_bits(&mut cpu.arch.fp_simd, rd, result);
+            0
+        }
+        FP_HELPER_VEC_MOVI => {
+            let imm8 = (a & 0xFF) as u8;
+            let cmode = ((a >> 8) & 0xF) as u8;
+            let op = (a >> 12) & 1 != 0;
+            let q = (a >> 13) & 1 != 0;
+            let rd = ((a >> 14) & 0x1F) as u8;
+            if let Some((bits, _)) = vec_movi(q, imm8, cmode, op) {
+                set_vec_bits(&mut cpu.arch.fp_simd, rd, bits);
+            }
+            0
+        }
+        FP_HELPER_DUP_ELEMENT => {
+            let q = a & 1 != 0;
+            let size = ((a >> 1) & 3) as u8;
+            let lane = ((a >> 3) & 0xF) as u8;
+            let rd = ((a >> 7) & 0x1F) as u8;
+            let rn = ((a >> 12) & 0x1F) as u8;
+            let bits = dup_element(&cpu.arch.fp_simd, q, rn, size, lane);
+            set_vec_bits(&mut cpu.arch.fp_simd, rd, bits);
+            0
+        }
+        FP_HELPER_DUP_GENERAL => {
+            let q = a & 1 != 0;
+            let size = ((a >> 1) & 3) as u8;
+            let rd = ((a >> 3) & 0x1F) as u8;
+            let value = if size == 3 { b } else { b & 0xFFFF_FFFF };
+            let bits = dup_general(q, value, size);
+            set_vec_bits(&mut cpu.arch.fp_simd, rd, bits);
+            0
+        }
+        FP_HELPER_SET_REG => {
+            let reg = (a & 0x1F) as usize;
+            cpu.arch.fp_simd.v[reg] = [b, c];
+            0
+        }
+        FP_HELPER_GET_REG => {
+            let reg = (a & 0x1F) as usize;
+            let word = (b & 1) as usize;
+            cpu.arch.fp_simd.v[reg][word]
+        }
+        FP_HELPER_ATOMIC => {
+            let size = (a & 0xFF) as u8;
+            let op = atomic_op_from_code((a >> 8) & 0xFF);
+            let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
+            let old = cpu.mem_read(b, usize::from(size)) & size_mask(size);
+            let new = apply_atomic(op, old, c, size);
+            cpu.mem_write(b, usize::from(size), new);
+            old
+        }
+        FP_HELPER_CAS => {
+            let size = (a & 0xFF) as u8;
+            let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
+            let old = cpu.mem_read(b, usize::from(size)) & size_mask(size);
+            if old == (c & size_mask(size)) {
+                cpu.mem_write(b, usize::from(size), d & size_mask(size));
+            }
+            old
+        }
+        FP_HELPER_DC_ZVA => {
+            let base = a & !63;
+            for offset in (0..64u64).step_by(8) {
+                cpu.mem_write(base + offset, 8, 0);
+            }
+            0
+        }
+        _ => 0,
+    }
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -183,6 +503,7 @@ impl ArmFrontend {
         let store_ref = backend.declare_helper(&mut func, "helper_store");
         let sdiv_ref = backend.declare_helper(&mut func, "arm_helper_sdiv");
         let udiv_ref = backend.declare_helper(&mut func, "arm_helper_udiv");
+        let fp_ref = backend.declare_helper(&mut func, "arm_helper_fp");
         let frontend_config = backend.target_config();
 
         let mut terminated = false;
@@ -197,6 +518,7 @@ impl ArmFrontend {
                 store_ref,
                 sdiv_ref,
                 udiv_ref,
+                fp_ref,
                 exit_block,
             };
 
@@ -276,6 +598,7 @@ pub fn helper_symbols() -> Vec<HelperSymbol> {
         "helper_store" => rhetsim_tcg::runtime::helper_store: (I64, I64, I64, I64) -> (I64),
         "arm_helper_sdiv" => arm_helper_sdiv: (I64, I64) -> (I64),
         "arm_helper_udiv" => arm_helper_udiv: (I64, I64) -> (I64),
+        "arm_helper_fp" => arm_helper_fp: (I64, I64, I64, I64, I64, I64) -> (I64),
     }
 }
 
@@ -286,6 +609,7 @@ struct EmitCtx {
     store_ref: FuncRef,
     sdiv_ref: FuncRef,
     udiv_ref: FuncRef,
+    fp_ref: FuncRef,
     exit_block: Block,
 }
 
@@ -350,6 +674,83 @@ fn emit_exit_value(builder: &mut FunctionBuilder, ctx: &EmitCtx, exit_pc: Value,
     store_state(builder, ctx.state_ptr, STATE_EXIT_PC, exit_pc);
     let reason = iconst(builder, reason);
     store_state(builder, ctx.state_ptr, STATE_EXIT_REASON, reason);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_fp_helper(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    tag: u64,
+    a: Value,
+    b: Value,
+    c: Value,
+    d: Value,
+) -> Value {
+    let tag = iconst(builder, tag);
+    let call = builder
+        .ins()
+        .call(ctx.fp_ref, &[ctx.mem_ctx, tag, a, b, c, d]);
+    builder.inst_results(call)[0]
+}
+
+fn call_fp_const(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    tag: u64,
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+) -> Value {
+    let av = iconst(builder, a);
+    let bv = iconst(builder, b);
+    let cv = iconst(builder, c);
+    let dv = iconst(builder, d);
+    call_fp_helper(builder, ctx, tag, av, bv, cv, dv)
+}
+
+fn emit_fp_mem_load(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    addr: Value,
+    bytes: u64,
+    reg: u8,
+) {
+    let reg_val = iconst(builder, u64::from(reg));
+    let zero = iconst(builder, 0);
+    if bytes == 16 {
+        let lo = call_load(builder, ctx, addr, 8);
+        let next = iconst(builder, 8);
+        let hi_addr = builder.ins().iadd(addr, next);
+        let hi = call_load(builder, ctx, hi_addr, 8);
+        call_fp_helper(builder, ctx, FP_HELPER_SET_REG, reg_val, lo, hi, zero);
+    } else {
+        let value = call_load(builder, ctx, addr, bytes);
+        call_fp_helper(builder, ctx, FP_HELPER_SET_REG, reg_val, value, zero, zero);
+    }
+}
+
+fn emit_fp_mem_store(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    addr: Value,
+    bytes: u64,
+    reg: u8,
+) {
+    let reg_val = iconst(builder, u64::from(reg));
+    let zero = iconst(builder, 0);
+    let one = iconst(builder, 1);
+    if bytes == 16 {
+        let lo = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, zero, zero, zero);
+        call_store(builder, ctx, addr, 8, lo);
+        let next = iconst(builder, 8);
+        let hi_addr = builder.ins().iadd(addr, next);
+        let hi = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, one, zero, zero);
+        call_store(builder, ctx, hi_addr, 8, hi);
+    } else {
+        let value = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, zero, zero, zero);
+        call_store(builder, ctx, addr, bytes, value);
+    }
 }
 
 fn emit_instruction(
@@ -858,6 +1259,353 @@ fn emit_instruction(
             builder.ins().jump(ctx.exit_block, &[]);
             return true;
         }
+        Instruction::Fp3 { op, dp, rd, rn, rm } => {
+            let packed = (op as u64)
+                | (u64::from(dp) << 8)
+                | (u64::from(rd) << 9)
+                | (u64::from(rn) << 14)
+                | (u64::from(rm) << 19);
+            call_fp_const(builder, ctx, FP_HELPER_FP3, packed, 0, 0, 0);
+        }
+        Instruction::FpFma {
+            dp,
+            rd,
+            rn,
+            rm,
+            ra,
+            negate,
+            subtract,
+        } => {
+            let packed = u64::from(dp)
+                | (u64::from(negate) << 1)
+                | (u64::from(subtract) << 2)
+                | (u64::from(rd) << 3)
+                | (u64::from(rn) << 8)
+                | (u64::from(rm) << 13);
+            let packed = iconst(builder, packed);
+            let ra_val = iconst(builder, u64::from(ra));
+            let zero = iconst(builder, 0);
+            call_fp_helper(builder, ctx, FP_HELPER_FP_FMA, packed, ra_val, zero, zero);
+        }
+        Instruction::Fp1 { op, dp, rd, rn } => {
+            let packed =
+                (op as u64) | (u64::from(dp) << 8) | (u64::from(rd) << 9) | (u64::from(rn) << 14);
+            call_fp_const(builder, ctx, FP_HELPER_FP1, packed, 0, 0, 0);
+        }
+        Instruction::FpMovReg { dp, rd, rn } => {
+            let packed = u64::from(dp) | (u64::from(rd) << 1) | (u64::from(rn) << 6);
+            call_fp_const(builder, ctx, FP_HELPER_MOV_REG, packed, 0, 0, 0);
+        }
+        Instruction::FpMovImm { dp, rd, imm8 } => {
+            let packed = u64::from(imm8) | (u64::from(dp) << 8) | (u64::from(rd) << 9);
+            call_fp_const(builder, ctx, FP_HELPER_MOV_IMM, packed, 0, 0, 0);
+        }
+        Instruction::FpCvtPrecision { to_double, rd, rn } => {
+            let packed = u64::from(to_double) | (u64::from(rd) << 1) | (u64::from(rn) << 6);
+            call_fp_const(builder, ctx, FP_HELPER_CVT_PRECISION, packed, 0, 0, 0);
+        }
+        Instruction::FpMovGpr { dp, to_fp, gpr, fp } => {
+            let packed = u64::from(dp) | (u64::from(to_fp) << 1) | (u64::from(fp) << 2);
+            let packed_val = iconst(builder, packed);
+            if to_fp {
+                let value = load_gpr(builder, ctx.state_ptr, gpr);
+                let zero = iconst(builder, 0);
+                call_fp_helper(
+                    builder,
+                    ctx,
+                    FP_HELPER_MOV_GPR,
+                    packed_val,
+                    value,
+                    zero,
+                    zero,
+                );
+            } else {
+                let zero = iconst(builder, 0);
+                let value = call_fp_helper(
+                    builder,
+                    ctx,
+                    FP_HELPER_MOV_GPR,
+                    packed_val,
+                    zero,
+                    zero,
+                    zero,
+                );
+                store_gpr(builder, ctx.state_ptr, gpr, value);
+            }
+        }
+        Instruction::FpCvtInt {
+            dp,
+            sf,
+            unsigned,
+            round,
+            rd,
+            rn,
+        } => {
+            let packed = u64::from(dp)
+                | (u64::from(sf) << 1)
+                | (u64::from(unsigned) << 2)
+                | ((round as u64) << 3)
+                | (u64::from(rn) << 8);
+            let value = call_fp_const(builder, ctx, FP_HELPER_CVT_INT, packed, 0, 0, 0);
+            let value = if sf {
+                value
+            } else {
+                builder.ins().band_imm_s(value, 0xFFFF_FFFF)
+            };
+            store_gpr(builder, ctx.state_ptr, rd, value);
+        }
+        Instruction::FpCvtFp {
+            dp,
+            sf,
+            unsigned,
+            rd,
+            rn,
+        } => {
+            let packed = u64::from(dp)
+                | (u64::from(sf) << 1)
+                | (u64::from(unsigned) << 2)
+                | (u64::from(rd) << 8);
+            let value = load_gpr(builder, ctx.state_ptr, rn);
+            let zero = iconst(builder, 0);
+            let packed = iconst(builder, packed);
+            call_fp_helper(builder, ctx, FP_HELPER_CVT_FP, packed, value, zero, zero);
+        }
+        Instruction::FpCompare {
+            dp,
+            rn,
+            rm,
+            to_zero,
+            signal,
+        } => {
+            let _ = signal;
+            let packed = u64::from(dp)
+                | (u64::from(to_zero) << 1)
+                | (u64::from(rn) << 2)
+                | (u64::from(rm) << 7);
+            let nzcv = call_fp_const(builder, ctx, FP_HELPER_COMPARE, packed, 0, 0, 0);
+            store_state(builder, ctx.state_ptr, STATE_NZCV, nzcv);
+        }
+        Instruction::FpCsel {
+            dp,
+            rd,
+            rn,
+            rm,
+            cond,
+        } => {
+            let packed =
+                u64::from(dp) | (u64::from(rd) << 1) | (u64::from(rn) << 6) | (u64::from(rm) << 11);
+            let cond_val = cond_value(builder, ctx, cond);
+            let cond64 = builder.ins().uextend(I64, cond_val);
+            let zero = iconst(builder, 0);
+            let packed = iconst(builder, packed);
+            call_fp_helper(builder, ctx, FP_HELPER_CSEL, packed, cond64, zero, zero);
+        }
+        Instruction::FpLdr {
+            bytes,
+            rt,
+            rn,
+            offset,
+            wb,
+        } => {
+            let (addr, update) = address(builder, ctx, rn, offset, wb);
+            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt);
+            if let Some(value) = update {
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
+            }
+        }
+        Instruction::FpStr {
+            bytes,
+            rt,
+            rn,
+            offset,
+            wb,
+        } => {
+            let (addr, update) = address(builder, ctx, rn, offset, wb);
+            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt);
+            if let Some(value) = update {
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
+            }
+        }
+        Instruction::FpLdp {
+            bytes,
+            rt,
+            rt2,
+            rn,
+            offset,
+            wb,
+        } => {
+            let (addr, update) = address(builder, ctx, rn, offset, wb);
+            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt);
+            let step = iconst(builder, u64::from(bytes));
+            let second = builder.ins().iadd(addr, step);
+            emit_fp_mem_load(builder, ctx, second, u64::from(bytes), rt2);
+            if let Some(value) = update {
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
+            }
+        }
+        Instruction::FpStp {
+            bytes,
+            rt,
+            rt2,
+            rn,
+            offset,
+            wb,
+        } => {
+            let (addr, update) = address(builder, ctx, rn, offset, wb);
+            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt);
+            let step = iconst(builder, u64::from(bytes));
+            let second = builder.ins().iadd(addr, step);
+            emit_fp_mem_store(builder, ctx, second, u64::from(bytes), rt2);
+            if let Some(value) = update {
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
+            }
+        }
+        Instruction::VecBin {
+            op,
+            size,
+            q,
+            rd,
+            rn,
+            rm,
+        } => {
+            let packed = (op as u64)
+                | (u64::from(size) << 8)
+                | (u64::from(q) << 16)
+                | (u64::from(rd) << 17)
+                | (u64::from(rn) << 22)
+                | (u64::from(rm) << 27);
+            call_fp_const(builder, ctx, FP_HELPER_VEC_BIN, packed, 0, 0, 0);
+        }
+        Instruction::VecMovi {
+            q,
+            rd,
+            imm8,
+            cmode,
+            op,
+        } => {
+            let packed = u64::from(imm8)
+                | (u64::from(cmode) << 8)
+                | (u64::from(op) << 12)
+                | (u64::from(q) << 13)
+                | (u64::from(rd) << 14);
+            call_fp_const(builder, ctx, FP_HELPER_VEC_MOVI, packed, 0, 0, 0);
+        }
+        Instruction::VecDupElement {
+            q,
+            rd,
+            rn,
+            size,
+            lane,
+        } => {
+            let packed = u64::from(q)
+                | (u64::from(size) << 1)
+                | (u64::from(lane) << 3)
+                | (u64::from(rd) << 7)
+                | (u64::from(rn) << 12);
+            call_fp_const(builder, ctx, FP_HELPER_DUP_ELEMENT, packed, 0, 0, 0);
+        }
+        Instruction::VecDupGeneral { q, rd, rn, size } => {
+            let packed = u64::from(q) | (u64::from(size) << 1) | (u64::from(rd) << 3);
+            let value = load_gpr(builder, ctx.state_ptr, rn);
+            let zero = iconst(builder, 0);
+            let packed = iconst(builder, packed);
+            call_fp_helper(
+                builder,
+                ctx,
+                FP_HELPER_DUP_GENERAL,
+                packed,
+                value,
+                zero,
+                zero,
+            );
+        }
+        Instruction::NeonLd1 {
+            q,
+            rt,
+            size: _,
+            rn,
+            post,
+            post_rm,
+        } => {
+            let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
+            let bytes = if q { 16u64 } else { 8u64 };
+            emit_fp_mem_load(builder, ctx, addr, bytes, rt);
+            if post {
+                let offset = if post_rm == 31 {
+                    iconst(builder, bytes)
+                } else {
+                    load_gpr_or_sp(builder, ctx.state_ptr, post_rm)
+                };
+                let updated = builder.ins().iadd(addr, offset);
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, updated);
+            }
+        }
+        Instruction::NeonSt1 {
+            q,
+            rt,
+            size: _,
+            rn,
+            post,
+            post_rm,
+        } => {
+            let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
+            let bytes = if q { 16u64 } else { 8u64 };
+            emit_fp_mem_store(builder, ctx, addr, bytes, rt);
+            if post {
+                let offset = if post_rm == 31 {
+                    iconst(builder, bytes)
+                } else {
+                    load_gpr_or_sp(builder, ctx.state_ptr, post_rm)
+                };
+                let updated = builder.ins().iadd(addr, offset);
+                store_gpr_or_sp(builder, ctx.state_ptr, rn, updated);
+            }
+        }
+        Instruction::Atomic {
+            size,
+            acquire: _,
+            release: _,
+            rs,
+            op,
+            rn,
+            rt,
+        } => {
+            let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
+            let operand = load_gpr(builder, ctx.state_ptr, rs);
+            let packed = u64::from(size) | ((op as u64) << 8);
+            let zero = iconst(builder, 0);
+            let packed = iconst(builder, packed);
+            let old = call_fp_helper(builder, ctx, FP_HELPER_ATOMIC, packed, addr, operand, zero);
+            store_gpr(builder, ctx.state_ptr, rt, old);
+        }
+        Instruction::Cas {
+            size,
+            acquire: _,
+            release: _,
+            rs,
+            rt,
+            rn,
+        } => {
+            let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
+            let expected = load_gpr(builder, ctx.state_ptr, rs);
+            let new = load_gpr(builder, ctx.state_ptr, rt);
+            let size_val = iconst(builder, u64::from(size));
+            let old = call_fp_helper(builder, ctx, FP_HELPER_CAS, size_val, addr, expected, new);
+            store_gpr(builder, ctx.state_ptr, rs, old);
+        }
+        Instruction::Ldapr { size, rt, rn } => {
+            let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
+            let value = call_load(builder, ctx, addr, u64::from(size));
+            store_gpr(builder, ctx.state_ptr, rt, value);
+        }
+        Instruction::CacheOp { op1, crm, op2, rt } => {
+            if op1 == 3 && crm == 4 && op2 == 1 {
+                let addr = load_gpr(builder, ctx.state_ptr, rt);
+                let zero = iconst(builder, 0);
+                call_fp_helper(builder, ctx, FP_HELPER_DC_ZVA, addr, zero, zero, zero);
+            }
+            // Other DC maintenance operations are no-ops for the coherent model.
+        }
         _ => return false,
     }
     false
@@ -917,6 +1665,31 @@ fn is_supported(insn: Instruction) -> bool {
         | Instruction::AndReg { shift, .. }
         | Instruction::OrrReg { shift, .. }
         | Instruction::EorReg { shift, .. } => shift != ShiftType::Ror,
+        Instruction::Fp3 { .. }
+        | Instruction::FpFma { .. }
+        | Instruction::Fp1 { .. }
+        | Instruction::FpMovReg { .. }
+        | Instruction::FpMovImm { .. }
+        | Instruction::FpMovGpr { .. }
+        | Instruction::FpCvtPrecision { .. }
+        | Instruction::FpCvtInt { .. }
+        | Instruction::FpCvtFp { .. }
+        | Instruction::FpCompare { .. }
+        | Instruction::FpCsel { .. }
+        | Instruction::FpLdr { .. }
+        | Instruction::FpStr { .. }
+        | Instruction::FpLdp { .. }
+        | Instruction::FpStp { .. }
+        | Instruction::VecBin { .. }
+        | Instruction::VecMovi { .. }
+        | Instruction::VecDupElement { .. }
+        | Instruction::VecDupGeneral { .. }
+        | Instruction::NeonLd1 { .. }
+        | Instruction::NeonSt1 { .. }
+        | Instruction::Atomic { .. }
+        | Instruction::Cas { .. }
+        | Instruction::Ldapr { .. } => true,
+        Instruction::CacheOp { crm, .. } => crm != 5 && crm != 1,
         _ => false,
     }
 }
