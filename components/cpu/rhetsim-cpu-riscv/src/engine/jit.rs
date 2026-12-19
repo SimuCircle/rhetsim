@@ -8,9 +8,9 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
-use super::decode::{decode, decode_compressed, Instruction};
-use super::fp;
-use crate::profile::RiscvCpuType;
+use crate::isa::decode::{decode, decode_compressed, Instruction};
+use crate::isa::fp;
+use crate::isa::profile::RiscvCpuType;
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};

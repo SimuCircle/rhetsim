@@ -1,6 +1,8 @@
 //! Free-running MTTCG adapter for the RISC-V CPU component.
 
-use crate::{csr, AtomicMonitor, RiscvCpu};
+use crate::isa::csr;
+use crate::machine::smp::AtomicMonitor;
+use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_kit::boot::{BootContext, BootProtocol};

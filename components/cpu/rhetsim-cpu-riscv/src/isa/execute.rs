@@ -2,8 +2,23 @@
 
 use super::*;
 
+fn amo_op(funct5: u8) -> AtomicOp {
+    match funct5 {
+        0x01 => AtomicOp::Swap,
+        0x00 => AtomicOp::Add,
+        0x04 => AtomicOp::Xor,
+        0x0C => AtomicOp::And,
+        0x08 => AtomicOp::Or,
+        0x10 => AtomicOp::Min,
+        0x14 => AtomicOp::Max,
+        0x18 => AtomicOp::MinU,
+        0x1C => AtomicOp::MaxU,
+        _ => AtomicOp::Add,
+    }
+}
+
 impl RiscvCpu {
-    pub(super) fn execute_vector(&mut self, raw: u32) {
+    pub(crate) fn execute_vector(&mut self, raw: u32) {
         if !self.require_vector() {
             return;
         }
@@ -31,7 +46,7 @@ impl RiscvCpu {
             _ => self.illegal_insn(),
         }
     }
-    pub(super) fn execute(&mut self, insn: Instruction) {
+    pub(crate) fn execute(&mut self, insn: Instruction) {
         match insn {
             Instruction::Lui { rd, imm } => {
                 self.set_rd(rd, imm as u64);
@@ -534,7 +549,7 @@ impl RiscvCpu {
             }
         }
     }
-    pub(super) fn exec_m(&self, funct3: u8, a: u64, b: u64) -> u64 {
+    pub(crate) fn exec_m(&self, funct3: u8, a: u64, b: u64) -> u64 {
         match funct3 {
             0 => a.wrapping_mul(b),
             1 => ((a as i64 as i128).wrapping_mul(b as i64 as i128) >> 64) as u64,
@@ -577,7 +592,7 @@ impl RiscvCpu {
             _ => 0,
         }
     }
-    pub(super) fn exec_m32(&self, funct3: u8, a: u32, b: u32) -> u32 {
+    pub(crate) fn exec_m32(&self, funct3: u8, a: u32, b: u32) -> u32 {
         match funct3 {
             0 => a.wrapping_mul(b),
             4 => {
@@ -613,7 +628,7 @@ impl RiscvCpu {
             _ => 0,
         }
     }
-    pub(super) fn exec_amo(&mut self, funct5: u8, funct3: u8, rd: u8, rs2: u8, pa: u64) {
+    pub(crate) fn exec_amo(&mut self, funct5: u8, funct3: u8, rd: u8, rs2: u8, pa: u64) {
         let src2 = self.regs[rs2 as usize];
         let is_word = funct3 == 2;
 
@@ -742,7 +757,7 @@ impl RiscvCpu {
             }
         }
     }
-    pub(super) fn execute_cbo(&mut self, op: u8, rs1: u8) {
+    pub(crate) fn execute_cbo(&mut self, op: u8, rs1: u8) {
         match op {
             0..=2 => {}
             4 => {

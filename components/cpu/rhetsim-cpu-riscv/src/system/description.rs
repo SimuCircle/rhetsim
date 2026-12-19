@@ -1,6 +1,6 @@
 //! RISC-V CPU system description contributor (device-tree nodes).
 
-use crate::profile::RiscvCpuType;
+use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,

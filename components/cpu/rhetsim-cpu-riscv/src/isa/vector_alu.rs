@@ -8,7 +8,7 @@ impl RiscvCpu {
     /// Unlike the old per-lane `_ =>` trap, this rejects every unsupported
     /// operand class and selector before the loop, so an unknown encoding
     /// always traps regardless of `vl` or the mask.
-    pub(super) fn alu_encoding_supported(funct3: u8, funct6: u32, vm: u32, rs1: u8) -> bool {
+    pub(crate) fn alu_encoding_supported(funct3: u8, funct6: u32, vm: u32, rs1: u8) -> bool {
         match funct6 {
             // Integer add and reductions; vredand has no elementwise form.
             0x00 => matches!(funct3, 0 | 2 | 3 | 4),
@@ -69,7 +69,7 @@ impl RiscvCpu {
             _ => false,
         }
     }
-    pub(super) fn vector_alu(&mut self, raw: u32, funct3: u8, vd: u8, vs2: u8, rs1: u8) -> bool {
+    pub(crate) fn vector_alu(&mut self, raw: u32, funct3: u8, vd: u8, vs2: u8, rs1: u8) -> bool {
         let (sew, lmul_num, lmul_den, vlmax) = match self.vector_config() {
             Some(cfg) => cfg,
             None => {

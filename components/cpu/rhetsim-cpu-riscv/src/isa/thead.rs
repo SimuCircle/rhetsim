@@ -4,7 +4,7 @@ use super::*;
 
 impl RiscvCpu {
     /// Execute one T-Head XThead instruction (opcode `0x0B`).
-    pub(super) fn execute_thead(&mut self, raw: u32) {
+    pub(crate) fn execute_thead(&mut self, raw: u32) {
         let f3 = ((raw >> 12) & 0x7) as u8;
         let rd = ((raw >> 7) & 0x1F) as u8;
         let rs1 = ((raw >> 15) & 0x1F) as u8;
@@ -28,7 +28,7 @@ impl RiscvCpu {
         }
     }
     /// XTheadBa/Bb/Bs/CondMov/Fmv/Mac register operations.
-    pub(super) fn execute_thead_alu(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, hi6: u32) {
+    pub(crate) fn execute_thead_alu(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, hi6: u32) {
         let dst = rd as usize;
         let src1 = self.regs[rs1 as usize];
         let src2 = self.regs[rs2 as usize];
@@ -134,7 +134,7 @@ impl RiscvCpu {
         self.pc += self.insn_size;
     }
     /// th.ext / th.extu bitfield extraction.
-    pub(super) fn execute_thead_extract(&mut self, raw: u32, rd: u8, rs1: u8, signed: bool) {
+    pub(crate) fn execute_thead_extract(&mut self, raw: u32, rd: u8, rs1: u8, signed: bool) {
         let msb = (raw >> 26) & 0x3F;
         let lsb = (raw >> 20) & 0x3F;
         if lsb <= msb {
@@ -152,7 +152,7 @@ impl RiscvCpu {
         }
         self.pc += self.insn_size;
     }
-    pub(super) fn thead_load_val(&mut self, va: u64, size: u64, signed: bool) -> Option<u64> {
+    pub(crate) fn thead_load_val(&mut self, va: u64, size: u64, signed: bool) -> Option<u64> {
         let pa = match self.translate(va, mmu::AccessType::Load, size) {
             Ok(pa) => pa,
             Err(fault) => {
@@ -170,7 +170,7 @@ impl RiscvCpu {
             _ => self.phys_read(pa, 8),
         })
     }
-    pub(super) fn thead_store_val(&mut self, va: u64, size: u64, val: u64) -> bool {
+    pub(crate) fn thead_store_val(&mut self, va: u64, size: u64, val: u64) -> bool {
         let pa = match self.translate(va, mmu::AccessType::Store, size) {
             Ok(pa) => pa,
             Err(fault) => {
@@ -182,7 +182,7 @@ impl RiscvCpu {
         true
     }
     /// XTheadMemIdx / XTheadMemPair memory operations.
-    pub(super) fn execute_thead_mem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
+    pub(crate) fn execute_thead_mem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
         let hi5 = (raw >> 27) & 0x1F;
         let imm2 = (raw >> 25) & 0x3;
         let imm5 = ((((raw >> 20) & 0x1F) << 27) as i32 >> 27) as i64;
@@ -318,7 +318,7 @@ impl RiscvCpu {
         self.pc += self.insn_size;
     }
     /// XTheadFMemIdx floating-point indexed loads and stores.
-    pub(super) fn execute_thead_fmem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
+    pub(crate) fn execute_thead_fmem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
         let hi5 = (raw >> 27) & 0x1F;
         let imm2 = (raw >> 25) & 0x3;
         let (size, zext_offs) = match hi5 {

@@ -3,7 +3,7 @@
 use super::*;
 
 impl RiscvCpu {
-    pub(super) fn execute_bitmanip(
+    pub(crate) fn execute_bitmanip(
         &mut self,
         opcode: u8,
         funct7: u8,
@@ -65,7 +65,7 @@ impl RiscvCpu {
         }
         (lo, hi)
     }
-    pub(super) fn execute_bitmanip_imm(
+    pub(crate) fn execute_bitmanip_imm(
         &mut self,
         opcode: u8,
         funct3: u8,

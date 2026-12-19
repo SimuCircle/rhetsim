@@ -3,6 +3,9 @@
 use super::*;
 
 impl RiscvCpu {
+    /// Bytes per vector register.
+    pub(crate) const VREG_BYTES: u64 = csr::VLEN_BITS / 8;
+
     pub fn vreg_read_byte(&self, reg: u8, byte: usize) -> u8 {
         let r = (reg as usize) % 32;
         let word = byte / 8;
@@ -12,7 +15,7 @@ impl RiscvCpu {
             0
         }
     }
-    pub(super) fn vreg_write_byte(&mut self, reg: u8, byte: usize, val: u8) {
+    pub(crate) fn vreg_write_byte(&mut self, reg: u8, byte: usize, val: u8) {
         let r = (reg as usize) % 32;
         let word = byte / 8;
         if word < 2 {
@@ -28,7 +31,7 @@ impl RiscvCpu {
     /// Read `width` bytes at `byte_off` relative to the vector register
     /// `base`. The offset may cross register boundaries; legal groups never
     /// wrap past v31, but the register index keeps the `% 32` safety net.
-    pub(super) fn vreg_read_elem_at(&self, base: u8, byte_off: u64, width: u64) -> u64 {
+    pub(crate) fn vreg_read_elem_at(&self, base: u8, byte_off: u64, width: u64) -> u64 {
         let mut val = 0u64;
         for i in 0..width {
             let off = byte_off + i;
@@ -41,7 +44,7 @@ impl RiscvCpu {
     pub fn vreg_write_elem(&mut self, base: u8, idx: u64, sew: u64, val: u64) {
         self.vreg_write_elem_at(base, idx * sew, sew, val);
     }
-    pub(super) fn vreg_write_elem_at(&mut self, base: u8, byte_off: u64, width: u64, val: u64) {
+    pub(crate) fn vreg_write_elem_at(&mut self, base: u8, byte_off: u64, width: u64, val: u64) {
         for i in 0..width {
             let off = byte_off + i;
             let reg = ((u64::from(base) + off / Self::VREG_BYTES) % 32) as u8;
@@ -50,7 +53,7 @@ impl RiscvCpu {
         }
     }
     /// Mask bit `i` (v0 bit vector layout).
-    pub(super) fn vmask_bit(&self, i: u64) -> bool {
+    pub(crate) fn vmask_bit(&self, i: u64) -> bool {
         (self.vreg_read_byte(0, (i / 8) as usize) >> (i % 8)) & 1 != 0
     }
     /// Bit `i` of an arbitrary vector register used as a mask (bit i of the
@@ -64,7 +67,7 @@ impl RiscvCpu {
         let old = self.vreg_read_byte(reg, byte);
         self.vreg_write_byte(reg, byte, old | bit);
     }
-    pub(super) fn vmask_clear(&mut self, reg: u8, i: u64) {
+    pub(crate) fn vmask_clear(&mut self, reg: u8, i: u64) {
         let byte = (i / 8) as usize;
         let bit = 1u8 << (i % 8);
         let old = self.vreg_read_byte(reg, byte);
@@ -74,7 +77,7 @@ impl RiscvCpu {
     /// when the configuration is illegal.
     /// `(sew_bytes, lmul_num, lmul_den, vlmax)`; fractional LMUL (mf2/mf4/
     /// mf8) is used by libstdc++'s vectorised locale tables.
-    pub(super) fn vector_config(&self) -> Option<(u64, u64, u64, u64)> {
+    pub(crate) fn vector_config(&self) -> Option<(u64, u64, u64, u64)> {
         let vt = self.csr.vtype;
         if vt & (1u64 << 63) != 0 || (vt >> 8) != 0 {
             return None;
@@ -103,7 +106,7 @@ impl RiscvCpu {
         let vlmax = (csr::VLEN_BITS / (sew * 8)) * lmul_num / lmul_den;
         Some((sew, lmul_num, lmul_den, vlmax))
     }
-    pub(super) fn vector_set_vl(&mut self, raw: u32) -> bool {
+    pub(crate) fn vector_set_vl(&mut self, raw: u32) -> bool {
         let rd = ((raw >> 7) & 0x1F) as u8;
         let rs1 = ((raw >> 15) & 0x1F) as u8;
         let rs2 = ((raw >> 20) & 0x1F) as u8;
@@ -163,7 +166,7 @@ impl RiscvCpu {
     /// Vector instructions are illegal unless the CPU profile implements V
     /// and `mstatus.VS` is On. The kernel sets VS to Initial and retries
     /// after seeing the trap.
-    pub(super) fn require_vector(&mut self) -> bool {
+    pub(crate) fn require_vector(&mut self) -> bool {
         if !self.cpu_type.has_vector() || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0 {
             self.illegal_insn();
             false
@@ -172,19 +175,19 @@ impl RiscvCpu {
         }
     }
     /// Mark the vector state dirty whenever an instruction modifies it.
-    pub(super) fn mark_vector_dirty(&mut self) {
+    pub(crate) fn mark_vector_dirty(&mut self) {
         self.csr.mstatus = (self.csr.mstatus & !csr::MSTATUS_VS_MASK) | csr::MSTATUS_VS_DIRTY;
     }
     /// Current vector fixed-point rounding mode (VCSR.vxrm).
-    pub(super) fn vxrm(&self) -> u8 {
+    pub(crate) fn vxrm(&self) -> u8 {
         ((self.csr.vcsr >> 1) & 3) as u8
     }
     /// Sticky fixed-point saturation flag (VCSR.vxsat).
-    pub(super) fn set_vxsat(&mut self) {
+    pub(crate) fn set_vxsat(&mut self) {
         self.csr.vcsr |= 1;
     }
     /// Apply the VXRM rounding increment before an unsigned right shift.
-    pub(super) fn round_u128(value: u128, shift: u32, vxrm: u8) -> u128 {
+    pub(crate) fn round_u128(value: u128, shift: u32, vxrm: u8) -> u128 {
         if shift == 0 {
             return value;
         }
@@ -213,7 +216,7 @@ impl RiscvCpu {
     }
     /// Signed variant of [`Self::round_u128`], operating on the two's
     /// complement bit pattern like Spike's `INT_ROUNDING`.
-    pub(super) fn round_i128(value: i128, shift: u32, vxrm: u8) -> i128 {
+    pub(crate) fn round_i128(value: i128, shift: u32, vxrm: u8) -> i128 {
         Self::round_u128(value as u128, shift, vxrm) as i128
     }
 }

@@ -5,7 +5,7 @@ use super::*;
 impl RiscvCpu {
     /// FP instructions and the fflags/frm/fcsr CSRs are illegal while
     /// `mstatus.FS` is Off.
-    pub(super) fn require_fp(&mut self) -> bool {
+    pub(crate) fn require_fp(&mut self) -> bool {
         if self.csr.mstatus & csr::MSTATUS_FS_MASK == 0 {
             self.illegal_insn();
             false
@@ -22,24 +22,24 @@ impl RiscvCpu {
     pub fn set_fp32(&mut self, r: u8, value: f32) {
         self.fregs[r as usize] = 0xFFFF_FFFF_0000_0000 | value.to_bits() as u64;
     }
-    pub(super) fn set_fp32_bits(&mut self, r: u8, bits: u32) {
+    pub(crate) fn set_fp32_bits(&mut self, r: u8, bits: u32) {
         self.fregs[r as usize] = 0xFFFF_FFFF_0000_0000 | bits as u64;
     }
     pub fn set_fp64(&mut self, r: u8, value: f64) {
         self.fregs[r as usize] = value.to_bits();
     }
-    pub(super) fn mark_fp_dirty(&mut self) {
+    pub(crate) fn mark_fp_dirty(&mut self) {
         self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
     }
-    pub(super) fn frm(&self) -> u8 {
+    pub(crate) fn frm(&self) -> u8 {
         ((self.csr.fcsr >> 5) & 0x7) as u8
     }
-    pub(super) fn add_fflags(&mut self, flags: u32) {
+    pub(crate) fn add_fflags(&mut self, flags: u32) {
         if flags != 0 {
             self.csr.fcsr |= flags;
         }
     }
-    pub(super) fn fp_binary(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8, rs2: u8, op: u8) {
+    pub(crate) fn fp_binary(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8, rs2: u8, op: u8) {
         let frm = self.frm();
         fp::begin(rm, frm);
         if is_double {
@@ -68,7 +68,7 @@ impl RiscvCpu {
             self.fregs[rd as usize] = fp::nan_box(fp::canonical_f32(value).to_bits());
         }
     }
-    pub(super) fn fp_sqrt(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8) {
+    pub(crate) fn fp_sqrt(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8) {
         let frm = self.frm();
         fp::begin(rm, frm);
         if is_double {
@@ -88,7 +88,7 @@ impl RiscvCpu {
     /// RISC-V FMIN/FMAX semantics: a single NaN operand is ignored, two NaN
     /// operands produce the canonical NaN, and two zeros keep the sign the
     /// instruction requires.
-    pub(super) fn fp_minmax(a: f64, b: f64, take_max: bool) -> f64 {
+    pub(crate) fn fp_minmax(a: f64, b: f64, take_max: bool) -> f64 {
         if a.is_nan() && b.is_nan() {
             return f64::from_bits(0x7FF8_0000_0000_0000);
         }
@@ -107,7 +107,7 @@ impl RiscvCpu {
             a.min(b)
         }
     }
-    pub(super) fn fp_class(bits: u64, double: bool) -> u64 {
+    pub(crate) fn fp_class(bits: u64, double: bool) -> u64 {
         let (sign, exp, frac, qnan) = if double {
             (
                 bits >> 63,
@@ -155,7 +155,7 @@ impl RiscvCpu {
             1 << 6
         }
     }
-    pub(super) fn execute_fp_load(&mut self, width: u8, rd: u8, rs1: u8, offset: i64) {
+    pub(crate) fn execute_fp_load(&mut self, width: u8, rd: u8, rs1: u8, offset: i64) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
         let raw = match self.load_translated(va, width as usize) {
             Ok(value) => value,
@@ -172,7 +172,7 @@ impl RiscvCpu {
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }
-    pub(super) fn execute_fp_store(&mut self, width: u8, rs1: u8, rs2: u8, offset: i64) {
+    pub(crate) fn execute_fp_store(&mut self, width: u8, rs1: u8, rs2: u8, offset: i64) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
         let value = if width == 4 {
             self.fregs[rs2 as usize] & 0xFFFF_FFFF
@@ -186,7 +186,7 @@ impl RiscvCpu {
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }
-    pub(super) fn execute_fp_op(&mut self, funct7: u8, funct3: u8, rd: u8, rs1: u8, rs2: u8) {
+    pub(crate) fn execute_fp_op(&mut self, funct7: u8, funct3: u8, rd: u8, rs1: u8, rs2: u8) {
         let is_double = funct7 & 1 != 0;
         match funct7 {
             0x00 | 0x01 => self.fp_binary(is_double, funct3, rd, rs1, rs2, 0),
@@ -341,7 +341,7 @@ impl RiscvCpu {
         self.pc += self.insn_size;
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn execute_fp_fma(
+    pub(crate) fn execute_fp_fma(
         &mut self,
         opcode: u8,
         funct7: u8,

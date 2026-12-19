@@ -7,7 +7,7 @@ impl RiscvCpu {
     ///
     /// Checked before any lane work, so a reserved selector or a missing
     /// operand form traps even with `vl == 0` or a fully cleared mask.
-    pub(super) fn fp_alu_encoding_supported(
+    pub(crate) fn fp_alu_encoding_supported(
         funct3: u8,
         funct6: u32,
         vm: u32,
@@ -53,7 +53,7 @@ impl RiscvCpu {
         }
     }
     /// `vfclass` result bits (bit 0 = -inf ... bit 9 = qNaN).
-    pub(super) fn fp_classify(bits: u64, width: u64) -> u64 {
+    pub(crate) fn fp_classify(bits: u64, width: u64) -> u64 {
         let exp_bits = if width == 32 { 8 } else { 11 };
         let mant_bits = width - 1 - exp_bits;
         let sign = bits >> (width - 1) & 1 != 0;
@@ -92,7 +92,7 @@ impl RiscvCpu {
     /// RISC-V FMIN/FMAX semantics: one NaN operand returns the other
     /// operand, two NaNs return canonical NaN, and the signed zero of the
     /// chosen sign wins. Invalid is raised only for signaling NaNs.
-    pub(super) fn fp_minmax_f32(a_bits: u32, b_bits: u32, max: bool) -> (u32, u32) {
+    pub(crate) fn fp_minmax_f32(a_bits: u32, b_bits: u32, max: bool) -> (u32, u32) {
         let mut flags = 0;
         if fp::is_snan_f32(a_bits) || fp::is_snan_f32(b_bits) {
             flags |= fp::FFLAG_NV;
@@ -128,7 +128,7 @@ impl RiscvCpu {
         };
         (result, flags)
     }
-    pub(super) fn fp_minmax_f64(a_bits: u64, b_bits: u64, max: bool) -> (u64, u32) {
+    pub(crate) fn fp_minmax_f64(a_bits: u64, b_bits: u64, max: bool) -> (u64, u32) {
         let mut flags = 0;
         if fp::is_snan_f64(a_bits) || fp::is_snan_f64(b_bits) {
             flags |= fp::FFLAG_NV;
@@ -171,7 +171,7 @@ impl RiscvCpu {
     /// host rounding-mode/fenv bracket per instruction, and inactive lanes
     /// are not executed, so they cannot raise flags.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn vector_fp(
+    pub(crate) fn vector_fp(
         &mut self,
         raw: u32,
         funct3: u8,
@@ -764,7 +764,7 @@ impl RiscvCpu {
     /// raise inexact only for in-range values; float results use canonical
     /// NaNs and the dynamic rounding mode unless the form says `.rtz`/`.rod`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn vector_fp_convert(
+    pub(crate) fn vector_fp_convert(
         &mut self,
         selector: u8,
         vd: u8,
@@ -853,7 +853,7 @@ impl RiscvCpu {
     /// f32 (SEW=32), destinations and accumulators are f64. With ELEN=64 a
     /// wider source would need EEW=128, so SEW=64 stays reserved.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn vector_fp_widen(
+    pub(crate) fn vector_fp_widen(
         &mut self,
         funct6: u32,
         funct3: u8,

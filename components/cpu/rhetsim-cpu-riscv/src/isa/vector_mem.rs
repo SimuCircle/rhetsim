@@ -5,7 +5,7 @@ use super::*;
 impl RiscvCpu {
     /// Vector memory access: load into or store from element `idx` of the
     /// register group based at `vreg`, using `width` bytes.
-    pub(super) fn vector_mem_access(
+    pub(crate) fn vector_mem_access(
         &mut self,
         va: u64,
         width: u64,
@@ -30,7 +30,7 @@ impl RiscvCpu {
     /// Indexed forms (mop 1/3) now include segments; their encoded width is
     /// the index EEW, not the data width (see `vector_load_store`).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn ls_encoding_supported(
+    pub(crate) fn ls_encoding_supported(
         funct3: u8,
         mop: u32,
         sumop: u32,
@@ -78,7 +78,7 @@ impl RiscvCpu {
     /// fractional LMUL still consumes one whole register per field. Operand
     /// groups are range/alignment checked before the first element so
     /// `vl == 0` cannot hide a reserved form.
-    pub(super) fn vector_load_store(
+    pub(crate) fn vector_load_store(
         &mut self,
         raw: u32,
         funct3: u8,
