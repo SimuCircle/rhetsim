@@ -72,8 +72,15 @@ impl MttcgHart for RiscvMttcgHart {
         if file.mie & csr::MIP_MTIP != 0 {
             deadline = deadline.min(self.platform.hart_timer_deadline(self.hart, horizon));
         }
-        if file.sstc_active && file.mie & csr::MIP_STIP != 0 {
-            deadline = deadline.min(file.stimecmp);
+        if file.mie & csr::MIP_STIP != 0 {
+            if file.sstc_active {
+                deadline = deadline.min(file.stimecmp);
+            } else {
+                deadline = deadline.min(
+                    self.platform
+                        .hart_supervisor_timer_deadline(self.hart, horizon),
+                );
+            }
         }
         if deadline != u64::MAX && deadline > now.saturating_add(horizon) {
             deadline = u64::MAX;

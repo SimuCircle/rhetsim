@@ -171,14 +171,31 @@ pub fn apply_dtb_overlay(
     catalog: &ComponentCatalog,
     overlay: &mut DtbOverlay,
     model: Option<&str>,
+    hart_limit: Option<usize>,
 ) -> OmniResult<()> {
     let view = DomainView::at(expanded, path)?;
     let units = build_unit_views(&view, catalog);
+    // A prebuilt board tree is authoritative for its CPU topology: K230's
+    // Linux DTB describes only the little-core CPU, while the other manifest
+    // hart runs big-core firmware. Do not describe CPU units beyond the
+    // board's CPU nodes.
+    let hart_limit = hart_limit.filter(|limit| *limit > 0);
+    let visible_units: Vec<SystemDescUnit> = units
+        .iter()
+        .filter(|unit| {
+            hart_limit.is_none_or(|limit| unit.hart_index.is_none_or(|index| index < limit))
+        })
+        .cloned()
+        .collect();
     let ctx = SystemDescCtx {
-        units: &units,
+        units: &visible_units,
         board: SystemDescBoard { model },
     };
     for (unit_desc, unit_view) in view.units().iter().zip(units.iter()) {
+        if hart_limit.is_some_and(|limit| unit_view.hart_index.is_some_and(|index| index >= limit))
+        {
+            continue;
+        }
         let Some(class) = catalog.get(&unit_desc.kind) else {
             continue;
         };

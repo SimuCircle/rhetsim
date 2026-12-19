@@ -91,9 +91,15 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     /// Take buffered console output.
     fn take_uart_output(&self) -> Vec<u8>;
 
-    /// Earliest timer deadline for `hart` within `horizon` ticks, or
+    /// Earliest machine timer deadline for `hart` within `horizon` ticks, or
     /// `u64::MAX` when none is armed.
     fn hart_timer_deadline(&self, _hart: usize, _horizon: u64) -> u64 {
+        u64::MAX
+    }
+
+    /// Earliest supervisor timer deadline for `hart` within `horizon` ticks,
+    /// or `u64::MAX` when none is armed.
+    fn hart_supervisor_timer_deadline(&self, _hart: usize, _horizon: u64) -> u64 {
         u64::MAX
     }
 

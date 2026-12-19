@@ -211,9 +211,16 @@ pub trait TimerSource: Send + Sync {
         None
     }
 
-    /// Earliest timer deadline for `hart` in timer ticks, when the timer
-    /// owns the comparator.
+    /// Earliest machine timer deadline for `hart` in timer ticks, when the
+    /// timer owns the comparator.
     fn hart_deadline(&self, _hart: u32, _horizon: u64) -> Option<u64> {
+        None
+    }
+
+    /// Earliest supervisor timer deadline for `hart` in timer ticks, when
+    /// the timer exposes a supervisor compare register (for example the
+    /// K230 CLINT `stimecmp` window).
+    fn hart_supervisor_deadline(&self, _hart: u32, _horizon: u64) -> Option<u64> {
         None
     }
 

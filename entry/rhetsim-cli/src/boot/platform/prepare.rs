@@ -361,9 +361,7 @@ impl PreparedBoot {
             && active_children.is_empty()
             && slot_specs.is_empty()
             && slot_actions.is_empty()
-            && parsed.str("--aux-uart-log").is_none()
             && parsed.str("--uart-input").is_none()
-            && parsed.str("--aux-uart-input").is_none()
             && parsed.str_all("--uart-input-at").is_empty()
             && parsed.str_all("--aux-uart-input-at").is_empty()
             && !trace_jit_disabled;

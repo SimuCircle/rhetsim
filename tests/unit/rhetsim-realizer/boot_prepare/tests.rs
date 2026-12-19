@@ -320,6 +320,66 @@ fn overlay_keeps_k230_board_tree_and_relocates_finisher_phandle() {
 }
 
 #[test]
+fn overlay_keeps_board_cpu_topology_and_existing_plic_irqs() {
+    // A board DTB may intentionally describe fewer CPUs than the manifest
+    // (K230: one Linux CPU; the other hart runs big-core firmware). The
+    // overlay must not add a CPU node or rewrite the board's existing
+    // interrupts-extended property.
+    let expanded = expanded_reference("embedded/canmv-k230/machine.toml");
+    let catalog = rhetsim_cli::catalog().expect("catalog");
+    let mut cpu_intc = Node::new("interrupt-controller");
+    cpu_intc.set_property(Property::cells("phandle", &[1]));
+    let mut cpu = Node::new("cpu@0");
+    cpu.set_property(Property::strings("device_type", &["cpu"]));
+    cpu.set_property(Property::cells("reg", &[0]));
+    cpu.set_property(Property::strings("riscv,isa", &["rv64imafdcvxthead"]));
+    cpu.add_child(cpu_intc);
+    let mut cpus = Node::new("cpus");
+    cpus.add_child(cpu);
+    let mut plic = Node::new("interrupt-controller@f00000000");
+    plic.set_property(Property::cells("phandle", &[2]));
+    plic.set_property(Property::cells(
+        "interrupts-extended",
+        &[1, 0xffff_ffff, 1, 9],
+    ));
+    let mut clint = Node::new("clint@f04000000");
+    clint.set_property(Property::cells("interrupts-extended", &[1, 3, 1, 7]));
+    let mut soc = Node::new("soc");
+    soc.add_child(plic);
+    soc.add_child(clint);
+    let mut root = Node::new("");
+    root.add_child(cpus);
+    root.add_child(soc);
+    let data = Fdt { root }.to_bytes().expect("board dtb");
+
+    let patched = patch_root_dtb(
+        &data,
+        &expanded,
+        &DomainPath::root(),
+        &catalog,
+        None,
+        None,
+        &[],
+        None,
+        0,
+        0x2000_0000,
+    )
+    .expect("patch board DTB");
+    let fdt = Fdt::parse(&patched).expect("parse patched DTB");
+    assert!(fdt.find("/cpus/cpu@1").is_none());
+    assert_eq!(
+        fdt.find("/soc/interrupt-controller@f00000000")
+            .and_then(|node| node.cells("interrupts-extended")),
+        Some(vec![1, 0xffff_ffff, 1, 9])
+    );
+    assert_eq!(
+        fdt.find("/soc/clint@f04000000")
+            .and_then(|node| node.cells("interrupts-extended")),
+        Some(vec![1, 3, 1, 7])
+    );
+}
+
+#[test]
 fn overlay_resolves_boundary_irq_parent_from_component_describer() {
     let expanded = expanded_reference("embedded/riscv-virt/machine.toml");
     let catalog = rhetsim_cli::catalog().expect("catalog");

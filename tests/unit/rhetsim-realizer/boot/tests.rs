@@ -120,13 +120,24 @@ fn missing_assets_are_hard_errors() {
 }
 
 #[test]
-fn address_without_path_is_rejected() {
+fn address_without_path_is_rejected_for_required_assets() {
+    let boot = BootDesc {
+        kernel_addr: Some(0x1000),
+        ..BootDesc::default()
+    };
+    let error = load_boot_context(&boot, Path::new("."), 0).expect_err("addr without path");
+    assert!(error.to_string().contains("kernel"), "{error}");
+}
+
+#[test]
+fn initrd_address_without_path_is_ignored_for_disk_root_boots() {
     let boot = BootDesc {
         initrd_addr: Some(0x1000),
         ..BootDesc::default()
     };
-    let error = load_boot_context(&boot, Path::new("."), 0).expect_err("addr without path");
-    assert!(error.to_string().contains("initrd"), "{error}");
+    let ctx = load_boot_context(&boot, Path::new("."), 0).expect("initrd hint without path");
+    assert!(ctx.assets.is_empty());
+    assert!(ctx.asset(AssetKind::INITRD).is_none());
 }
 
 #[test]

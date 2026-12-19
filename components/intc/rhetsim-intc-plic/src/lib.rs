@@ -195,7 +195,8 @@ impl Plic {
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed);
+        let smp = self.smp_claim.load(Ordering::Relaxed)
+            && !self.auto_complete_claims.load(Ordering::Relaxed);
         let threshold = state.threshold[context];
         let words = self.num_sources.div_ceil(32);
         let mut best_irq: Option<u32> = None;
@@ -237,7 +238,8 @@ impl Plic {
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed);
+        let smp = self.smp_claim.load(Ordering::Relaxed)
+            && !self.auto_complete_claims.load(Ordering::Relaxed);
         let mut state = self.state.write_or_recover();
         let threshold = state.threshold[context];
         let words = self.num_sources.div_ceil(32);

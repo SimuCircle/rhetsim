@@ -74,6 +74,29 @@ fn test_auto_complete_claim_keeps_a_level_source_claimable() {
 }
 
 #[test]
+fn test_auto_complete_claim_ignores_smp_owner() {
+    let plic = Plic::new("plic0", 32, 4, 0x0C00_0000);
+    plic.set_auto_complete_claims(true);
+    plic.set_smp_claim(true);
+    plic.write(4, MemAccessSize::U32, 1).unwrap();
+    plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap();
+    plic.write(ENABLE_BASE + 2 * ENABLE_STRIDE, MemAccessSize::U32, 0x2)
+        .unwrap();
+    plic.raise(1).unwrap();
+
+    // K230's shared mailbox group is claimed without completion by both
+    // cores; an incomplete claim must not pin the source to one context.
+    assert_eq!(plic.read(CONTEXT_BASE + 4, MemAccessSize::U32).unwrap(), 1);
+    assert_eq!(
+        plic.read(CONTEXT_BASE + 2 * CONTEXT_STRIDE + 4, MemAccessSize::U32)
+            .unwrap(),
+        1
+    );
+    assert_eq!(plic.pending_irq(0), Some(1));
+    assert_eq!(plic.pending_irq(2), Some(1));
+}
+
+#[test]
 fn test_level_reattach_after_complete() {
     let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
     plic.write(4, MemAccessSize::U32, 1).unwrap();

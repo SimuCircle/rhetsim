@@ -18,6 +18,9 @@ struct PendingProperty {
     path: String,
     name: String,
     value: PropValue,
+    /// The property already existed on a board node before this overlay;
+    /// only overwrite it if a symbolic reference relocated to a new node.
+    preserve_existing: bool,
 }
 
 /// Overlay sink backed by an existing FDT tree.
@@ -54,11 +57,27 @@ impl DtbOverlay {
     pub fn finish(mut self) -> Result<Fdt, DtbError> {
         let pending = std::mem::take(&mut self.pending);
         for item in pending {
+            if item.preserve_existing && !self.references_created_node(&item.value) {
+                continue;
+            }
             let property = self.resolve_property(&item.name, &item.value)?;
             let node = node_at_mut(&mut self.root, &item.path)?;
             node.set_property(property);
         }
         Ok(Fdt { root: self.root })
+    }
+
+    fn references_created_node(&self, value: &PropValue) -> bool {
+        let PropValue::CellRefs(cells) = value else {
+            return false;
+        };
+        cells.iter().any(|cell| match cell {
+            CellValue::Phandle(reference) => self
+                .bindings
+                .get(&phandle_key(reference))
+                .is_some_and(|path| self.created_nodes.contains(path)),
+            CellValue::Cell(_) => false,
+        })
     }
 
     /// Finalize and serialize the overlaid tree as DTB bytes.
@@ -196,6 +215,12 @@ impl SystemDescSink for DtbOverlay {
                 }
             }
         }
+        let created = self.created_nodes.contains(path);
+        let existing = node_at(&self.root, path)
+            .ok()
+            .and_then(|node| node.property(name))
+            .is_some();
+        let preserve_existing = existing && !created;
         let has_refs = matches!(value, PropValue::CellRefs(ref cells)
             if cells.iter().any(|cell| matches!(cell, CellValue::Phandle(_))));
         if has_refs {
@@ -203,15 +228,11 @@ impl SystemDescSink for DtbOverlay {
                 path: path.to_string(),
                 name: name.to_string(),
                 value,
+                preserve_existing,
             });
             return Ok(());
         }
-        let created = self.created_nodes.contains(path);
-        let existing = node_at(&self.root, path)
-            .ok()
-            .and_then(|node| node.property(name))
-            .is_some();
-        if existing && !created {
+        if preserve_existing {
             return Ok(());
         }
         let property = match &value {

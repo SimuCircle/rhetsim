@@ -163,6 +163,13 @@ impl Clint {
         self.mtimecmp.read_or_recover()[hart]
     }
 
+    pub fn stimecmp(&self, hart: usize) -> u64 {
+        if hart >= self.num_harts {
+            return u64::MAX;
+        }
+        self.stimecmp.read_or_recover()[hart]
+    }
+
     pub fn timer_pending(&self, hart: usize) -> bool {
         if hart >= self.num_harts {
             return false;
@@ -641,6 +648,11 @@ impl TimerSource for ClintProvider {
     fn hart_deadline(&self, hart: u32, _horizon: u64) -> Option<u64> {
         let hart = hart as usize;
         (hart < self.clint.num_harts()).then(|| self.clint.mtimecmp(hart))
+    }
+
+    fn hart_supervisor_deadline(&self, hart: u32, _horizon: u64) -> Option<u64> {
+        let hart = hart as usize;
+        (hart < self.clint.num_harts()).then(|| self.clint.stimecmp(hart))
     }
 
     fn set_wake_hook(&self, hook: Option<crate::WakeHook>) {

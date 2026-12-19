@@ -249,6 +249,7 @@ pub fn patch_root_dtb(
 ) -> OmniResult<Vec<u8>> {
     let mut fdt = Fdt::parse(data)
         .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+    let board_cpus = rhetsim_manifest::dtb::count_cpu_nodes(&fdt);
     fdt.patch_chosen(&ChosenPatch {
         bootargs: bootargs.map(str::to_string),
         initrd,
@@ -257,7 +258,14 @@ pub fn patch_root_dtb(
     apply_memory_override(&mut fdt, memory_size, dram_base, dram_size)
         .map_err(OmniError::InvalidConfig)?;
     let mut overlay = DtbOverlay::from_fdt(&fdt);
-    apply_dtb_overlay(expanded, path, catalog, &mut overlay, None)?;
+    apply_dtb_overlay(
+        expanded,
+        path,
+        catalog,
+        &mut overlay,
+        None,
+        Some(board_cpus),
+    )?;
     for node in boundary_nodes {
         add_boundary_node(&mut overlay, node)?;
     }

@@ -283,6 +283,14 @@ impl MttcgPlatform for DomainMttcgPlatform {
             .unwrap_or(u64::MAX)
     }
 
+    fn hart_supervisor_timer_deadline(&self, hart: usize, horizon: u64) -> u64 {
+        self.group
+            .timers
+            .iter()
+            .find_map(|timer| timer.hart_supervisor_deadline(hart as u32, horizon))
+            .unwrap_or(u64::MAX)
+    }
+
     fn idle_advance_allowed(&self) -> bool {
         if !self.allow_idle_advance {
             return false;

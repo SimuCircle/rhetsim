@@ -48,7 +48,9 @@ pub fn resolve_asset_path(manifest_dir: &Path, path: &str) -> std::path::PathBuf
 ///
 /// `dram_base` supplies the default load address for assets without an
 /// explicit address. Missing files are hard errors; every loaded asset
-/// carries its SHA-256 digest for evidence.
+/// carries its SHA-256 digest for evidence. Optional DTB and initrd addresses
+/// without a path are load hints (for generated or CLI-supplied assets) and
+/// are ignored when the asset is not loaded.
 pub fn load_boot_context(
     boot: &BootDesc,
     manifest_dir: &Path,
@@ -58,14 +60,15 @@ pub fn load_boot_context(
     for asset in boot.assets() {
         let Some(path) = asset.path.filter(|path| !path.is_empty()) else {
             if asset.addr.is_some() {
-                // A DTB address without a DTB file is an address hint for the
-                // platform-generated device tree.
-                if asset.kind.name() == AssetKind::DTB {
+                // DTB/initrd addresses may be hints: the DTB can be generated
+                // by the platform and an initrd may be omitted for disk-root
+                // boots even when the manifest reserves its load address.
+                let name = asset.kind.name();
+                if name == AssetKind::DTB || name == AssetKind::INITRD {
                     continue;
                 }
                 return Err(OmniError::InvalidConfig(format!(
-                    "{} load address declared without a path",
-                    asset.kind.name()
+                    "{name} load address declared without a path"
                 )));
             }
             continue;
