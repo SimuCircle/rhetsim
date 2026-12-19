@@ -1,0 +1,267 @@
+use rhetsim_cpu_riscv::csr::*;
+use rhetsim_cpu_riscv::profile::RiscvCpuType;
+
+#[test]
+fn test_misa() {
+    let csr = CsrFile::new(0);
+    let misa = csr.read(MISA, 0).unwrap();
+    assert_eq!(misa >> 62, 2);
+    assert!(misa & (1 << 8) != 0); // I
+    assert!(misa & (1 << 12) != 0); // M
+    assert!(misa & (1 << 0) != 0); // A
+    assert!(misa & (1 << 2) != 0); // C
+    assert!(misa & (1 << 18) != 0); // S
+    assert!(misa & (1 << 20) != 0); // U
+}
+
+#[test]
+fn test_misa_without_compressed() {
+    let csr = CsrFile::new_with_type(0, RiscvCpuType::RhetSimRv64Ima);
+    let misa = csr.read(MISA, 0).unwrap();
+    assert_eq!(misa & (1 << 2), 0); // C
+}
+
+#[test]
+fn test_fcsr_views() {
+    let mut csr = CsrFile::new(0);
+    csr.write(FCSR, 0x5A);
+    assert_eq!(csr.read(FCSR, 0), Some(0x5A));
+    assert_eq!(csr.read(FFLAGS, 0), Some(0x1A));
+    assert_eq!(csr.read(FRM, 0), Some(2));
+
+    csr.write(FFLAGS, 0x05);
+    assert_eq!(csr.read(FCSR, 0), Some(0x45));
+    csr.write(FRM, 0x03);
+    assert_eq!(csr.read(FCSR, 0), Some(0x65));
+}
+
+#[test]
+fn test_sscofpmf_counters() {
+    let mut csr = CsrFile::new(0);
+    csr.advance_counters(5);
+    assert_eq!(csr.read(MCYCLE, 0), Some(5));
+    assert_eq!(csr.read(MINSTRET, 0), Some(5));
+    assert_eq!(csr.read(MHPMCOUNTER3, 0), Some(5));
+
+    csr.write(MCOUNTINHIBIT, 1);
+    csr.advance_counters(1);
+    assert_eq!(csr.read(MCYCLE, 0), Some(5));
+    assert_eq!(csr.read(MINSTRET, 0), Some(6));
+
+    csr.write(MCOUNTINHIBIT, 0);
+    csr.mhpmcounter[3] = u64::MAX;
+    csr.advance_counters(1);
+    assert_ne!(csr.mhpmevent[3] & (1 << 63), 0);
+    assert_ne!(csr.mip & MIP_LCOFI, 0);
+    assert_ne!(csr.read(SCOUNTOVF, 0).unwrap() & (1 << 3), 0);
+}
+
+#[test]
+fn test_pending_interrupt() {
+    let mut csr = CsrFile::new(0);
+    assert!(csr.pending_interrupt(PRV_M).is_none());
+
+    csr.mip = MIP_MTIP;
+    csr.mie = MIP_MTIP;
+    assert!(csr.pending_interrupt(PRV_M).is_none());
+
+    csr.mstatus = MSTATUS_MIE;
+    assert_eq!(csr.pending_interrupt(PRV_M), Some(7));
+
+    csr.mip |= MIP_MEIP;
+    csr.mie |= MIP_MEIP;
+    assert_eq!(csr.pending_interrupt(PRV_M), Some(11));
+}
+
+#[test]
+fn test_delegated_interrupt() {
+    let mut csr = CsrFile::new(0);
+    csr.mip = MIP_STIP;
+    csr.mie = MIP_STIP;
+    csr.mideleg = MIP_STIP;
+    csr.mstatus = MSTATUS_SIE;
+
+    assert_eq!(csr.pending_interrupt(PRV_S), Some(5));
+    assert!(csr.pending_interrupt(PRV_M).is_none());
+}
+
+#[test]
+fn test_sstatus_view() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE | MSTATUS_SIE | MSTATUS_SPP;
+
+    let sstatus = csr.read(SSTATUS, 0).unwrap();
+    assert!(sstatus & MSTATUS_SIE != 0);
+    assert!(sstatus & MSTATUS_SPP != 0);
+    assert!(sstatus & MSTATUS_MIE == 0); // MIE not visible through sstatus
+}
+
+#[test]
+fn test_sie_sip_view() {
+    let mut csr = CsrFile::new(0);
+    csr.mie = MIP_MTIP | MIP_STIP;
+    assert_eq!(csr.read(SIE, 0).unwrap(), MIP_STIP);
+
+    csr.mip = MIP_MSIP | MIP_SSIP;
+    assert_eq!(csr.read(SIP, 0).unwrap(), MIP_SSIP);
+}
+
+#[test]
+fn test_trap_enter_mret() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.mtvec = 0x8000_1000;
+
+    let target = csr.trap_enter_m(0x8000_0100, MCAUSE_INTERRUPT | 7, 0, PRV_M);
+    assert_eq!(target, 0x8000_1000);
+    assert_eq!(csr.mepc, 0x8000_0100);
+    assert_eq!(csr.mcause, MCAUSE_INTERRUPT | 7);
+    assert!(csr.mstatus & MSTATUS_MIE == 0);
+    assert!(csr.mstatus & MSTATUS_MPIE != 0);
+    assert_eq!((csr.mstatus & MSTATUS_MPP_MASK) >> 11, PRV_M as u64);
+
+    let (ret_pc, ret_mode) = csr.mret();
+    assert_eq!(ret_pc, 0x8000_0100);
+    assert_eq!(ret_mode, PRV_M);
+    assert!(csr.mstatus & MSTATUS_MIE != 0);
+}
+
+#[test]
+fn test_trap_enter_sret() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_SIE;
+    csr.stvec = 0x8000_2000;
+
+    let target = csr.trap_enter_s(0x8000_0200, 13, 0xDEAD, PRV_S);
+    assert_eq!(target, 0x8000_2000);
+    assert_eq!(csr.sepc, 0x8000_0200);
+    assert_eq!(csr.scause, 13);
+    assert_eq!(csr.stval, 0xDEAD);
+    assert!(csr.mstatus & MSTATUS_SIE == 0);
+    assert!(csr.mstatus & MSTATUS_SPIE != 0);
+    assert!(csr.mstatus & MSTATUS_SPP != 0);
+
+    let (ret_pc, ret_mode) = csr.sret();
+    assert_eq!(ret_pc, 0x8000_0200);
+    assert_eq!(ret_mode, PRV_S);
+    assert!(csr.mstatus & MSTATUS_SIE != 0);
+}
+
+#[test]
+fn test_vectored_mtvec() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.mtvec = 0x8000_1001;
+
+    let target = csr.trap_enter_m(0x8000_0100, MCAUSE_INTERRUPT | 7, 0, PRV_M);
+    assert_eq!(target, 0x8000_1000 + 7 * 4);
+}
+
+#[test]
+fn test_delegation() {
+    let mut csr = CsrFile::new(0);
+    csr.medeleg = (1 << 13) | (1 << 15);
+    assert!(csr.is_delegated(13));
+    assert!(csr.is_delegated(15));
+    assert!(!csr.is_delegated(11));
+
+    csr.mideleg = MIP_STIP;
+    assert!(csr.is_delegated(MCAUSE_INTERRUPT | 5));
+    assert!(!csr.is_delegated(MCAUSE_INTERRUPT | 7));
+}
+
+#[test]
+fn test_mret_to_s_mode() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE | MSTATUS_MPIE | (PRV_S as u64) << 11;
+    csr.mepc = 0x8000_2000;
+
+    let (pc, mode) = csr.mret();
+    assert_eq!(pc, 0x8000_2000);
+    assert_eq!(mode, PRV_S);
+}
+
+#[test]
+fn test_stimecmp() {
+    let mut csr = CsrFile::new(0);
+    assert_eq!(csr.read(STIMECMP, 0).unwrap(), u64::MAX);
+    assert!(!csr.sstc_active);
+
+    csr.write(STIMECMP, 12345);
+    assert_eq!(csr.read(STIMECMP, 0).unwrap(), 12345);
+    assert!(csr.sstc_active);
+
+    csr.reset();
+    assert_eq!(csr.read(STIMECMP, 0).unwrap(), u64::MAX);
+    assert!(!csr.sstc_active);
+}
+
+#[test]
+fn test_mip_software_injection_bits_writable() {
+    let mut csr = CsrFile::new(0);
+    csr.write(MIP, MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MSIP);
+    assert_eq!(
+        csr.mip & (MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MSIP),
+        MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MSIP
+    );
+    // Hardware-driven bits stay read-only.
+    csr.write(MIP, MIP_MTIP | MIP_MEIP);
+    assert_eq!(csr.mip & (MIP_MTIP | MIP_MEIP), 0);
+}
+
+#[test]
+fn test_save_load() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.mtvec = 0x1234;
+    csr.mepc = 0x5678;
+    csr.stvec = 0x9ABC;
+    csr.satp = 0xDEF0;
+    csr.stimecmp = 0x1234_5678_9ABC_DEF0;
+    csr.sstc_active = true;
+    let data = csr.save();
+
+    let mut csr2 = CsrFile::new(0);
+    csr2.load(&data);
+    assert_eq!(csr2.mstatus, MSTATUS_MIE);
+    assert_eq!(csr2.mtvec, 0x1234);
+    assert_eq!(csr2.mepc, 0x5678);
+    assert_eq!(csr2.stvec, 0x9ABC);
+    assert_eq!(csr2.satp, 0xDEF0);
+    assert_eq!(csr2.stimecmp, 0x1234_5678_9ABC_DEF0);
+    assert!(csr2.sstc_active);
+}
+
+#[test]
+fn test_load_pre_sstc_snapshot() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.stvec = 0x9ABC;
+    csr.satp = 0xDEF0;
+    csr.stimecmp = 42;
+    csr.sstc_active = true;
+
+    let data = csr.save();
+    let legacy = &data[..17 * 8];
+
+    let mut csr2 = CsrFile::new(0);
+    csr2.load(legacy);
+    assert_eq!(csr2.mstatus, MSTATUS_MIE);
+    assert_eq!(csr2.stvec, 0x9ABC);
+    assert_eq!(csr2.satp, 0xDEF0);
+    assert_eq!(csr2.stimecmp, u64::MAX);
+    assert!(!csr2.sstc_active);
+}
+
+#[test]
+fn test_vector_vxsat_vxrm_aliases() {
+    let mut csr = CsrFile::new(0);
+    csr.write(VXRM, 2);
+    assert_eq!(csr.read(VXRM, 0), Some(2));
+    csr.write(VXSAT, 1);
+    assert_eq!(csr.read(VXSAT, 0), Some(1));
+    assert_eq!(csr.read(VCSR, 0), Some(0b101));
+    csr.write(VCSR, 0b110);
+    assert_eq!(csr.read(VXRM, 0), Some(3));
+    assert_eq!(csr.read(VXSAT, 0), Some(0));
+}

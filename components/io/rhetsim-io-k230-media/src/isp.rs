@@ -27,27 +27,27 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-const STATUS: u64 = 0x3D74;
-const STATUS_CLEAR: u64 = 0x3D78;
-const MI_STATUS: u64 = 0x5C4;
+pub const STATUS: u64 = 0x3D74;
+pub const STATUS_CLEAR: u64 = 0x3D78;
+pub const MI_STATUS: u64 = 0x5C4;
 const MI_CLEAR: u64 = 0x5C8;
-const CONTROL: u64 = 0x3D60;
+pub const CONTROL: u64 = 0x3D60;
 /// MI path-done latches: the kernel MI ISR drains `0x16D0` and turns its bits
 /// into per-channel buffer events; it clears them through `0x16D8`.
-const PATH_STATUS: u64 = 0x16D0;
-const PATH_CLEAR: u64 = 0x16D8;
+pub const PATH_STATUS: u64 = 0x16D0;
+pub const PATH_CLEAR: u64 = 0x16D8;
 
 /// MI output channel 1 (RGB888 planar): enable plus three plane
 /// address/size pairs.
-const CHN1_ENABLE: u64 = 0x143C;
-const CHN1_PLANES: [(u64, u64); 3] = [(0x1440, 0x1444), (0x145C, 0x1460), (0x1468, 0x146C)];
+pub const CHN1_ENABLE: u64 = 0x143C;
+pub const CHN1_PLANES: [(u64, u64); 3] = [(0x1440, 0x1444), (0x145C, 0x1460), (0x1468, 0x146C)];
 
 /// Bit 12 is the MI/RDMA frame-done status the camera engine's RDMA handler
 /// expects; bit 1 asks the ISP handler to apply its shadow configuration.
 /// The low six bits name the ISP output paths whose frame-done latches the
 /// kernel MI ISR drains into per-channel buffer events.
-const SYNTHETIC_FRAME_PATHS: u32 = 0x3F;
-const SYNTHETIC_FRAME_STATUS: u32 = 0x1002;
+pub const SYNTHETIC_FRAME_PATHS: u32 = 0x3F;
+pub const SYNTHETIC_FRAME_STATUS: u32 = 0x1002;
 const SYNTHETIC_CONTROL: u32 = SYNTHETIC_FRAME_PATHS | 0x1000;
 
 const PLANES: usize = 3;
@@ -55,7 +55,7 @@ const MAX_PLANE_BYTES: u64 = 16 * 1024 * 1024;
 const DRAM_BASE: u64 = 0;
 const DRAM_SIZE: u64 = 0x2000_0000;
 const FNV_OFFSET: u32 = 0x811c_9dc5;
-const FRAME_CHANNEL: usize = 2;
+pub const FRAME_CHANNEL: usize = 2;
 
 #[derive(Clone, Copy, Default)]
 struct Plane {
@@ -523,169 +523,5 @@ impl Unit for K230IspUnit {
 
     fn metrics_source(&self) -> Option<&dyn MetricsSource> {
         Some(self.inner.as_ref())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_kit::rhetsim_core::irq::IrqSink;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    struct Sink {
-        level: AtomicBool,
-    }
-
-    struct Ram {
-        data: RwLock<Vec<u8>>,
-    }
-
-    impl MemTarget for Ram {
-        fn target_id(&self) -> u32 {
-            0
-        }
-        fn base(&self) -> u64 {
-            0
-        }
-        fn size(&self) -> u64 {
-            self.data.read().expect("ram").len() as u64
-        }
-        fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-            let data = self.data.read().expect("ram");
-            let mut value = 0u64;
-            for i in 0..size as usize {
-                value |= u64::from(data[offset as usize + i]) << (i * 8);
-            }
-            Ok(value)
-        }
-        fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
-            let mut data = self.data.write().expect("ram");
-            for i in 0..size as usize {
-                data[offset as usize + i] = (value >> (i * 8)) as u8;
-            }
-            Ok(())
-        }
-    }
-
-    impl IrqSink for Sink {
-        fn raise(&self, _irq_num: u32) -> OmniResult<()> {
-            self.level.store(true, Ordering::Relaxed);
-            Ok(())
-        }
-        fn lower(&self, _irq_num: u32) -> OmniResult<()> {
-            self.level.store(false, Ordering::Relaxed);
-            Ok(())
-        }
-        fn irq_count(&self) -> u32 {
-            1
-        }
-    }
-
-    #[test]
-    fn configuration_registers_read_back_zero() {
-        let isp = K230Isp::new("isp0", 0x9000_0000);
-        isp.write(0x700, MemAccessSize::U32, 1).unwrap();
-        assert_eq!(isp.read(0x700, MemAccessSize::U32).unwrap(), 0);
-    }
-
-    #[test]
-    fn status_clear_pair_starts_idle() {
-        let isp = K230Isp::new("isp0", 0x9000_0000);
-        assert_eq!(isp.read(STATUS, MemAccessSize::U32).unwrap(), 0);
-        assert_eq!(isp.read(MI_STATUS, MemAccessSize::U32).unwrap(), 0);
-        isp.write(STATUS_CLEAR, MemAccessSize::U32, 0xFFFF).unwrap();
-        assert_eq!(isp.read(STATUS, MemAccessSize::U32).unwrap(), 0);
-    }
-
-    #[test]
-    fn sensor_stream_raises_mi_until_the_driver_clears_it() {
-        let isp = K230Isp::new("isp0", 0x9000_0000);
-        let sink = Arc::new(Sink {
-            level: AtomicBool::new(false),
-        });
-        isp.attach_irq_port("mi", IrqLine::new(sink.clone(), 127));
-        isp.sensor_stream(true);
-        assert_ne!(
-            isp.read(STATUS, MemAccessSize::U32).unwrap() & u64::from(SYNTHETIC_FRAME_STATUS),
-            0
-        );
-        assert!(sink.level.load(Ordering::Relaxed));
-        assert_eq!(
-            isp.read(PATH_STATUS, MemAccessSize::U32).unwrap(),
-            u64::from(SYNTHETIC_FRAME_PATHS)
-        );
-        isp.write(
-            STATUS_CLEAR,
-            MemAccessSize::U32,
-            u64::from(SYNTHETIC_FRAME_STATUS),
-        )
-        .unwrap();
-        isp.write(
-            PATH_CLEAR,
-            MemAccessSize::U32,
-            u64::from(SYNTHETIC_FRAME_PATHS),
-        )
-        .unwrap();
-        assert_eq!(isp.read(PATH_STATUS, MemAccessSize::U32).unwrap(), 0);
-        isp.write(CONTROL, MemAccessSize::U32, 2).unwrap();
-        assert!(!sink.level.load(Ordering::Relaxed));
-        assert_eq!(isp.read(STATUS, MemAccessSize::U32).unwrap(), 0);
-    }
-
-    #[test]
-    fn sensor_stream_off_does_not_raise() {
-        let isp = K230Isp::new("isp0", 0x9000_0000);
-        let sink = Arc::new(Sink {
-            level: AtomicBool::new(false),
-        });
-        isp.attach_irq_port("mi", IrqLine::new(sink.clone(), 127));
-        isp.sensor_stream(false);
-        assert!(!sink.level.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn enabled_chn1_buffers_receive_a_frame() {
-        use rhetsim_kit::mem::MemAttrs;
-
-        let isp = K230Isp::new("isp0", 0x9000_0000);
-        let ram = Arc::new(Ram {
-            data: RwLock::new(vec![0u8; 0x1_0000]),
-        });
-        let mut bus = MemBus::new("isp-test");
-        bus.map(ram, 0, MemAttrs::rw(), None).expect("map");
-        let bus = Arc::new(bus);
-        isp.set_bus(bus.clone());
-        let sink = Arc::new(Sink {
-            level: AtomicBool::new(false),
-        });
-        isp.attach_irq_port("mi", IrqLine::new(sink.clone(), 127));
-        for (plane, (address_register, size_register)) in CHN1_PLANES.iter().enumerate() {
-            isp.write(
-                *address_register,
-                MemAccessSize::U32,
-                0x1000 + plane as u64 * 0x100,
-            )
-            .unwrap();
-            isp.write(*size_register, MemAccessSize::U32, 0x20).unwrap();
-        }
-        assert_eq!(isp.frames(), 0);
-        isp.write(CHN1_ENABLE, MemAccessSize::U32, 1).unwrap();
-        assert_eq!(isp.frames(), 0);
-        isp.sensor_stream(true);
-        assert_eq!(isp.frames(), 1);
-        assert!(sink.level.load(Ordering::Relaxed));
-        assert_ne!(isp.first_checksum(), 0);
-        let expected = pattern(FRAME_CHANNEL, 0, 1, 0x20);
-        for (i, byte) in expected.iter().enumerate() {
-            assert_eq!(
-                bus.read_bytes(0x1100 + i as u64, 1, 0, SecurityWorld::Normal)
-                    .unwrap()[0],
-                *byte
-            );
-        }
-        isp.write(PATH_CLEAR, MemAccessSize::U32, 0x3F).unwrap();
-        isp.write(CONTROL, MemAccessSize::U32, 0).unwrap();
-        assert!(!sink.level.load(Ordering::Relaxed));
     }
 }

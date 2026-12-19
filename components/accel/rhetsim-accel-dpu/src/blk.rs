@@ -129,8 +129,7 @@ impl VirtioBackend for SramVirtioBlk {
 }
 
 impl SramVirtioBlk {
-    #[cfg(test)]
-    pub(crate) fn sector_capacity(&self) -> u64 {
+    pub fn sector_capacity(&self) -> u64 {
         self.sectors
     }
 }

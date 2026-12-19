@@ -7,22 +7,22 @@ pub const DEFAULT_BZIMAGE_CMDLINE: &str =
 pub const DEBUG_EXIT_PORT: u16 = 0xf4;
 
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod acpi;
+pub mod acpi;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub mod bzimage;
 mod config;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod console;
+pub mod console;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 mod devices;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod fwcfg;
+pub mod fwcfg;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod kvm;
+pub mod kvm;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub mod manifest;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
-mod uart;
+pub mod uart;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub use config::X86CpuConfig;
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
@@ -126,18 +126,3 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 }
 
 rhetsim_kit::register_component!(x86_class, X86_CLASS_REGISTRATION);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kvm_model_is_not_deterministic() {
-        let class = x86_class().expect("x86 class");
-        let model = class
-            .model_for(rhetsim_kit::backend::timing::FidelityLevel::Functional)
-            .expect("x86 model");
-        assert!(!model.guarantees.deterministic);
-        assert!(model.guarantees.io_contract);
-    }
-}

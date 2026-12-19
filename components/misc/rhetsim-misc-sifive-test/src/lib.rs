@@ -21,9 +21,9 @@ pub const SIFIVE_TEST_BASE: u64 = 0x10_0000;
 /// Finisher MMIO window size.
 pub const SIFIVE_TEST_SIZE: u64 = 0x1000;
 
-const FINISHER_FAIL: u32 = 0x3333;
-const FINISHER_PASS: u32 = 0x5555;
-const FINISHER_RESET: u32 = 0x7777;
+pub const FINISHER_FAIL: u32 = 0x3333;
+pub const FINISHER_PASS: u32 = 0x5555;
+pub const FINISHER_RESET: u32 = 0x7777;
 
 const REQUEST_NONE: u8 = 0;
 const REQUEST_POWEROFF: u8 = 1;
@@ -136,61 +136,6 @@ impl MemTarget for SiFiveTest {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_finisher_values() {
-        for (value, expected) in [
-            (FINISHER_PASS, ResetRequest::PowerOff),
-            (FINISHER_FAIL, ResetRequest::Failure),
-            (FINISHER_RESET, ResetRequest::Reset),
-        ] {
-            let test = SiFiveTest::new();
-            test.write(0, MemAccessSize::U32, value as u64).unwrap();
-            assert_eq!(test.request(), Some(expected));
-            assert_eq!(test.take_request(), Some(expected));
-            assert_eq!(test.request(), None);
-        }
-    }
-
-    #[test]
-    fn keeps_the_first_request() {
-        let test = SiFiveTest::new();
-        test.write(0, MemAccessSize::U32, FINISHER_RESET as u64)
-            .unwrap();
-        test.write(0, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert_eq!(test.take_request(), Some(ResetRequest::Reset));
-    }
-
-    #[test]
-    fn ignores_unknown_and_offset_writes() {
-        let test = SiFiveTest::new();
-        test.write(0, MemAccessSize::U32, 0x1234).unwrap();
-        test.write(4, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert_eq!(test.request(), None);
-    }
-
-    #[test]
-    fn raises_the_stop_flag() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let test = SiFiveTest::with_stop(stop.clone());
-        test.write(0, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert!(stop.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn reads_as_zero() {
-        let test = SiFiveTest::new();
-        assert_eq!(test.read(0, MemAccessSize::U32).unwrap(), 0);
-        assert_eq!(test.size(), SIFIVE_TEST_SIZE);
     }
 }
 

@@ -1,7 +1,15 @@
 // Instruction encodings are written with explicit zero fields for clarity.
 #![allow(clippy::identity_op)]
+use rhetsim_cpu_riscv::csr;
 
-use super::*;
+use rhetsim_cpu_riscv::cpu::*;
+use rhetsim_cpu_riscv::fp;
+use rhetsim_cpu_riscv::pmp;
+use rhetsim_cpu_riscv::profile::RiscvCpuType;
+use rhetsim_kit::backend::ExecutionBackend;
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::mem::MemAccessSize;
+use std::sync::Arc;
 
 fn cpu_with(insns: &[u32]) -> RiscvCpu {
     cpu_with_type(insns, RiscvCpuType::default())

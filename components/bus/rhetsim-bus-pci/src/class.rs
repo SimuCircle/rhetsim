@@ -304,34 +304,3 @@ pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
 }
 
 rhetsim_kit::register_component!(pci_host_class, PCI_HOST_CLASS_REGISTRATION);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn routes_ecam_and_mmio_windows() {
-        let unit = PciHostUnit::new("pci0", &PciHostConfig::default());
-        assert_eq!(unit.base(), DEFAULT_ECAM_BASE);
-        assert_eq!(
-            unit.size(),
-            DEFAULT_MMIO_BASE + DEFAULT_MMIO_SIZE - DEFAULT_ECAM_BASE
-        );
-        // Offset 0 is the host bridge's ECAM config header (vendor 0x8086).
-        let header = unit.read(0, MemAccessSize::U32).expect("ecam read");
-        assert_eq!(header & 0xffff, 0x8086);
-    }
-
-    #[test]
-    fn rejects_overlapping_windows() {
-        let class = pci_host_class().expect("PCI host class");
-        assert!(class
-            .validate_config_value(&serde_json::json!({
-                "ecam_base": 0x3000_0000u64,
-                "ecam_size": 0x0100_0000u64,
-                "mmio_base": 0x3000_1000u64,
-                "mmio_size": 0x1000u64,
-            }))
-            .is_err());
-    }
-}

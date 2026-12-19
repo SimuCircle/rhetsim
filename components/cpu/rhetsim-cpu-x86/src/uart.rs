@@ -11,13 +11,13 @@ use std::collections::VecDeque;
 const FIFO_DEPTH: usize = 16;
 const UART_LCR_DLAB: u8 = 0x80;
 const UART_LCR_CONF_MODE_B: u8 = 0xbf;
-const UART_MCR_LOOP: u8 = 0x10;
+pub const UART_MCR_LOOP: u8 = 0x10;
 const UART_MCR_OUT2: u8 = 0x08;
 const UART_IER_RDI: u8 = 0x01;
-const UART_IER_THRI: u8 = 0x02;
+pub const UART_IER_THRI: u8 = 0x02;
 
 /// A 16550-compatible UART.
-pub(crate) struct Serial8250 {
+pub struct Serial8250 {
     ier: u8,
     fcr: u8,
     lcr: u8,
@@ -37,7 +37,7 @@ pub(crate) struct Serial8250 {
 }
 
 impl Serial8250 {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             ier: 0,
             fcr: 0,
@@ -58,7 +58,7 @@ impl Serial8250 {
         *self = Self::new();
     }
 
-    pub(crate) fn output(&self) -> &[u8] {
+    pub fn output(&self) -> &[u8] {
         &self.output
     }
 
@@ -84,7 +84,7 @@ impl Serial8250 {
     /// On a PC, MCR.OUT2 gates the UART's IRQ line to the PIC. The 8250
     /// driver sets it when the port is started, so honouring it also keeps
     /// early console traffic from driving IRQ4 before the port is opened.
-    pub(crate) fn irq_asserted(&self) -> bool {
+    pub fn irq_asserted(&self) -> bool {
         if self.mcr & UART_MCR_OUT2 == 0 {
             return false;
         }
@@ -110,7 +110,7 @@ impl Serial8250 {
     }
 
     /// Read a register by its offset from the UART base port.
-    pub(crate) fn read(&mut self, offset: u8) -> u8 {
+    pub fn read(&mut self, offset: u8) -> u8 {
         // EFR is only visible in configuration mode B (LCR = 0xbf).
         if self.lcr == UART_LCR_CONF_MODE_B && offset == 2 {
             return self.efr;
@@ -169,7 +169,7 @@ impl Serial8250 {
     }
 
     /// Write a register by its offset from the UART base port.
-    pub(crate) fn write(&mut self, offset: u8, value: u8) {
+    pub fn write(&mut self, offset: u8, value: u8) {
         if self.lcr == UART_LCR_CONF_MODE_B && offset == 2 {
             self.efr = value;
             return;
@@ -220,40 +220,5 @@ impl Serial8250 {
             7 => self.scr = value,
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_scratch_and_thre() {
-        let mut uart = Serial8250::new();
-        // IER scratch test.
-        uart.write(1, 0x0f);
-        assert_eq!(uart.read(1), 0x0f);
-        uart.write(1, 0);
-        assert_eq!(uart.read(1), 0);
-
-        // MCR loopback drives CTS/DCD.
-        uart.write(4, UART_MCR_LOOP | 0x0a);
-        assert_eq!(uart.read(6) & 0xf0, 0x90);
-
-        // Loopback data does not reach the output.
-        uart.write(0, b'X');
-        assert_eq!(uart.read(5) & 0x01, 0x01);
-        assert_eq!(uart.read(0), b'X');
-        assert!(uart.output().is_empty());
-
-        // Normal transmit raises THRE when enabled (OUT2 routes the IRQ).
-        uart.write(4, 0x0b);
-        uart.write(1, UART_IER_THRI);
-        assert!(uart.irq_asserted());
-        uart.write(0, b'A');
-        assert_eq!(uart.output(), b"A");
-        let iir = uart.read(2);
-        assert_eq!(iir & 0x0f, 0x02);
-        assert!(!uart.irq_asserted());
     }
 }

@@ -18,11 +18,11 @@ use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
 /// DSI PHY lane status polled by `k230_dsi_config_4lan_phy`.
-const PHY_LANES: u64 = 0xB0;
-const PHY_LANES_READY: u64 = 0x1FBD;
+pub const PHY_LANES: u64 = 0xB0;
+pub const PHY_LANES_READY: u64 = 0x1FBD;
 /// DSI PHY status/lock value polled by `k230_dsi_phy1_config`.
-const PHY_STATUS: u64 = 0xB8;
-const PHY_LOCK: u64 = 0x580;
+pub const PHY_STATUS: u64 = 0xB8;
+pub const PHY_LOCK: u64 = 0x580;
 
 pub struct K230Dsi {
     id: UnitId,
@@ -90,30 +90,5 @@ impl MemTarget for K230Dsi {
         tracing::trace!(target: trace::MMIO, unit = "dsi", offset, value, "dsi write");
         self.registers.lock_or_recover().write(offset, size, value);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn phy_status_reports_lock() {
-        let dsi = K230Dsi::new("dsi0", 0x9085_0000);
-        assert_eq!(dsi.read(PHY_STATUS, MemAccessSize::U32).unwrap(), PHY_LOCK);
-        assert_eq!(
-            dsi.read(PHY_LANES, MemAccessSize::U32).unwrap(),
-            PHY_LANES_READY
-        );
-        dsi.write(PHY_STATUS, MemAccessSize::U32, 0x10003).unwrap();
-        assert_eq!(dsi.read(PHY_STATUS, MemAccessSize::U32).unwrap(), PHY_LOCK);
-    }
-
-    #[test]
-    fn other_registers_read_back() {
-        let dsi = K230Dsi::new("dsi0", 0x9085_0000);
-        dsi.write(0xB4, MemAccessSize::U32, 2).unwrap();
-        assert_eq!(dsi.read(0xB4, MemAccessSize::U32).unwrap(), 2);
-        assert_eq!(dsi.read(0xA0, MemAccessSize::U32).unwrap(), 0);
     }
 }

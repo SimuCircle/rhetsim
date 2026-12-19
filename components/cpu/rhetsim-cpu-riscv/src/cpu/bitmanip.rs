@@ -52,7 +52,7 @@ impl RiscvCpu {
         self.set_rd(rd, value);
         self.pc += self.insn_size;
     }
-    pub(super) fn clmul(a: u64, b: u64) -> (u64, u64) {
+    pub fn clmul(a: u64, b: u64) -> (u64, u64) {
         let mut lo = 0u64;
         let mut hi = 0u64;
         for i in 0..64 {

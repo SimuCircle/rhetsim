@@ -24,20 +24,20 @@ const HS_REG_BASE: u64 = 0x5000;
 const HS_REG_SIZE: u64 = 0x400;
 
 /// Byte mirror of the standard registers (0x000-0x5FF).
-const REG_SPACE: usize = 0x600;
+pub const REG_SPACE: usize = 0x600;
 
-const SDHCI_PRESENT_STATE: u64 = 0x24;
+pub const SDHCI_PRESENT_STATE: u64 = 0x24;
 const SDHCI_BUFFER: u64 = 0x20;
 const SDHCI_CLOCK_CONTROL: u64 = 0x2C;
 const SDHCI_SOFTWARE_RESET: u64 = 0x2F;
-const SDHCI_INT_STATUS: u64 = 0x30;
+pub const SDHCI_INT_STATUS: u64 = 0x30;
 const SDHCI_INT_ENABLE: u64 = 0x34;
 const SDHCI_INT_SIGNAL: u64 = 0x38;
-const SDHCI_CAPABILITIES: u64 = 0x40;
+pub const SDHCI_CAPABILITIES: u64 = 0x40;
 const SDHCI_VERSION: u64 = 0xFE;
 
 const INT_RESPONSE: u32 = 1 << 0;
-const INT_ERROR: u32 = 1 << 15;
+pub const INT_ERROR: u32 = 1 << 15;
 /// Guest-controllable transfer cap (C4 hardening): block_size x block_count
 /// above this fails the command instead of allocating.
 const SDHCI_MAX_TRANSFER: usize = 16 << 20;
@@ -61,7 +61,7 @@ const CAP_TIMEOUT_CLOCK: u32 = 1 << 0; // 1 MHz timeout clock
 const CAP_BASE_CLOCK_200MHZ: u32 = 200 << 8;
 const CAP_8BIT: u32 = 0x0004_0000;
 const CAP_HISPD: u32 = 0x0020_0000;
-const CAP_VDD_330: u32 = 0x0100_0000;
+pub const CAP_VDD_330: u32 = 0x0100_0000;
 
 const CLOCK_INT_STABLE: u16 = 0x0002;
 
@@ -70,7 +70,7 @@ const CMD_DATA: u16 = 0x20;
 const R1_READY_FOR_DATA: u32 = 1 << 8;
 const R1_STATE_TRANSFER: u32 = 4 << 9;
 const R1_APP_CMD: u32 = 1 << 5;
-const OCR_HIGH_CAPACITY: u32 = 1 << 30;
+pub const OCR_HIGH_CAPACITY: u32 = 1 << 30;
 const OCR_READY: u32 = 1 << 31;
 
 /// SDHCI controller with a removable high-capacity SD card.
@@ -603,83 +603,6 @@ fn update_irq(state: &mut State, irq_line: &Mutex<Option<IrqLine>>) {
     state.irq_asserted = active;
     if let Some(line) = irq_line.lock_or_recover().as_ref() {
         let _ = if active { line.raise() } else { line.lower() };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_disk_image::MemoryDisk;
-
-    fn device() -> Sdhci {
-        let disk = MemoryDisk::new(vec![0u8; 4096]);
-        Sdhci::new("sdhci0", 0x9158_0000, Some(Box::new(disk)))
-    }
-
-    fn command(dev: &Sdhci, cmd: u16, arg: u32) {
-        dev.write(0x08, MemAccessSize::U32, arg as u64).unwrap();
-        dev.write(0x0E, MemAccessSize::U16, cmd as u64).unwrap();
-    }
-
-    #[test]
-    fn reports_card_and_capabilities() {
-        let dev = device();
-        assert_eq!(
-            dev.read(SDHCI_PRESENT_STATE, MemAccessSize::U32).unwrap() & 0x0001_0000,
-            0x0001_0000
-        );
-        assert_eq!(
-            dev.read(SDHCI_CAPABILITIES, MemAccessSize::U32).unwrap() & CAP_VDD_330 as u64,
-            CAP_VDD_330 as u64
-        );
-    }
-
-    #[test]
-    fn guest_mmio_outside_register_space_does_not_panic() {
-        let dev = device();
-        // 0x600..0xFFF was previously an indexing panic path into regs.
-        for offset in [0x600u64, 0x800, 0xFFC, 0x600 + 0x1000, 0xFFFF] {
-            assert!(
-                dev.read(offset, MemAccessSize::U32).is_ok(),
-                "read {offset:#x}"
-            );
-            assert!(
-                dev.write(offset, MemAccessSize::U32, 0xDEAD_BEEF).is_ok(),
-                "write {offset:#x}"
-            );
-        }
-        // Cross-boundary width at the top of the register mirror.
-        assert!(dev.read(REG_SPACE as u64 - 2, MemAccessSize::U32).is_ok());
-        assert!(dev
-            .write(REG_SPACE as u64 - 2, MemAccessSize::U32, 1)
-            .is_ok());
-    }
-
-    #[test]
-    fn oversized_transfer_fails_without_allocating() {
-        let dev = device();
-        // block_size (12-bit) x block_count (16-bit) far above the 16MiB cap.
-        dev.write(0x04, MemAccessSize::U16, 0x0FFF).unwrap();
-        dev.write(0x06, MemAccessSize::U16, 0xFFFF).unwrap();
-        command(&dev, 0x0001 | 0x0800 | 0x0120, 0); // CMD17 with data
-        let ints = dev.read(SDHCI_INT_STATUS, MemAccessSize::U32).unwrap();
-        assert!(
-            ints & INT_ERROR as u64 != 0,
-            "oversized transfer must raise INT_ERROR"
-        );
-    }
-
-    #[test]
-    fn identifies_a_high_capacity_card() {
-        let dev = device();
-        command(&dev, 0x0000, 0); // CMD0
-        command(&dev, 0x080A, 0x1AA); // CMD8 (short response + CRC + index check)
-        command(&dev, 0x371A, 0); // CMD55
-        command(&dev, 0x291A, 0x40FF_8000); // ACMD41
-        assert_eq!(
-            dev.read(0x10, MemAccessSize::U32).unwrap() & OCR_HIGH_CAPACITY as u64,
-            OCR_HIGH_CAPACITY as u64
-        );
     }
 }
 

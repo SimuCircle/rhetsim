@@ -36,7 +36,7 @@ fn put_u64(buf: &mut [u8], offset: usize, value: u64) {
     buf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
 }
 
-fn checksum(bytes: &[u8]) -> u8 {
+pub fn checksum(bytes: &[u8]) -> u8 {
     0u8.wrapping_sub(bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)))
 }
 
@@ -195,7 +195,7 @@ fn xsdt_entry(table: &mut [u8], index: usize, address: u64) {
     put_u64(table, 36 + index * 8, address);
 }
 
-fn viot(iommu_bdf: u16) -> Vec<u8> {
+pub fn viot(iommu_bdf: u16) -> Vec<u8> {
     // VIOT: a PCI range covering the buses after the IOMMU's own bus, plus
     // the virtio-iommu PCI node. The IOMMU and devices attached before it
     // (boot disks) must stay outside its scope.
@@ -292,17 +292,17 @@ pub(crate) fn install(
 }
 
 /// ACPI tables packaged for OVMF's QEMU fw_cfg linker/loader.
-pub(crate) struct FirmwareAcpi {
+pub struct FirmwareAcpi {
     /// `etc/acpi/tables` contents: XSDT container, FADT, MADT, MCFG, DSDT.
     pub tables: Vec<u8>,
     /// `etc/table-loader` contents (128-byte QEMU loader commands).
     pub loader: Vec<u8>,
 }
 
-const LOADER_ENTRY_SIZE: usize = 128;
+pub const LOADER_ENTRY_SIZE: usize = 128;
 const LOADER_FILE_NAME_SIZE: usize = 56;
 const LOADER_ALLOCATE: u32 = 1;
-const LOADER_ADD_POINTER: u32 = 2;
+pub const LOADER_ADD_POINTER: u32 = 2;
 const LOADER_ADD_CHECKSUM: u32 = 3;
 const LOADER_ALLOC_HIGH: u8 = 1;
 
@@ -363,10 +363,7 @@ fn loader_add_checksum(
 /// drive installation. RSDT/XSDT themselves are rebuilt by the ACPI table
 /// protocol. A VIOT table is added when `viot_iommu_bdf` names a
 /// virtio-iommu function.
-pub(crate) fn firmware_acpi(
-    cpu_count: usize,
-    viot_iommu_bdf: Option<u16>,
-) -> OmniResult<FirmwareAcpi> {
+pub fn firmware_acpi(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> OmniResult<FirmwareAcpi> {
     if cpu_count == 0 || cpu_count > 256 {
         return Err(OmniError::InvalidConfig(format!(
             "invalid ACPI CPU count {cpu_count}"
@@ -446,73 +443,4 @@ pub(crate) fn firmware_acpi(
     }
 
     Ok(FirmwareAcpi { tables, loader })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn u16_at(bytes: &[u8], offset: usize) -> u16 {
-        u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap())
-    }
-
-    fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
-    }
-
-    #[test]
-    fn viot_pci_range_and_iommu_node_layout() {
-        let table = viot(0x0100);
-        assert_eq!(&table[0..4], b"VIOT");
-        assert_eq!(u32_at(&table, 4), 88);
-        assert_eq!(checksum(&table), 0);
-        assert_eq!(u16_at(&table, 36), 2); // node_count
-        assert_eq!(u16_at(&table, 38), 48); // node_offset
-
-        // PCI range node: buses 2-15, endpoint_start 0, output IOMMU node.
-        assert_eq!(table[48], 0x01);
-        assert_eq!(u16_at(&table, 50), 24);
-        assert_eq!(u32_at(&table, 52), 0);
-        assert_eq!(u16_at(&table, 56), 0); // segment_start
-        assert_eq!(u16_at(&table, 58), 0); // segment_end
-        assert_eq!(u16_at(&table, 60), 0x0200);
-        assert_eq!(u16_at(&table, 62), 0x0fff);
-        assert_eq!(u16_at(&table, 64), 72);
-
-        // Virtio-iommu PCI node at offset 72, BDF 0x0100.
-        assert_eq!(table[72], 0x03);
-        assert_eq!(u16_at(&table, 74), 16);
-        assert_eq!(u16_at(&table, 76), 0);
-        assert_eq!(u16_at(&table, 78), 0x0100);
-    }
-
-    #[test]
-    fn viot_range_starts_after_the_iommu_bus() {
-        let table = viot(0x0200);
-        assert_eq!(u16_at(&table, 60), 0x0300);
-        assert_eq!(u16_at(&table, 62), 0x0fff);
-    }
-
-    #[test]
-    fn firmware_acpi_adds_viot_when_requested() {
-        let acpi = firmware_acpi(1, Some(0x0200)).expect("firmware ACPI");
-        assert_eq!(u32_at(&acpi.tables, 4), 36 + 8 * 5);
-        let offset = {
-            let mut bytes = [0u8; 8];
-            bytes.copy_from_slice(&acpi.tables[36 + 8 * 4..36 + 8 * 5]);
-            u64::from_le_bytes(bytes) as usize
-        };
-        assert_eq!(&acpi.tables[offset..offset + 4], b"VIOT");
-        assert_eq!(acpi.tables[offset + 9], 0); // loader fills the checksum
-                                                // 1 Allocate + 5 XSDT pointers + 1 X_DSDT pointer + 5 checksums.
-        assert_eq!(acpi.loader.len(), 12 * LOADER_ENTRY_SIZE);
-        let pointers = (0..12)
-            .filter(|index| {
-                let start = index * LOADER_ENTRY_SIZE;
-                u32::from_le_bytes(acpi.loader[start..start + 4].try_into().unwrap())
-                    == LOADER_ADD_POINTER
-            })
-            .count();
-        assert_eq!(pointers, 6);
-    }
 }

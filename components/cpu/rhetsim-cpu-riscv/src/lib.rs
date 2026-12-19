@@ -7,7 +7,7 @@ pub mod frontend;
 pub mod mmu;
 pub mod mttcg;
 pub mod pmp;
-mod rvv_census;
+pub mod rvv_census;
 pub mod smp;
 
 // ISA definitions and the JIT live in this component. Re-export them so the

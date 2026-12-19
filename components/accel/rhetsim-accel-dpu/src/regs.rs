@@ -16,7 +16,7 @@ pub const HART_COUNT: usize = HETERO_HART_COUNT as usize;
 
 pub(crate) const CLASS_CODE: u32 = 0x000b_4000; // co-processor
 pub(crate) const BAR_SIZE: u32 = HETERO_BAR_SIZE as u32; // 1 MiB
-pub(crate) const WINDOW_OFFSET: u64 = HETERO_WINDOW_OFFSET;
+pub const WINDOW_OFFSET: u64 = HETERO_WINDOW_OFFSET;
 pub(crate) const SHARED_WINDOW_SIZE: u64 = HETERO_WINDOW_SIZE;
 
 pub const INNER_DRAM_BASE: u64 = 0x8000_0000;
@@ -70,9 +70,9 @@ pub(crate) const INNER_DOORBELL_HOST_VALUE: u64 = 0x08;
 pub(crate) const INNER_DOORBELL_QUEUE_ACK: u64 = 0x20;
 pub(crate) const INNER_DOORBELL_LEGACY_ACK: u64 = 0x30;
 
-pub(crate) const MAGIC: u32 = HETERO_MAGIC as u32; // "RSOC"
-pub(crate) const VERSION: u32 = HETERO_VERSION_M5 as u32;
-pub(crate) const DONE_MAGIC: u64 = HETERO_DONE_MAGIC; // "RSOD"
+pub const MAGIC: u32 = HETERO_MAGIC as u32; // "RSOC"
+pub const VERSION: u32 = HETERO_VERSION_M5 as u32;
+pub const DONE_MAGIC: u64 = HETERO_DONE_MAGIC; // "RSOD"
 pub(crate) const FEATURES_INNER_JOB: u32 = HETERO_FEATURE_INNER_JOB as u32;
 pub(crate) const HOST_DOORBELL_OFFSET: u64 = HETERO_REG_DOORBELL;
 pub(crate) const REQ_HEAD_OFFSET: u64 = HETERO_WIN_REQ_HEAD;
@@ -84,28 +84,28 @@ pub(crate) const REQ_ENTRY_BYTES: u64 = HETERO_WIN_REQ_ENTRY;
 pub(crate) const CMP_ENTRY_BYTES: u64 = HETERO_WIN_CMP_ENTRY;
 pub(crate) const STATUS_OFFSET: u64 = HETERO_REG_STATUS;
 pub(crate) const HART_COUNT_OFFSET: u64 = HETERO_REG_HART_COUNT;
-pub(crate) const FEATURES_OFFSET: u64 = HETERO_REG_FEATURES;
-pub(crate) const FEATURES: u32 = HETERO_FEATURES_M5 as u32;
+pub const FEATURES_OFFSET: u64 = HETERO_REG_FEATURES;
+pub const FEATURES: u32 = HETERO_FEATURES_M5 as u32;
 
-pub(crate) const MSIX_TABLE_OFFSET: u64 = HETERO_MSIX_TABLE_OFFSET;
-pub(crate) const MSIX_PBA_OFFSET: u64 = HETERO_MSIX_PBA_OFFSET;
-pub(crate) const MSIX_VECTORS: usize = HETERO_MSIX_VECTORS as usize;
+pub const MSIX_TABLE_OFFSET: u64 = HETERO_MSIX_TABLE_OFFSET;
+pub const MSIX_PBA_OFFSET: u64 = HETERO_MSIX_PBA_OFFSET;
+pub const MSIX_VECTORS: usize = HETERO_MSIX_VECTORS as usize;
 pub(crate) const MSIX_TABLE_BYTES: usize = MSIX_VECTORS * 16;
 /// MSI-X Message Control: table size minus one, in the low 11 bits.
-pub(crate) const MSIX_TABLE_SIZE_FIELD: u16 = (MSIX_VECTORS as u16) - 1;
+pub const MSIX_TABLE_SIZE_FIELD: u16 = (MSIX_VECTORS as u16) - 1;
 
 // ── SR-IOV PF/VF mailbox (D1) ─────────────────────────────────────────
 
-pub(crate) const MBOX_CMD_OFFSET: u64 = HETERO_REG_MBOX_CMD;
-pub(crate) const MBOX_STATUS_OFFSET: u64 = HETERO_REG_MBOX_STATUS;
-pub(crate) const MBOX_RX_OFFSET: u64 = HETERO_REG_MBOX_RX;
-pub(crate) const MBOX_OP_PING: u32 = HETERO_MBOX_OP_PING as u32;
-pub(crate) const MBOX_OP_QUERY: u32 = HETERO_MBOX_OP_QUERY as u32;
-pub(crate) const MBOX_OP_RESET: u32 = HETERO_MBOX_OP_RESET as u32;
-pub(crate) const MBOX_STATUS_ACK: u32 = HETERO_MBOX_STATUS_ACK as u32;
-pub(crate) const MBOX_STATUS_ERROR: u32 = HETERO_MBOX_STATUS_ERROR as u32;
-pub(crate) const MBOX_VF_SHIFT: u32 = HETERO_MBOX_VF_SHIFT as u32;
-pub(crate) const MBOX_PAYLOAD_SHIFT: u32 = HETERO_MBOX_PAYLOAD_SHIFT as u32;
+pub const MBOX_CMD_OFFSET: u64 = HETERO_REG_MBOX_CMD;
+pub const MBOX_STATUS_OFFSET: u64 = HETERO_REG_MBOX_STATUS;
+pub const MBOX_RX_OFFSET: u64 = HETERO_REG_MBOX_RX;
+pub const MBOX_OP_PING: u32 = HETERO_MBOX_OP_PING as u32;
+pub const MBOX_OP_QUERY: u32 = HETERO_MBOX_OP_QUERY as u32;
+pub const MBOX_OP_RESET: u32 = HETERO_MBOX_OP_RESET as u32;
+pub const MBOX_STATUS_ACK: u32 = HETERO_MBOX_STATUS_ACK as u32;
+pub const MBOX_STATUS_ERROR: u32 = HETERO_MBOX_STATUS_ERROR as u32;
+pub const MBOX_VF_SHIFT: u32 = HETERO_MBOX_VF_SHIFT as u32;
+pub const MBOX_PAYLOAD_SHIFT: u32 = HETERO_MBOX_PAYLOAD_SHIFT as u32;
 
 /// VF device ID advertised by the SoC PF's SR-IOV capability.
 pub const VF_DEVICE_ID: u16 = 0x5257;
@@ -118,26 +118,26 @@ pub const VF_BAR0_SIZE: u32 = 0x1_0000;
 
 // ── DMA register block ─────────────────────────────────────────────────
 
-pub(crate) const DMA_ID_OFFSET: u64 = HETERO_REG_DMA_ID;
-pub(crate) const DMA_VERSION_OFFSET: u64 = HETERO_REG_DMA_VERSION;
-pub(crate) const DMA_CAPS_OFFSET: u64 = HETERO_REG_DMA_CAPS;
-pub(crate) const DMA_HOST_ADDR_OFFSET: u64 = HETERO_REG_DMA_HOST_ADDR;
-pub(crate) const DMA_INNER_ADDR_OFFSET: u64 = HETERO_REG_DMA_INNER_ADDR;
-pub(crate) const DMA_LEN_OFFSET: u64 = HETERO_REG_DMA_LEN;
-pub(crate) const DMA_OP_OFFSET: u64 = HETERO_REG_DMA_OP;
-pub(crate) const DMA_CTRL_OFFSET: u64 = HETERO_REG_DMA_CTRL;
-pub(crate) const DMA_STATUS_OFFSET: u64 = HETERO_REG_DMA_STATUS;
-pub(crate) const DMA_SEQ_OFFSET: u64 = HETERO_REG_DMA_SEQ;
-pub(crate) const DMA_XFERRED_OFFSET: u64 = HETERO_REG_DMA_XFERRED;
+pub const DMA_ID_OFFSET: u64 = HETERO_REG_DMA_ID;
+pub const DMA_VERSION_OFFSET: u64 = HETERO_REG_DMA_VERSION;
+pub const DMA_CAPS_OFFSET: u64 = HETERO_REG_DMA_CAPS;
+pub const DMA_HOST_ADDR_OFFSET: u64 = HETERO_REG_DMA_HOST_ADDR;
+pub const DMA_INNER_ADDR_OFFSET: u64 = HETERO_REG_DMA_INNER_ADDR;
+pub const DMA_LEN_OFFSET: u64 = HETERO_REG_DMA_LEN;
+pub const DMA_OP_OFFSET: u64 = HETERO_REG_DMA_OP;
+pub const DMA_CTRL_OFFSET: u64 = HETERO_REG_DMA_CTRL;
+pub const DMA_STATUS_OFFSET: u64 = HETERO_REG_DMA_STATUS;
+pub const DMA_SEQ_OFFSET: u64 = HETERO_REG_DMA_SEQ;
+pub const DMA_XFERRED_OFFSET: u64 = HETERO_REG_DMA_XFERRED;
 pub(crate) const DMA_ERR_ADDR_OFFSET: u64 = HETERO_REG_DMA_ERR_ADDR;
-pub(crate) const DMA_INNER_BASE_OFFSET: u64 = HETERO_REG_DMA_INNER_BASE;
-pub(crate) const DMA_INNER_SIZE_OFFSET: u64 = HETERO_REG_DMA_INNER_SIZE;
+pub const DMA_INNER_BASE_OFFSET: u64 = HETERO_REG_DMA_INNER_BASE;
+pub const DMA_INNER_SIZE_OFFSET: u64 = HETERO_REG_DMA_INNER_SIZE;
 pub(crate) const DMA_REG_END: u64 = 0x150;
 
-pub(crate) const DMA_ID: u32 = HETERO_DMA_ID as u32; // "DMA1"
-pub(crate) const DMA_VERSION: u32 = HETERO_DMA_VERSION as u32;
-pub(crate) const DMA_HAS_READ: u32 = HETERO_DMA_CAPS_HAS_READ as u32;
-pub(crate) const DMA_HAS_WRITE: u32 = HETERO_DMA_CAPS_HAS_WRITE as u32;
+pub const DMA_ID: u32 = HETERO_DMA_ID as u32; // "DMA1"
+pub const DMA_VERSION: u32 = HETERO_DMA_VERSION as u32;
+pub const DMA_HAS_READ: u32 = HETERO_DMA_CAPS_HAS_READ as u32;
+pub const DMA_HAS_WRITE: u32 = HETERO_DMA_CAPS_HAS_WRITE as u32;
 pub(crate) const DMA_FLAG_ABSOLUTE_INNER: u32 = HETERO_DMA_CAPS_FLAG_ABSOLUTE_INNER as u32;
 pub(crate) const DMA_FLAG_WHITELIST: u32 = HETERO_DMA_CAPS_FLAG_WHITELIST as u32;
 pub(crate) const DMA_FLAG_COMPLETION_MSIX: u32 = HETERO_DMA_CAPS_FLAG_COMPLETION_MSIX as u32;
@@ -147,10 +147,10 @@ pub(crate) const DMA_MAX_IN_FLIGHT: u32 = 1;
 /// DMA-safe inner range starts at the shared window; firmware code and the
 /// four per-hart stacks live in the low 1 MiB.
 pub const DMA_INNER_BASE: u64 = SHARED_WINDOW_BASE;
-pub(crate) const DMA_INNER_SIZE: u32 = (INNER_DRAM_SIZE as u64 - SHARED_DRAM_OFFSET) as u32; // 15 MiB
+pub const DMA_INNER_SIZE: u32 = (INNER_DRAM_SIZE as u64 - SHARED_DRAM_OFFSET) as u32; // 15 MiB
 /// In OpenSBI/Linux mode only the shared window is DMA-safe: the rest of the
 /// 64 MiB DRAM holds the OS images.
-pub(crate) const INNER_OS_DMA_INNER_SIZE: u32 = SHARED_WINDOW_SIZE as u32;
+pub const INNER_OS_DMA_INNER_SIZE: u32 = SHARED_WINDOW_SIZE as u32;
 pub(crate) const DMA_CHUNK_BYTES: usize = 64 * 1024;
 
 pub(crate) const fn dma_caps(inner_size: u32) -> u64 {
@@ -166,11 +166,11 @@ pub(crate) const fn dma_caps(inner_size: u32) -> u64 {
 
 pub(crate) const DMA_CAPS: u64 = dma_caps(DMA_INNER_SIZE);
 
-pub(crate) const DMA_CTRL_START: u32 = HETERO_DMA_CTRL_START as u32;
-pub(crate) const DMA_CTRL_IRQ_EN: u32 = HETERO_DMA_CTRL_IRQ_EN as u32;
-pub(crate) const DMA_STATUS_BUSY: u32 = HETERO_DMA_STATUS_BUSY as u32;
-pub(crate) const DMA_STATUS_DONE: u32 = HETERO_DMA_STATUS_DONE as u32;
-pub(crate) const DMA_STATUS_ERROR: u32 = HETERO_DMA_STATUS_ERROR as u32;
+pub const DMA_CTRL_START: u32 = HETERO_DMA_CTRL_START as u32;
+pub const DMA_CTRL_IRQ_EN: u32 = HETERO_DMA_CTRL_IRQ_EN as u32;
+pub const DMA_STATUS_BUSY: u32 = HETERO_DMA_STATUS_BUSY as u32;
+pub const DMA_STATUS_DONE: u32 = HETERO_DMA_STATUS_DONE as u32;
+pub const DMA_STATUS_ERROR: u32 = HETERO_DMA_STATUS_ERROR as u32;
 pub(crate) const DMA_STATUS_CODE_SHIFT: u32 = HETERO_DMA_STATUS_CODE_SHIFT as u32;
 
 pub const DMA_OP_COPY_H2D: u32 = HETERO_DMA_OP_COPY_H2D as u32;
@@ -178,68 +178,68 @@ pub const DMA_OP_COPY_D2H: u32 = HETERO_DMA_OP_COPY_D2H as u32;
 
 // ── Inner job queue block ──────────────────────────────────────────────
 
-pub(crate) const JOB_ID_OFFSET: u64 = HETERO_REG_JOB_ID;
-pub(crate) const JOB_VERSION_OFFSET: u64 = HETERO_REG_JOB_VERSION;
-pub(crate) const JOB_CAPS_OFFSET: u64 = HETERO_REG_JOB_CAPS;
-pub(crate) const JOB_QUEUE_BASE_OFFSET: u64 = HETERO_REG_JOB_QUEUE_BASE;
-pub(crate) const JOB_QUEUE_SIZE_OFFSET: u64 = HETERO_REG_JOB_QUEUE_SIZE;
-pub(crate) const JOB_QUEUE_COUNT_OFFSET: u64 = HETERO_REG_JOB_QUEUE_COUNT;
-pub(crate) const JOB_DOORBELL_OFFSET: u64 = HETERO_REG_JOB_DOORBELL;
+pub const JOB_ID_OFFSET: u64 = HETERO_REG_JOB_ID;
+pub const JOB_VERSION_OFFSET: u64 = HETERO_REG_JOB_VERSION;
+pub const JOB_CAPS_OFFSET: u64 = HETERO_REG_JOB_CAPS;
+pub const JOB_QUEUE_BASE_OFFSET: u64 = HETERO_REG_JOB_QUEUE_BASE;
+pub const JOB_QUEUE_SIZE_OFFSET: u64 = HETERO_REG_JOB_QUEUE_SIZE;
+pub const JOB_QUEUE_COUNT_OFFSET: u64 = HETERO_REG_JOB_QUEUE_COUNT;
+pub const JOB_DOORBELL_OFFSET: u64 = HETERO_REG_JOB_DOORBELL;
 pub(crate) const JOB_REG_END: u64 = 0x180;
 
-pub(crate) const JOB_ID: u32 = HETERO_JOB_ID as u32; // "JOB1"
-pub(crate) const JOB_VERSION: u32 = HETERO_JOB_VERSION as u32;
+pub const JOB_ID: u32 = HETERO_JOB_ID as u32; // "JOB1"
+pub const JOB_VERSION: u32 = HETERO_JOB_VERSION as u32;
 pub(crate) const JOB_OP_CHECKSUM64: u32 = HETERO_JOB_OP_CHECKSUM64 as u32;
 pub(crate) const JOB_OP_COPY64: u32 = HETERO_JOB_OP_COPY64 as u32;
 pub(crate) const JOB_CAP_CHECKSUM64: u32 = HETERO_JOB_CAP_CHECKSUM64 as u32;
 pub(crate) const JOB_CAP_COPY64: u32 = HETERO_JOB_CAP_COPY64 as u32;
 
-pub(crate) const JOB_QUEUE_OFFSET: u64 = HETERO_WIN_JOB_QUEUES;
-pub(crate) const JOB_QUEUE_STRIDE: u64 = HETERO_JOB_QUEUE_STRIDE;
-pub(crate) const JOB_QUEUE_COUNT: usize = HETERO_JOB_QUEUES as usize;
+pub const JOB_QUEUE_OFFSET: u64 = HETERO_WIN_JOB_QUEUES;
+pub const JOB_QUEUE_STRIDE: u64 = HETERO_JOB_QUEUE_STRIDE;
+pub const JOB_QUEUE_COUNT: usize = HETERO_JOB_QUEUES as usize;
 pub(crate) const JOB_QUEUE_ENTRIES: u32 = HETERO_JOB_QUEUE_ENTRIES as u32;
-pub(crate) const JOB_DESC_BYTES: u64 = HETERO_JOB_DESC_BYTES;
-pub(crate) const JOB_CMP_BYTES: u64 = HETERO_JOB_CMP_BYTES;
-pub(crate) const JOB_QUEUE_BYTES: u64 = HETERO_JOB_QUEUE_SIZE;
-pub(crate) const JOB_QUEUE_BASE: u64 = SHARED_WINDOW_BASE + JOB_QUEUE_OFFSET;
+pub const JOB_DESC_BYTES: u64 = HETERO_JOB_DESC_BYTES;
+pub const JOB_CMP_BYTES: u64 = HETERO_JOB_CMP_BYTES;
+pub const JOB_QUEUE_BYTES: u64 = HETERO_JOB_QUEUE_SIZE;
+pub const JOB_QUEUE_BASE: u64 = SHARED_WINDOW_BASE + JOB_QUEUE_OFFSET;
 pub(crate) const JOB_QUEUE_END: u64 = JOB_QUEUE_BASE + JOB_QUEUE_BYTES;
-pub(crate) const JOB_QUEUE_TAIL_OFFSET: u64 = HETERO_JOB_QUEUE_TAIL;
+pub const JOB_QUEUE_TAIL_OFFSET: u64 = HETERO_JOB_QUEUE_TAIL;
 pub(crate) const JOB_QUEUE_HEAD_OFFSET: u64 = HETERO_JOB_QUEUE_HEAD;
-pub(crate) const JOB_QUEUE_CMP_TAIL_OFFSET: u64 = HETERO_JOB_QUEUE_CMP_TAIL;
-pub(crate) const JOB_QUEUE_DESC_OFFSET: u64 = HETERO_JOB_QUEUE_DESC;
-pub(crate) const JOB_QUEUE_CMP_OFFSET: u64 = HETERO_JOB_QUEUE_CMP;
+pub const JOB_QUEUE_CMP_TAIL_OFFSET: u64 = HETERO_JOB_QUEUE_CMP_TAIL;
+pub const JOB_QUEUE_DESC_OFFSET: u64 = HETERO_JOB_QUEUE_DESC;
+pub const JOB_QUEUE_CMP_OFFSET: u64 = HETERO_JOB_QUEUE_CMP;
 
 /// DMA and COPY destinations must not overlap these metadata pages.
 pub(crate) const RESERVED_HEAD_END: u64 = SHARED_WINDOW_BASE + HETERO_RESERVED_HEAD_BYTES;
 
-pub(crate) const JOB_CAPS: u64 = (JOB_CAP_CHECKSUM64 | JOB_CAP_COPY64) as u64
+pub const JOB_CAPS: u64 = (JOB_CAP_CHECKSUM64 | JOB_CAP_COPY64) as u64
     | ((JOB_QUEUE_COUNT as u64) << 8)
     | ((JOB_QUEUE_ENTRIES as u64) << 16)
     | (JOB_DESC_BYTES << 24);
 
-pub(crate) const WHITELIST_OFFSET: u64 = HETERO_REG_WHITELIST;
+pub const WHITELIST_OFFSET: u64 = HETERO_REG_WHITELIST;
 pub(crate) const WHITELIST_SLOTS: usize = HETERO_WHITELIST_SLOTS as usize;
-pub(crate) const WHITELIST_ENTRY_BYTES: u64 = HETERO_WHITELIST_ENTRY;
+pub const WHITELIST_ENTRY_BYTES: u64 = HETERO_WHITELIST_ENTRY;
 pub(crate) const WHITELIST_BYTES: usize = HETERO_WHITELIST_BYTES as usize;
 pub(crate) const WHITELIST_END: u64 = WHITELIST_OFFSET + WHITELIST_BYTES as u64;
 
-pub(crate) const WL_VALID: u32 = HETERO_WL_VALID as u32;
-pub(crate) const WL_HOST_READ: u32 = HETERO_WL_HOST_READ as u32;
-pub(crate) const WL_HOST_WRITE: u32 = HETERO_WL_HOST_WRITE as u32;
+pub const WL_VALID: u32 = HETERO_WL_VALID as u32;
+pub const WL_HOST_READ: u32 = HETERO_WL_HOST_READ as u32;
+pub const WL_HOST_WRITE: u32 = HETERO_WL_HOST_WRITE as u32;
 
 // UAPI/device status codes.
-pub(crate) const STATUS_OK: u32 = HETERO_STATUS_OK as u32;
-pub(crate) const STATUS_EINVAL: u32 = HETERO_STATUS_EINVAL as u32;
-pub(crate) const STATUS_EOPNOTSUPP: u32 = HETERO_STATUS_EOPNOTSUPP as u32;
-pub(crate) const STATUS_ENOREG: u32 = HETERO_STATUS_ENOREG as u32;
-pub(crate) const STATUS_ERANGE: u32 = HETERO_STATUS_ERANGE as u32;
+pub const STATUS_OK: u32 = HETERO_STATUS_OK as u32;
+pub const STATUS_EINVAL: u32 = HETERO_STATUS_EINVAL as u32;
+pub const STATUS_EOPNOTSUPP: u32 = HETERO_STATUS_EOPNOTSUPP as u32;
+pub const STATUS_ENOREG: u32 = HETERO_STATUS_ENOREG as u32;
+pub const STATUS_ERANGE: u32 = HETERO_STATUS_ERANGE as u32;
 pub(crate) const STATUS_EIO: u32 = HETERO_STATUS_EIO as u32;
-pub(crate) const STATUS_ENODEV: u32 = HETERO_STATUS_ENODEV as u32;
+pub const STATUS_ENODEV: u32 = HETERO_STATUS_ENODEV as u32;
 
 pub(crate) fn status_value(code: u32) -> u32 {
     DMA_STATUS_ERROR | (code << DMA_STATUS_CODE_SHIFT)
 }
 
-pub(crate) fn status_code(status: u32) -> u32 {
+pub fn status_code(status: u32) -> u32 {
     (status >> DMA_STATUS_CODE_SHIFT) & 0xff
 }

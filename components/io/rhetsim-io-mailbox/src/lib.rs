@@ -26,7 +26,7 @@ pub const MAILBOX_CHANNELS: usize = 16;
 /// Register stride between groups (10 registers).
 const GROUP_STRIDE: u64 = 0x28;
 /// Hardware semaphores follow the mailbox groups (`0xA0 + num * 4`).
-const HARDLOCK_OFFSET: u64 = 0xA0;
+pub const HARDLOCK_OFFSET: u64 = 0xA0;
 const HARDLOCK_COUNT: usize = 128;
 
 fn hardlock_index(offset: u64) -> Option<usize> {
@@ -42,23 +42,23 @@ fn hardlock_index(offset: u64) -> Option<usize> {
 const CPU2DSP: usize = 0;
 const DSP2CPU: usize = 1;
 
-const REG_EN: u64 = 0x00;
-const REG_SET: u64 = 0x04;
-const REG_CLEAR: u64 = 0x08;
-const REG_STATUS: u64 = 0x0C;
+pub const REG_EN: u64 = 0x00;
+pub const REG_SET: u64 = 0x04;
+pub const REG_CLEAR: u64 = 0x08;
+pub const REG_STATUS: u64 = 0x0C;
 const REG_ERR: u64 = 0x10;
-const REG_EN_OTHER: u64 = 0x14;
-const REG_SET_OTHER: u64 = 0x18;
-const REG_CLEAR_OTHER: u64 = 0x1C;
+pub const REG_EN_OTHER: u64 = 0x14;
+pub const REG_SET_OTHER: u64 = 0x18;
+pub const REG_CLEAR_OTHER: u64 = 0x1C;
 const REG_STATUS_OTHER: u64 = 0x20;
 const REG_ERR_OTHER: u64 = 0x24;
 
-const EN_INTR: u32 = 1 << 0;
-const EN_SOFT_RST: u32 = 1 << 1;
+pub const EN_INTR: u32 = 1 << 0;
+pub const EN_SOFT_RST: u32 = 1 << 1;
 
 /// One interrupt group.
 #[derive(Default)]
-struct Group {
+pub struct Group {
     /// Direction enable registers (bit 0 = interrupt enable, bit 1 = reset).
     en: [u32; 2],
     /// 2-bit interrupt counts per channel.
@@ -98,7 +98,7 @@ impl Group {
         }
     }
 
-    fn asserted(&self) -> bool {
+    pub fn asserted(&self) -> bool {
         (0..2).any(|dir| {
             self.en[dir] & EN_INTR != 0 && self.counts[dir].iter().any(|&count| count > 0)
         })
@@ -109,7 +109,7 @@ impl Group {
 pub struct Mailbox {
     id: UnitId,
     base: u64,
-    state: Mutex<[Group; MAILBOX_GROUPS]>,
+    pub state: Mutex<[Group; MAILBOX_GROUPS]>,
     irq_lines: Mutex<[Option<IrqLine>; MAILBOX_GROUPS]>,
     irq_asserted: Mutex<[bool; MAILBOX_GROUPS]>,
     /// Hardware semaphores at `0xA0 + num * 4`.  A read of a free lock
@@ -302,98 +302,6 @@ impl MemTarget for Mailbox {
         }
         self.update_irq(group);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device() -> Mailbox {
-        Mailbox::new("mb0", 0x9110_4000)
-    }
-
-    fn write(dev: &Mailbox, offset: u64, value: u32) {
-        dev.write(offset, MemAccessSize::U32, value as u64).unwrap();
-    }
-
-    fn read(dev: &Mailbox, offset: u64) -> u32 {
-        dev.read(offset, MemAccessSize::U32).unwrap() as u32
-    }
-
-    #[test]
-    fn hardlock_is_read_to_acquire() {
-        let dev = device();
-        // A read of a free semaphore acquires it and returns 0; the next read
-        // sees it held.  Unlock writes 0 after reading the nonzero value.
-        assert_eq!(read(&dev, HARDLOCK_OFFSET + 3 * 4), 0);
-        assert_eq!(read(&dev, HARDLOCK_OFFSET + 3 * 4), 1);
-        write(&dev, HARDLOCK_OFFSET + 3 * 4, 0);
-        assert_eq!(read(&dev, HARDLOCK_OFFSET + 3 * 4), 0);
-    }
-
-    #[test]
-    fn hardlock_does_not_disturb_mailbox_status() {
-        let dev = device();
-        write(&dev, REG_EN, EN_INTR);
-        write(&dev, REG_SET, 0);
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 1);
-        // The Linux hardlock driver's missing +0xA0 base reads REG_STATUS;
-        // that must stay the mailbox status, not become a semaphore.
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 1);
-    }
-
-    #[test]
-    fn set_and_clear_track_counters() {
-        let dev = device();
-        write(&dev, REG_EN, EN_INTR);
-        write(&dev, REG_SET, 0);
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 1);
-        write(&dev, REG_SET, 0);
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 2);
-        write(&dev, REG_CLEAR, 0);
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 1);
-        write(&dev, REG_CLEAR, 0);
-        assert_eq!(read(&dev, REG_STATUS) & 0x3, 0);
-    }
-
-    #[test]
-    fn enable_gates_the_interrupt() {
-        let dev = device();
-        write(&dev, REG_SET, 0);
-        assert!(!dev.state.lock().unwrap()[0].asserted());
-        write(&dev, REG_EN, EN_INTR);
-        assert!(dev.state.lock().unwrap()[0].asserted());
-        write(&dev, REG_EN, 0);
-        assert!(!dev.state.lock().unwrap()[0].asserted());
-    }
-
-    #[test]
-    fn opposite_direction_uses_the_same_line() {
-        let dev = device();
-        write(&dev, REG_EN_OTHER, EN_INTR);
-        write(&dev, REG_SET_OTHER, 0);
-        assert!(dev.state.lock().unwrap()[0].asserted());
-        write(&dev, REG_CLEAR_OTHER, 0);
-        assert!(!dev.state.lock().unwrap()[0].asserted());
-    }
-
-    #[test]
-    fn soft_reset_clears_counts() {
-        let dev = device();
-        write(&dev, REG_EN, EN_INTR);
-        write(&dev, REG_SET, 3);
-        write(&dev, REG_EN, EN_INTR | EN_SOFT_RST);
-        assert_eq!(read(&dev, REG_STATUS), 0);
-    }
-
-    #[test]
-    fn soft_reset_keeps_the_enable_written_in_the_same_store() {
-        let dev = device();
-        write(&dev, REG_EN, (1 << 16) | EN_SOFT_RST | EN_INTR);
-        assert_eq!(read(&dev, REG_EN), (1 << 16) | EN_SOFT_RST | EN_INTR);
-        write(&dev, REG_SET, 0);
-        assert!(dev.state.lock().unwrap()[0].asserted());
     }
 }
 

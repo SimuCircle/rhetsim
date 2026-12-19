@@ -190,10 +190,10 @@ fn amo_op(funct5: u8) -> AtomicOp {
 pub struct RiscvCpu {
     id: UnitId,
     cpu_type: RiscvCpuType,
-    regs: [u64; 32],
-    fregs: [u64; 32],
+    pub regs: [u64; 32],
+    pub fregs: [u64; 32],
     pc: u64,
-    halted: bool,
+    pub halted: bool,
     mem_base: u64,
     /// Boot handoff state set by prepare_boot and applied at realize.
     boot_entry: Option<u64>,
@@ -220,7 +220,7 @@ pub struct RiscvCpu {
     reservation: Option<u64>,
     priv_mode: u8,
     insn_size: u64,
-    jit: Option<JitEngine>,
+    pub jit: Option<JitEngine>,
     tlb: mmu::Tlb,
     read_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
     write_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
@@ -718,7 +718,7 @@ impl RiscvCpu {
 
     // ── Physical memory access (no MMU translation) ───────────
 
-    fn phys_read(&self, addr: u64, size: usize) -> u64 {
+    pub fn phys_read(&self, addr: u64, size: usize) -> u64 {
         match &self.backend {
             MemBackend::Flat {
                 memory, uart_addr, ..
@@ -768,7 +768,7 @@ impl RiscvCpu {
         }
     }
 
-    fn phys_write(&mut self, addr: u64, size: usize, val: u64) {
+    pub fn phys_write(&mut self, addr: u64, size: usize, val: u64) {
         match &mut self.backend {
             MemBackend::Flat {
                 memory,
@@ -1869,6 +1869,3 @@ impl ExecutionBackend for RiscvCpu {
         "rv64imac-interp"
     }
 }
-
-#[cfg(test)]
-mod tests;

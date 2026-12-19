@@ -13,21 +13,19 @@ impl RiscvCpu {
             true
         }
     }
-    #[cfg(test)]
-    pub(super) fn fp32(&self, r: u8) -> f32 {
+    pub fn fp32(&self, r: u8) -> f32 {
         f32::from_bits(self.fregs[r as usize] as u32)
     }
-    #[cfg(test)]
-    pub(super) fn fp64(&self, r: u8) -> f64 {
+    pub fn fp64(&self, r: u8) -> f64 {
         f64::from_bits(self.fregs[r as usize])
     }
-    pub(super) fn set_fp32(&mut self, r: u8, value: f32) {
+    pub fn set_fp32(&mut self, r: u8, value: f32) {
         self.fregs[r as usize] = 0xFFFF_FFFF_0000_0000 | value.to_bits() as u64;
     }
     pub(super) fn set_fp32_bits(&mut self, r: u8, bits: u32) {
         self.fregs[r as usize] = 0xFFFF_FFFF_0000_0000 | bits as u64;
     }
-    pub(super) fn set_fp64(&mut self, r: u8, value: f64) {
+    pub fn set_fp64(&mut self, r: u8, value: f64) {
         self.fregs[r as usize] = value.to_bits();
     }
     pub(super) fn mark_fp_dirty(&mut self) {

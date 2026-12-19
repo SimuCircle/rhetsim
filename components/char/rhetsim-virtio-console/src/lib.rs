@@ -17,8 +17,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-const VIRTQ_DESC_F_WRITE: u16 = 2;
-const VIRTIO_CONSOLE_F_SIZE: u64 = 1 << 0;
+pub const VIRTQ_DESC_F_WRITE: u16 = 2;
+pub const VIRTIO_CONSOLE_F_SIZE: u64 = 1 << 0;
 const VIRTIO_CONSOLE_COLS: u16 = 80;
 const VIRTIO_CONSOLE_ROWS: u16 = 24;
 const RX_QUEUE: u16 = 0;
@@ -160,7 +160,7 @@ impl VirtioConsole {
         }
     }
 
-    fn receive(&self, chain: &[VirtioDesc], mem: &dyn GuestMem) -> OmniResult<Option<u32>> {
+    pub fn receive(&self, chain: &[VirtioDesc], mem: &dyn GuestMem) -> OmniResult<Option<u32>> {
         let Some(input) = self.input.as_ref() else {
             return Ok(None);
         };
@@ -250,163 +250,6 @@ impl VirtioBackend for VirtioConsole {
     }
 
     fn reset(&mut self) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_kit::error::OmniError;
-    use std::io;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    struct TestMem {
-        data: Mutex<Vec<u8>>,
-    }
-
-    impl TestMem {
-        fn new(size: usize) -> Self {
-            Self {
-                data: Mutex::new(vec![0; size]),
-            }
-        }
-    }
-
-    impl GuestMem for TestMem {
-        fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-            let data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(len)
-                .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
-            data.get(start..end)
-                .map(|slice| slice.to_vec())
-                .ok_or(OmniError::AddressNotMapped(addr))
-        }
-
-        fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
-            let mut data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(bytes.len())
-                .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
-            let slice = data
-                .get_mut(start..end)
-                .ok_or(OmniError::AddressNotMapped(addr))?;
-            slice.copy_from_slice(bytes);
-            Ok(())
-        }
-    }
-
-    #[derive(Clone, Default)]
-    struct SharedSink(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for SharedSink {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    struct CountingKicker(Arc<AtomicUsize>);
-
-    impl RxKicker for CountingKicker {
-        fn kick(&self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn descriptor(addr: u64, len: u32, writable: bool) -> VirtioDesc {
-        VirtioDesc {
-            addr,
-            len,
-            flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
-        }
-    }
-
-    #[test]
-    fn oversized_descriptor_is_rejected_without_allocating() {
-        let mem = TestMem::new(0x4000);
-        let console = VirtioConsole::with_input(
-            Arc::new(ConsoleInput::default()),
-            Box::new(SharedSink::default()),
-        );
-        let chain = [descriptor(0x2000, u32::MAX, true)];
-        assert!(console.receive(&chain, &mem).is_err());
-    }
-
-    #[test]
-    fn config_and_features() {
-        let console = VirtioConsole::new();
-        assert_eq!(console.device_type(), 3);
-        assert_eq!(
-            console.features(),
-            VIRTIO_F_VERSION_1 | VIRTIO_CONSOLE_F_SIZE
-        );
-        assert_eq!(console.num_queues(), 2);
-        assert_eq!(console.rx_queue(), Some(0));
-        assert_eq!(console.config_read(0), 1);
-        assert_eq!(console.config_read(1), 0);
-        assert_eq!(console.config_read(4), 80);
-        assert_eq!(console.config_read(6), 24);
-    }
-
-    #[test]
-    fn transmit_is_written_to_the_sink() {
-        let sink = SharedSink::default();
-        let mut console = VirtioConsole::with_output(Box::new(sink.clone()));
-        let mem = TestMem::new(0x2000);
-        mem.write_guest(0x1000, b"hello").unwrap();
-        mem.write_guest(0x1010, b" world").unwrap();
-        let chain = [descriptor(0x1000, 5, false), descriptor(0x1010, 6, false)];
-        assert_eq!(console.handle(1, &chain, &mem).unwrap(), Some(0));
-        assert_eq!(&*sink.0.lock().unwrap(), b"hello world");
-    }
-
-    #[test]
-    fn receive_queue_without_input_keeps_buffers_queued() {
-        let mut console = VirtioConsole::with_output(Box::new(SharedSink::default()));
-        let mem = TestMem::new(0x2000);
-        let chain = [descriptor(0x1000, 64, true)];
-        assert_eq!(console.handle(0, &chain, &mem).unwrap(), None);
-        assert_eq!(mem.read_guest(0x1000, 4).unwrap(), vec![0; 4]);
-    }
-
-    #[test]
-    fn receive_delivers_host_input() {
-        let kicks = Arc::new(AtomicUsize::new(0));
-        let input = Arc::new(ConsoleInput::with_kicker(Arc::new(CountingKicker(
-            Arc::clone(&kicks),
-        ))));
-        let mut console =
-            VirtioConsole::with_input(Arc::clone(&input), Box::new(SharedSink::default()));
-        let mem = TestMem::new(0x2000);
-        let chain = [descriptor(0x1000, 8, true)];
-        input.push(b"hello");
-        assert_eq!(kicks.load(Ordering::Relaxed), 1);
-        assert_eq!(console.handle(0, &chain, &mem).unwrap(), Some(5));
-        assert_eq!(mem.read_guest(0x1000, 5).unwrap(), b"hello".to_vec());
-        assert_eq!(console.handle(0, &chain, &mem).unwrap(), None);
-    }
-
-    #[test]
-    fn receive_spans_descriptors() {
-        let input = Arc::new(ConsoleInput::with_kicker(Arc::new(CountingKicker(
-            Arc::new(AtomicUsize::new(0)),
-        ))));
-        let mut console =
-            VirtioConsole::with_input(Arc::clone(&input), Box::new(SharedSink::default()));
-        let mem = TestMem::new(0x3000);
-        input.push(b"abcdefghij");
-        let chain = [descriptor(0x1000, 4, true), descriptor(0x1100, 8, true)];
-        assert_eq!(console.handle(0, &chain, &mem).unwrap(), Some(10));
-        assert_eq!(mem.read_guest(0x1000, 4).unwrap(), b"abcd".to_vec());
-        assert_eq!(mem.read_guest(0x1100, 6).unwrap(), b"efghij".to_vec());
-    }
 }
 
 /// Component class kind for a host-attached virtio-console PCI function.

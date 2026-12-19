@@ -10,15 +10,15 @@ use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::Mutex;
 
-const DATA_OUTPUT: u64 = 0x00;
-const DIRECTION: u64 = 0x04;
+pub const DATA_OUTPUT: u64 = 0x00;
+pub const DIRECTION: u64 = 0x04;
 const INT_ENABLE: u64 = 0x30;
 const INT_STATUS: u64 = 0x40;
 const INT_CLEAR: u64 = 0x4C;
-const DATA_INPUT: u64 = 0x50;
-const VER_ID: u64 = 0x64;
+pub const DATA_INPUT: u64 = 0x50;
+pub const VER_ID: u64 = 0x64;
 
-const VERSION: u32 = 0x0001_0000;
+pub const VERSION: u32 = 0x0001_0000;
 
 struct Inner {
     data_output: u32,
@@ -140,43 +140,5 @@ impl MemTarget for K230Gpio {
         let merged = (old & !(mask << shift)) | (((value as u32) & mask) << shift);
         Self::write_register(&mut inner, register, merged);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(gpio: &K230Gpio, offset: u64, value: u32) {
-        gpio.write(offset, MemAccessSize::U32, u64::from(value))
-            .unwrap();
-    }
-
-    fn read(gpio: &K230Gpio, offset: u64) -> u32 {
-        gpio.read(offset, MemAccessSize::U32).unwrap() as u32
-    }
-
-    #[test]
-    fn output_pins_read_back() {
-        let gpio = K230Gpio::new("gpio0", 0x9140_B000);
-        write(&gpio, DIRECTION, 1);
-        write(&gpio, DATA_OUTPUT, 1);
-        assert_eq!(read(&gpio, DATA_INPUT), 1);
-        assert_eq!(read(&gpio, VER_ID), VERSION);
-    }
-
-    #[test]
-    fn input_pins_read_zero() {
-        let gpio = K230Gpio::new("gpio0", 0x9140_B000);
-        write(&gpio, DATA_OUTPUT, 0xFFFF_FFFF);
-        assert_eq!(read(&gpio, DATA_INPUT), 0);
-    }
-
-    #[test]
-    fn reset_clears_bank() {
-        let mut gpio = K230Gpio::new("gpio0", 0x9140_B000);
-        write(&gpio, DIRECTION, 0xFF);
-        gpio.reset().unwrap();
-        assert_eq!(read(&gpio, DIRECTION), 0);
     }
 }

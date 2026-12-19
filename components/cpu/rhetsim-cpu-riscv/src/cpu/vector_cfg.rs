@@ -3,7 +3,7 @@
 use super::*;
 
 impl RiscvCpu {
-    pub(super) fn vreg_read_byte(&self, reg: u8, byte: usize) -> u8 {
+    pub fn vreg_read_byte(&self, reg: u8, byte: usize) -> u8 {
         let r = (reg as usize) % 32;
         let word = byte / 8;
         if word < 2 {
@@ -22,7 +22,7 @@ impl RiscvCpu {
         }
     }
     /// Read element `idx` of the vector register group starting at `base`.
-    pub(super) fn vreg_read_elem(&self, base: u8, idx: u64, sew: u64) -> u64 {
+    pub fn vreg_read_elem(&self, base: u8, idx: u64, sew: u64) -> u64 {
         self.vreg_read_elem_at(base, idx * sew, sew)
     }
     /// Read `width` bytes at `byte_off` relative to the vector register
@@ -38,7 +38,7 @@ impl RiscvCpu {
         }
         val
     }
-    pub(super) fn vreg_write_elem(&mut self, base: u8, idx: u64, sew: u64, val: u64) {
+    pub fn vreg_write_elem(&mut self, base: u8, idx: u64, sew: u64, val: u64) {
         self.vreg_write_elem_at(base, idx * sew, sew, val);
     }
     pub(super) fn vreg_write_elem_at(&mut self, base: u8, byte_off: u64, width: u64, val: u64) {
@@ -55,10 +55,10 @@ impl RiscvCpu {
     }
     /// Bit `i` of an arbitrary vector register used as a mask (bit i of the
     /// register's byte image, not element i; element layout never applies).
-    pub(super) fn vreg_mask_bit(&self, reg: u8, i: u64) -> bool {
+    pub fn vreg_mask_bit(&self, reg: u8, i: u64) -> bool {
         (self.vreg_read_byte(reg, (i / 8) as usize) >> (i % 8)) & 1 != 0
     }
-    pub(super) fn vmask_set(&mut self, reg: u8, i: u64) {
+    pub fn vmask_set(&mut self, reg: u8, i: u64) {
         let byte = (i / 8) as usize;
         let bit = 1u8 << (i % 8);
         let old = self.vreg_read_byte(reg, byte);

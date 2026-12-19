@@ -236,25 +236,3 @@ pub fn sram_class() -> Result<ComponentClass, ComponentError> {
 }
 
 rhetsim_kit::register_component!(sram_class, SRAM_CLASS_REGISTRATION);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sram_read_write() {
-        let sram = Sram::new("test-sram", 1024);
-        sram.write(0, MemAccessSize::U32, 0xCAFEBABE).unwrap();
-        assert_eq!(sram.read(0, MemAccessSize::U32).unwrap(), 0xCAFEBABE);
-    }
-
-    #[test]
-    fn test_sram_bulk() {
-        let sram = Sram::new("test-sram", 1024);
-        let src = b"SRAM test";
-        sram.write_bulk(0, src).unwrap();
-        let mut dst = vec![0u8; src.len()];
-        sram.read_bulk(0, &mut dst).unwrap();
-        assert_eq!(&dst, src);
-    }
-}

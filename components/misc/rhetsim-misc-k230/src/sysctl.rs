@@ -34,11 +34,11 @@ const REPAIR_EN_BITS: u32 = (1 << 4) | (1 << 20);
 const REPAIR_DONE: u32 = 0x7;
 
 /// `sysctl_boot` page (`0x91102000`) holding the four PLL register blocks.
-const SYSCTL_BOOT_PAGE: u64 = 0x2000;
+pub const SYSCTL_BOOT_PAGE: u64 = 0x2000;
 /// PLL lock registers inside `sysctl_boot`: pll0..3 at 0x0C/0x1C/0x2C/0x3C.
 /// Bit 0 reads as locked; the clock driver otherwise warns that the PLL is
 /// unlocked and returns a zero rate.
-const PLL_LOCK_OFFSETS: &[u64] = &[0x00C, 0x01C, 0x02C, 0x03C];
+pub const PLL_LOCK_OFFSETS: &[u64] = &[0x00C, 0x01C, 0x02C, 0x03C];
 
 /// Boot-time PLL programming left by the vendor BootROM/DDR init.  The
 /// Linux and RT-Smart clock drivers compute the rates from these dividers
@@ -177,83 +177,5 @@ impl MemTarget for K230Sysctl {
         let merged = (old & !(mask << shift)) | (((value as u32) & mask) << shift);
         Self::write_register(&mut registers, register, merged);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(sysctl: &K230Sysctl, offset: u64, value: u32) {
-        sysctl
-            .write(offset, MemAccessSize::U32, u64::from(value))
-            .unwrap();
-    }
-
-    fn read(sysctl: &K230Sysctl, offset: u64) -> u32 {
-        sysctl.read(offset, MemAccessSize::U32).unwrap() as u32
-    }
-
-    #[test]
-    fn registers_read_back_last_write() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        write(&sysctl, 0x06C, 0x5);
-        assert_eq!(read(&sysctl, 0x06C), 0x5);
-    }
-
-    #[test]
-    fn display_power_state_latches() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        // PM_PWR_EN for disp_domain is 0x9110303c, the state is 0x91103040.
-        write(&sysctl, 0x303C, 0x0002_0000 | 2);
-        assert_ne!(read(&sysctl, 0x3040) & 2, 0);
-    }
-
-    #[test]
-    fn power_on_and_off_are_mutually_exclusive() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        write(&sysctl, 0x303C, 0x0003_0002);
-        assert_eq!(read(&sysctl, 0x3040), 2);
-        write(&sysctl, 0x303C, 0x0003_0001);
-        assert_eq!(read(&sysctl, 0x3040), 1);
-    }
-
-    #[test]
-    fn isp_power_state_latches() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        write(&sysctl, 0x3148, 0x0002_0000 | 2);
-        assert_ne!(read(&sysctl, 0x314C) & 2, 0);
-    }
-
-    #[test]
-    fn repair_status_reports_done() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        // AI domain: repair_en is BIT(4) | BIT(20) at the ctl offset 0x28.
-        write(&sysctl, 0x3028, 0x0010_0010);
-        assert_eq!(read(&sysctl, 0x3160) & 0x7, 0x7);
-    }
-
-    #[test]
-    fn pll_lock_status_reports_locked() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        for offset in PLL_LOCK_OFFSETS {
-            assert_eq!(read(&sysctl, SYSCTL_BOOT_PAGE + offset) & 1, 1);
-        }
-    }
-
-    #[test]
-    fn pll_defaults_match_the_clock_tree() {
-        let sysctl = K230Sysctl::new("sysctl0", 0x9110_0000);
-        let rate = |offset: u64| {
-            let cfg0 = read(&sysctl, offset);
-            let fb = u64::from(cfg0 & 0x1FFF) + 1;
-            let nr = u64::from((cfg0 >> 16) & 0x3F) + 1;
-            let od = u64::from((cfg0 >> 24) & 0xF) + 1;
-            24_000_000u64 * fb / nr / od
-        };
-        assert_eq!(rate(0x2000), 1_600_000_000);
-        assert_eq!(rate(0x2010), 2_376_000_000);
-        assert_eq!(rate(0x2020), 2_664_000_000);
-        assert_eq!(rate(0x2030), 1_600_000_000);
     }
 }

@@ -1,0 +1,139 @@
+use rhetsim_io_uart::uart_regs::IER;
+use rhetsim_io_uart::uart_regs::IIR;
+use rhetsim_io_uart::uart_regs::LSR;
+use rhetsim_io_uart::uart_regs::MCR;
+use rhetsim_io_uart::uart_regs::MSR;
+use rhetsim_io_uart::uart_regs::RBR;
+use rhetsim_io_uart::uart_regs::THR;
+use rhetsim_io_uart::*;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::prelude::MemTarget;
+use rhetsim_kit::rhetsim_core::irq::IrqLine;
+use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::unit::Unit;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+#[test]
+fn uart_write_and_read() {
+    let uart = Uart::new("uart0");
+
+    uart.write(THR, MemAccessSize::U8, b'H' as u64).unwrap();
+    uart.write(THR, MemAccessSize::U8, b'i' as u64).unwrap();
+
+    let lsr = uart.read(LSR, MemAccessSize::U8).unwrap();
+    assert_eq!(lsr, LSR_RESET as u64);
+
+    let out = uart.take_output();
+    assert_eq!(out, b"Hi");
+}
+
+#[test]
+fn uart_reset_clears_output() {
+    let mut uart = Uart::new("uart0");
+    uart.write(THR, MemAccessSize::U8, b'X' as u64).unwrap();
+    assert_eq!(uart.take_output(), b"X");
+
+    Unit::reset(&mut uart).unwrap();
+    assert!(uart.take_output().is_empty());
+}
+
+#[test]
+fn loopback_reflects_mcr_into_msr() {
+    let uart = Uart::new("uart0");
+    // The 8250 autoconfig loopback test: LOOP|OUT2|RTS -> 0x90.
+    uart.write(
+        MCR,
+        MemAccessSize::U8,
+        (MCR_LOOP | MCR_OUT2 | MCR_RTS) as u64,
+    )
+    .unwrap();
+    assert_eq!(uart.read(MSR, MemAccessSize::U8).unwrap() & 0xF0, 0x90);
+    // Leaving loopback restores a zero modem status.
+    uart.write(MCR, MemAccessSize::U8, 0).unwrap();
+    assert_eq!(uart.read(MSR, MemAccessSize::U8).unwrap(), 0);
+}
+
+struct MockSink {
+    asserted: AtomicBool,
+}
+
+impl MockSink {
+    fn new() -> Self {
+        Self {
+            asserted: AtomicBool::new(false),
+        }
+    }
+}
+
+impl IrqSink for MockSink {
+    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+        self.asserted.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        self.asserted.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+    fn irq_count(&self) -> u32 {
+        1
+    }
+}
+
+#[test]
+fn uart_irq_line_rx() {
+    let uart = Uart::new("uart0");
+    let sink = Arc::new(MockSink::new());
+    uart.set_irq_line(IrqLine::new(sink.clone(), 10));
+
+    uart.write(IER, MemAccessSize::U8, IER_RDI as u64).unwrap();
+    assert!(!sink.asserted.load(Ordering::Relaxed));
+
+    uart.push_input(b"X");
+    assert!(sink.asserted.load(Ordering::Relaxed));
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_RDA as u64);
+
+    assert_eq!(uart.read(RBR, MemAccessSize::U8).unwrap(), b'X' as u64);
+    assert!(!sink.asserted.load(Ordering::Relaxed));
+}
+
+#[test]
+fn uart_irq_line_thre() {
+    let uart = Uart::new("uart0");
+    let sink = Arc::new(MockSink::new());
+    uart.set_irq_line(IrqLine::new(sink.clone(), 10));
+
+    uart.write(IER, MemAccessSize::U8, IER_THRI as u64).unwrap();
+    assert!(sink.asserted.load(Ordering::Relaxed));
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_THRE as u64);
+
+    uart.write(IER, MemAccessSize::U8, 0).unwrap();
+    assert!(!sink.asserted.load(Ordering::Relaxed));
+    assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_NONE as u64);
+}
+
+#[test]
+fn uart_wake_hook_fires_on_irq_change() {
+    use std::sync::atomic::AtomicUsize;
+
+    let uart = Uart::new("uart0");
+    let sink = Arc::new(MockSink::new());
+    uart.set_irq_line(IrqLine::new(sink, 10));
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&count);
+    uart.set_wake_hook(Some(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    })));
+
+    uart.write(IER, MemAccessSize::U8, IER_RDI as u64).unwrap();
+    let before = count.load(Ordering::Relaxed);
+    uart.push_input(b"Z");
+    assert!(count.load(Ordering::Relaxed) > before);
+
+    let before = count.load(Ordering::Relaxed);
+    uart.read(RBR, MemAccessSize::U8).unwrap();
+    assert!(count.load(Ordering::Relaxed) > before);
+    uart.set_wake_hook(None);
+}

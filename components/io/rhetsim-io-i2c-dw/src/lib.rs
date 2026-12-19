@@ -11,7 +11,7 @@
 //! read back the last value written.
 
 use rhetsim_kit::sync::MutexExt;
-mod device;
+pub mod device;
 
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
 
@@ -24,37 +24,37 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-const IC_TAR: u64 = 0x04;
-const IC_DATA_CMD: u64 = 0x10;
+pub const IC_TAR: u64 = 0x04;
+pub const IC_DATA_CMD: u64 = 0x10;
 const IC_INTR_STAT: u64 = 0x2C;
 const IC_INTR_MASK: u64 = 0x30;
-const IC_RAW_INTR_STAT: u64 = 0x34;
+pub const IC_RAW_INTR_STAT: u64 = 0x34;
 const IC_CLR_INTR: u64 = 0x40;
-const IC_CLR_TX_ABRT: u64 = 0x54;
-const IC_CLR_STOP_DET: u64 = 0x60;
+pub const IC_CLR_TX_ABRT: u64 = 0x54;
+pub const IC_CLR_STOP_DET: u64 = 0x60;
 const IC_CLR_START_DET: u64 = 0x64;
-const IC_ENABLE: u64 = 0x6C;
-const IC_STATUS: u64 = 0x70;
+pub const IC_ENABLE: u64 = 0x6C;
+pub const IC_STATUS: u64 = 0x70;
 const IC_TXFLR: u64 = 0x74;
 const IC_RXFLR: u64 = 0x78;
 const IC_TX_ABRT_SOURCE: u64 = 0x80;
-const IC_ENABLE_STATUS: u64 = 0x9C;
+pub const IC_ENABLE_STATUS: u64 = 0x9C;
 const IC_COMP_PARAM_1: u64 = 0xF4;
 const IC_COMP_VERSION: u64 = 0xF8;
 const IC_COMP_TYPE: u64 = 0xFC;
 
-const DATA_CMD_READ: u32 = 1 << 8;
-const DATA_CMD_STOP: u32 = 1 << 9;
+pub const DATA_CMD_READ: u32 = 1 << 8;
+pub const DATA_CMD_STOP: u32 = 1 << 9;
 const DATA_CMD_RESTART: u32 = 1 << 10;
 
 const RAW_TX_EMPTY: u32 = 1 << 4;
-const RAW_TX_ABRT: u32 = 1 << 6;
-const RAW_STOP_DET: u32 = 1 << 9;
+pub const RAW_TX_ABRT: u32 = 1 << 6;
+pub const RAW_STOP_DET: u32 = 1 << 9;
 const RAW_START_DET: u32 = 1 << 10;
 
-const STATUS_TFNF: u32 = 1 << 1;
-const STATUS_TFE: u32 = 1 << 2;
-const STATUS_RFNE: u32 = 1 << 3;
+pub const STATUS_TFNF: u32 = 1 << 1;
+pub const STATUS_TFE: u32 = 1 << 2;
+pub const STATUS_RFNE: u32 = 1 << 3;
 
 const COMP_TYPE: u32 = 0x4457_0140;
 const RX_FIFO_DEPTH: usize = 16;
@@ -369,91 +369,6 @@ impl MemTarget for DwI2c {
         tracing::trace!(target: trace::MMIO, unit = "i2c", offset, value = merged, "i2c write");
         Self::write_register(&mut inner, register, merged);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn controller(address: u8) -> DwI2c {
-        let mut i2c = DwI2c::new("i2c3", 0x9140_8000);
-        i2c.attach_device(address, Box::new(ov5647(address)));
-        i2c
-    }
-
-    fn write(i2c: &DwI2c, offset: u64, value: u32) {
-        i2c.write(offset, MemAccessSize::U32, u64::from(value))
-            .unwrap();
-    }
-
-    fn read(i2c: &DwI2c, offset: u64) -> u32 {
-        i2c.read(offset, MemAccessSize::U32).unwrap() as u32
-    }
-
-    #[test]
-    fn enable_status_mirrors_enable() {
-        let i2c = controller(0x36);
-        write(&i2c, IC_ENABLE, 1);
-        assert_eq!(read(&i2c, IC_ENABLE_STATUS) & 1, 1);
-        assert_eq!(
-            read(&i2c, IC_STATUS) & (STATUS_TFNF | STATUS_TFE),
-            STATUS_TFNF | STATUS_TFE
-        );
-        write(&i2c, IC_ENABLE, 0);
-        assert_eq!(read(&i2c, IC_ENABLE_STATUS) & 1, 0);
-    }
-
-    #[test]
-    fn sensor_probe_transfer_returns_chip_id() {
-        let i2c = controller(0x36);
-        write(&i2c, IC_ENABLE, 1);
-        write(&i2c, IC_TAR, 0x36);
-        // Register pointer 0x300A, written as two plain data bytes.
-        write(&i2c, IC_DATA_CMD, 0x30);
-        write(&i2c, IC_DATA_CMD, 0x0A);
-        // One read command with STOP.
-        write(&i2c, IC_DATA_CMD, DATA_CMD_READ | DATA_CMD_STOP);
-        assert_ne!(read(&i2c, IC_STATUS) & STATUS_RFNE, 0);
-        assert_eq!(read(&i2c, IC_DATA_CMD), 0x56);
-        assert_ne!(read(&i2c, IC_RAW_INTR_STAT) & RAW_STOP_DET, 0);
-        read(&i2c, IC_CLR_STOP_DET);
-        assert_eq!(read(&i2c, IC_RAW_INTR_STAT) & RAW_STOP_DET, 0);
-
-        // Second read continues at 0x300B (auto-increment).
-        write(&i2c, IC_DATA_CMD, DATA_CMD_READ);
-        assert_eq!(read(&i2c, IC_DATA_CMD), 0x47);
-    }
-
-    #[test]
-    fn exposure_registers_return_data() {
-        let i2c = controller(0x36);
-        write(&i2c, IC_ENABLE, 1);
-        write(&i2c, IC_TAR, 0x36);
-        write(&i2c, IC_DATA_CMD, 0x35);
-        write(&i2c, IC_DATA_CMD, 0x02);
-        write(&i2c, IC_DATA_CMD, DATA_CMD_READ | DATA_CMD_STOP);
-        assert_eq!(read(&i2c, IC_DATA_CMD), 0xA0);
-    }
-
-    #[test]
-    fn unknown_slave_sets_tx_abort() {
-        let i2c = DwI2c::new("i2c4", 0x9140_9000);
-        write(&i2c, IC_ENABLE, 1);
-        write(&i2c, IC_TAR, 0x3B);
-        write(&i2c, IC_DATA_CMD, 0x00);
-        assert_ne!(read(&i2c, IC_RAW_INTR_STAT) & RAW_TX_ABRT, 0);
-        read(&i2c, IC_CLR_TX_ABRT);
-        assert_eq!(read(&i2c, IC_RAW_INTR_STAT) & RAW_TX_ABRT, 0);
-    }
-
-    #[test]
-    fn plain_registers_read_back_last_write() {
-        let i2c = controller(0x36);
-        write(&i2c, 0x00, 0x0064);
-        assert_eq!(read(&i2c, 0x00), 0x0064);
-        write(&i2c, 0x1C, 0x1234);
-        assert_eq!(read(&i2c, 0x1C), 0x1234);
     }
 }
 

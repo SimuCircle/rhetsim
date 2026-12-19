@@ -3,7 +3,7 @@
 use super::*;
 
 /// Page-aligned, zeroed guest RAM backing one KVM memory slot.
-pub(crate) struct GuestMemory {
+pub struct GuestMemory {
     /// Stored as `usize` so the owner can be `Send + Sync` without a manual
     /// unsafe impl; the allocation itself is still owned and freed in `Drop`.
     ptr: usize,
@@ -12,7 +12,7 @@ pub(crate) struct GuestMemory {
 }
 
 impl GuestMemory {
-    pub(crate) fn new(size: usize) -> OmniResult<Self> {
+    pub fn new(size: usize) -> OmniResult<Self> {
         let size = size.max(PAGE_SIZE).div_ceil(PAGE_SIZE) * PAGE_SIZE;
         let layout = Layout::from_size_align(size, PAGE_SIZE)
             .map_err(|e| OmniError::InvalidConfig(format!("guest memory layout: {e}")))?;
@@ -30,15 +30,15 @@ impl GuestMemory {
         })
     }
 
-    pub(super) fn as_ptr(&self) -> *mut u8 {
+    pub fn as_ptr(&self) -> *mut u8 {
         self.ptr as *mut u8
     }
 
-    pub(crate) fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         self.size
     }
 
-    pub(crate) fn write(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
         let addr = usize::try_from(addr).map_err(|_| {
             OmniError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
         })?;
@@ -59,7 +59,7 @@ impl GuestMemory {
         Ok(())
     }
 
-    pub(crate) fn read(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    pub fn read(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
         let addr = usize::try_from(addr).map_err(|_| {
             OmniError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
         })?;

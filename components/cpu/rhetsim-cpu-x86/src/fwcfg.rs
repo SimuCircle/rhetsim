@@ -6,13 +6,13 @@
 //! through the data port, patches the tables and installs them.
 
 /// fw_cfg selector port (16-bit).
-const SELECTOR_PORT: u16 = 0x510;
+pub const SELECTOR_PORT: u16 = 0x510;
 /// fw_cfg data port (8-bit, accessible with wider I/O too).
-const DATA_PORT: u16 = 0x511;
+pub const DATA_PORT: u16 = 0x511;
 
 const SIGNATURE: &[u8] = b"QEMU";
 static REVISION: [u8; 4] = 1u32.to_be_bytes();
-const FILE_DIR_SELECT: u16 = 0x0019;
+pub const FILE_DIR_SELECT: u16 = 0x0019;
 const FIRST_FILE_SELECT: u16 = 0x0020;
 const NAME_LEN: usize = 56;
 
@@ -23,7 +23,7 @@ pub(crate) struct FwCfgFile {
 }
 
 /// A small fw_cfg item collection with the I/O register semantics.
-pub(crate) struct FwCfg {
+pub struct FwCfg {
     files: Vec<FwCfgFile>,
     directory: Vec<u8>,
     selector: u16,
@@ -31,7 +31,7 @@ pub(crate) struct FwCfg {
 }
 
 impl FwCfg {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             files: Vec::new(),
             directory: Vec::new(),
@@ -41,7 +41,7 @@ impl FwCfg {
     }
 
     /// Add a file; selectors are assigned in insertion order.
-    pub(crate) fn add_file(&mut self, name: &str, data: Vec<u8>) {
+    pub fn add_file(&mut self, name: &str, data: Vec<u8>) {
         let select = FIRST_FILE_SELECT + self.files.len() as u16;
         self.files.push(FwCfgFile {
             name: name.to_string(),
@@ -88,7 +88,7 @@ impl FwCfg {
     }
 
     /// Handle an I/O read; returns false for unrelated ports.
-    pub(crate) fn read(&mut self, port: u16, data: &mut [u8]) -> bool {
+    pub fn read(&mut self, port: u16, data: &mut [u8]) -> bool {
         match port {
             SELECTOR_PORT => {
                 data.fill(0);
@@ -108,7 +108,7 @@ impl FwCfg {
     }
 
     /// Handle an I/O write; returns false for unrelated ports.
-    pub(crate) fn write(&mut self, port: u16, data: &[u8]) -> bool {
+    pub fn write(&mut self, port: u16, data: &[u8]) -> bool {
         match port {
             SELECTOR_PORT => {
                 let mut value = [0u8; 2];
@@ -135,34 +135,5 @@ impl FwCfg {
             }
             _ => false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signature_revision_and_file_directory() {
-        let mut fw = FwCfg::new();
-        fw.add_file("etc/acpi/tables", vec![1, 2, 3, 4]);
-        fw.add_file("etc/table-loader", vec![9, 8, 7]);
-
-        let mut signature = [0u8; 4];
-        assert!(fw.write(SELECTOR_PORT, &0u16.to_le_bytes()));
-        assert!(fw.read(DATA_PORT, &mut signature));
-        assert_eq!(&signature, b"QEMU");
-
-        let mut revision = [0u8; 4];
-        assert!(fw.write(SELECTOR_PORT, &1u16.to_le_bytes()));
-        assert!(fw.read(DATA_PORT, &mut revision));
-        assert_eq!(u32::from_be_bytes(revision), 1);
-
-        assert!(fw.write(SELECTOR_PORT, &FILE_DIR_SELECT.to_le_bytes()));
-        let mut directory = [0u8; 4 + 2 * 64];
-        assert!(fw.read(DATA_PORT, &mut directory));
-        assert_eq!(u32::from_be_bytes(directory[..4].try_into().unwrap()), 2);
-        assert_eq!(&directory[4 + 8..4 + 8 + 15], b"etc/acpi/tables");
-        assert_eq!(&directory[4 + 64 + 8..4 + 64 + 8 + 16], b"etc/table-loader");
     }
 }

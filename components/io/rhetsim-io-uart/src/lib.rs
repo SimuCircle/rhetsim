@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 rhetsim_kit::regs! {
     /// 16550 register map at logical offsets (the guest stride is 1 << reg_shift).
-    mod uart_regs {
+    pub mod uart_regs {
         RBR = 0x00, u8, ro, 0x00, special;
         THR = 0x00, u8, wo, 0x00, special;
         IER = 0x01, u8, rw, 0x00;
@@ -38,27 +38,27 @@ rhetsim_kit::regs! {
 use uart_regs::{IER, IIR, LCR, LSR, MCR, MSR, RBR, SCR, THR};
 
 // Register indices; they follow the declaration order of `uart_regs::REGS`.
-const IER_INDEX: usize = 2;
-const LCR_INDEX: usize = 4;
-const MCR_INDEX: usize = 5;
-const SCR_INDEX: usize = 8;
-const DLL_INDEX: usize = 9;
-const DLM_INDEX: usize = 10;
+pub const IER_INDEX: usize = 2;
+pub const LCR_INDEX: usize = 4;
+pub const MCR_INDEX: usize = 5;
+pub const SCR_INDEX: usize = 8;
+pub const DLL_INDEX: usize = 9;
+pub const DLM_INDEX: usize = 10;
 
 const LSR_DR: u8 = 1 << 0;
 const LSR_THRE: u8 = 1 << 5;
 const LSR_TEMT: u8 = 1 << 6;
-const LSR_RESET: u8 = LSR_THRE | LSR_TEMT;
+pub const LSR_RESET: u8 = LSR_THRE | LSR_TEMT;
 
 const LCR_DLAB: u8 = 0x80;
 
 // MCR output bits; in loopback mode the UART feeds these back as modem
 // status inputs (the 8250 autoconfig loopback test checks exactly this).
 const MCR_DTR: u8 = 1 << 0;
-const MCR_RTS: u8 = 1 << 1;
+pub const MCR_RTS: u8 = 1 << 1;
 const MCR_OUT1: u8 = 1 << 2;
-const MCR_OUT2: u8 = 1 << 3;
-const MCR_LOOP: u8 = 1 << 4;
+pub const MCR_OUT2: u8 = 1 << 3;
+pub const MCR_LOOP: u8 = 1 << 4;
 
 // MSR input-status bits reflected from MCR in loopback mode.
 const MSR_CTS: u8 = 1 << 4;
@@ -67,17 +67,17 @@ const MSR_RI: u8 = 1 << 6;
 const MSR_DCD: u8 = 1 << 7;
 
 // IER interrupt-enable bits
-const IER_RDI: u8 = 1 << 0; // received data available
-const IER_THRI: u8 = 1 << 1; // transmitter holding register empty
+pub const IER_RDI: u8 = 1 << 0; // received data available
+pub const IER_THRI: u8 = 1 << 1; // transmitter holding register empty
 const IER_RLSI: u8 = 1 << 2; // receiver line status
                              // Reserved for future modem-status interrupt support.
 #[allow(dead_code)]
 const IER_MSI: u8 = 1 << 3; // modem status
 
 // IIR interrupt-identification values
-const IIR_NONE: u8 = 0x01;
-const IIR_THRE: u8 = 0x02;
-const IIR_RDA: u8 = 0x04;
+pub const IIR_NONE: u8 = 0x01;
+pub const IIR_THRE: u8 = 0x02;
+pub const IIR_RDA: u8 = 0x04;
 const IIR_LSR: u8 = 0x06;
 
 // LSR error bits (not modeled, but kept for the interrupt condition)
@@ -511,135 +511,6 @@ impl MemTarget for Uart {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_kit::rhetsim_core::irq::IrqSink;
-    use std::sync::Arc;
-
-    #[test]
-    fn uart_write_and_read() {
-        let uart = Uart::new("uart0");
-
-        uart.write(THR, MemAccessSize::U8, b'H' as u64).unwrap();
-        uart.write(THR, MemAccessSize::U8, b'i' as u64).unwrap();
-
-        let lsr = uart.read(LSR, MemAccessSize::U8).unwrap();
-        assert_eq!(lsr, LSR_RESET as u64);
-
-        let out = uart.take_output();
-        assert_eq!(out, b"Hi");
-    }
-
-    #[test]
-    fn uart_reset_clears_output() {
-        let mut uart = Uart::new("uart0");
-        uart.write(THR, MemAccessSize::U8, b'X' as u64).unwrap();
-        assert_eq!(uart.take_output(), b"X");
-
-        Unit::reset(&mut uart).unwrap();
-        assert!(uart.take_output().is_empty());
-    }
-
-    #[test]
-    fn loopback_reflects_mcr_into_msr() {
-        let uart = Uart::new("uart0");
-        // The 8250 autoconfig loopback test: LOOP|OUT2|RTS -> 0x90.
-        uart.write(
-            MCR,
-            MemAccessSize::U8,
-            (MCR_LOOP | MCR_OUT2 | MCR_RTS) as u64,
-        )
-        .unwrap();
-        assert_eq!(uart.read(MSR, MemAccessSize::U8).unwrap() & 0xF0, 0x90);
-        // Leaving loopback restores a zero modem status.
-        uart.write(MCR, MemAccessSize::U8, 0).unwrap();
-        assert_eq!(uart.read(MSR, MemAccessSize::U8).unwrap(), 0);
-    }
-
-    struct MockSink {
-        asserted: AtomicBool,
-    }
-
-    impl MockSink {
-        fn new() -> Self {
-            Self {
-                asserted: AtomicBool::new(false),
-            }
-        }
-    }
-
-    impl IrqSink for MockSink {
-        fn raise(&self, _irq_num: u32) -> OmniResult<()> {
-            self.asserted.store(true, Ordering::Relaxed);
-            Ok(())
-        }
-        fn lower(&self, _irq_num: u32) -> OmniResult<()> {
-            self.asserted.store(false, Ordering::Relaxed);
-            Ok(())
-        }
-        fn irq_count(&self) -> u32 {
-            1
-        }
-    }
-
-    #[test]
-    fn uart_irq_line_rx() {
-        let uart = Uart::new("uart0");
-        let sink = Arc::new(MockSink::new());
-        uart.set_irq_line(IrqLine::new(sink.clone(), 10));
-
-        uart.write(IER, MemAccessSize::U8, IER_RDI as u64).unwrap();
-        assert!(!sink.asserted.load(Ordering::Relaxed));
-
-        uart.push_input(b"X");
-        assert!(sink.asserted.load(Ordering::Relaxed));
-        assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_RDA as u64);
-
-        assert_eq!(uart.read(RBR, MemAccessSize::U8).unwrap(), b'X' as u64);
-        assert!(!sink.asserted.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn uart_irq_line_thre() {
-        let uart = Uart::new("uart0");
-        let sink = Arc::new(MockSink::new());
-        uart.set_irq_line(IrqLine::new(sink.clone(), 10));
-
-        uart.write(IER, MemAccessSize::U8, IER_THRI as u64).unwrap();
-        assert!(sink.asserted.load(Ordering::Relaxed));
-        assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_THRE as u64);
-
-        uart.write(IER, MemAccessSize::U8, 0).unwrap();
-        assert!(!sink.asserted.load(Ordering::Relaxed));
-        assert_eq!(uart.read(IIR, MemAccessSize::U8).unwrap(), IIR_NONE as u64);
-    }
-
-    #[test]
-    fn uart_wake_hook_fires_on_irq_change() {
-        use std::sync::atomic::AtomicUsize;
-
-        let uart = Uart::new("uart0");
-        let sink = Arc::new(MockSink::new());
-        uart.set_irq_line(IrqLine::new(sink, 10));
-        let count = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&count);
-        uart.set_wake_hook(Some(Arc::new(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-        })));
-
-        uart.write(IER, MemAccessSize::U8, IER_RDI as u64).unwrap();
-        let before = count.load(Ordering::Relaxed);
-        uart.push_input(b"Z");
-        assert!(count.load(Ordering::Relaxed) > before);
-
-        let before = count.load(Ordering::Relaxed);
-        uart.read(RBR, MemAccessSize::U8).unwrap();
-        assert!(count.load(Ordering::Relaxed) > before);
-        uart.set_wake_hook(None);
-    }
-}
-
 /// Typed manifest configuration for the 16550-compatible UART.
 #[derive(
     Debug, Clone, Default, serde::Deserialize, serde::Serialize, rhetsim_kit::ComponentConfig,
@@ -697,86 +568,3 @@ pub fn uart_class() -> Result<ComponentClass, ComponentError> {
 }
 
 rhetsim_kit::register_component!(uart_class, UART_CLASS_REGISTRATION);
-
-#[cfg(test)]
-mod class_tests {
-    use super::*;
-    use rhetsim_kit::class::ComponentFactory;
-    use rhetsim_kit::{ComponentBuildCtx, DomainPath};
-
-    #[test]
-    fn register_indices_match_the_table() {
-        assert_eq!(uart_regs::REGS[IER_INDEX].name, "IER");
-        assert_eq!(uart_regs::REGS[LCR_INDEX].name, "LCR");
-        assert_eq!(uart_regs::REGS[MCR_INDEX].name, "MCR");
-        assert_eq!(uart_regs::REGS[SCR_INDEX].name, "SCR");
-        assert_eq!(uart_regs::REGS[DLL_INDEX].name, "DLL");
-        assert_eq!(uart_regs::REGS[DLM_INDEX].name, "DLM");
-    }
-
-    #[test]
-    fn uart_class_metadata_and_typed_config() {
-        let class = uart_class().expect("UART class");
-        assert_eq!(class.kind, "rhetsim-io-uart");
-        assert_eq!(class.category, ComponentCategory::Io);
-        assert!(class.caps.contains(UnitCaps::ADDRESSABLE));
-        assert_eq!(class.default_fidelity(), FidelityLevel::Functional);
-
-        assert!((class.validate_config)(&serde_json::json!({"reg_shift": 2})).is_ok());
-        assert!((class.validate_config)(&serde_json::json!({"reg_shift": 8})).is_err());
-        assert!((class.validate_config)(&serde_json::json!({"unknown": 1})).is_err());
-    }
-
-    #[test]
-    fn class_factory_builds_independent_consoles() {
-        let class = uart_class().expect("UART class");
-        let ComponentFactory::Unit(factory) = &class.factory else {
-            panic!("UART class is not a unit factory");
-        };
-        let domain = DomainPath::root();
-        let config = serde_json::json!({ "reg_shift": 0 });
-        let build = |id: &str| -> (Box<dyn Unit>, Arc<dyn ConsoleIo>) {
-            let unit_id = UnitId::new(id);
-            let ctx = ComponentBuildCtx {
-                id: &unit_id,
-                domain: &domain,
-                kind: "rhetsim-io-uart",
-                config: &config,
-                backend: Default::default(),
-                timing: Default::default(),
-                fidelity: FidelityLevel::Functional,
-                manifest_dir: std::path::Path::new("."),
-                boot: None,
-                mem_bus: None,
-                world: Default::default(),
-                function_reset: None,
-                clock: None,
-                timeline: None,
-                trace_sink: None,
-                services: Default::default(),
-            };
-            let unit = factory(&ctx).expect("UART unit");
-            let console = unit.console_io().expect("UART console");
-            (unit, console)
-        };
-
-        let (first_unit, first) = build("uart0");
-        let (second_unit, second) = build("uart1");
-        first_unit
-            .as_mem_target()
-            .expect("addressable")
-            .write(0, MemAccessSize::U8, b'A' as u64)
-            .unwrap();
-        second_unit
-            .as_mem_target()
-            .expect("addressable")
-            .write(0, MemAccessSize::U8, b'B' as u64)
-            .unwrap();
-        assert_eq!(first.take_output(), b"A");
-        assert_eq!(second.take_output(), b"B");
-
-        first.push_input(b"x");
-        assert!(first.has_input());
-        assert!(!second.has_input());
-    }
-}

@@ -147,11 +147,11 @@ impl DpuMemory {
         }
     }
 
-    pub(crate) fn read_bulk(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    pub fn read_bulk(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
         self.read_bytes(offset, out)
     }
 
-    pub(crate) fn write_bulk(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write_bulk(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
         self.write_bytes(offset, data)
     }
 }
