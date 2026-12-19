@@ -8,7 +8,6 @@ use crate::provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_cpu_profile::{CpuArch, RiscvCpuType};
 use rhetsim_manifest::layers::load_layered_from_strs;
 use rhetsim_manifest::manifest::{
     BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
@@ -234,6 +233,20 @@ pub fn canonical_name(machine: &str) -> Result<&'static str, String> {
     Ok(provider_for(machine)?.name)
 }
 
+/// CPU kind used by the built-in RISC-V quick machine presets.
+const RISCV_CPU_KIND: &str = "rhetsim-cpu-riscv";
+
+/// Public RISC-V profile names known to the quick presets. Component class
+/// validation remains the authority for profile semantics and features.
+const RISCV_PROFILE_NAMES: &[&str] = &[
+    "rhetsim-rv64imac",
+    "rhetsim-rv64-advanced",
+    "sifive-u74",
+    "thead-c908",
+    "thead-c908-full",
+    "thead-c908-v",
+];
+
 fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
     let alias = match requested {
         "rv64imac" | "imac" => "rhetsim-rv64imac",
@@ -245,11 +258,14 @@ fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
         "k230" => "thead-c908-full",
         other => other,
     };
-    let cpu = RiscvCpuType::parse(alias)
-        .map_err(|error| format!("unknown CPU profile '{requested}': {error}"))?;
-    cpu.ensure_implemented()
-        .map_err(|error| format!("CPU profile '{requested}': {error}"))?;
-    Ok(cpu.name().to_string())
+    if RISCV_PROFILE_NAMES.contains(&alias) {
+        Ok(alias.to_string())
+    } else {
+        Err(format!(
+            "unknown CPU profile '{requested}': unknown RISC-V CPU type '{alias}' (known: {})",
+            RISCV_PROFILE_NAMES.join(", ")
+        ))
+    }
 }
 
 /// Resolve the CPU profile for a machine, applying the machine default.
@@ -314,7 +330,7 @@ fn apply_riscv_overrides(
         .units
         .iter()
         .enumerate()
-        .filter(|(_, unit)| CpuArch::from_unit_kind(&unit.kind).is_some())
+        .filter(|(_, unit)| unit.kind == RISCV_CPU_KIND)
         .map(|(index, _)| index)
         .collect();
     if cpu_indices.is_empty() {
@@ -345,7 +361,7 @@ fn apply_riscv_overrides(
         let mut used_ids: BTreeSet<String> = manifest
             .units
             .iter()
-            .filter(|unit| CpuArch::from_unit_kind(&unit.kind).is_none())
+            .filter(|unit| unit.kind != RISCV_CPU_KIND)
             .map(|unit| unit.id.clone())
             .collect();
         while new_cpus.len() < target_count {
@@ -398,7 +414,7 @@ fn apply_riscv_overrides(
             }
         }
         for unit in manifest.units.iter_mut() {
-            if CpuArch::from_unit_kind(&unit.kind).is_some() {
+            if unit.kind == RISCV_CPU_KIND {
                 continue;
             }
             if let Some(config) = unit.config.as_object_mut() {

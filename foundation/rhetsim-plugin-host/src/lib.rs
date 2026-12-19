@@ -17,12 +17,13 @@ use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ComponentSource,
+    ProfileDescriptor,
 };
 use rhetsim_kit::Clock;
 use rhetsim_plugin_abi::*;
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CString};
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -321,19 +322,36 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
             ),
         ));
     }
-    // SAFETY: `plugin.classes` points to `class_count` readable RhClassV1
+    // SAFETY: `plugin.classes` points to `class_count` readable class
     // entries owned by the plugin for the host-process lifetime; the count
-    // is clamped below against the ABI limit.
-    let class_slice = unsafe { std::slice::from_raw_parts(plugin.classes, class_count) };
+    // was clamped above against the ABI limit. Entries are read through the
+    // plugin-declared structure stride so plugins built against older,
+    // smaller v1 descriptors (before the appended `profiles` field) remain
+    // readable without touching memory past their declared struct_size.
+    let classes_ptr = plugin.classes as *const u8;
+    let stride = unsafe { std::ptr::read_unaligned(plugin.classes as *const u32) } as usize;
+    validate_headers(path, &display, stride, RH_CLASS_DESC_V1_BASE_SIZE)?;
     let mut classes = Vec::with_capacity(class_count);
     let mut seen = BTreeSet::new();
-    for desc in class_slice {
-        validate_headers(
-            path,
-            &display,
-            desc.struct_size as usize,
-            size_of::<RhClassDescV1>(),
-        )?;
+    for index in 0..class_count {
+        let offset = index
+            .checked_mul(stride)
+            .ok_or_else(|| invalid(&display, "plugin class table offset overflow"))?;
+        // SAFETY: within the plugin-owned class table; `stride` was accepted
+        // for the first entry and each entry is validated to match it.
+        let entry_ptr = unsafe { classes_ptr.add(offset) };
+        let desc_size = unsafe { std::ptr::read_unaligned(entry_ptr as *const u32) } as usize;
+        if desc_size != stride {
+            return Err(invalid(
+                &display,
+                format!(
+                    "class {index} structure size {desc_size} differs from table stride {stride}"
+                ),
+            ));
+        }
+        // SAFETY: `entry_ptr` points to `desc_size` readable bytes owned by
+        // the plugin for the host-process lifetime.
+        let desc = unsafe { read_class_desc(entry_ptr, desc_size) };
         if !abi_compatible(desc.abi_major, desc.abi_minor) {
             return Err(PluginError::Version {
                 path: display.clone(),
@@ -343,7 +361,7 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
                 ),
             });
         }
-        let class = convert_class(&library, &display, desc)?;
+        let class = convert_class(&library, &display, &desc)?;
         if !seen.insert(class.kind.clone()) {
             return Err(invalid(
                 &display,
@@ -623,6 +641,48 @@ fn irq_descs(ports: &[String]) -> Vec<IrqSourceDesc> {
         .collect()
 }
 
+/// Read one class descriptor from plugin memory, honoring its declared
+/// `struct_size` so appended fields are optional for older plugins.
+///
+/// # Safety
+///
+/// `entry` must point to `struct_size` readable bytes owned by the plugin for
+/// the host-process lifetime, and `struct_size` must be at least
+/// [`RH_CLASS_DESC_V1_BASE_SIZE`].
+unsafe fn read_class_desc(entry: *const u8, struct_size: usize) -> RhClassDescV1 {
+    unsafe fn field<T>(entry: *const u8, offset: usize) -> T {
+        // SAFETY: caller guarantees the field lies within the readable prefix.
+        unsafe { entry.add(offset).cast::<T>().read_unaligned() }
+    }
+    let profiles = if struct_size >= RH_CLASS_DESC_V1_PROFILES_END {
+        // SAFETY: the optional trailing profiles field is within struct_size.
+        unsafe { field::<RhStr>(entry, offset_of!(RhClassDescV1, profiles)) }
+    } else {
+        RhStr::empty()
+    };
+    // SAFETY: all prefix offsets are below RH_CLASS_DESC_V1_BASE_SIZE, which
+    // the caller guarantees is readable.
+    unsafe {
+        RhClassDescV1 {
+            struct_size: field(entry, offset_of!(RhClassDescV1, struct_size)),
+            abi_major: field(entry, offset_of!(RhClassDescV1, abi_major)),
+            abi_minor: field(entry, offset_of!(RhClassDescV1, abi_minor)),
+            kind: field(entry, offset_of!(RhClassDescV1, kind)),
+            version: field(entry, offset_of!(RhClassDescV1, version)),
+            category: field(entry, offset_of!(RhClassDescV1, category)),
+            roles: field(entry, offset_of!(RhClassDescV1, roles)),
+            caps: field(entry, offset_of!(RhClassDescV1, caps)),
+            fidelities: field(entry, offset_of!(RhClassDescV1, fidelities)),
+            singleton: field(entry, offset_of!(RhClassDescV1, singleton)),
+            concurrency: field(entry, offset_of!(RhClassDescV1, concurrency)),
+            config_schema: field(entry, offset_of!(RhClassDescV1, config_schema)),
+            irq_ports: field(entry, offset_of!(RhClassDescV1, irq_ports)),
+            ops: field(entry, offset_of!(RhClassDescV1, ops)),
+            profiles,
+        }
+    }
+}
+
 fn convert_class(
     library: &Arc<PluginLibrary>,
     display: &str,
@@ -690,6 +750,7 @@ fn convert_class(
         ));
     }
     let irq_ports = parse_irq_ports(caps, desc.irq_ports, display)?;
+    let profiles = parse_profiles(desc.profiles, display)?;
     let schema = if desc.config_schema.is_empty() {
         None
     } else {
@@ -712,6 +773,7 @@ fn convert_class(
         .fidelities(&fidelities)
         .singleton(desc.singleton == 1)
         .source(ComponentSource::External)
+        .profiles(&profiles)
         .config_validator(move |value| {
             validate_external_config(validate_op, &library_for_validator, value, leaked_kind)
         })
@@ -734,6 +796,33 @@ fn convert_class(
             path: display.to_string(),
             message: format!("class '{kind}': {error}"),
         })
+}
+
+fn parse_profiles(raw: RhStr, display: &str) -> PluginResult<Vec<ProfileDescriptor>> {
+    validate_str_view(raw, "class profiles", display)?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: `raw` was validated above to be a readable plugin-owned view;
+    // `to_str` copies immediately.
+    let text = unsafe { raw.to_str() }
+        .map_err(|error| invalid(display, format!("profiles is not UTF-8: {error}")))?
+        .to_string();
+    let profiles: Vec<ProfileDescriptor> = serde_json::from_str(&text)
+        .map_err(|error| invalid(display, format!("profiles is not valid JSON: {error}")))?;
+    let mut names = BTreeSet::new();
+    for profile in &profiles {
+        if profile.name.is_empty() {
+            return Err(invalid(display, "profile name must not be empty"));
+        }
+        if !names.insert(profile.name.as_str()) {
+            return Err(invalid(
+                display,
+                format!("duplicate profile name '{}'", profile.name),
+            ));
+        }
+    }
+    Ok(profiles)
 }
 
 fn validate_external_config(

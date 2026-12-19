@@ -25,10 +25,13 @@
 - 四个 ISA family：`riscv`、`arm`、`aarch64`、`x86`。
 - 当前 CPU class：`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`、
   `rhetsim-cpu-x86`；`rhetsim-cpu-aarch64` 为预留的独立 class
-  （AArch64 profile 查询在 `rhetsim-cpu-profile` 中已预留）。
-- ISA 前端随 CPU 组件（RISC-V/ARM 的 decode/fp/jit）；generic profile
-  在 `foundation/rhetsim-cpu-profile`；`rhetsim-tcg` 放公共 IR/优化/codegen
-  与 host backend（x86_64/aarch64）。
+  （AArch64 profile 预留模块在 `components/cpu/rhetsim-cpu-arm/src/profile.rs`）。
+- ISA 前端与 CPU profile 表都随 CPU 组件（RISC-V 的 decode/fp/jit 与
+  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`；ARM 的
+  `components/cpu/rhetsim-cpu-arm/src/profile.rs`）；`rhetsim-tcg` 放公共
+  IR/优化/codegen 与 host backend（x86_64/aarch64）。平台通过
+  `rhetsim-kit` 的 `ProfileDescriptor` 展示 class 注册的 profile 元数据，
+  不持有 per-arch profile 表或 `CpuArch` 映射。
 
 ### 2.2 container 与 hart
 
@@ -88,7 +91,7 @@ kind = "rhetsim-cpu-riscv"
 [units.config]
 harts = 4
 # hart_base = 0              # 可选；默认 HartTable 自动
-# cpu_type = "thead-c908"    # 可选；缺省继承 SoC 的 cpu_profile
+# cpu_type = "thead-c908"    # 可选；缺省为组件默认 profile
 ```
 
 ARM / aarch64：
@@ -123,16 +126,20 @@ harts = 1
 ### 3.4 继承与解析
 
 - `harts` **必填**；`hart_base` 可选。
-- RISC-V `cpu_type` 可写在 unit 上覆盖，也可从 SoC/machine 层的
-  `cpu_profile` 继承；两边都没有就报错。
-- SoC 的 `isa` 是 guest baseline，不是 per-CPU 自由字符串。
+- RISC-V `cpu_type` 由 unit 显式声明（`isa` 作为兼容别名）；缺省使用
+  RISC-V 组件的默认 profile。
+- SoC/board 层的 `cpu_profile` 与 `isa` 仅作为兼容元数据保留：两层声明
+  必须一致，但合并时不再注入到 CPU unit config，也不由平台解释 CPU
+  profile 名称。
+- profile 校验由 CPU 组件的 typed config / `validate_config` 完成；平台
+  validator 只调用 class 的 config validator。
 - 解析后的值写进 expanded manifest，不变成隐藏状态。
 
 ### 3.5 校验规则
 
 - `harts >= 1`；`hart_base + harts` 不溢出，显式区间不重叠。
-- `cpu_type` / `cpu` 解析成功且 implemented；SoC `isa` baseline 与
-  profile 兼容。
+- `cpu_type` / `cpu` 由对应 CPU 组件的 config validator 解析成功且
+  implemented；平台不维护 profile 白名单或 ISA baseline 校验。
 - 一个 container 只属于一个 SoC socket/cluster。
 - 每个 container 展开出 `harts` 个 per-hart child，UnitId 唯一。
 - CLINT/PLIC/DTB 计数与 HartTable 一致。
@@ -157,8 +164,8 @@ harts = 1
 - MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
   per-hart 锁；deterministic scope 按 quantum 顺序执行。
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
-  语义由 `ExecutionBackend`、`MttcgHart`、`CpuProfileDesc` 与 CPU 组件内部
-  实现承载。
+  语义由 `ExecutionBackend`、`MttcgHart`、CPU 组件内的 `CpuProfile` 与
+  组件内部实现承载。
 - `ExecutionBackend` 统一 pause 契约：deterministic CPU（RISC-V/ARM）实现
   `supports_pause()=true` 与 no-op `pause()`/`resume()`；KVM backend 实现
   真实暂停。执行是否继续由 Platform 拥有的 `ExecutionScope` 状态统一决定，
@@ -267,7 +274,7 @@ harts = 1
 
 | 轴 | 模块 | 稳定接口 |
 |---|---|---|
-| CPU type | `rhetsim-cpu-profile` profile + CPU 组件内的扩展实现 | `CpuProfileDesc`、`Unit` |
+| CPU type | CPU 组件内的 profile 表（`components/cpu/*/src/profile.rs`）+ 扩展实现 | `CpuProfile`、`ProfileDescriptor`、`Unit` |
 | guest ISA | 新 CPU 组件（decode → Cranelift IR）+ profile 模块 + 该 ISA 的 boot/DTB 模块 | `TcgFrontend`、`ExecutionBackend`、`MttcgHart` |
 | 宿主 ISA | `rhetsim-tcg` 的 `TcgHostBackend` 实现 | `TcgHostBackend`、Cranelift IR |
 
@@ -280,9 +287,11 @@ harts = 1
   `native_backend()` 按 target 选择宿主后端；`CraneliftJitBackend` 参数化
   target triple/call conv；CPU 组件只依赖 trait，不直接 import
   `host_backends::x86_64`。
-- **profile 泛化（CPU-MOD-P）**：引入 `CpuProfileDesc` 与 per-arch 模块
-  （`riscv` 先行为主，`arm`/`aarch64` 预留）；manifest/validator/DTB 走通用
-  profile 接口，RISC-V 行为不变。
+- **profile 契约（CPU-MOD-P）**：profile 表归 CPU 组件所有（RISC-V 在
+  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`，ARM/AArch64 预留模块在
+  `components/cpu/rhetsim-cpu-arm/src/profile.rs`）；class 通过
+  `ProfileDescriptor` 暴露 name/aliases/summary 元数据，供 CLI/插件发现；
+  manifest/validator/DTB/boot 不依赖 profile crate 或 `CpuArch` 映射。
 - **CPU CK 化（CPU-MOD-C）**：RISC-V/ARM 通过 `ComponentClass`（或等价 CPU
   factory registry）进入 catalog；entry/boot 与 DPU 组件不直接
   `RiscvCpu::new`/`ArmCpu::new`。组件同时实现 `Unit::into_mttcg_hart` 与
@@ -315,7 +324,7 @@ harts = 1
 | CPU-BOOT-B | `hold_secondaries`/`boot_hart` 可选，不默认 |
 | CPU-CFG-BOUNDARY | CPU config 只放 CPU 自身属性 |
 | CPU-CFG-SHAPE | common + per-class typed config |
-| CPU-CFG-RISCV | `cpu_type` profile；SoC `isa` 是 baseline |
+| CPU-CFG-RISCV | `cpu_type` 选组件 profile；层 `cpu_profile`/`isa` 仅兼容元数据 |
 | CPU-CFG-MMU | MMU/PMP/cache 由 profile/class 默认，config 不暴露 |
 | CPU-CFG-TIME | `timebase_frequency` 归 timer component |
 | CPU-CFG-INHERIT | `harts` 必填；`cpu_type` 可从 SoC 继承 |
@@ -341,7 +350,7 @@ harts = 1
 | CPU-OWN-O1 | backend 借 `harts_mut()`；MTTCG disjoint `&mut Hart` |
 | CPU-DEBUG-D1 | v1 trace + 基础 per-hart debug；GDB/watchpoint/plugin 以后 |
 | CPU-MOD-H | 宿主后端接缝：call_conv/native_backend、aarch64 backend、CPU 只依赖 trait |
-| CPU-MOD-P | CPU profile 泛化：CpuProfileDesc + per-arch 模块 |
+| CPU-MOD-P | CPU profile 契约：组件自持 profile 表 + `ProfileDescriptor` 发现元数据 |
 | CPU-MOD-C | CPU CK 化：RISC-V/ARM 进 catalog，entry/boot 不直接构造 |
 | CPU-MOD-B | boot/DTB 按 arch 分派，新增 ISA 不改 RISC-V 路径 |
 | CPU-MOD-T | 接缝契约测试与门禁 |

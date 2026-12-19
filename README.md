@@ -372,7 +372,7 @@ rhetsim/
 │   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
 │   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
-│   ├── rhetsim-cpu-profile/ # generic CPU profiles
+│   ├── rhetsim-acpi/        # generic ACPI table container
 │   ├── rhetsim-plugin-abi/  # plugin C ABI v1 headers/types
 │   ├── rhetsim-plugin-host/ # dlopen plugin loader and host adapter
 │   └── rhetsim-plugin/      # Rust plugin author SDK

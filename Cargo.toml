@@ -15,7 +15,6 @@ members = [
     "foundation/rhetsim-riscv-isa",
     "foundation/rhetsim-pci",
     "foundation/rhetsim-virtio-api",
-    "foundation/rhetsim-cpu-profile",
     "simulator/rhetsim-manifest",
     "simulator/rhetsim-realizer",
     "simulator/rhetsim-dtb",
@@ -86,7 +85,6 @@ rhetsim-arm-intc-api = { path = "foundation/rhetsim-arm-intc-api" }
 rhetsim-riscv-isa = { path = "foundation/rhetsim-riscv-isa" }
 rhetsim-pci      = { path = "foundation/rhetsim-pci" }
 rhetsim-virtio-api = { path = "foundation/rhetsim-virtio-api" }
-rhetsim-cpu-profile = { path = "foundation/rhetsim-cpu-profile" }
 rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
 rhetsim-realizer = { path = "simulator/rhetsim-realizer" }
 rhetsim-control  = { path = "simulator/rhetsim-control" }

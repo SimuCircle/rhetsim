@@ -654,7 +654,6 @@ dependencies = [
  "rhetsim-builtin",
  "rhetsim-control",
  "rhetsim-core",
- "rhetsim-cpu-profile",
  "rhetsim-dtb",
  "rhetsim-fdt",
  "rhetsim-hotplug",
@@ -688,7 +687,6 @@ name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
- "rhetsim-cpu-profile",
  "rhetsim-hotplug",
  "rhetsim-ip",
  "rhetsim-kit",
@@ -737,10 +735,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-cpu-profile"
-version = "0.1.0"
-
-[[package]]
 name = "rhetsim-cpu-riscv"
 version = "0.1.0"
 dependencies = [
@@ -748,7 +742,6 @@ dependencies = [
  "cranelift-frontend",
  "goblin",
  "object",
- "rhetsim-cpu-profile",
  "rhetsim-kit",
  "rhetsim-mem-dram",
  "rhetsim-riscv-isa",
@@ -963,7 +956,6 @@ dependencies = [
  "rhetsim-accel-npu",
  "rhetsim-core",
  "rhetsim-cpu-mock",
- "rhetsim-cpu-profile",
  "rhetsim-fdt",
  "rhetsim-intc-plic",
  "rhetsim-io-uart",
@@ -1197,7 +1189,6 @@ dependencies = [
  "rhetsim-core",
  "rhetsim-cpu-arm",
  "rhetsim-cpu-mock",
- "rhetsim-cpu-profile",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
  "rhetsim-dbg",

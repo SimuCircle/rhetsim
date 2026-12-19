@@ -734,3 +734,201 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn plugin_profiles_metadata_is_loaded_from_json() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-profiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let class = minimal_class(r#"{ "profiled-plugin", 15 }"#, "&OPS").replace(
+        ".ops = &OPS,",
+        r#".ops = &OPS,
+    .profiles = { "[{\"name\":\"demo-v1\",\"aliases\":[\"demo\"],\"summary\":\"Demo profile\"},{\"name\":\"demo-v2\"}]", sizeof("[{\"name\":\"demo-v1\",\"aliases\":[\"demo\"],\"summary\":\"Demo profile\"},{\"name\":\"demo-v2\"}]") - 1 },"#,
+    );
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &class,
+        r#"
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "profiled-plugin", sizeof("profiled-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+"#,
+    );
+    let lib = compile_c(&src, &include, &dir, "profiled_plugin");
+    let loaded = load_plugin(&lib).expect("load profiled plugin");
+    let class = loaded.class("profiled-plugin").expect("class");
+    assert_eq!(class.profiles.len(), 2);
+    assert_eq!(class.profiles[0].name, "demo-v1");
+    assert_eq!(class.profiles[0].aliases, vec!["demo".to_string()]);
+    assert_eq!(class.profiles[0].summary, "Demo profile");
+    assert_eq!(class.profiles[1].name, "demo-v2");
+    assert!(class.profiles[1].aliases.is_empty());
+    assert!(class.profiles[1].summary.is_empty());
+
+    let bad = minimal_class(r#"{ "bad-profiles", 12 }"#, "&OPS").replace(
+        ".ops = &OPS,",
+        r#".ops = &OPS,
+    .profiles = { "not-json", sizeof("not-json") - 1 },"#,
+    );
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &bad,
+        r#"
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "bad-profiles", sizeof("bad-profiles") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+"#,
+    );
+    let lib = compile_c(&src, &include, &dir, "bad_profiles_plugin");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("invalid profiles JSON"),
+        PluginError::Invalid { .. }
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_smaller_class_descriptor_layout_remains_loadable() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+typedef struct LegacyClassDescV1 {
+    uint32_t struct_size;
+    uint32_t abi_major;
+    uint32_t abi_minor;
+    RhStr kind;
+    RhStr version;
+    uint32_t category;
+    uint32_t roles;
+    uint32_t caps;
+    uint32_t fidelities;
+    uint32_t singleton;
+    uint32_t concurrency;
+    RhStr config_schema;
+    RhStr irq_ports;
+    const RhUnitOpsV1 *ops;
+} LegacyClassDescV1;
+_Static_assert(sizeof(LegacyClassDescV1) == sizeof(RhClassDescV1) - sizeof(RhStr),
+    "legacy layout must be the v1 base layout");
+static int unit_a;
+static int unit_b;
+static void *create_a(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id; (void)config; (void)host; (void)err; return &unit_a;
+}
+static void *create_b(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id; (void)config; (void)host; (void)err; return &unit_b;
+}
+static void destroy_unit(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS_A = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = create_a,
+    .destroy = destroy_unit,
+};
+static const RhUnitOpsV1 OPS_B = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = create_b,
+    .destroy = destroy_unit,
+};
+static const LegacyClassDescV1 CLASSES[2] = {
+    {
+        .struct_size = (uint32_t)sizeof(LegacyClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "legacy-a", 8 },
+        .version = { "0.1.0", 5 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_A,
+    },
+    {
+        .struct_size = (uint32_t)sizeof(LegacyClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "legacy-b", 8 },
+        .version = { "0.1.0", 5 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_B,
+    },
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "legacy-plugin", 13 },
+    .version = { "0.1.0", 5 },
+    .class_count = 2,
+    .classes = (const RhClassDescV1 *)CLASSES,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host; (void)err; return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "legacy_plugin");
+    let loaded = load_plugin(&lib).expect("load legacy plugin");
+    assert_eq!(loaded.classes.len(), 2);
+    let first = loaded.class("legacy-a").expect("legacy-a class");
+    assert!(first.profiles.is_empty());
+    assert_eq!(first.source, ComponentSource::External);
+    let second = loaded.class("legacy-b").expect("legacy-b class");
+    assert!(second.profiles.is_empty());
+
+    let truncated = r#"
+#include "rhetsim_plugin.h"
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = 0,
+    .destroy = 0,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = 8,
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "truncated-class", 15 },
+    .version = { "0.1.0", 5 },
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "truncated-class-plugin", 22 },
+    .version = { "0.1.0", 5 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host; (void)err; return &PLUGIN;
+}
+"#;
+    let lib = compile_c(truncated, &include, &dir, "truncated_class_plugin");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("truncated class descriptor"),
+        PluginError::Invalid { .. }
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}

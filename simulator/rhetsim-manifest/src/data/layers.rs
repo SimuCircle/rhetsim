@@ -19,7 +19,6 @@ use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
 use rhetsim_core::error::{OmniError, OmniResult};
 pub use rhetsim_core::slot::SlotSpec;
-use rhetsim_cpu_profile::CpuArch;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -120,8 +119,8 @@ pub fn load_layered_from_strs(
     let soc: LayerDef = toml::from_str(soc_toml)
         .map_err(|e| OmniError::InvalidConfig(format!("SoC layer: {e}")))?;
     let isa = merged_declaration("isa", &soc.isa, &board.isa)?;
-    let cpu_profile = merged_declaration("cpu_profile", &soc.cpu_profile, &board.cpu_profile)?;
-    let mut manifest = merge(&machine, &soc, &board, cpu_profile.as_deref())?;
+    let _cpu_profile = merged_declaration("cpu_profile", &soc.cpu_profile, &board.cpu_profile)?;
+    let mut manifest = merge(&machine, &soc, &board)?;
     manifest.profile = match (&machine.profile, profile_toml) {
         (Some(name), Some(text)) => {
             let profile: ProfileDesc = toml::from_str(text)
@@ -179,7 +178,7 @@ pub fn load_layered(path: &Path) -> OmniResult<ResolvedLayers> {
 
     let isa = merged_declaration("isa", &soc.isa, &board.isa)?;
     let cpu_profile = merged_declaration("cpu_profile", &soc.cpu_profile, &board.cpu_profile)?;
-    let mut manifest = merge(&machine, &soc, &board, cpu_profile.as_deref())?;
+    let mut manifest = merge(&machine, &soc, &board)?;
     manifest.profile = load_profile(&machine, &base_dir)?;
 
     Ok(ResolvedLayers {
@@ -226,33 +225,24 @@ fn merged_declaration(
     }
 }
 
-fn merge(
-    machine: &MachineDef,
-    soc: &LayerDef,
-    board: &LayerDef,
-    cpu_profile: Option<&str>,
-) -> OmniResult<Manifest> {
+fn merge(machine: &MachineDef, soc: &LayerDef, board: &LayerDef) -> OmniResult<Manifest> {
     let mut buses = soc.buses.clone();
     for bus in &board.buses {
         merge_bus(&mut buses, bus)?;
     }
 
-    let mut templates: Vec<UnitDesc> = soc
+    let templates: Vec<UnitDesc> = soc
         .templates
         .iter()
         .chain(board.templates.iter())
         .cloned()
         .collect();
-    let mut units: Vec<UnitDesc> = soc
+    let units: Vec<UnitDesc> = soc
         .units
         .iter()
         .chain(board.units.iter())
         .cloned()
         .collect();
-    if let Some(profile) = cpu_profile {
-        materialize_cpu_profile(&mut templates, profile);
-        materialize_cpu_profile(&mut units, profile);
-    }
 
     let slots: Vec<SlotSpec> = machine
         .slots
@@ -303,48 +293,6 @@ fn load_profile(machine: &MachineDef, base_dir: &Path) -> OmniResult<Option<Prof
         )));
     }
     Ok(Some(profile))
-}
-
-/// Give every CPU unit without an explicit profile the layer default.
-///
-/// The flat manifest cannot carry `cpu_profile`, and the boot path reads
-/// `cpu_type` from each unit's config, so the default must be materialized
-/// here or a CPU relying on it would silently fall back to `rv64imac`.
-fn materialize_cpu_profile(units: &mut [UnitDesc], profile: &str) {
-    for unit in units {
-        let Some(arch) = CpuArch::from_unit_kind(&unit.kind) else {
-            continue;
-        };
-        if !arch.has_profiles() {
-            continue;
-        }
-        let Some(key) = arch.profile_key() else {
-            continue;
-        };
-        if unit
-            .config
-            .get(key)
-            .and_then(|value| value.as_str())
-            .is_some()
-            || unit
-                .config
-                .get("isa")
-                .and_then(|value| value.as_str())
-                .is_some()
-        {
-            continue;
-        }
-        if unit.config.is_null() {
-            unit.config = serde_json::json!({ key: profile });
-            continue;
-        }
-        if let Some(config) = unit.config.as_object_mut() {
-            config.insert(
-                key.to_string(),
-                serde_json::Value::String(profile.to_string()),
-            );
-        }
-    }
 }
 
 fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> OmniResult<()> {

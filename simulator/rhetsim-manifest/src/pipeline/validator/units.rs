@@ -370,39 +370,4 @@ impl Validator {
             }
         }
     }
-
-    pub(super) fn check_layer_consistency(
-        &self,
-        resolved: &ResolvedLayers,
-        report: &mut ValidationReport,
-    ) {
-        let cpu_units: Vec<&UnitDesc> = resolved
-            .manifest
-            .units
-            .iter()
-            .filter(|unit| CpuArch::from_unit_kind(&unit.kind).is_some_and(CpuArch::has_profiles))
-            .collect();
-        for unit in &cpu_units {
-            let arch = CpuArch::from_unit_kind(&unit.kind).expect("CPU unit has an architecture");
-            match effective_profile(arch, unit, resolved.cpu_profile.as_deref()) {
-                Some(name) => match lookup_cpu_profile(arch, name) {
-                    Ok(profile) => {
-                        if let Err(error) = profile.ensure_implemented() {
-                            report.errors.push(format!("unit '{}': {error}", unit.id));
-                        }
-                    }
-                    Err(error) => {
-                        report.errors.push(format!("unit '{}': {error}", unit.id));
-                    }
-                },
-                None => {
-                    let key = arch.profile_key().unwrap_or("cpu_type");
-                    report.warnings.push(format!(
-                        "unit '{}' does not declare {key}; cannot verify a CPU profile",
-                        unit.id
-                    ));
-                }
-            }
-        }
-    }
 }

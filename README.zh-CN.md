@@ -354,7 +354,7 @@ rhetsim/
 │   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
 │   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
-│   ├── rhetsim-cpu-profile/ # 通用 CPU profile
+│   ├── rhetsim-acpi/        # 通用 ACPI 表容器
 │   ├── rhetsim-plugin-abi/  # 插件 C ABI v1 头文件/类型
 │   ├── rhetsim-plugin-host/ # dlopen 插件 loader 与 host 适配
 │   └── rhetsim-plugin/      # Rust 插件作者 SDK

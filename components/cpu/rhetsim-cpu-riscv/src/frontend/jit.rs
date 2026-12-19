@@ -10,7 +10,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::decode::{decode, decode_compressed, Instruction};
 use super::fp;
-use super::profile::RiscvCpuType;
+use crate::profile::RiscvCpuType;
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};

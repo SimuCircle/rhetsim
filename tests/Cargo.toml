@@ -56,7 +56,6 @@ serde_json = { workspace = true }
 toml = "0.8"
 tracing = { workspace = true }
 object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }
-rhetsim-cpu-profile = { path = "../foundation/rhetsim-cpu-profile" }
 rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
 rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
 rhetsim-dtb = { path = "../simulator/rhetsim-dtb" }
@@ -461,14 +460,6 @@ name = "unit-rhetsim-fdt-tests"
 path = "unit/rhetsim-fdt/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-cpu-profile-tests"
-path = "unit/rhetsim-cpu-profile/tests.rs"
-
-[[test]]
-name = "unit-rhetsim-cpu-profile-riscv-tests"
-path = "unit/rhetsim-cpu-profile/riscv/tests.rs"
-
-[[test]]
 name = "unit-rhetsim-core-checker-tests"
 path = "unit/rhetsim-core/checker/tests.rs"
 
@@ -853,6 +844,10 @@ name = "unit-rhetsim-cpu-arm-config-tests"
 path = "unit/rhetsim-cpu-arm/config/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cpu-arm-profile-tests"
+path = "unit/rhetsim-cpu-arm/profile/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cpu-arm-cpu-tests"
 path = "unit/rhetsim-cpu-arm/cpu/tests.rs"
 
@@ -887,6 +882,10 @@ path = "unit/rhetsim-cpu-riscv/rvv_census/tests.rs"
 [[test]]
 name = "unit-rhetsim-cpu-riscv-frontend-fp-tests"
 path = "unit/rhetsim-cpu-riscv/frontend/fp/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-profile-tests"
+path = "unit/rhetsim-cpu-riscv/profile/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-cpu-x86-acpi-tests"

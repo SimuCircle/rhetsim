@@ -257,7 +257,7 @@ pub fn validate_external_dtb(
     config: &QuickConfig,
 ) -> Result<(), String> {
     let cpus = count_cpu_nodes(fdt);
-    let expected_cpus = manifest_cpu_count(manifest);
+    let expected_cpus = manifest_cpu_count(manifest)?;
     if cpus != expected_cpus {
         return Err(format!(
             "external DTB describes {cpus} CPUs but the machine has {expected_cpus}"
@@ -297,12 +297,23 @@ pub fn validate_external_dtb(
     Ok(())
 }
 
-fn manifest_cpu_count(manifest: &Manifest) -> usize {
-    manifest
+fn manifest_cpu_count(manifest: &Manifest) -> Result<usize, String> {
+    let catalog = crate::catalog().map_err(|error| format!("catalog: {error}"))?;
+    Ok(manifest
         .units
         .iter()
-        .filter(|unit| rhetsim_cpu_profile::CpuArch::from_unit_kind(&unit.kind).is_some())
-        .count()
+        .filter(|unit| {
+            rhetsim_kit::behavior::class_has_role(
+                Some(&catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::Executable,
+            ) && rhetsim_kit::behavior::class_has_role(
+                Some(&catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::BootProtocol,
+            )
+        })
+        .count())
 }
 
 fn manifest_dram_size(manifest: &Manifest) -> Result<u64, String> {

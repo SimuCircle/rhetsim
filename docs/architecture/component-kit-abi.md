@@ -41,6 +41,10 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
 - descriptor 用 versioned C struct（`RhPluginV1`/`RhClassDescV1`）+
   `RhStr` `(ptr, len)` 字符串传递 kind、version、category、roles、caps、
   fidelities、singleton、concurrency、config schema、IRQ ports 与 unit ops；
+  `RhClassDescV1` 末尾可选追加 `profiles`（JSON 数组，元素为
+  `{name, aliases, summary}`）；旧插件用较小的 `struct_size` 表示无
+  profiles，host 按插件声明的 `struct_size` 步进 class 表并忽略不存在的
+  尾部字段；
 - config 用 **JSON bytes + schema**，不把每个组件的 typed config 映射成
   C struct；
 - unit 用 opaque handle + `RhUnitOpsV1` vtable；
@@ -180,8 +184,10 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   - thread safety（并发 MMIO）；
   - schema 校验；
   - malformed descriptor 安全拒绝（struct_size 截断、null `classes`/`ops`/
-    create/destroy、非法 UTF-8、重复 class、超大 class_count）与 host 回调
-    null/越界参数。
+    create/destroy、非法 UTF-8、重复 class、超大 class_count、非法 profiles
+    JSON）与 host 回调 null/越界参数；
+  - append-only 兼容：旧版较小 `RhClassDescV1`（无 `profiles` 字段）按
+    `struct_size` 步进仍可加载。
 - **static/dynamic parity**：同一组件源码分别构建 static 和 cdylib，
   跑同一套 conformance，行为和 metrics 必须一致；
 - 提供 C 和 Rust 插件模板；

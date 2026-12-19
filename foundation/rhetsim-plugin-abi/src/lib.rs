@@ -458,7 +458,22 @@ pub struct RhClassDescV1 {
     pub irq_ports: RhStr,
     /// Operation vtable.
     pub ops: *const RhUnitOpsV1,
+    /// Optional JSON array of profile descriptors
+    /// (`[{"name": ..., "aliases": [...], "summary": ...}]`).
+    ///
+    /// Append-only extension: plugins compiled against the original v1 layout
+    /// report a smaller `struct_size` and are treated as having no profiles.
+    pub profiles: RhStr,
 }
+
+/// Minimum `RhClassDescV1::struct_size` accepted by the host (the original v1
+/// layout without the appended `profiles` field).
+pub const RH_CLASS_DESC_V1_BASE_SIZE: usize = std::mem::offset_of!(RhClassDescV1, profiles);
+
+/// End offset of the optional `profiles` field in `RhClassDescV1`; plugins with
+/// `struct_size` at least this large provide a readable `profiles` view.
+pub const RH_CLASS_DESC_V1_PROFILES_END: usize =
+    std::mem::offset_of!(RhClassDescV1, profiles) + std::mem::size_of::<RhStr>();
 
 /// Plugin-wide metadata and class table returned by the entry function.
 #[repr(C)]

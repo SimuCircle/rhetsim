@@ -124,17 +124,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-cpu-profile"
-version = "0.1.0"
-
-[[package]]
 name = "rhetsim-dtb"
 version = "0.1.0"
 dependencies = [
- "rhetsim-cpu-profile",
  "rhetsim-fdt",
- "rhetsim-manifest",
- "serde_json",
+ "rhetsim-kit",
  "thiserror",
 ]
 
@@ -173,7 +167,6 @@ name = "rhetsim-manifest"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
- "rhetsim-cpu-profile",
  "rhetsim-fdt",
  "rhetsim-kit",
  "serde",

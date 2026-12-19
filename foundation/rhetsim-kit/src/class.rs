@@ -444,6 +444,33 @@ pub enum ComponentSource {
 /// Dynamic configuration validator used by external plugin classes.
 pub type ConfigValidator = Arc<dyn Fn(&serde_json::Value) -> Result<(), String> + Send + Sync>;
 
+/// Serialisable CPU profile metadata for tooling discovery.
+///
+/// The platform only displays these descriptors; profile semantics and
+/// validation stay inside the owning component.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProfileDescriptor {
+    /// Canonical profile name.
+    pub name: String,
+    /// Accepted profile selector aliases.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// One-line summary for listings.
+    #[serde(default)]
+    pub summary: String,
+}
+
+impl ProfileDescriptor {
+    /// Build a profile descriptor.
+    pub fn new(name: impl Into<String>, aliases: &[&str], summary: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            aliases: aliases.iter().map(|alias| (*alias).to_string()).collect(),
+            summary: summary.into(),
+        }
+    }
+}
+
 /// Plain-data view of one component class for tooling and documentation.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ComponentDescriptor {
@@ -461,6 +488,8 @@ pub struct ComponentDescriptor {
     pub fidelities: Vec<FidelityLevel>,
     /// Named models.
     pub models: Vec<ModelDesc>,
+    /// Display-only CPU profile descriptors.
+    pub profiles: Vec<ProfileDescriptor>,
     /// At most one instance per domain when true.
     pub singleton: bool,
     /// Registration source.
@@ -595,6 +624,8 @@ pub struct ComponentClass {
     pub caps: UnitCaps,
     /// Named models; each level declares its guarantees and metrics.
     pub models: Vec<ModelDesc>,
+    /// Display-only CPU profile descriptors.
+    pub profiles: Vec<ProfileDescriptor>,
     /// Per-fidelity factories. A missing level falls back to `factory`.
     pub model_factories: BTreeMap<FidelityLevel, ComponentFactory>,
     /// Supported fidelity levels; the first is the default.
@@ -641,6 +672,7 @@ impl ComponentClass {
             roles: Vec::new(),
             caps: UnitCaps::empty(),
             models: Vec::new(),
+            profiles: Vec::new(),
             model_factories: BTreeMap::new(),
             fidelities: vec![FidelityLevel::Functional],
             singleton: false,
@@ -745,6 +777,7 @@ impl ComponentClass {
             caps: self.caps.bits(),
             fidelities: self.fidelities.clone(),
             models: self.models.clone(),
+            profiles: self.profiles.clone(),
             singleton: self.singleton,
             source: self.source,
             config_type: self.config_type,
@@ -851,6 +884,7 @@ pub struct ComponentClassBuilder {
     roles: Vec<ComponentRole>,
     caps: UnitCaps,
     models: Vec<ModelDesc>,
+    profiles: Vec<ProfileDescriptor>,
     model_factories: BTreeMap<FidelityLevel, ComponentFactory>,
     fidelities: Vec<FidelityLevel>,
     singleton: bool,
@@ -892,6 +926,12 @@ impl ComponentClassBuilder {
     /// Add one model declaration.
     pub fn model(mut self, model: ModelDesc) -> Self {
         self.models.push(model);
+        self
+    }
+
+    /// Declare display-only CPU profile descriptors.
+    pub fn profiles(mut self, profiles: &[ProfileDescriptor]) -> Self {
+        self.profiles = profiles.to_vec();
         self
     }
 
@@ -1144,6 +1184,7 @@ impl ComponentClassBuilder {
             roles: self.roles,
             caps: self.caps,
             models: self.models,
+            profiles: self.profiles,
             model_factories: self.model_factories,
             fidelities,
             singleton: self.singleton,

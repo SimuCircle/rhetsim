@@ -35,8 +35,8 @@
 | `boot` | **仅 machine `[boot]`** | board/soc 层使用 `deny_unknown_fields`，不能声明 boot；boot 资产路径相对 machine 文件解析 |
 | `profile` / `profile_file` | **仅 machine** | `profile_file` 需要同时有 `profile` selector；profile 文件 `name` 必须等于 selector；机器选择 profile 后 profile 数据嵌入 flat/expanded manifest |
 | `scenario` | **仅 machine**（TOML 顶层 `[scenario]`） | board/soc 不接受 `scenario`；由 `rhetsim-control::ScenarioProvider` 读取，layered loader 忽略 |
-| `isa` / `cpu_profile`（层默认） | soc 与 board 都可声明；**必须一致** | 一方缺省用另一方；双方不同报错 `SoC and board layers disagree on '<field>'`；soc 声明 `isa` 还会与 DTB 交叉校验 |
-| CPU 单元 `cpu_type`/`isa` | **单元显式 config 最高** | 单元已有 `cpu_type` 或 `isa` 时不改写；否则把层 `cpu_profile` materialize 到该 CPU 单元的 config |
+| `isa` / `cpu_profile`（层元数据） | soc 与 board 都可声明；**必须一致** | 一方缺省用另一方；双方不同报错 `SoC and board layers disagree on '<field>'`；仅作兼容元数据保留，不注入 CPU unit，也不被平台解释或与 DTB 交叉校验 |
+| CPU 单元 `cpu_type`/`isa` | **单元显式 config** | 原样保留，层 `cpu_profile` 不改写单元 config；profile 名称由 CPU 组件 class 的 `validate_config` 校验 |
 | `units` / `templates` | **soc 在前，board 追加在后**（保持顺序） | 同 id 跨层重复由 validator 报 `duplicate unit id`；machine 无 units/templates |
 | `slots` | **machine → soc → board** 串联 | 重复 slot/template id 由 validator 拒绝 |
 | `buses` | **soc 在前，board 同 id 合并** | 见 §2.1；不同类型同 id 报错 |
@@ -57,15 +57,17 @@
 ### 2.2 Validator 检查点
 
 - flat/layered 合并后：`Validator::validate` 检查重复 unit/bus id、
-  dangling 引用、bus 目标重叠、CPU profile/DTB ISA 兼容性等；
+  dangling 引用、bus 目标重叠等；带 catalog 校验时通过组件 class 的
+  `validate_config` 校验 unit/template config（包括 CPU profile 名称）；
 - layered 额外检查：machine/board/soc 路径与 schema、soc/board `isa`/
-  `cpu_profile` 冲突、DTB ISA/CPU 声明；
+  `cpu_profile` 声明冲突；不解释 CPU profile，也不读取 DTB ISA；
 - expanded v2：`Validator::validate_expanded` 检查域树/引用/边界/电源
   grant/slot 等；composite expansion 后再校验子域。
 - 对应回归测试：`tests/manifest/topology.rs`
   （`layered_composition_order_and_merge_rules_are_frozen`、
-  `layered_composition_conflicts_are_rejected`、CPU profile/ISA/DTB 用例）、
-  `tests/manifest/profile.rs`、`tests/manifest/expanded_load.rs`。
+  `layered_composition_conflicts_are_rejected`、layer 元数据与未知 profile
+  延迟到组件校验的用例）、`tests/manifest/profile.rs`、
+  `tests/manifest/expanded_load.rs`。
 
 ## 3. Quick provider 的 embedded 层
 

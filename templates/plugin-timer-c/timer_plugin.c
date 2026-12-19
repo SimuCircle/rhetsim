@@ -341,6 +341,7 @@ static const RhClassDescV1 TIMER_CLASS = {
     .config_schema = RH_STR_LITERAL(CONFIG_SCHEMA),
     .irq_ports = RH_STR_LITERAL("irq"),
     .ops = &TIMER_OPS,
+    .profiles = { 0 },
 };
 
 static const RhPluginV1 PLUGIN = {

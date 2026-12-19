@@ -1,11 +1,11 @@
-//! RISC-V CPU profiles.
+//! RISC-V CPU profiles owned by the CPU component.
 //!
 //! A profile separates what a real CPU declares from what this simulator
 //! currently implements. Public profiles (SiFive U74 / T-Head C908) are
 //! registered as alignment targets; only profiles whose declared extensions
 //! are all implemented may be used to boot a guest.
 
-use super::{CpuArch, CpuProfileDesc};
+use rhetsim_kit::ProfileDescriptor;
 
 /// ISA extension bits used by CPU profiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,21 +167,6 @@ impl CpuProfile {
 
     pub fn misa(&self) -> u64 {
         self.implemented.misa()
-    }
-
-    /// Generic descriptor consumed by manifest, validator and DTB code.
-    pub const fn desc(&self) -> CpuProfileDesc {
-        CpuProfileDesc {
-            arch: CpuArch::Riscv,
-            name: self.name,
-            vendor: self.vendor,
-            dts_isa: self.dts_isa,
-            dts_compatible: self.dts_compatible,
-            mvendorid: self.mvendorid,
-            marchid: self.marchid,
-            mimpid: self.mimpid,
-            validate: validate_implemented,
-        }
     }
 }
 
@@ -472,6 +457,29 @@ impl RiscvCpuType {
         self.profile().name
     }
 
+    /// Accepted selector aliases for this profile.
+    pub const fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::RhetSimRv64Imac => &["rv64imac"],
+            Self::RhetSimRv64Advanced => &["rv64-advanced", "rhetsim-advanced", "advanced"],
+            Self::SiFiveU74 => &["u74"],
+            Self::THeadC908 => &["xuantie-c908", "c908"],
+            Self::THeadC908Full => &["c908-full"],
+            Self::THeadC908V => &["c908-v"],
+            Self::RhetSimRv64Ima => &["rv64ima"],
+        }
+    }
+
+    /// Serializable tooling descriptor for this profile.
+    pub fn descriptor(self) -> ProfileDescriptor {
+        let profile = self.profile();
+        ProfileDescriptor::new(
+            profile.name,
+            self.aliases(),
+            format!("{} — {}", profile.vendor, profile.dts_isa),
+        )
+    }
+
     pub fn has_compressed(self) -> bool {
         self.profile().implemented.contains(IsaExtensions::C)
     }
@@ -500,13 +508,10 @@ impl RiscvCpuType {
     }
 }
 
-fn validate_implemented(desc: &CpuProfileDesc) -> Result<(), String> {
-    let cpu_type = RiscvCpuType::parse(desc.name)?;
-    cpu_type.ensure_implemented()
-}
-
-/// Look up a RISC-V CPU profile descriptor by model name or alias.
-pub fn lookup(model: &str) -> Result<CpuProfileDesc, String> {
-    let cpu_type = RiscvCpuType::parse(model)?;
-    Ok(cpu_type.profile().desc())
+/// Tooling descriptors for every public RISC-V profile.
+pub fn profile_descriptors() -> Vec<ProfileDescriptor> {
+    RiscvCpuType::ALL
+        .iter()
+        .map(|cpu_type| cpu_type.descriptor())
+        .collect()
 }

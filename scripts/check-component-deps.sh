@@ -61,7 +61,6 @@ packages = {package["name"]: package for package in metadata["packages"]}
 # Foundation crates that IP class and model crates may depend on.
 FOUNDATION_ALLOWLIST = {
     "rhetsim-tcg",
-    "rhetsim-cpu-profile",
     "rhetsim-fdt",
     "rhetsim-acpi",
     "rhetsim-pci",

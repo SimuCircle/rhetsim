@@ -103,6 +103,7 @@ static PLUGIN_CLASS: RhClassDescV1 = RhClassDescV1 {
     config_schema: RhStr::empty(),
     irq_ports: RhStr::empty(),
     ops: &PLUGIN_OPS,
+    profiles: RhStr::empty(),
 };
 
 static PLUGIN_CLASSES: [RhClassDescV1; 1] = [PLUGIN_CLASS];

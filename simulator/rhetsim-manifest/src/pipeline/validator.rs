@@ -1,10 +1,9 @@
 //! Validator — static manifest validation.
 //!
 //! Flat manifests are checked for duplicate ids, dangling bus/IRQ references
-//! and overlapping memory maps. Layered manifests additionally check that
-//! every CPU unit resolves to an implemented CPU profile. Board device-tree
-//! ISA properties are owned by the CPU component system describers, not this
-//! platform validator.
+//! and overlapping memory maps. CPU profile validation and board device-tree
+//! ISA properties are owned by the CPU component classes, not this platform
+//! validator.
 
 use crate::expanded::{
     BoundaryDesc, BoundarySync, DomainPlan, ExpandedManifest, ExpandedUnit,
@@ -16,7 +15,6 @@ use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
-use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
 use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config};
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::class::ComponentFactory;
@@ -46,88 +44,6 @@ impl ValidationReport {
 /// Address ranges keyed by `(domain path, bus id)`; the label names the
 /// target or boundary side.
 type AddressRanges = HashMap<(String, String), Vec<(u64, u64, String)>>;
-
-/// Fields that used to live in an x86 CPU unit config and now belong to the
-/// owning domain's `[boot]` description.
-const LEGACY_X86_BOOT_KEYS: &[&str] = &[
-    "payload",
-    "kernel",
-    "firmware",
-    "ovmf",
-    "ovmf_fd",
-    "initrd",
-    "cmdline",
-    "append",
-    "mode",
-    "load_addr",
-    "entry",
-    "stack",
-    "acpi",
-    "console",
-    "memory_size",
-    "vcpus",
-    "cpu_count",
-    "smp",
-    "max_exits",
-];
-
-/// Device attachment fields that used to live in an x86 CPU unit config and
-/// now must be declared as separate component units.
-const LEGACY_X86_DEVICE_KEYS: &[&str] = &[
-    "virtio_blk",
-    "disk",
-    "virtio_console",
-    "virtio_rng",
-    "virtio_net",
-    "net",
-    "net_backend",
-    "virtio_iommu",
-    "riscv_soc",
-    "riscv_soc_inner_os",
-    "riscv_soc_inner_uart_log",
-    "riscv_soc_inner_uart_input",
-    "riscv_soc_firmware",
-    "riscv_soc_virtio_blk",
-    "riscv_soc_virtio_inner",
-    "riscv_soc_iommu",
-    "riscv_soc_vdpa",
-    "riscv_soc_vf_net",
-    "riscv_soc_flr_boundary",
-];
-
-fn check_x86_unit_config(
-    unit_id: &str,
-    kind: &str,
-    config: &serde_json::Value,
-    report: &mut ValidationReport,
-) {
-    if CpuArch::from_unit_kind(kind) != Some(CpuArch::X86) {
-        return;
-    }
-    let Some(object) = config.as_object() else {
-        return;
-    };
-    for key in LEGACY_X86_BOOT_KEYS {
-        if object.contains_key(*key) {
-            report.errors.push(format!(
-                "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 boot assets, memory and boot options in the domain [boot] description (config only carries harts/cpu)"
-            ));
-        }
-    }
-    for key in LEGACY_X86_DEVICE_KEYS {
-        if object.contains_key(*key) {
-            if key.starts_with("riscv_soc") {
-                report.errors.push(format!(
-                    "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare the RISC-V endpoint as a separate rhetsim-accel-dpu unit"
-                ));
-            } else {
-                report.errors.push(format!(
-                    "unit '{unit_id}' (kind '{kind}'): config.{key} is not allowed; declare x86 peripherals as separate virtio-pci component units (rhetsim-io-virtio-*-pci) with explicit IRQ routes"
-                ));
-            }
-        }
-    }
-}
 
 pub struct Validator;
 
@@ -179,9 +95,6 @@ impl Validator {
             .collect();
         self.check_references(manifest, &ids, &templates, &mut report);
         self.check_addresses(manifest, &mut report, catalog);
-        for unit in manifest.units.iter().chain(manifest.templates.iter()) {
-            check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
-        }
         let template_ids: Vec<String> = manifest
             .templates
             .iter()
@@ -192,12 +105,10 @@ impl Validator {
         Ok(report)
     }
 
-    /// Validate a layered composition: the structural checks plus CPU profile
-    /// checks when the manifest is layered.
+    /// Validate a layered composition structurally; CPU profile validation is
+    /// performed by the CPU component classes through `validate_config`.
     pub fn validate_layered(&self, resolved: &ResolvedLayers) -> OmniResult<ValidationReport> {
-        let mut report = self.validate(&resolved.manifest)?;
-        self.check_layer_consistency(resolved, &mut report);
-        Ok(report)
+        self.validate(&resolved.manifest)
     }
 
     /// Validate an expanded v2 manifest: domain tree, per-domain namespaces,
@@ -291,7 +202,6 @@ impl Validator {
             }
 
             for unit in &plan.domain.units {
-                check_x86_unit_config(&unit.id, &unit.kind, &unit.config, &mut report);
                 for dependency in &unit.depends_on {
                     if local_units.contains(dependency) {
                         continue;
@@ -445,41 +355,6 @@ impl Validator {
                 return Ok(report);
             }
         };
-
-        for plan in &plans {
-            let has_x86 = plan
-                .domain
-                .units
-                .iter()
-                .any(|unit| CpuArch::from_unit_kind(&unit.kind) == Some(CpuArch::X86));
-            if !has_x86 {
-                continue;
-            }
-            let boot = if plan.path.is_root() {
-                manifest.root_boot()
-            } else {
-                plan.domain.boot.as_ref()
-            };
-            let label = plan.path.as_str();
-            let Some(boot) = boot else {
-                report.errors.push(format!(
-                    "domain '{label}': x86 CPU requires a domain [boot] description"
-                ));
-                continue;
-            };
-            if boot.firmware.as_deref().is_none_or(str::is_empty)
-                && boot.kernel.as_deref().is_none_or(str::is_empty)
-            {
-                report.errors.push(format!(
-                    "domain '{label}': x86 CPU requires boot.firmware or boot.kernel"
-                ));
-            }
-            if boot.memory.is_none() {
-                report.errors.push(format!(
-                    "domain '{label}': x86 CPU requires boot.memory = {{ size = ... }}"
-                ));
-            }
-        }
 
         for plan in &plans {
             let path = &plan.path;
@@ -805,21 +680,6 @@ fn collect_unit_ids(units: &[UnitDesc], prefix: &str, ids: &mut HashSet<String>)
 
 fn unit_size(unit: &UnitDesc, catalog: Option<&ComponentCatalog>) -> Option<u64> {
     memory_unit_size(&unit.kind, &unit.config, catalog)
-}
-
-/// The profile a CPU unit resolves to: explicit architecture selector,
-/// the legacy per-unit `isa`, then the layer default.
-fn effective_profile<'a>(
-    arch: CpuArch,
-    unit: &'a UnitDesc,
-    layer_default: Option<&'a str>,
-) -> Option<&'a str> {
-    let key = arch.profile_key()?;
-    unit.config
-        .get(key)
-        .and_then(|value| value.as_str())
-        .or_else(|| unit.config.get("isa").and_then(|value| value.as_str()))
-        .or(layer_default)
 }
 
 fn check_declared_windows(

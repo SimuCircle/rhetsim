@@ -7,6 +7,3 @@
 pub use rhetsim_riscv_isa as decode;
 pub mod fp;
 pub mod jit;
-pub mod profile;
-
-pub use profile::RiscvCpuType;

@@ -7,6 +7,7 @@ pub mod frontend;
 pub mod mmu;
 pub mod mttcg;
 pub mod pmp;
+pub mod profile;
 pub mod rvv_census;
 pub mod smp;
 pub mod system_desc;
@@ -14,7 +15,7 @@ pub mod system_desc;
 // ISA definitions and the JIT live in this component. Re-export them so the
 // public paths (`rhetsim_cpu_riscv::decode`, `::fp`, `::jit`, `::profile`)
 // stay stable.
-pub use frontend::{decode, fp, jit, profile};
+pub use frontend::{decode, fp, jit};
 
 use rhetsim_kit::behavior::{
     AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior, ServiceRequirement,
@@ -94,6 +95,7 @@ pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
             ComponentRole::SystemDescriber,
         ])
         .system_describer(system_desc::describer)
+        .profiles(&profile::profile_descriptors())
         .config::<RiscvCpuConfig>()
         .unit_factory(|ctx| {
             let config: RiscvCpuConfig = ctx.config()?;

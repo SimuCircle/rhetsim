@@ -27,7 +27,6 @@ rhetsim-ip       = { workspace = true }
 rhetsim-qemu-adapter = { path = "../../simulator/rhetsim-qemu-adapter" }
 rhetsim-plugin-host = { path = "../../foundation/rhetsim-plugin-host" }
 rhetsim-dtb      = { workspace = true }
-rhetsim-cpu-profile = { workspace = true }
 rhetsim-runtime  = { workspace = true }
 rhetsim-pci          = { workspace = true }
 rhetsim-virtio-api   = { workspace = true }

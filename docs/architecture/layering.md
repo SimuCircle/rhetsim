@@ -65,7 +65,7 @@ tests/       -> 所有层
   构成依赖方向门禁。
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
   `rhetsim-kit` façade + allowlist foundation（架构基础
-  `rhetsim-tcg`/`rhetsim-cpu-profile`/`rhetsim-fdt`/`rhetsim-riscv-isa`/
+  `rhetsim-tcg`/`rhetsim-fdt`/`rhetsim-acpi`/`rhetsim-riscv-isa`/
   `rhetsim-arm-intc-api` 与契约 `rhetsim-pci`/`rhetsim-virtio-api`）+
   模型 API crate（`*-model-api`）+ 共享支持库 `rhetsim-disk-image`；禁止直接
   依赖 `rhetsim-core`、`linkme` 或兄弟组件。模型 crate（`rhetsim-perf-*`）
@@ -88,7 +88,7 @@ foundation/
 ├── rhetsim-kit-macros/           # ComponentConfig/register_component 派生
 ├── rhetsim-fdt/                  # 通用 FDT 解析/构建
 ├── rhetsim-tcg/                  # 公共 IR/优化/codegen
-├── rhetsim-cpu-profile/          # generic CPU profile 与 per-arch profile
+├── rhetsim-acpi/                 # 通用 ACPI 表容器/布局辅助
 ├── rhetsim-pci/                  # PCI/PCIe 契约与通用 root complex 机制
 ├── rhetsim-virtio-api/           # virtio backend/host/IOMMU 契约
 ├── rhetsim-riscv-isa/            # RISC-V 指令解码基础
@@ -100,11 +100,11 @@ foundation/
 
 - `rhetsim-tcg` 只留公共 IR/优化/codegen；per-arch frontend（RISC-V/ARM/
   AArch64）在各自 CPU 组件。
-- `rhetsim-cpu-profile` 是 generic profile crate：common `CpuProfileDesc` +
-  `lookup(arch, model)`，per-arch module；v1 静态 Rust 表，`platforms/` TOML
-  override 以后再加。
-- `rhetsim-cpu-profile` 不依赖其他 foundation crate；CPU 组件、
-  `rhetsim-manifest`、`rhetsim-dtb` 都依赖它。
+- CPU profile 表归 CPU 组件所有：RISC-V 在
+  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`，ARM/AArch64 预留模块在
+  `components/cpu/rhetsim-cpu-arm/src/profile.rs`。平台不提供通用
+  `rhetsim-cpu-profile` crate 或 `CpuArch` 枚举；发现面统一用
+  `rhetsim-kit` 的 `ProfileDescriptor`（class 声明、CLI/插件 ABI 透传）。
 - `rhetsim-core::slot` 只承载 manifest 与 hotplug controller 共用的纯值
   slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`）；
   `rhetsim-manifest` 自持声明 schema 并 re-export，不再依赖
@@ -180,10 +180,14 @@ simulator/
   foundation/component；root complex 组件实现 container。
 - `rhetsim-control` / entry 负责 tick/接线。
 
-### 4.4 dtb
+### 4.4 dtb / system description
 
-- `rhetsim-dtb`：manifest/CPU profile → DTB；依赖 manifest、fdt、
-  cpu-profile；按 arch 分派 builder（`riscv`、`aarch64`）。
+- `rhetsim-dtb`：通用 DTB 容器（`DtbWriter`），实现
+  `rhetsim-kit::system_desc::SystemDescSink`；依赖 fdt/kit，不感知架构或
+  具体组件。
+- 平台侧 DTB 组装在 `rhetsim-realizer::system_desc`：调用各 class 的
+  `SystemDescriber` 贡献节点/属性，并补 root/chosen/memory；架构/设备内容
+  归组件 describer。ACPI 表容器在 `foundation/rhetsim-acpi`。
 
 ### 4.5 control
 
@@ -240,7 +244,7 @@ manifest ──→ realizer
 ```
 
 - runtime / hotplug 只依赖 foundation；
-- dtb 依赖 manifest + fdt + cpu-profile；
+- dtb 依赖 fdt + kit（通用 DTB 容器）；系统描述组装在 realizer，ACPI 容器在 foundation/rhetsim-acpi；
 - control 是唯一编排层；
 - qemu-adapter 只提供 QMP 线协议类型，不参与 simulator 内部依赖；
   entry 的 QMP 前端通过 control Session 接入控制面。
@@ -346,7 +350,7 @@ tests/
 
 ## 8. 后续扩展
 
-- `rhetsim-cpu-profile` 的 `platforms/` TOML override（future）；
+- CPU 组件 profile 表是否支持外部 TOML override（future，由组件决定）；
 - QMP 兼容子集扩展（slot/`device_add`/`device_del`）；
 - `rhetsim-cpu-aarch64` 独立组件的时间点；
 - timing / CPI / cache coherence 模型的落点。
@@ -357,7 +361,7 @@ tests/
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
 | LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
-| LAYER-FOUNDATION | core、kit、kit-macros、fdt、tcg、cpu-profile、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
+| LAYER-FOUNDATION | core、kit、kit-macros、fdt、acpi、tcg、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |

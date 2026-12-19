@@ -1,7 +1,6 @@
 //! Boot plan: resolve root/child views, assets and reserved child runtimes.
 
 use crate::composition::catalog::catalog;
-use rhetsim_cpu_profile::CpuArch;
 use rhetsim_kit::behavior::class_has_role;
 use rhetsim_kit::{Clock, ComponentCatalog, ComponentRole, ExecutionBinding};
 use rhetsim_manifest::{BootAssetPlan, DomainView, ExpandedManifest};
@@ -9,44 +8,10 @@ use rhetsim_realizer::{ChildDomains, Realizer};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Detect the CPU architecture of the root domain, if it declares CPU units.
-pub(crate) fn detect_root_arch(view: &DomainView<'_>) -> Result<Option<CpuArch>, String> {
-    let mut found: Option<CpuArch> = None;
-    for unit in view.units() {
-        let Some(arch) = CpuArch::from_unit_kind(&unit.kind) else {
-            continue;
-        };
-        match found {
-            None => found = Some(arch),
-            Some(existing) if existing != arch => {
-                return Err(format!(
-                    "boot domain mixes CPU architectures '{}' and '{}'",
-                    existing.name(),
-                    arch.name()
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    Ok(found)
-}
-
-/// Validate root requirements and resolve the boot architecture.
-pub(crate) fn validate_root(
-    view: &DomainView<'_>,
-    arch: Option<CpuArch>,
-) -> Result<CpuArch, String> {
-    match arch {
-        Some(CpuArch::Riscv) | None => {
-            let catalog = catalog().map_err(|error| format!("component catalog: {error}"))?;
-            validate_boot_requirements(view, &catalog)?;
-            Ok(CpuArch::Riscv)
-        }
-        Some(other) => Err(format!(
-            "boot for CPU architecture '{}' is not implemented yet",
-            other.name()
-        )),
-    }
+/// Validate root requirements through the generic boot-core contract.
+pub(crate) fn validate_root(view: &DomainView<'_>) -> Result<(), String> {
+    let catalog = catalog().map_err(|error| format!("component catalog: {error}"))?;
+    validate_boot_requirements(view, &catalog)
 }
 
 /// Whether a unit class is a boot core: it executes guest code and owns a
@@ -174,24 +139,7 @@ pub fn boot_plan<'a>(
         }
     }
 
-    let mut detected_arch = detect_root_arch(&root)?;
-    for plan in plans.iter().filter(|plan| !plan.path.is_root()) {
-        let child = DomainView::at(expanded, &plan.path)
-            .map_err(|error| format!("invalid domain tree: {error}"))?;
-        let child_arch = detect_root_arch(&child)?;
-        match (detected_arch, child_arch) {
-            (None, Some(arch)) => detected_arch = Some(arch),
-            (Some(existing), Some(arch)) if existing != arch => {
-                return Err(format!(
-                    "boot domains mix CPU architectures '{}' and '{}'",
-                    existing.name(),
-                    arch.name()
-                ));
-            }
-            _ => {}
-        }
-    }
-    validate_root(&root, detected_arch)?;
+    validate_root(&root)?;
 
     let boot_assets = rhetsim_manifest::plan_boot_assets(
         expanded,

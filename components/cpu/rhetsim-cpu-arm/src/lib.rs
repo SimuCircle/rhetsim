@@ -8,6 +8,7 @@ pub mod config;
 pub mod cpu;
 pub mod frontend;
 pub mod mmu;
+pub mod profile;
 
 // The instruction decoder and the TCG frontend live in this component.
 pub use config::ArmCpuConfig;
@@ -20,6 +21,7 @@ pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
+        .profiles(&profile::profile_descriptors())
         .config::<ArmCpuConfig>()
         .unit_factory(|ctx| {
             let config: ArmCpuConfig = ctx.config()?;

@@ -1158,6 +1158,54 @@ fn list_units_json_reports_descriptors_and_schema() {
         .expect("KPU metrics")
         .iter()
         .any(|metric| metric["name"] == "kpu_steps" && metric["invariant"] == true));
+
+    let riscv = descriptors
+        .iter()
+        .find(|descriptor| descriptor["kind"] == "rhetsim-cpu-riscv")
+        .expect("RISC-V CPU descriptor");
+    let profiles = riscv["profiles"].as_array().expect("RISC-V profiles");
+    assert_eq!(profiles.len(), 6);
+    assert_eq!(profiles[0]["name"], "rhetsim-rv64imac");
+    assert_eq!(profiles[0]["aliases"], serde_json::json!(["rv64imac"]));
+    assert!(profiles.iter().all(|profile| profile["name"] != "rv64ima"));
+    let arm = descriptors
+        .iter()
+        .find(|descriptor| descriptor["kind"] == "rhetsim-cpu-arm")
+        .expect("ARM CPU descriptor");
+    assert_eq!(arm["profiles"], serde_json::json!([]));
+    assert_eq!(uart["profiles"], serde_json::json!([]));
+}
+
+#[test]
+fn list_units_human_output_shows_profiles() {
+    let output = run(&["--list-units"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let riscv = text
+        .lines()
+        .find(|line| line.contains("rhetsim-cpu-riscv"))
+        .expect("RISC-V line");
+    assert!(riscv.contains("profiles=["), "{riscv}");
+    assert!(riscv.contains("thead-c908-full"), "{riscv}");
+    assert!(riscv.contains("rhetsim-rv64-advanced"), "{riscv}");
+    assert!(
+        !riscv
+            .split("profiles=[")
+            .nth(1)
+            .expect("profiles list")
+            .split(']')
+            .next()
+            .expect("profiles close")
+            .split(',')
+            .any(|name| name == "rv64ima"),
+        "{riscv}"
+    );
+    let arm = text
+        .lines()
+        .find(|line| line.contains("rhetsim-cpu-arm"))
+        .expect("ARM line");
+    assert!(!arm.contains("profiles=["), "{arm}");
 }
 
 #[test]

@@ -117,6 +117,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
         ])
         .system_describer(x86_system_describer)
         .config::<crate::config::X86CpuConfig>()
+        .config_validator(crate::config::validate_config_value)
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])
         .unit_factory(manifest::create)
@@ -143,6 +144,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
             ComponentRole::IrqSink,
         ])
         .config::<crate::config::X86CpuConfig>()
+        .config_validator(crate::config::validate_config_value)
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])
         .unit_factory(|_ctx| {

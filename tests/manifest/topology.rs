@@ -249,16 +249,24 @@ fn layered_manifest_accepts_per_cpu_profiles() {
 }
 
 #[test]
-fn layered_manifest_rejects_unknown_cpu_profile() {
+fn layered_manifest_defers_unknown_cpu_profile_to_component() {
     let dir = temp_dir("unknown-profile");
     let dtb = write_mixed_dtb(&dir, "unknown.dtb", &["rv64imac"]);
     write_hetero_layer_fixture(&dir, "rv64imac", "rhetsim-rv64imac", &["not-a-cpu"], &dtb);
 
-    let error = load_from_file(&dir.join("machine.toml")).expect_err("unknown profile");
-    assert!(
-        format!("{error}").contains("unknown RISC-V CPU type"),
-        "{error}"
-    );
+    // Layered manifest loading is architecture-agnostic: profile validation
+    // belongs to the CPU component class.
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("manifest load");
+    let cpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "cpu0")
+        .expect("cpu0");
+    let class = rhetsim_cpu_riscv::riscv_cpu_class().expect("riscv class");
+    let error = class
+        .validate_config_value(&cpu.config)
+        .expect_err("unknown profile");
+    assert!(error.contains("unknown RISC-V CPU type"), "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

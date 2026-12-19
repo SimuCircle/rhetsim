@@ -1,4 +1,4 @@
-use rhetsim_cpu_profile::riscv::*;
+use rhetsim_cpu_riscv::profile::*;
 
 #[test]
 fn custom_profiles_are_complete() {
@@ -139,4 +139,36 @@ fn parse_aliases() {
         RiscvCpuType::THeadC908V
     );
     assert!(RiscvCpuType::parse("rv64gcv").is_err());
+}
+
+#[test]
+fn profile_descriptors_expose_public_profiles_and_aliases() {
+    let descriptors = profile_descriptors();
+    assert_eq!(descriptors.len(), RiscvCpuType::ALL.len());
+    assert_eq!(descriptors.len(), 6);
+    assert!(descriptors
+        .iter()
+        .all(|desc| !desc.name.contains("ima-only")));
+    assert!(!descriptors.iter().any(|desc| desc.name == "rv64ima"));
+
+    for (cpu_type, descriptor) in RiscvCpuType::ALL.iter().zip(descriptors.iter()) {
+        assert_eq!(descriptor.name, cpu_type.name());
+        assert_eq!(descriptor.aliases, cpu_type.aliases());
+        assert!(descriptor.summary.contains(cpu_type.profile().vendor));
+        assert!(descriptor.summary.contains(cpu_type.profile().dts_isa));
+        for alias in &descriptor.aliases {
+            assert_eq!(RiscvCpuType::parse(alias).unwrap(), *cpu_type);
+        }
+    }
+}
+
+#[test]
+fn profile_descriptors_are_serializable() {
+    let descriptors = profile_descriptors();
+    let json = serde_json::to_value(&descriptors).expect("serialize");
+    let array = json.as_array().expect("array");
+    assert_eq!(array.len(), 6);
+    assert_eq!(array[0]["name"], "rhetsim-rv64imac");
+    assert_eq!(array[0]["aliases"][0], "rv64imac");
+    assert!(array[0]["summary"].as_str().is_some());
 }

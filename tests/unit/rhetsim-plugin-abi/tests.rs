@@ -61,6 +61,13 @@ fn error_messages_clamp_plugin_written_lengths() {
 #[test]
 fn ffi_structs_have_expected_c_layout_shape() {
     assert_eq!(size_of::<RhStr>(), 2 * size_of::<usize>());
+    assert_eq!(RH_CLASS_DESC_V1_BASE_SIZE, 112);
+    assert_eq!(size_of::<RhClassDescV1>(), 128);
+    assert_eq!(
+        offset_of!(RhClassDescV1, profiles),
+        RH_CLASS_DESC_V1_BASE_SIZE
+    );
+    assert_eq!(RH_CLASS_DESC_V1_PROFILES_END, size_of::<RhClassDescV1>());
     assert_eq!(offset_of!(RhErrorV1, code), 0);
     assert_eq!(offset_of!(RhHostApiV1, struct_size), 0);
     assert_eq!(offset_of!(RhHostUnitV1, userdata), 16);

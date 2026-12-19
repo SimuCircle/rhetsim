@@ -143,6 +143,8 @@ typedef struct RhClassDescV1 {
     RhStr config_schema;
     RhStr irq_ports;
     const RhUnitOpsV1 *ops;
+    /* Optional JSON array of profile descriptors; append-only extension. */
+    RhStr profiles;
 } RhClassDescV1;
 
 typedef struct RhPluginV1 {

@@ -618,6 +618,7 @@ static DMA_CLASS: RhClassDescV1 = RhClassDescV1 {
     config_schema: RhStr::from_str(DMA_SCHEMA),
     irq_ports: RhStr::empty(),
     ops: &DMA_OPS,
+    profiles: RhStr::empty(),
 };
 
 static PLUGIN_OPS: RhUnitOpsV1 = RhUnitOpsV1 {
@@ -647,6 +648,7 @@ static PLUGIN_CLASS: RhClassDescV1 = RhClassDescV1 {
     config_schema: RhStr::from_str(CONFIG_SCHEMA),
     irq_ports: RhStr::from_str("irq"),
     ops: &PLUGIN_OPS,
+    profiles: RhStr::empty(),
 };
 
 static PLUGIN_CLASSES: [RhClassDescV1; 2] = [PLUGIN_CLASS, DMA_CLASS];

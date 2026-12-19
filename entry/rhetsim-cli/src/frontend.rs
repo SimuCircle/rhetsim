@@ -102,11 +102,21 @@ pub(crate) fn list_units(parsed: &ParsedArgs) -> Result<(), CliError> {
                     .map(|model| format!("{}@{}", model.name, model.fidelity.name()))
                     .collect::<Vec<_>>()
                     .join(",");
-                if models.is_empty() {
+                let mut detail = if models.is_empty() {
                     format!("[{levels}]")
                 } else {
                     format!("[{levels}]  models=[{models}]")
+                };
+                if !class.profiles.is_empty() {
+                    let profiles = class
+                        .profiles
+                        .iter()
+                        .map(|profile| profile.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    detail.push_str(&format!("  profiles=[{profiles}]"));
                 }
+                detail
             })
             .unwrap_or_default();
         kinds.insert(kind.to_string(), detail);
