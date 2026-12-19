@@ -154,6 +154,19 @@ fn validate_accepts_valid_and_rejects_invalid_sources() {
     assert_eq!(payload["boundaries"], 0);
     assert_eq!(payload["warnings"], serde_json::json!([]));
 
+    let inspect_flag = run_cli(&["validate", path, "--list-domains"]);
+    assert_eq!(
+        inspect_flag.status.code(),
+        Some(2),
+        "{}",
+        stderr(&inspect_flag)
+    );
+    assert!(
+        stderr(&inspect_flag).contains("inspection flags cannot be combined with validate"),
+        "{}",
+        stderr(&inspect_flag)
+    );
+
     let bad = write_file(&dir, "bad.toml", INVALID_MANIFEST);
     let invalid = run_cli(&["validate", bad.to_str().unwrap()]);
     assert_eq!(invalid.status.code(), Some(1), "{}", stderr(&invalid));
@@ -344,6 +357,19 @@ fn evidence_show_reports_summary_and_verifies_artifacts() {
     assert_eq!(payload["artifacts_verified"], true);
     assert_eq!(payload["session"]["state"], "destroyed");
 
+    let inspect_flag = run_cli(&["evidence", "show", path, "--list-domains"]);
+    assert_eq!(
+        inspect_flag.status.code(),
+        Some(2),
+        "{}",
+        stderr(&inspect_flag)
+    );
+    assert!(
+        stderr(&inspect_flag).contains("inspection flags cannot be combined with evidence show"),
+        "{}",
+        stderr(&inspect_flag)
+    );
+
     let report = run_dir.join("report.md");
     let original = std::fs::read(&report).expect("read report");
     std::fs::write(&report, b"# Tampered report\n").expect("tamper report");
@@ -354,16 +380,45 @@ fn evidence_show_reports_summary_and_verifies_artifacts() {
     assert!(payload["error"]["message"]
         .as_str()
         .is_some_and(|message| message.contains("report.md") && message.contains("sha256")));
-    std::fs::write(&report, original).expect("restore report");
 
+    // `observed.artifacts` is not part of the canonical digest and must not
+    // override the canonical artifact metadata used for verification.
     let evidence_path = run_dir.join("evidence.json");
     let original_evidence = std::fs::read_to_string(&evidence_path).expect("read evidence");
+    let tampered = b"# Tampered report\n";
+    let mut document: Value = serde_json::from_str(&original_evidence).expect("parse evidence");
+    document["observed"] = serde_json::json!({
+        "artifacts": [{
+            "path": "report.md",
+            "bytes": tampered.len(),
+            "sha256": sha256_prefixed(tampered),
+        }]
+    });
+    std::fs::write(
+        &evidence_path,
+        serde_json::to_string_pretty(&document).expect("serialize evidence"),
+    )
+    .expect("write observed override evidence");
+    let observed_override = run_cli(&["--error-json", "evidence", "show", path]);
+    assert_eq!(
+        observed_override.status.code(),
+        Some(1),
+        "{}",
+        stderr(&observed_override)
+    );
+    let payload: Value = serde_json::from_str(&stderr(&observed_override)).expect("error JSON");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("report.md") && message.contains("sha256")));
+    std::fs::write(&report, original).expect("restore report");
+    std::fs::write(&evidence_path, &original_evidence).expect("restore evidence");
+
     let mutated = original_evidence.replace("sub-evidence", "sub-evidence-tampered");
     std::fs::write(&evidence_path, mutated).expect("tamper evidence");
     let tampered_digest = run_cli(&["evidence", "show", path]);
     assert_eq!(tampered_digest.status.code(), Some(1));
     assert!(stderr(&tampered_digest).contains("canonical digest mismatch"));
-    std::fs::write(&evidence_path, original_evidence).expect("restore evidence");
+    std::fs::write(&evidence_path, &original_evidence).expect("restore evidence");
 
     let missing = run_cli(&["evidence", "show", dir.join("missing").to_str().unwrap()]);
     assert_eq!(missing.status.code(), Some(1));
@@ -709,4 +764,119 @@ fn conformance_runs_the_crate_test_and_summarizes_reports() {
     assert_eq!(extra.status.code(), Some(2));
     assert!(stderr(&extra).contains("unexpected argument 'extra'"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn conformance_rejects_empty_and_stale_reports_and_handles_utf8_tail() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("conformance-edge");
+    let target_dir = dir.join("cargo-target");
+    let target_text = target_dir.to_str().unwrap().to_string();
+    let empty = dir.join("empty-report");
+    std::fs::create_dir_all(empty.join("tests")).expect("create empty crate");
+    std::fs::write(
+        empty.join("Cargo.toml"),
+        "[package]\nname = \"empty-conformance\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    )
+    .expect("write fake Cargo.toml");
+    std::fs::write(
+        empty.join("tests/conformance.rs"),
+        "#[test]\nfn conformance() {}\n",
+    )
+    .expect("write empty conformance test");
+
+    let report_dir = dir.join("reports");
+    std::fs::create_dir_all(&report_dir).expect("create report dir");
+    let stale = report_dir.join("stale-conformance.json");
+    std::fs::write(&stale, r#"{"kind":"stale","passed":true}"#).expect("write stale report");
+    let envs = [
+        ("CARGO_TARGET_DIR", target_text.as_str()),
+        ("RHETSIM_CONFORMANCE_DIR", report_dir.to_str().unwrap()),
+    ];
+    let empty_output = run_cli_env(
+        &["--error-json", "conformance", empty.to_str().unwrap()],
+        &envs,
+    );
+    assert_eq!(
+        empty_output.status.code(),
+        Some(1),
+        "{}",
+        stderr(&empty_output)
+    );
+    let payload: Value = serde_json::from_str(&stderr(&empty_output)).expect("error JSON");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("produced no")));
+    assert!(
+        !stale.exists(),
+        "stale report must be cleared before the run"
+    );
+
+    let good = write_fake_conformance_crate(&dir, true);
+    let good_output = run_cli_env(&["conformance", good.to_str().unwrap(), "--json"], &envs);
+    assert_eq!(
+        good_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&good_output)
+    );
+    let payload: Value = serde_json::from_str(&stdout(&good_output)).expect("conformance JSON");
+    assert_eq!(payload["report_count"], 1);
+    assert_eq!(payload["reports"][0]["file"], "fake-conformance.json");
+
+    let fake_cargo = dir.join("fake-cargo.sh");
+    let euro = "€".repeat(3000);
+    let script = format!("#!/bin/sh\nprintf '%s' '{euro}' >&2\nexit 1\n");
+    std::fs::write(&fake_cargo, script).expect("write fake cargo");
+    let mut permissions = std::fs::metadata(&fake_cargo)
+        .expect("fake cargo metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&fake_cargo, permissions).expect("chmod fake cargo");
+    let utf8_envs = [
+        ("CARGO", fake_cargo.to_str().unwrap()),
+        ("RHETSIM_CONFORMANCE_DIR", report_dir.to_str().unwrap()),
+    ];
+    let utf8_output = run_cli_env(
+        &["--error-json", "conformance", empty.to_str().unwrap()],
+        &utf8_envs,
+    );
+    assert_eq!(
+        utf8_output.status.code(),
+        Some(1),
+        "{}",
+        stderr(&utf8_output)
+    );
+    let payload: Value = serde_json::from_str(&stderr(&utf8_output)).expect("error JSON");
+    assert!(payload["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("conformance failed")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn env_flag_parsing_treats_false_like_values_as_disabled() {
+    for value in ["", "0", "false", "FALSE", "no", "No", "off", " off "] {
+        assert!(!support::parse_env_flag(value), "{value:?}");
+    }
+    for value in ["1", "true", "YES", "on"] {
+        assert!(support::parse_env_flag(value), "{value:?}");
+    }
+}
+
+#[test]
+fn debug_tool_rejects_unsupported_arguments() {
+    let bin = support::build_workspace_bin("rhetsim-dbg", "rhetsim-dbg");
+    let help = Command::new(&bin).output().expect("run rhetsim-dbg");
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stderr).contains("rhetsim-dbg"));
+
+    let bad = Command::new(&bin)
+        .arg("--bogus")
+        .output()
+        .expect("run rhetsim-dbg");
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unsupported argument"));
 }

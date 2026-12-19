@@ -98,6 +98,10 @@ unexpected = true
             "[scenario]\nips = [\"acme-timer@1.0\", \"acme-timer@1.0\"]\n",
             "declared more than once",
         ),
+        (
+            "[scenario.run]\nquantum_ns = 0\n",
+            "quantum_ns must be greater than 0",
+        ),
     ] {
         let error = ScenarioProvider::parse_meta(&scenario_text(extra))
             .expect_err("invalid scenario metadata");

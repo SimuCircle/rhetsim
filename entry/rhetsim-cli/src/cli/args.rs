@@ -16,7 +16,7 @@ pub struct ParsedArgs {
     program: String,
     /// Options accepted by this parse (the frontend option table).
     options: Vec<OptDef>,
-    /// Whether argv[1] selects quick mode.
+    /// Whether any parsed option selects quick mode.
     quick: bool,
 }
 
@@ -42,7 +42,7 @@ impl ParsedArgs {
         &self.program
     }
 
-    /// Whether the command line starts in quick mode.
+    /// Whether the command line selects quick mode.
     pub fn is_quick_mode(&self) -> bool {
         self.quick
     }
@@ -56,15 +56,16 @@ impl ParsedArgs {
     /// Parse argv against an explicit option table for a named frontend.
     pub fn parse_with(args: &[String], program: &str, options: &[OptDef]) -> Result<Self, String> {
         crate::cli::help::validate_args(options, args)?;
-        let quick = args
+        let leading_quick = args
             .get(1)
             .is_some_and(|arg| crate::cli::help::is_quick_flag(options, arg));
+        let mut saw_quick = false;
         let mut parsed = Self {
             entries: Vec::new(),
             positionals: Vec::new(),
             program: program.to_string(),
             options: options.to_vec(),
-            quick,
+            quick: leading_quick,
         };
         let mut index = 1;
         while index < args.len() {
@@ -102,8 +103,14 @@ impl ParsedArgs {
                 }
                 None
             };
+            if option.selects_quick {
+                saw_quick = true;
+            }
             parsed.entries.push((option.name, value));
             index += 1;
+        }
+        if saw_quick && parsed.positionals.is_empty() {
+            parsed.quick = true;
         }
         Ok(parsed)
     }

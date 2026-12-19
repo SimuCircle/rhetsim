@@ -105,6 +105,11 @@ impl ScenarioMeta {
                 self.schema_version, SCENARIO_SCHEMA_VERSION
             )));
         }
+        if self.run.quantum_ns == Some(0) {
+            return Err(OmniError::InvalidConfig(
+                "scenario run quantum_ns must be greater than 0".to_string(),
+            ));
+        }
         let mut seen_markers = std::collections::BTreeSet::new();
         for marker in &self.markers {
             if marker.is_empty() {

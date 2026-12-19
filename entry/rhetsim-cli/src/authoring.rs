@@ -199,8 +199,35 @@ fn tail(text: &str, max: usize) -> String {
     if trimmed.len() <= max {
         return trimmed.to_string();
     }
-    let start = trimmed.len() - max;
+    let start = (trimmed.len() - max..=trimmed.len())
+        .find(|&index| trimmed.is_char_boundary(index))
+        .unwrap_or(trimmed.len());
     format!("...{}", &trimmed[start..])
+}
+
+fn clear_reports(dir: &Path) -> Result<(), CliError> {
+    let entries = std::fs::read_dir(dir).map_err(|error| {
+        runtime_error(format!(
+            "read conformance report dir '{}': {error}",
+            dir.display()
+        ))
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-conformance.json"))
+        {
+            std::fs::remove_file(&path).map_err(|error| {
+                runtime_error(format!(
+                    "remove stale conformance report '{}': {error}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn cleanup_reports(dir: &Path, temporary: bool) {
@@ -250,6 +277,7 @@ pub(crate) fn conformance_command(parsed: &ParsedArgs) -> Result<(), CliError> {
             report_dir.display()
         ))
     })?;
+    clear_reports(&report_dir)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .current_dir(&dir)
@@ -286,6 +314,12 @@ pub(crate) fn conformance_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     }
     let reports = read_reports(&report_dir)?;
     cleanup_reports(&report_dir, temporary);
+    if reports.is_empty() {
+        return Err(runtime_error(format!(
+            "conformance for '{}' produced no '*conformance.json' reports",
+            dir.display()
+        )));
+    }
     let passed = reports
         .iter()
         .all(|entry| entry["report"]["passed"].as_bool().unwrap_or(false));

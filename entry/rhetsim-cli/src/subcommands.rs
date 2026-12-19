@@ -10,7 +10,6 @@ use rhetsim_control::replay::ReplayEvidence;
 use rhetsim_control::ScenarioProvider;
 use rhetsim_manifest::ManifestDocument;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 fn print_json(value: &Value) -> Result<(), CliError> {
@@ -283,6 +282,7 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs) -> Result<(), CliError> {
 pub(crate) fn validate_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let source_arg = subcommand_source(parsed, "validate")?;
     reject_run_only_flags(parsed, "validate")?;
+    reject_inspection_flags(parsed, "validate")?;
     let mut resolved = load_source(source_arg)?;
     crate::frontend::apply_document_overrides(&mut resolved.document, parsed)?;
     let expanded = expand_source(&resolved.document)?;
@@ -331,19 +331,6 @@ fn value_field(section: Option<&Value>, key: &str) -> String {
 
 fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<usize, CliError> {
     let root = evidence_path.parent().unwrap_or_else(|| Path::new("."));
-    let observed: BTreeMap<&str, &Value> = document
-        .pointer("/observed/artifacts")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let path = entry.get("path")?.as_str()?;
-                    Some((path, entry))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     let artifacts = document
         .get("artifacts")
         .and_then(Value::as_array)
@@ -363,14 +350,13 @@ fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<usize, Cli
                 "evidence artifact path '{relative}' escapes the bundle"
             )));
         }
-        let expected = observed.get(relative).copied().unwrap_or(artifact);
-        let bytes = expected
+        let bytes = artifact
             .get("bytes")
             .and_then(Value::as_u64)
             .ok_or_else(|| {
                 runtime_error(format!("evidence artifact '{relative}' is missing bytes"))
             })?;
-        let sha = expected
+        let sha = artifact
             .get("sha256")
             .and_then(Value::as_str)
             .ok_or_else(|| {
@@ -422,6 +408,7 @@ pub(crate) fn evidence_command(parsed: &ParsedArgs) -> Result<(), CliError> {
         )));
     }
     reject_run_only_flags(parsed, "evidence show")?;
+    reject_inspection_flags(parsed, "evidence show")?;
     let target = Path::new(target);
     let evidence_path = if target.is_dir() {
         target.join("evidence.json")

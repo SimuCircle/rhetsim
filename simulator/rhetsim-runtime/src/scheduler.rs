@@ -607,6 +607,7 @@ impl Scheduler {
         quantum_ns: u64,
         slice_steps: u64,
     ) -> OmniResult<SchedulerStats> {
+        let quantum_ns = quantum_ns.max(1);
         if !self.any_scope_running() {
             return Ok(SchedulerStats {
                 units_count: self.units.len(),
@@ -756,6 +757,7 @@ impl Scheduler {
 
     /// Run the simulation for `total_ns`.
     pub fn run(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+        let quantum_ns = quantum_ns.max(1);
         if !self.any_scope_running() {
             self.record_observed(
                 "scheduler.start",
@@ -1144,6 +1146,7 @@ impl Scheduler {
     }
 
     fn run_quantum_loop(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+        let quantum_ns = quantum_ns.max(1);
         let mut aggregate = SchedulerStats {
             units_count: self.units.len(),
             ..Default::default()

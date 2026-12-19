@@ -9,6 +9,9 @@
 //!   Linux  loaded at 0x8020_0000  (fw_jump payload address)
 //!   DTB    loaded at 0x8200_0000
 
+#[path = "../support/mod.rs"]
+mod support;
+
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_core::bus::mem_bus::MemBus;
@@ -49,21 +52,30 @@ fn linux_boot() {
     let fw_data = match std::fs::read(&fw_path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Skipping: {}", e);
+            support::skip(
+                "linux_boot",
+                &format!("missing firmware {}: {e}", fw_path.display()),
+            );
             return;
         }
     };
     let kernel_data = match std::fs::read(&kernel_path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Skipping: {}", e);
+            support::skip(
+                "linux_boot",
+                &format!("missing kernel {}: {e}", kernel_path.display()),
+            );
             return;
         }
     };
     let dtb_data = match std::fs::read(&dtb_path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Skipping: {}", e);
+            support::skip(
+                "linux_boot",
+                &format!("missing DTB {}: {e}", dtb_path.display()),
+            );
             return;
         }
     };

@@ -82,10 +82,7 @@ fn pit_irq0_reaches_guest_handler() {
     let mut cpu = KvmCpu::new_with_irqchip("cpu0", 16 * 1024 * 1024, CpuMode::Protected32)
         .expect("create CPU with irqchip");
     if !cpu.pit_available() {
-        let required = std::env::var("RHETSIM_REQUIRE_KVM")
-            .map(|value| value != "0" && !value.is_empty())
-            .unwrap_or(false);
-        if required {
+        if support::env_flag_enabled("RHETSIM_REQUIRE_KVM") {
             panic!("x86 KVM PIT test: in-kernel PIT is unavailable (RHETSIM_REQUIRE_KVM is set)");
         }
         support::skip("pit_irq0", "in-kernel PIT is unavailable");

@@ -258,7 +258,12 @@ fn main() -> ExitCode {
     let mut vm = Vm::new(&bus, 2, SecurityWorld::Root);
     if let Some((addr, path)) = l2_image {
         match fs::read(&path) {
-            Ok(bytes) => vm.l2_write(addr, &bytes).expect("load L2 image"),
+            Ok(bytes) => {
+                if let Err(fault) = vm.l2_write(addr, &bytes) {
+                    eprintln!("kpu-vm-run: load L2 image failed: {fault}");
+                    return ExitCode::FAILURE;
+                }
+            }
             Err(error) => {
                 eprintln!("kpu-vm-run: cannot read {path}: {error}");
                 return ExitCode::FAILURE;
@@ -277,7 +282,10 @@ fn main() -> ExitCode {
     if let Some((addr, len, path)) = l2_dump {
         match vm.l2_read(addr, len) {
             Ok(data) => {
-                fs::write(&path, data).expect("write L2 dump");
+                if let Err(error) = fs::write(&path, data) {
+                    eprintln!("kpu-vm-run: write L2 dump '{path}' failed: {error}");
+                    return ExitCode::FAILURE;
+                }
                 println!("L2 {addr:#010x}+{len} -> {path}");
             }
             Err(fault) => {
@@ -289,7 +297,10 @@ fn main() -> ExitCode {
     if let Some((addr, len, path)) = ddr_dump {
         match bus.read_bytes(u64::from(addr), len, 2, SecurityWorld::Root) {
             Ok(data) => {
-                fs::write(&path, data).expect("write DDR dump");
+                if let Err(error) = fs::write(&path, data) {
+                    eprintln!("kpu-vm-run: write DDR dump '{path}' failed: {error}");
+                    return ExitCode::FAILURE;
+                }
                 println!("DDR {addr:#010x}+{len} -> {path}");
             }
             Err(error) => {
@@ -303,7 +314,10 @@ fn main() -> ExitCode {
         for value in vm.psum() {
             data.extend_from_slice(&value.to_le_bytes());
         }
-        fs::write(&path, data).expect("write psum dump");
+        if let Err(error) = fs::write(&path, data) {
+            eprintln!("kpu-vm-run: write psum dump '{path}' failed: {error}");
+            return ExitCode::FAILURE;
+        }
         println!("psum {} values -> {path}", vm.psum().len());
     }
     if result.is_ok() {

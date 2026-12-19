@@ -7,6 +7,9 @@
 //!   OpenSBI loaded at 0x8000_0000
 //!   DTB    loaded at 0x8200_0000
 
+#[path = "../support/mod.rs"]
+mod support;
+
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
@@ -34,14 +37,20 @@ fn opensbi_boot() {
     let fw_data = match std::fs::read(&fw_path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Skipping: {}", e);
+            support::skip(
+                "opensbi_boot",
+                &format!("missing firmware {}: {e}", fw_path.display()),
+            );
             return;
         }
     };
     let dtb_data = match std::fs::read(&dtb_path) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("Skipping: {}", e);
+            support::skip(
+                "opensbi_boot",
+                &format!("missing DTB {}: {e}", dtb_path.display()),
+            );
             return;
         }
     };

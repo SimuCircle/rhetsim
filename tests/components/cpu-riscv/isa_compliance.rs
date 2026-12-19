@@ -177,7 +177,10 @@ fn riscv_tests_match_the_interpreter() {
         }
     };
     if !dir.is_dir() {
-        eprintln!("RHETSIM_ISA_TESTS={} is not a directory", dir.display());
+        support::skip(
+            "isa_compliance",
+            &format!("RHETSIM_ISA_TESTS={} is not a directory", dir.display()),
+        );
         return;
     }
 

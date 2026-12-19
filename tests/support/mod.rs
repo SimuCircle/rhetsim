@@ -149,14 +149,34 @@ pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
 pub fn skip(label: &str, reason: &str) {
     eprintln!("RHETSIM_SKIP {label}: {reason}");
     if let Ok(path) = std::env::var("RHETSIM_SKIP_REPORT") {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+        use std::io::Write;
+        let result = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-        {
-            use std::io::Write;
-            let _ = writeln!(file, "{label}\t{reason}");
+            .and_then(|mut file| writeln!(file, "{label}\t{reason}"));
+        if let Err(error) = result {
+            panic!("failed to write RHETSIM_SKIP_REPORT '{path}': {error}");
         }
+    }
+}
+
+/// Parse a boolean environment flag (`1`/`true`/`yes`/`on` enable;
+/// empty/`0`/`false`/`no`/`off` disable).
+#[allow(dead_code)]
+pub fn parse_env_flag(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
+
+/// Read a boolean environment flag using [`parse_env_flag`].
+#[allow(dead_code)]
+pub fn env_flag_enabled(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(value) => parse_env_flag(&value),
+        Err(_) => false,
     }
 }
 
@@ -164,10 +184,7 @@ pub fn skip(label: &str, reason: &str) {
 /// mandatory (`RHETSIM_REQUIRE_ARM64=1`).
 #[allow(dead_code)]
 pub fn skip_missing_arm64_asset(test: &str, reason: &str) {
-    let required = std::env::var("RHETSIM_REQUIRE_ARM64")
-        .map(|value| value != "0" && !value.is_empty())
-        .unwrap_or(false);
-    if required {
+    if env_flag_enabled("RHETSIM_REQUIRE_ARM64") {
         panic!("{test}: {reason} (RHETSIM_REQUIRE_ARM64 is set)");
     }
     skip(test, reason);
@@ -184,10 +201,7 @@ pub fn require_kvm(test: &str) -> bool {
     if rhetsim_cpu_x86::KvmCpu::available() {
         return true;
     }
-    let required = std::env::var("RHETSIM_REQUIRE_KVM")
-        .map(|value| value != "0" && !value.is_empty())
-        .unwrap_or(false);
-    if required {
+    if env_flag_enabled("RHETSIM_REQUIRE_KVM") {
         panic!("{test}: /dev/kvm is required (RHETSIM_REQUIRE_KVM is set) but unavailable");
     }
     skip(test, "/dev/kvm is unavailable");

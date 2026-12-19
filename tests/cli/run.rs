@@ -172,6 +172,7 @@ fn run_rejects_invalid_time_budgets_as_usage() {
             &["--quantum", "later"][..],
             "invalid number 'later' for --quantum",
         ),
+        (&["--quantum", "0"][..], "--quantum must be greater than 0"),
         (
             &["--run-time", "5", "--boot-timeout", "1"][..],
             "--run-time and --boot-timeout cannot be combined",

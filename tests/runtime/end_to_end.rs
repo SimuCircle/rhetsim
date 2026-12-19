@@ -80,6 +80,32 @@ fn schedule_two_mock_cpus() {
 }
 
 #[test]
+fn zero_quantum_is_clamped_to_one_nanosecond() {
+    let toml = r#"
+        name = "scheduler-zero-quantum"
+        [[units]]
+        id   = "cpu0"
+        kind = "mock-cpu"
+        [[units]]
+        id   = "cpu1"
+        kind = "mock-cpu"
+    "#;
+
+    let manifest = load_from_str(toml).expect("parse manifest");
+    let realizer = Realizer::with_catalog(mock_catalog());
+    let platform = realizer.realize(&manifest).expect("realize platform");
+    let executable = platform.unit_reg().find_by_caps(UnitCaps::EXECUTABLE);
+
+    let mut scheduler = Scheduler::new(0);
+    for unit in &executable {
+        scheduler.add_unit_in_scope(0, unit.clone());
+    }
+    let stats = scheduler.run_default(5).expect("zero-quantum run");
+    assert_eq!(stats.quanta_executed, 5);
+    assert_eq!(stats.total_ns_elapsed, 10);
+}
+
+#[test]
 fn load_minimal_toml_fixture() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/fixtures/minimal.toml");

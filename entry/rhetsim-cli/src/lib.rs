@@ -344,6 +344,9 @@ pub fn resolve_time_budget(
     let quantum_ns = explicit_quantum
         .or_else(|| scenario_run.and_then(|run| run.quantum_ns))
         .unwrap_or(default_quantum);
+    if quantum_ns == 0 {
+        return Err(cli::CliError::usage("--quantum must be greater than 0"));
+    }
     let has_limit = explicit_run_time.is_some()
         || timeout_run_time.is_some()
         || scenario_run.and_then(|run| run.run_time_ns).is_some();

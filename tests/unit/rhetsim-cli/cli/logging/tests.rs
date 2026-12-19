@@ -33,6 +33,24 @@ fn parses_diagnostic_flags() {
 }
 
 #[test]
+fn parses_inline_diagnostic_flags() {
+    let opts = parse(&args(&[
+        "platform.toml",
+        "--log-level=debug",
+        "--trace=exec,cpu",
+        "--log-file=out=put.log",
+        "--trace-file=trace.log",
+    ]))
+    .unwrap();
+    assert_eq!(opts.level, LogLevel::Debug);
+    assert_eq!(opts.trace, vec![TraceCategory::Exec, TraceCategory::Cpu]);
+    assert_eq!(opts.log_file.as_deref(), Some("out=put.log"));
+    assert_eq!(opts.trace_file.as_deref(), Some("trace.log"));
+    assert!(parse(&args(&["platform.toml", "--log-level=loud"])).is_err());
+    assert!(parse(&args(&["platform.toml", "--log-level="])).is_err());
+}
+
+#[test]
 fn rejects_missing_or_bad_values() {
     assert!(parse(&args(&["platform.toml", "--trace"])).is_err());
     assert!(parse(&args(&["platform.toml", "--log-level", "loud"])).is_err());

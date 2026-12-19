@@ -277,6 +277,42 @@ fn quick_detection_comes_from_the_generated_table() {
 }
 
 #[test]
+fn parsed_args_detect_quick_mode_anywhere() {
+    let parsed = rhetsim_cli::cli::args::ParsedArgs::parse(&args(&[
+        "rhetsim",
+        "--batch",
+        "-machine",
+        "virt",
+        "--print-manifest",
+    ]))
+    .expect("parse");
+    assert!(parsed.is_quick_mode());
+
+    let manifest =
+        rhetsim_cli::cli::args::ParsedArgs::parse(&args(&["rhetsim", "manifest.toml", "--batch"]))
+            .expect("parse");
+    assert!(!manifest.is_quick_mode());
+
+    let manifest_with_shared_option = rhetsim_cli::cli::args::ParsedArgs::parse(&args(&[
+        "rhetsim",
+        "manifest.toml",
+        "--max-reboots",
+        "1",
+    ]))
+    .expect("parse");
+    assert!(!manifest_with_shared_option.is_quick_mode());
+
+    let after_separator = rhetsim_cli::cli::args::ParsedArgs::parse(&args(&[
+        "rhetsim",
+        "manifest.toml",
+        "--",
+        "-machine",
+    ]))
+    .expect("parse");
+    assert!(!after_separator.is_quick_mode());
+}
+
+#[test]
 fn parsed_args_use_first_occurrence_and_aliases() {
     let parsed = rhetsim_cli::cli::args::ParsedArgs::parse(&args(&[
         "rhetsim",
@@ -632,6 +668,17 @@ fn time_budget_resolution_rejects_conflicts_and_wrong_mode() {
     )
     .expect_err("invalid run-time accepted");
     assert_eq!(invalid.exit_code(), 2);
+
+    let zero = rhetsim_cli::resolve_time_budget(
+        &parse(&["--quantum", "0"]),
+        10_000,
+        1_000_000,
+        None,
+        false,
+    )
+    .expect_err("zero quantum accepted");
+    assert_eq!(zero.exit_code(), 2);
+    assert!(zero.message().contains("greater than 0"), "{zero}");
 }
 
 #[test]

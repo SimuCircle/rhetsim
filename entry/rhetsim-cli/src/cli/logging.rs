@@ -88,13 +88,19 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
-    match args.iter().position(|arg| arg == flag) {
-        Some(idx) => match args.get(idx + 1) {
-            Some(value) => Ok(Some(value.as_str())),
-            None => Err(format!("{flag} requires a value")),
-        },
-        None => Ok(None),
+    let prefix = format!("{flag}=");
+    for (idx, arg) in args.iter().enumerate() {
+        if arg == flag {
+            return match args.get(idx + 1) {
+                Some(value) => Ok(Some(value.as_str())),
+                None => Err(format!("{flag} requires a value")),
+            };
+        }
+        if let Some(value) = arg.strip_prefix(&prefix) {
+            return Ok(Some(value));
+        }
     }
+    Ok(None)
 }
 
 fn level_filter(level: LogLevel) -> LevelFilter {

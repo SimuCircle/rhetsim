@@ -379,3 +379,23 @@ fn nographic_remains_a_non_interactive_quick_flag() {
     assert!(dtb.is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn quick_mode_is_detected_after_leading_options() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-ux-quick-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let dtb = dir.join("virt.dtb");
+    let output = run(&[
+        "--batch",
+        "-machine",
+        "virt",
+        "--print-manifest",
+        "--dtb-out",
+        dtb.to_str().expect("path"),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let flat = stdout(&output);
+    assert!(flat.contains("name = \"riscv-virt\""), "{flat}");
+    assert!(dtb.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

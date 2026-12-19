@@ -459,20 +459,23 @@ fn riscv_tests_match_spike() {
         }
     };
     if !spike.is_file() {
-        eprintln!("RHETSIM_SPIKE={} is not a file; skipping", spike.display());
+        support::skip(
+            "spike_difftest",
+            &format!("RHETSIM_SPIKE={} is not a file", spike.display()),
+        );
         return;
     }
     let dir = match std::env::var_os("RHETSIM_ISA_TESTS") {
         Some(dir) => PathBuf::from(dir),
         None => {
-            eprintln!("RHETSIM_ISA_TESTS is not set; skipping Spike difftest");
+            support::skip("spike_difftest", "RHETSIM_ISA_TESTS is not set");
             return;
         }
     };
     if !dir.is_dir() {
-        eprintln!(
-            "RHETSIM_ISA_TESTS={} is not a directory; skipping",
-            dir.display()
+        support::skip(
+            "spike_difftest",
+            &format!("RHETSIM_ISA_TESTS={} is not a directory", dir.display()),
         );
         return;
     }
