@@ -8,7 +8,7 @@ use rhetsim_kit::{
 };
 use rhetsim_manifest::loader::load_document_from_str;
 use rhetsim_manifest::{
-    plan_boot_assets, BootAssetKind, BootDescSource, BootDomainRole, ManifestDocument,
+    plan_boot_assets, AssetKind, BootDescSource, BootDomainRole, ManifestDocument,
 };
 use std::path::Path;
 
@@ -209,29 +209,51 @@ initrd = "initramfs.cpio"
     assert_eq!(root.boot_source, Some(BootDescSource::TopLevel));
     assert!(root.runnable);
     assert_eq!(
-        root.asset(BootAssetKind::Firmware)
-            .and_then(|asset| asset.addr),
+        root.asset(AssetKind::FIRMWARE).and_then(|asset| asset.addr),
         Some(0x8000_0000)
     );
     assert_eq!(
-        root.asset(BootAssetKind::Kernel)
-            .and_then(|asset| asset.addr),
+        root.asset(AssetKind::KERNEL).and_then(|asset| asset.addr),
         Some(0x8020_0000)
     );
     assert_eq!(
-        root.asset(BootAssetKind::Dtb).and_then(|asset| asset.addr),
+        root.asset(AssetKind::DTB).and_then(|asset| asset.addr),
         Some(0x8200_0000)
     );
     assert_eq!(
-        root.asset(BootAssetKind::Initrd)
-            .and_then(|asset| asset.addr),
+        root.asset(AssetKind::INITRD).and_then(|asset| asset.addr),
         Some(0x8300_0000)
     );
     assert_eq!(
-        root.asset(BootAssetKind::Firmware)
+        root.asset(AssetKind::FIRMWARE)
             .and_then(|asset| asset.resolved_path.as_deref()),
         Some(Path::new("/manifests/fw.bin"))
     );
+}
+
+#[test]
+fn extra_assets_plan_with_zero_default_offset() {
+    let expanded = load(
+        r#"
+[boot]
+firmware = "fw.bin"
+
+[boot.extra_assets.fpga_bitstream]
+path = "fpga.bin"
+"#,
+        "",
+    );
+    let plan =
+        plan_boot_assets(&expanded, Path::new("/manifests"), &virtual_catalog()).expect("plan");
+    let root = plan.domain(&DomainPath::root()).expect("root boot plan");
+    let extra = root.asset("fpga_bitstream").expect("extra asset planned");
+    assert_eq!(extra.kind, AssetKind::new("fpga_bitstream"));
+    assert_eq!(extra.declared_path.as_deref(), Some("fpga.bin"));
+    assert_eq!(
+        extra.resolved_path.as_deref(),
+        Some(Path::new("/manifests/fpga.bin"))
+    );
+    assert_eq!(extra.addr, Some(0x8000_0000));
 }
 
 #[test]
@@ -274,7 +296,7 @@ firmware_addr = 0x90000000
     assert!(child.runnable, "{:?}", child.reason);
     assert_eq!(
         child
-            .asset(BootAssetKind::Firmware)
+            .asset(AssetKind::FIRMWARE)
             .and_then(|asset| asset.addr),
         Some(0x9000_0000)
     );
@@ -328,9 +350,9 @@ initrd_addr = 0x900E0000
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(child.runnable, "{:?}", child.reason);
     assert!(child.dtb_generated);
-    assert!(child.asset(BootAssetKind::Kernel).is_some());
-    assert!(child.asset(BootAssetKind::Initrd).is_some());
-    let dtb = child.asset(BootAssetKind::Dtb).expect("dtb placement");
+    assert!(child.asset(AssetKind::KERNEL).is_some());
+    assert!(child.asset(AssetKind::INITRD).is_some());
+    let dtb = child.asset(AssetKind::DTB).expect("dtb placement");
     assert!(dtb.declared_path.is_none());
     assert_eq!(dtb.addr, Some(0x900C_0000));
 }
@@ -357,7 +379,7 @@ dtb_addr = 0x900C0000
     let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
     assert!(child.runnable, "{:?}", child.reason);
     assert!(!child.dtb_generated);
-    assert!(child.asset(BootAssetKind::Dtb).is_some());
+    assert!(child.asset(AssetKind::DTB).is_some());
 }
 
 #[test]
@@ -471,7 +493,7 @@ firmware_addr = 0x80000000
     let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
     let root = plan.domain(&DomainPath::root()).expect("root");
     assert!(!root.runnable);
-    let firmware = root.asset(BootAssetKind::Firmware).expect("hint");
+    let firmware = root.asset(AssetKind::FIRMWARE).expect("hint");
     assert!(firmware.declared_path.is_none());
     assert!(firmware.resolved_path.is_none());
     assert_eq!(firmware.addr, Some(0x8000_0000));

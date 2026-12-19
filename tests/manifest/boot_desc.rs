@@ -129,6 +129,67 @@ firmware_addr = 0x80000000
 }
 
 #[test]
+fn extra_boot_assets_are_open_and_roundtrip() {
+    let text = r#"
+schema_version = 2
+name = "extra-assets"
+[boot]
+firmware = "root.fw"
+
+[boot.extra_assets.fpga_bitstream]
+path = "fpga.bin"
+addr = 0x81000000
+
+[boot.extra_assets.second_stage]
+path = "stage2.bin"
+
+[[domains]]
+id = "root"
+"#;
+    let expanded = load_expanded(text);
+    let boot = expanded.root_boot().expect("root boot");
+    assert!(!boot.is_empty());
+    let extra = boot
+        .extra_assets
+        .get("fpga_bitstream")
+        .expect("extra asset");
+    assert_eq!(extra.path.as_deref(), Some("fpga.bin"));
+    assert_eq!(extra.addr, Some(0x8100_0000));
+    let kinds: Vec<String> = boot
+        .assets()
+        .into_iter()
+        .map(|asset| asset.kind.0)
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "firmware",
+            "kernel",
+            "initrd",
+            "dtb",
+            "fpga_bitstream",
+            "second_stage",
+        ]
+    );
+
+    let serialized = expanded.to_toml().expect("serialize");
+    let reloaded = load_expanded(&serialized);
+    let boot = reloaded.root_boot().expect("reloaded root boot");
+    assert_eq!(
+        boot.extra_assets
+            .get("fpga_bitstream")
+            .and_then(|extra| extra.addr),
+        Some(0x8100_0000)
+    );
+    assert_eq!(
+        boot.extra_assets
+            .get("second_stage")
+            .and_then(|extra| extra.path.as_deref()),
+        Some("stage2.bin")
+    );
+}
+
+#[test]
 fn non_root_domains_never_inherit_top_level_boot() {
     let text = r#"
 schema_version = 2

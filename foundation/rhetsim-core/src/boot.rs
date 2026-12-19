@@ -6,33 +6,51 @@
 
 use crate::error::OmniResult;
 use crate::unit::BootStep;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// One boot asset a [`BootDesc`] can declare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One boot asset kind.
+///
+/// The four standard kinds are exposed as constants; the type is open so
+/// components may declare additional named assets (`[boot.extra_assets]`)
+/// without changing the core enum.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum BootAssetKind {
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct AssetKind(pub String);
+
+impl AssetKind {
     /// Boot firmware (for example OpenSBI).
-    Firmware,
+    pub const FIRMWARE: &'static str = "firmware";
     /// Kernel image.
-    Kernel,
+    pub const KERNEL: &'static str = "kernel";
     /// Initial ramdisk.
-    Initrd,
+    pub const INITRD: &'static str = "initrd";
     /// Device tree blob.
-    Dtb,
+    pub const DTB: &'static str = "dtb";
+
+    /// Build an asset kind from its manifest/CLI name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    /// Stable manifest/CLI name.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
 }
 
-impl BootAssetKind {
-    /// Stable manifest/CLI name.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Firmware => "firmware",
-            Self::Kernel => "kernel",
-            Self::Initrd => "initrd",
-            Self::Dtb => "dtb",
-        }
-    }
+/// One extra (non-standard) boot asset declared under `[boot.extra_assets]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+pub struct ExtraAssetDesc {
+    /// Asset path.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub path: Option<String>,
+    /// Explicit load address.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub addr: Option<u64>,
 }
 
 /// One boot asset after path resolution and loading.
@@ -43,7 +61,7 @@ impl BootAssetKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedBootAsset {
     /// Asset kind.
-    pub kind: BootAssetKind,
+    pub kind: AssetKind,
     /// Resolved path the bytes were read from.
     pub path: PathBuf,
     /// Effective load address (explicit or DRAM-relative default).
@@ -63,14 +81,15 @@ pub struct LoadedBootAsset {
 pub struct BootContext {
     /// Declarative boot description of the domain.
     pub desc: BootDesc,
-    /// Loaded assets in firmware/kernel/initrd/dtb declaration order.
+    /// Loaded assets in firmware/kernel/initrd/dtb declaration order,
+    /// followed by extra named assets.
     pub assets: Vec<LoadedBootAsset>,
 }
 
 impl BootContext {
     /// Find the loaded asset of one kind.
-    pub fn asset(&self, kind: BootAssetKind) -> Option<&LoadedBootAsset> {
-        self.assets.iter().find(|asset| asset.kind == kind)
+    pub fn asset(&self, kind: &str) -> Option<&LoadedBootAsset> {
+        self.assets.iter().find(|asset| asset.kind.name() == kind)
     }
 }
 
@@ -97,10 +116,10 @@ pub trait BootProtocol: Send {
 }
 
 /// Borrowed declaration of one boot asset.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BootAssetRef<'a> {
     /// Asset kind.
-    pub kind: BootAssetKind,
+    pub kind: AssetKind,
     /// Declared path, if any.
     pub path: Option<&'a str>,
     /// Declared load address, if any.
@@ -220,6 +239,12 @@ pub struct BootDesc {
     /// Declarative boot sequence steps.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sequence: Vec<BootStep>,
+    /// Extra named assets beyond the four standard kinds.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub extra_assets: BTreeMap<String, ExtraAssetDesc>,
 }
 
 impl BootDesc {
@@ -245,31 +270,39 @@ impl BootDesc {
             && self.console.is_none()
             && self.max_exits.is_none()
             && self.sequence.is_empty()
+            && self.extra_assets.is_empty()
     }
 
-    /// Declared assets in firmware/kernel/initrd/dtb order.
-    pub fn assets(&self) -> [BootAssetRef<'_>; 4] {
-        [
+    /// Declared assets in firmware/kernel/initrd/dtb order, followed by
+    /// extra named assets in name order.
+    pub fn assets(&self) -> Vec<BootAssetRef<'_>> {
+        let mut assets = vec![
             BootAssetRef {
-                kind: BootAssetKind::Firmware,
+                kind: AssetKind::new(AssetKind::FIRMWARE),
                 path: self.firmware.as_deref(),
                 addr: self.firmware_addr,
             },
             BootAssetRef {
-                kind: BootAssetKind::Kernel,
+                kind: AssetKind::new(AssetKind::KERNEL),
                 path: self.kernel.as_deref(),
                 addr: self.kernel_addr,
             },
             BootAssetRef {
-                kind: BootAssetKind::Initrd,
+                kind: AssetKind::new(AssetKind::INITRD),
                 path: self.initrd.as_deref(),
                 addr: self.initrd_addr,
             },
             BootAssetRef {
-                kind: BootAssetKind::Dtb,
+                kind: AssetKind::new(AssetKind::DTB),
                 path: self.dtb.as_deref(),
                 addr: self.dtb_addr,
             },
-        ]
+        ];
+        assets.extend(self.extra_assets.iter().map(|(name, extra)| BootAssetRef {
+            kind: AssetKind::new(name.as_str()),
+            path: extra.path.as_deref(),
+            addr: extra.addr,
+        }));
+        assets
     }
 }

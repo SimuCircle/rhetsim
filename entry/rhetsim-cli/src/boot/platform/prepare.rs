@@ -156,11 +156,9 @@ impl PreparedBoot {
         let mem_bin_dumps = crate::parse_mem_bin_dumps(parsed)?;
         let mttcg = mttcg::config_from_args(parsed).map_err(crate::cli::CliError::usage)?;
 
-        let scope_plan = rhetsim_realizer::plan_scopes(
-            view.expanded(),
-            &catalog().map_err(crate::cli::CliError::runtime)?,
-        )
-        .map_err(|error| crate::cli::CliError::runtime(error.to_string()))?;
+        let component_catalog = catalog().map_err(crate::cli::CliError::runtime)?;
+        let scope_plan = rhetsim_realizer::plan_scopes(view.expanded(), &component_catalog)
+            .map_err(|error| crate::cli::CliError::runtime(error.to_string()))?;
         // Domains with a FreeRunning scope are consumed by the generic
         // control-plane builder; the boot path only drives active children
         // whose scope kind is deterministic/host-driven.
@@ -252,16 +250,26 @@ impl PreparedBoot {
             aux_uart_default.as_deref(),
         )?;
 
-        let root_harts = view.units_of_kind("rhetsim-cpu-riscv").count();
+        let has_role = |unit: &rhetsim_manifest::ExpandedUnit, role: rhetsim_kit::ComponentRole| {
+            rhetsim_kit::behavior::class_has_role(Some(&component_catalog), &unit.kind, role)
+        };
+        let executable_count = |domain: &DomainView<'_>| {
+            domain
+                .units()
+                .iter()
+                .filter(|unit| has_role(unit, rhetsim_kit::ComponentRole::Executable))
+                .count()
+        };
+        let root_harts = executable_count(&view);
         let shared_harts: usize = shared_boot_domains
             .iter()
             .filter_map(|path| DomainView::at(&expanded, path).ok())
-            .map(|domain| domain.units_of_kind("rhetsim-cpu-riscv").count())
+            .map(|domain| executable_count(&domain))
             .sum();
         let num_harts = root_harts + shared_harts;
         if num_harts == 0 {
             return Err(crate::cli::CliError::runtime(
-                "boot requires at least one rhetsim-cpu-riscv unit",
+                "boot requires at least one executable unit",
             ));
         }
         if !shared_boot_domains.is_empty() && parsed.str("--big-core-firmware").is_some() {
@@ -311,12 +319,11 @@ impl PreparedBoot {
             }
         }
         let local_core_view = (big_core_fw_path.is_some() || !shared_boot_domains.is_empty())
-            && (view
-                .first_of_kind("rhetsim-intc-clint")
-                .is_some_and(|unit| crate::cfg_bool(&unit.config, "local_core_view", false))
-                || view
-                    .first_of_kind("rhetsim-intc-plic")
-                    .is_some_and(|unit| crate::cfg_bool(&unit.config, "local_core_view", false)));
+            && view.units().iter().any(|unit| {
+                (has_role(unit, rhetsim_kit::ComponentRole::TimerSource)
+                    || has_role(unit, rhetsim_kit::ComponentRole::IrqProvider))
+                    && crate::cfg_bool(&unit.config, "local_core_view", false)
+            });
         let big_core_addr = if parsed.flag("--big-core-addr") {
             parsed.addr_checked("--big-core-addr", 0x0020_0000u64)?
         } else {
@@ -395,7 +402,7 @@ impl PreparedBoot {
 
         let prep = PreparedBoot {
             expanded,
-            catalog: Arc::new(catalog().map_err(crate::cli::CliError::runtime)?),
+            catalog: Arc::new(component_catalog),
             manifest_dir: manifest_dir.to_path_buf(),
             interactive,
             session_mode,

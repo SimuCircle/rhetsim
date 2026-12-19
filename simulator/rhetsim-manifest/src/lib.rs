@@ -31,8 +31,8 @@ pub use loader::{
     load_from_str, LoadedDocument, ManifestDocument,
 };
 pub use manifest::{
-    BootAssetKind, BootAssetRef, BootDesc, BootRoute, BusDesc, FidelityRequest, IrqConnectionDesc,
-    Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
+    AssetKind, BootAssetRef, BootDesc, BootRoute, BusDesc, ExtraAssetDesc, FidelityRequest,
+    IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
 };
 pub use profile::{ProfileConsoleDesc, ProfileDesc, ProfilePerfDesc, ProfileStopDesc};
 pub use rhetsim_core::qos::QosArbitration;

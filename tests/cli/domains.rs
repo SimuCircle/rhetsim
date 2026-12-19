@@ -848,7 +848,7 @@ fn single_domain_boot_preflights_required_units_before_assets() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
-        stderr.contains("boot requires a rhetsim-mem-dram unit"),
+        stderr.contains("boot requires at least one bootable executable unit"),
         "{stderr}"
     );
     assert!(!stderr.contains("read firmware asset"), "{stderr}");
@@ -860,10 +860,7 @@ fn single_domain_boot_reaches_asset_loading_after_preflight() {
     let output = run(&[path.to_str().expect("path"), "--batch"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        !stderr.contains("boot requires a rhetsim-mem-dram unit"),
-        "{stderr}"
-    );
+    assert!(!stderr.contains("boot requires a"), "{stderr}");
     assert!(stderr.contains("read firmware asset"), "{stderr}");
     assert!(
         stderr.contains("rhetsim: error: invalid config: read firmware asset"),

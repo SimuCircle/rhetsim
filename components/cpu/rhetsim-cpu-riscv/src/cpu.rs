@@ -12,7 +12,7 @@ use crate::smp::AtomicMonitor;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::backend::execution::ExecutionBackend;
-use rhetsim_kit::boot::{BootAssetKind, BootContext, BootProtocol};
+use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -1617,24 +1617,24 @@ impl BootProtocol for RiscvCpu {
     /// hart's memory view and records the entry PC and DTB address for the
     /// realize-time handoff.
     fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
-        let firmware = ctx.asset(BootAssetKind::Firmware).ok_or_else(|| {
+        let firmware = ctx.asset(AssetKind::FIRMWARE).ok_or_else(|| {
             OmniError::InvalidConfig(format!(
                 "RISC-V CPU '{}': boot requires a firmware asset",
                 self.id.as_str()
             ))
         })?;
         for kind in [
-            BootAssetKind::Firmware,
-            BootAssetKind::Kernel,
-            BootAssetKind::Initrd,
-            BootAssetKind::Dtb,
+            AssetKind::FIRMWARE,
+            AssetKind::KERNEL,
+            AssetKind::INITRD,
+            AssetKind::DTB,
         ] {
             if let Some(asset) = ctx.asset(kind) {
                 if asset.data.is_empty() {
                     return Err(OmniError::InvalidConfig(format!(
                         "RISC-V CPU '{}': {} asset '{}' is empty",
                         self.id.as_str(),
-                        kind.name(),
+                        kind,
                         asset.path.display()
                     )));
                 }
@@ -1644,14 +1644,14 @@ impl BootProtocol for RiscvCpu {
         // Firmware (and the kernel image OpenSBI loads) may be raw or ELF;
         // the entry comes from the ELF header when present.
         let (entry, _) = self.load_image_bytes(&firmware.data, firmware.addr)?;
-        if let Some(kernel) = ctx.asset(BootAssetKind::Kernel) {
+        if let Some(kernel) = ctx.asset(AssetKind::KERNEL) {
             let _ = self.load_image_bytes(&kernel.data, kernel.addr)?;
         }
-        if let Some(dtb) = ctx.asset(BootAssetKind::Dtb) {
+        if let Some(dtb) = ctx.asset(AssetKind::DTB) {
             self.load_binary(&dtb.data, self.mem_offset(dtb.addr, "dtb")?);
             self.boot_dtb_addr = Some(dtb.addr);
         }
-        if let Some(initrd) = ctx.asset(BootAssetKind::Initrd) {
+        if let Some(initrd) = ctx.asset(AssetKind::INITRD) {
             self.load_binary(&initrd.data, self.mem_offset(initrd.addr, "initrd")?);
         }
         self.boot_entry = Some(entry);

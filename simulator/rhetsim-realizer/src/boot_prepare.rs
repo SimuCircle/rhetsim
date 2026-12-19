@@ -7,7 +7,7 @@
 //! realization: what the realizer reads is the final tree the guest sees.
 
 use crate::boot::load_boot_context;
-use rhetsim_core::boot::{BootAssetKind, BootContext, LoadedBootAsset};
+use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
@@ -114,11 +114,11 @@ fn prepare_root_context(
     catalog: &rhetsim_kit::ComponentCatalog,
     memory_override: Option<u64>,
 ) -> OmniResult<BootContext> {
-    let Some(dtb) = ctx.asset(BootAssetKind::Dtb).cloned() else {
+    let Some(dtb) = ctx.asset(AssetKind::DTB).cloned() else {
         return Ok(ctx);
     };
     let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
-    let initrd = match ctx.asset(BootAssetKind::Initrd) {
+    let initrd = match ctx.asset(AssetKind::INITRD) {
         Some(asset) => {
             let end = asset
                 .addr
@@ -220,8 +220,8 @@ fn prepare_child_context(
     catalog: &rhetsim_kit::ComponentCatalog,
 ) -> OmniResult<BootContext> {
     let (dram_base, _dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
-    let kernel = ctx.asset(BootAssetKind::Kernel).cloned();
-    let firmware = ctx.asset(BootAssetKind::Firmware).cloned();
+    let kernel = ctx.asset(AssetKind::KERNEL).cloned();
+    let firmware = ctx.asset(AssetKind::FIRMWARE).cloned();
     if let Some(firmware) = &firmware {
         info!(
             target: "loader",
@@ -243,7 +243,7 @@ fn prepare_child_context(
     if kernel.is_none() {
         return Ok(ctx);
     }
-    let initrd = ctx.asset(BootAssetKind::Initrd).cloned().map(|asset| {
+    let initrd = ctx.asset(AssetKind::INITRD).cloned().map(|asset| {
         let end = asset.addr.saturating_add(asset.data.len() as u64);
         info!(
             target: "loader",
@@ -264,7 +264,7 @@ fn prepare_child_context(
         .desc
         .dtb_addr
         .unwrap_or(dram_base.saturating_add(DEFAULT_DTB_OFFSET));
-    let explicit = ctx.asset(BootAssetKind::Dtb).cloned();
+    let explicit = ctx.asset(AssetKind::DTB).cloned();
     let (bytes, generated) = match explicit.clone() {
         Some(dtb) => {
             let nodes = rhetsim_manifest::dtb::count_cpu_nodes_bytes(&dtb.data)
@@ -306,7 +306,7 @@ fn prepare_child_context(
             let data = bytes;
             let digest = sha256(&data);
             ctx.assets.push(LoadedBootAsset {
-                kind: BootAssetKind::Dtb,
+                kind: AssetKind::new(AssetKind::DTB),
                 path: PathBuf::from("<generated>"),
                 addr: dtb_addr,
                 data,
@@ -368,7 +368,7 @@ fn replace_dtb_asset(ctx: &mut BootContext, previous: &LoadedBootAsset, data: Ve
     if let Some(asset) = ctx
         .assets
         .iter_mut()
-        .find(|asset| asset.kind == BootAssetKind::Dtb)
+        .find(|asset| asset.kind.name() == AssetKind::DTB)
     {
         asset.path = previous.path.clone();
         asset.addr = previous.addr;

@@ -5,7 +5,7 @@
 //! before the boot path touches the filesystem.
 
 use crate::expanded::{DomainPlan, ExpandedManifest};
-use crate::manifest::{BootAssetKind, BootDesc, BusDesc};
+use crate::manifest::{AssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
 use rhetsim_core::error::OmniResult;
 use rhetsim_kit::behavior::{
@@ -75,7 +75,7 @@ impl BootDescSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainBootAsset {
     /// Asset kind.
-    pub kind: BootAssetKind,
+    pub kind: AssetKind,
     /// Path as written in the manifest.
     pub declared_path: Option<String>,
     /// Manifest-directory-relative path resolved for the boot path.
@@ -108,9 +108,9 @@ pub struct DomainBootPlan {
 }
 
 impl DomainBootPlan {
-    /// Find one asset by kind.
-    pub fn asset(&self, kind: BootAssetKind) -> Option<&DomainBootAsset> {
-        self.assets.iter().find(|asset| asset.kind == kind)
+    /// Find one asset by kind name.
+    pub fn asset(&self, kind: &str) -> Option<&DomainBootAsset> {
+        self.assets.iter().find(|asset| asset.kind.name() == kind)
     }
 }
 
@@ -263,7 +263,7 @@ fn plan_assets(boot: &BootDesc, dram_base: u64, manifest_dir: &Path) -> Vec<Doma
             let addr = Some(
                 asset
                     .addr
-                    .unwrap_or_else(|| dram_base.saturating_add(default_offset(asset.kind))),
+                    .unwrap_or_else(|| dram_base.saturating_add(default_offset(&asset.kind))),
             );
             DomainBootAsset {
                 kind: asset.kind,
@@ -284,12 +284,19 @@ fn resolve_path(manifest_dir: &Path, path: &str) -> PathBuf {
     }
 }
 
-fn default_offset(kind: BootAssetKind) -> u64 {
-    match kind {
-        BootAssetKind::Firmware => DEFAULT_FIRMWARE_OFFSET,
-        BootAssetKind::Kernel => DEFAULT_KERNEL_OFFSET,
-        BootAssetKind::Initrd => DEFAULT_INITRD_OFFSET,
-        BootAssetKind::Dtb => DEFAULT_DTB_OFFSET,
+/// Default DRAM-relative load offset of one asset kind; extra kinds default
+/// to offset zero.
+fn default_offset(kind: &AssetKind) -> u64 {
+    if kind.name() == AssetKind::FIRMWARE {
+        DEFAULT_FIRMWARE_OFFSET
+    } else if kind.name() == AssetKind::KERNEL {
+        DEFAULT_KERNEL_OFFSET
+    } else if kind.name() == AssetKind::INITRD {
+        DEFAULT_INITRD_OFFSET
+    } else if kind.name() == AssetKind::DTB {
+        DEFAULT_DTB_OFFSET
+    } else {
+        0
     }
 }
 

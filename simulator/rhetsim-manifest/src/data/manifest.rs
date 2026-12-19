@@ -220,5 +220,6 @@ pub struct PowerConnectionDesc {
 }
 
 pub use rhetsim_core::boot::{
-    BootAssetKind, BootAssetRef, BootContext, BootDesc, BootRoute, LoadedBootAsset, MemoryDesc,
+    AssetKind, BootAssetRef, BootContext, BootDesc, BootRoute, ExtraAssetDesc, LoadedBootAsset,
+    MemoryDesc,
 };

@@ -37,6 +37,9 @@ name = "plan"
 [[domains]]
 id = "root"
 {ROOT_UNITS}
+
+[boot]
+firmware = "fw.bin"
 {child}
 "#
     );
@@ -244,7 +247,7 @@ id = "root"
     );
     assert!(little_assets.runnable);
     assert!(little_assets
-        .asset(rhetsim_manifest::BootAssetKind::Kernel)
+        .asset(rhetsim_manifest::AssetKind::KERNEL)
         .is_some());
     let big_assets = plan
         .boot_assets
@@ -253,7 +256,7 @@ id = "root"
     assert!(big_assets.runnable);
     assert_eq!(
         big_assets
-            .asset(rhetsim_manifest::BootAssetKind::Firmware)
+            .asset(rhetsim_manifest::AssetKind::FIRMWARE)
             .and_then(|asset| asset.addr),
         Some(0x20_0000)
     );
@@ -302,7 +305,10 @@ target = "dpu0"
 actions = ["on", "reset"]
 "#,
     );
-    let mut plan = boot_plan(&expanded, Path::new("")).expect("boundary boot plan");
+    let dir = std::env::temp_dir().join(format!("rhetsim-boundary-boot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("fw.bin"), [0x13, 0x00, 0x00, 0x00]).expect("firmware");
+    let mut plan = boot_plan(&expanded, &dir).expect("boundary boot plan");
     assert_eq!(plan.children.root_views.len(), 1);
     assert_eq!(plan.children.boundaries.len(), 1);
     assert_eq!(plan.children.power.grants().len(), 1);
@@ -321,8 +327,9 @@ actions = ["on", "reset"]
     let realizer = rhetsim_realizer::Realizer::with_catalog(Arc::new(catalog))
         .with_clock(rhetsim_kit::Clock::manual());
     let root = realizer
-        .realize_root_domain_with_views(&expanded, Path::new(""), views)
+        .realize_root_domain_with_views(&expanded, &dir, views)
         .expect("realize root with boundary views");
+    let _ = std::fs::remove_dir_all(&dir);
     let bus = root
         .buses
         .mem_buses
@@ -469,7 +476,7 @@ connections = [{ from = "uart0", to = "plic0", irq = 1 }]
     assert!(child_plan.runnable, "{:?}", child_plan.reason);
     assert_eq!(
         child_plan
-            .asset(rhetsim_manifest::BootAssetKind::Firmware)
+            .asset(rhetsim_manifest::AssetKind::FIRMWARE)
             .and_then(|asset| asset.addr),
         Some(0x9000_0000)
     );
@@ -536,7 +543,62 @@ execution = { local = "host_driven" }
     };
     let error = plan_error(&expanded);
     assert!(
-        error.contains("boot requires a rhetsim-mem-dram unit"),
+        error.contains("boot requires at least one bootable executable unit"),
+        "{error}"
+    );
+}
+
+#[test]
+fn root_preflight_requires_declared_firmware_asset() {
+    let text = format!(
+        r#"
+schema_version = 2
+name = "plan"
+
+[[domains]]
+id = "root"
+{ROOT_UNITS}
+"#
+    );
+    let loaded = rhetsim_manifest::load_document_from_str(&text).expect("parse manifest");
+    let ManifestDocument::Expanded(expanded) = loaded.document else {
+        panic!("expected expanded manifest");
+    };
+    let error = plan_error(&expanded);
+    assert!(error.contains("boot requires a firmware asset"), "{error}");
+}
+
+#[test]
+fn root_preflight_requires_declared_services_and_assets() {
+    let text = r#"
+schema_version = 2
+name = "plan"
+
+[boot]
+firmware = "fw.bin"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "rv-core0"
+kind = "rhetsim-cpu-riscv"
+
+[[domains.units]]
+id = "clint0"
+kind = "rhetsim-intc-clint"
+
+[[domains.units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+"#;
+    let loaded = rhetsim_manifest::load_document_from_str(text).expect("parse manifest");
+    let ManifestDocument::Expanded(expanded) = loaded.document else {
+        panic!("expected expanded manifest");
+    };
+    let error = plan_error(&expanded);
+    assert!(
+        error.contains("boot requires a main_memory unit"),
         "{error}"
     );
 }

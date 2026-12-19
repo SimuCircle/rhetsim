@@ -6,7 +6,7 @@
 //! deterministic path materializes assets into a domain memory bus through
 //! [`write_asset_to_bus`].
 
-use rhetsim_core::boot::{BootAssetKind, BootContext, LoadedBootAsset};
+use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -18,13 +18,19 @@ use rhetsim_manifest::boot_plan::{
 use rhetsim_manifest::manifest::BootDesc;
 use std::path::Path;
 
-/// Default DRAM-relative offset of one asset kind.
-pub fn default_offset(kind: BootAssetKind) -> u64 {
-    match kind {
-        BootAssetKind::Firmware => DEFAULT_FIRMWARE_OFFSET,
-        BootAssetKind::Kernel => DEFAULT_KERNEL_OFFSET,
-        BootAssetKind::Initrd => DEFAULT_INITRD_OFFSET,
-        BootAssetKind::Dtb => DEFAULT_DTB_OFFSET,
+/// Default DRAM-relative offset of one asset kind; extra kinds default to
+/// offset zero.
+pub fn default_offset(kind: &AssetKind) -> u64 {
+    if kind.name() == AssetKind::FIRMWARE {
+        DEFAULT_FIRMWARE_OFFSET
+    } else if kind.name() == AssetKind::KERNEL {
+        DEFAULT_KERNEL_OFFSET
+    } else if kind.name() == AssetKind::INITRD {
+        DEFAULT_INITRD_OFFSET
+    } else if kind.name() == AssetKind::DTB {
+        DEFAULT_DTB_OFFSET
+    } else {
+        0
     }
 }
 
@@ -69,7 +75,7 @@ pub fn load_boot_context(
         })?;
         let addr = asset
             .addr
-            .unwrap_or_else(|| dram_base.saturating_add(default_offset(asset.kind)));
+            .unwrap_or_else(|| dram_base.saturating_add(default_offset(&asset.kind)));
         assets.push(LoadedBootAsset {
             kind: asset.kind,
             path: resolved,
@@ -125,7 +131,7 @@ pub fn timebase_from_dtb(data: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhetsim_core::boot::BootAssetKind;
+    use rhetsim_core::boot::AssetKind;
     use rhetsim_core::mem::{MemAccessSize, MemTarget};
     use std::sync::{Arc, RwLock};
 
@@ -195,17 +201,17 @@ mod tests {
         let ctx = load_boot_context(&boot, &dir, 0x8000_0000).expect("load");
 
         assert_eq!(ctx.assets.len(), 2);
-        let fw = ctx.asset(BootAssetKind::Firmware).expect("firmware asset");
+        let fw = ctx.asset(AssetKind::FIRMWARE).expect("firmware asset");
         assert_eq!(fw.path, firmware);
         assert_eq!(fw.addr, 0x8000_0000 + DEFAULT_FIRMWARE_OFFSET);
         assert_eq!(fw.data, vec![0x11; 32]);
         assert_eq!(fw.digest, sha256(&[0x11; 32]));
 
-        let kernel_asset = ctx.asset(BootAssetKind::Kernel).expect("kernel asset");
+        let kernel_asset = ctx.asset(AssetKind::KERNEL).expect("kernel asset");
         assert_eq!(kernel_asset.addr, 0x8000_0000 + DEFAULT_KERNEL_OFFSET);
         assert_eq!(kernel_asset.data, vec![0x22; 16]);
-        assert!(ctx.asset(BootAssetKind::Initrd).is_none());
-        assert!(ctx.asset(BootAssetKind::Dtb).is_none());
+        assert!(ctx.asset(AssetKind::INITRD).is_none());
+        assert!(ctx.asset(AssetKind::DTB).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -220,7 +226,7 @@ mod tests {
             ..BootDesc::default()
         };
         let ctx = load_boot_context(&boot, &dir, 0x8000_0000).expect("load");
-        let dtb = ctx.asset(BootAssetKind::Dtb).expect("dtb asset");
+        let dtb = ctx.asset(AssetKind::DTB).expect("dtb asset");
         assert_eq!(dtb.addr, 0x9F00_0000);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -248,10 +254,34 @@ mod tests {
     }
 
     #[test]
+    fn loads_extra_named_assets_at_zero_default_offset() {
+        let dir = temp_dir("extra");
+        std::fs::write(dir.join("blob.bin"), vec![0x33; 8]).expect("blob");
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert(
+            "blob".to_string(),
+            rhetsim_core::boot::ExtraAssetDesc {
+                path: Some("blob.bin".to_string()),
+                addr: None,
+            },
+        );
+        let boot = BootDesc {
+            extra_assets: extra,
+            ..BootDesc::default()
+        };
+        let ctx = load_boot_context(&boot, &dir, 0x8000_0000).expect("load");
+        let asset = ctx.asset("blob").expect("extra asset");
+        assert_eq!(asset.kind.name(), "blob");
+        assert_eq!(asset.addr, 0x8000_0000);
+        assert_eq!(asset.data, vec![0x33; 8]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn empty_boot_loads_an_empty_context() {
         let ctx = load_boot_context(&BootDesc::default(), Path::new("."), 0).expect("empty");
         assert!(ctx.assets.is_empty());
-        assert!(ctx.asset(BootAssetKind::Firmware).is_none());
+        assert!(ctx.asset(AssetKind::FIRMWARE).is_none());
     }
 
     #[test]
@@ -269,7 +299,7 @@ mod tests {
         .expect("map ram");
 
         let asset = LoadedBootAsset {
-            kind: BootAssetKind::Firmware,
+            kind: AssetKind::new(AssetKind::FIRMWARE),
             path: Path::new("fw.bin").to_path_buf(),
             addr: 0x8000_0100,
             digest: sha256(&[0x5A; 4]),

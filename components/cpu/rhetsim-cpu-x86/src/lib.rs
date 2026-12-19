@@ -44,6 +44,34 @@ fn kvm_model() -> rhetsim_kit::class::ModelDesc {
     })
 }
 
+/// x86 boot assets: firmware and kernel are both optional entry images
+/// (either one may boot the machine core).
+fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
+    use rhetsim_kit::behavior::{
+        AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior,
+    };
+    use rhetsim_kit::boot::AssetKind;
+    ComponentBehavior::new().with_boot(BootBehavior {
+        requirements: BootRequirements {
+            assets: vec![
+                AssetRequirement {
+                    kind: AssetKind::new(AssetKind::FIRMWARE),
+                    required: false,
+                },
+                AssetRequirement {
+                    kind: AssetKind::new(AssetKind::KERNEL),
+                    required: false,
+                },
+                AssetRequirement {
+                    kind: AssetKind::new(AssetKind::INITRD),
+                    required: false,
+                },
+            ],
+            services: Vec::new(),
+        },
+    })
+}
+
 /// Component class for the x86 KVM CPU.
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::class::ComponentError>
@@ -53,8 +81,13 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
     use rhetsim_kit::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(x86_behavior())
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
-        .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
+        .roles(&[
+            ComponentRole::Executable,
+            ComponentRole::BootProtocol,
+            ComponentRole::IrqSink,
+        ])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])
@@ -74,8 +107,13 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
     use rhetsim_kit::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(x86_behavior())
         .caps(UnitCaps::EXECUTABLE | UnitCaps::IRQ_SINK)
-        .roles(&[ComponentRole::Executable, ComponentRole::IrqSink])
+        .roles(&[
+            ComponentRole::Executable,
+            ComponentRole::BootProtocol,
+            ComponentRole::IrqSink,
+        ])
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])

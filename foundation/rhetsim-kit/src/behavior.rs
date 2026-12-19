@@ -10,11 +10,12 @@
 
 use serde_json::Value;
 
-/// Asset a bootable unit requires (firmware/kernel/initrd/dtb).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Asset a bootable unit requires (firmware/kernel/initrd/dtb or an extra
+/// named kind).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AssetRequirement {
     /// Asset kind the boot flow must provide.
-    pub kind: rhetsim_core::boot::BootAssetKind,
+    pub kind: rhetsim_core::boot::AssetKind,
     /// Whether the asset is mandatory for the unit to boot.
     pub required: bool,
 }
@@ -84,7 +85,6 @@ impl ComponentBehavior {
         self
     }
 
-    /// Declare a boot role.
     /// Declare boot-flow requirements.
     pub fn with_boot(mut self, boot: BootBehavior) -> Self {
         self.boot = Some(boot);
@@ -249,7 +249,9 @@ mod tests {
         let boot = BootBehavior {
             requirements: BootRequirements {
                 assets: vec![AssetRequirement {
-                    kind: rhetsim_core::boot::BootAssetKind::Firmware,
+                    kind: rhetsim_core::boot::AssetKind::new(
+                        rhetsim_core::boot::AssetKind::FIRMWARE,
+                    ),
                     required: true,
                 }],
                 services: vec![ServiceRequirement {

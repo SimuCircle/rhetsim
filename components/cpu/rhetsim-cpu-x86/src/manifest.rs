@@ -11,7 +11,7 @@ use crate::config::X86CpuConfig;
 use crate::{CpuMode, KvmCpu};
 use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
 use rhetsim_kit::backend::execution::{BackendKind, ExecutionBackend};
-use rhetsim_kit::boot::{BootAssetKind, BootContext};
+use rhetsim_kit::boot::{AssetKind, BootContext};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::host::HostMemory;
@@ -39,10 +39,10 @@ struct UnitSpec<'a> {
 /// use it to pick scheduler defaults suitable for a Linux boot (a bzImage
 /// needs seconds of guest time, not the flat-payload defaults).
 pub fn boot_boots_linux(ctx: &BootContext) -> bool {
-    if ctx.asset(BootAssetKind::Firmware).is_some() {
+    if ctx.asset(AssetKind::FIRMWARE).is_some() {
         return true;
     }
-    ctx.asset(BootAssetKind::Kernel)
+    ctx.asset(AssetKind::KERNEL)
         .is_some_and(|kernel| BzImage::is_bzimage(&kernel.data))
 }
 
@@ -146,10 +146,10 @@ fn create_impl(
     if !KvmCpu::available() {
         return Err(format!("x86 CPU '{}': /dev/kvm is not available", desc.id));
     }
-    if desc.boot.asset(BootAssetKind::Firmware).is_some() {
+    if desc.boot.asset(AssetKind::FIRMWARE).is_some() {
         return build_firmware_unit(desc, bus, env);
     }
-    let Some(kernel) = desc.boot.asset(BootAssetKind::Kernel) else {
+    let Some(kernel) = desc.boot.asset(AssetKind::KERNEL) else {
         return Err(format!(
             "x86 CPU '{}': domain boot requires boot.kernel (flat image or bzImage) or boot.firmware",
             desc.id
@@ -338,13 +338,13 @@ impl Unit for X86MachineUnit {
 
 impl BootProtocol for X86MachineUnit {
     fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
-        if let Some(firmware) = ctx.asset(BootAssetKind::Firmware) {
+        if let Some(firmware) = ctx.asset(AssetKind::FIRMWARE) {
             self.boot = Some(X86BootPlan::Firmware {
                 image: firmware.data.clone(),
             });
             return Ok(());
         }
-        let Some(kernel) = ctx.asset(BootAssetKind::Kernel) else {
+        let Some(kernel) = ctx.asset(AssetKind::KERNEL) else {
             return Err(OmniError::InvalidConfig(
                 "x86 boot requires a firmware or kernel asset".to_string(),
             ));
@@ -361,7 +361,7 @@ impl X86MachineUnit {
     /// bzImage validation and plan creation from the loaded boot context.
     fn prepare_bzimage(&mut self, ctx: &BootContext) -> OmniResult<()> {
         let kernel = ctx
-            .asset(BootAssetKind::Kernel)
+            .asset(AssetKind::KERNEL)
             .expect("kernel asset was classified above");
         for (key, present) in [
             ("mode", ctx.desc.mode.is_some()),
@@ -382,9 +382,7 @@ impl X86MachineUnit {
             .as_deref()
             .unwrap_or(DEFAULT_BZIMAGE_CMDLINE)
             .to_string();
-        let initrd = ctx
-            .asset(BootAssetKind::Initrd)
-            .map(|asset| asset.data.clone());
+        let initrd = ctx.asset(AssetKind::INITRD).map(|asset| asset.data.clone());
         let acpi = ctx.desc.acpi.unwrap_or(true);
         self.boot = Some(X86BootPlan::BzImage {
             image: kernel.data.clone(),
