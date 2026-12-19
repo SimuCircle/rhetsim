@@ -294,12 +294,23 @@ pub(crate) fn emit_guest_load(
     let entry_ptr = builder.ins().iadd(ctx.read_tlb_base, entry_offset);
     let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
     let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);
+    // The fast TLB entry covers one virtual page only. Accesses that cross a
+    // 4 KiB boundary must take the segmented slow helper.
+    let page_mask = builder.ins().iconst(I64, 0xFFF);
+    let page_offset = builder.ins().band(va, page_mask);
+    let page_limit = builder.ins().iconst(I64, 0x1000 - size_val);
+    let within_page = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThanOrEqual, page_offset, page_limit);
+    let fast_ok = builder.ins().band(hit, within_page);
 
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();
     let merge_block = builder.create_block();
     builder.append_block_param(merge_block, I64);
-    builder.ins().brif(hit, fast_block, &[], slow_block, &[]);
+    builder
+        .ins()
+        .brif(fast_ok, fast_block, &[], slow_block, &[]);
 
     builder.switch_to_block(fast_block);
     builder.seal_block(fast_block);
@@ -372,11 +383,21 @@ pub(crate) fn emit_guest_store(
     let entry_ptr = builder.ins().iadd(ctx.write_tlb_base, entry_offset);
     let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
     let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);
+    // A single fast-TLB entry cannot cover an access crossing a page.
+    let page_mask = builder.ins().iconst(I64, 0xFFF);
+    let page_offset = builder.ins().band(va, page_mask);
+    let page_limit = builder.ins().iconst(I64, 0x1000 - size_val);
+    let within_page = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThanOrEqual, page_offset, page_limit);
+    let fast_ok = builder.ins().band(hit, within_page);
 
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();
     let cont_block = builder.create_block();
-    builder.ins().brif(hit, fast_block, &[], slow_block, &[]);
+    builder
+        .ins()
+        .brif(fast_ok, fast_block, &[], slow_block, &[]);
 
     builder.switch_to_block(fast_block);
     builder.seal_block(fast_block);

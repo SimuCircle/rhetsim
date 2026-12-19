@@ -15,13 +15,11 @@ impl RiscvCpu {
     ) -> Result<(), mmu::PageFault> {
         if store {
             let val = self.vreg_read_elem(vreg, idx, width);
-            self.translate(va, mmu::AccessType::Store, width)
-                .map(|pa| self.phys_write(pa, width as usize, val))
+            self.store_translated(va, width as usize, val)
         } else {
-            self.translate(va, mmu::AccessType::Load, width).map(|pa| {
-                let val = self.phys_read(pa, width as usize);
-                self.vreg_write_elem(vreg, idx, width, val);
-            })
+            let val = self.load_translated(va, width as usize)?;
+            self.vreg_write_elem(vreg, idx, width, val);
+            Ok(())
         }
     }
     /// True when the vector load/store encoding is implemented.

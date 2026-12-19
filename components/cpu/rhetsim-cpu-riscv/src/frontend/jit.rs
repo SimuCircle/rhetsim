@@ -661,70 +661,8 @@ impl RiscvFrontend {
                             3 => 8,
                             _ => 1,
                         };
-
-                        let twelve = builder.ins().iconst(I64, 12);
-                        let va_page = builder.ins().ushr(va, twelve);
-                        let tlb_mask = builder.ins().iconst(I64, FAST_TLB_MASK);
-                        let tlb_idx = builder.ins().band(va_page, tlb_mask);
-                        let four = builder.ins().iconst(I64, 4);
-                        let entry_offset = builder.ins().ishl(tlb_idx, four);
-                        let entry_ptr = builder.ins().iadd(read_tlb_base, entry_offset);
-                        let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
-                        let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);
-
-                        let fast_block = builder.create_block();
-                        let slow_block = builder.create_block();
-                        let merge_block = builder.create_block();
-                        builder.append_block_param(merge_block, I64);
-                        builder.ins().brif(hit, fast_block, &[], slow_block, &[]);
-
-                        builder.switch_to_block(fast_block);
-                        builder.seal_block(fast_block);
-                        let addend = builder.ins().load(I64, memflags(), entry_ptr, 8);
-                        let host_addr = builder.ins().iadd(addend, va);
-                        let raw_fast = match size_val {
-                            2 => {
-                                let v = builder.ins().load(I16, memflags(), host_addr, 0);
-                                builder.ins().uextend(I64, v)
-                            }
-                            4 => {
-                                let v = builder.ins().load(I32, memflags(), host_addr, 0);
-                                builder.ins().uextend(I64, v)
-                            }
-                            8 => builder.ins().load(I64, memflags(), host_addr, 0),
-                            _ => {
-                                let v = builder.ins().load(I8, memflags(), host_addr, 0);
-                                builder.ins().uextend(I64, v)
-                            }
-                        };
-                        let arg_fast = BlockArg::Value(raw_fast);
-                        builder.ins().jump(merge_block, &[arg_fast]);
-
-                        builder.switch_to_block(slow_block);
-                        builder.seal_block(slow_block);
-                        let size_arg = builder.ins().iconst(I64, size_val);
-                        let call = builder.ins().call(load_ref, &[mem_ctx, va, size_arg]);
-                        let raw_slow = builder.inst_results(call)[0];
-                        let fault_ptr = builder.ins().iadd_imm_s(mem_ctx, 40);
-                        let fault = builder.ins().load(I64, memflags(), fault_ptr, 0);
-                        let zero = builder.ins().iconst(I64, 0);
-                        let faulted = builder.ins().icmp(IntCC::NotEqual, fault, zero);
-                        let fault_block = builder.create_block();
-                        let ok_block = builder.create_block();
-                        builder.ins().brif(faulted, fault_block, &[], ok_block, &[]);
-                        builder.switch_to_block(fault_block);
-                        builder.seal_block(fault_block);
-                        emit_exit_insn(&mut builder, state_ptr, insn_pc, EXIT_FAULT, idx + 1, 0);
-                        builder.ins().jump(exit_block, &[]);
-                        builder.switch_to_block(ok_block);
-                        builder.seal_block(ok_block);
-                        let arg_slow = BlockArg::Value(raw_slow);
-                        builder.ins().jump(merge_block, &[arg_slow]);
-
-                        builder.switch_to_block(merge_block);
-                        builder.seal_block(merge_block);
-                        let raw_val = builder.block_params(merge_block)[0];
-
+                        let raw_val =
+                            emit_guest_load(&mut builder, &emit, va, size_val, insn_pc, idx + 1);
                         if *rd != 0 {
                             let val = match funct3 {
                                 0 => {
@@ -777,64 +715,7 @@ impl RiscvFrontend {
                             3 => 8,
                             _ => 1,
                         };
-
-                        let twelve = builder.ins().iconst(I64, 12);
-                        let va_page = builder.ins().ushr(va, twelve);
-                        let tlb_mask = builder.ins().iconst(I64, FAST_TLB_MASK);
-                        let tlb_idx = builder.ins().band(va_page, tlb_mask);
-                        let four = builder.ins().iconst(I64, 4);
-                        let entry_offset = builder.ins().ishl(tlb_idx, four);
-                        let entry_ptr = builder.ins().iadd(write_tlb_base, entry_offset);
-                        let tag = builder.ins().load(I64, memflags(), entry_ptr, 0);
-                        let hit = builder.ins().icmp(IntCC::Equal, tag, va_page);
-
-                        let fast_block = builder.create_block();
-                        let slow_block = builder.create_block();
-                        let cont_block = builder.create_block();
-                        builder.ins().brif(hit, fast_block, &[], slow_block, &[]);
-
-                        builder.switch_to_block(fast_block);
-                        builder.seal_block(fast_block);
-                        let addend = builder.ins().load(I64, memflags(), entry_ptr, 8);
-                        let host_addr = builder.ins().iadd(addend, va);
-                        match funct3 {
-                            1 => {
-                                let v = builder.ins().ireduce(I16, val);
-                                builder.ins().store(memflags(), v, host_addr, 0);
-                            }
-                            2 => {
-                                let v = builder.ins().ireduce(I32, val);
-                                builder.ins().store(memflags(), v, host_addr, 0);
-                            }
-                            3 => {
-                                builder.ins().store(memflags(), val, host_addr, 0);
-                            }
-                            _ => {
-                                let v = builder.ins().ireduce(I8, val);
-                                builder.ins().store(memflags(), v, host_addr, 0);
-                            }
-                        };
-                        builder.ins().jump(cont_block, &[]);
-
-                        builder.switch_to_block(slow_block);
-                        builder.seal_block(slow_block);
-                        let size_arg = builder.ins().iconst(I64, size_val);
-                        let _ = builder.ins().call(store_ref, &[mem_ctx, va, size_arg, val]);
-                        let fault_ptr = builder.ins().iadd_imm_s(mem_ctx, 40);
-                        let fault = builder.ins().load(I64, memflags(), fault_ptr, 0);
-                        let zero = builder.ins().iconst(I64, 0);
-                        let faulted = builder.ins().icmp(IntCC::NotEqual, fault, zero);
-                        let fault_block = builder.create_block();
-                        builder
-                            .ins()
-                            .brif(faulted, fault_block, &[], cont_block, &[]);
-                        builder.switch_to_block(fault_block);
-                        builder.seal_block(fault_block);
-                        emit_exit_insn(&mut builder, state_ptr, insn_pc, EXIT_FAULT, idx + 1, 0);
-                        builder.ins().jump(exit_block, &[]);
-
-                        builder.switch_to_block(cont_block);
-                        builder.seal_block(cont_block);
+                        emit_guest_store(&mut builder, &emit, va, size_val, val, insn_pc, idx + 1);
                     }
 
                     Instruction::Jal { rd, offset } => {

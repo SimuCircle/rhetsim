@@ -86,21 +86,21 @@ impl RiscvCpu {
                     2 | 6 => 4,
                     _ => 8,
                 };
-                let pa = match self.translate(va, mmu::AccessType::Load, size) {
-                    Ok(pa) => pa,
+                let raw = match self.load_translated(va, size as usize) {
+                    Ok(val) => val,
                     Err(fault) => {
                         self.take_trap(fault.cause, fault.tval);
                         return;
                     }
                 };
                 let val = match funct3 {
-                    0 => self.phys_read(pa, 1) as i8 as i64 as u64,
-                    1 => self.phys_read(pa, 2) as i16 as i64 as u64,
-                    2 => self.phys_read(pa, 4) as i32 as i64 as u64,
-                    3 => self.phys_read(pa, 8),
-                    4 => self.phys_read(pa, 1),
-                    5 => self.phys_read(pa, 2),
-                    6 => self.phys_read(pa, 4),
+                    0 => raw as i8 as i64 as u64,
+                    1 => raw as i16 as i64 as u64,
+                    2 => raw as i32 as i64 as u64,
+                    3 => raw,
+                    4 => raw & 0xFF,
+                    5 => raw & 0xFFFF,
+                    6 => raw & 0xFFFF_FFFF,
                     _ => 0,
                 };
                 self.set_rd(rd, val);
@@ -119,20 +119,10 @@ impl RiscvCpu {
                     2 => 4,
                     _ => 8,
                 };
-                let pa = match self.translate(va, mmu::AccessType::Store, size) {
-                    Ok(pa) => pa,
-                    Err(fault) => {
-                        self.take_trap(fault.cause, fault.tval);
-                        return;
-                    }
-                };
                 let val = self.regs[rs2 as usize];
-                match funct3 {
-                    0 => self.phys_write(pa, 1, val),
-                    1 => self.phys_write(pa, 2, val),
-                    2 => self.phys_write(pa, 4, val),
-                    3 => self.phys_write(pa, 8, val),
-                    _ => {}
+                if let Err(fault) = self.store_translated(va, size as usize, val) {
+                    self.take_trap(fault.cause, fault.tval);
+                    return;
                 }
                 self.pc += self.insn_size;
             }

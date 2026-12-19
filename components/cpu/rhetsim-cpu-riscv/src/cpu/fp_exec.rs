@@ -157,36 +157,32 @@ impl RiscvCpu {
     }
     pub(super) fn execute_fp_load(&mut self, width: u8, rd: u8, rs1: u8, offset: i64) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
-        let pa = match self.translate(va, mmu::AccessType::Load, width as u64) {
-            Ok(pa) => pa,
+        let raw = match self.load_translated(va, width as usize) {
+            Ok(value) => value,
             Err(fault) => {
                 self.take_trap(fault.cause, fault.tval);
                 return;
             }
         };
         if width == 4 {
-            self.set_fp32_bits(rd, self.phys_read(pa, 4) as u32);
+            self.set_fp32_bits(rd, raw as u32);
         } else {
-            self.fregs[rd as usize] = self.phys_read(pa, 8);
+            self.fregs[rd as usize] = raw;
         }
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }
     pub(super) fn execute_fp_store(&mut self, width: u8, rs1: u8, rs2: u8, offset: i64) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
-        let pa = match self.translate(va, mmu::AccessType::Store, width as u64) {
-            Ok(pa) => pa,
-            Err(fault) => {
-                self.take_trap(fault.cause, fault.tval);
-                return;
-            }
-        };
         let value = if width == 4 {
             self.fregs[rs2 as usize] & 0xFFFF_FFFF
         } else {
             self.fregs[rs2 as usize]
         };
-        self.phys_write(pa, width as usize, value);
+        if let Err(fault) = self.store_translated(va, width as usize, value) {
+            self.take_trap(fault.cause, fault.tval);
+            return;
+        }
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }

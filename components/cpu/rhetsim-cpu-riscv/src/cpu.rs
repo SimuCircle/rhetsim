@@ -255,6 +255,43 @@ unsafe impl Send for RiscvCpu {}
 // synchronized (backend locks); see the Send justification.
 unsafe impl Sync for RiscvCpu {}
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct AccessSegment {
+    pub(super) pa: u64,
+    pub(super) len: u64,
+}
+
+pub(super) struct AccessSegments {
+    segments: [AccessSegment; 2],
+    count: usize,
+}
+
+impl AccessSegments {
+    fn new() -> Self {
+        Self {
+            segments: [AccessSegment::default(); 2],
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, segment: AccessSegment) {
+        self.segments[self.count] = segment;
+        self.count += 1;
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn first_pa(&self) -> Option<u64> {
+        (self.count > 0).then_some(self.segments[0].pa)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = AccessSegment> + '_ {
+        self.segments[..self.count].iter().copied()
+    }
+}
+
 impl RiscvCpu {
     pub fn new(id: &str, mem_size: usize, mem_base: u64) -> Self {
         Self::new_with_type(id, mem_size, mem_base, RiscvCpuType::default())
@@ -1061,6 +1098,130 @@ impl RiscvCpu {
         Ok(pa)
     }
 
+    /// Translate an access into one or two page-bounded physical segments,
+    /// validating translation and PMP for every segment before any data
+    /// access occurs.
+    pub(super) fn translate_segments(
+        &mut self,
+        va: u64,
+        access: mmu::AccessType,
+        size: u64,
+    ) -> Result<AccessSegments, mmu::PageFault> {
+        let mut segments = AccessSegments::new();
+        if size == 0 {
+            return Ok(segments);
+        }
+        let page_size = mmu::PAGESIZE;
+        let offset = va & (page_size - 1);
+        let first_len = size.min(page_size - offset);
+        let first_pa = self.translate(va, access, first_len)?;
+        segments.push(AccessSegment {
+            pa: first_pa,
+            len: first_len,
+        });
+        let remaining = size - first_len;
+        if remaining > 0 {
+            let second_va = va.wrapping_add(first_len);
+            let second_pa = self.translate(second_va, access, remaining)?;
+            segments.push(AccessSegment {
+                pa: second_pa,
+                len: remaining,
+            });
+        }
+        Ok(segments)
+    }
+
+    fn read_physical_segment(&self, mut pa: u64, mut len: u64) -> u64 {
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        while len > 0 {
+            let chunk = if len >= 8 {
+                8
+            } else if len >= 4 {
+                4
+            } else if len >= 2 {
+                2
+            } else {
+                1
+            };
+            let mask = if chunk == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (chunk * 8)) - 1
+            };
+            let part = self.phys_read(pa, chunk as usize) & mask;
+            value |= part.wrapping_shl(shift);
+            pa = pa.wrapping_add(chunk);
+            len -= chunk;
+            if len == 0 {
+                break;
+            }
+            shift += (chunk * 8) as u32;
+        }
+        value
+    }
+
+    fn write_physical_segment(&mut self, mut pa: u64, mut len: u64, mut value: u64) {
+        while len > 0 {
+            let chunk = if len >= 8 {
+                8
+            } else if len >= 4 {
+                4
+            } else if len >= 2 {
+                2
+            } else {
+                1
+            };
+            self.phys_write(pa, chunk as usize, value);
+            pa = pa.wrapping_add(chunk);
+            len -= chunk;
+            if len == 0 {
+                break;
+            }
+            value >>= (chunk * 8) as u32;
+        }
+    }
+
+    pub(super) fn read_segments(&self, segments: &AccessSegments) -> u64 {
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        for segment in segments.iter() {
+            let part = self.read_physical_segment(segment.pa, segment.len);
+            value |= part.wrapping_shl(shift);
+            shift += (segment.len * 8) as u32;
+        }
+        value
+    }
+
+    pub(super) fn write_segments(&mut self, segments: &AccessSegments, value: u64) {
+        let mut shift = 0u32;
+        for segment in segments.iter() {
+            let part = if shift >= 64 {
+                0
+            } else {
+                value.wrapping_shr(shift)
+            };
+            self.write_physical_segment(segment.pa, segment.len, part);
+            shift += (segment.len * 8) as u32;
+        }
+    }
+
+    pub(super) fn load_translated(&mut self, va: u64, size: usize) -> Result<u64, mmu::PageFault> {
+        let segments = self.translate_segments(va, mmu::AccessType::Load, size as u64)?;
+        Ok(self.read_segments(&segments))
+    }
+
+    pub(super) fn store_translated(
+        &mut self,
+        va: u64,
+        size: usize,
+        value: u64,
+    ) -> Result<(), mmu::PageFault> {
+        let segments = self.translate_segments(va, mmu::AccessType::Store, size as u64)?;
+        self.write_segments(&segments, value);
+        Ok(())
+    }
+
     // ── Trap handling ─────────────────────────────────────────
 
     fn take_trap(&mut self, cause: u64, tval: u64) {
@@ -1159,8 +1320,8 @@ impl RiscvCpu {
         // execution; `fault_out` is the host-owned fault slot.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_loads += 1;
-        let pa = match cpu.translate(va, mmu::AccessType::Load, size as u64) {
-            Ok(pa) => pa,
+        let segments = match cpu.translate_segments(va, mmu::AccessType::Load, size as u64) {
+            Ok(segments) => segments,
             Err(f) => {
                 cpu.jit_fault = Some((f.cause, f.tval));
                 // SAFETY: `fault_out` is the host-owned fault slot (see the
@@ -1171,16 +1332,21 @@ impl RiscvCpu {
                 return 0;
             }
         };
-        Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, cpu.dram_host_ptr);
-        cpu.phys_read(pa, size)
+        let value = cpu.read_segments(&segments);
+        if segments.len() == 1 {
+            if let Some(pa) = segments.first_pa() {
+                Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, cpu.dram_host_ptr);
+            }
+        }
+        value
     }
 
     fn jit_store(cpu_ptr: *mut u8, va: u64, size: usize, val: u64, fault_out: *mut u64) -> u64 {
         // SAFETY: same pointer contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_stores += 1;
-        let pa = match cpu.translate(va, mmu::AccessType::Store, size as u64) {
-            Ok(pa) => pa,
+        let segments = match cpu.translate_segments(va, mmu::AccessType::Store, size as u64) {
+            Ok(segments) => segments,
             Err(f) => {
                 cpu.jit_fault = Some((f.cause, f.tval));
                 // SAFETY: `fault_out` is the host-owned fault slot (see the
@@ -1191,8 +1357,12 @@ impl RiscvCpu {
                 return 1;
             }
         };
-        Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, cpu.dram_host_ptr);
-        cpu.phys_write(pa, size, val);
+        cpu.write_segments(&segments, val);
+        if segments.len() == 1 {
+            if let Some(pa) = segments.first_pa() {
+                Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, cpu.dram_host_ptr);
+            }
+        }
         0
     }
 
