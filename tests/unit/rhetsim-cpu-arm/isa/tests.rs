@@ -1,0 +1,468 @@
+//! AArch64 ISA baseline: interpreter/JIT parity and new system features.
+
+#[path = "../../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::arm_cpu_with_ram;
+use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::irq::TimerSource;
+use rhetsim_cpu_arm::cpu::ArmCpu;
+use rhetsim_cpu_arm::sysreg::DEFAULT_CNTFRQ;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
+    0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
+}
+
+fn movk(rd: u32, imm16: u32, shift: u32) -> u32 {
+    0xF280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
+}
+
+fn logical_reg(
+    sf: bool,
+    opc: u32,
+    shift: u32,
+    n: u32,
+    rm: u32,
+    imm6: u32,
+    rn: u32,
+    rd: u32,
+) -> u32 {
+    u32::from(sf) << 31
+        | (opc & 3) << 29
+        | 0b01010 << 24
+        | (shift & 3) << 22
+        | (n & 1) << 21
+        | (rm & 0x1F) << 16
+        | (imm6 & 0x3F) << 10
+        | (rn & 0x1F) << 5
+        | (rd & 0x1F)
+}
+
+fn logical_imm(sf: bool, opc: u32, n: u32, immr: u32, imms: u32, rn: u32, rd: u32) -> u32 {
+    u32::from(sf) << 31
+        | (opc & 3) << 29
+        | 0b100100 << 23
+        | (n & 1) << 22
+        | (immr & 0x3F) << 16
+        | (imms & 0x3F) << 10
+        | (rn & 0x1F) << 5
+        | (rd & 0x1F)
+}
+
+fn ldxr(size: u8, rt: u32, rn: u32, acquire: bool) -> u32 {
+    let size_code = match size {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    };
+    (size_code << 30)
+        | 0x0800_0000
+        | (1 << 22)
+        | (31 << 16)
+        | (u32::from(acquire) << 15)
+        | (31 << 10)
+        | (rn << 5)
+        | rt
+}
+
+fn stxr(size: u8, rs: u32, rt: u32, rn: u32, release: bool) -> u32 {
+    let size_code = match size {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    };
+    (size_code << 30)
+        | 0x0800_0000
+        | (rs << 16)
+        | (u32::from(release) << 15)
+        | (31 << 10)
+        | (rn << 5)
+        | rt
+}
+
+fn ldar(size: u8, rt: u32, rn: u32) -> u32 {
+    let size_code = match size {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    };
+    (size_code << 30)
+        | 0x0800_0000
+        | (1 << 23)
+        | (1 << 22)
+        | (31 << 16)
+        | (1 << 15)
+        | (31 << 10)
+        | (rn << 5)
+        | rt
+}
+
+fn stlr(size: u8, rt: u32, rn: u32) -> u32 {
+    let size_code = match size {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    };
+    (size_code << 30)
+        | 0x0800_0000
+        | (1 << 23)
+        | (31 << 16)
+        | (1 << 15)
+        | (31 << 10)
+        | (rn << 5)
+        | rt
+}
+
+fn mrs(rt: u32, sysreg: u16) -> u32 {
+    0xD520_0000 | (u32::from(sysreg) << 5) | rt
+}
+
+fn msr(sysreg: u16, rt: u32) -> u32 {
+    0xD500_0000 | (u32::from(sysreg) << 5) | rt
+}
+
+fn svc(imm: u16) -> u32 {
+    0xD400_0001 | (u32::from(imm) << 5)
+}
+
+fn sub_imm(rd: u32, rn: u32, imm12: u32) -> u32 {
+    0xD100_0000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rd
+}
+
+fn cbnz(rt: u32, imm19: i32) -> u32 {
+    0xB500_0000 | (((imm19 as u32) & 0x7FFFF) << 5) | rt
+}
+
+fn image(insns: &[u32]) -> Vec<u8> {
+    insns.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+fn cpu_with(insns: &[u32], jit: bool) -> ArmCpu {
+    let mut cpu = arm_cpu_with_ram("isa", 65536, 0);
+    cpu.load_binary(&image(insns), 0);
+    cpu.set_pc(0);
+    if jit {
+        cpu.set_jit_hot_threshold(1);
+        cpu.set_jit_enabled(true);
+    } else {
+        cpu.set_jit_enabled(false);
+    }
+    cpu
+}
+
+fn run_pair(insns: &[u32]) -> (ArmCpu, ArmCpu) {
+    let mut interp = cpu_with(insns, false);
+    interp.exec(2000).unwrap();
+    let mut jit = cpu_with(insns, true);
+    jit.exec(2000).unwrap();
+    assert!(
+        interp.is_halted(),
+        "interpreter did not halt at pc={:#x}",
+        interp.pc()
+    );
+    assert!(
+        jit.is_halted(),
+        "JIT run did not halt at pc={:#x}",
+        jit.pc()
+    );
+    for reg in 0..31 {
+        assert_eq!(
+            jit.reg(reg),
+            interp.reg(reg),
+            "x{reg}: jit={:#x} interp={:#x}",
+            jit.reg(reg),
+            interp.reg(reg)
+        );
+    }
+    assert_eq!(jit.sp(), interp.sp(), "sp");
+    assert_eq!(jit.pc(), interp.pc(), "pc");
+    assert_eq!(jit.nzcv(), interp.nzcv(), "nzcv");
+    (interp, jit)
+}
+
+#[test]
+fn w_divide_ignores_high_bits_in_both_engines() {
+    let insns = [
+        movz(0, 1, 32), // X0 = 0x1_0000_0000 (W0 = 0)
+        movz(1, 2, 0),  // X1 = 2
+        0x1AC1_0C02,    // SDIV W2, W0, W1
+        0x1AC1_0803,    // UDIV W3, W0, W1
+        movz(5, 0xFFFE, 0),
+        movk(5, 0xFFFF, 16),
+        movk(5, 0xFFFF, 32),
+        movk(5, 0xABCD, 48), // X5 = 0xABCD_FFFF_FFFF_FFFE (W5 = -2)
+        movz(6, 2, 0),
+        0x1AC6_0CA7, // SDIV W7, W5, W6
+        0x1AC6_08A8, // UDIV W8, W5, W6
+        svc(0),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(2), 0);
+        assert_eq!(cpu.reg(3), 0);
+        assert_eq!(cpu.reg(7), 0x0000_0000_FFFF_FFFF);
+        assert_eq!(cpu.reg(8), 0x7FFF_FFFF);
+    }
+    assert!(jit.jit_stats().unwrap().0 > 0);
+}
+
+#[test]
+fn w_shifts_mask_operands_and_sign_extend_asr() {
+    let insns = [
+        movz(0, 1, 32), // X0 = 0x1_0000_0000 (W0 = 0)
+        movz(1, 1, 0),
+        0x1AC1_2002, // LSLV W2, W0, W1
+        0x1AC1_2403, // LSRV W3, W0, W1
+        0x1AC1_2804, // ASRV W4, W0, W1
+        movz(5, 0x8000, 16),
+        movk(5, 1, 32), // X5 = 0x1_8000_0000 (W5 = 0x8000_0000)
+        movz(6, 1, 0),
+        0x1AC6_24A7,                               // LSRV W7, W5, W6
+        0x1AC6_28A8,                               // ASRV W8, W5, W6
+        0x1AC6_20A9,                               // LSLV W9, W5, W6
+        logical_reg(false, 1, 1, 0, 5, 1, 31, 10), // ORR W10, WZR, W5, LSR #1
+        logical_reg(false, 1, 2, 0, 5, 1, 31, 11), // ORR W11, WZR, W5, ASR #1
+        logical_reg(false, 1, 0, 0, 5, 1, 31, 12), // ORR W12, WZR, W5, LSL #1
+        svc(0),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(2), 0);
+        assert_eq!(cpu.reg(3), 0);
+        assert_eq!(cpu.reg(4), 0);
+        assert_eq!(cpu.reg(7), 0x4000_0000);
+        assert_eq!(cpu.reg(8), 0xC000_0000);
+        assert_eq!(cpu.reg(9), 0);
+        assert_eq!(cpu.reg(10), 0x4000_0000);
+        assert_eq!(cpu.reg(11), 0xC000_0000);
+        assert_eq!(cpu.reg(12), 0);
+    }
+    assert!(jit.jit_stats().unwrap().0 > 0);
+}
+
+#[test]
+fn logical_immediate_r31_is_xzr_not_sp() {
+    let insns = [
+        movz(0, 0xAB, 0),
+        logical_imm(true, 0, 1, 0, 7, 0, 31), // AND XZR, X0, #0xff
+        logical_imm(true, 1, 1, 0, 7, 0, 31), // ORR XZR, X0, #0xff
+        logical_imm(true, 2, 1, 0, 7, 0, 31), // EOR XZR, X0, #0xff
+        logical_imm(false, 0, 0, 0, 7, 0, 31), // AND WZR, W0, #0xff
+        movz(0, 0, 0),
+        logical_imm(true, 3, 1, 0, 7, 0, 31), // ANDS XZR, X0, #0xff -> Z=1
+        svc(0),
+    ];
+    let mut interp = cpu_with(&insns, false);
+    interp.set_sp(0x1234_5678);
+    interp.exec(100).unwrap();
+    let mut jit = cpu_with(&insns, true);
+    jit.set_sp(0x1234_5678);
+    jit.exec(100).unwrap();
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.sp(), 0x1234_5678);
+        assert_eq!(cpu.nzcv(), 0x4000_0000);
+    }
+    assert_eq!(jit.sp(), interp.sp());
+    assert_eq!(jit.nzcv(), interp.nzcv());
+}
+
+#[test]
+fn exclusive_ldxr_stxr_ldar_stlr_and_barriers() {
+    let insns = [
+        movz(1, 0x100, 0),
+        movz(0, 42, 0),
+        0xF900_0020, // STR X0, [X1]
+        ldxr(8, 2, 1, false),
+        0x9100_0442,             // ADD X2, X2, #1
+        stxr(8, 3, 2, 1, false), // STXR W3, X2, [X1]
+        stxr(8, 4, 2, 1, false), // second STXR fails: W4 = 1
+        0xD503_3F5F,             // CLREX
+        ldxr(8, 5, 1, true),     // LDAXR X5, [X1]
+        0xD503_3F5F,             // CLREX
+        stxr(8, 6, 5, 1, true),  // STLXR W6, X5, [X1] fails
+        movz(0, 77, 0),
+        stlr(8, 0, 1), // STLR X0, [X1]
+        ldar(8, 7, 1), // LDAR X7, [X1]
+        0xD503_3F9F,   // DSB SY
+        0xD503_3FBF,   // DMB SY
+        0xD503_3FDF,   // ISB
+        0xD503_207F,   // WFI
+        svc(0),
+    ];
+    let (interp, _jit) = run_pair(&insns);
+    assert_eq!(interp.reg(3), 0, "first STXR succeeds");
+    assert_eq!(interp.reg(4), 1, "second STXR fails");
+    assert_eq!(interp.reg(5), 43);
+    assert_eq!(interp.reg(6), 1, "STXR after CLREX fails");
+    assert_eq!(interp.reg(7), 77);
+    assert_eq!(interp.read_memory(0x100, 8), 77);
+}
+
+#[test]
+fn daif_immediate_and_wfi_hint() {
+    let insns = [
+        0xD503_42DF, // MSR DAIFSet, #2 (mask IRQ)
+        mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_DAIF),
+        0xD503_42FF, // MSR DAIFClr, #2
+        mrs(2, rhetsim_cpu_arm::sysreg::SYSREG_DAIF),
+        0xD503_207F, // WFI
+        movz(3, 7, 0),
+        svc(0),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(1), 0x80);
+        assert_eq!(cpu.reg(2), 0);
+        assert_eq!(cpu.reg(3), 7);
+    }
+}
+
+#[test]
+fn generic_timer_counter_cval_ctl_and_tval() {
+    let insns = [
+        mrs(0, rhetsim_cpu_arm::sysreg::SYSREG_CNTFRQ_EL0),
+        mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_CNTPCT_EL0),
+        movz(3, 100, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_CNTP_CVAL_EL0, 3),
+        movz(4, 1, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_CNTP_CTL_EL0, 4),
+        mrs(5, rhetsim_cpu_arm::sysreg::SYSREG_CNTP_CTL_EL0),
+        movz(6, 100, 0),
+        sub_imm(6, 6, 1),
+        cbnz(6, -1),
+        mrs(7, rhetsim_cpu_arm::sysreg::SYSREG_CNTP_CTL_EL0),
+        mrs(8, rhetsim_cpu_arm::sysreg::SYSREG_CNTP_CVAL_EL0),
+        movz(9, 50, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_CNTP_TVAL_EL0, 9),
+        mrs(10, rhetsim_cpu_arm::sysreg::SYSREG_CNTP_TVAL_EL0),
+        svc(0),
+    ];
+    let mut cpu = cpu_with(&insns, false);
+    cpu.exec(1000).unwrap();
+    assert_eq!(cpu.reg(0), DEFAULT_CNTFRQ);
+    assert!(cpu.reg(1) > 0);
+    assert_eq!(cpu.reg(5) & 0x4, 0, "timer not expired yet");
+    assert_eq!(cpu.reg(7) & 0x7, 0x5, "ENABLE and ISTATUS set");
+    assert_eq!(cpu.reg(8), 100);
+    // TVAL read returns a 32-bit countdown value near 50.
+    let tval = cpu.reg(10) as u32 as i32;
+    assert!((0..=50).contains(&tval), "unexpected TVAL {tval}");
+}
+
+struct FixedTimer(Arc<AtomicU64>);
+
+impl TimerSource for FixedTimer {
+    fn time_ticks(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn generic_timer_uses_wired_timer_source() {
+    let ticks = Arc::new(AtomicU64::new(0x1234));
+    let mut cpu = cpu_with(
+        &[
+            mrs(0, rhetsim_cpu_arm::sysreg::SYSREG_CNTPCT_EL0),
+            mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_CNTVCT_EL0),
+            svc(0),
+        ],
+        false,
+    );
+    cpu.wire_timer_source(Arc::new(FixedTimer(ticks.clone())));
+    ticks.store(0x5678, Ordering::Relaxed);
+    cpu.exec(10).unwrap();
+    assert_eq!(cpu.reg(0), 0x5678);
+    assert_eq!(cpu.reg(1), 0x5678);
+    assert_eq!(cpu.timer_ticks(), Some(0x5678));
+}
+
+#[test]
+fn el1_sysreg_file_roundtrips_core_registers() {
+    use rhetsim_cpu_arm::sysreg::*;
+    let insns = [
+        movz(1, 0x2000, 0),
+        msr(SYSREG_SCTLR_EL1, 1),
+        mrs(2, SYSREG_SCTLR_EL1),
+        msr(SYSREG_VBAR_EL1, 1),
+        mrs(3, SYSREG_VBAR_EL1),
+        msr(SYSREG_MAIR_EL1, 1),
+        mrs(4, SYSREG_MAIR_EL1),
+        msr(SYSREG_CPACR_EL1, 1),
+        mrs(5, SYSREG_CPACR_EL1),
+        msr(SYSREG_TTBR1_EL1, 1),
+        mrs(6, SYSREG_TTBR1_EL1),
+        msr(SYSREG_ESR_EL1, 1),
+        mrs(7, SYSREG_ESR_EL1),
+        msr(SYSREG_FAR_EL1, 1),
+        mrs(8, SYSREG_FAR_EL1),
+        msr(SYSREG_ELR_EL1, 1),
+        mrs(9, SYSREG_ELR_EL1),
+        msr(SYSREG_SPSR_EL1, 1),
+        mrs(10, SYSREG_SPSR_EL1),
+        svc(0),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        for reg in 2..=10 {
+            assert_eq!(cpu.reg(reg), 0x2000, "x{reg}");
+        }
+    }
+}
+
+#[test]
+fn spsel_selects_sp_el0_or_sp_el1_bank() {
+    let insns = [
+        movz(1, 0x100, 0),
+        movz(0, 0, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_SPSEL, 0),
+        0x9100_003F, // ADD SP, X1, #0 (SP_EL0 = 0x100)
+        mrs(2, rhetsim_cpu_arm::sysreg::SYSREG_SPSEL),
+        movz(0, 1, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_SPSEL, 0),
+        mrs(3, rhetsim_cpu_arm::sysreg::SYSREG_SPSEL),
+        0x9100_03E4, // ADD X4, SP, #0 (SP_EL1 = 0x200)
+        svc(0),
+    ];
+    let mut interp = cpu_with(&insns, false);
+    interp.set_sp(0x200);
+    interp.exec(100).unwrap();
+    let mut jit = cpu_with(&insns, true);
+    jit.set_sp(0x200);
+    jit.exec(100).unwrap();
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(2), 0);
+        assert_eq!(cpu.reg(3), 1);
+        assert_eq!(cpu.reg(4), 0x200);
+        assert_eq!(cpu.sp(), 0x200);
+    }
+}
+
+#[test]
+fn ldxr_decode_roundtrip() {
+    use rhetsim_cpu_arm::decode::{decode, Instruction};
+    assert_eq!(
+        decode(0xC85F7C20),
+        Instruction::Ldxr {
+            size: 8,
+            rt: 0,
+            rn: 1,
+            acquire: false
+        }
+    );
+    assert_eq!(
+        decode(0xC8027C20),
+        Instruction::Stxr {
+            size: 8,
+            rs: 2,
+            rt: 0,
+            rn: 1,
+            release: false
+        }
+    );
+}

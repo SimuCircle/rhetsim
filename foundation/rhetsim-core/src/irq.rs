@@ -178,6 +178,9 @@ pub trait IrqController: Send + Sync {
 
     /// Enable or disable interrupt delivery for `hart`.
     fn set_group_enabled(&self, _hart: u32, _enabled: bool) {}
+
+    /// Assert or deassert a per-hart private interrupt (PPI/SGI).
+    fn set_private_irq(&self, _hart: u32, _intid: u32, _pending: bool) {}
 }
 
 /// Exposed by platform timers so machine cores and the scheduler can read

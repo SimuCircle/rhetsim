@@ -1,32 +1,43 @@
 //! Hart state, construction and configuration for the AArch64 CPU.
 
 use crate::engine::jit::ArmJitEngine;
+use crate::isa::arch::ArchState;
+use crate::isa::mmu::ArmMmu;
+use crate::machine::ops::MachineOps;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, IrqLineSource, TimerSource};
 use rhetsim_kit::unit::UnitId;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 pub struct ArmCpu {
     pub(crate) id: UnitId,
-    pub(crate) regs: [u64; 31], // X0-X30
-    pub(crate) sp: u64,
-    pub(crate) pc: u64,
-    pub(crate) nzcv: u32, // bits [31:28] = N,Z,C,V
-    pub(crate) daif: u32, // bits [9:6] = D,A,I,F
-    pub(crate) vbar_el1: u64,
-    pub(crate) elr_el1: u64,
-    pub(crate) spsr_el1: u64,
-    pub(crate) halted: bool,
+    pub(crate) arch: ArchState,
     pub(crate) mem_base: u64,
-    pub(crate) insn_count: u64,
     pub(crate) bus: Arc<MemBus>,
+    pub(crate) mmu: ArmMmu,
     pub(crate) irq_line: Option<Arc<dyn IrqLineSource>>,
     pub(crate) irq_controller: Option<Arc<dyn IrqController>>,
     pub(crate) time_source: Option<Arc<dyn TimerSource>>,
+    pub(crate) timer_ppi_asserted: [bool; 2],
     pub(crate) hart_id: u32,
     pub(crate) boot_entry: Option<u64>,
     pub(crate) boot_dtb_addr: Option<u64>,
     pub(crate) jit: Option<ArmJitEngine>,
+}
+
+impl Deref for ArmCpu {
+    type Target = ArchState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.arch
+    }
+}
+
+impl DerefMut for ArmCpu {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.arch
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -41,23 +52,17 @@ fn default_jit() -> Option<ArmJitEngine> {
 
 impl ArmCpu {
     pub fn with_bus(id: &str, bus: Arc<MemBus>, mem_base: u64) -> Self {
+        let mmu = ArmMmu::new(bus.clone());
         Self {
             id: UnitId::new(id),
-            regs: [0; 31],
-            sp: 0,
-            pc: mem_base,
-            nzcv: 0,
-            daif: 0,
-            vbar_el1: 0,
-            elr_el1: 0,
-            spsr_el1: 0,
-            halted: false,
+            arch: ArchState::new(mem_base),
             mem_base,
-            insn_count: 0,
             bus,
+            mmu,
             irq_line: None,
             irq_controller: None,
             time_source: None,
+            timer_ppi_asserted: [false; 2],
             hart_id: 0,
             boot_entry: None,
             boot_dtb_addr: None,
@@ -66,11 +71,11 @@ impl ArmCpu {
     }
 
     pub fn set_pc(&mut self, pc: u64) {
-        self.pc = pc;
+        self.arch.set_pc(pc);
     }
 
     pub fn set_sp(&mut self, sp: u64) {
-        self.sp = sp;
+        self.arch.set_sp(sp);
     }
 
     pub fn set_jit_enabled(&mut self, enabled: bool) {
@@ -95,27 +100,27 @@ impl ArmCpu {
     }
 
     pub fn pc(&self) -> u64 {
-        self.pc
+        self.arch.pc()
     }
 
     pub fn sp(&self) -> u64 {
-        self.sp
+        self.arch.sp()
     }
 
     pub fn reg(&self, idx: usize) -> u64 {
-        self.regs[idx]
+        self.arch.reg(idx)
     }
 
     pub fn nzcv(&self) -> u32 {
-        self.nzcv
+        self.arch.nzcv()
     }
 
     pub fn is_halted(&self) -> bool {
-        self.halted
+        self.arch.is_halted()
     }
 
     pub fn insn_count(&self) -> u64 {
-        self.insn_count
+        self.arch.insn_count()
     }
 
     /// Current platform timer ticks, when a `TimerSource` was wired at realize.
@@ -123,33 +128,34 @@ impl ArmCpu {
         self.time_source.as_ref().map(|timer| timer.time_ticks())
     }
 
-    pub(crate) fn read_gpr(&self, r: u8) -> u64 {
-        if r == 31 {
-            0
-        } else {
-            self.regs[r as usize]
-        }
+    /// Attach a generic timer source (normally wired by `realize`).
+    pub fn wire_timer_source(&mut self, timer: Arc<dyn TimerSource>) {
+        self.time_source = Some(timer);
     }
 
-    pub(crate) fn read_gpr_or_sp(&self, r: u8) -> u64 {
-        if r == 31 {
-            self.sp
-        } else {
-            self.regs[r as usize]
-        }
-    }
-
-    pub(crate) fn write_gpr(&mut self, r: u8, val: u64) {
-        if r < 31 {
-            self.regs[r as usize] = val;
-        }
-    }
-
-    pub(crate) fn write_gpr_or_sp(&mut self, r: u8, val: u64) {
-        if r == 31 {
-            self.sp = val;
-        } else {
-            self.regs[r as usize] = val;
-        }
+    /// Split architectural state from the machine environment for ISA execution.
+    pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, MachineOps<'_>) {
+        let ArmCpu {
+            arch,
+            bus,
+            mmu,
+            jit,
+            irq_controller,
+            time_source,
+            hart_id,
+            ..
+        } = self;
+        let bus_ref: &MemBus = bus;
+        (
+            arch,
+            MachineOps {
+                bus: bus_ref,
+                mmu,
+                jit,
+                irq_controller,
+                time_source,
+                hart_id: *hart_id,
+            },
+        )
     }
 }

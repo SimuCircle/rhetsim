@@ -890,6 +890,18 @@ name = "unit-rhetsim-cpu-arm-frontend-jit-tests"
 path = "unit/rhetsim-cpu-arm/frontend/jit/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cpu-arm-isa-tests"
+path = "unit/rhetsim-cpu-arm/isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-exception-tests"
+path = "unit/rhetsim-cpu-arm/exception/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-mmu-tests"
+path = "unit/rhetsim-cpu-arm/mmu/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cpu-riscv-config-tests"
 path = "unit/rhetsim-cpu-riscv/config/tests.rs"
 

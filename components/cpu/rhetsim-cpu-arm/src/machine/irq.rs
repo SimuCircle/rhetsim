@@ -1,8 +1,5 @@
 //! Generic interrupt and timer service wiring for the AArch64 CPU.
 
-use crate::isa::sysreg::{
-    SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1, SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR,
-};
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, IrqLineId, IrqProvider, TimerSource};
 use rhetsim_kit::sync::MutexExt;
@@ -22,6 +19,7 @@ impl ArmCpu {
         controller: Arc<dyn IrqController>,
     ) {
         self.hart_id = hart;
+        self.arch.sysregs.set_mpidr_hart(hart);
         self.irq_line = provider.line(hart, &IrqLineId(LINE_IRQ.to_string()));
         self.irq_controller = Some(controller);
     }
@@ -54,6 +52,7 @@ impl ArmCpu {
         timers.extend(ctx.shared_timers.iter().cloned());
 
         self.hart_id = hart;
+        self.arch.sysregs.set_mpidr_hart(hart);
         let irq_id = IrqLineId(LINE_IRQ.to_string());
         self.irq_line = providers
             .iter()
@@ -63,7 +62,8 @@ impl ArmCpu {
     }
 
     pub(crate) fn check_interrupt(&mut self) -> bool {
-        if self.daif & (1 << 7) != 0 {
+        self.sync_timer_irqs();
+        if self.arch.pstate.daif & (1 << 7) != 0 {
             return false;
         }
         let pending = match &self.irq_line {
@@ -76,39 +76,7 @@ impl ArmCpu {
         if !pending {
             return false;
         }
-        self.elr_el1 = self.pc;
-        self.spsr_el1 = (self.nzcv as u64) | (self.daif as u64);
-        self.daif |= 1 << 7;
-        self.pc = self.vbar_el1 + 0x480;
+        self.arch.take_irq();
         true
-    }
-
-    pub(crate) fn read_icc_reg(&self, sysreg: u16) -> u64 {
-        let Some(controller) = self.irq_controller.as_ref() else {
-            return 0;
-        };
-        match sysreg {
-            SYSREG_ICC_IAR1 => controller
-                .acknowledge(self.hart_id)
-                .map(u64::from)
-                .unwrap_or(1023),
-            SYSREG_ICC_PMR => u64::from(controller.priority_mask(self.hart_id)),
-            SYSREG_ICC_BPR1 => u64::from(controller.binary_point(self.hart_id)),
-            SYSREG_ICC_IGRPEN1 => u64::from(controller.group_enabled(self.hart_id)),
-            _ => 0,
-        }
-    }
-
-    pub(crate) fn write_icc_reg(&mut self, sysreg: u16, val: u64) {
-        let Some(controller) = self.irq_controller.as_ref() else {
-            return;
-        };
-        match sysreg {
-            SYSREG_ICC_PMR => controller.set_priority_mask(self.hart_id, val as u8),
-            SYSREG_ICC_EOIR1 => controller.end_of_interrupt(self.hart_id, val as u32),
-            SYSREG_ICC_BPR1 => controller.set_binary_point(self.hart_id, val as u8),
-            SYSREG_ICC_IGRPEN1 => controller.set_group_enabled(self.hart_id, val & 1 != 0),
-            _ => {}
-        }
     }
 }

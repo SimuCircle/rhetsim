@@ -35,6 +35,7 @@ pub struct ArmJitState {
     pub vbar_el1: u64,
     pub elr_el1: u64,
     pub spsr_el1: u64,
+    pub eret_applied: u64,
     pub exit_reason: u64,
     pub exit_pc: u64,
     pub insn_count: u64,
@@ -47,7 +48,8 @@ const STATE_DAIF: i32 = STATE_NZCV + 8;
 const STATE_VBAR: i32 = STATE_DAIF + 8;
 const STATE_ELR: i32 = STATE_VBAR + 8;
 const STATE_SPSR: i32 = STATE_ELR + 8;
-const STATE_EXIT_REASON: i32 = STATE_SPSR + 8;
+const STATE_ERET_FLAG: i32 = STATE_SPSR + 8;
+const STATE_EXIT_REASON: i32 = STATE_ERET_FLAG + 8;
 const STATE_EXIT_PC: i32 = STATE_EXIT_REASON + 8;
 
 rhetsim_tcg::assert_state_offsets! {
@@ -59,6 +61,7 @@ rhetsim_tcg::assert_state_offsets! {
     vbar_el1 => STATE_VBAR as usize,
     elr_el1 => STATE_ELR as usize,
     spsr_el1 => STATE_SPSR as usize,
+    eret_applied => STATE_ERET_FLAG as usize,
     exit_reason => STATE_EXIT_REASON as usize,
     exit_pc => STATE_EXIT_PC as usize,
 }
@@ -129,6 +132,7 @@ impl TcgFrontend for ArmFrontend {
         context: &mut ArmHelperContext,
     ) {
         state.exit_reason = 0;
+        state.eret_applied = 0;
         state.exit_pc = state.pc;
         // SAFETY: the block was compiled by this frontend's host backend for
         // the `ArmJitState`/`HelperContext` layouts asserted above, and both
@@ -582,8 +586,12 @@ fn emit_instruction(
             store_gpr(builder, ctx.state_ptr, rd, result);
         }
         Instruction::Sdiv { sf, rd, rn, rm } => {
-            let a = load_gpr(builder, ctx.state_ptr, rn);
-            let b = load_gpr(builder, ctx.state_ptr, rm);
+            let mut a = load_gpr(builder, ctx.state_ptr, rn);
+            let mut b = load_gpr(builder, ctx.state_ptr, rm);
+            if !sf {
+                a = sign_extend_for_asr(builder, a, false);
+                b = sign_extend_for_asr(builder, b, false);
+            }
             let call = builder.ins().call(ctx.sdiv_ref, &[a, b]);
             let raw = builder.inst_results(call)[0];
             let result = trunc(builder, raw, sf);
@@ -592,6 +600,8 @@ fn emit_instruction(
         Instruction::Udiv { sf, rd, rn, rm } => {
             let a = load_gpr(builder, ctx.state_ptr, rn);
             let b = load_gpr(builder, ctx.state_ptr, rm);
+            let a = trunc(builder, a, sf);
+            let b = trunc(builder, b, sf);
             let call = builder.ins().call(ctx.udiv_ref, &[a, b]);
             let raw = builder.inst_results(call)[0];
             let result = trunc(builder, raw, sf);
@@ -599,6 +609,7 @@ fn emit_instruction(
         }
         Instruction::Lslv { sf, rd, rn, rm } => {
             let a = load_gpr(builder, ctx.state_ptr, rn);
+            let a = trunc(builder, a, sf);
             let raw_shift = load_gpr(builder, ctx.state_ptr, rm);
             let shift = builder
                 .ins()
@@ -609,6 +620,7 @@ fn emit_instruction(
         }
         Instruction::Lsrv { sf, rd, rn, rm } => {
             let a = load_gpr(builder, ctx.state_ptr, rn);
+            let a = trunc(builder, a, sf);
             let raw_shift = load_gpr(builder, ctx.state_ptr, rm);
             let shift = builder
                 .ins()
@@ -833,6 +845,8 @@ fn emit_instruction(
             store_state(builder, ctx.state_ptr, STATE_NZCV, nzcv);
             let daif = builder.ins().band_imm_s(spsr, 0x3C0);
             store_state(builder, ctx.state_ptr, STATE_DAIF, daif);
+            let eret_flag = iconst(builder, 1);
+            store_state(builder, ctx.state_ptr, STATE_ERET_FLAG, eret_flag);
             emit_exit_value(builder, ctx, target, EXIT_BLOCK_END);
             builder.ins().jump(ctx.exit_block, &[]);
             return true;
@@ -1018,6 +1032,7 @@ fn shifted(
     sf: bool,
 ) -> Value {
     let amount = (amount as u32 % if sf { 64 } else { 32 }) as i64;
+    let value = trunc(builder, value, sf);
     match shift {
         ShiftType::Lsl => builder.ins().ishl_imm_s(value, amount),
         ShiftType::Lsr => builder.ins().ushr_imm_s(value, amount),

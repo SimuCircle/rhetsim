@@ -237,3 +237,116 @@ fn decode_ldrb() {
         }
     );
 }
+
+#[test]
+fn decode_barriers_and_cache_hints() {
+    assert_eq!(
+        decode(0xD5033FBF),
+        Instruction::Barrier {
+            kind: BarrierKind::Dmb
+        }
+    );
+    assert_eq!(
+        decode(0xD5033F9F),
+        Instruction::Barrier {
+            kind: BarrierKind::Dsb
+        }
+    );
+    assert_eq!(
+        decode(0xD5033FDF),
+        Instruction::Barrier {
+            kind: BarrierKind::Isb
+        }
+    );
+    assert_eq!(decode(0xD5033F5F), Instruction::Clrex);
+    assert_eq!(decode(0xD503205F), Instruction::Wfi);
+}
+
+#[test]
+fn decode_daif_immediate() {
+    assert_eq!(decode(0xD50342DF), Instruction::DaifSet { imm: 2 });
+    assert_eq!(decode(0xD50342FF), Instruction::DaifClr { imm: 2 });
+    assert_eq!(decode(0xD50343DF), Instruction::DaifSet { imm: 3 });
+}
+
+#[test]
+fn decode_brk_and_tlbi() {
+    assert_eq!(decode(0xD4202460), Instruction::Brk { imm: 0x123 });
+    assert_eq!(
+        decode(0xD508871F),
+        Instruction::Tlbi {
+            crm: 7,
+            op2: 0,
+            rt: 31
+        }
+    );
+    assert_eq!(
+        decode(0xD5088723),
+        Instruction::Tlbi {
+            crm: 7,
+            op2: 1,
+            rt: 3
+        }
+    );
+}
+
+#[test]
+fn decode_exclusive_and_acquire_release() {
+    assert_eq!(
+        decode(0xC85F7C20),
+        Instruction::Ldxr {
+            size: 8,
+            rt: 0,
+            rn: 1,
+            acquire: false
+        }
+    );
+    assert_eq!(
+        decode(0xC8027C20),
+        Instruction::Stxr {
+            size: 8,
+            rs: 2,
+            rt: 0,
+            rn: 1,
+            release: false
+        }
+    );
+    assert_eq!(
+        decode(0xC8DFFC20),
+        Instruction::Ldar {
+            size: 8,
+            rt: 0,
+            rn: 1
+        }
+    );
+    assert_eq!(
+        decode(0xC89FFC20),
+        Instruction::Stlr {
+            size: 8,
+            rt: 0,
+            rn: 1
+        }
+    );
+}
+
+#[test]
+fn decode_logical_immediate_32_and_64() {
+    assert_eq!(
+        decode(0xF2401C1F),
+        Instruction::AndsImm {
+            sf: true,
+            rd: 31,
+            rn: 0,
+            imm: 0xFF
+        }
+    );
+    assert_eq!(
+        decode(0x12001C00),
+        Instruction::AndImm {
+            sf: false,
+            rd: 0,
+            rn: 0,
+            imm: 0xFF
+        }
+    );
+}

@@ -1,0 +1,337 @@
+//! AArch64 EL0/EL1 exception vector, ESR/FAR and ERET tests.
+
+#[path = "../../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::arm_cpu_with_ram;
+use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::irq::{IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider};
+use rhetsim_cpu_arm::cpu::ArmCpu;
+use rhetsim_cpu_arm::isa::arch::ExceptionLevel;
+use rhetsim_cpu_arm::sysreg::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
+    0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
+}
+
+fn mrs(rt: u32, sysreg: u16) -> u32 {
+    0xD520_0000 | (u32::from(sysreg) << 5) | rt
+}
+
+fn msr(sysreg: u16, rt: u32) -> u32 {
+    0xD500_0000 | (u32::from(sysreg) << 5) | rt
+}
+
+fn svc(imm: u16) -> u32 {
+    0xD400_0001 | (u32::from(imm) << 5)
+}
+
+fn eret() -> u32 {
+    0xD69F_03E0
+}
+
+fn nop() -> u32 {
+    0xD503_201F
+}
+
+fn image(insns: &[u32]) -> Vec<u8> {
+    insns.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+fn load_at(cpu: &mut ArmCpu, offset: u64, insns: &[u32]) {
+    cpu.load_binary(&image(insns), offset);
+}
+
+fn cpu() -> ArmCpu {
+    let mut cpu = arm_cpu_with_ram("exc", 0x10000, 0);
+    cpu.set_jit_enabled(false);
+    cpu
+}
+
+fn run_until(cpu: &mut ArmCpu, limit: usize, done: impl Fn(&ArmCpu) -> bool) {
+    for _ in 0..limit {
+        if done(cpu) {
+            return;
+        }
+        cpu.exec(1).unwrap();
+    }
+    panic!(
+        "timeout: pc={:#x} regs={:x?}",
+        cpu.pc(),
+        (0..15).map(|i| cpu.reg(i)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn svc_from_el1_enters_sync_vector_and_eret_returns() {
+    let mut cpu = cpu();
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            svc(0x42),
+            movz(14, 0x77, 0),
+            0x1400_0000, // B .
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1200, // VBAR + 0x200 (current EL, SPx, sync)
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            mrs(12, SYSREG_SPSR_EL1),
+            movz(13, 0x55, 0),
+            eret(),
+        ],
+    );
+    run_until(&mut cpu, 100, |c| c.reg(14) == 0x77);
+    assert_eq!((cpu.reg(10) >> 26) & 0x3F, 0x15, "EC = SVC64");
+    assert_eq!(cpu.reg(10) & 0xFFFF, 0x42, "SVC imm16 in ISS");
+    assert_ne!(cpu.reg(10) & (1 << 25), 0, "IL bit set");
+    assert_eq!(cpu.reg(11), 12, "ELR points after SVC");
+    assert_eq!(cpu.reg(12) & 0xF, 5, "EL1h mode in SPSR");
+    assert_eq!(cpu.reg(13), 0x55);
+    assert_eq!(cpu.el(), ExceptionLevel::El1);
+}
+
+#[test]
+fn svc_from_el0_enters_lower_el_vector_and_returns_to_el0() {
+    let mut cpu = cpu();
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            movz(1, 0x200, 0),
+            msr(SYSREG_ELR_EL1, 1),
+            movz(2, 0, 0),
+            msr(SYSREG_SPSR_EL1, 2),
+            eret(),
+            0x1400_0000,
+        ],
+    );
+    load_at(&mut cpu, 0x200, &[svc(7), movz(14, 0x99, 0), 0x1400_0000]);
+    load_at(
+        &mut cpu,
+        0x1400, // VBAR + 0x400 (lower EL AArch64, sync)
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            mrs(12, SYSREG_SPSR_EL1),
+            mrs(13, SYSREG_CURRENTEL),
+            movz(15, 0x66, 0),
+            eret(),
+        ],
+    );
+    run_until(&mut cpu, 200, |c| c.reg(14) == 0x99);
+    assert_eq!((cpu.reg(10) >> 26) & 0x3F, 0x15);
+    assert_eq!(cpu.reg(10) & 0xFFFF, 7);
+    assert_eq!(cpu.reg(11), 0x204);
+    assert_eq!(cpu.reg(12) & 0xF, 0, "EL0t mode in SPSR");
+    assert_eq!(cpu.reg(13), 0x4, "CurrentEL = EL1 in handler");
+    assert_eq!(cpu.reg(15), 0x66);
+    assert_eq!(cpu.el(), ExceptionLevel::El0);
+}
+
+#[test]
+fn el0_privileged_sysreg_access_traps_to_el1() {
+    let mut cpu = cpu();
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            movz(1, 0x200, 0),
+            msr(SYSREG_ELR_EL1, 1),
+            movz(2, 0, 0),
+            msr(SYSREG_SPSR_EL1, 2),
+            eret(),
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x200,
+        &[
+            movz(0, 0x999, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            movz(14, 1, 0),
+            0x1400_0000,
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1400,
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            movz(12, 0x55, 0),
+            0x1400_0000,
+        ],
+    );
+    run_until(&mut cpu, 200, |c| c.reg(12) == 0x55);
+    assert_eq!((cpu.reg(10) >> 26) & 0x3F, 0x18, "trapped MSR/MRS");
+    // ISS: op0=3, op1=0, CRn=12, CRm=0, op2=0, Rt=0, direction=write.
+    assert_eq!(cpu.reg(10) & 0x01FF_FFFF, 0x0030_3000);
+    assert_eq!(cpu.reg(11), 0x204, "ELR points at trapped instruction");
+    assert_eq!(cpu.reg(14), 0);
+    assert_eq!(cpu.el(), ExceptionLevel::El1);
+}
+
+struct NoLineProvider;
+
+impl IrqProvider for NoLineProvider {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        static EMPTY: [IrqLineDesc; 0] = [];
+        &EMPTY
+    }
+
+    fn line(&self, _hart: u32, _id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
+        None
+    }
+}
+
+struct FakeController {
+    pending: Arc<AtomicBool>,
+}
+
+impl IrqController for FakeController {
+    fn pending_irq(&self, _hart: u32) -> Option<u32> {
+        self.pending.load(Ordering::Relaxed).then_some(30)
+    }
+
+    fn acknowledge(&self, _hart: u32) -> Option<u32> {
+        if self.pending.swap(false, Ordering::Relaxed) {
+            Some(30)
+        } else {
+            None
+        }
+    }
+
+    fn end_of_interrupt(&self, _hart: u32, _intid: u32) {}
+}
+
+#[test]
+fn daif_masks_irq_until_daifclr_and_irq_vectors_to_el1_spx() {
+    let mut cpu = cpu();
+    let pending = Arc::new(AtomicBool::new(false));
+    cpu.wire_irq_services(
+        0,
+        &NoLineProvider,
+        Arc::new(FakeController {
+            pending: pending.clone(),
+        }),
+    );
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            0xD503_42DF, // MSR DAIFSet, #2 (mask IRQ)
+            movz(5, 0, 0),
+            nop(),
+            nop(),
+            nop(),
+            nop(),
+            nop(),
+            0xD503_42FF, // MSR DAIFClr, #2
+            movz(12, 0xBB, 0),
+            0x1400_0000,
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1280, // VBAR + 0x280 (current EL, SPx, IRQ)
+        &[
+            movz(10, 0xAA, 0),
+            mrs(13, SYSREG_ICC_IAR1),
+            mrs(11, SYSREG_ELR_EL1),
+            eret(),
+        ],
+    );
+    // Setup + mask + one instruction with the line asserted while masked.
+    cpu.exec(1).unwrap();
+    cpu.exec(1).unwrap();
+    cpu.exec(1).unwrap();
+    pending.store(true, Ordering::Relaxed);
+    for _ in 0..6 {
+        cpu.exec(1).unwrap();
+    }
+    assert_eq!(cpu.reg(10), 0, "IRQ must stay masked by DAIF.I");
+    assert_eq!(cpu.pc(), 36);
+    // DAIFClr executes, then the next dispatch observes the pending line.
+    cpu.exec(1).unwrap();
+    run_until(&mut cpu, 100, |c| c.reg(12) == 0xBB);
+    assert_eq!(cpu.reg(10), 0xAA, "handler ran");
+    assert_eq!(cpu.reg(13), 30, "ICC_IAR1 acknowledged the pending IRQ");
+    assert_eq!(cpu.reg(11), 40, "ELR points to interrupted instruction");
+    assert_eq!(cpu.pc(), 44);
+    assert!(!pending.load(Ordering::Relaxed));
+    assert_eq!(cpu.el(), ExceptionLevel::El1);
+}
+
+#[test]
+fn undefined_instruction_sets_esr_and_vectors() {
+    let mut cpu = cpu();
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            0xFFFF_FFFF, // undefined instruction
+            0x1400_0000,
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1200,
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            movz(12, 0x55, 0),
+            0x1400_0000,
+        ],
+    );
+    run_until(&mut cpu, 100, |c| c.reg(12) == 0x55);
+    assert_eq!((cpu.reg(10) >> 26) & 0x3F, 0x00, "unknown reason EC");
+    assert_eq!(cpu.reg(10) & 0x01FF_FFFF, 0, "empty ISS");
+    assert_ne!(cpu.reg(10) & (1 << 25), 0, "IL bit set");
+    assert_eq!(cpu.reg(11), 8, "ELR points at undefined instruction");
+}
+
+#[test]
+fn brk_sets_esr_iss_and_vectors() {
+    let mut cpu = cpu();
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            0xD420_2460, // BRK #0x123
+            0x1400_0000,
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1200,
+        &[
+            mrs(10, SYSREG_ESR_EL1),
+            mrs(11, SYSREG_ELR_EL1),
+            movz(12, 0x55, 0),
+            0x1400_0000,
+        ],
+    );
+    run_until(&mut cpu, 100, |c| c.reg(12) == 0x55);
+    assert_eq!((cpu.reg(10) >> 26) & 0x3F, 0x3C, "EC = BRK");
+    assert_eq!(cpu.reg(10) & 0xFFFF, 0x123, "BRK imm16 in ISS");
+    assert_eq!(cpu.reg(11), 8, "ELR points at BRK");
+}

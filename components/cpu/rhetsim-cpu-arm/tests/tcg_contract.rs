@@ -51,6 +51,7 @@ fn execute(block: &CompiledBlock) -> (u64, u64) {
         vbar_el1: 0,
         elr_el1: 0,
         spsr_el1: 0,
+        eret_applied: 0,
         exit_reason: 0,
         exit_pc: 0,
         insn_count: 0,

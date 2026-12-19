@@ -325,6 +325,13 @@ impl IrqController for Gicv3 {
             self.giccs.write_or_recover()[hart].set_group1_enabled(enabled);
         }
     }
+
+    fn set_private_irq(&self, hart: u32, intid: u32, pending: bool) {
+        let hart = hart as usize;
+        if hart < self.num_cpus && (intid as usize) < 32 {
+            self.gicrs[hart].set_pending(intid as usize, pending);
+        }
+    }
 }
 
 impl MemTarget for Gicv3 {

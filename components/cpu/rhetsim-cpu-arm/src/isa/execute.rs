@@ -1,20 +1,41 @@
-//! AArch64 instruction execution semantics.
+//! AArch64 instruction execution semantics over `ArchState` + `MemoryOps`.
 
-use crate::isa::decode::{Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::arch::{ArchState, ExceptionLevel, StepOutcome};
+use crate::isa::decode::{BarrierKind, Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::memory::MemoryOps;
+use crate::isa::mmu::{AccessType, TlbInvalidation};
 use crate::isa::sysreg::{
-    SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1,
-    SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
+    self, SYSREG_CNTFRQ_EL0, SYSREG_CNTKCTL_EL1, SYSREG_CNTPCT_EL0, SYSREG_CNTP_CTL_EL0,
+    SYSREG_CNTP_CVAL_EL0, SYSREG_CNTP_TVAL_EL0, SYSREG_CNTVCT_EL0, SYSREG_CNTV_CTL_EL0,
+    SYSREG_CNTV_CVAL_EL0, SYSREG_CNTV_TVAL_EL0, SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_NZCV,
+    SYSREG_SPSEL,
 };
-use crate::machine::state::ArmCpu;
 
-impl ArmCpu {
+impl ArchState {
     fn apply_shift(val: u64, shift: ShiftType, amount: u8, width: u32) -> u64 {
-        let amount = amount as u32 % width;
+        let mask = if width == 64 { u64::MAX } else { 0xFFFF_FFFF };
+        let amount = if width == 64 {
+            u32::from(amount) & 63
+        } else {
+            u32::from(amount) & 31
+        };
         match shift {
-            ShiftType::Lsl => val << amount,
-            ShiftType::Lsr => val >> amount,
-            ShiftType::Asr => ((val as i64) >> amount) as u64,
-            ShiftType::Ror => val.rotate_right(amount),
+            ShiftType::Lsl => val.wrapping_shl(amount) & mask,
+            ShiftType::Lsr => ((val & mask) >> amount) & mask,
+            ShiftType::Asr => {
+                if width == 64 {
+                    ((val as i64) >> amount) as u64
+                } else {
+                    (((val as u32 as i32) >> amount) as u32) as u64
+                }
+            }
+            ShiftType::Ror => {
+                if width == 64 {
+                    val.rotate_right(amount)
+                } else {
+                    u64::from((val as u32).rotate_right(amount))
+                }
+            }
         }
     }
 
@@ -35,7 +56,7 @@ impl ArmCpu {
             let v = ((((a32 ^ !b32) & (a32 ^ r32)) >> 31) & 1) as u64;
             (n, z, c, v)
         };
-        self.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
+        self.pstate.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
     }
 
     fn set_nzcv_sub(&mut self, a: u64, b: u64, result: u64, sf: bool) {
@@ -55,7 +76,7 @@ impl ArmCpu {
             let v = ((((a32 ^ b32) & (a32 ^ r32)) >> 31) & 1) as u64;
             (n, z, c, v)
         };
-        self.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
+        self.pstate.nzcv = ((n << 3 | z << 2 | c << 1 | v) << 28) as u32;
     }
 
     fn set_nzcv_logic(&mut self, result: u64, sf: bool) {
@@ -67,14 +88,14 @@ impl ArmCpu {
                 (result as u32 == 0) as u64,
             )
         };
-        self.nzcv = ((n << 3 | z << 2) << 28) as u32;
+        self.pstate.nzcv = ((n << 3 | z << 2) << 28) as u32;
     }
 
     fn cond_holds(&self, cond: Cond) -> bool {
-        let n = (self.nzcv >> 31) & 1 != 0;
-        let z = (self.nzcv >> 30) & 1 != 0;
-        let c = (self.nzcv >> 29) & 1 != 0;
-        let v = (self.nzcv >> 28) & 1 != 0;
+        let n = (self.pstate.nzcv >> 31) & 1 != 0;
+        let z = (self.pstate.nzcv >> 30) & 1 != 0;
+        let c = (self.pstate.nzcv >> 29) & 1 != 0;
+        let v = (self.pstate.nzcv >> 28) & 1 != 0;
         match cond {
             Cond::Eq => z,
             Cond::Ne => !z,
@@ -98,7 +119,102 @@ impl ArmCpu {
         val & 0xFFFF_FFFF
     }
 
-    pub(crate) fn execute(&mut self, insn: Instruction) {
+    fn try_load(&mut self, mem: &mut dyn MemoryOps, va: u64, size: usize) -> Option<u64> {
+        match mem.load(self, va, size, AccessType::Load) {
+            Ok(value) => Some(value),
+            Err(fault) => {
+                self.take_access_fault(fault);
+                None
+            }
+        }
+    }
+
+    fn try_store(&mut self, mem: &mut dyn MemoryOps, va: u64, size: usize, value: u64) -> bool {
+        match mem.store(self, va, size, value) {
+            Ok(()) => true,
+            Err(fault) => {
+                self.take_access_fault(fault);
+                false
+            }
+        }
+    }
+
+    fn timer_istatus(counter: u64, cval: u64) -> u64 {
+        u64::from(counter >= cval)
+    }
+
+    fn read_sysreg_value(&mut self, mem: &mut dyn MemoryOps, sysreg: u16) -> Option<u64> {
+        match sysreg {
+            SYSREG_NZCV => Some(self.pstate.nzcv as u64),
+            SYSREG_DAIF => Some(self.pstate.daif as u64),
+            SYSREG_SPSEL => Some(u64::from(
+                self.pstate.el == ExceptionLevel::El1 && self.pstate.sp_sel,
+            )),
+            SYSREG_CURRENTEL => Some(u64::from(self.pstate.el.as_u8()) << 2),
+            SYSREG_CNTFRQ_EL0 | SYSREG_CNTKCTL_EL1 => self.sysregs.read_plain(sysreg),
+            SYSREG_CNTPCT_EL0 | SYSREG_CNTVCT_EL0 => Some(mem.timer_ticks(self)),
+            SYSREG_CNTP_CTL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                let status = Self::timer_istatus(counter, self.sysregs.cntp_cval_el0);
+                Some((self.sysregs.cntp_ctl_el0 & 0x3) | (status << 2))
+            }
+            SYSREG_CNTV_CTL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                let status = Self::timer_istatus(counter, self.sysregs.cntv_cval_el0);
+                Some((self.sysregs.cntv_ctl_el0 & 0x3) | (status << 2))
+            }
+            SYSREG_CNTP_CVAL_EL0 => Some(self.sysregs.cntp_cval_el0),
+            SYSREG_CNTV_CVAL_EL0 => Some(self.sysregs.cntv_cval_el0),
+            SYSREG_CNTP_TVAL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                Some((self.sysregs.cntp_cval_el0.wrapping_sub(counter) as u32) as u64)
+            }
+            SYSREG_CNTV_TVAL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                Some((self.sysregs.cntv_cval_el0.wrapping_sub(counter) as u32) as u64)
+            }
+            _ if sysreg::SysRegFile::is_icc(sysreg) => mem.read_sysreg(self, sysreg),
+            _ => self.sysregs.read_plain(sysreg),
+        }
+    }
+
+    fn write_sysreg_value(&mut self, mem: &mut dyn MemoryOps, sysreg: u16, val: u64) -> bool {
+        match sysreg {
+            SYSREG_NZCV => {
+                self.pstate.nzcv = (val as u32) & 0xF000_0000;
+                true
+            }
+            SYSREG_DAIF => {
+                self.pstate.daif = (val as u32) & 0x3C0;
+                true
+            }
+            SYSREG_SPSEL => {
+                self.pstate.sp_sel = val & 1 != 0;
+                true
+            }
+            SYSREG_CNTP_TVAL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                self.sysregs.cntp_cval_el0 = counter.wrapping_add(val as i32 as i64 as u64);
+                true
+            }
+            SYSREG_CNTV_TVAL_EL0 => {
+                let counter = mem.timer_ticks(self);
+                self.sysregs.cntv_cval_el0 = counter.wrapping_add(val as i32 as i64 as u64);
+                true
+            }
+            _ if sysreg::SysRegFile::is_icc(sysreg) => mem.write_sysreg(self, sysreg, val),
+            _ => self.sysregs.write_plain(sysreg, val),
+        }
+    }
+
+    fn known_sysreg(&self, encoding: u16) -> bool {
+        matches!(
+            encoding,
+            SYSREG_NZCV | SYSREG_DAIF | SYSREG_SPSEL | SYSREG_CURRENTEL
+        ) || self.sysregs.is_known(encoding)
+    }
+
+    pub fn execute(&mut self, mem: &mut dyn MemoryOps, insn: Instruction) {
         match insn {
             // ── Data processing immediate ──────────────────────
             Instruction::AddImm {
@@ -193,11 +309,12 @@ impl ArmCpu {
                 self.write_gpr(rd, val);
                 self.pc += 4;
             }
-            Instruction::MovK { sf: _, rd, imm, hw } => {
+            Instruction::MovK { sf, rd, imm, hw } => {
                 let shift = hw as u64 * 16;
                 let mask = 0xFFFFu64 << shift;
                 let old = self.read_gpr(rd);
                 let val = (old & !mask) | ((imm as u64) << shift);
+                let val = if sf { val } else { Self::trunc32(val) };
                 self.write_gpr(rd, val);
                 self.pc += 4;
             }
@@ -209,21 +326,21 @@ impl ArmCpu {
             }
             // ── Logical immediate ──────────────────────────────
             Instruction::AndImm { sf, rd, rn, imm } => {
-                let result = self.read_gpr_or_sp(rn) & imm;
+                let result = self.read_gpr(rn) & imm;
                 let result = if sf { result } else { Self::trunc32(result) };
-                self.write_gpr_or_sp(rd, result);
+                self.write_gpr(rd, result);
                 self.pc += 4;
             }
             Instruction::OrrImm { sf, rd, rn, imm } => {
-                let result = self.read_gpr_or_sp(rn) | imm;
+                let result = self.read_gpr(rn) | imm;
                 let result = if sf { result } else { Self::trunc32(result) };
-                self.write_gpr_or_sp(rd, result);
+                self.write_gpr(rd, result);
                 self.pc += 4;
             }
             Instruction::EorImm { sf, rd, rn, imm } => {
-                let result = self.read_gpr_or_sp(rn) ^ imm;
+                let result = self.read_gpr(rn) ^ imm;
                 let result = if sf { result } else { Self::trunc32(result) };
-                self.write_gpr_or_sp(rd, result);
+                self.write_gpr(rd, result);
                 self.pc += 4;
             }
             Instruction::AndsImm { sf, rd, rn, imm } => {
@@ -417,15 +534,23 @@ impl ArmCpu {
             // ── Shifts ─────────────────────────────────────────
             Instruction::Lslv { sf, rd, rn, rm } => {
                 let width = if sf { 64u32 } else { 32 };
-                let shift = (self.read_gpr(rm) as u32) % width;
-                let result = self.read_gpr(rn) << shift;
-                let result = if sf { result } else { Self::trunc32(result) };
+                let shift = (self.read_gpr(rm) as u32) & (width - 1);
+                let val = if sf {
+                    self.read_gpr(rn)
+                } else {
+                    self.read_gpr(rn) & 0xFFFF_FFFF
+                };
+                let result = if sf {
+                    val << shift
+                } else {
+                    Self::trunc32(val << shift)
+                };
                 self.write_gpr(rd, result);
                 self.pc += 4;
             }
             Instruction::Lsrv { sf, rd, rn, rm } => {
                 let width = if sf { 64u32 } else { 32 };
-                let shift = (self.read_gpr(rm) as u32) % width;
+                let shift = (self.read_gpr(rm) as u32) & (width - 1);
                 let val = if sf {
                     self.read_gpr(rn)
                 } else {
@@ -438,7 +563,7 @@ impl ArmCpu {
             }
             Instruction::Asrv { sf, rd, rn, rm } => {
                 let width = if sf { 64u32 } else { 32 };
-                let shift = (self.read_gpr(rm) as u32) % width;
+                let shift = (self.read_gpr(rm) as u32) & (width - 1);
                 let result = if sf {
                     ((self.read_gpr(rn) as i64) >> shift) as u64
                 } else {
@@ -461,15 +586,15 @@ impl ArmCpu {
                     WriteBack::Pre => base.wrapping_add(offset as u64),
                     _ => base,
                 };
-                let val = self.mem_read(
-                    addr.wrapping_add(if wb == WriteBack::None {
-                        offset as u64
-                    } else {
-                        0
-                    }),
-                    size,
-                );
-                let val = if !sf { val & 0xFFFF_FFFF } else { val };
+                let eff = addr.wrapping_add(if wb == WriteBack::None {
+                    offset as u64
+                } else {
+                    0
+                });
+                let Some(val) = self.try_load(mem, eff, size) else {
+                    return;
+                };
+                let val = if !sf { Self::trunc32(val) } else { val };
                 self.write_gpr(rt, val);
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
@@ -491,16 +616,14 @@ impl ArmCpu {
                     WriteBack::Pre => base.wrapping_add(offset as u64),
                     _ => base,
                 };
-                let val = self.read_gpr(rt);
-                self.mem_write(
-                    addr.wrapping_add(if wb == WriteBack::None {
-                        offset as u64
-                    } else {
-                        0
-                    }),
-                    size,
-                    val,
-                );
+                let eff = addr.wrapping_add(if wb == WriteBack::None {
+                    offset as u64
+                } else {
+                    0
+                });
+                if !self.try_store(mem, eff, size, self.read_gpr(rt)) {
+                    return;
+                }
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
@@ -519,8 +642,10 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                let val = self.mem_read(eff, 1) & 0xFF;
-                self.write_gpr(rt, val);
+                let Some(val) = self.try_load(mem, eff, 1) else {
+                    return;
+                };
+                self.write_gpr(rt, val & 0xFF);
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
@@ -539,7 +664,9 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                self.mem_write(eff, 1, self.read_gpr(rt) & 0xFF);
+                if !self.try_store(mem, eff, 1, self.read_gpr(rt) & 0xFF) {
+                    return;
+                }
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
@@ -558,8 +685,10 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                let val = self.mem_read(eff, 2) & 0xFFFF;
-                self.write_gpr(rt, val);
+                let Some(val) = self.try_load(mem, eff, 2) else {
+                    return;
+                };
+                self.write_gpr(rt, val & 0xFFFF);
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
@@ -578,7 +707,9 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                self.mem_write(eff, 2, self.read_gpr(rt) & 0xFFFF);
+                if !self.try_store(mem, eff, 2, self.read_gpr(rt) & 0xFFFF) {
+                    return;
+                }
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
@@ -597,7 +728,10 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                let val = self.mem_read(eff, 4) as i32 as i64 as u64;
+                let Some(raw) = self.try_load(mem, eff, 4) else {
+                    return;
+                };
+                let val = raw as i32 as i64 as u64;
                 self.write_gpr(rt, val);
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
@@ -609,7 +743,10 @@ impl ArmCpu {
             Instruction::LdrLit { sf, rt, offset } => {
                 let addr = self.pc.wrapping_add(offset as u64);
                 let size = if sf { 8 } else { 4 };
-                let val = self.mem_read(addr, size);
+                let Some(val) = self.try_load(mem, addr, size) else {
+                    return;
+                };
+                let val = if sf { val } else { Self::trunc32(val) };
                 self.write_gpr(rt, val);
                 self.pc += 4;
             }
@@ -621,7 +758,7 @@ impl ArmCpu {
                 offset,
                 wb,
             } => {
-                let size = if sf { 8usize } else { 4 };
+                let size = if sf { 8 } else { 4 };
                 let base = self.read_gpr_or_sp(rn);
                 let addr = match wb {
                     WriteBack::Pre => base.wrapping_add(offset as u64),
@@ -632,8 +769,12 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                let v1 = self.mem_read(eff, size);
-                let v2 = self.mem_read(eff + size as u64, size);
+                let Some(v1) = self.try_load(mem, eff, size) else {
+                    return;
+                };
+                let Some(v2) = self.try_load(mem, eff + size as u64, size) else {
+                    return;
+                };
                 self.write_gpr(rt, if sf { v1 } else { v1 & 0xFFFF_FFFF });
                 self.write_gpr(rt2, if sf { v2 } else { v2 & 0xFFFF_FFFF });
                 match wb {
@@ -651,7 +792,7 @@ impl ArmCpu {
                 offset,
                 wb,
             } => {
-                let size = if sf { 8usize } else { 4 };
+                let size = if sf { 8 } else { 4 };
                 let base = self.read_gpr_or_sp(rn);
                 let addr = match wb {
                     WriteBack::Pre => base.wrapping_add(offset as u64),
@@ -662,12 +803,70 @@ impl ArmCpu {
                 } else {
                     0
                 });
-                self.mem_write(eff, size, self.read_gpr(rt));
-                self.mem_write(eff + size as u64, size, self.read_gpr(rt2));
+                if !self.try_store(mem, eff, size, self.read_gpr(rt)) {
+                    return;
+                }
+                if !self.try_store(mem, eff + size as u64, size, self.read_gpr(rt2)) {
+                    return;
+                }
                 match wb {
                     WriteBack::Pre => self.write_gpr_or_sp(rn, addr),
                     WriteBack::Post => self.write_gpr_or_sp(rn, base.wrapping_add(offset as u64)),
                     WriteBack::None => {}
+                }
+                self.pc += 4;
+            }
+            // ── Load/store exclusive ───────────────────────────
+            Instruction::Ldxr {
+                size,
+                rt,
+                rn,
+                acquire,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                match mem.exclusive_load(self, addr, size as usize, acquire) {
+                    Ok(mut val) => {
+                        if size < 8 {
+                            val &= (1u64 << (size * 8)) - 1;
+                        }
+                        self.write_gpr(rt, val);
+                        self.pc += 4;
+                    }
+                    Err(fault) => self.take_access_fault(fault),
+                }
+            }
+            Instruction::Stxr {
+                size,
+                rs,
+                rt,
+                rn,
+                release,
+            } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let value = self.read_gpr(rt);
+                match mem.exclusive_store(self, addr, size as usize, value, release) {
+                    Ok(success) => {
+                        self.write_gpr(rs, u64::from(!success));
+                        self.pc += 4;
+                    }
+                    Err(fault) => self.take_access_fault(fault),
+                }
+            }
+            Instruction::Ldar { size, rt, rn } => {
+                let addr = self.read_gpr_or_sp(rn);
+                let Some(mut val) = self.try_load(mem, addr, size as usize) else {
+                    return;
+                };
+                if size < 8 {
+                    val &= (1u64 << (size * 8)) - 1;
+                }
+                self.write_gpr(rt, val);
+                self.pc += 4;
+            }
+            Instruction::Stlr { size, rt, rn } => {
+                let addr = self.read_gpr_or_sp(rn);
+                if !self.try_store(mem, addr, size as usize, self.read_gpr(rt)) {
+                    return;
                 }
                 self.pc += 4;
             }
@@ -676,7 +875,7 @@ impl ArmCpu {
                 self.pc = self.pc.wrapping_add(offset as u64);
             }
             Instruction::Bl { offset } => {
-                self.regs[30] = self.pc + 4; // X30 = LR
+                self.x[30] = self.pc + 4;
                 self.pc = self.pc.wrapping_add(offset as u64);
             }
             Instruction::Br { rn } => {
@@ -684,7 +883,7 @@ impl ArmCpu {
             }
             Instruction::Blr { rn } => {
                 let target = self.read_gpr(rn);
-                self.regs[30] = self.pc + 4;
+                self.x[30] = self.pc + 4;
                 self.pc = target;
             }
             Instruction::Ret { rn } => {
@@ -732,53 +931,121 @@ impl ArmCpu {
                 self.pc += 4;
             }
             // ── System ─────────────────────────────────────────
-            Instruction::Svc { .. } => {
-                self.halted = true;
+            Instruction::Svc { imm } => {
+                self.take_svc(imm);
+            }
+            Instruction::Brk { imm } => {
+                self.take_brk(imm);
             }
             Instruction::Mrs { rt, sysreg } => {
-                let val = match sysreg {
-                    SYSREG_NZCV => self.nzcv as u64,
-                    SYSREG_DAIF => self.daif as u64,
-                    SYSREG_VBAR_EL1 => self.vbar_el1,
-                    SYSREG_ELR_EL1 => self.elr_el1,
-                    SYSREG_SPSR_EL1 => self.spsr_el1,
-                    SYSREG_ICC_IAR1 | SYSREG_ICC_PMR | SYSREG_ICC_BPR1 | SYSREG_ICC_IGRPEN1 => {
-                        self.read_icc_reg(sysreg)
-                    }
-                    _ => 0,
+                if !self.known_sysreg(sysreg)
+                    || !self.sysregs.access_allowed(sysreg, self.pstate.el, false)
+                {
+                    self.take_sysreg_trap(sysreg::trapped_sysreg_iss(sysreg, rt, true));
+                    return;
+                }
+                let Some(val) = self.read_sysreg_value(mem, sysreg) else {
+                    self.take_sysreg_trap(sysreg::trapped_sysreg_iss(sysreg, rt, true));
+                    return;
                 };
                 self.write_gpr(rt, val);
                 self.pc += 4;
             }
             Instruction::Msr { rt, sysreg } => {
+                if !self.known_sysreg(sysreg)
+                    || !self.sysregs.access_allowed(sysreg, self.pstate.el, true)
+                {
+                    self.take_sysreg_trap(sysreg::trapped_sysreg_iss(sysreg, rt, false));
+                    return;
+                }
                 let val = self.read_gpr(rt);
-                match sysreg {
-                    SYSREG_NZCV => self.nzcv = (val as u32) & 0xF000_0000,
-                    SYSREG_DAIF => self.daif = (val as u32) & 0x3C0,
-                    SYSREG_VBAR_EL1 => self.vbar_el1 = val,
-                    SYSREG_ELR_EL1 => self.elr_el1 = val,
-                    SYSREG_SPSR_EL1 => self.spsr_el1 = val,
-                    SYSREG_ICC_PMR | SYSREG_ICC_EOIR1 | SYSREG_ICC_BPR1 | SYSREG_ICC_IGRPEN1 => {
-                        self.write_icc_reg(sysreg, val);
-                    }
-                    _ => {}
+                if !self.write_sysreg_value(mem, sysreg, val) {
+                    self.take_sysreg_trap(sysreg::trapped_sysreg_iss(sysreg, rt, false));
+                    return;
                 }
                 self.pc += 4;
             }
             Instruction::Eret => {
-                self.pc = self.elr_el1;
-                self.nzcv = (self.spsr_el1 as u32) & 0xF000_0000;
-                self.daif = (self.spsr_el1 as u32) & 0x3C0;
+                if self.pstate.el == ExceptionLevel::El0 {
+                    self.take_undefined_instruction();
+                    return;
+                }
+                let target = self.sysregs.elr_el1;
+                if self.apply_eret_from_spsr() {
+                    self.pc = target;
+                } else {
+                    self.take_undefined_instruction();
+                }
+            }
+            Instruction::DaifSet { imm } => {
+                self.pstate.daif |= u32::from(imm) << 6;
+                self.pc += 4;
+            }
+            Instruction::DaifClr { imm } => {
+                self.pstate.daif &= !(u32::from(imm) << 6);
+                self.pc += 4;
+            }
+            Instruction::Barrier { kind } => {
+                mem.barrier(self, kind);
+                self.pc += 4;
+            }
+            Instruction::Clrex => {
+                self.exclusive = None;
+                self.pc += 4;
+            }
+            Instruction::Tlbi { crm, op2, rt } => {
+                if self.pstate.el == ExceptionLevel::El0 {
+                    self.take_undefined_instruction();
+                    return;
+                }
+                let operand = self.read_gpr(rt);
+                let asid = (operand >> 48) as u16;
+                let va = (operand & 0x0000_0FFF_FFFF_FFFF) << 12;
+                let op = match (crm, op2) {
+                    (7 | 3, 0) | (7 | 3, 4) | (7 | 3, 6) => TlbInvalidation::All,
+                    (7 | 3, 1) => TlbInvalidation::Va {
+                        va,
+                        asid,
+                        all_asids: false,
+                        last_level: false,
+                    },
+                    (7 | 3, 2) => TlbInvalidation::Asid(asid),
+                    (7 | 3, 3) => TlbInvalidation::Va {
+                        va,
+                        asid,
+                        all_asids: true,
+                        last_level: false,
+                    },
+                    (7 | 3, 5) => TlbInvalidation::Va {
+                        va,
+                        asid,
+                        all_asids: false,
+                        last_level: true,
+                    },
+                    (7 | 3, 7) => TlbInvalidation::Va {
+                        va,
+                        asid,
+                        all_asids: true,
+                        last_level: true,
+                    },
+                    _ => TlbInvalidation::All,
+                };
+                mem.invalidate_tlb(self, op);
+                self.pc += 4;
             }
             Instruction::Nop => {
                 self.pc += 4;
             }
-            Instruction::Wfi => {
-                self.pc += 4;
-            }
+            Instruction::Wfi => match mem.wfi(self) {
+                StepOutcome::Halt => self.halted = true,
+                _ => self.pc += 4,
+            },
             Instruction::Unknown(_) => {
-                self.halted = true;
+                self.take_undefined_instruction();
             }
         }
     }
 }
+
+#[allow(dead_code)]
+fn _assert_barrier(_: BarrierKind) {}

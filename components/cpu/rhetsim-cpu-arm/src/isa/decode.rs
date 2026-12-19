@@ -36,6 +36,13 @@ pub enum Cond {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierKind {
+    Dmb,
+    Dsb,
+    Isb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
     // Data processing — immediate
     AddImm {
@@ -279,6 +286,30 @@ pub enum Instruction {
         offset: i64,
         wb: WriteBack,
     },
+    // Load/store exclusive and acquire/release
+    Ldxr {
+        size: u8,
+        rt: u8,
+        rn: u8,
+        acquire: bool,
+    },
+    Stxr {
+        size: u8,
+        rs: u8,
+        rt: u8,
+        rn: u8,
+        release: bool,
+    },
+    Ldar {
+        size: u8,
+        rt: u8,
+        rn: u8,
+    },
+    Stlr {
+        size: u8,
+        rt: u8,
+        rn: u8,
+    },
     // Branches
     B {
         offset: i64,
@@ -324,6 +355,24 @@ pub enum Instruction {
     Eret,
     Nop,
     Wfi,
+    Barrier {
+        kind: BarrierKind,
+    },
+    Clrex,
+    DaifSet {
+        imm: u8,
+    },
+    DaifClr {
+        imm: u8,
+    },
+    Brk {
+        imm: u16,
+    },
+    Tlbi {
+        crm: u8,
+        op2: u8,
+        rt: u8,
+    },
     // Address generation
     Adr {
         rd: u8,
@@ -398,10 +447,13 @@ fn sign_extend(val: u32, bits: u32) -> i64 {
 }
 
 fn decode_bitmask_imm(sf: bool, n: u32, immr: u32, imms: u32) -> Option<u64> {
+    if !sf && n != 0 {
+        return None;
+    }
     let len = if n != 0 {
         6
     } else {
-        let combined = (!imms) & 0x3F;
+        let combined = u64::from((!imms) & 0x3F);
         if combined == 0 {
             return None;
         }
@@ -411,6 +463,9 @@ fn decode_bitmask_imm(sf: bool, n: u32, immr: u32, imms: u32) -> Option<u64> {
         return None;
     }
     let size = 1u32 << len;
+    if !sf && size > 32 {
+        return None;
+    }
     let levels = size - 1;
     let s = imms & levels;
     let r = immr & levels;
@@ -418,11 +473,16 @@ fn decode_bitmask_imm(sf: bool, n: u32, immr: u32, imms: u32) -> Option<u64> {
         return None;
     }
     let welem: u64 = (1u64 << (s + 1)) - 1;
+    let size_mask = if size == 64 {
+        u64::MAX
+    } else {
+        (1u64 << size) - 1
+    };
     let rotated = if r == 0 {
         welem
     } else {
         (welem >> r) | (welem << (size - r))
-    } & ((1u64 << size) - 1);
+    } & size_mask;
     let mut result = 0u64;
     let mut pos = 0;
     while pos < 64 {
@@ -502,8 +562,55 @@ pub fn decode(insn: u32) -> Instruction {
     if insn == 0xD503201F {
         return Instruction::Nop;
     }
-    if insn == 0xD503207F {
+    if insn == 0xD503207F || insn == 0xD503205F {
         return Instruction::Wfi;
+    }
+    if insn == 0xD503209F || insn == 0xD50320BF {
+        return Instruction::Nop;
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_309F {
+        return Instruction::Barrier {
+            kind: BarrierKind::Dsb,
+        };
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_30BF {
+        return Instruction::Barrier {
+            kind: BarrierKind::Dmb,
+        };
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_30DF {
+        return Instruction::Barrier {
+            kind: BarrierKind::Isb,
+        };
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_305F {
+        return Instruction::Clrex;
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_40DF {
+        return Instruction::DaifSet {
+            imm: ((insn >> 8) & 0xF) as u8,
+        };
+    }
+    if (insn & 0xFFFF_F0FF) == 0xD503_40FF {
+        return Instruction::DaifClr {
+            imm: ((insn >> 8) & 0xF) as u8,
+        };
+    }
+    // BRK #imm16: 11010100 001 imm16 000 00
+    if (insn & 0xFFE0_001F) == 0xD420_0000 {
+        let imm16 = ((insn >> 5) & 0xFFFF) as u16;
+        return Instruction::Brk { imm: imm16 };
+    }
+    // SYS (TLBI/DC/IC): 1101010100 0 00 001 ...
+    if (insn & 0xFFF8_0000) == 0xD508_0000 {
+        let op1 = (insn >> 16) & 7;
+        let crn = (insn >> 12) & 0xF;
+        if op1 == 0 && crn == 8 {
+            let crm = ((insn >> 8) & 0xF) as u8;
+            let op2 = ((insn >> 5) & 0x7) as u8;
+            let rt = (insn & 0x1F) as u8;
+            return Instruction::Tlbi { crm, op2, rt };
+        }
     }
     // SVC: 11010100_000 imm16 000 01
     if insn >> 21 == 0b110_1010_0000 && (insn & 0x1F) == 1 {
@@ -658,6 +765,54 @@ pub fn decode(insn: u32) -> Instruction {
                 };
             }
             return Instruction::Unknown(insn);
+        }
+    }
+
+    // ═══ Load/store exclusive and acquire/release ══════════════
+    if (insn >> 24) & 0x3F == 0b001000 {
+        let size_code = (insn >> 30) & 0x3;
+        let size = 1u8 << size_code;
+        let o2 = (insn >> 23) & 1;
+        let l = (insn >> 22) & 1;
+        let o1 = (insn >> 21) & 1;
+        let rs = ((insn >> 16) & 0x1F) as u8;
+        let o0 = (insn >> 15) & 1;
+        let rt2_val = ((insn >> 10) & 0x1F) as u8;
+        let rn_val = rn(insn);
+        let rt_val = rd(insn);
+        if o1 == 0 && rt2_val == 31 && o2 == 0 {
+            if l == 1 {
+                if rs == 31 {
+                    return Instruction::Ldxr {
+                        size,
+                        rt: rt_val,
+                        rn: rn_val,
+                        acquire: o0 != 0,
+                    };
+                }
+            } else {
+                return Instruction::Stxr {
+                    size,
+                    rs,
+                    rt: rt_val,
+                    rn: rn_val,
+                    release: o0 != 0,
+                };
+            }
+        } else if o1 == 0 && rt2_val == 31 && o2 == 1 && o0 == 1 && rs == 31 {
+            return if l == 1 {
+                Instruction::Ldar {
+                    size,
+                    rt: rt_val,
+                    rn: rn_val,
+                }
+            } else {
+                Instruction::Stlr {
+                    size,
+                    rt: rt_val,
+                    rn: rn_val,
+                }
+            };
         }
     }
 
