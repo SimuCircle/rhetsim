@@ -3,10 +3,18 @@ name = "rhetsim-test"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "rhetsim_test"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rhetsim-test"
 path = "src/main.rs"
 
 [dependencies]
 rhetsim-cli = { path = "../../entry/rhetsim-cli" }
+rhetsim-control = { workspace = true }
+rhetsim-core = { workspace = true }
+rhetsim-manifest = { workspace = true }
 serde_json = { workspace = true }
+tracing = { workspace = true }

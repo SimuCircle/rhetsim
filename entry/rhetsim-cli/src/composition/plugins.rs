@@ -26,7 +26,7 @@ static STATE: OnceLock<ProcessIps> = OnceLock::new();
 
 /// Load all `--plugin <path>` and `--ip <spec>` arguments into the
 /// process-level set.
-pub(crate) fn init_from_args(parsed: &ParsedArgs) -> Result<(), CliError> {
+pub fn init_from_args(parsed: &ParsedArgs) -> Result<(), CliError> {
     let paths = parsed.str_all("--plugin");
     let ip_specs = parsed.str_all("--ip");
     if paths.is_empty() && ip_specs.is_empty() {
@@ -107,7 +107,7 @@ pub(crate) fn build_ip_session(
 /// v1 resolves scenario `ips = ["name@version"]` references only through
 /// `--ip name@version`; a missing version fails before manifest realization
 /// instead of silently falling back to another version.
-pub(crate) fn verify_required_ips(required: &[String]) -> Result<(), String> {
+pub fn verify_required_ips(required: &[String]) -> Result<(), String> {
     if required.is_empty() {
         return Ok(());
     }

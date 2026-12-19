@@ -6,10 +6,10 @@
 //! canonical evidence digest and canonical timeline. Observed events are
 //! ignored. The first canonical divergence is reported as a structured diff.
 
-use crate::cli::args::ParsedArgs;
-use crate::cli::{skip_error, usage_error, CliError, EXIT_RUNTIME, EXIT_SKIP_PARTIAL};
-use crate::report::test_run::{self, ReportContext, ReportPaths};
-use crate::{monitor, source_kind};
+use crate::report::{ReportContext, ReportPaths};
+use rhetsim_cli::cli::args::ParsedArgs;
+use rhetsim_cli::cli::{skip_error, usage_error, CliError, EXIT_RUNTIME, EXIT_SKIP_PARTIAL};
+use rhetsim_cli::{monitor, source_kind};
 use rhetsim_control::replay::{
     compare, ReplayCommand, ReplayComparison, ReplayDiff, ReplayEvidence,
 };
@@ -37,7 +37,7 @@ impl Drop for TempRunDir {
 fn evidence_checker_mode(expected: &ReplayEvidence) -> Result<CheckerMode, CliError> {
     match expected.checker_mode.as_deref() {
         None => Ok(CheckerMode::Off),
-        Some(raw) => crate::parse_checker(raw).ok_or_else(|| {
+        Some(raw) => rhetsim_cli::parse_checker(raw).ok_or_else(|| {
             CliError::runtime(format!("replay: evidence has unknown checker mode '{raw}'"))
         }),
     }
@@ -113,7 +113,7 @@ fn write_replay_report(
     context.run_time_ns = expected.and_then(|evidence| evidence.run_time_ns);
     context.quantum_ns = expected.and_then(|evidence| evidence.quantum_ns);
     context.replay = Some(replay);
-    test_run::write(paths, &context, passed, exit_code)
+    crate::report::write(paths, &context, passed, exit_code)
         .map(|_| ())
         .map_err(CliError::runtime)
 }
@@ -152,14 +152,10 @@ pub(crate) fn run(
     manifest_dir: &Path,
     source: &rhetsim_control::ManifestSource,
     parsed: &ParsedArgs,
-    diag: &crate::cli::logging::Options,
+    diag: &rhetsim_cli::cli::logging::Options,
     evidence_path: &Path,
     markers: &[String],
-    binary: crate::cli::Binary,
 ) -> Result<(), CliError> {
-    if binary != crate::cli::Binary::Test {
-        return Err(usage_error("--replay is only available on rhetsim-test"));
-    }
     if parsed.str("--monitor").is_some()
         || parsed.str("--dev-monitor").is_some()
         || parsed.str("--run-dir").is_some()
@@ -256,7 +252,7 @@ pub(crate) fn run(
         }
     }
     if let Some(raw) = parsed.str("--checker") {
-        let mode = crate::parse_checker(&raw).ok_or_else(|| {
+        let mode = rhetsim_cli::parse_checker(&raw).ok_or_else(|| {
             usage_error(format!(
                 "unknown checker mode '{raw}' (expected off, warn or fail)"
             ))
@@ -269,7 +265,7 @@ pub(crate) fn run(
         }
     }
 
-    let preparation = crate::boot::platform::RunPreparation::new(
+    let preparation = rhetsim_cli::boot::platform::RunPreparation::new(
         document,
         manifest_dir,
         parsed,

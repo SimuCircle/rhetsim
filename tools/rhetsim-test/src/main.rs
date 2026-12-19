@@ -1,14 +1,14 @@
 //! `rhetsim-test` test/CI frontend entry point.
-//!
-//! Shares the `rhetsim_cli` frontend library and option table with the user
-//! CLI; only the binary-scoped options and report/exit-code wrapper differ.
-
-mod runner;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("test") {
-        std::process::exit(runner::run(&args[2..]));
+        std::process::exit(rhetsim_test::runner::run(&args[2..]));
     }
-    rhetsim_cli::run_test_cli();
+    let raw_args: Vec<String> = args.iter().skip(1).cloned().collect();
+    let error_json = rhetsim_cli::raw_args_request_error_json(&raw_args);
+    if let Err(error) = rhetsim_test::frontend::run_args(&args) {
+        rhetsim_cli::report_cli_error(&error, rhetsim_test::frontend::PROGRAM, error_json);
+        std::process::exit(error.exit_code());
+    }
 }

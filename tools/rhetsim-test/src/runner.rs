@@ -12,11 +12,9 @@ const EXIT_OK: i32 = 0;
 const EXIT_FAIL: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
-const DEFAULT_PACKAGE: &str = "rhetsim-tests";
-
 struct Options {
     manifest_path: PathBuf,
-    package: String,
+    package: Option<String>,
     suite: String,
     filter: Option<String>,
     list: bool,
@@ -59,7 +57,7 @@ fn usage_error(message: &str) -> i32 {
 
 fn parse_args(args: &[String]) -> Result<Options, i32> {
     let mut manifest_path: Option<PathBuf> = None;
-    let mut package = DEFAULT_PACKAGE.to_string();
+    let mut package: Option<String> = None;
     let mut suite = "all".to_string();
     let mut filter = None;
     let mut list = false;
@@ -90,7 +88,7 @@ fn parse_args(args: &[String]) -> Result<Options, i32> {
                 let value = args
                     .get(index)
                     .ok_or_else(|| usage_error("--package requires a value"))?;
-                package = value.clone();
+                package = Some(value.clone());
             }
             "--suite" | "--target" => {
                 index += 1;
@@ -170,11 +168,20 @@ struct Target {
 
 fn build_targets(options: &Options) -> Result<Vec<Target>, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let output = Command::new(cargo)
+    let mut command = Command::new(cargo);
+    command
         .arg("test")
         .arg("--manifest-path")
-        .arg(&options.manifest_path)
-        .args(["--package", &options.package])
+        .arg(&options.manifest_path);
+    match &options.package {
+        Some(package) => {
+            command.args(["--package", package]);
+        }
+        None => {
+            command.arg("--workspace");
+        }
+    }
+    let output = command
         .args(["--no-run", "--message-format=json"])
         .stderr(Stdio::inherit())
         .output()
@@ -196,10 +203,11 @@ fn build_targets(options: &Options) -> Result<Vec<Target>, String> {
         let Some(target) = message.get("target") else {
             continue;
         };
-        let is_test = target
-            .get("kind")
-            .and_then(Value::as_array)
-            .is_some_and(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("test")));
+        let is_test = message
+            .get("profile")
+            .and_then(|profile| profile.get("test"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if !is_test {
             continue;
         }
@@ -211,16 +219,25 @@ fn build_targets(options: &Options) -> Result<Vec<Target>, String> {
             executable: PathBuf::from(executable),
         });
     }
-    targets.sort_by(|left, right| left.name.cmp(&right.name));
-    targets.dedup_by(|left, right| left.name == right.name);
+    targets.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.executable.cmp(&right.executable))
+    });
     Ok(targets)
 }
 
 fn suite_matches(suite: &str, target: &str) -> bool {
-    suite == "all"
-        || target == suite
-        || target.starts_with(&format!("{suite}-"))
-        || target.starts_with(&format!("{suite}_"))
+    match suite {
+        "all" => true,
+        "unit" => target.starts_with("unit-"),
+        "integration" => !target.starts_with("unit-"),
+        other => {
+            target == other
+                || target.starts_with(&format!("{other}-"))
+                || target.starts_with(&format!("{other}_"))
+        }
+    }
 }
 
 #[derive(Default)]
@@ -281,12 +298,56 @@ fn failed_test_names(output: &str) -> Vec<String> {
         .collect()
 }
 
+fn toolchain_lib_dir() -> Option<PathBuf> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let sysroot = Command::new(&rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let sysroot = String::from_utf8_lossy(&sysroot.stdout).trim().to_string();
+    let version = Command::new(&rustc).arg("-vV").output().ok()?;
+    let host = String::from_utf8_lossy(&version.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: ").map(str::to_string))?;
+    let dir = PathBuf::from(sysroot)
+        .join("lib")
+        .join("rustlib")
+        .join(host)
+        .join("lib");
+    dir.is_dir().then_some(dir)
+}
+
+fn library_path_for(executable: &Path) -> Option<PathBuf> {
+    executable.ancestors().find_map(|ancestor| {
+        let name = ancestor.file_name()?;
+        if name == "debug" || name == "release" {
+            Some(ancestor.join("deps"))
+        } else {
+            None
+        }
+    })
+}
+
 fn run_target(target: &Target, options: &Options) -> TargetResult {
     let mut result = TargetResult {
         name: target.name.clone(),
         ..TargetResult::default()
     };
     let mut command = Command::new(&target.executable);
+    let mut library_paths = Vec::new();
+    if let Some(deps) = library_path_for(&target.executable) {
+        library_paths.push(deps);
+    }
+    if let Some(toolchain) = toolchain_lib_dir() {
+        library_paths.push(toolchain);
+    }
+    if !library_paths.is_empty() {
+        let existing = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+        library_paths.extend(std::env::split_paths(&existing));
+        if let Ok(joined) = std::env::join_paths(library_paths) {
+            command.env("LD_LIBRARY_PATH", joined);
+        }
+    }
     if let Some(filter) = &options.filter {
         command.arg(filter);
     }
@@ -349,7 +410,7 @@ fn write_json_report(
     let payload = serde_json::json!({
         "version": 1,
         "kind": "test-run",
-        "package": options.package,
+        "package": options.package.clone().unwrap_or_else(|| "workspace".to_string()),
         "suite": options.suite,
         "filter": options.filter,
         "ok": failed == 0,
@@ -374,7 +435,10 @@ fn write_md_report(path: &Path, options: &Options, results: &[TargetResult]) -> 
     let ignored: usize = results.iter().map(|result| result.ignored).sum();
     let mut text = String::new();
     text.push_str("# RhetSim test report\n\n");
-    text.push_str(&format!("- package: `{}`\n", options.package));
+    text.push_str(&format!(
+        "- package: `{}`\n",
+        options.package.as_deref().unwrap_or("workspace")
+    ));
     text.push_str(&format!("- suite: `{}`\n", options.suite));
     if let Some(filter) = &options.filter {
         text.push_str(&format!("- filter: `{filter}`\n"));
@@ -395,7 +459,7 @@ fn write_md_report(path: &Path, options: &Options, results: &[TargetResult]) -> 
         .map_err(|error| format!("write report '{}': {error}", path.display()))
 }
 
-pub(crate) fn run(args: &[String]) -> i32 {
+pub fn run(args: &[String]) -> i32 {
     let options = match parse_args(args) {
         Ok(options) => options,
         Err(code) => return code,
@@ -413,8 +477,8 @@ pub(crate) fn run(args: &[String]) -> i32 {
         .collect();
     if selected.is_empty() {
         eprintln!(
-            "rhetsim-test: error: no test targets match suite '{}' in package '{}'",
-            options.suite, options.package
+            "rhetsim-test: error: no test targets match suite '{}'",
+            options.suite
         );
         return EXIT_FAIL;
     }

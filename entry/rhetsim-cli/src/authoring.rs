@@ -1,7 +1,7 @@
 //! Component authoring commands: `component new` and `conformance`.
 
 use crate::cli::args::ParsedArgs;
-use crate::cli::{runtime_error, usage_error, Binary, CliError};
+use crate::cli::{runtime_error, usage_error, CliError};
 use crate::subcommands::{reject_inspection_flags, reject_run_only_flags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -86,13 +86,13 @@ fn replace_template(text: &str, name: &str, ident: &str, root: &Path) -> String 
 }
 
 /// `rhetsim component new <name> [--dir <path>]`.
-pub(crate) fn component_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
+pub(crate) fn component_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("component"));
     let Some(subcommand) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing component command (usage: {} component new <name> [--dir <path>])",
-            binary.key()
+            parsed.program()
         )));
     };
     if subcommand != "new" {
@@ -103,7 +103,7 @@ pub(crate) fn component_command(parsed: &ParsedArgs, binary: Binary) -> Result<(
     let Some(name) = positionals.get(2) else {
         return Err(usage_error(format!(
             "missing component name (usage: {} component new <name> [--dir <path>])",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(3) {
@@ -210,7 +210,7 @@ fn cleanup_reports(dir: &Path, temporary: bool) {
 }
 
 /// `rhetsim conformance <path> [--json]`.
-pub(crate) fn conformance_command(parsed: &ParsedArgs, _binary: Binary) -> Result<(), CliError> {
+pub(crate) fn conformance_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("conformance"));
     let path_arg = positionals.get(1).map(String::as_str).unwrap_or(".");

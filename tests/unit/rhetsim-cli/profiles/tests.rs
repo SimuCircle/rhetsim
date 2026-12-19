@@ -146,7 +146,7 @@ fn profile_hooks_summarize_and_write_component_reports() {
 fn args(extra: &[&str]) -> ParsedArgs {
     let mut argv = vec!["rhetsim-test".to_string()];
     argv.extend(extra.iter().map(|value| value.to_string()));
-    ParsedArgs::parse_for(rhetsim_cli::cli::Binary::Test, &argv).expect("parse test args")
+    rhetsim_test::frontend::parse(&argv).expect("parse test args")
 }
 
 fn profile() -> ProfileDesc {

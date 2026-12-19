@@ -7,8 +7,8 @@ mod completion;
 pub mod composition;
 pub(crate) mod cross_model;
 mod dev_monitor;
-mod frontend;
-mod inspect;
+pub mod frontend;
+pub mod inspect;
 mod ip;
 pub use boot::plan::boot_plan;
 pub use composition::catalog::catalog;
@@ -23,7 +23,6 @@ pub mod options_generated {
 pub mod profiles;
 mod qmp_monitor;
 pub mod quick;
-pub mod replay;
 pub mod report;
 mod subcommands;
 #[cfg(target_arch = "x86_64")]
@@ -39,6 +38,7 @@ use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::manifest::Manifest;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
+use std::cell::RefCell;
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::os::fd::FromRawFd;
 use std::path::Path;
@@ -61,12 +61,8 @@ pub(crate) fn clint_ticks_to_ns(ticks: u64) -> u64 {
 pub(crate) const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
 use tracing::{error, info, warn};
 
-fn print_help(
-    binary: cli::Binary,
-    include_dev: bool,
-    topic: Option<&str>,
-) -> Result<(), cli::CliError> {
-    match options_generated::help_text_for(binary.key(), include_dev, topic) {
+fn print_help(include_dev: bool, topic: Option<&str>) -> Result<(), cli::CliError> {
+    match options_generated::help_text(include_dev, topic) {
         Ok(text) => {
             print!("{text}");
             Ok(())
@@ -155,25 +151,17 @@ fn document_uses_kvm_backend(document: &ManifestDocument) -> bool {
 }
 
 /// Run the rhetsim CLI frontend with the process arguments.
-///
-/// Shared by the `rhetsim` entry point (and available as a
-/// library for other frontends).
 pub fn run_cli() {
-    run_cli_for(cli::Binary::Cli, std::env::args().collect());
-}
-
-/// Run the `rhetsim-test` test/CI frontend with the process arguments.
-pub fn run_test_cli() {
-    run_cli_for(cli::Binary::Test, std::env::args().collect());
+    run_cli_for(std::env::args().collect());
 }
 
 /// Run the CLI frontend with explicit arguments including argv[0].
 ///
-/// Used by fixture/test frontends that register extra component classes
-/// before entering the standard CLI flow.
+/// Used by fixture frontends that register extra component classes before
+/// entering the standard CLI flow.
 #[doc(hidden)]
 pub fn run_cli_with_args(args: Vec<String>) {
-    run_cli_for(cli::Binary::Cli, args);
+    run_cli_for(args);
 }
 
 /// Register an extra component class for this process (fixture/test hook).
@@ -182,102 +170,112 @@ pub fn register_extra_component_class(class: rhetsim_kit::ComponentClass) -> Res
     crate::composition::catalog::register_extra_class(class)
 }
 
-fn raw_args_request_error_json(args: &[String]) -> bool {
+/// Print a CLI error in the unified `program: kind: message` or JSON form.
+pub fn report_cli_error(error: &cli::CliError, program: &str, error_json: bool) {
+    if error_json {
+        let kind = match error {
+            cli::CliError::Usage(_) => "usage",
+            cli::CliError::Runtime(_) => "runtime",
+            cli::CliError::Skip(_) => "skip",
+        };
+        let payload = serde_json::json!({
+            "error": {
+                "binary": program,
+                "kind": kind,
+                "exit_code": error.exit_code(),
+                "message": error.message(),
+            },
+        });
+        match serde_json::to_string(&payload) {
+            Ok(text) => eprintln!("{text}"),
+            Err(_) => eprintln!(
+                "{{\"error\":{{\"binary\":\"{}\",\"kind\":\"{}\",\"exit_code\":{},\"message\":\"{}\"}}}}",
+                program,
+                kind,
+                error.exit_code(),
+                error.message().replace('\\', "\\\\").replace('"', "\\\"")
+            ),
+        }
+    } else if !error.message().is_empty() {
+        let prefix = match error {
+            cli::CliError::Skip(_) => "skipped",
+            cli::CliError::Usage(_) | cli::CliError::Runtime(_) => "error",
+        };
+        eprintln!("{program}: {prefix}: {}", error.message());
+    }
+}
+
+/// Whether raw argv requests `--error-json` error output.
+pub fn raw_args_request_error_json(args: &[String]) -> bool {
     args.iter()
         .any(|arg| arg == "--error-json" || arg.starts_with("--error-json="))
 }
 
-fn run_cli_for(binary: cli::Binary, args: Vec<String>) {
+fn run_cli_for(args: Vec<String>) {
     let raw_args: Vec<String> = args.iter().skip(1).cloned().collect();
     let error_json = raw_args_request_error_json(&raw_args);
-    if let Err(error) = run_cli_inner(binary, &args) {
-        if error_json {
-            let kind = match error {
-                cli::CliError::Usage(_) => "usage",
-                cli::CliError::Runtime(_) => "runtime",
-                cli::CliError::Skip(_) => "skip",
-            };
-            let payload = serde_json::json!({
-                "error": {
-                    "binary": binary.key(),
-                    "kind": kind,
-                    "exit_code": error.exit_code(),
-                    "message": error.message(),
-                },
-            });
-            match serde_json::to_string(&payload) {
-                Ok(text) => eprintln!("{text}"),
-                Err(_) => eprintln!(
-                    "{{\"error\":{{\"binary\":\"{}\",\"kind\":\"{}\",\"exit_code\":{},\"message\":\"{}\"}}}}",
-                    binary.key(),
-                    kind,
-                    error.exit_code(),
-                    error.message().replace('\\', "\\\\").replace('"', "\\\"")
-                ),
-            }
-        } else if !error.message().is_empty() {
-            let prefix = match error {
-                cli::CliError::Skip(_) => "skipped",
-                cli::CliError::Usage(_) | cli::CliError::Runtime(_) => "error",
-            };
-            eprintln!("{}: {prefix}: {}", binary.key(), error.message());
-        }
+    if let Err(error) = run_cli_inner(&args) {
+        report_cli_error(&error, "rhetsim", error_json);
         std::process::exit(error.exit_code());
     }
 }
 
-fn run_cli_inner(binary: cli::Binary, args: &[String]) -> Result<(), cli::CliError> {
+fn run_cli_inner(args: &[String]) -> Result<(), cli::CliError> {
     if args.len() < 2 {
-        options_generated::print_usage_for(binary.key());
+        options_generated::print_usage();
         return Err(cli::CliError::usage(""));
     }
 
-    let parsed = ParsedArgs::parse_for(binary, args).map_err(cli::usage_error)?;
+    let parsed = ParsedArgs::parse(args).map_err(cli::usage_error)?;
 
     if parsed.flag("--help") || parsed.flag("--help-all") {
-        let include_dev = parsed.flag("--help-all") || binary.includes_dev_help_by_default();
+        let include_dev = parsed.flag("--help-all");
         let topic = help_topic(args);
         if topic.is_some() && args.len() > 3 {
             return Err(cli::usage_error("help accepts at most one topic"));
         }
-        return print_help(binary, include_dev, topic);
+        return print_help(include_dev, topic);
     }
     if parsed.flag("--version") {
-        print!("{}", options_generated::version_text_for(binary.key()));
+        print!("{}", options_generated::version_text());
         return Ok(());
     }
     composition::plugins::init_from_args(&parsed)?;
+    let diag = cli::logging::init(args)?;
+    dispatch(&parsed, &diag)
+}
+
+/// Dispatch an already parsed command line to the matching subcommand or
+/// simulation mode.
+pub fn dispatch(parsed: &ParsedArgs, diag: &cli::logging::Options) -> Result<(), cli::CliError> {
     if parsed.flag("--list-machines") {
-        return frontend::list_machines(&parsed);
+        return frontend::list_machines(parsed);
     }
     if parsed.flag("--list-units") {
-        return frontend::list_units(&parsed);
+        return frontend::list_units(parsed);
     }
     if parsed.flag("--print-models") {
-        return frontend::print_models(&parsed);
+        return frontend::print_models(parsed);
     }
     if parsed.flag("--list-observability") {
-        return frontend::list_observability(&parsed);
+        return frontend::list_observability(parsed);
     }
-
-    let diag = cli::logging::init(args)?;
 
     match parsed.positionals().first().map(String::as_str) {
-        Some("run") => return frontend::run_command(&parsed, &diag, binary),
-        Some("inspect") => return subcommands::inspect_command(&parsed, binary),
-        Some("validate") => return subcommands::validate_command(&parsed, binary),
-        Some("evidence") => return subcommands::evidence_command(&parsed, binary),
-        Some("completion") => return subcommands::completion_command(&parsed, binary),
-        Some("component") => return authoring::component_command(&parsed, binary),
-        Some("conformance") => return authoring::conformance_command(&parsed, binary),
-        Some("ip") => return ip::ip_command(&parsed, binary),
+        Some("run") => return frontend::run_command(parsed, diag),
+        Some("inspect") => return subcommands::inspect_command(parsed),
+        Some("validate") => return subcommands::validate_command(parsed),
+        Some("evidence") => return subcommands::evidence_command(parsed),
+        Some("completion") => return subcommands::completion_command(parsed),
+        Some("component") => return authoring::component_command(parsed),
+        Some("conformance") => return authoring::conformance_command(parsed),
+        Some("ip") => return ip::ip_command(parsed),
         _ => {}
     }
-    if quick::is_quick_flag_for(binary, &args[1]) {
-        return quick::run(&parsed, &diag, binary);
+    if parsed.is_quick_mode() {
+        return quick::run(parsed, diag);
     }
-
-    frontend::run_manifest_mode(&parsed, &diag, binary)
+    frontend::run_manifest_mode(parsed, diag)
 }
 
 /// Resolved simulation time budget and quantum.
@@ -389,7 +387,7 @@ impl RunContext {
     }
 }
 
-fn source_kind(source: &rhetsim_control::ManifestSource) -> &'static str {
+pub fn source_kind(source: &rhetsim_control::ManifestSource) -> &'static str {
     match source {
         rhetsim_control::ManifestSource::Quick { .. } => "quick",
         rhetsim_control::ManifestSource::File(_) => "manifest",
@@ -405,8 +403,59 @@ fn checker_kind(mode: CheckerMode) -> &'static str {
     }
 }
 
-/// Run a document through the shared frontend and, for the test binary,
-/// write the requested deterministic report on success or runtime failure.
+/// Metadata describing one completed document run.
+#[derive(Clone, Debug, Default)]
+pub struct RunSummary {
+    /// Manifest/document name.
+    pub manifest: String,
+    /// Source kind ("quick", "manifest" or "scenario").
+    pub source: Option<&'static str>,
+    /// Execution route ("platform").
+    pub route: Option<&'static str>,
+    /// Checker mode name ("off", "warn" or "fail").
+    pub checker: Option<&'static str>,
+    /// Whether the document actually executed.
+    pub executed: bool,
+    /// Run time budget in nanoseconds.
+    pub run_time_ns: Option<u64>,
+    /// Scheduler quantum in nanoseconds.
+    pub quantum_ns: Option<u64>,
+}
+
+/// Observer notified when a document run finishes.
+pub trait RunSummaryObserver {
+    /// Called after a run completes or fails at runtime (not for usage/skip).
+    fn completed(&mut self, summary: &RunSummary, runtime_error: Option<&str>);
+}
+
+thread_local! {
+    static RUN_SUMMARY_OBSERVERS: RefCell<Vec<Box<dyn RunSummaryObserver>>> =
+        RefCell::new(Vec::new());
+}
+
+/// Run `run` with `observer` subscribed to completed document runs on this
+/// thread.
+pub fn with_run_summary_observer<T>(
+    observer: Box<dyn RunSummaryObserver>,
+    run: impl FnOnce() -> T,
+) -> T {
+    RUN_SUMMARY_OBSERVERS.with(|observers| observers.borrow_mut().push(observer));
+    let result = run();
+    RUN_SUMMARY_OBSERVERS.with(|observers| {
+        observers.borrow_mut().pop();
+    });
+    result
+}
+
+fn notify_run_summary(summary: &RunSummary, runtime_error: Option<&str>) {
+    RUN_SUMMARY_OBSERVERS.with(|observers| {
+        for observer in observers.borrow_mut().iter_mut() {
+            observer.completed(summary, runtime_error);
+        }
+    });
+}
+
+/// Run a document through the shared frontend.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_document(
     document: &ManifestDocument,
@@ -416,15 +465,12 @@ pub(crate) fn run_document(
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
     context: RunContext,
-    binary: cli::Binary,
 ) -> Result<(), cli::CliError> {
-    let report_paths = if binary == cli::Binary::Test {
-        report::test_run::ReportPaths::from_args(parsed)?
-    } else {
-        None
+    let mut summary = RunSummary {
+        manifest: document.name().to_string(),
+        source: Some(source_kind(source)),
+        ..RunSummary::default()
     };
-    let mut report_context = report::test_run::ReportContext::new(document.name());
-    report_context.source = Some(source_kind(source));
     let result = run_document_inner(
         document,
         manifest_dir,
@@ -433,31 +479,14 @@ pub(crate) fn run_document(
         diag,
         checker_mode,
         context,
-        &mut report_context,
+        &mut summary,
     );
-    match result {
-        Ok(()) => {
-            if let Some(paths) = &report_paths {
-                report::test_run::write(paths, &report_context, true, 0)
-                    .map_err(cli::CliError::runtime)?;
-            }
-            Ok(())
-        }
-        Err(cli::CliError::Usage(message)) => Err(cli::CliError::Usage(message)),
-        Err(cli::CliError::Skip(message)) => Err(cli::CliError::Skip(message)),
-        Err(cli::CliError::Runtime(message)) => {
-            if let Some(paths) = &report_paths {
-                if let Err(error) =
-                    report::test_run::write(paths, &report_context, false, cli::EXIT_RUNTIME)
-                {
-                    return Err(cli::CliError::runtime(format!(
-                        "{message} (also failed to write test report: {error})"
-                    )));
-                }
-            }
-            Err(cli::CliError::Runtime(message))
-        }
+    match &result {
+        Ok(()) => notify_run_summary(&summary, None),
+        Err(cli::CliError::Runtime(message)) => notify_run_summary(&summary, Some(message)),
+        Err(cli::CliError::Usage(_)) | Err(cli::CliError::Skip(_)) => {}
     }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -469,7 +498,7 @@ fn run_document_inner(
     diag: &crate::cli::logging::Options,
     checker_mode: CheckerMode,
     context: RunContext,
-    report_context: &mut report::test_run::ReportContext,
+    summary: &mut RunSummary,
 ) -> Result<(), cli::CliError> {
     info!(target: "platform", "Platform: {}", document.name());
     match document {
@@ -553,8 +582,8 @@ fn run_document_inner(
     )?;
     let document = &preparation.document;
     let manifest_dir = preparation.manifest_dir.as_path();
-    report_context.route = Some("platform");
-    report_context.checker = Some(checker_kind(checker_mode));
+    summary.route = Some("platform");
+    summary.checker = Some(checker_kind(checker_mode));
 
     // Host-driven KVM runs (bzImage, firmware and flat payloads alike) need
     // seconds of guest/host time, unlike deterministic micro-benchmarks.
@@ -571,8 +600,8 @@ fn run_document_inner(
         scenario_run,
         kvm_platform,
     )?;
-    report_context.run_time_ns = Some(budget.run_time_ns);
-    report_context.quantum_ns = Some(budget.quantum_ns);
+    summary.run_time_ns = Some(budget.run_time_ns);
+    summary.quantum_ns = Some(budget.quantum_ns);
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: budget.run_time_ns,
         quantum_ns: budget.quantum_ns,
@@ -601,7 +630,7 @@ fn run_document_inner(
                 .unwrap_or(&[]),
         ) {
             Ok(executed) => {
-                report_context.executed = executed;
+                summary.executed = executed;
                 if executed {
                     if let Some(output) = &timeline_output {
                         report::timeline::finish(output);
@@ -622,7 +651,7 @@ fn run_document_inner(
     let result = rhetsim_control::execute::execute(&options, build, &mut on_checker);
     match result {
         Ok(report) => {
-            report_context.executed = report.executed;
+            summary.executed = report.executed;
             if let Some(pass) = &context.cross_model {
                 let catalog = crate::catalog().map_err(cli::CliError::runtime)?;
                 crate::cross_model::record_pass(pass, &report.built, &catalog);
@@ -1210,7 +1239,7 @@ fn report_checker(checker: Option<&Arc<MemChecker>>) {
     }
 }
 
-fn parse_checker(value: &str) -> Option<CheckerMode> {
+pub fn parse_checker(value: &str) -> Option<CheckerMode> {
     match value {
         "off" => Some(CheckerMode::Off),
         "warn" => Some(CheckerMode::Warn),

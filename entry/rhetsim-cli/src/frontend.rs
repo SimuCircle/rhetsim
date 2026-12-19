@@ -6,13 +6,12 @@
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::logging::Options;
-use crate::cli::{runtime_error, usage_error, Binary, CliError};
+use crate::cli::{runtime_error, usage_error, CliError};
 use crate::inspect;
 use crate::options_generated;
 use rhetsim_control::{InspectAction, MachineRegistry, ManifestSource, Request, ScenarioProvider};
 use rhetsim_manifest::ManifestDocument;
 use std::io::IsTerminal;
-use std::path::Path;
 use tracing::{info, warn};
 
 /// Handle the machine-provider discovery flag `--list-machines`.
@@ -247,12 +246,70 @@ fn parse_checker_mode(parsed: &ParsedArgs) -> Result<rhetsim_core::checker::Chec
 /// control/run path as manifest and quick mode. On a TTY the default is an
 /// interactive user-monitor session for platform manifests (and the guest
 /// console for firmware boots); non-TTY runs default to batch unless a monitor
+/// Resolved manifest source for tooling (for example replay drivers).
+pub struct ResolvedSource {
+    /// Loaded manifest document.
+    pub document: ManifestDocument,
+    /// Directory used to resolve relative asset paths.
+    pub manifest_dir: std::path::PathBuf,
+    /// Original manifest source.
+    pub source: ManifestSource,
+    /// Scenario metadata when the source was a scenario.
+    pub scenario: Option<rhetsim_control::ScenarioMeta>,
+}
+
+/// Resolve the command line's manifest or scenario source without running it.
+pub fn resolve_source(parsed: &ParsedArgs) -> Result<ResolvedSource, CliError> {
+    let positionals = parsed.positionals();
+    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    if positionals.first().map(String::as_str) == Some("run") {
+        let Some(source_arg) = positionals.get(1) else {
+            return Err(usage_error(format!(
+                "missing run source (usage: {} run <scenario|manifest> [options])",
+                parsed.program()
+            )));
+        };
+        let path = ScenarioProvider::resolve_path(source_arg).map_err(runtime_error)?;
+        let source = ManifestSource::Scenario(path.clone());
+        let request = Request::Scenario {
+            path,
+            overrides: Box::default(),
+        };
+        let mut resolved = request
+            .resolve(&registry)
+            .map_err(|error| runtime_error(format!("Error loading scenario: {error}")))?;
+        apply_document_overrides(&mut resolved.document, parsed)?;
+        Ok(ResolvedSource {
+            document: resolved.document,
+            manifest_dir: resolved.manifest_dir,
+            source,
+            scenario: resolved.scenario,
+        })
+    } else {
+        let Some(manifest_path) = positionals.first() else {
+            return Err(usage_error("missing manifest path"));
+        };
+        let path = std::path::PathBuf::from(manifest_path);
+        let source = ManifestSource::File(path.clone());
+        let request = Request::Manifest {
+            path,
+            overrides: Box::default(),
+        };
+        let mut resolved = request
+            .resolve(&registry)
+            .map_err(|error| runtime_error(format!("Error loading manifest: {error}")))?;
+        apply_document_overrides(&mut resolved.document, parsed)?;
+        Ok(ResolvedSource {
+            document: resolved.document,
+            manifest_dir: resolved.manifest_dir,
+            source,
+            scenario: resolved.scenario,
+        })
+    }
+}
+
 /// flag is given explicitly. `--dry-run` validates and prints the boot plan.
-pub(crate) fn run_command(
-    parsed: &ParsedArgs,
-    diag: &Options,
-    binary: Binary,
-) -> Result<(), CliError> {
+pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     if positionals.first().map(String::as_str) != Some("run") {
         unreachable!("run_command is only dispatched for the run subcommand");
@@ -260,7 +317,7 @@ pub(crate) fn run_command(
     let Some(source_arg) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing run source (usage: {} run <scenario|manifest> [options])",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(2) {
@@ -281,18 +338,6 @@ pub(crate) fn run_command(
     if dry_run && action.is_some() {
         return Err(usage_error(
             "--dry-run cannot be combined with inspect options",
-        ));
-    }
-    if parsed.str("--replay").is_some() && (dry_run || action.is_some()) {
-        return Err(usage_error(
-            "--replay cannot be combined with inspect options or --dry-run",
-        ));
-    }
-    if (dry_run || action.is_some())
-        && (parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some())
-    {
-        return Err(usage_error(
-            "--report-json/--report-md require a run, not inspect or --dry-run",
         ));
     }
     let request = if let Some(action) = action {
@@ -340,27 +385,6 @@ pub(crate) fn run_command(
                 crate::composition::plugins::verify_required_ips(&scenario.ips)
                     .map_err(runtime_error)?;
             }
-            if let Some(evidence_path) = parsed.str("--replay") {
-                if evidence_path.trim().is_empty() {
-                    return Err(usage_error("--replay requires a non-empty path"));
-                }
-                let markers = resolved
-                    .scenario
-                    .as_ref()
-                    .map(|scenario| scenario.markers.clone())
-                    .unwrap_or_default();
-                crate::replay::run(
-                    &resolved.document,
-                    &resolved.manifest_dir,
-                    &source,
-                    parsed,
-                    diag,
-                    Path::new(&evidence_path),
-                    &markers,
-                    binary,
-                )?;
-                return Ok(());
-            }
             let scenario = resolved.scenario.clone();
             let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let context = crate::RunContext::for_run(parsed, is_tty, scenario);
@@ -373,7 +397,6 @@ pub(crate) fn run_command(
                     diag,
                     checker_mode,
                     context,
-                    binary,
                 )?;
             } else {
                 crate::run_document(
@@ -384,7 +407,6 @@ pub(crate) fn run_command(
                     diag,
                     checker_mode,
                     context,
-                    binary,
                 )?;
             }
         }
@@ -397,18 +419,14 @@ pub(crate) fn run_command(
 
 /// Run a manifest-mode command line: resolve the source, apply CLI
 /// overrides, then dispatch Inspect or execute.
-pub(crate) fn run_manifest_mode(
-    parsed: &ParsedArgs,
-    diag: &Options,
-    binary: Binary,
-) -> Result<(), CliError> {
+pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(), CliError> {
     let Some(manifest_path) = parsed.positionals().first() else {
         if parsed.flag("--error-json") {
             return Err(usage_error("missing manifest path"));
         }
         // Keep the stable output order: error line first, then usage.
-        eprintln!("{}: error: missing manifest path", binary.key());
-        options_generated::print_usage_for(binary.key());
+        eprintln!("{}: error: missing manifest path", parsed.program());
+        options_generated::print_usage();
         return Err(usage_error(""));
     };
     let path = std::path::PathBuf::from(manifest_path);
@@ -416,18 +434,6 @@ pub(crate) fn run_manifest_mode(
         Ok(action) => action,
         Err(error) => return Err(usage_error(error)),
     };
-    if action.is_some()
-        && (parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some())
-    {
-        return Err(usage_error(
-            "--report-json/--report-md require a run, not inspect or --dry-run",
-        ));
-    }
-    if parsed.str("--replay").is_some() && action.is_some() {
-        return Err(usage_error(
-            "--replay cannot be combined with inspect options",
-        ));
-    }
     let source = ManifestSource::File(path.clone());
     let request = match action {
         Some(action) => Request::Inspect {
@@ -447,23 +453,6 @@ pub(crate) fn run_manifest_mode(
         Err(error) => return Err(runtime_error(format!("Error loading manifest: {error}"))),
     };
     apply_document_overrides(&mut resolved.document, parsed)?;
-
-    if let Some(evidence_path) = parsed.str("--replay") {
-        if evidence_path.trim().is_empty() {
-            return Err(usage_error("--replay requires a non-empty path"));
-        }
-        crate::replay::run(
-            &resolved.document,
-            &resolved.manifest_dir,
-            &source,
-            parsed,
-            diag,
-            Path::new(&evidence_path),
-            &[],
-            binary,
-        )?;
-        return Ok(());
-    }
 
     match request {
         Request::Inspect { action, .. } => {
@@ -485,7 +474,6 @@ pub(crate) fn run_manifest_mode(
                     diag,
                     checker_mode,
                     crate::RunContext::default(),
-                    binary,
                 )?;
             } else {
                 crate::run_document(
@@ -496,7 +484,6 @@ pub(crate) fn run_manifest_mode(
                     diag,
                     checker_mode,
                     crate::RunContext::default(),
-                    binary,
                 )?;
             }
         }

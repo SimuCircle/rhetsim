@@ -4,8 +4,8 @@
 //! paths or host timestamps) so repeated identical runs produce the same
 //! digest. A6 will extend this skeleton with SHA-256 evidence bundles.
 
-use crate::cli::args::ParsedArgs;
-use crate::cli::CliError;
+use rhetsim_cli::cli::args::ParsedArgs;
+use rhetsim_cli::cli::CliError;
 use serde_json::{json, Value};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -13,18 +13,18 @@ use std::path::{Path, PathBuf};
 /// Stable report identifier.
 pub const REPORT_KIND: &str = "rhetsim-test-run";
 /// Current report schema version.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 1;
+pub const REPORT_SCHEMA_VERSION: u32 = 1;
 
 /// Output paths requested by `--report-json` / `--report-md`.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ReportPaths {
+pub struct ReportPaths {
     pub json: Option<PathBuf>,
-    pub(crate) md: Option<PathBuf>,
+    pub md: Option<PathBuf>,
 }
 
 impl ReportPaths {
     /// Parse report flags from the command line.
-    pub(crate) fn from_args(parsed: &ParsedArgs) -> Result<Option<Self>, CliError> {
+    pub fn from_args(parsed: &ParsedArgs) -> Result<Option<Self>, CliError> {
         let json = report_path(parsed, "--report-json")?;
         let md = report_path(parsed, "--report-md")?;
         if json.is_none() && md.is_none() {
@@ -48,14 +48,14 @@ fn report_path(parsed: &ParsedArgs, flag: &str) -> Result<Option<PathBuf>, CliEr
 /// Deterministic facts collected while a test run executes.
 #[derive(Clone, Debug)]
 pub struct ReportContext {
-    pub(crate) manifest: String,
+    pub manifest: String,
     pub source: Option<&'static str>,
     pub route: Option<&'static str>,
     pub checker: Option<&'static str>,
     pub executed: bool,
     pub run_time_ns: Option<u64>,
     pub quantum_ns: Option<u64>,
-    pub(crate) replay: Option<Value>,
+    pub replay: Option<Value>,
 }
 
 impl ReportContext {
@@ -74,6 +74,22 @@ impl ReportContext {
     }
 }
 
+impl ReportContext {
+    /// Build a report context from a completed run summary.
+    pub fn from_summary(summary: &rhetsim_cli::RunSummary) -> Self {
+        Self {
+            manifest: summary.manifest.clone(),
+            source: summary.source,
+            route: summary.route,
+            checker: summary.checker,
+            executed: summary.executed,
+            run_time_ns: summary.run_time_ns,
+            quantum_ns: summary.quantum_ns,
+            replay: None,
+        }
+    }
+}
+
 /// Rendered report payloads with the shared canonical digest.
 #[derive(Clone, Debug)]
 pub struct RenderedReport {
@@ -87,7 +103,7 @@ pub fn render(
     passed: bool,
     exit_code: i32,
 ) -> Result<RenderedReport, String> {
-    let status = if exit_code == crate::cli::EXIT_SKIP_PARTIAL {
+    let status = if exit_code == rhetsim_cli::cli::EXIT_SKIP_PARTIAL {
         "skipped"
     } else if passed {
         "passed"
@@ -128,7 +144,7 @@ pub fn render(
 }
 
 /// Write the requested report files, creating parent directories as needed.
-pub(crate) fn write(
+pub fn write(
     paths: &ReportPaths,
     context: &ReportContext,
     passed: bool,

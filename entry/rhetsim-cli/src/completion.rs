@@ -1,8 +1,6 @@
 //! Shell completion generation from the shared option metadata.
 
-use crate::cli::Binary;
 use crate::options_generated;
-use std::path::Path;
 
 const SUBCOMMANDS: &[&str] = &[
     "run",
@@ -15,23 +13,10 @@ const SUBCOMMANDS: &[&str] = &[
     "ip",
 ];
 
-fn program_name() -> String {
-    std::env::args()
-        .next()
-        .and_then(|arg| {
-            Path::new(&arg)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string)
-        })
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "rhetsim".to_string())
-}
-
-fn option_words(binary: Binary) -> Vec<String> {
+fn option_words() -> Vec<String> {
     let mut words = Vec::new();
     for option in options_generated::OPTIONS {
-        if !options_generated::option_applies(option, binary.key()) || option.audience != "user" {
+        if option.audience != "user" {
             continue;
         }
         words.push(option.name.to_string());
@@ -77,10 +62,10 @@ fn escaped_shell_name(value: &str) -> String {
         .collect()
 }
 
-fn bash_script(program: &str, binary: Binary) -> String {
+fn bash_script(program: &str) -> String {
     let function = format!("_{}_completions", escaped_shell_name(program));
     let commands = SUBCOMMANDS.join(" ");
-    let options = option_words(binary).join(" ");
+    let options = option_words().join(" ");
     let machines = machine_words().join(" ");
     format!(
         r#"# bash completion for {program}
@@ -132,10 +117,10 @@ complete -o default -F {function} {program}
     )
 }
 
-fn zsh_script(program: &str, binary: Binary) -> String {
+fn zsh_script(program: &str) -> String {
     let function = format!("_{}", escaped_shell_name(program));
     let commands = SUBCOMMANDS.join(" ");
-    let options = option_words(binary).join(" ");
+    let options = option_words().join(" ");
     let machines = machine_words().join(" ");
     format!(
         r#"#compdef {program}
@@ -180,7 +165,7 @@ compdef {function} {program}
     )
 }
 
-fn fish_script(program: &str, binary: Binary) -> String {
+fn fish_script(program: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!("# fish completion for {program}\n"));
     let program = fish_quote(program);
@@ -219,7 +204,7 @@ fn fish_script(program: &str, binary: Binary) -> String {
         ));
     }
     for option in options_generated::OPTIONS {
-        if !options_generated::option_applies(option, binary.key()) || option.audience != "user" {
+        if option.audience != "user" {
             continue;
         }
         out.push_str(&format!(
@@ -241,12 +226,11 @@ fn fish_script(program: &str, binary: Binary) -> String {
 }
 
 /// Generate the completion script for `shell`.
-pub(crate) fn script(shell: &str, binary: Binary) -> Result<String, String> {
-    let program = program_name();
+pub(crate) fn script(shell: &str, program: &str) -> Result<String, String> {
     match shell {
-        "bash" => Ok(bash_script(&program, binary)),
-        "zsh" => Ok(zsh_script(&program, binary)),
-        "fish" => Ok(fish_script(&program, binary)),
+        "bash" => Ok(bash_script(program)),
+        "zsh" => Ok(zsh_script(program)),
+        "fish" => Ok(fish_script(program)),
         other => Err(format!(
             "unsupported completion shell '{other}' (expected bash, zsh or fish)"
         )),

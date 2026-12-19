@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use tracing::{error, info, warn};
 
 /// Longest scheduler budget between two input polls.
-pub(crate) const MONITOR_QUANTUM_NS: u64 = 1_000_000;
+pub const MONITOR_QUANTUM_NS: u64 = 1_000_000;
 /// Idle poll interval when the session is stopped or has no executable units.
 const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
@@ -416,7 +416,7 @@ fn live_unit_kinds(platform: &Platform) -> BTreeMap<String, usize> {
 }
 
 /// Record the deterministic run-start and topology timeline events.
-pub(crate) fn record_start_and_topology(
+pub fn record_start_and_topology(
     session: &mut Session,
     document: &ManifestDocument,
     metadata: &EvidenceMetadata,
@@ -491,14 +491,14 @@ pub(crate) fn record_start_and_topology(
     }
 }
 
-pub(crate) fn manifest_digest(document: &ManifestDocument) -> Option<String> {
+pub fn manifest_digest(document: &ManifestDocument) -> Option<String> {
     let expanded = crate::expand_document(document).ok()?;
     let canonical = expanded.canonicalized().ok()?;
     let toml = canonical.to_toml().ok()?;
     Some(rhetsim_core::digest::sha256_prefixed(toml.as_bytes()))
 }
 
-pub(crate) fn checker_mode_name(mode: CheckerMode) -> &'static str {
+pub fn checker_mode_name(mode: CheckerMode) -> &'static str {
     match mode {
         CheckerMode::Off => "off",
         CheckerMode::Warn => "warn",
@@ -506,7 +506,7 @@ pub(crate) fn checker_mode_name(mode: CheckerMode) -> &'static str {
     }
 }
 
-pub(crate) fn evidence_metadata(
+pub fn evidence_metadata(
     document: &ManifestDocument,
     built: &BuiltPlatform,
     checker_mode: CheckerMode,
@@ -654,7 +654,7 @@ fn mute_console_output(platform: &Platform) {
     }
 }
 
-pub(crate) fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
+pub fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
     let mut first = None;
     let mut uart0 = None;
     for domain in &platform.domains {

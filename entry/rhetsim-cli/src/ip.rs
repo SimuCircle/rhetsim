@@ -1,7 +1,7 @@
 //! Developer `ip` subcommands for the local IP library.
 
 use crate::cli::args::ParsedArgs;
-use crate::cli::{runtime_error, usage_error, Binary, CliError};
+use crate::cli::{runtime_error, usage_error, CliError};
 use crate::subcommands::{reject_inspection_flags, reject_run_only_flags};
 use rhetsim_ip::IpLibrary;
 use serde_json::json;
@@ -14,17 +14,13 @@ fn print_json(value: &serde_json::Value) -> Result<(), CliError> {
     Ok(())
 }
 
-fn action_arg<'a>(
-    parsed: &'a ParsedArgs,
-    action: &str,
-    binary: Binary,
-) -> Result<&'a str, CliError> {
+fn action_arg<'a>(parsed: &'a ParsedArgs, action: &str) -> Result<&'a str, CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("ip"));
     let Some(arg) = positionals.get(2) else {
         return Err(usage_error(format!(
             "missing argument for ip {action} (usage: {} ip {action} <argument>)",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(3) {
@@ -36,13 +32,13 @@ fn action_arg<'a>(
 }
 
 /// `rhetsim ip install <dir> | ip list | ip remove <name[@version]>`.
-pub(crate) fn ip_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
+pub(crate) fn ip_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("ip"));
     let Some(action) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing ip command (expected install, remove or list; usage: {} ip <install|remove|list>)",
-            binary.key()
+            parsed.program()
         )));
     };
     if matches!(action.as_str(), "load" | "unload") {
@@ -61,7 +57,7 @@ pub(crate) fn ip_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliE
     let library = IpLibrary::open_default().map_err(|error| runtime_error(error.to_string()))?;
     match action.as_str() {
         "install" => {
-            let source = action_arg(parsed, "install", binary)?;
+            let source = action_arg(parsed, "install")?;
             let outcome = library
                 .install(Path::new(source))
                 .map_err(|error| runtime_error(error.to_string()))?;
@@ -85,7 +81,7 @@ pub(crate) fn ip_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliE
             }
         }
         "remove" => {
-            let spec = action_arg(parsed, "remove", binary)?;
+            let spec = action_arg(parsed, "remove")?;
             let record = library
                 .remove(spec)
                 .map_err(|error| runtime_error(error.to_string()))?;

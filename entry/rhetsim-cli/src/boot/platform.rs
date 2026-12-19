@@ -58,7 +58,7 @@ struct OutputBuffers {
 pub(crate) struct PreparedBoot {
     pub(crate) expanded: Arc<ExpandedManifest>,
     pub(crate) catalog: Arc<rhetsim_kit::ComponentCatalog>,
-    pub(crate) manifest_dir: PathBuf,
+    pub manifest_dir: PathBuf,
     pub(crate) interactive: bool,
     pub(crate) session_mode: bool,
     /// The root CPU engine paces idle in real time and skips UART draining.
@@ -148,9 +148,9 @@ pub(crate) struct BootPlatformHooks {
 
 /// A prepared run: folded document, expanded manifest and optional boot
 /// runtime configuration shared by quick/manifest/scenario paths.
-pub(crate) struct RunPreparation {
-    pub(crate) document: ManifestDocument,
-    pub(crate) manifest_dir: PathBuf,
+pub struct RunPreparation {
+    pub document: ManifestDocument,
+    pub manifest_dir: PathBuf,
     pub(crate) canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     pub(crate) expanded: Option<Arc<ExpandedManifest>>,
     pub(crate) boot: Option<Arc<PreparedBoot>>,
@@ -162,7 +162,7 @@ pub(crate) struct RunPreparation {
 
 impl RunPreparation {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
+    pub fn new(
         document: &ManifestDocument,
         manifest_dir: &Path,
         parsed: &ParsedArgs,
@@ -248,12 +248,12 @@ impl RunPreparation {
     }
 
     /// Options step budget for boot documents.
-    pub(crate) fn boot_steps(&self) -> Option<u64> {
+    pub fn boot_steps(&self) -> Option<u64> {
         self.boot.as_ref().map(|prep| prep.max_steps)
     }
 
     /// Build a fresh platform for one boot.
-    pub(crate) fn build_platform(
+    pub fn build_platform(
         &self,
         checker_mode: rhetsim_core::checker::CheckerMode,
         timeline: Option<rhetsim_core::time::TimelineHandle>,

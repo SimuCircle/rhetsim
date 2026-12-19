@@ -9,7 +9,7 @@ use rhetsim_manifest::ManifestDocument;
 use std::path::{Path, PathBuf};
 
 /// Infer a read-only inspection action from CLI flags.
-pub(crate) fn action(parsed: &ParsedArgs) -> Result<Option<InspectAction>, String> {
+pub fn action(parsed: &ParsedArgs) -> Result<Option<InspectAction>, String> {
     if parsed.flag("--tree") && !parsed.flag("--list-domains") {
         return Err("--tree requires --list-domains".to_string());
     }

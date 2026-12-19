@@ -1,4 +1,4 @@
-use rhetsim_cli::report::test_run::*;
+use rhetsim_test::report::*;
 
 fn context() -> ReportContext {
     let mut context = ReportContext::new("demo");

@@ -5,34 +5,67 @@
 //! canonical-name occurrences; accessors keep the first-occurrence semantics
 //! of the previous `parse_*` helpers while also accepting `--flag=value`.
 
-use crate::cli::Binary;
 use crate::options_generated::{self, OptDef};
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ParsedArgs {
     /// (canonical name, value); flags store `None`.
     entries: Vec<(&'static str, Option<String>)>,
     positionals: Vec<String>,
+    /// Frontend binary name used in usage/error messages.
+    program: String,
+    /// Options accepted by this parse (the frontend option table).
+    options: Vec<OptDef>,
+    /// Whether argv[1] selects quick mode.
+    quick: bool,
 }
 
-fn def(name: &str) -> Option<&'static OptDef> {
-    options_generated::OPTIONS
-        .iter()
-        .find(|option| option.name == name || option.aliases.contains(&name))
+impl Default for ParsedArgs {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            positionals: Vec::new(),
+            program: "rhetsim".to_string(),
+            options: options_generated::OPTIONS.to_vec(),
+            quick: false,
+        }
+    }
 }
 
 impl ParsedArgs {
-    /// Parse argv for the default CLI binary, rejecting unknown options and
-    /// missing values.
-    pub fn parse(args: &[String]) -> Result<Self, String> {
-        Self::parse_for(Binary::Cli, args)
+    fn def(&self, name: &str) -> Option<&OptDef> {
+        crate::cli::help::find_option(&self.options, name)
     }
 
-    /// Parse argv for `binary`, rejecting options not available to that
-    /// frontend as well as unknown options and missing values.
-    pub fn parse_for(binary: Binary, args: &[String]) -> Result<Self, String> {
-        options_generated::validate_args_for(binary.key(), args)?;
-        let mut parsed = Self::default();
+    /// Frontend binary name used in usage and error messages.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Whether the command line starts in quick mode.
+    pub fn is_quick_mode(&self) -> bool {
+        self.quick
+    }
+
+    /// Parse argv for the default user CLI, rejecting unknown options and
+    /// missing values.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        Self::parse_with(args, "rhetsim", options_generated::OPTIONS)
+    }
+
+    /// Parse argv against an explicit option table for a named frontend.
+    pub fn parse_with(args: &[String], program: &str, options: &[OptDef]) -> Result<Self, String> {
+        crate::cli::help::validate_args(options, args)?;
+        let quick = args
+            .get(1)
+            .is_some_and(|arg| crate::cli::help::is_quick_flag(options, arg));
+        let mut parsed = Self {
+            entries: Vec::new(),
+            positionals: Vec::new(),
+            program: program.to_string(),
+            options: options.to_vec(),
+            quick,
+        };
         let mut index = 1;
         while index < args.len() {
             let arg = &args[index];
@@ -49,8 +82,7 @@ impl ParsedArgs {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (arg.as_str(), None),
             };
-            let option = def(name)
-                .filter(|option| options_generated::option_applies(option, binary.key()))
+            let option = crate::cli::help::find_option(options, name)
                 .ok_or_else(|| format!("unknown option '{name}'"))?;
             let value = if option.takes_value {
                 match inline {
@@ -82,7 +114,7 @@ impl ParsedArgs {
 
     /// Whether the option appeared at least once.
     pub fn flag(&self, name: &str) -> bool {
-        let Some(option) = def(name) else {
+        let Some(option) = self.def(name) else {
             return false;
         };
         self.entries.iter().any(|(key, _)| *key == option.name)
@@ -90,7 +122,7 @@ impl ParsedArgs {
 
     /// First value of `name` (first-occurrence semantics).
     pub fn str(&self, name: &str) -> Option<String> {
-        let option = def(name)?;
+        let option = self.def(name)?;
         self.entries
             .iter()
             .find(|(key, _)| *key == option.name)
@@ -99,7 +131,7 @@ impl ParsedArgs {
 
     /// Last value of `name` (last-occurrence semantics).
     pub fn str_last(&self, name: &str) -> Option<String> {
-        let option = def(name)?;
+        let option = self.def(name)?;
         self.entries
             .iter()
             .rev()
@@ -117,7 +149,7 @@ impl ParsedArgs {
 
     /// Every value of a repeatable option, in order.
     pub fn str_all(&self, name: &str) -> Vec<String> {
-        let Some(option) = def(name) else {
+        let Some(option) = self.def(name) else {
             return Vec::new();
         };
         self.entries

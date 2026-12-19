@@ -105,11 +105,6 @@ impl QuickConfig {
     }
 }
 
-/// Whether `arg` selects quick mode for the given frontend binary.
-pub(crate) fn is_quick_flag_for(binary: crate::cli::Binary, arg: &str) -> bool {
-    crate::options_generated::is_quick_flag_for(binary.key(), arg)
-}
-
 pub fn parse(args: &[String]) -> Result<QuickConfig, String> {
     parse_parsed(&ParsedArgs::parse(args)?)
 }
@@ -471,12 +466,8 @@ fn parse_opt_addr(parsed: &ParsedArgs, flag: &str) -> Result<Option<u64>, String
         .map_err(|_| format!("{flag}: invalid address '{value}'"))
 }
 
-pub fn run(
-    parsed: &ParsedArgs,
-    diag: &crate::cli::logging::Options,
-    binary: crate::cli::Binary,
-) -> Result<(), CliError> {
-    try_run(parsed, diag, binary)
+pub fn run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
+    try_run(parsed, diag)
 }
 
 fn quick_overrides(
@@ -489,11 +480,7 @@ fn quick_overrides(
     })
 }
 
-fn try_run(
-    parsed: &ParsedArgs,
-    diag: &crate::cli::logging::Options,
-    binary: crate::cli::Binary,
-) -> Result<(), CliError> {
+fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
     let config = parse_parsed(parsed).map_err(quick_usage)?;
     let overrides = quick_overrides(&config, parsed)?;
     let machine = rhetsim_control::MachineRef::new(config.machine.clone());
@@ -572,7 +559,6 @@ fn try_run(
         diag,
         rhetsim_core::checker::CheckerMode::Off,
         crate::RunContext::default(),
-        binary,
     )?;
     drop(temp_dtb);
     Ok(())

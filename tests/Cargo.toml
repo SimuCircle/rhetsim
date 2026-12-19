@@ -75,6 +75,7 @@ rhetsim-virtio-blk = { path = "../components/storage/rhetsim-virtio-blk" }
 rhetsim-builtin = { path = "../entry/rhetsim-builtin" }
 rhetsim-cli = { path = "../entry/rhetsim-cli" }
 rhetsim-dbg = { path = "../tools/rhetsim-dbg" }
+rhetsim-test = { path = "../tools/rhetsim-test" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
@@ -1079,8 +1080,8 @@ name = "unit-rhetsim-cli-profiles-tests"
 path = "unit/rhetsim-cli/profiles/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-cli-report-test_run-tests"
-path = "unit/rhetsim-cli/report/test_run/tests.rs"
+name = "unit-rhetsim-test-report-tests"
+path = "unit/rhetsim-test/report/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-cli-cli-logging-tests"

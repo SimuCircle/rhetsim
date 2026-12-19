@@ -23,16 +23,14 @@ fn stderr(output: &Output) -> String {
 }
 
 fn test_only_options() -> Vec<String> {
-    let options: toml::Value = toml::from_str(include_str!("../../entry/rhetsim-cli/options.toml"))
-        .expect("parse options.toml");
-    options
-        .get("option")
-        .and_then(toml::Value::as_array)
-        .expect("option entries")
-        .iter()
-        .filter(|option| option.get("binary").and_then(toml::Value::as_str) == Some("rhetsim-test"))
-        .filter_map(|option| option.get("name").and_then(toml::Value::as_str))
-        .map(str::to_string)
+    include_str!("../../tools/rhetsim-test/src/test_options.rs")
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix("name: \"")?;
+            let name = rest.split('"').next()?;
+            name.starts_with("--").then(|| name.to_string())
+        })
         .collect()
 }
 

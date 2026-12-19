@@ -25,26 +25,6 @@ lines = [
     "",
 ]
 
-[usage.rhetsim-test]
-lines = [
-    "Usage:",
-    "  rhetsim-test run <scenario|manifest> [options]   Scenario / manifest test run",
-    "  rhetsim-test inspect <source> [options]          Inspect domains, boundaries, power and boot plan",
-    "  rhetsim-test validate <source> [--json]          Validate a manifest or scenario",
-    "  rhetsim-test evidence show <run-dir> [--json]    Show and verify an evidence bundle",
-    "  rhetsim-test completion <shell>                  Generate shell completion (bash|zsh|fish)",
-    "  rhetsim-test component new <name> [--dir <path>] Create a component crate from the timer template",
-    "  rhetsim-test conformance <path> [--json]         Run a component crate's conformance test",
-    "  rhetsim-test ip install <dir> [--json]           Install a conformance-gated IP package",
-    "  rhetsim-test ip remove <name[@version]> [--json] Remove an installed IP package",
-    "  rhetsim-test ip list [--json]                    List installed IP packages",
-    "  rhetsim-test <manifest.toml> [options]           Manifest / topology mode",
-    "  rhetsim-test -machine virt -cpu rv64imac ...     Quick mode (QEMU-style)",
-    "  rhetsim-test --help [<topic>] | --help-all | --version",
-    "  rhetsim-test --list-machines | --list-units [--json] | --print-models",
-    "",
-]
-
 [[help_section]]
 id = "general"
 title = "General options"
@@ -53,70 +33,60 @@ title = "General options"
 name = "--help"
 aliases = ["-h"]
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Print user help and exit; optional topic: --help <topic>"
 
 [[option]]
 name = "--help-all"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Print help including developer options and exit"
 
 [[option]]
 name = "--version"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Print version, build commit and simulator pin, then exit"
 
 [[option]]
 name = "--list-machines"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "List quick machines (name, aliases, default CPU, description) and exit"
 
 [[option]]
 name = "--list-units"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "List available unit kinds and exit"
 
 [[option]]
 name = "--print-models"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Print component model families (fidelity, guarantees, metrics) and exit"
 
 [[option]]
 name = "--json"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Machine-readable JSON output for --list-machines, --list-units and --print-models"
 
 [[option]]
 name = "--error-json"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Emit CLI errors as a JSON object on stderr"
 
 [[option]]
 name = "--schema"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Include config JSON schemas in --list-units --json output"
 
 [[option]]
 name = "--dry-run"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Validate a run source and print its boot plan without executing"
 
@@ -124,14 +94,12 @@ help = "Validate a run source and print its boot plan without executing"
 name = "--monitor"
 arg = "stdio"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Enable the interactive control monitor on stdin/stdout (Ctrl-A c toggles the guest console)"
 
 [[option]]
 name = "--monitor-json"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Render monitor responses and events as JSON lines"
 
@@ -139,40 +107,13 @@ help = "Render monitor responses and events as JSON lines"
 name = "--run-dir"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "general"
 help = "Session run directory for logs, timeline and evidence (default: ./rhetsim-runs/<name>-<pid>)"
-
-[[option]]
-name = "--report-json"
-aliases = ["--report"]
-arg = "<path>"
-binary = "rhetsim-test"
-audience = "dev"
-help_section = "general"
-help = "Write a deterministic JSON test report to <path> (alias: --report)"
-
-[[option]]
-name = "--report-md"
-arg = "<path>"
-binary = "rhetsim-test"
-audience = "dev"
-help_section = "general"
-help = "Write a deterministic Markdown test report to <path>"
-
-[[option]]
-name = "--replay"
-arg = "<evidence.json>"
-binary = "rhetsim-test"
-audience = "dev"
-help_section = "test"
-help = "Replay a complete deterministic evidence bundle and compare canonical digest/timeline"
 
 [[option]]
 name = "--dev-monitor"
 arg = "<unix:path>"
 audience = "dev"
-binary = "both"
 help_section = "general"
 help = "Expose the developer monitor on a local unix socket (JSON lines, 0600)"
 
@@ -180,7 +121,6 @@ help = "Expose the developer monitor on a local unix socket (JSON lines, 0600)"
 name = "--plugin"
 arg = "<path>"
 audience = "dev"
-binary = "both"
 help_section = "general"
 help = "Load a dynamic component plugin library (repeatable)"
 
@@ -188,7 +128,6 @@ help = "Load a dynamic component plugin library (repeatable)"
 name = "--ip"
 arg = "<name[@version]>"
 audience = "dev"
-binary = "both"
 help_section = "general"
 help = "Load an installed IP package from the local IP library (repeatable)"
 
@@ -196,7 +135,6 @@ help = "Load an installed IP package from the local IP library (repeatable)"
 name = "--qmp"
 arg = "<unix:path>"
 audience = "dev"
-binary = "both"
 help_section = "general"
 help = "Expose a local QMP compatibility frontend on a unix socket (0600)"
 
@@ -204,7 +142,6 @@ help = "Expose a local QMP compatibility frontend on a unix socket (0600)"
 name = "--dir"
 arg = "<path>"
 audience = "dev"
-binary = "both"
 help_section = "general"
 help = "Target directory for component new (default: ./<name>)"
 
@@ -218,7 +155,6 @@ name = "--run-time"
 aliases = ["--time"]
 arg = "<ns>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Platform/manifest simulation budget in nanoseconds (alias: --time; default: 10000, or 10000000000 for x86 bzImage; scenario defaults may apply; interactive monitors have no limit unless set)"
 
@@ -226,7 +162,6 @@ help = "Platform/manifest simulation budget in nanoseconds (alias: --time; defau
 name = "--quantum"
 arg = "<ns>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Scheduler/monitor quantum in nanoseconds (default: 1000000, or 100000000 for x86 bzImage; scenario defaults may apply)"
 
@@ -234,7 +169,6 @@ help = "Scheduler/monitor quantum in nanoseconds (default: 1000000, or 100000000
 name = "--steps"
 arg = "<n>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Max instruction steps for a non-interactive firmware boot (default: 100000000; interactive firmware boot has no step limit)"
 
@@ -243,7 +177,6 @@ name = "--max-reboots"
 arg = "<n>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Reboot the guest up to N times on a SiFive test reset (default: 0)"
 
@@ -253,7 +186,6 @@ aliases = ["-firmware", "-bios", "--bios"]
 arg = "<path>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override firmware binary path (aliases: -firmware, -bios, --bios)"
 
@@ -263,7 +195,6 @@ aliases = ["-kernel"]
 arg = "<path>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override kernel image path (alias: -kernel)"
 
@@ -273,7 +204,6 @@ aliases = ["-initrd"]
 arg = "<path>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override initrd/initramfs path (alias: -initrd)"
 
@@ -281,7 +211,6 @@ help = "Override initrd/initramfs path (alias: -initrd)"
 name = "--initrd-addr"
 arg = "<addr>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override initrd load address"
 
@@ -289,7 +218,6 @@ help = "Override initrd load address"
 name = "--kernel-addr"
 arg = "<addr>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override kernel load address"
 
@@ -299,7 +227,6 @@ aliases = ["-dtb"]
 arg = "<path>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override device tree blob path (alias: -dtb)"
 
@@ -307,7 +234,6 @@ help = "Override device tree blob path (alias: -dtb)"
 name = "--dtb-addr"
 arg = "<addr>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Override DTB load address"
 
@@ -317,7 +243,6 @@ aliases = ["--machine"]
 arg = "<name>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Board/SoC preset: virt (default), advanced, canmv-k230, visionfive2 or x86-kvm (alias: --machine)"
 
@@ -327,7 +252,6 @@ aliases = ["--cpu"]
 arg = "<profile>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "CPU profile override (default: from -machine; alias: --cpu)"
 
@@ -337,7 +261,6 @@ aliases = ["--memory"]
 arg = "<size>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Memory size, e.g. 64M, 128M, 1G (alias: --memory)"
 
@@ -347,7 +270,6 @@ aliases = ["--smp"]
 arg = "<n>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Number of CPUs/harts or <n>[,sockets=<n>] (default: 2; alias: --smp)"
 
@@ -357,7 +279,6 @@ aliases = ["--append"]
 arg = "<args>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Kernel command line (alias: --append)"
 
@@ -366,14 +287,12 @@ name = "-nographic"
 aliases = ["--nographic"]
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Non-interactive UART output; currently equivalent to --batch (alias: --nographic; see Quick mode notes)"
 
 [[option]]
 name = "--batch"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Normative non-interactive mode (UART output goes to stdout)"
 
@@ -381,21 +300,18 @@ help = "Normative non-interactive mode (UART output goes to stdout)"
 name = "--dtb-out"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Write the generated DTB to a file"
 
 [[option]]
 name = "--print-manifest"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Print the flat manifest and exit"
 
 [[option]]
 name = "--print-dtb"
 audience = "user"
-binary = "both"
 help_section = "boot"
 help = "Print the generated DTS and exit"
 
@@ -407,7 +323,6 @@ title = "Devices and networking"
 [[option]]
 name = "--virtio-net"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-mmio NIC (default backend: user)"
 
@@ -415,14 +330,12 @@ help = "Attach a virtio-mmio NIC (default backend: user)"
 name = "--net-backend"
 arg = "<spec>"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "virtio-net backend: null, loopback, user (slirp), socket-*, tap[:NAME]"
 
 [[option]]
 name = "--pci-virtio-net"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-pci NIC behind a PCIe root port"
 
@@ -430,7 +343,6 @@ help = "Attach a virtio-pci NIC behind a PCIe root port"
 name = "--pci-net-backend"
 arg = "<spec>"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Backend for the PCIe NIC (default: --net-backend or user)"
 
@@ -439,7 +351,6 @@ name = "--pci-virtio-blk"
 arg = "<disk>"
 repeatable = true
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-pci disk, repeatable (raw/qcow2)"
 
@@ -448,7 +359,6 @@ name = "--virtio-blk"
 arg = "<disk>"
 repeatable = true
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-mmio disk, repeatable (raw/qcow2)"
 
@@ -456,7 +366,6 @@ help = "Attach a virtio-mmio disk, repeatable (raw/qcow2)"
 name = "--virtio-console"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-console device (hvc0, stdin/stdout)"
 
@@ -464,7 +373,6 @@ help = "Attach a virtio-console device (hvc0, stdin/stdout)"
 name = "--virtio-rng"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Attach a virtio-rng device (/dev/hwrng)"
 
@@ -472,7 +380,6 @@ help = "Attach a virtio-rng device (/dev/hwrng)"
 name = "--uart-log"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Write UART output to file instead of stdout (batch mode)"
 
@@ -480,7 +387,6 @@ help = "Write UART output to file instead of stdout (batch mode)"
 name = "--aux-uart-log"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "Write a second UART's output to a file (batch mode)"
 
@@ -488,7 +394,6 @@ help = "Write a second UART's output to a file (batch mode)"
 name = "--aux-uart"
 arg = "<id>"
 audience = "user"
-binary = "both"
 help_section = "devices"
 help = "UART unit used by --aux-uart-log (default: from the machine profile)"
 
@@ -501,7 +406,6 @@ title = "Debug and trace"
 name = "--log-level"
 arg = "<level>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Simulator log level: error|warn|info|debug|trace (default: info)"
 
@@ -509,7 +413,6 @@ help = "Simulator log level: error|warn|info|debug|trace (default: info)"
 name = "--log-file"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Write simulator logs to file (default: stderr)"
 
@@ -517,7 +420,6 @@ help = "Write simulator logs to file (default: stderr)"
 name = "--trace"
 arg = "<items>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Execution trace categories: exec,cpu,jit,int,plic,clint,uart,loader,all"
 
@@ -525,7 +427,6 @@ help = "Execution trace categories: exec,cpu,jit,int,plic,clint,uart,loader,all"
 name = "--trace-file"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Write execution trace to file (default: stderr)"
 
@@ -533,7 +434,6 @@ help = "Write execution trace to file (default: stderr)"
 name = "--timeline"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Write the deterministic E2 event timeline (JSONL)"
 
@@ -541,21 +441,18 @@ help = "Write the deterministic E2 event timeline (JSONL)"
 name = "--seed"
 arg = "<n>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Replay seed recorded in the timeline (default: 0)"
 
 [[option]]
 name = "--no-jit"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Disable the JIT (interpreter only; useful for debugging)"
 
 [[option]]
 name = "--mttcg"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Enable MTTCG (free-running hart threads; boot path only)"
 
@@ -563,7 +460,6 @@ help = "Enable MTTCG (free-running hart threads; boot path only)"
 name = "--mttcg-mode"
 arg = "<m>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "MTTCG memory mode: safe|fast (default: fast on x86-64 with JIT)"
 
@@ -571,7 +467,6 @@ help = "MTTCG memory mode: safe|fast (default: fast on x86-64 with JIT)"
 name = "--mttcg-slice"
 arg = "<n>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Instructions per hart scheduling slice (default: 1024)"
 
@@ -579,7 +474,6 @@ help = "Instructions per hart scheduling slice (default: 1024)"
 name = "--mttcg-clock"
 arg = "<mode>"
 audience = "user"
-binary = "both"
 help_section = "debug"
 help = "Virtual clock: div (default) or aggregate"
 
@@ -592,7 +486,6 @@ title = "Fidelity and performance"
 name = "--fidelity"
 arg = "<name>"
 audience = "user"
-binary = "both"
 help_section = "fidelity"
 help = "Model fidelity: fast|balanced|accurate (or a level name)"
 
@@ -600,7 +493,6 @@ help = "Model fidelity: fast|balanced|accurate (or a level name)"
 name = "--fidelity-for"
 arg = "<kind>=<name>[,...]"
 audience = "user"
-binary = "both"
 help_section = "fidelity"
 help = "Per-kind fidelity override, applied after --fidelity"
 
@@ -608,14 +500,12 @@ help = "Per-kind fidelity override, applied after --fidelity"
 name = "--checker"
 arg = "<mode>"
 audience = "user"
-binary = "both"
 help_section = "fidelity"
 help = "Access checker: off|warn|fail"
 
 [[option]]
 name = "--cross-model"
 audience = "user"
-binary = "both"
 help_section = "fidelity"
 help = "Run each multi-fidelity component once per fidelity level and compare the cross-model observations (requires --checker warn|fail)"
 
@@ -628,7 +518,6 @@ title = "Platform devices"
 name = "--sd-image"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "platform"
 help = "SD card image for a guest SDHCI controller"
 
@@ -637,7 +526,6 @@ name = "--kpu-model"
 aliases = ["--k230-kpu-model"]
 arg = "<model>"
 audience = "user"
-binary = "both"
 help_section = "platform"
 help = "KPU implementation: functional or performance (alias: --k230-kpu-model)"
 
@@ -646,7 +534,6 @@ name = "--ai2d-model"
 aliases = ["--k230-ai2d-model"]
 arg = "<model>"
 audience = "user"
-binary = "both"
 help_section = "platform"
 help = "AI2D implementation: functional or performance (alias: --k230-ai2d-model)"
 
@@ -654,7 +541,6 @@ help = "AI2D implementation: functional or performance (alias: --k230-ai2d-model
 name = "--big-core-firmware"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "platform"
 help = "Firmware run by hart 1 (e.g. big-core OpenSBI + RT-Smart)"
 
@@ -662,64 +548,8 @@ help = "Firmware run by hart 1 (e.g. big-core OpenSBI + RT-Smart)"
 name = "--big-core-addr"
 arg = "<addr>"
 audience = "user"
-binary = "both"
 help_section = "platform"
 help = "Load/entry address for --big-core-firmware (default: 0x200000)"
-
-[[option]]
-name = "--kpu-perf-report"
-aliases = ["--k230-perf-report"]
-arg = "<dir>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Write the KPU L1 performance report at the end of the boot"
-
-[[option]]
-name = "--kpu-perf-label"
-aliases = ["--k230-perf-label"]
-arg = "<name>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Workload label for the KPU perf report"
-
-[[option]]
-name = "--ai2d-perf-report"
-aliases = ["--k230-ai2d-perf-report"]
-arg = "<dir>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Write the AI2D L1 performance report at the end of the boot"
-
-[[option]]
-name = "--ai2d-perf-label"
-aliases = ["--k230-ai2d-perf-label"]
-arg = "<name>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Workload label for the AI2D perf report"
-
-[[option]]
-name = "--pipeline-perf-report"
-aliases = ["--k230-pipeline-perf-report"]
-arg = "<dir>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Write the AI2D+KPU pipeline performance report at the end of the boot"
-
-[[option]]
-name = "--pipeline-perf-label"
-aliases = ["--k230-pipeline-perf-label"]
-arg = "<name>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "platform"
-help = "Workload label for the pipeline perf report"
-
 
 [[help_section]]
 id = "x86"
@@ -729,7 +559,6 @@ title = "x86 and heterogeneous"
 name = "--riscv-soc"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Attach the heterogeneous PCIe endpoint with a 4-hart RISC-V SoC"
 
@@ -737,7 +566,6 @@ help = "Attach the heterogeneous PCIe endpoint with a 4-hart RISC-V SoC"
 name = "--riscv-soc-firmware"
 arg = "<path>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Bare-metal inner SoC firmware path (default: $RHETSIM_RISCV_SOC_FIRMWARE)"
 
@@ -746,7 +574,6 @@ name = "--inner-os"
 arg = "<dir>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Boot OpenSBI/Linux inside the SoC (fw_jump.bin, Image, inner.dtb, initramfs.cpio)"
 
@@ -755,7 +582,6 @@ name = "--inner-uart-log"
 arg = "<path>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Write the inner SoC UART to a file (default: stdout)"
 
@@ -764,7 +590,6 @@ name = "--inner-uart-input"
 arg = "<fifo>"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Feed host keyboard bytes from a FIFO to the inner SoC UART"
 
@@ -772,7 +597,6 @@ help = "Feed host keyboard bytes from a FIFO to the inner SoC UART"
 name = "--riscv-soc-virtio-blk"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Attach the endpoint virtio-blk function backed by SoC SRAM"
 
@@ -780,7 +604,6 @@ help = "Attach the endpoint virtio-blk function backed by SoC SRAM"
 name = "--riscv-soc-virtio-inner"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Back endpoint virtio-blk with the inner Linux service"
 
@@ -788,7 +611,6 @@ help = "Back endpoint virtio-blk with the inner Linux service"
 name = "--riscv-soc-iommu"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Attach virtio-iommu + ACPI VIOT and translate endpoint DMA"
 
@@ -796,7 +618,6 @@ help = "Attach virtio-iommu + ACPI VIOT and translate endpoint DMA"
 name = "--riscv-soc-vdpa"
 selects_quick = true
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "Give the endpoint to host vDPA (implies --riscv-soc-virtio-inner and --riscv-soc-iommu)"
 
@@ -804,7 +625,6 @@ help = "Give the endpoint to host vDPA (implies --riscv-soc-virtio-inner and --r
 name = "--boot-timeout"
 arg = "<s>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 KVM boot deadline in seconds (mapped to --run-time; cannot combine with --run-time; default follows --run-time)"
 
@@ -812,7 +632,6 @@ help = "x86 KVM boot deadline in seconds (mapped to --run-time; cannot combine w
 name = "--max-exits"
 arg = "<n>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 KVM exit guard (default: 1000000)"
 
@@ -820,7 +639,6 @@ help = "x86 KVM exit guard (default: 1000000)"
 name = "--mode"
 arg = "<mode>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 flat payload mode: real16 (default), protected32 or long64"
 
@@ -828,7 +646,6 @@ help = "x86 flat payload mode: real16 (default), protected32 or long64"
 name = "--load-addr"
 arg = "<hex>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 flat payload load address (default: 0x1000)"
 
@@ -836,7 +653,6 @@ help = "x86 flat payload load address (default: 0x1000)"
 name = "--entry"
 arg = "<hex>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 flat payload entry address (default: load address)"
 
@@ -844,175 +660,8 @@ help = "x86 flat payload entry address (default: load address)"
 name = "--stack"
 arg = "<hex>"
 audience = "user"
-binary = "both"
 help_section = "x86"
 help = "x86 real-mode stack pointer (default: 0x8000)"
-
-
-[[help_section]]
-id = "test"
-title = "Test hooks"
-
-[[option]]
-name = "--media-frames"
-aliases = ["--k230-media-frames"]
-arg = "<N>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Stop after N media frames (alias: --k230-media-frames)"
-
-[[option]]
-name = "--media-jobs"
-aliases = ["--k230-media-jobs"]
-arg = "<N>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Stop once N accelerator jobs completed after the frame limit (alias: --k230-media-jobs)"
-
-[[option]]
-name = "--pipeline-frames"
-aliases = ["--k230-pipeline-frames"]
-arg = "<n>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Inferences completed per boot for the pipeline report (default: 1) (alias: --k230-pipeline-frames)"
-
-[[option]]
-name = "--ai-stop-at-done"
-aliases = ["--k230-ai-stop-at-done"]
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Stop once the AI harness prints AI_DONE and Linux reaches init (alias: --k230-ai-stop-at-done)"
-
-[[option]]
-name = "--no-init-early-stop"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Do not stop batch boot when the root initramfs reaches RHETSIM_INIT_OK (needed when another console must keep running)"
-
-[[option]]
-name = "--child-uart-log"
-arg = "<dir>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Write each active child domain's UART output to <dir>/<domain>.log"
-
-[[option]]
-name = "--uart-input"
-arg = "<path>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Bytes fed to the console UART as guest input"
-
-[[option]]
-name = "--aux-uart-input"
-arg = "<path>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Bytes fed to the second UART as guest input"
-
-[[option]]
-name = "--aux-uart-input-fifo"
-arg = "<path>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Live keyboard bytes from a FIFO to the auxiliary UART (requires --aux-uart-log)"
-
-[[option]]
-name = "--uart-input-delay-ms"
-arg = "<n>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Guest-time delay before the console input is injected"
-
-[[option]]
-name = "--aux-uart-input-delay-ms"
-arg = "<n>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Guest-time delay before the second UART input is injected"
-
-[[option]]
-name = "--uart-input-at"
-arg = "<ms>:<path>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Extra console input at a guest-time ms (repeatable)"
-
-[[option]]
-name = "--aux-uart-input-at"
-arg = "<ms>:<path>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Extra second-UART input at a guest-time ms (repeatable)"
-
-[[option]]
-name = "--child-uart-input-at"
-arg = "<domain>:<ms>:<path>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Queue input for an active child UART at a guest-time ms (repeatable)"
-
-[[option]]
-name = "--child-stop-marker"
-arg = "<domain>:<marker>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Stop successfully when a child UART prints <marker> on its own line (batch, repeatable)"
-
-[[option]]
-name = "--dump-mem"
-arg = "<addr:len>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Hex-dump guest DRAM at exit (hex, repeatable)"
-
-[[option]]
-name = "--dump-mem-bin"
-arg = "<addr:len:path>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Write guest DRAM bytes to a file at exit (repeatable)"
-
-[[option]]
-name = "--slot-action-at"
-arg = "<ms>:<slot>:<action>"
-repeatable = true
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Apply a hotplug slot action (plug|unplug|power-on|power-off|attention-on|attention-off) at guest-time ms (repeatable)"
-
-[[option]]
-name = "--dump-mem-at-ms"
-arg = "<n>"
-audience = "dev"
-binary = "rhetsim-test"
-help_section = "test"
-help = "Dump --dump-mem ranges once at guest time n ms (sequential path)"
 
 
 [[help_section]]
@@ -1022,63 +671,54 @@ title = "Manifest inspection"
 [[option]]
 name = "--print-expanded"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "Print the canonical expanded v2 manifest and exit"
 
 [[option]]
 name = "--list-domains"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "List the expanded domain tree (id, parent, execution, boot role, scope, unit/bus counts) and exit"
 
 [[option]]
 name = "--tree"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "Render --list-domains as a hierarchical tree"
 
 [[option]]
 name = "--list-observability"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "List PMU/RAS/error-injection observability declarations and exit"
 
 [[option]]
 name = "--list-scopes"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "List allocated execution scopes (id, mode, origin, domains, unit/bus counts, state) and exit"
 
 [[option]]
 name = "--list-boundaries"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "List declared boundaries (id, kind, sides, windows, IRQ routes, capabilities) and exit"
 
 [[option]]
 name = "--list-power"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "List domain power metadata (always_on, initial scope) and power grants, then exit"
 
 [[option]]
 name = "--print-boot-plan"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "Print per-domain boot assets, roles, resolved paths/addresses and runnable state, then exit"
 
 [[option]]
 name = "--flatten"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "Print the resolved flat manifest (single-domain only) and exit"
 
@@ -1086,7 +726,6 @@ help = "Print the resolved flat manifest (single-domain only) and exit"
 name = "--manifest-out"
 arg = "<path>"
 audience = "dev"
-binary = "both"
 help_section = "inspection"
 help = "Write the flattened manifest instead of printing it"
 
@@ -1146,14 +785,4 @@ lines = [
     "            virtio_blk, virtio_inner, vdpa, iommu = \"<iommu unit id>\", vf_net",
     "    vdpa implies inner+blk and requires iommu; virtio_inner requires inner_os; iommu needs a block backend",
     "  bzImage manifests default to --run-time 10000000000 --quantum 100000000",
-]
-
-[[static_section]]
-audience = "dev"
-binary = "rhetsim-test"
-title = "Test frontend"
-lines = [
-    "  Exit codes: 0 pass, 1 fail/runtime, 2 usage, 3 skip/partial (reserved).",
-    "  --report-json <path> (alias: --report) and --report-md <path> write",
-    "  deterministic reports with an FNV-1a64 digest.",
 ]

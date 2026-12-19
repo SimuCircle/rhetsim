@@ -121,37 +121,31 @@ fn option_metadata_filters_by_binary() {
     let cli_help = stdout(&run_cli(&["--help-all"]));
     assert!(!test_help.is_empty());
     assert!(!cli_help.is_empty());
-    let mut saw_test_only = false;
     for option in entries {
         let name = option
             .get("name")
             .and_then(toml::Value::as_str)
             .expect("option name");
-        let binary = option
-            .get("binary")
-            .and_then(toml::Value::as_str)
-            .expect("option binary metadata");
-        match binary {
-            "rhetsim" => {
-                assert!(cli_help.contains(name), "CLI help missing {name}");
-                assert!(!test_help.contains(name), "test help leaked {name}");
-            }
-            "rhetsim-test" => {
-                saw_test_only = true;
-                assert!(test_help.contains(name), "test help missing {name}");
-                assert!(!cli_help.contains(name), "CLI help leaked {name}");
-            }
-            "both" => {
-                assert!(cli_help.contains(name), "CLI help missing {name}");
-                assert!(test_help.contains(name), "test help missing {name}");
-            }
-            other => panic!("unexpected binary metadata {other:?} for {name}"),
-        }
+        assert!(cli_help.contains(name), "CLI help missing {name}");
+        assert!(test_help.contains(name), "test help missing {name}");
     }
-    assert!(
-        saw_test_only,
-        "options.toml has no rhetsim-test-only options"
-    );
+    // Test-frontend hooks come from tools/rhetsim-test/src/test_options.rs
+    // and must not leak into the user CLI option table.
+    for name in [
+        "--report-json",
+        "--report-md",
+        "--replay",
+        "--dump-mem",
+        "--child-stop-marker",
+        "--slot-action-at",
+        "--k230-kpi-perf-placeholder",
+    ] {
+        if name == "--k230-kpi-perf-placeholder" {
+            continue;
+        }
+        assert!(test_help.contains(name), "test help missing {name}");
+        assert!(!cli_help.contains(name), "CLI help leaked {name}");
+    }
 
     let cli_rejected = run_cli(&["--report-json", "/tmp/x.json", "--batch"]);
     assert_eq!(

@@ -6,7 +6,7 @@ fn args(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn usage_lists_sections_and_user_options() {
-    let text = options_generated::usage_text_for("rhetsim");
+    let text = options_generated::usage_text();
     assert!(text.starts_with("Usage:"));
     for needle in [
         "General options:",
@@ -45,7 +45,7 @@ fn usage_lists_sections_and_user_options() {
 
 #[test]
 fn help_all_and_topic_help_filter_by_audience() {
-    let all = options_generated::help_text_for("rhetsim", true, None).expect("help all");
+    let all = options_generated::help_text(true, None).expect("help all");
     for needle in [
         "Manifest inspection:",
         "--print-expanded",
@@ -64,38 +64,37 @@ fn help_all_and_topic_help_filter_by_audience() {
     ] {
         assert!(!all.contains(hidden), "CLI help-all leaks {hidden:?}");
     }
-    let boot = options_generated::help_text_for("rhetsim", false, Some("boot")).expect("boot help");
+    let boot = options_generated::help_text(false, Some("boot")).expect("boot help");
     assert!(boot.starts_with("Usage:"));
     assert!(boot.contains("Boot and machine:"));
     assert!(boot.contains("-machine <name>"));
     assert!(!boot.contains("Devices and networking:"));
     assert!(!boot.contains("Test hooks:"));
-    let error = options_generated::help_text_for("rhetsim", false, Some("test"))
+    let error = options_generated::help_text(false, Some("test"))
         .expect_err("test topic is not available to the CLI");
     assert!(error.contains("unknown help topic 'test'"), "{error}");
-    let error = options_generated::help_text_for("rhetsim", true, Some("test"))
+    let error = options_generated::help_text(true, Some("test"))
         .expect_err("CLI help-all has no test section");
     assert!(error.contains("unknown help topic 'test'"), "{error}");
-    let inspection = options_generated::help_text_for("rhetsim", true, Some("inspection"))
-        .expect("inspection topic");
+    let inspection =
+        options_generated::help_text(true, Some("inspection")).expect("inspection topic");
     assert!(inspection.contains("--print-expanded"));
-    let error = options_generated::help_text_for("rhetsim", false, Some("bogus"))
-        .expect_err("unknown help topic");
+    let error = options_generated::help_text(false, Some("bogus")).expect_err("unknown help topic");
     assert!(error.contains("bogus"), "{error}");
-    let test = options_generated::help_text_for("rhetsim-test", true, Some("test"))
-        .expect("test driver topic help");
+    let test =
+        rhetsim_test::frontend::help_text_for(true, Some("test")).expect("test driver topic help");
     assert!(test.contains("--dump-mem <addr:len>"));
 }
 
 #[test]
 fn binary_scoped_options_and_help_filter_by_binary() {
     use rhetsim_cli::options_generated;
-    let cli = options_generated::help_text_for("rhetsim", false, None).expect("cli user help");
+    let cli = options_generated::help_text(false, None).expect("cli user help");
     assert!(cli.contains("--list-machines"));
     assert!(!cli.contains("--report-json"));
     assert!(!cli.contains("Test frontend:"));
 
-    let test = options_generated::help_text_for("rhetsim-test", true, None).expect("test help");
+    let test = rhetsim_test::frontend::help_text_for(true, None).expect("test help");
     assert!(test.contains("rhetsim-test run <scenario|manifest>"));
     assert!(test.contains("--report-json <path>"));
     assert!(test.contains("--report-md <path>"));
@@ -116,38 +115,30 @@ fn binary_scoped_options_and_help_filter_by_binary() {
     }
 
     let report = args(&["rhetsim", "--report-json", "out.json"]);
-    let error = options_generated::validate_args_for("rhetsim", &report)
-        .expect_err("CLI accepted report option");
+    let error = options_generated::validate_args(&report).expect_err("CLI accepted report option");
     assert!(error.contains("--report-json"), "{error}");
-    options_generated::validate_args_for(
-        "rhetsim-test",
-        &args(&["rhetsim-test", "--report-json", "out.json"]),
-    )
-    .expect("test binary rejected report option");
-    let error = options_generated::validate_args_for(
-        "rhetsim",
-        &args(&["rhetsim", "--child-stop-marker", "dpu0:OK"]),
-    )
-    .expect_err("CLI accepted test-driver flag");
+    rhetsim_test::frontend::validate_args(&args(&["rhetsim-test", "--report-json", "out.json"]))
+        .expect("test binary rejected report option");
+    let error =
+        options_generated::validate_args(&args(&["rhetsim", "--child-stop-marker", "dpu0:OK"]))
+            .expect_err("CLI accepted test-driver flag");
     assert!(error.contains("--child-stop-marker"), "{error}");
-    options_generated::validate_args_for(
+    rhetsim_test::frontend::validate_args(&args(&[
         "rhetsim-test",
-        &args(&["rhetsim-test", "--child-stop-marker", "dpu0:OK"]),
-    )
+        "--child-stop-marker",
+        "dpu0:OK",
+    ]))
     .expect("test binary rejected test flag");
 
-    assert!(options_generated::is_quick_flag_for(
-        "rhetsim-test",
-        "-machine"
-    ));
-    assert!(options_generated::is_quick_flag_for("rhetsim", "-machine"));
+    assert!(rhetsim_test::frontend::is_quick_flag("-machine"));
+    assert!(options_generated::is_quick_flag("-machine"));
     assert!(options_generated::version_text_for("rhetsim-test").starts_with("rhetsim-test "));
-    assert!(options_generated::version_text_for("rhetsim").starts_with("rhetsim "));
+    assert!(options_generated::version_text().starts_with("rhetsim "));
 }
 
 #[test]
 fn version_text_carries_version_commit_and_pin() {
-    let text = options_generated::version_text_for("rhetsim");
+    let text = options_generated::version_text();
     assert!(text.starts_with(&format!("rhetsim {}", options_generated::VERSION)));
     assert!(text.contains("build commit: "));
     assert!(text.contains("simulator pin: "));
@@ -212,14 +203,11 @@ fn run_context_defaults_follow_terminal_and_explicit_flags() {
 
 #[test]
 fn unknown_options_are_rejected() {
-    let error = options_generated::validate_args_for("rhetsim", &args(&["rhetsim", "--bogus"]))
+    let error = options_generated::validate_args(&args(&["rhetsim", "--bogus"]))
         .expect_err("unknown option accepted");
     assert!(error.contains("--bogus"), "{error}");
-    let error = options_generated::validate_args_for(
-        "rhetsim",
-        &args(&["rhetsim", "--kernel=Image", "-x"]),
-    )
-    .expect_err("unknown short option accepted");
+    let error = options_generated::validate_args(&args(&["rhetsim", "--kernel=Image", "-x"]))
+        .expect_err("unknown short option accepted");
     assert!(error.contains("-x"), "{error}");
 }
 
@@ -254,27 +242,21 @@ fn known_manifest_and_quick_options_are_accepted() {
             "1000",
         ][..],
     ] {
-        options_generated::validate_args_for("rhetsim", &args(command))
-            .expect("known options rejected");
+        options_generated::validate_args(&args(command)).expect("known options rejected");
     }
-    options_generated::validate_args_for(
+    rhetsim_test::frontend::validate_args(&args(&[
         "rhetsim-test",
-        &args(&[
-            "rhetsim-test",
-            "--k230-kpu-model",
-            "performance",
-            "--k230-pipeline-frames",
-            "3",
-            "--dump-mem-bin",
-            "0x14000000:0x1000:/tmp/out.bin",
-        ]),
-    )
+        "--k230-kpu-model",
+        "performance",
+        "--k230-pipeline-frames",
+        "3",
+        "--dump-mem-bin",
+        "0x14000000:0x1000:/tmp/out.bin",
+    ]))
     .expect("test options rejected");
-    let error = options_generated::validate_args_for(
-        "rhetsim",
-        &args(&["rhetsim", "--k230-pipeline-frames", "3"]),
-    )
-    .expect_err("CLI accepted test option");
+    let error =
+        options_generated::validate_args(&args(&["rhetsim", "--k230-pipeline-frames", "3"]))
+            .expect_err("CLI accepted test option");
     assert!(error.contains("--k230-pipeline-frames"), "{error}");
 }
 
@@ -282,13 +264,13 @@ fn known_manifest_and_quick_options_are_accepted() {
 fn quick_detection_comes_from_the_generated_table() {
     for flag in ["-machine", "--machine", "-m", "--memory", "--max-reboots"] {
         assert!(
-            options_generated::is_quick_flag_for("rhetsim", flag),
+            options_generated::is_quick_flag(flag),
             "{flag} should select quick mode"
         );
     }
     for flag in ["--steps", "--k230-kpu-model", "--bogus"] {
         assert!(
-            !options_generated::is_quick_flag_for("rhetsim", flag),
+            !options_generated::is_quick_flag(flag),
             "{flag} should not select quick mode"
         );
     }
@@ -333,15 +315,12 @@ fn parsed_args_support_inline_and_repeatable_values() {
 
 #[test]
 fn child_input_specs_resolve_domains_and_times() {
-    let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-        rhetsim_cli::cli::Binary::Test,
-        &args(&[
-            "rhetsim-test",
-            "--child-uart-input-at",
-            "dpu0:1500:/tmp/a:b.txt",
-            "--child-uart-input-at=dpu1:2500:/tmp/c.txt",
-        ]),
-    )
+    let parsed = rhetsim_test::frontend::parse(&args(&[
+        "rhetsim-test",
+        "--child-uart-input-at",
+        "dpu0:1500:/tmp/a:b.txt",
+        "--child-uart-input-at=dpu1:2500:/tmp/c.txt",
+    ]))
     .expect("parse");
     let children = vec![
         rhetsim_kit::DomainPath::new("dpu0"),
@@ -365,11 +344,9 @@ fn child_input_specs_reject_bad_specs() {
         ("dpu0:/tmp/x", "want DOMAIN:MS:PATH"),
         ("ghost:100:/tmp/x", "not an active child"),
     ] {
-        let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-            rhetsim_cli::cli::Binary::Test,
-            &args(&["rhetsim-test", "--child-uart-input-at", spec]),
-        )
-        .expect("parse");
+        let parsed =
+            rhetsim_test::frontend::parse(&args(&["rhetsim-test", "--child-uart-input-at", spec]))
+                .expect("parse");
         let error = rhetsim_cli::parse_child_uart_inputs(&parsed, 10_000_000, &children)
             .expect_err("bad child input accepted");
         assert!(error.contains(needle), "{error}");
@@ -379,10 +356,11 @@ fn child_input_specs_reject_bad_specs() {
 #[test]
 fn child_stop_markers_parse_and_validate() {
     let children = vec![rhetsim_kit::DomainPath::new("dpu0")];
-    let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-        rhetsim_cli::cli::Binary::Test,
-        &args(&["rhetsim-test", "--child-stop-marker", "dpu0:CHILD:OK"]),
-    )
+    let parsed = rhetsim_test::frontend::parse(&args(&[
+        "rhetsim-test",
+        "--child-stop-marker",
+        "dpu0:CHILD:OK",
+    ]))
     .expect("parse");
     let markers = rhetsim_cli::parse_child_stop_markers(&parsed, &children).expect("markers");
     assert_eq!(markers, vec![(0, b"CHILD:OK".to_vec())]);
@@ -391,11 +369,9 @@ fn child_stop_markers_parse_and_validate() {
         ("dpu0", "want DOMAIN:MARKER"),
         ("ghost:MARK", "not an active child"),
     ] {
-        let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-            rhetsim_cli::cli::Binary::Test,
-            &args(&["rhetsim-test", "--child-stop-marker", spec]),
-        )
-        .expect("parse");
+        let parsed =
+            rhetsim_test::frontend::parse(&args(&["rhetsim-test", "--child-stop-marker", spec]))
+                .expect("parse");
         let error = rhetsim_cli::parse_child_stop_markers(&parsed, &children)
             .expect_err("bad stop marker accepted");
         assert!(error.contains(needle), "{error}");
@@ -422,18 +398,15 @@ fn slot_action_specs_parse_and_validate() {
         initial_power: rhetsim_hotplug::SlotPowerState::Off,
         guest_requests: true,
     }];
-    let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-        rhetsim_cli::cli::Binary::Test,
-        &args(&[
-            "rhetsim-test",
-            "--slot-action-at",
-            "9000:slot0:plug",
-            "--slot-action-at",
-            "15000:slot0:power-off",
-            "--slot-action-at",
-            "21000:slot0:power-on",
-        ]),
-    )
+    let parsed = rhetsim_test::frontend::parse(&args(&[
+        "rhetsim-test",
+        "--slot-action-at",
+        "9000:slot0:plug",
+        "--slot-action-at",
+        "15000:slot0:power-off",
+        "--slot-action-at",
+        "21000:slot0:power-on",
+    ]))
     .expect("parse");
     let actions = rhetsim_cli::boot::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
         .expect("slot actions");
@@ -450,20 +423,19 @@ fn slot_action_specs_parse_and_validate() {
         ("9000:missing:plug", "unknown slot"),
         ("9000:slot0:bogus", "invalid slot action"),
     ] {
-        let parsed = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-            rhetsim_cli::cli::Binary::Test,
-            &args(&["rhetsim-test", "--slot-action-at", spec]),
-        )
-        .expect("parse");
+        let parsed =
+            rhetsim_test::frontend::parse(&args(&["rhetsim-test", "--slot-action-at", spec]))
+                .expect("parse");
         let error = rhetsim_cli::boot::hotplug::parse_slot_actions(&parsed, 10_000_000, &slots)
             .expect_err("bad slot action accepted");
         assert!(error.to_string().contains(needle), "{error}");
     }
 
-    let error = rhetsim_cli::cli::args::ParsedArgs::parse_for(
-        rhetsim_cli::cli::Binary::Cli,
-        &args(&["rhetsim", "--slot-action-at", "9000:slot0:plug"]),
-    )
+    let error = rhetsim_cli::cli::args::ParsedArgs::parse(&args(&[
+        "rhetsim",
+        "--slot-action-at",
+        "9000:slot0:plug",
+    ]))
     .expect_err("CLI accepted test-only option");
     assert!(error.contains("--slot-action-at"), "{error}");
 }

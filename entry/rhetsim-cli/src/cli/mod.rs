@@ -1,6 +1,7 @@
 //! Command-line interface: parsed arguments, logging and command dispatch.
 
 pub mod args;
+pub mod help;
 pub mod logging;
 
 use std::fmt;
@@ -20,30 +21,6 @@ pub const EXIT_RUNTIME: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 /// Test-frontend skip/partial exit code.
 pub const EXIT_SKIP_PARTIAL: i32 = 3;
-
-/// Which binary entry point is dispatching the shared frontend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Binary {
-    /// `rhetsim` user binary.
-    Cli,
-    /// `rhetsim-test` test/CI binary.
-    Test,
-}
-
-impl Binary {
-    /// Canonical binary name used by generated option metadata and errors.
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Cli => "rhetsim",
-            Self::Test => "rhetsim-test",
-        }
-    }
-
-    /// Whether help shows developer/test options without `--help-all`.
-    pub const fn includes_dev_help_by_default(self) -> bool {
-        matches!(self, Self::Test)
-    }
-}
 
 /// Stable CLI error carrying its exit-code class.
 #[derive(Debug, Clone, PartialEq, Eq)]

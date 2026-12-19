@@ -5,7 +5,7 @@
 //! machine-readable output for the new user-facing surfaces.
 
 use crate::cli::args::ParsedArgs;
-use crate::cli::{runtime_error, usage_error, Binary, CliError};
+use crate::cli::{runtime_error, usage_error, CliError};
 use rhetsim_control::replay::ReplayEvidence;
 use rhetsim_control::ScenarioProvider;
 use rhetsim_manifest::ManifestDocument;
@@ -20,17 +20,13 @@ fn print_json(value: &Value) -> Result<(), CliError> {
     Ok(())
 }
 
-fn subcommand_source<'a>(
-    parsed: &'a ParsedArgs,
-    command: &str,
-    binary: Binary,
-) -> Result<&'a str, CliError> {
+fn subcommand_source<'a>(parsed: &'a ParsedArgs, command: &str) -> Result<&'a str, CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some(command));
     let Some(source) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing {command} source (usage: {} {command} <source> [options])",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(2) {
@@ -45,16 +41,6 @@ pub(crate) fn reject_run_only_flags(parsed: &ParsedArgs, command: &str) -> Resul
     if parsed.flag("--dry-run") {
         return Err(usage_error(format!(
             "--dry-run cannot be combined with {command}"
-        )));
-    }
-    if parsed.str("--replay").is_some() {
-        return Err(usage_error(format!(
-            "--replay cannot be combined with {command}"
-        )));
-    }
-    if parsed.str("--report-json").is_some() || parsed.str("--report-md").is_some() {
-        return Err(usage_error(format!(
-            "--report-json/--report-md cannot be combined with {command}"
         )));
     }
     Ok(())
@@ -73,13 +59,13 @@ pub(crate) fn reject_inspection_flags(parsed: &ParsedArgs, command: &str) -> Res
 }
 
 /// `rhetsim completion <bash|zsh|fish>`.
-pub(crate) fn completion_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
+pub(crate) fn completion_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("completion"));
     let Some(shell) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing completion shell (usage: {} completion <bash|zsh|fish>)",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(2) {
@@ -92,7 +78,7 @@ pub(crate) fn completion_command(parsed: &ParsedArgs, binary: Binary) -> Result<
     if parsed.flag("--json") {
         return Err(usage_error("--json is not supported for completion"));
     }
-    let script = crate::completion::script(shell, binary).map_err(usage_error)?;
+    let script = crate::completion::script(shell, parsed.program()).map_err(usage_error)?;
     print!("{script}");
     Ok(())
 }
@@ -117,8 +103,8 @@ fn expand_source(
 }
 
 /// `rhetsim inspect <source> [inspection flags] [--json]`.
-pub(crate) fn inspect_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
-    let source_arg = subcommand_source(parsed, "inspect", binary)?;
+pub(crate) fn inspect_command(parsed: &ParsedArgs) -> Result<(), CliError> {
+    let source_arg = subcommand_source(parsed, "inspect")?;
     reject_run_only_flags(parsed, "inspect")?;
     let action = crate::inspect::action(parsed).map_err(usage_error)?;
     let json = parsed.flag("--json");
@@ -294,8 +280,8 @@ pub(crate) fn inspect_command(parsed: &ParsedArgs, binary: Binary) -> Result<(),
 }
 
 /// `rhetsim validate <source> [--json]`.
-pub(crate) fn validate_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
-    let source_arg = subcommand_source(parsed, "validate", binary)?;
+pub(crate) fn validate_command(parsed: &ParsedArgs) -> Result<(), CliError> {
+    let source_arg = subcommand_source(parsed, "validate")?;
     reject_run_only_flags(parsed, "validate")?;
     let mut resolved = load_source(source_arg)?;
     crate::frontend::apply_document_overrides(&mut resolved.document, parsed)?;
@@ -410,13 +396,13 @@ fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<usize, Cli
 }
 
 /// `rhetsim evidence show <run-dir> [--json]`.
-pub(crate) fn evidence_command(parsed: &ParsedArgs, binary: Binary) -> Result<(), CliError> {
+pub(crate) fn evidence_command(parsed: &ParsedArgs) -> Result<(), CliError> {
     let positionals = parsed.positionals();
     debug_assert_eq!(positionals.first().map(String::as_str), Some("evidence"));
     let Some(subcommand) = positionals.get(1) else {
         return Err(usage_error(format!(
             "missing evidence command (usage: {} evidence show <run-dir> [--json])",
-            binary.key()
+            parsed.program()
         )));
     };
     if subcommand != "show" {
@@ -427,7 +413,7 @@ pub(crate) fn evidence_command(parsed: &ParsedArgs, binary: Binary) -> Result<()
     let Some(target) = positionals.get(2) else {
         return Err(usage_error(format!(
             "missing evidence run directory (usage: {} evidence show <run-dir> [--json])",
-            binary.key()
+            parsed.program()
         )));
     };
     if let Some(extra) = positionals.get(3) {

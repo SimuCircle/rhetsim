@@ -104,7 +104,6 @@ pub(crate) fn run(
     diag: &cli::logging::Options,
     checker_mode: CheckerMode,
     context: RunContext,
-    binary: cli::Binary,
 ) -> Result<(), CliError> {
     if checker_mode == CheckerMode::Off {
         return Err(crate::cli::usage_error(
@@ -116,12 +115,6 @@ pub(crate) fn run(
             "--cross-model cannot be combined with --monitor/--dev-monitor/--qmp",
         ));
     }
-    if binary == cli::Binary::Test {
-        return Err(crate::cli::usage_error(
-            "--cross-model is not available for the test binary",
-        ));
-    }
-
     let catalog = crate::catalog().map_err(crate::cli::runtime_error)?;
     let kinds = multi_fidelity_kinds(document, &catalog);
     if kinds.is_empty() {
@@ -183,7 +176,6 @@ pub(crate) fn run(
             diag,
             checker_mode,
             pass_context,
-            binary,
         )?;
     }
 

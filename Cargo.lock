@@ -1163,7 +1163,11 @@ name = "rhetsim-test"
 version = "0.1.0"
 dependencies = [
  "rhetsim-cli",
+ "rhetsim-control",
+ "rhetsim-core",
+ "rhetsim-manifest",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1225,6 +1229,7 @@ dependencies = [
  "rhetsim-realizer",
  "rhetsim-riscv-isa",
  "rhetsim-runtime",
+ "rhetsim-test",
  "rhetsim-virtio",
  "rhetsim-virtio-api",
  "rhetsim-virtio-blk",
