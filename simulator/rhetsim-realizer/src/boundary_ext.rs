@@ -72,7 +72,8 @@ pub struct FabricPortBoundary {
     state: BoundaryState,
     routes: Vec<FabricRoute>,
     capabilities: BoundaryCapabilities,
-    qos: Option<Box<dyn QosModel>>,
+    qos_class: Option<String>,
+    qos: Option<Arc<dyn QosModel>>,
     timed_qos: Option<Arc<TimedQosAdapter>>,
 }
 
@@ -85,6 +86,7 @@ impl FabricPortBoundary {
             state: BoundaryState::Created,
             routes,
             capabilities: BoundaryKind::FabricPort.capabilities(),
+            qos_class: None,
             qos: None,
             timed_qos: None,
         }
@@ -92,13 +94,28 @@ impl FabricPortBoundary {
 
     /// Attach a deterministic QoS accounting model from `profile`, plus the
     /// runtime timed adapter that shapes boundary DMA traffic.
-    pub fn with_qos(mut self, profile: QosProfile) -> Self {
+    pub fn with_qos(self, profile: QosProfile) -> Self {
+        self.with_qos_class(profile, None)
+    }
+
+    /// Attach QoS plus the declarative traffic class label carried into the
+    /// runtime adapter and completion evidence.
+    pub fn with_qos_class(mut self, profile: QosProfile, class: Option<String>) -> Self {
         self.capabilities |= BoundaryCapabilities::QOS;
-        self.qos = Some(Box::new(DeterministicQos::new(profile)));
-        self.timed_qos = Some(Arc::new(TimedQosAdapter::new(Box::new(
-            DeterministicQos::new(profile),
-        ))));
+        let model: Arc<dyn QosModel> = Arc::new(DeterministicQos::new(profile));
+        let mut adapter = TimedQosAdapter::from_shared(Arc::clone(&model));
+        if let Some(class) = class.clone() {
+            adapter = adapter.with_traffic_class(class);
+        }
+        self.qos_class = class;
+        self.qos = Some(model);
+        self.timed_qos = Some(Arc::new(adapter));
         self
+    }
+
+    /// Declarative traffic class label, when configured.
+    pub fn qos_class(&self) -> Option<&str> {
+        self.qos_class.as_deref()
     }
 
     /// Runtime timed adapter, when QoS is declared.
@@ -162,6 +179,10 @@ impl Boundary for FabricPortBoundary {
 
     fn qos_profile(&self) -> Option<QosProfile> {
         self.qos.as_ref().map(|qos| *qos.profile())
+    }
+
+    fn qos_class(&self) -> Option<&str> {
+        self.qos_class.as_deref()
     }
 
     fn qos_plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {

@@ -490,6 +490,11 @@ pub trait Boundary: Send {
         Err(OmniError::NotSupported("boundary QoS"))
     }
 
+    /// Declarative traffic class label for this boundary's QoS traffic.
+    fn qos_class(&self) -> Option<&str> {
+        None
+    }
+
     /// Security world presented on a side.
     fn security_world(&self, _side: BoundarySideId) -> OmniResult<MemSecurity> {
         Err(OmniError::NotSupported("boundary security world"))

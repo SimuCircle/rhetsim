@@ -43,6 +43,7 @@ pub struct DmaPort {
     target: RwLock<Option<Arc<DmaTarget>>>,
     enabled: AtomicBool,
     qos: Option<Arc<TimedQosAdapter>>,
+    qos_priority: u8,
     reads: AtomicU64,
     writes: AtomicU64,
     faults: AtomicU64,
@@ -65,6 +66,7 @@ impl DmaPort {
             target: RwLock::new(None),
             enabled: AtomicBool::new(true),
             qos: None,
+            qos_priority: 0,
             reads: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             faults: AtomicU64::new(0),
@@ -138,6 +140,17 @@ impl DmaPort {
         self
     }
 
+    /// Set the default QoS priority for transactions that do not override it.
+    pub fn with_qos_priority(mut self, priority: u8) -> Self {
+        self.qos_priority = priority;
+        self
+    }
+
+    /// Default QoS priority configured for this port.
+    pub fn qos_priority(&self) -> u8 {
+        self.qos_priority
+    }
+
     /// Port counters.
     pub fn stats(&self) -> DmaPortStats {
         DmaPortStats {
@@ -154,16 +167,6 @@ impl DmaPort {
             Ok(len) => len,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
-        // Shape fabric timing: the transaction is admitted to the boundary's
-        // timed QoS adapter (queue overflow faults the access).
-        if let Some(qos) = &self.qos {
-            if let Err(error) = qos.submit(request.len, 0) {
-                return (
-                    self.fault_status(request, bus_status(&error), 0),
-                    Vec::new(),
-                );
-            }
-        }
         // `prepare` succeeded, so a target is bound.
         let target = self.target().expect("DMA port prepared without a target");
         let pa = match self.translate(request, request.len) {
@@ -173,7 +176,18 @@ impl DmaPort {
         if let Err(status) = self.check_security(&target, pa, request.world) {
             return (self.fault_status(request, status, pa), Vec::new());
         }
-        match target.read(pa, len, self.stream(), request.world) {
+        let priority = request.priority.unwrap_or(self.qos_priority);
+        let stream = self.stream();
+        let world = request.world;
+        let result = match &self.qos {
+            Some(qos) => qos
+                .submit_with(request.len, priority, || {
+                    target.read(pa, len, stream, world)
+                })
+                .map(|(_, data)| data),
+            None => target.read(pa, len, stream, request.world),
+        };
+        match result {
             Ok(data) => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -191,23 +205,32 @@ impl DmaPort {
 
     /// Write `data` at `request.iova`.
     pub fn write(&self, request: &DmaRequest, data: &[u8]) -> DmaCompletion {
-        if let Err(status) = self.prepare(data.len() as u64) {
+        if request.len != data.len() as u64 {
+            return self.fault_status(request, DmaStatus::NotSupported, 0);
+        }
+        if let Err(status) = self.prepare(request.len) {
             return self.fault_status(request, status, 0);
         }
-        if let Some(qos) = &self.qos {
-            if let Err(error) = qos.submit(data.len() as u64, 0) {
-                return self.fault_status(request, bus_status(&error), 0);
-            }
-        }
         let target = self.target().expect("DMA port prepared without a target");
-        let pa = match self.translate(request, data.len() as u64) {
+        let pa = match self.translate(request, request.len) {
             Ok(pa) => pa,
             Err(status) => return self.fault_status(request, status, 0),
         };
         if let Err(status) = self.check_security(&target, pa, request.world) {
             return self.fault_status(request, status, pa);
         }
-        match target.write(pa, data, self.stream(), request.world) {
+        let priority = request.priority.unwrap_or(self.qos_priority);
+        let stream = self.stream();
+        let world = request.world;
+        let result = match &self.qos {
+            Some(qos) => qos
+                .submit_with(request.len, priority, || {
+                    target.write(pa, data, stream, world)
+                })
+                .map(|(_, ())| ()),
+            None => target.write(pa, data, stream, request.world),
+        };
+        match result {
             Ok(()) => {
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -403,6 +426,7 @@ impl DmaPortLookup for DmaPortRegistry {
             direction: DmaDirection::Read,
             world,
             tag: 0,
+            priority: None,
         };
         let (completion, data) = port.read(&request);
         match completion.status {
@@ -427,6 +451,7 @@ impl DmaPortLookup for DmaPortRegistry {
             direction: DmaDirection::Write,
             world,
             tag: 0,
+            priority: None,
         };
         let completion = port.write(&request, data);
         match completion.status {

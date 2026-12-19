@@ -231,3 +231,83 @@ fn plan_is_deterministic_across_input_order_ties() {
     let ids: Vec<u64> = first.iter().map(|completion| completion.id).collect();
     assert_eq!(ids, vec![2, 1, 3]);
 }
+
+#[test]
+fn adapter_zero_service_strict_priority_emits_once_in_priority_order() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let profile = QosProfile::new(0, 0, 0, QosArbitration::StrictPriority);
+    let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(profile)));
+    // Two same-timestamp requests: higher priority wins the one-shot plan.
+    adapter.submit(10, 1).expect("low priority");
+    adapter.submit(10, 5).expect("high priority");
+    assert_eq!(adapter.pending_len(), 2);
+    adapter.advance_ns(0).expect("advance equal timestamp");
+    assert_eq!(adapter.take_events(), 2);
+    let completions = adapter.drain_completions();
+    let ids: Vec<u64> = completions.iter().map(|completion| completion.id).collect();
+    assert_eq!(ids, vec![1, 0]);
+    assert_eq!(adapter.pending_len(), 0);
+    assert_eq!(adapter.next_event_ns(), None);
+    let one_shot = DeterministicQos::new(profile)
+        .plan(&[
+            QosRequest::new(0, 10, 0).priority(1),
+            QosRequest::new(1, 10, 0).priority(5),
+        ])
+        .expect("one-shot plan");
+    assert_eq!(completions, one_shot);
+}
+
+#[test]
+fn adapter_drain_processes_due_completions_at_current_time() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let adapter =
+        TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::unconstrained())));
+    adapter.submit(8, 0).expect("submit");
+    assert_eq!(adapter.next_event_ns(), Some(0));
+    let completions = adapter.drain_completions();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].ready_ns, 0);
+    assert_eq!(adapter.take_events(), 1);
+    assert_eq!(adapter.pending_len(), 0);
+    assert_eq!(adapter.next_event_ns(), None);
+}
+
+#[test]
+fn adapter_does_not_duplicate_or_drop_after_emitting_zero_service_completion() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let profile = QosProfile::new(0, 0, 0, QosArbitration::StrictPriority);
+    let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(profile)));
+    adapter.submit(8, 0).expect("first");
+    let first = adapter.drain_completions();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, 0);
+    assert_eq!(adapter.take_events(), 1);
+    adapter.submit(8, 5).expect("second");
+    assert_eq!(adapter.take_events(), 1, "only the second is still due");
+    let second = adapter.drain_completions();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, 1);
+    assert_eq!(adapter.pending_len(), 0);
+}
+
+#[test]
+fn adapter_prunes_completed_history_and_respects_queue_depth() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let profile = QosProfile::new(10, 0, 1, QosArbitration::Fifo);
+    let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(profile)));
+    let mut now = 0u64;
+    for id in 0..256u64 {
+        adapter.submit(10, 0).expect("active");
+        adapter.submit(10, 0).expect("one waiting fits");
+        assert!(
+            matches!(adapter.submit(10, 0), Err(OmniError::Busy(_))),
+            "third pending request must overflow depth 1"
+        );
+        now += 2;
+        adapter.advance_ns(now).expect("advance both");
+        let completions = adapter.drain_completions();
+        assert_eq!(completions.len(), 2, "iteration {id}");
+        assert_eq!(adapter.pending_len(), 0);
+        assert_eq!(adapter.next_event_ns(), None);
+    }
+}

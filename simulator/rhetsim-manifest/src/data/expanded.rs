@@ -973,6 +973,10 @@ pub struct DmaPortDesc {
     /// Allow identity translation (no translation domain).
     #[serde(default, skip_serializing_if = "is_false")]
     pub identity: bool,
+    /// Optional default QoS priority for transactions issued through this port
+    /// (0 = default; higher wins under strict-priority arbitration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
 }
 
 fn default_dma_requester_side() -> BoundarySideId {

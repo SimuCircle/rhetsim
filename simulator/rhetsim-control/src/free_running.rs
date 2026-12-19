@@ -16,6 +16,7 @@ use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::boot::BootContext;
 use rhetsim_core::host::{ConsoleIo, ShutdownSink};
 use rhetsim_core::irq::{IrqProvider, TimerSource};
+use rhetsim_core::qos::TimedQosAdapter;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -187,6 +188,14 @@ impl MttcgPlatform for DomainMttcgPlatform {
     fn tick(&self, steps: u64) {
         let delta = steps / self.tick_divisor;
         if delta == 0 {
+            return;
+        }
+        if self.group.timers.is_empty() {
+            // Without a timer source the fallback shared clock is the only
+            // work-driven time axis (used by device/QoS deadlines).
+            self.group
+                .fallback_clock
+                .fetch_add(delta, Ordering::Release);
             return;
         }
         for timer in &self.group.timers {
@@ -509,6 +518,24 @@ pub(crate) fn build_domain_scopes(
     let plans = expanded.domain_plan().map_err(|error| error.to_string())?;
     let mut specs = Vec::new();
     let mut lifecycles: BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>> = BTreeMap::new();
+    let mut qos_by_domain: BTreeMap<DomainPath, Vec<Arc<TimedQosAdapter>>> = BTreeMap::new();
+    for boundary in platform.boundaries() {
+        let Some(adapter) = boundary.timed_qos() else {
+            continue;
+        };
+        let owner = boundary
+            .sides()
+            .iter()
+            .map(|side| side.domain.clone())
+            .find(|path| {
+                platform
+                    .domain(path)
+                    .and_then(|domain| domain.execution.mode)
+                    .is_some()
+            })
+            .unwrap_or_else(|| boundary.sides()[0].domain.clone());
+        qos_by_domain.entry(owner).or_default().push(adapter);
+    }
 
     for plan in &plans {
         let Some(domain_index) = platform
@@ -595,6 +622,26 @@ pub(crate) fn build_domain_scopes(
             domain.host_memory.values().cloned().collect();
         let num_harts = executable_ids.len();
         let platform_impl = free_running_platform(num_harts, providers, timers, console);
+        let ns_per_tick = 1_000_000_000 / FREE_RUNNING_TIMEBASE_HZ;
+        let qos_clock = crate::qos_poll::FabricQosClock::new(
+            qos_by_domain.remove(&plan.path).unwrap_or_default(),
+            timeline.clone(),
+        )
+        .map_err(|error| error.to_string())?
+        .map(Arc::new);
+        let qos_poll = qos_clock.as_ref().map(|clock| {
+            let clock = Arc::clone(clock);
+            let platform_clock = Arc::clone(&platform_impl);
+            Box::new(move || {
+                let now_ns = platform_clock.mtime().saturating_mul(ns_per_tick);
+                let _ = clock.advance_to_ns(now_ns);
+            }) as Box<dyn Fn() + Send + Sync>
+        });
+        let qos_next_event = qos_clock.as_ref().map(|clock| {
+            let clock = Arc::clone(clock);
+            Box::new(move || clock.next_event_ns().map(|ns| ns.div_ceil(ns_per_tick)))
+                as Box<dyn Fn() -> Option<u64> + Send + Sync>
+        });
         let mut units: Vec<Box<dyn Unit>> = Vec::with_capacity(num_harts);
         for id in &executable_ids {
             let unit = domain.units.take(id).ok_or_else(|| {
@@ -622,8 +669,8 @@ pub(crate) fn build_domain_scopes(
                 interactive: false,
                 console_out: writer,
                 poll_io: None,
-                device_poll: None,
-                device_next_event: None,
+                device_poll: qos_poll,
+                device_next_event: qos_next_event,
                 timeline: timeline.clone(),
                 hart_base: 0,
             },

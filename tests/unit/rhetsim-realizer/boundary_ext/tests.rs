@@ -323,3 +323,20 @@ fn channel_probe_reads_shared_data() {
         .probe(BoundarySideId::A, &BoundaryProbe::DataRegister { index: 9 })
         .is_err());
 }
+
+#[test]
+fn fabric_port_qos_carries_traffic_class_into_runtime_adapter() {
+    let profile = QosProfile::new(8, 120, 2, QosArbitration::StrictPriority);
+    let boundary = FabricPortBoundary::new(BoundaryId::new("noc-class"), sides(), Vec::new())
+        .with_qos_class(profile, Some("best-effort".to_string()));
+    assert_eq!(boundary.qos_class(), Some("best-effort"));
+    let adapter = boundary.timed_qos().expect("timed adapter");
+    assert_eq!(adapter.traffic_class(), Some("best-effort"));
+    assert_eq!(adapter.profile(), profile);
+    // The query model and runtime adapter share the same profile/model.
+    let planned = boundary
+        .qos_plan(&[QosRequest::new(1, 64, 0)])
+        .expect("qos plan");
+    assert_eq!(planned[0].ready_ns, 128);
+    assert!(boundary.qos_model().is_some());
+}

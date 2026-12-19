@@ -274,7 +274,7 @@ impl BoundarySet {
                         routes,
                     );
                     if let Some(qos) = desc.fabric.as_ref().and_then(|fabric| fabric.qos.as_ref()) {
-                        boundary = boundary.with_qos(qos.qos_profile());
+                        boundary = boundary.with_qos_class(qos.qos_profile(), qos.class.clone());
                         if let Some(adapter) = boundary.timed_qos() {
                             set.fabric_qos.insert(desc.id.clone(), Arc::clone(adapter));
                         }
@@ -429,7 +429,8 @@ impl BoundarySet {
                     unit: (!view.is_empty()).then(|| requester_plan.path.qualify(&view)),
                     stream: port.stream_id,
                 };
-                let mut dma_port = DmaPort::new(port.id.clone(), requester, translation);
+                let mut dma_port = DmaPort::new(port.id.clone(), requester, translation)
+                    .with_qos_priority(port.priority.unwrap_or(0));
                 if let Some(adapter) = set.fabric_qos.get(&desc.id) {
                     dma_port = dma_port.with_qos(Arc::clone(adapter));
                 }

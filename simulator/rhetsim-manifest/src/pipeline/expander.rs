@@ -480,6 +480,7 @@ pub(crate) fn synthesize_iommu_boundaries(
                 target_bus: None,
                 translation: Some(iommu_id.clone()),
                 identity: false,
+                priority: None,
             })
             .collect();
         manifest.boundaries.push(BoundaryDesc {

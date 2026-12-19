@@ -231,9 +231,9 @@ fn fabric_qos_reaches_boundary_runtime_contract() {
     let qos = FabricQosDesc {
         bandwidth_gbps: Some(8),
         latency_ns: Some(120),
+        class: Some("best-effort".to_string()),
         queue_depth: Some(2),
         arbitration: Some(QosArbitration::StrictPriority),
-        ..FabricQosDesc::default()
     };
     let manifest = expanded(vec![fabric_with_qos(qos)]);
     let platform = Realizer::with_catalog(Arc::new(ComponentCatalog::new()))
@@ -244,6 +244,11 @@ fn fabric_qos_reaches_boundary_runtime_contract() {
     assert_eq!(
         boundary.qos_profile(),
         Some(QosProfile::new(8, 120, 2, QosArbitration::StrictPriority))
+    );
+    assert_eq!(boundary.qos_class(), Some("best-effort"));
+    assert_eq!(
+        boundary.timed_qos().expect("timed adapter").traffic_class(),
+        Some("best-effort")
     );
     let completions = boundary
         .qos_plan(&[QosRequest::new(1, 64, 0)])
@@ -412,6 +417,7 @@ fn dma_ports_require_exactly_one_translation_mode() {
         target_bus: None,
         translation: None,
         identity: true,
+        priority: None,
     }];
     let mut manifest = expanded(vec![translation.clone()]);
     manifest.domains[0].buses.push(BusDesc::Mem {

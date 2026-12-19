@@ -13,7 +13,8 @@
 
 use crate::error::{OmniError, OmniResult};
 use crate::sync::MutexExt;
-use std::sync::Mutex;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 /// Arbitration policy for concurrent requests on one timed resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -175,6 +176,32 @@ pub trait QosModel: Send + Sync {
     fn service_ns(&self, bytes: u64) -> u64 {
         self.profile().service_ns(bytes)
     }
+
+    /// Completion breakdown for starting `request` at `start_ns`.
+    ///
+    /// The default implements the deterministic single-server accounting
+    /// breakdown; custom models may override it to shape online scheduling.
+    fn service_completion(&self, request: &QosRequest, start_ns: u64) -> QosCompletion {
+        let latency_ns = self.profile().latency_ns;
+        let transfer_ns = self.profile().transfer_ns(request.bytes);
+        let service_ns = latency_ns.saturating_add(transfer_ns);
+        let ready_ns = start_ns.saturating_add(service_ns);
+        QosCompletion {
+            id: request.id,
+            arrival_ns: request.arrival_ns,
+            start_ns,
+            ready_ns,
+            latency_ns,
+            transfer_ns,
+            service_ns,
+            queue_delay_ns: start_ns.saturating_sub(request.arrival_ns),
+        }
+    }
+
+    /// Arbitration policy used for online queued requests.
+    fn arbitration(&self) -> QosArbitration {
+        self.profile().arbitration
+    }
 }
 
 /// Deterministic pure-accounting QoS test double.
@@ -334,52 +361,114 @@ impl QosModel for DeterministicQos {
 /// [`SharedTimingModel`] contract so `SyncBus`/`TimingCoordinator` (the only
 /// time owners) advance it past deadlines:
 ///
-/// - [`TimedQosAdapter::submit`] admits one transaction on the adapter's
-///   current clock axis (the axis is advanced externally by
+/// - [`TimedQosAdapter::submit`] / [`TimedQosAdapter::submit_with`] admit one
+///   transaction on the adapter's current clock axis (advanced externally by
 ///   [`SharedTimingModel::advance_ns`]); a queue overflow propagates
-///   [`OmniError::Busy`] unchanged from the wrapped model;
-/// - [`SharedTimingModel::next_event_ns`] is the earliest uncompleted
-///   `ready_ns`;
+///   [`OmniError::Busy`] unchanged from the configured profile;
+/// - [`SharedTimingModel::next_event_ns`] is the active request's `ready_ns`;
 /// - [`SharedTimingModel::advance_ns`] completes every request whose
 ///   deadline has passed and [`SharedTimingModel::take_events`] reports the
 ///   completed count since the last call;
 /// - [`TimedQosAdapter::drain_completions`] yields the deterministic
 ///   `ready_ns` breakdown for evidence/timeline recording.
 ///
-/// Determinism: every admission re-plans the wrapped model over the full
-/// submitted stream, so results are identical to a single offline
-/// [`QosModel::plan`] over all transactions, for any submission interleaving
-/// (the completed prefix is skipped by position, never pruned, because
-/// serialization state depends on it). The stream is kept in memory for the
-/// lifetime of the adapter; evidence workloads are bounded.
+/// Scheduling is online and incremental: the adapter keeps only the active
+/// request and bounded waiting queue (completed history is pruned). Requests
+/// that arrive at the same adapter timestamp are reselectable until time
+/// advances or the completion is emitted, so strict-priority arbitration and
+/// the completion boundary match a one-shot [`QosModel::plan`] over the
+/// already-arrived stream without replaying the full history. Every request
+/// emits exactly one completion.
 pub struct TimedQosAdapter {
-    model: Box<dyn QosModel>,
+    model: Arc<dyn QosModel>,
+    profile: QosProfile,
+    arbitration: QosArbitration,
+    traffic_class: Option<String>,
     state: Mutex<AdapterState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WaitingRequest {
+    /// Arbitration rank (`0` for FIFO; inverted priority for strict priority).
+    rank: u8,
+    arrival_ns: u64,
+    id: u64,
+    bytes: u64,
+    priority: u8,
+}
+
+impl WaitingRequest {
+    fn into_request(self) -> QosRequest {
+        QosRequest {
+            id: self.id,
+            bytes: self.bytes,
+            arrival_ns: self.arrival_ns,
+            priority: self.priority,
+        }
+    }
+}
+
+struct ActiveService {
+    request: QosRequest,
+    completion: QosCompletion,
 }
 
 #[derive(Default)]
 struct AdapterState {
     next_id: u64,
     now_ns: u64,
-    /// Every submitted request, in submission order (plan input).
-    submitted: Vec<QosRequest>,
-    /// Number of completions already emitted (skip position in the plan).
-    emitted: usize,
+    active: Option<ActiveService>,
+    waiting: BTreeSet<WaitingRequest>,
     /// Completed requests not yet drained.
     ready: Vec<QosCompletion>,
     /// Completions since the last `take_events`.
     events: u32,
-    /// Earliest un-emitted `ready_ns`, if any.
-    next_event: Option<u64>,
 }
 
 impl TimedQosAdapter {
     /// Wrap a QoS model in the runtime timed adapter.
     pub fn new(model: Box<dyn QosModel>) -> Self {
+        Self::from_shared(Arc::from(model))
+    }
+
+    /// Wrap a shared QoS model instance (for query/runtime parity).
+    pub fn from_shared(model: Arc<dyn QosModel>) -> Self {
+        let profile = *model.profile();
+        let arbitration = model.arbitration();
         Self {
             model,
+            profile,
+            arbitration,
+            traffic_class: None,
             state: Mutex::new(AdapterState::default()),
         }
+    }
+
+    /// Attach the declarative traffic class label carried into evidence.
+    pub fn with_traffic_class(mut self, class: impl Into<String>) -> Self {
+        self.traffic_class = Some(class.into());
+        self
+    }
+
+    /// Declarative traffic class label, when configured.
+    pub fn traffic_class(&self) -> Option<&str> {
+        self.traffic_class.as_deref()
+    }
+
+    /// Shared wrapped model instance.
+    pub fn model_arc(&self) -> Arc<dyn QosModel> {
+        Arc::clone(&self.model)
+    }
+
+    /// Timing profile declared by the wrapped model.
+    pub fn profile(&self) -> QosProfile {
+        self.profile
+    }
+
+    /// Number of admitted requests not yet completed (active + waiting).
+    pub fn pending_len(&self) -> usize {
+        let state = self.state.lock_or_recover();
+        usize::from(state.active.is_some()) + state.waiting.len()
     }
 
     /// Current adapter clock (advanced externally).
@@ -389,62 +478,127 @@ impl TimedQosAdapter {
 
     /// Submit one fabric transaction of `bytes` at the adapter's current
     /// clock; returns the transaction id. A queue overflow propagates the
-    /// wrapped model's [`OmniError::Busy`] and admits nothing.
+    /// configured profile's [`OmniError::Busy`] and admits nothing.
     pub fn submit(&self, bytes: u64, priority: u8) -> OmniResult<u64> {
+        self.submit_with(bytes, priority, || Ok(()))
+            .map(|(id, ())| id)
+    }
+
+    /// Admit one transaction and execute `action` before committing it.
+    ///
+    /// The admission/overflow check happens first; `action` runs only when
+    /// the request can be queued, and the request is committed only when
+    /// `action` succeeds. A failed action (for example a DMA target access
+    /// fault) leaves the adapter state untouched.
+    pub fn submit_with<T>(
+        &self,
+        bytes: u64,
+        priority: u8,
+        action: impl FnOnce() -> OmniResult<T>,
+    ) -> OmniResult<(u64, T)> {
         let mut state = self.state.lock_or_recover();
+        if self.profile.queue_depth > 0 && state.active.is_some() {
+            let waiting = state.waiting.len() + 1;
+            if waiting > self.profile.queue_depth as usize {
+                return Err(OmniError::Busy(format!(
+                    "qos queue overflow: {waiting} waiting requests exceed depth {}",
+                    self.profile.queue_depth
+                )));
+            }
+        }
+        let value = action()?;
         let id = state.next_id;
         state.next_id += 1;
-        let arrival = state.now_ns;
-        state
-            .submitted
-            .push(QosRequest::new(id, bytes, arrival).priority(priority));
-        if let Err(error) = self.replan(&mut state) {
-            state.submitted.pop();
-            return Err(error);
+        let request = QosRequest::new(id, bytes, state.now_ns).priority(priority);
+        let entry = self.waiting_entry(&request);
+
+        if let Some(active) = state.active.take() {
+            if active.completion.start_ns == state.now_ns {
+                // No time has elapsed since the active service started:
+                // re-run arbitration with all same-timestamp requests,
+                // matching a one-shot plan for the arrivals already seen.
+                state.waiting.insert(self.waiting_entry(&active.request));
+                state.waiting.insert(entry);
+                let now = state.now_ns;
+                self.promote(&mut state, now);
+            } else {
+                state.active = Some(active);
+                state.waiting.insert(entry);
+            }
+        } else {
+            state.waiting.insert(entry);
+            let now = state.now_ns;
+            self.promote(&mut state, now);
         }
-        Ok(id)
+        Ok((id, value))
     }
 
     /// Deterministic completion breakdowns of all completed transactions
     /// since the last drain, in completion order.
     pub fn drain_completions(&self) -> Vec<QosCompletion> {
-        std::mem::take(&mut self.state.lock_or_recover().ready)
+        let mut state = self.state.lock_or_recover();
+        self.process_due(&mut state);
+        std::mem::take(&mut state.ready)
     }
 
-    /// Re-plan the wrapped model over the full submitted stream and emit
-    /// every completion whose deadline has passed. Completions come in
-    /// completion order, so the not-yet-emitted prefix ends at the first
-    /// future deadline.
-    fn replan(&self, state: &mut AdapterState) -> OmniResult<()> {
-        let completions = self.model.plan(&state.submitted)?;
-        let mut ready = std::mem::take(&mut state.ready);
-        let mut index = state.emitted;
-        while index < completions.len() && completions[index].ready_ns <= state.now_ns {
-            state.events += 1;
-            ready.push(completions[index]);
-            index += 1;
+    fn waiting_entry(&self, request: &QosRequest) -> WaitingRequest {
+        let rank = match self.arbitration {
+            QosArbitration::Fifo => 0,
+            QosArbitration::StrictPriority => u8::MAX - request.priority,
+        };
+        WaitingRequest {
+            rank,
+            arrival_ns: request.arrival_ns,
+            id: request.id,
+            bytes: request.bytes,
+            priority: request.priority,
         }
-        state.emitted = index;
-        state.ready = ready;
-        state.next_event = completions
-            .get(state.emitted)
-            .map(|completion| completion.ready_ns);
-        Ok(())
+    }
+
+    fn promote(&self, state: &mut AdapterState, start_ns: u64) {
+        let Some(entry) = state.waiting.pop_first() else {
+            return;
+        };
+        let request = entry.into_request();
+        let start_ns = start_ns.max(request.arrival_ns);
+        let completion = self.model.service_completion(&request, start_ns);
+        state.active = Some(ActiveService {
+            request,
+            completion,
+        });
+    }
+
+    fn process_due(&self, state: &mut AdapterState) {
+        while let Some(active) = state.active.as_ref() {
+            if active.completion.ready_ns > state.now_ns {
+                break;
+            }
+            let active = state.active.take().expect("active service checked above");
+            state.events = state.events.saturating_add(1);
+            let next_start = active.completion.ready_ns;
+            state.ready.push(active.completion);
+            self.promote(state, next_start);
+        }
     }
 }
 
 impl crate::bus::timing_coordinator::SharedTimingModel for TimedQosAdapter {
     fn next_event_ns(&self) -> Option<u64> {
-        self.state.lock_or_recover().next_event
+        self.state
+            .lock_or_recover()
+            .active
+            .as_ref()
+            .map(|active| active.completion.ready_ns)
     }
 
     fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
         let mut state = self.state.lock_or_recover();
-        if now_ns <= state.now_ns {
+        if now_ns < state.now_ns {
             return Ok(());
         }
         state.now_ns = now_ns;
-        self.replan(&mut state)
+        self.process_due(&mut state);
+        Ok(())
     }
 
     fn timing_kind(&self) -> crate::backend::timing::TimingKind {
@@ -452,6 +606,8 @@ impl crate::bus::timing_coordinator::SharedTimingModel for TimedQosAdapter {
     }
 
     fn take_events(&self) -> u32 {
-        std::mem::take(&mut self.state.lock_or_recover().events)
+        let mut state = self.state.lock_or_recover();
+        self.process_due(&mut state);
+        std::mem::take(&mut state.events)
     }
 }

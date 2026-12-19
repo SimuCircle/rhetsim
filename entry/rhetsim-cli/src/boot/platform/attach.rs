@@ -607,27 +607,7 @@ pub(super) fn attach_boot(
                 }
                 stop.store(true, Ordering::Release);
             }
-            for adapter in &fabric_qos {
-                for completion in adapter.drain_completions() {
-                    if let Some(timeline) = &qos_timeline {
-                        timeline.lock_or_recover().record_observed(
-                            completion.ready_ns,
-                            rhetsim_core::time::ClockDomain::Sim,
-                            "qos.completion",
-                            format!(
-                                "id={} arrival={} start={} ready={} latency={} transfer={} queue_delay={}",
-                                completion.id,
-                                completion.arrival_ns,
-                                completion.start_ns,
-                                completion.ready_ns,
-                                completion.latency_ns,
-                                completion.transfer_ns,
-                                completion.queue_delay_ns
-                            ),
-                        );
-                    }
-                }
-            }
+            rhetsim_control::drain_qos_completions(&fabric_qos, qos_timeline.as_ref());
         })
     };
     let hook_deadline = Arc::new(AtomicU64::new(u64::MAX));

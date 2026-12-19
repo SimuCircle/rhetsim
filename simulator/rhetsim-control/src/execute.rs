@@ -12,6 +12,7 @@ use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
+use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingBridge};
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_core::mem::MemAttrs;
@@ -414,6 +415,37 @@ pub fn build_platform(
         }
     }
 
+    // Boundary fabric QoS adapters participate as timed units in the owning
+    // non-free-running scope, so the scheduler's auto SyncBus advances them
+    // and their deadlines enter the event-driven run loop.
+    for boundary in platform.boundaries() {
+        let Some(adapter) = boundary.timed_qos() else {
+            continue;
+        };
+        let scope_id = boundary.sides().iter().find_map(|side| {
+            platform
+                .domain(&side.domain)
+                .and_then(|domain| domain.execution.scope)
+                .filter(|scope_id| {
+                    scopes
+                        .get(scope_id)
+                        .is_some_and(|scope| scope.mode != ExecutionScopeKind::FreeRunning)
+                })
+        });
+        let Some(scope_id) = scope_id else {
+            continue;
+        };
+        if let Some(scope) = scopes.get_mut(&scope_id) {
+            let bridge = TimingBridge::new(
+                UnitId::new(format!("__fabric_qos_{}", boundary.id())),
+                "fabric-qos",
+                Arc::clone(&adapter) as Arc<dyn SharedTimingModel>,
+            );
+            scope
+                .units
+                .push(Arc::new(Mutex::new(Box::new(bridge) as Box<dyn Unit>)));
+        }
+    }
     let scopes: Vec<BuiltScope> = scopes.into_values().collect();
     let (hotplug, hotplug_host) = build_hotplug(&platform, &catalog, manifest_dir)?;
     Ok(BuiltPlatform {
@@ -855,6 +887,7 @@ impl SessionRuntime for SchedulerRuntime {
             };
             hooks.after_quantum(&mut ctx)?;
         }
+        drain_platform_qos(&self.built.platform, self.scheduler.timeline());
         Ok(self.scheduler.now_ns().saturating_sub(before))
     }
 
@@ -981,6 +1014,15 @@ impl std::fmt::Display for ExecuteError {
 }
 
 impl std::error::Error for ExecuteError {}
+
+fn drain_platform_qos(platform: &Platform, timeline: Option<&TimelineHandle>) {
+    let adapters: Vec<Arc<rhetsim_core::qos::TimedQosAdapter>> = platform
+        .boundaries()
+        .iter()
+        .filter_map(|boundary| boundary.timed_qos())
+        .collect();
+    crate::qos_poll::drain_qos_completions(&adapters, timeline);
+}
 
 /// Realize and run a document, including scheduler setup and guest reboots.
 ///
@@ -1177,6 +1219,7 @@ where
                 }
             }
         }
+        drain_platform_qos(&built.platform, options.timeline.as_ref());
         if let Some(hooks) = hooks.as_mut() {
             let mut ctx = RuntimeContext {
                 built: &mut built,

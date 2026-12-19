@@ -269,3 +269,141 @@ fn registry_and_client_share_one_port() {
     assert_eq!(port.stats().writes, 1);
     assert_eq!(port.stats().reads, 1);
 }
+
+fn qos_adapter(profile: rhetsim_core::qos::QosProfile) -> Arc<rhetsim_core::qos::TimedQosAdapter> {
+    Arc::new(rhetsim_core::qos::TimedQosAdapter::new(Box::new(
+        rhetsim_core::qos::DeterministicQos::new(profile),
+    )))
+}
+
+#[test]
+fn failed_dma_transactions_are_not_charged_to_qos() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    use rhetsim_core::qos::{QosArbitration, QosProfile};
+    let adapter = qos_adapter(QosProfile::new(10, 0, 1, QosArbitration::Fifo));
+
+    // Translation fault.
+    let (port, _translation) = translating_port(7);
+    let port = port.with_qos(Arc::clone(&adapter));
+    port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    let (fault, _) = port.read(&DmaRequest::new(0x8000, 4, DmaDirection::Read));
+    assert_eq!(fault.status, DmaStatus::TranslationFault);
+    assert_eq!(adapter.pending_len(), 0);
+    assert_eq!(adapter.next_event_ns(), None);
+
+    // Permission fault.
+    let (port, translation) = translating_port(8);
+    let port = port.with_qos(Arc::clone(&adapter));
+    port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    translation
+        .map(8, 0x8000, 0x9000, 0x1000, IommuPerms::ro())
+        .expect("map read-only");
+    let completion = port.write(
+        &DmaRequest::new(0x8000, 4, DmaDirection::Write),
+        &[1, 2, 3, 4],
+    );
+    assert_eq!(completion.status, DmaStatus::PermissionDenied);
+    assert_eq!(adapter.pending_len(), 0);
+
+    // Security fault.
+    let (secure, secure_translation) = translating_port(9);
+    let secure = secure.with_qos(Arc::clone(&adapter));
+    secure.attach_target(bus_with_ram(MemSecurity::Secure));
+    secure_translation
+        .map(9, 0x8000, 0x9000, 0x1000, IommuPerms::rw())
+        .expect("map secure");
+    let (completion, _) = secure.read(&DmaRequest::new(0x8000, 4, DmaDirection::Read));
+    assert_eq!(completion.status, DmaStatus::PermissionDenied);
+    assert_eq!(adapter.pending_len(), 0);
+
+    // Target fault.
+    let (target, target_translation) = translating_port(10);
+    let target = target.with_qos(Arc::clone(&adapter));
+    target.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    target_translation
+        .map(10, 0x8000, 0x9000, 0x9000, IommuPerms::rw())
+        .expect("map to unmapped target");
+    let (completion, _) = target.read(&DmaRequest::new(0x8000, 4, DmaDirection::Read));
+    assert_eq!(completion.status, DmaStatus::TargetFault);
+    assert_eq!(adapter.pending_len(), 0);
+
+    // A valid transaction is still admitted after all faults.
+    let (valid, valid_translation) = translating_port(11);
+    let valid = valid.with_qos(Arc::clone(&adapter));
+    valid.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    valid_translation
+        .map(11, 0x8000, 0x9000, 0x1000, IommuPerms::rw())
+        .expect("map readable target");
+    let (completion, _) = valid.read(&DmaRequest::new(0x8000, 4, DmaDirection::Read));
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(adapter.pending_len(), 1);
+}
+
+#[test]
+fn dma_qos_rejects_mismatched_write_length_without_charging() {
+    use rhetsim_core::qos::{QosArbitration, QosProfile};
+    let adapter = qos_adapter(QosProfile::new(10, 0, 0, QosArbitration::Fifo));
+    let port = DmaPort::new("dev0.dma0", requester(7), None).with_qos(Arc::clone(&adapter));
+    port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    let request = DmaRequest::new(0x1000, 8, DmaDirection::Write);
+    let completion = port.write(&request, &[1, 2, 3, 4]);
+    assert_eq!(completion.status, DmaStatus::NotSupported);
+    assert_eq!(adapter.pending_len(), 0);
+    assert_eq!(port.stats().writes, 0);
+}
+
+#[test]
+fn dma_qos_passes_request_and_port_priority() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    use rhetsim_core::qos::{QosArbitration, QosProfile};
+    let adapter = qos_adapter(QosProfile::new(10, 0, 0, QosArbitration::StrictPriority));
+    let port = DmaPort::new("dev0.dma0", requester(7), None)
+        .with_qos(Arc::clone(&adapter))
+        .with_qos_priority(9);
+    port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    let active = DmaRequest::new(0x1000, 100, DmaDirection::Write);
+    let low = DmaRequest::new(0x1000, 50, DmaDirection::Write).priority(1);
+    let high_from_request = DmaRequest::new(0x1000, 50, DmaDirection::Write).priority(5);
+    let default_port_priority = DmaRequest::new(0x1000, 50, DmaDirection::Write);
+    assert_eq!(port.write(&active, &[0u8; 100]).status, DmaStatus::Ok);
+    assert_eq!(port.write(&low, &[0u8; 50]).status, DmaStatus::Ok);
+    assert_eq!(
+        port.write(&high_from_request, &[0u8; 50]).status,
+        DmaStatus::Ok
+    );
+    assert_eq!(
+        port.write(&default_port_priority, &[0u8; 50]).status,
+        DmaStatus::Ok
+    );
+    adapter.advance_ns(u64::MAX).expect("finish");
+    let ids: Vec<u64> = adapter
+        .drain_completions()
+        .iter()
+        .map(|completion| completion.id)
+        .collect();
+    // All four arrived at the same timestamp with port default priority 9;
+    // strict priority orders id0, id3 (both 9, arrival/id tie), id2 (5), id1 (1).
+    assert_eq!(ids, vec![0, 3, 2, 1]);
+}
+
+#[test]
+fn dma_qos_overflow_does_not_write_memory() {
+    use rhetsim_core::qos::{QosArbitration, QosProfile};
+    let adapter = qos_adapter(QosProfile::new(10, 0, 1, QosArbitration::Fifo));
+    let bus = bus_with_ram(MemSecurity::NonSecure);
+    let port = DmaPort::new("dev0.dma0", requester(7), None).with_qos(Arc::clone(&adapter));
+    port.attach_target(Arc::clone(&bus));
+    let first = DmaRequest::new(0x1000, 100, DmaDirection::Write);
+    let second = DmaRequest::new(0x1000, 10, DmaDirection::Write);
+    let third = DmaRequest::new(0x1000, 10, DmaDirection::Write);
+    assert_eq!(port.write(&first, &[0u8; 100]).status, DmaStatus::Ok);
+    assert_eq!(port.write(&second, &[0xAAu8; 10]).status, DmaStatus::Ok);
+    assert_eq!(
+        port.write(&third, &[0xBBu8; 10]).status,
+        DmaStatus::TargetFault
+    );
+    let data = bus
+        .read_bytes(0x1000, 10, 7, SecurityWorld::Normal)
+        .expect("read ram");
+    assert_eq!(data, vec![0xAAu8; 10], "rejected write changed memory");
+}

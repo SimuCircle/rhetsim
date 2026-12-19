@@ -46,10 +46,13 @@ pub struct DmaRequest {
     pub world: SecurityWorld,
     /// Caller tag echoed in the completion.
     pub tag: u64,
+    /// Optional per-transaction QoS priority; `None` uses the DMA port's
+    /// configured default priority.
+    pub priority: Option<u8>,
 }
 
 impl DmaRequest {
-    /// Build a request with tag zero and the normal world.
+    /// Build a request with tag zero, no priority override and the normal world.
     pub fn new(iova: u64, len: u64, direction: DmaDirection) -> Self {
         Self {
             iova,
@@ -57,7 +60,14 @@ impl DmaRequest {
             direction,
             world: SecurityWorld::Normal,
             tag: 0,
+            priority: None,
         }
+    }
+
+    /// Set the per-transaction QoS priority.
+    pub fn priority(mut self, priority: u8) -> Self {
+        self.priority = Some(priority);
+        self
     }
 }
 

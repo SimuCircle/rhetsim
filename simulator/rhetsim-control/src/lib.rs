@@ -13,6 +13,7 @@ pub mod metrics;
 pub mod platform_boot;
 pub mod provider;
 pub mod providers;
+pub mod qos_poll;
 pub mod replay;
 pub mod request;
 pub mod run_dir;
@@ -51,6 +52,7 @@ pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
 };
 pub use provider::{MachineProvider, MachineRegistry};
+pub use qos_poll::{drain_qos_completions, record_qos_completion, FabricQosClock};
 pub use replay::{
     compare as compare_replay, ReplayCommand, ReplayComparison, ReplayDiff, ReplayError,
     ReplayEvent, ReplayEvidence,

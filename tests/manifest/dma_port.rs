@@ -84,6 +84,7 @@ fn manifest() -> ExpandedManifest {
                 target_bus: Some("sys".to_string()),
                 translation: Some("smmu0".to_string()),
                 identity: false,
+                priority: None,
             },
             DmaPortDesc {
                 id: "dev0.dma1".to_string(),
@@ -93,6 +94,7 @@ fn manifest() -> ExpandedManifest {
                 target_bus: Some("sys".to_string()),
                 translation: None,
                 identity: true,
+                priority: None,
             },
         ],
         translation: Some(TranslationDomainDesc {
@@ -244,6 +246,7 @@ fn translated_and_identity_ports_reach_root_memory() {
         direction: DmaDirection::Write,
         world: SecurityWorld::Normal,
         tag: 1,
+        priority: None,
     };
     let completion = port.write(&write, &[1, 2, 3, 4]);
     assert_eq!(completion.status, DmaStatus::Ok);
@@ -256,6 +259,7 @@ fn translated_and_identity_ports_reach_root_memory() {
         direction: DmaDirection::Read,
         world: SecurityWorld::Normal,
         tag: 2,
+        priority: None,
     });
     assert_eq!(completion.status, DmaStatus::Ok);
     assert_eq!(data, vec![1, 2, 3, 4]);
@@ -279,6 +283,7 @@ fn translated_and_identity_ports_reach_root_memory() {
             direction: DmaDirection::Write,
             world: SecurityWorld::Normal,
             tag: 3,
+            priority: None,
         },
         &[9, 9, 9, 9],
     );
@@ -304,6 +309,7 @@ fn unmapped_iova_reports_a_translation_fault() {
         direction: DmaDirection::Read,
         world: SecurityWorld::Normal,
         tag: 4,
+        priority: None,
     });
     assert_eq!(completion.status, DmaStatus::TranslationFault);
     assert_eq!(port.stats().faults, 1);
@@ -331,6 +337,7 @@ fn pcie_function_reset_invalidates_the_shared_translation_stream() {
         direction: DmaDirection::Read,
         world: SecurityWorld::Normal,
         tag: 5,
+        priority: None,
     });
     assert_eq!(completion.status, DmaStatus::TranslationFault);
     assert!(
@@ -344,6 +351,7 @@ fn pcie_function_reset_invalidates_the_shared_translation_stream() {
                 direction: DmaDirection::Read,
                 world: SecurityWorld::Normal,
                 tag: 6,
+                priority: None,
             })
             .0
             .status
@@ -369,6 +377,7 @@ fn same_domain_root_root_port_targets_host_memory() {
             target_bus: None,
             translation: Some("smpu0".to_string()),
             identity: false,
+            priority: None,
         }],
         translation: Some(TranslationDomainDesc {
             streams: vec![StreamDesc {
@@ -524,6 +533,7 @@ fn fabric_qos_manifest() -> ExpandedManifest {
             target_bus: Some("sys".to_string()),
             translation: None,
             identity: true,
+            priority: Some(3),
         }],
         fabric: Some(FabricPortDesc {
             routes: vec![FabricRouteDesc {
@@ -561,6 +571,7 @@ fn fabric_qos_boundary_shapes_dma_transactions_deterministically() {
         .dma_ports
         .get("dev0.dma2")
         .expect("fabric dma port");
+    assert_eq!(port.qos_priority(), 3);
     let boundary = platform
         .boundaries()
         .iter()

@@ -442,6 +442,10 @@ name = "runtime-riscv_sv39"
 path = "runtime/riscv_sv39.rs"
 
 [[test]]
+name = "runtime-qos_runtime"
+path = "runtime/qos_runtime.rs"
+
+[[test]]
 name = "runtime-scoped_scheduling"
 path = "runtime/scoped_scheduling.rs"
 

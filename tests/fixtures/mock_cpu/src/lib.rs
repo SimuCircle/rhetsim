@@ -1,9 +1,12 @@
 //! Mock CPU component — a minimal Unit + ExecutionBackend for testing.
 
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
+use rhetsim_core::boot::BootContext;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use std::sync::Arc;
 
 pub struct MockCpu {
     id: UnitId,
@@ -106,5 +109,115 @@ pub fn mock_cpu_class() -> Result<ComponentClass, ComponentError> {
         .caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
         .unit_factory(|ctx| Ok(Box::new(MockCpu::new(ctx.id.as_str()))))
+        .build()
+}
+
+/// Canonical kind of the MTTCG-capable mock CPU fixture.
+pub const MTTCG_KIND: &str = "rhetsim-cpu-mttcg-mock";
+
+/// Minimal MTTCG hart that parks until a short timer deadline, then halts.
+struct MockMttcgHart {
+    halted: bool,
+    waiting: bool,
+    deadline: u64,
+}
+
+impl MttcgHart for MockMttcgHart {
+    fn exec(&mut self, _slice: u64) -> Result<u64, String> {
+        self.halted = true;
+        Ok(0)
+    }
+
+    fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    fn is_waiting_for_interrupt(&self) -> bool {
+        self.waiting
+    }
+
+    fn sync_interrupts(&mut self) {}
+
+    fn wake_from_wfi(&mut self) -> bool {
+        self.waiting = false;
+        self.halted = true;
+        true
+    }
+
+    fn resume_from_wfi(&mut self) {
+        self.waiting = false;
+    }
+
+    fn insn_count(&self) -> u64 {
+        0
+    }
+
+    fn pc(&self) -> u64 {
+        0
+    }
+
+    fn wake_deadline(&self, _horizon: u64) -> u64 {
+        self.deadline
+    }
+
+    fn enable_mttcg(
+        &mut self,
+        _clock: Arc<std::sync::atomic::AtomicU64>,
+        _fence_epoch: Arc<std::sync::atomic::AtomicU64>,
+    ) {
+    }
+
+    fn reset_state(&mut self) -> Result<(), String> {
+        self.halted = false;
+        self.waiting = true;
+        Ok(())
+    }
+
+    fn reload_boot(&mut self, _boot: &BootContext) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+struct MockMttcgCpu {
+    id: UnitId,
+}
+
+impl Unit for MockMttcgCpu {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        MTTCG_KIND
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::EXECUTABLE
+    }
+
+    fn into_mttcg_hart(
+        self: Box<Self>,
+        _hart: usize,
+        _platform: Arc<dyn MttcgPlatform>,
+    ) -> Option<Box<dyn MttcgHart>> {
+        Some(Box::new(MockMttcgHart {
+            halted: false,
+            waiting: true,
+            deadline: 5,
+        }))
+    }
+}
+
+/// Component class metadata and factory for the MTTCG mock CPU fixture.
+pub fn mock_mttcg_cpu_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder(MTTCG_KIND, ComponentCategory::Cpu)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::EXECUTABLE)
+        .roles(&[ComponentRole::Executable])
+        .unit_factory(|ctx| Ok(Box::new(MockMttcgCpu { id: ctx.id.clone() })))
         .build()
 }
