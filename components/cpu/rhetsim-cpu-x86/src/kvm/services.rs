@@ -71,6 +71,51 @@ impl Drop for RxKickGuard {
     }
 }
 
+/// Interval between repeated `SIGUSR1` deliveries while a latched wake request
+/// has not yet been acknowledged by the vCPU thread.
+pub(super) const WAKE_SIGNAL_RETRY: Duration = Duration::from_micros(100);
+
+/// Latched wake request shared between a vCPU run loop and an asynchronous
+/// kick source (a slice deadline checker or the SMP stop path).
+///
+/// A signal sent by [`request`](Self::request) can be delivered and consumed
+/// by the no-op handler after the worker checks the latch but before it enters
+/// the `KVM_RUN` ioctl. The request therefore stays level-triggered:
+/// [`needs_kick`](Self::needs_kick) remains true until the worker calls
+/// [`acknowledge`](Self::acknowledge) after observing the request and leaving
+/// the run loop, so the kick source keeps re-delivering `SIGUSR1` until then.
+#[derive(Debug, Default)]
+pub struct WakeLatch {
+    requested: AtomicBool,
+    acknowledged: AtomicBool,
+}
+
+impl WakeLatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Latch the wake request. Safe to call more than once.
+    pub fn request(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a wake request has been latched.
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+
+    /// Mark the worker as having observed the request and left the run loop.
+    pub fn acknowledge(&self) {
+        self.acknowledged.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the kick source still needs to deliver `SIGUSR1`.
+    pub fn needs_kick(&self) -> bool {
+        self.is_requested() && !self.acknowledged.load(Ordering::SeqCst)
+    }
+}
+
 /// Cancels a slice deadline checker before it fires.
 pub(super) struct DeadlineChecker {
     cancel: Arc<(Mutex<bool>, Condvar)>,
@@ -78,7 +123,7 @@ pub(super) struct DeadlineChecker {
 }
 
 impl DeadlineChecker {
-    pub(super) fn arm(deadline: Instant, expired: Arc<AtomicBool>) -> Self {
+    pub(super) fn arm(deadline: Instant, wake: Arc<WakeLatch>) -> Self {
         install_stop_signal();
         let cancel = Arc::new((Mutex::new(false), Condvar::new()));
         let thread_cancel = Arc::clone(&cancel);
@@ -87,32 +132,52 @@ impl DeadlineChecker {
         let target_tid = unsafe { libc::pthread_self() };
         let handle = std::thread::spawn(move || {
             let (lock, condvar) = &*thread_cancel;
-            let mut cancelled = lock.lock_or_recover();
-            loop {
-                if *cancelled {
-                    return;
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                let (next, result) = condvar.wait_timeout_or_recover(cancelled, remaining);
-                cancelled = next;
-                if *cancelled {
-                    return;
-                }
-                if result.timed_out() && Instant::now() >= deadline {
-                    break;
+            {
+                let mut cancelled = lock.lock_or_recover();
+                loop {
+                    if *cancelled {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    let (next, result) = condvar.wait_timeout_or_recover(cancelled, remaining);
+                    cancelled = next;
+                    if *cancelled {
+                        return;
+                    }
+                    if result.timed_out() && Instant::now() >= deadline {
+                        break;
+                    }
                 }
             }
-            expired.store(true, Ordering::SeqCst);
-            // SAFETY: target_tid is the caller thread's live pthread_t; the
-            // installed SIGUSR1 handler is a no-op and makes a blocked
-            // KVM_RUN return EINTR.
-            // SAFETY: `target_tid` is a registered worker thread id;
-            // pthread_kill has no further preconditions.
-            unsafe { libc::pthread_kill(target_tid, libc::SIGUSR1) };
+            wake.request();
+            loop {
+                {
+                    let cancelled = lock.lock_or_recover();
+                    if *cancelled || !wake.needs_kick() {
+                        return;
+                    }
+                }
+                // SAFETY: target_tid is the caller thread's live pthread_t;
+                // the installed SIGUSR1 handler is a no-op and makes a blocked
+                // KVM_RUN return EINTR. Re-delivery closes the race where the
+                // signal arrives after the worker's pre-run latch check but
+                // before KVM_RUN actually enters the guest.
+                // SAFETY: `target_tid` is a registered worker thread id;
+                // pthread_kill has no further preconditions.
+                unsafe { libc::pthread_kill(target_tid, libc::SIGUSR1) };
+                let cancelled = lock.lock_or_recover();
+                if *cancelled || !wake.needs_kick() {
+                    return;
+                }
+                let (next, _) = condvar.wait_timeout_or_recover(cancelled, WAKE_SIGNAL_RETRY);
+                if *next || !wake.needs_kick() {
+                    return;
+                }
+            }
         });
         Self {
             cancel,
@@ -135,8 +200,8 @@ impl Drop for DeadlineChecker {
     }
 }
 
-pub(super) fn slice_expired(deadline: Option<Instant>, expired: Option<&AtomicBool>) -> bool {
-    expired.is_some_and(|flag| flag.load(Ordering::SeqCst))
+pub(super) fn slice_expired(deadline: Option<Instant>, wake: Option<&WakeLatch>) -> bool {
+    wake.is_some_and(WakeLatch::is_requested)
         || deadline.is_some_and(|deadline| Instant::now() >= deadline)
 }
 

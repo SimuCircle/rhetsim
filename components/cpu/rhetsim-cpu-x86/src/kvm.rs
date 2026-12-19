@@ -60,6 +60,7 @@ mod smp;
 
 use memory::GuestMemory;
 use regs::{gdt_entry, long_mode_segment, mmio_size, protected_mode_segment, real_mode_segment};
+pub use services::WakeLatch;
 use services::{slice_expired, DeadlineChecker};
 pub(crate) use services::{KvmHostServices, RxKickerState};
 
@@ -173,6 +174,18 @@ pub struct KvmCpu {
     io_exit_port: Option<u16>,
     /// Return from `run` when the guest writes this port, without halting.
     stop_io_port: Option<u16>,
+}
+
+/// Stops a deadline checker from re-delivering signals once the run loop has
+/// returned and will not enter `KVM_RUN` again.
+struct SliceAck<'a>(Option<&'a WakeLatch>);
+
+impl Drop for SliceAck<'_> {
+    fn drop(&mut self) {
+        if let Some(wake) = self.0 {
+            wake.acknowledge();
+        }
+    }
 }
 
 impl KvmCpu {
@@ -919,9 +932,10 @@ impl KvmCpu {
         &mut self,
         vcpu: &mut VcpuFd,
         deadline: Option<Instant>,
-        expired: Option<&AtomicBool>,
+        expired: Option<&WakeLatch>,
     ) -> OmniResult<u64> {
         let _rx_guard = self.rx.register();
+        let _ack = SliceAck(expired);
         let mut exits = 0u64;
         loop {
             if slice_expired(deadline, expired) {
@@ -979,6 +993,7 @@ impl KvmCpu {
             if self.rx.take_pending() {
                 self.poll_virtio_rx()?;
             }
+            vcpu.set_kvm_immediate_exit(0);
             let exit = match vcpu.run() {
                 Ok(exit) => exit,
                 Err(error) if matches!(error.errno(), libc::EAGAIN | libc::EINTR) => {
@@ -1345,7 +1360,7 @@ impl ExecutionBackend for KvmCpu {
         }
         let mut vcpu = self.vcpus.pop().expect("single vCPU");
         let deadline = Instant::now() + Duration::from_nanos(budget_ns);
-        let expired = Arc::new(AtomicBool::new(false));
+        let expired = Arc::new(WakeLatch::new());
         let checker = DeadlineChecker::arm(deadline, Arc::clone(&expired));
         let result = self.run_one_inner(&mut vcpu, Some(deadline), Some(&expired));
         drop(checker);

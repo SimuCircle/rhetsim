@@ -1,5 +1,6 @@
 //! SMP vCPU threads and shared run state.
 
+use super::services::WAKE_SIGNAL_RETRY;
 use super::*;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
@@ -10,11 +11,13 @@ struct SmpShared {
     rx: Arc<RxKickerState>,
     bus: Option<Arc<MemBus>>,
     io_exit_port: Option<u16>,
-    stop: AtomicBool,
+    stop: WakeLatch,
     halted: AtomicBool,
     error: Mutex<Option<String>>,
     /// `pthread_t` of every vCPU thread, used to interrupt blocked KVM_RUNs.
     threads: Mutex<Vec<libc::pthread_t>>,
+    /// Set by each vCPU thread after it leaves its run loop.
+    done: Vec<AtomicBool>,
 }
 
 static STOP_SIGNAL_INIT: Once = Once::new();
@@ -90,7 +93,7 @@ fn set_smp_error(shared: &SmpShared, message: String) {
             *slot = Some(message);
         }
     }
-    shared.stop.store(true, Ordering::Relaxed);
+    shared.stop.request();
 }
 
 /// Print a vCPU's architectural state when `RHETSIM_X86_DEBUG` is set.
@@ -125,7 +128,20 @@ fn dump_vcpu_state(vcpu: &VcpuFd, index: usize) {
     }
 }
 
+struct DoneGuard<'a> {
+    done: &'a AtomicBool,
+}
+
+impl Drop for DoneGuard<'_> {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+    }
+}
+
 fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> VcpuFd {
+    let _done = DoneGuard {
+        done: &shared.done[index],
+    };
     // SAFETY: pthread_self has no preconditions.
     let tid = unsafe { libc::pthread_self() };
     {
@@ -135,7 +151,7 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
     let _rx_guard = shared.rx.register();
 
     loop {
-        if shared.stop.load(Ordering::Relaxed) {
+        if shared.stop.is_requested() {
             dump_vcpu_state(&vcpu, index);
             break;
         }
@@ -159,12 +175,12 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                         eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
                     }
                     shared.halted.store(true, Ordering::Relaxed);
-                    shared.stop.store(true, Ordering::Relaxed);
+                    shared.stop.request();
                     break;
                 }
                 if shared.io_exit_port == Some(port) {
                     shared.halted.store(true, Ordering::Relaxed);
-                    shared.stop.store(true, Ordering::Relaxed);
+                    shared.stop.request();
                     break;
                 }
             }
@@ -188,7 +204,7 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
             Ok(VcpuExit::Hlt) => {
                 if !shared.host.irqchip() {
                     shared.halted.store(true, Ordering::Relaxed);
-                    shared.stop.store(true, Ordering::Relaxed);
+                    shared.stop.request();
                     break;
                 }
             }
@@ -205,7 +221,7 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 break;
             }
             Ok(VcpuExit::Intr) => {
-                if shared.stop.load(Ordering::Relaxed) {
+                if shared.stop.is_requested() {
                     break;
                 }
             }
@@ -214,7 +230,7 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 break;
             }
             Err(error) => {
-                if shared.stop.load(Ordering::Relaxed) {
+                if shared.stop.is_requested() {
                     break;
                 }
                 // KVM_RUN on a vCPU still in wait-for-SIPI (or one that got a
@@ -263,10 +279,13 @@ impl KvmCpu {
             rx: Arc::clone(&self.rx),
             bus: self.bus.clone(),
             io_exit_port: self.io_exit_port,
-            stop: AtomicBool::new(false),
+            stop: WakeLatch::new(),
             halted: AtomicBool::new(false),
             error: Mutex::new(None),
             threads: Mutex::new(vec![0; self.vcpus.len()]),
+            done: (0..self.vcpus.len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
         });
 
         let vcpus = std::mem::take(&mut self.vcpus);
@@ -303,7 +322,7 @@ impl KvmCpu {
                     break;
                 }
             }
-            if shared.stop.load(Ordering::Relaxed) || shared.halted.load(Ordering::Relaxed) {
+            if shared.stop.is_requested() || shared.halted.load(Ordering::Relaxed) {
                 break;
             }
             if Instant::now() >= deadline {
@@ -311,19 +330,32 @@ impl KvmCpu {
             }
         }
 
-        shared.stop.store(true, Ordering::Relaxed);
-        {
-            let threads = shared.threads.lock_or_recover();
-            for &tid in threads.iter() {
-                if tid != 0 {
-                    // SAFETY: `tid` is the live pthread_t of a vCPU thread.
-                    // SIGUSR1 makes a blocked KVM_RUN return EINTR.
-                    // SAFETY: `tid` is the vCPU worker thread id
-                    // recorded at spawn; pthread_kill has no further
-                    // preconditions.
-                    unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
+        shared.stop.request();
+        // A signal can be consumed by the no-op handler after a vCPU checks
+        // the stop latch but before it enters KVM_RUN. Keep re-delivering
+        // SIGUSR1 to every worker that has not exited its run loop yet; each
+        // worker's pthread_t stays valid until the join below.
+        loop {
+            let mut waiting = false;
+            {
+                let threads = shared.threads.lock_or_recover();
+                for (index, &tid) in threads.iter().enumerate() {
+                    if shared.done[index].load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    waiting = true;
+                    if tid != 0 {
+                        // SAFETY: `tid` is the vCPU worker thread id recorded
+                        // at spawn; pthread_kill has no further preconditions.
+                        // SIGUSR1 makes a blocked KVM_RUN return EINTR.
+                        unsafe { libc::pthread_kill(tid, libc::SIGUSR1) };
+                    }
                 }
             }
+            if !waiting {
+                break;
+            }
+            std::thread::sleep(WAKE_SIGNAL_RETRY);
         }
 
         let mut restored = Vec::with_capacity(threads.len());

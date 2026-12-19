@@ -6,7 +6,7 @@
 #[path = "../../support/mod.rs"]
 mod support;
 
-use rhetsim_cpu_x86::KvmCpu;
+use rhetsim_cpu_x86::{CpuMode, KvmCpu};
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,57 @@ fn flat_exec_honors_budget_and_survives_pause() {
         elapsed < Duration::from_millis(500),
         "slice ignored its budget: {elapsed:?}"
     );
+}
+
+#[test]
+fn repeated_flat_slices_do_not_lose_deadline_wakeups() {
+    if !support::require_kvm("x86 KVM repeated slice test") {
+        return;
+    }
+
+    let mut cpu = KvmCpu::new("cpu0", 16 * 1024 * 1024).expect("create KVM CPU");
+    // jmp $ — every slice ends only through the deadline checker's wakeups.
+    cpu.load(0x1000, &[0xeb, 0xfe]).expect("load loop");
+    cpu.set_entry(0x1000, 0x8000).expect("set entry");
+
+    let budget_ns = 1_000_000;
+    for slice in 0..50 {
+        let started = Instant::now();
+        assert_eq!(
+            cpu.exec(budget_ns).expect("repeated bounded slice"),
+            budget_ns
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "slice {slice} lost its deadline wakeup: {:?}",
+            started.elapsed()
+        );
+        assert!(!cpu.halted(), "timed-out slice must stay runnable");
+    }
+}
+
+#[test]
+fn smp_stop_joins_spinning_vcpus() {
+    if !support::require_kvm("x86 KVM SMP stop test") {
+        return;
+    }
+
+    let mut cpu = KvmCpu::new_with_irqchip_smp("cpu0", 16 * 1024 * 1024, CpuMode::Protected32, 2)
+        .expect("create 2-vCPU KVM CPU");
+    // BSP spins in the guest; the AP stays in wait-for-SIPI until stopped.
+    cpu.load(0x1000, &[0xeb, 0xfe]).expect("load loop");
+    cpu.set_entry(0x1000, 0x8000).expect("set entry");
+
+    let started = Instant::now();
+    cpu.run_smp(Duration::from_millis(20), &mut |_| true)
+        .expect("bounded SMP run");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "SMP stop hung while joining vCPU threads: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(cpu.vcpu_count(), 2, "vCPUs must be restored after stop");
+    assert!(!cpu.halted(), "timed-out SMP slice must stay runnable");
 }
 
 #[test]
