@@ -69,7 +69,7 @@ pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(riscv_boot_behavior())
-        .caps(UnitCaps::EXECUTABLE)
+        .caps(UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE)
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

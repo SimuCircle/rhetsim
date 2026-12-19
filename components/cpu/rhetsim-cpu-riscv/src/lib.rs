@@ -22,7 +22,13 @@ pub mod frontend {
 
 pub use engine::mttcg::RiscvMttcgHart;
 pub use isa::profile::{CpuProfile, IsaExtensions, RiscvCpuType};
+pub use machine::debug::{
+    DEBUG_REG_CSR_BASE, DEBUG_REG_F0, DEBUG_REG_F31, DEBUG_REG_PC, DEBUG_REG_VREG_BASE,
+    DEBUG_REG_X0, DEBUG_REG_X31,
+};
+pub use machine::metrics::RISCV_CPU_METRICS;
 pub use machine::smp::AtomicMonitor;
+pub use machine::snapshot::RISCV_SNAPSHOT_VERSION;
 pub use machine::{RiscvCpu, RiscvIrqLine};
 pub use system::class::riscv_cpu_class;
 pub use system::config::RiscvCpuConfig;

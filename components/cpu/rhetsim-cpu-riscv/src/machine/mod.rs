@@ -3,8 +3,10 @@
 pub mod debug;
 pub mod irq;
 pub mod memory;
+pub mod metrics;
 pub mod ops;
 pub mod smp;
+pub mod snapshot;
 pub mod state;
 pub mod trap;
 pub mod unit;

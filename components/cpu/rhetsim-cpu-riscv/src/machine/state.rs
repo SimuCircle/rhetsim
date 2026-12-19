@@ -3,6 +3,7 @@
 use crate::engine::jit::JitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::profile::RiscvCpuType;
+use crate::machine::debug::DebugState;
 use crate::machine::irq::IRQ_LINE_COUNT;
 use crate::machine::memory::access_world;
 use crate::machine::ops::MachineOps;
@@ -70,6 +71,7 @@ pub struct RiscvCpu {
     /// same bits for SBI timer injection and must keep working).
     pub(crate) stip_line_owned: bool,
     pub(crate) ssip_line_owned: bool,
+    pub(crate) debug: DebugState,
 }
 
 impl Deref for RiscvCpu {
@@ -123,6 +125,7 @@ impl RiscvCpu {
             irq_lines: std::array::from_fn(|_| None),
             stip_line_owned: false,
             ssip_line_owned: false,
+            debug: DebugState::default(),
         }
     }
 
@@ -156,6 +159,7 @@ impl RiscvCpu {
             irq_lines: std::array::from_fn(|_| None),
             stip_line_owned: false,
             ssip_line_owned: false,
+            debug: DebugState::default(),
         }
     }
 

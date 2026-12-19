@@ -439,16 +439,24 @@ pub(super) fn attach_boot(
         let Some(handle) = root_domain.units.get(&id) else {
             continue;
         };
-        let (has_metrics, timed, unit_kind) = {
+        let (has_metrics, timed, executable, unit_kind) = {
             let mut guard = handle.lock_or_recover();
             let has_metrics = guard.metrics_source().is_some();
             let timed = guard
                 .timing_model()
                 .map(|model| model.timing_kind() != TimingKind::Untimed)
                 .unwrap_or(false);
-            (has_metrics, timed, guard.kind())
+            (
+                has_metrics,
+                timed,
+                guard.caps().contains(UnitCaps::EXECUTABLE),
+                guard.kind(),
+            )
         };
-        if has_metrics {
+        // Executable units are handed to the boot scopes by value below;
+        // retaining an Arc handle here would prevent `UnitRegistry::take`
+        // from consuming them.
+        if has_metrics && !executable {
             metrics_units.push(Arc::clone(&handle));
         }
         if timed {

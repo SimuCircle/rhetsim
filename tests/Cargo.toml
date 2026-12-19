@@ -758,6 +758,10 @@ name = "unit-rhetsim-cpu-riscv-isa-tests"
 path = "unit/rhetsim-cpu-riscv/isa/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cpu-riscv-contracts-tests"
+path = "unit/rhetsim-cpu-riscv/contracts/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cpu-riscv-cpu-tests"
 path = "unit/rhetsim-cpu-riscv/cpu/tests.rs"
 

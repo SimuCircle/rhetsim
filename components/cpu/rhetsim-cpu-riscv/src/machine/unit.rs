@@ -1,10 +1,13 @@
 //! Unit, machine-control and execution-backend contracts for the RISC-V CPU.
 
 use crate::engine::mttcg::RiscvMttcgHart;
+use crate::machine::snapshot::RISCV_SNAPSHOT_VERSION;
 use crate::machine::state::{MemBackend, RiscvCpu};
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::metrics::MetricsSource;
+use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use std::any::Any;
 
@@ -49,7 +52,7 @@ impl Unit for RiscvCpu {
         "rhetsim-cpu-riscv"
     }
     fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
+        UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -83,6 +86,34 @@ impl Unit for RiscvCpu {
 
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
         Some(self)
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
+    }
+
+    fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
+        Ok(UnitSnapshot {
+            unit_id: self.id.clone(),
+            version: RISCV_SNAPSHOT_VERSION,
+            data: self.save_snapshot_data(),
+        })
+    }
+
+    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> OmniResult<()> {
+        if snap.unit_id != self.id {
+            return Err(OmniError::SnapshotError(format!(
+                "RISC-V snapshot unit id '{}' does not match '{}'",
+                snap.unit_id, self.id
+            )));
+        }
+        if snap.version != RISCV_SNAPSHOT_VERSION {
+            return Err(OmniError::SnapshotError(format!(
+                "unsupported RISC-V snapshot version {} (expected {})",
+                snap.version, RISCV_SNAPSHOT_VERSION
+            )));
+        }
+        self.load_snapshot_data(&snap.data)
     }
 
     fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
