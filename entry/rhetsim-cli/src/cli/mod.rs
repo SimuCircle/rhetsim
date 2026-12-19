@@ -1,7 +1,7 @@
 //! Command-line interface: parsed arguments, logging and command dispatch.
 
-pub(crate) mod args;
-pub(crate) mod logging;
+pub mod args;
+pub mod logging;
 
 use std::fmt;
 
@@ -15,15 +15,15 @@ use std::fmt;
 // | 3 | test-frontend skip/partial (`CliError::Skip`)
 
 /// Runtime or startup failure.
-pub(crate) const EXIT_RUNTIME: i32 = 1;
+pub const EXIT_RUNTIME: i32 = 1;
 /// Usage or argument error.
-pub(crate) const EXIT_USAGE: i32 = 2;
+pub const EXIT_USAGE: i32 = 2;
 /// Test-frontend skip/partial exit code.
-pub(crate) const EXIT_SKIP_PARTIAL: i32 = 3;
+pub const EXIT_SKIP_PARTIAL: i32 = 3;
 
 /// Which binary entry point is dispatching the shared frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Binary {
+pub enum Binary {
     /// `rhetsim` user binary.
     Cli,
     /// `rhetsim-test` test/CI binary.
@@ -32,7 +32,7 @@ pub(crate) enum Binary {
 
 impl Binary {
     /// Canonical binary name used by generated option metadata and errors.
-    pub(crate) const fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         match self {
             Self::Cli => "rhetsim",
             Self::Test => "rhetsim-test",
@@ -40,14 +40,14 @@ impl Binary {
     }
 
     /// Whether help shows developer/test options without `--help-all`.
-    pub(crate) const fn includes_dev_help_by_default(self) -> bool {
+    pub const fn includes_dev_help_by_default(self) -> bool {
         matches!(self, Self::Test)
     }
 }
 
 /// Stable CLI error carrying its exit-code class.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CliError {
+pub enum CliError {
     /// Usage or argument error (exit 2).
     Usage(String),
     /// Runtime or startup failure (exit 1).
@@ -57,15 +57,15 @@ pub(crate) enum CliError {
 }
 
 impl CliError {
-    pub(crate) fn usage(message: impl Into<String>) -> Self {
+    pub fn usage(message: impl Into<String>) -> Self {
         Self::Usage(message.into())
     }
 
-    pub(crate) fn runtime(message: impl Into<String>) -> Self {
+    pub fn runtime(message: impl Into<String>) -> Self {
         Self::Runtime(message.into())
     }
 
-    pub(crate) fn exit_code(&self) -> i32 {
+    pub fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) => EXIT_USAGE,
             Self::Runtime(_) => EXIT_RUNTIME,
@@ -73,7 +73,7 @@ impl CliError {
         }
     }
 
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             Self::Usage(message) | Self::Runtime(message) | Self::Skip(message) => message,
         }
@@ -101,38 +101,16 @@ impl From<&str> for CliError {
 }
 
 /// Construct a usage error (exit 2).
-pub(crate) fn usage_error(message: impl Into<String>) -> CliError {
+pub fn usage_error(message: impl Into<String>) -> CliError {
     CliError::usage(message)
 }
 
 /// Construct a runtime error (exit 1).
-pub(crate) fn runtime_error(message: impl Into<String>) -> CliError {
+pub fn runtime_error(message: impl Into<String>) -> CliError {
     CliError::runtime(message)
 }
 
 /// Construct a test-frontend skip/partial error (exit 3).
-pub(crate) fn skip_error(message: impl Into<String>) -> CliError {
+pub fn skip_error(message: impl Into<String>) -> CliError {
     CliError::Skip(message.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cli_error_exit_codes_are_stable() {
-        assert_eq!(CliError::usage("bad flag").exit_code(), 2);
-        assert_eq!(CliError::runtime("boot failed").exit_code(), 1);
-        assert_eq!(CliError::usage("bad flag").message(), "bad flag");
-        assert_eq!(CliError::runtime("boot failed").message(), "boot failed");
-        assert_eq!(CliError::from("io failure").exit_code(), 1);
-        assert_eq!(usage_error("missing path").exit_code(), 2);
-        assert_eq!(runtime_error("read failed").exit_code(), 1);
-        assert_eq!(skip_error("not replayable").exit_code(), 3);
-        assert_eq!(EXIT_SKIP_PARTIAL, 3);
-        assert_eq!(Binary::Cli.key(), "rhetsim");
-        assert_eq!(Binary::Test.key(), "rhetsim-test");
-        assert!(!Binary::Cli.includes_dev_help_by_default());
-        assert!(Binary::Test.includes_dev_help_by_default());
-    }
 }

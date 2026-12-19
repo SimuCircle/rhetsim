@@ -2,9 +2,9 @@
 
 use rhetsim_core::sync::MutexExt;
 pub(crate) mod console;
-pub(crate) mod hotplug;
+pub mod hotplug;
 pub(crate) mod plan;
-pub(crate) mod platform;
+pub mod platform;
 pub(crate) mod power;
 
 use rhetsim_realizer::DomainRuntime;

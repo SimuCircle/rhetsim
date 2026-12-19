@@ -424,7 +424,7 @@ fn record_timeline_handle(
     }
 }
 
-pub(crate) fn tail_has_marker_line(tail: &[u8], marker: &[u8]) -> bool {
+pub fn tail_has_marker_line(tail: &[u8], marker: &[u8]) -> bool {
     tail.split(|byte| *byte == b'\n')
         .any(|line| line.strip_suffix(b"\r".as_slice()).unwrap_or(line) == marker)
 }

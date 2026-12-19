@@ -72,6 +72,9 @@ rhetsim-misc-sifive-test = { path = "../components/misc/rhetsim-misc-sifive-test
 rhetsim-disk-image = { path = "../components/storage/rhetsim-disk-image" }
 rhetsim-io-sdhci = { path = "../components/storage/rhetsim-io-sdhci" }
 rhetsim-virtio-blk = { path = "../components/storage/rhetsim-virtio-blk" }
+rhetsim-builtin = { path = "../entry/rhetsim-builtin" }
+rhetsim-cli = { path = "../entry/rhetsim-cli" }
+rhetsim-dbg = { path = "../tools/rhetsim-dbg" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
@@ -1050,3 +1053,55 @@ path = "unit/rhetsim-virtio/mmio/tests.rs"
 [[test]]
 name = "unit-rhetsim-virtio-pci-tests"
 path = "unit/rhetsim-virtio/pci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-tests"
+path = "unit/rhetsim-builtin/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-pipeline-tests"
+path = "unit/rhetsim-builtin/pipeline/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-profile-tests"
+path = "unit/rhetsim-builtin/profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-monitor-tests"
+path = "unit/rhetsim-cli/monitor/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-quick-tests"
+path = "unit/rhetsim-cli/quick/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-profiles-tests"
+path = "unit/rhetsim-cli/profiles/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-report-test_run-tests"
+path = "unit/rhetsim-cli/report/test_run/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-cli-logging-tests"
+path = "unit/rhetsim-cli/cli/logging/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-cli-tests"
+path = "unit/rhetsim-cli/cli/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-boot_plan_tests"
+path = "unit/rhetsim-cli/boot_plan_tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-built_platform_tests"
+path = "unit/rhetsim-cli/built_platform_tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-options_tests"
+path = "unit/rhetsim-cli/options_tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dbg-debugger-tests"
+path = "unit/rhetsim-dbg/debugger/tests.rs"

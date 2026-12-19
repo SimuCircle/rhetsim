@@ -30,6 +30,12 @@ pub struct FwCfg {
     offset: usize,
 }
 
+impl Default for FwCfg {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FwCfg {
     pub fn new() -> Self {
         Self {

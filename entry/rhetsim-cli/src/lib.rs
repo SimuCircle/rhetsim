@@ -1,40 +1,30 @@
 //! rhetsim — load manifest, instantiate platform, run simulation
 
 mod authoring;
-mod boot;
-#[cfg(test)]
-mod boot_plan_tests;
-#[cfg(test)]
-mod built_platform_tests;
-mod cli;
+pub mod boot;
+pub mod cli;
 mod completion;
-mod composition;
+pub mod composition;
 pub(crate) mod cross_model;
 mod dev_monitor;
 mod frontend;
 mod inspect;
 mod ip;
-#[cfg(test)]
-mod options_tests;
-
-#[cfg(test)]
-pub(crate) use boot::plan::boot_plan;
-#[cfg(test)]
-pub(crate) use composition::builder::build_platform;
-pub(crate) use composition::catalog::catalog;
+pub use boot::plan::boot_plan;
+pub use composition::catalog::catalog;
 pub(crate) use report::listing::{
     print_boot_plan, print_boundaries, print_domains, print_power, print_scopes,
 };
-mod monitor;
+pub mod monitor;
 mod mttcg;
-mod options_generated {
+pub mod options_generated {
     include!(concat!(env!("OUT_DIR"), "/options_generated.rs"));
 }
-mod profiles;
+pub mod profiles;
 mod qmp_monitor;
-mod quick;
-mod replay;
-mod report;
+pub mod quick;
+pub mod replay;
+pub mod report;
 mod subcommands;
 #[cfg(target_arch = "x86_64")]
 use cli::args::ParsedArgs;
@@ -43,15 +33,11 @@ use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::error::OmniResult;
 use rhetsim_kit::ExecutionBinding;
-#[cfg(test)]
-use rhetsim_kit::ScopeId;
 
 use rhetsim_core::host::{ConsoleIo, HostMemory};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::Unit;
 use rhetsim_manifest::manifest::Manifest;
-#[cfg(test)]
-use rhetsim_manifest::BoundaryState;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use std::io::{Read as IoRead, Write as IoWrite};
 use std::os::fd::FromRawFd;
@@ -104,7 +90,7 @@ fn help_topic(args: &[String]) -> Option<&str> {
 
 /// `-nographic` keeps its historical RhetSim meaning: non-interactive UART
 /// output (same behavior as `--batch`); it does not enable input.
-fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
+pub fn interactive_enabled(parsed: &crate::cli::args::ParsedArgs) -> bool {
     !parsed.flag("--batch") && !parsed.flag("-nographic")
 }
 
@@ -296,10 +282,10 @@ fn run_cli_inner(binary: cli::Binary, args: &[String]) -> Result<(), cli::CliErr
 
 /// Resolved simulation time budget and quantum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TimeBudget {
-    pub(crate) run_time_ns: u64,
-    pub(crate) quantum_ns: u64,
-    pub(crate) monitor_time_limit: Option<u64>,
+pub struct TimeBudget {
+    pub run_time_ns: u64,
+    pub quantum_ns: u64,
+    pub monitor_time_limit: Option<u64>,
 }
 
 /// Mode-default `(run_time_ns, quantum_ns)` for a manifest run.
@@ -307,7 +293,7 @@ pub(crate) struct TimeBudget {
 /// KVM platforms get a 10 s host-time budget (flat payloads run in bounded
 /// host slices just like bzImage); Linux bzImage manifests also use a 100 ms
 /// scheduler quantum.
-pub(crate) fn default_time_budget(bzimage_manifest: bool, kvm_platform: bool) -> (u64, u64) {
+pub fn default_time_budget(bzimage_manifest: bool, kvm_platform: bool) -> (u64, u64) {
     let run_time_ns = if kvm_platform { 10_000_000_000 } else { 10_000 };
     let quantum_ns = if bzimage_manifest {
         100_000_000
@@ -324,7 +310,7 @@ pub(crate) fn default_time_budget(bzimage_manifest: bool, kvm_platform: bool) ->
 /// platforms and 10 s for KVM platforms (including flat x86 payloads).
 /// Interactive monitors have no time limit unless the CLI or scenario requests
 /// one.
-pub(crate) fn resolve_time_budget(
+pub fn resolve_time_budget(
     parsed: &crate::cli::args::ParsedArgs,
     default_run_time: u64,
     default_quantum: u64,
@@ -372,7 +358,7 @@ pub(crate) fn resolve_time_budget(
 
 /// Execution defaults for a run path.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RunContext {
+pub struct RunContext {
     /// Non-interactive selection for `rhetsim run` on a non-TTY.
     pub auto_batch: bool,
     /// Enable the user monitor by default for `rhetsim run` on a TTY.
@@ -385,7 +371,7 @@ pub(crate) struct RunContext {
 
 impl RunContext {
     /// Derive the `rhetsim run` defaults from terminal state and CLI flags.
-    pub(crate) fn for_run(
+    pub fn for_run(
         parsed: &crate::cli::args::ParsedArgs,
         is_tty: bool,
         scenario: Option<rhetsim_control::ScenarioMeta>,
@@ -792,15 +778,6 @@ impl SharedTimingModel for UnitTimingModel {
     }
 }
 
-/// Whether the child's dedicated scope is currently executing.
-#[cfg(test)]
-fn child_scope_runs(scopes: &[rhetsim_kit::ExecutionScope], id: ScopeId) -> bool {
-    scopes
-        .iter()
-        .find(|scope| scope.id() == id)
-        .is_some_and(|scope| scope.is_running())
-}
-
 // ── Generic scheduler path ────────────────────────────────────
 
 /// Parse repeatable `--dump-mem ADDR:LEN` options; values are hexadecimal and
@@ -835,10 +812,10 @@ fn parse_mem_bin_dumps(parsed: &ParsedArgs) -> Result<Vec<(u64, usize, String)>,
 
 /// One `--child-uart-input-at` chunk resolved to an active child index.
 #[derive(Debug)]
-struct ChildUartInputSpec {
-    child: usize,
-    at_ticks: u64,
-    path: std::path::PathBuf,
+pub struct ChildUartInputSpec {
+    pub child: usize,
+    pub at_ticks: u64,
+    pub path: std::path::PathBuf,
 }
 
 /// Resolve a child domain name to its active-child index.
@@ -848,7 +825,7 @@ fn child_index(children: &[rhetsim_kit::DomainPath], domain: &str) -> Option<usi
 
 /// Parse repeatable `--child-uart-input-at DOMAIN:MS:PATH` chunks. Input files
 /// are read by the caller so parse errors stay separate from read errors.
-fn parse_child_uart_inputs(
+pub fn parse_child_uart_inputs(
     parsed: &ParsedArgs,
     timebase_hz: u64,
     children: &[rhetsim_kit::DomainPath],
@@ -879,7 +856,7 @@ fn parse_child_uart_inputs(
 
 /// Parse repeatable `--child-stop-marker DOMAIN:MARKER` options. A marker must
 /// match a complete child UART output line.
-fn parse_child_stop_markers(
+pub fn parse_child_stop_markers(
     parsed: &ParsedArgs,
     children: &[rhetsim_kit::DomainPath],
 ) -> Result<Vec<(usize, Vec<u8>)>, String> {

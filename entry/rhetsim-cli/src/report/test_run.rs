@@ -11,14 +11,14 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 /// Stable report identifier.
-pub(crate) const REPORT_KIND: &str = "rhetsim-test-run";
+pub const REPORT_KIND: &str = "rhetsim-test-run";
 /// Current report schema version.
 pub(crate) const REPORT_SCHEMA_VERSION: u32 = 1;
 
 /// Output paths requested by `--report-json` / `--report-md`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ReportPaths {
-    pub(crate) json: Option<PathBuf>,
+    pub json: Option<PathBuf>,
     pub(crate) md: Option<PathBuf>,
 }
 
@@ -47,20 +47,20 @@ fn report_path(parsed: &ParsedArgs, flag: &str) -> Result<Option<PathBuf>, CliEr
 
 /// Deterministic facts collected while a test run executes.
 #[derive(Clone, Debug)]
-pub(crate) struct ReportContext {
+pub struct ReportContext {
     pub(crate) manifest: String,
-    pub(crate) source: Option<&'static str>,
-    pub(crate) route: Option<&'static str>,
-    pub(crate) checker: Option<&'static str>,
-    pub(crate) executed: bool,
-    pub(crate) run_time_ns: Option<u64>,
-    pub(crate) quantum_ns: Option<u64>,
+    pub source: Option<&'static str>,
+    pub route: Option<&'static str>,
+    pub checker: Option<&'static str>,
+    pub executed: bool,
+    pub run_time_ns: Option<u64>,
+    pub quantum_ns: Option<u64>,
     pub(crate) replay: Option<Value>,
 }
 
 impl ReportContext {
     /// Initialize a report context for a manifest.
-    pub(crate) fn new(manifest: impl Into<String>) -> Self {
+    pub fn new(manifest: impl Into<String>) -> Self {
         Self {
             manifest: manifest.into(),
             source: None,
@@ -76,13 +76,13 @@ impl ReportContext {
 
 /// Rendered report payloads with the shared canonical digest.
 #[derive(Clone, Debug)]
-pub(crate) struct RenderedReport {
-    pub(crate) json: String,
-    pub(crate) markdown: String,
+pub struct RenderedReport {
+    pub json: String,
+    pub markdown: String,
 }
 
 /// Render JSON and Markdown reports for one run result.
-pub(crate) fn render(
+pub fn render(
     context: &ReportContext,
     passed: bool,
     exit_code: i32,
@@ -195,58 +195,11 @@ fn build_markdown(context: &ReportContext, status: &str, exit_code: i32, digest:
     text
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context() -> ReportContext {
-        let mut context = ReportContext::new("demo");
-        context.source = Some("scenario");
-        context.route = Some("platform");
-        context.checker = Some("off");
-        context.executed = true;
-        context.run_time_ns = Some(10000);
-        context.quantum_ns = Some(1000000);
-        context
-    }
-
-    #[test]
-    fn report_is_deterministic_and_digested() {
-        let rendered = render(&context(), true, 0).expect("render report");
-        let payload: serde_json::Value = serde_json::from_str(&rendered.json).expect("report JSON");
-        assert_eq!(payload["report"], REPORT_KIND);
-        assert_eq!(payload["status"], "passed");
-        assert_eq!(payload["digest_alg"], "fnv1a64");
-        let digest = payload["digest"].as_str().expect("digest");
-        let mut unsigned = payload.clone();
-        let object = unsigned.as_object_mut().expect("object");
-        object.remove("digest");
-        object.remove("digest_alg");
-        let canonical = serde_json::to_string(&unsigned).expect("canonical JSON");
-        assert_eq!(
-            digest,
-            format!("fnv1a64:{:016x}", fnv1a64(canonical.as_bytes()))
-        );
-
-        let again = render(&context(), true, 0).expect("render again");
-        assert_eq!(rendered.json, again.json);
-        assert_eq!(rendered.markdown, again.markdown);
-
-        let failed = render(&context(), false, 1).expect("render failed");
-        let failed_payload: serde_json::Value =
-            serde_json::from_str(&failed.json).expect("failed report JSON");
-        let failed_digest = failed_payload["digest"].as_str().expect("digest");
-        assert_ne!(digest, failed_digest);
-        assert!(failed.markdown.contains("status: **failed**"));
-        assert!(failed.markdown.contains(failed_digest));
-    }
 }

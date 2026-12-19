@@ -10,16 +10,16 @@ use rhetsim_hotplug::{SlotAction, SlotCompletion, SlotOutcome, SlotSpec};
 
 /// One deterministic scheduled slot action on the boot path.
 #[derive(Debug, Clone)]
-pub(crate) struct BootSlotAction {
-    pub(crate) at_ticks: u64,
-    pub(crate) slot: String,
-    pub(crate) action: SlotAction,
+pub struct BootSlotAction {
+    pub at_ticks: u64,
+    pub slot: String,
+    pub action: SlotAction,
     /// Stable submission request id.
-    pub(crate) request_id: u64,
+    pub request_id: u64,
 }
 
 /// Parse repeatable `--slot-action-at MS:SLOT:ACTION` options.
-pub(crate) fn parse_slot_actions(
+pub fn parse_slot_actions(
     parsed: &ParsedArgs,
     timebase_hz: u64,
     slots: &[SlotSpec],

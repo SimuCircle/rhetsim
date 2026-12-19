@@ -1,8 +1,9 @@
-use super::*;
+use rhetsim_core::checker::CheckerMode;
+use std::path::Path;
 
 #[test]
 fn production_catalog_excludes_test_fixtures() {
-    let catalog = crate::catalog().expect("production catalog");
+    let catalog = rhetsim_cli::catalog().expect("production catalog");
     assert!(catalog.get("rhetsim-cpu-mock").is_none());
     assert!(catalog.get("rhetsim-misc-hotplug-virtio-pci").is_none());
     assert!(catalog.get("rhetsim-cpu-riscv").is_some());
@@ -31,8 +32,17 @@ id = "cpu0"
 kind = "rhetsim-cpu-riscv"
 "#;
     let loaded = rhetsim_manifest::load_document_from_str(text).expect("parse manifest");
-    let built = build_platform(&loaded.document, Path::new(""), CheckerMode::Off, None)
-        .expect("build platform");
+    let catalog = rhetsim_cli::catalog().expect("catalog");
+    let built = rhetsim_control::execute::build_platform(
+        &loaded.document,
+        Path::new(""),
+        CheckerMode::Off,
+        None,
+        catalog,
+        None,
+        None,
+    )
+    .expect("build platform");
 
     assert_eq!(built.scopes.len(), 2);
     assert_eq!(built.scopes[0].id, 0);

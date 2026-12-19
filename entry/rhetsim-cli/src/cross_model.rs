@@ -22,7 +22,7 @@ use tracing::{info, warn};
 
 /// Per-pass state threaded through one `run_document` call.
 #[derive(Clone, Debug)]
-pub(crate) struct CrossModelPass {
+pub struct CrossModelPass {
     pub(crate) recorder: Arc<rhetsim_control::CanonicalEventRecorder>,
     pub(crate) fidelity: FidelityLevel,
     pub(crate) observations: Arc<Mutex<Vec<CrossModelObservation>>>,

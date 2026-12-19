@@ -54,7 +54,7 @@ impl Profile {
 }
 
 /// Per-boot platform hooks.
-pub(crate) trait BootHooks {
+pub trait BootHooks {
     /// Reset per-boot state before a (re)boot starts.
     fn begin_boot(&mut self) {}
 
@@ -83,21 +83,21 @@ pub(crate) trait BootHooks {
 }
 
 /// A platform hook asking the boot loop to stop.
-pub(crate) struct Stop {
+pub struct Stop {
     pub(crate) message: String,
 }
 
 /// State visible to [`BootHooks::before_exec`].
-pub(crate) struct BeforeExec<'a> {
+pub struct BeforeExec<'a> {
     pub(crate) steps: u64,
-    pub(crate) frames: u64,
-    pub(crate) kpu_jobs: u64,
+    pub frames: u64,
+    pub kpu_jobs: u64,
     pub(crate) output: &'a [u8],
     pub(crate) stop: &'a AtomicBool,
 }
 
 /// State visible to [`BootHooks::after_uart`].
-pub(crate) struct AfterUart<'a> {
+pub struct AfterUart<'a> {
     pub(crate) steps: u64,
     pub(crate) output: &'a [u8],
     pub(crate) aux_output: &'a [u8],
@@ -106,14 +106,14 @@ pub(crate) struct AfterUart<'a> {
 }
 
 /// Media devices attached to the root machine.
-pub(crate) struct MediaStats {
-    pub(crate) frames: u64,
-    pub(crate) kpu_jobs: u64,
-    pub(crate) first_checksum: u32,
+pub struct MediaStats {
+    pub frames: u64,
+    pub kpu_jobs: u64,
+    pub first_checksum: u32,
 }
 
 /// A realized unit exposing a component profile hook.
-pub(crate) struct ProfileDevice {
+pub struct ProfileDevice {
     key: &'static str,
     label: &'static str,
     unit: Arc<Mutex<Box<dyn Unit>>>,
@@ -122,7 +122,7 @@ pub(crate) struct ProfileDevice {
 
 impl ProfileDevice {
     /// Wrap a realized unit when it exposes a profile hook.
-    pub(crate) fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>, config: &Value) -> Option<Self> {
+    pub fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>, config: &Value) -> Option<Self> {
         let (key, label) = {
             let guard = unit.lock_or_recover();
             let hook = guard.profile_hook()?;
@@ -144,17 +144,17 @@ impl ProfileDevice {
     }
 
     /// Profile key (`kpu`, `ai2d`, ...).
-    pub(crate) fn key(&self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         self.key
     }
 
     /// Display label (`KPU`, `AI2D`, ...).
-    pub(crate) fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         self.label
     }
 
     /// Active model name.
-    pub(crate) fn model(&self) -> &'static str {
+    pub fn model(&self) -> &'static str {
         self.with_hook(|hook| hook.model_name())
             .unwrap_or("unknown")
     }
@@ -165,11 +165,11 @@ impl ProfileDevice {
     }
 
     /// Component-owned summary fields.
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         self.with_hook(|hook| hook.summary()).unwrap_or_default()
     }
 
-    fn supports_report(&self) -> bool {
+    pub fn supports_report(&self) -> bool {
         self.with_hook(|hook| hook.supports_report())
             .unwrap_or(false)
     }
@@ -191,9 +191,9 @@ impl ProfileDevice {
 }
 
 /// End-of-run device state exposed to [`BootHooks::finish`].
-pub(crate) struct Finish<'a> {
-    pub(crate) devices: &'a [ProfileDevice],
-    pub(crate) media: Option<MediaStats>,
+pub struct Finish<'a> {
+    pub devices: &'a [ProfileDevice],
+    pub media: Option<MediaStats>,
 }
 
 /// Select the generic hook profile for a manifest profile block.
@@ -203,14 +203,14 @@ pub(crate) fn resolve(data: Option<&ProfileDesc>) -> Profile {
     }
 }
 
-struct PerfOptions {
-    reports: BTreeMap<String, String>,
-    labels: BTreeMap<String, String>,
-    profile_labels: BTreeMap<String, String>,
-    pipeline_frames: u64,
+pub struct PerfOptions {
+    pub reports: BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
+    pub profile_labels: BTreeMap<String, String>,
+    pub pipeline_frames: u64,
 }
 
-struct ConfiguredHooks {
+pub struct ConfiguredHooks {
     profile_name: String,
     media_frame_limit: Option<u64>,
     media_job_target: Option<u64>,
@@ -222,11 +222,11 @@ struct ConfiguredHooks {
     ai_stop_at_done: bool,
     ai_done_seen: bool,
     aux_tail: Vec<u8>,
-    perf: PerfOptions,
+    pub perf: PerfOptions,
 }
 
 impl ConfiguredHooks {
-    fn new(data: Option<&ProfileDesc>, parsed: &ParsedArgs) -> Result<Self, String> {
+    pub fn new(data: Option<&ProfileDesc>, parsed: &ParsedArgs) -> Result<Self, String> {
         let profile_name = data
             .map(|profile| profile.name.clone())
             .unwrap_or_else(|| "generic".to_string());
@@ -297,7 +297,7 @@ impl ConfiguredHooks {
         })
     }
 
-    fn report_label(&self, key: &str, devices: &[ProfileDevice]) -> String {
+    pub fn report_label(&self, key: &str, devices: &[ProfileDevice]) -> String {
         if let Some(label) = self.perf.labels.get(key) {
             return label.clone();
         }
@@ -496,210 +496,4 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         && haystack
             .windows(needle.len())
             .any(|window| window == needle)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_core::backend::execution::BackendKind;
-    use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
-    use rhetsim_core::unit::UnitId;
-    use rhetsim_kit::{Clock, ComponentBuildCtx, ComponentFactory, DomainPath};
-    use rhetsim_manifest::ProfileDesc;
-    use serde_json::json;
-
-    fn build_unit(kind: &str, fidelity: FidelityLevel) -> Arc<Mutex<Box<dyn Unit>>> {
-        let catalog = crate::composition::catalog::catalog().expect("catalog");
-        let class = catalog.get(kind).expect("component class");
-        let ComponentFactory::Unit(factory) = class.factory_for(fidelity) else {
-            panic!("{kind} is not a unit component");
-        };
-        let unit_id = UnitId::new("unit0");
-        let domain = DomainPath::root();
-        let config = json!({});
-        let ctx = ComponentBuildCtx {
-            id: &unit_id,
-            domain: &domain,
-            kind,
-            config: &config,
-            backend: BackendKind::Functional,
-            timing: TimingKind::Untimed,
-            fidelity,
-            manifest_dir: Path::new("."),
-            boot: None,
-            mem_bus: None,
-            world: Default::default(),
-            function_reset: None,
-            clock: Some(Clock::manual()),
-            timeline: None,
-            trace_sink: None,
-            services: Default::default(),
-        };
-        let unit = factory(&ctx).expect("build component");
-        Arc::new(Mutex::new(unit))
-    }
-
-    #[test]
-    fn profile_hooks_summarize_and_write_component_reports() {
-        let kpu = ProfileDevice::from_unit(
-            build_unit("rhetsim-accel-kpu", FidelityLevel::Functional),
-            &json!({}),
-        )
-        .expect("functional KPU hook");
-        assert_eq!(kpu.key(), "kpu");
-        assert_eq!(kpu.label(), "KPU");
-        assert_eq!(kpu.model(), "functional");
-        assert_eq!(
-            kpu.summary(),
-            "model=functional jobs=0 failed_jobs=0 kpu_steps=0 last_duration_ns=0"
-        );
-        assert!(!kpu.supports_report());
-
-        let ai2d = ProfileDevice::from_unit(
-            build_unit("rhetsim-accel-ai2d", FidelityLevel::Functional),
-            &json!({}),
-        )
-        .expect("functional AI2D hook");
-        assert_eq!(ai2d.key(), "ai2d");
-        assert_eq!(ai2d.label(), "AI2D");
-        assert_eq!(
-            ai2d.summary(),
-            "model=functional jobs=0 failed_jobs=0 output_pixels=0 pad_pixels=0 taps=0 \
-             src_bytes=0 dst_bytes=0 dma_reads=0 dma_writes=0 last_duration_ns=0"
-        );
-        assert!(!ai2d.supports_report());
-
-        let perf_kpu = ProfileDevice::from_unit(
-            build_unit("rhetsim-accel-kpu", FidelityLevel::Loose),
-            &json!({}),
-        )
-        .expect("performance KPU hook");
-        assert_eq!(perf_kpu.model(), "performance");
-        assert_eq!(
-            perf_kpu.summary(),
-            "model=performance jobs=0 failed_jobs=0 kpu_steps=0 last_duration_ns=0"
-        );
-        assert!(perf_kpu.supports_report());
-
-        let perf_ai2d = ProfileDevice::from_unit(
-            build_unit("rhetsim-accel-ai2d", FidelityLevel::Loose),
-            &json!({}),
-        )
-        .expect("performance AI2D hook");
-        assert_eq!(perf_ai2d.model(), "performance");
-        assert_eq!(
-            perf_ai2d.summary(),
-            "model=performance jobs=0 failed_jobs=0 output_pixels=0 pad_pixels=0 taps=0 \
-             src_bytes=0 dst_bytes=0 dma_reads=0 dma_writes=0 last_duration_ns=0"
-        );
-        assert!(perf_ai2d.supports_report());
-
-        let dir =
-            std::env::temp_dir().join(format!("rhetsim-profile-hooks-{}", std::process::id()));
-        let kpu_dir = dir.join("kpu");
-        let ai2d_dir = dir.join("ai2d");
-        let pipeline_dir = dir.join("pipeline");
-        let mut labeled = profile();
-        labeled
-            .perf
-            .labels
-            .insert("kpu".to_string(), "k230".to_string());
-        labeled
-            .perf
-            .labels
-            .insert("ai2d".to_string(), "k230-ai2d".to_string());
-        labeled
-            .perf
-            .labels
-            .insert("pipeline".to_string(), "k230-pipeline".to_string());
-        let mut hooks = ConfiguredHooks::new(
-            Some(&labeled),
-            &args(&[
-                "--kpu-perf-report",
-                kpu_dir.to_str().expect("path"),
-                "--ai2d-perf-report",
-                ai2d_dir.to_str().expect("path"),
-                "--pipeline-perf-report",
-                pipeline_dir.to_str().expect("path"),
-            ]),
-        )
-        .expect("hooks");
-        hooks.finish(&Finish {
-            devices: &[perf_kpu, perf_ai2d],
-            media: None,
-        });
-        for path in [
-            kpu_dir.join("k230-perf.json"),
-            kpu_dir.join("k230-perf.md"),
-            ai2d_dir.join("k230-ai2d-perf.json"),
-            ai2d_dir.join("k230-ai2d-perf.md"),
-            pipeline_dir.join("k230-pipeline-perf.json"),
-            pipeline_dir.join("k230-pipeline-perf.md"),
-        ] {
-            assert!(path.is_file(), "missing report {}", path.display());
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn args(extra: &[&str]) -> ParsedArgs {
-        let mut argv = vec!["rhetsim-test".to_string()];
-        argv.extend(extra.iter().map(|value| value.to_string()));
-        ParsedArgs::parse_for(crate::cli::Binary::Test, &argv).expect("parse test args")
-    }
-
-    fn profile() -> ProfileDesc {
-        ProfileDesc {
-            name: "workload".to_string(),
-            ..ProfileDesc::default()
-        }
-    }
-
-    #[test]
-    fn ai_stop_requires_an_aux_console() {
-        let result = ConfiguredHooks::new(Some(&profile()), &args(&["--ai-stop-at-done"]));
-        let Err(error) = result else {
-            panic!("ai stop without aux log accepted");
-        };
-        assert!(error.contains("requires --aux-uart-log"), "{error}");
-    }
-
-    #[test]
-    fn pipeline_frames_must_be_positive() {
-        let result = ConfiguredHooks::new(Some(&profile()), &args(&["--pipeline-frames", "0"]));
-        let Err(error) = result else {
-            panic!("zero pipeline frames accepted");
-        };
-        assert!(error.contains("must be positive"), "{error}");
-    }
-
-    #[test]
-    fn frame_limit_and_labels_come_from_args_or_profile() {
-        let hooks =
-            ConfiguredHooks::new(Some(&profile()), &args(&["--media-frames", "3"])).expect("hooks");
-        assert_eq!(hooks.frame_limit(), Some(3));
-        assert_eq!(hooks.report_label("kpu", &[]), "workload-kpu");
-        assert_eq!(hooks.report_label("pipeline", &[]), "workload-pipeline");
-
-        let mut labeled = profile();
-        labeled
-            .perf
-            .labels
-            .insert("kpu".to_string(), "k230".to_string());
-        let hooks = ConfiguredHooks::new(Some(&labeled), &args(&[])).expect("hooks");
-        assert_eq!(hooks.report_label("kpu", &[]), "k230");
-    }
-
-    #[test]
-    fn legacy_flags_canonicalize_to_generic_options() {
-        let hooks = ConfiguredHooks::new(
-            Some(&profile()),
-            &args(&["--k230-media-frames", "2", "--k230-perf-label", "legacy"]),
-        )
-        .expect("hooks");
-        assert_eq!(hooks.frame_limit(), Some(2));
-        assert_eq!(
-            hooks.perf.labels.get("kpu").map(String::as_str),
-            Some("legacy")
-        );
-    }
 }

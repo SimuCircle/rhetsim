@@ -336,11 +336,6 @@ fn main() {
     )
 }
 
-#[cfg(test)]
-pub fn version_text() -> String {
-    version_text_for("rhetsim")
-}
-
 pub fn usage_lines(binary: &str) -> &'static [&'static str] {
     if binary == "rhetsim-test" {
         TEST_USAGE_LINES
@@ -351,11 +346,6 @@ pub fn usage_lines(binary: &str) -> &'static [&'static str] {
 
 pub fn usage_text_for(binary: &str) -> String {
     help_text_for(binary, false, None).expect("user help exists")
-}
-
-#[cfg(test)]
-pub fn usage_text() -> String {
-    usage_text_for("rhetsim")
 }
 
 pub fn print_usage_for(binary: &str) {
@@ -491,22 +481,12 @@ pub fn help_text_for(
     Ok(out)
 }
 
-#[cfg(test)]
-pub fn help_text(include_dev: bool, topic: Option<&str>) -> Result<String, String> {
-    help_text_for("rhetsim", include_dev, topic)
-}
-
 pub fn is_quick_flag_for(binary: &str, arg: &str) -> bool {
     OPTIONS.iter().any(|option| {
         option_applies(option, binary)
             && option.selects_quick
             && (option.name == arg || option.aliases.contains(&arg))
     })
-}
-
-#[cfg(test)]
-pub fn is_quick_flag(arg: &str) -> bool {
-    is_quick_flag_for("rhetsim", arg)
 }
 
 pub fn validate_args_for(binary: &str, args: &[String]) -> Result<(), String> {
@@ -536,10 +516,6 @@ pub fn validate_args_for(binary: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-pub fn validate_args(args: &[String]) -> Result<(), String> {
-    validate_args_for("rhetsim", args)
-}
 "#,
     );
 

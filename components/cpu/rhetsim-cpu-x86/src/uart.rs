@@ -36,6 +36,12 @@ pub struct Serial8250 {
     output: Vec<u8>,
 }
 
+impl Default for Serial8250 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Serial8250 {
     pub fn new() -> Self {
         Self {

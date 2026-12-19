@@ -137,18 +137,18 @@ fn validate_boot_requirements(
     Ok(())
 }
 
-pub(crate) struct BootPlan<'a> {
-    pub(crate) root: DomainView<'a>,
+pub struct BootPlan<'a> {
+    pub root: DomainView<'a>,
     /// Kept for preflight tests.
     #[allow(dead_code)]
-    pub(crate) child_views: Vec<DomainView<'a>>,
+    pub child_views: Vec<DomainView<'a>>,
     /// Kept for preflight tests.
     #[allow(dead_code)]
-    pub(crate) children: ChildDomains,
-    pub(crate) boot_assets: BootAssetPlan,
+    pub children: ChildDomains,
+    pub boot_assets: BootAssetPlan,
 }
 
-pub(crate) fn boot_plan<'a>(
+pub fn boot_plan<'a>(
     expanded: &'a ExpandedManifest,
     manifest_dir: &Path,
 ) -> Result<BootPlan<'a>, String> {

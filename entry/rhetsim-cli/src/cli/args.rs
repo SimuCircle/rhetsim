@@ -24,7 +24,6 @@ fn def(name: &str) -> Option<&'static OptDef> {
 impl ParsedArgs {
     /// Parse argv for the default CLI binary, rejecting unknown options and
     /// missing values.
-    #[cfg(test)]
     pub fn parse(args: &[String]) -> Result<Self, String> {
         Self::parse_for(Binary::Cli, args)
     }

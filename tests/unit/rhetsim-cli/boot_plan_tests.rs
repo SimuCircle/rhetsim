@@ -1,4 +1,15 @@
-use super::*;
+use rhetsim_cli::*;
+use rhetsim_manifest::BoundaryState;
+
+fn child_scope_runs(scopes: &[rhetsim_kit::ExecutionScope], id: rhetsim_kit::ScopeId) -> bool {
+    scopes
+        .iter()
+        .find(|scope| scope.id() == id)
+        .is_some_and(|scope| scope.is_running())
+}
+use rhetsim_manifest::ManifestDocument;
+use std::path::Path;
+use std::sync::Arc;
 
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::BoundarySideId;

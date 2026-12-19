@@ -56,7 +56,7 @@ pub(crate) fn base_known_kinds() -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-pub(crate) fn catalog() -> Result<rhetsim_kit::ComponentCatalog, String> {
+pub fn catalog() -> Result<rhetsim_kit::ComponentCatalog, String> {
     let mut catalog = base_catalog()?;
     crate::composition::plugins::insert_ip_into(&mut catalog)?;
     Ok(catalog)
