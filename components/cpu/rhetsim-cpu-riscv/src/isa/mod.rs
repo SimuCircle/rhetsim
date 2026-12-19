@@ -1,10 +1,12 @@
-//! RISC-V ISA semantics: pure architecture state and instruction execution.
+//! RISC-V ISA semantics: architecture state and instruction execution.
 
+pub mod arch;
 mod bitmanip;
 pub mod csr;
 mod execute;
 pub mod fp;
 mod fp_exec;
+pub mod memory;
 pub mod mmu;
 pub mod pmp;
 pub mod profile;
@@ -16,11 +18,9 @@ mod vector_fp;
 mod vector_mem;
 pub(crate) mod vector_util;
 
-use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
+pub use arch::{ArchState, StepOutcome};
+pub use memory::MemoryOps;
 pub use rhetsim_riscv_isa as decode;
 use rhetsim_riscv_isa::Instruction;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use crate::isa::vector_util::*;
-use crate::machine::state::RiscvCpu;

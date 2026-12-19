@@ -3,18 +3,6 @@
 use crate::machine::state::RiscvCpu;
 
 impl RiscvCpu {
-    pub fn pc(&self) -> u64 {
-        self.pc
-    }
-    pub fn reg(&self, idx: usize) -> u64 {
-        self.regs[idx]
-    }
-
-    /// Floating-point register bit pattern (NaN-boxed for single precision).
-    pub fn freg(&self, idx: usize) -> u64 {
-        self.fregs[idx]
-    }
-
     /// Read guest physical memory. Intended for tests and diagnostics; normal
     /// data access goes through the MMU and the bus.
     pub fn read_phys(&self, addr: u64, size: usize) -> u64 {
@@ -28,17 +16,6 @@ impl RiscvCpu {
             let (compiles, executions, invalidations) = jit.stats();
             (compiles, executions, invalidations, jit.fallback_count())
         })
-    }
-    pub fn set_reg(&mut self, idx: usize, val: u64) {
-        if idx != 0 && idx < 32 {
-            self.regs[idx] = val;
-        }
-    }
-    pub fn is_halted(&self) -> bool {
-        self.halted
-    }
-    pub fn insn_count(&self) -> u64 {
-        self.insn_count
     }
 }
 

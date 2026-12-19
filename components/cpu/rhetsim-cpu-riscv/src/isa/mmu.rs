@@ -323,3 +323,25 @@ fn access_mask(access: AccessType) -> u8 {
         AccessType::Fetch => 4,
     }
 }
+
+/// Number of entries in the JIT fast-TLB arrays.
+pub const FAST_TLB_SIZE: usize = 1024;
+/// Bitmask for indexing the JIT fast-TLB arrays.
+pub const FAST_TLB_MASK: i64 = (FAST_TLB_SIZE - 1) as i64;
+
+/// One JIT fast-TLB entry (virtual page tag and host-address addend).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FastTlbEntry {
+    pub tag: u64,
+    pub addend: u64,
+}
+
+impl FastTlbEntry {
+    pub const fn invalid() -> Self {
+        Self {
+            tag: u64::MAX,
+            addend: 0,
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     pub(crate) fn execute_bitmanip(
         &mut self,
         opcode: u8,

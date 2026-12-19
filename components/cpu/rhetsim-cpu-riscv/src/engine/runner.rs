@@ -2,10 +2,12 @@
 
 use crate::csr::{self, CsrFile};
 use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, JitEngine, FAST_TLB_SIZE};
+use crate::isa::arch::priv_name;
 use crate::isa::fp;
 use crate::isa::mmu;
 use crate::isa::pmp;
-use crate::machine::state::{priv_name, MemBackend, RiscvCpu};
+use crate::machine::ops::fence_i_impl;
+use crate::machine::state::{MemBackend, RiscvCpu};
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -16,16 +18,7 @@ impl RiscvCpu {
     /// Drop local translated code after a FENCE.I and publish the change so
     /// other harts invalidate their caches at the next interrupt poll.
     pub(crate) fn fence_i(&mut self) {
-        if let Some(ctx) = &mut self.mttcg {
-            let next = ctx
-                .fence_epoch
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1);
-            ctx.last_fence_epoch = next;
-        }
-        if let Some(jit) = self.jit.as_mut() {
-            jit.invalidate_all();
-        }
+        fence_i_impl(&mut self.mttcg, &mut self.jit);
     }
 
     /// A remote FENCE.I bumps the shared epoch; drop this hart's cached blocks
@@ -95,7 +88,8 @@ impl RiscvCpu {
         let value = cpu.read_segments(&segments);
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, cpu.dram_host_ptr);
+                let dram = cpu.dram_host_ptr;
+                Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, dram);
             }
         }
         value
@@ -120,7 +114,8 @@ impl RiscvCpu {
         cpu.write_segments(&segments, val);
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
-                Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, cpu.dram_host_ptr);
+                let dram = cpu.dram_host_ptr;
+                Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, dram);
             }
         }
         0
@@ -352,7 +347,8 @@ impl RiscvCpu {
             11 => {
                 // EBREAK
                 self.pc = state.exit_pc;
-                self.take_trap(3, self.pc);
+                let pc = self.pc;
+                let _ = self.take_trap(3, pc);
             }
             12 => {
                 // JIT data-access fault: re-deliver the pending page fault

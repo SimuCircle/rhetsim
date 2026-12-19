@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// FP instructions and the fflags/frm/fcsr CSRs are illegal while
     /// `mstatus.FS` is Off.
     pub(crate) fn require_fp(&mut self) -> bool {
@@ -155,12 +155,19 @@ impl RiscvCpu {
             1 << 6
         }
     }
-    pub(crate) fn execute_fp_load(&mut self, width: u8, rd: u8, rs1: u8, offset: i64) {
+    pub(crate) fn execute_fp_load(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        width: u8,
+        rd: u8,
+        rs1: u8,
+        offset: i64,
+    ) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
-        let raw = match self.load_translated(va, width as usize) {
+        let raw = match mem.load(self, va, width as usize) {
             Ok(value) => value,
             Err(fault) => {
-                self.take_trap(fault.cause, fault.tval);
+                let _ = self.take_trap(fault.cause, fault.tval);
                 return;
             }
         };
@@ -172,15 +179,22 @@ impl RiscvCpu {
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }
-    pub(crate) fn execute_fp_store(&mut self, width: u8, rs1: u8, rs2: u8, offset: i64) {
+    pub(crate) fn execute_fp_store(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        width: u8,
+        rs1: u8,
+        rs2: u8,
+        offset: i64,
+    ) {
         let va = self.regs[rs1 as usize].wrapping_add(offset as u64);
         let value = if width == 4 {
             self.fregs[rs2 as usize] & 0xFFFF_FFFF
         } else {
             self.fregs[rs2 as usize]
         };
-        if let Err(fault) = self.store_translated(va, width as usize, value) {
-            self.take_trap(fault.cause, fault.tval);
+        if let Err(fault) = mem.store(self, va, width as usize, value) {
+            let _ = self.take_trap(fault.cause, fault.tval);
             return;
         }
         self.mark_fp_dirty();

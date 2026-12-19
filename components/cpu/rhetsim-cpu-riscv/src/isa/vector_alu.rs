@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// True when the vector ALU encoding is implemented.
     ///
     /// Unlike the old per-lane `_ =>` trap, this rejects every unsupported

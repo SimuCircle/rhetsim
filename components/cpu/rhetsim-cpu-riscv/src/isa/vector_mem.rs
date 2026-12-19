@@ -2,11 +2,12 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// Vector memory access: load into or store from element `idx` of the
     /// register group based at `vreg`, using `width` bytes.
     pub(crate) fn vector_mem_access(
         &mut self,
+        mem: &mut dyn MemoryOps,
         va: u64,
         width: u64,
         vreg: u8,
@@ -15,9 +16,9 @@ impl RiscvCpu {
     ) -> Result<(), mmu::PageFault> {
         if store {
             let val = self.vreg_read_elem(vreg, idx, width);
-            self.store_translated(va, width as usize, val)
+            mem.store(self, va, width as usize, val)
         } else {
-            let val = self.load_translated(va, width as usize)?;
+            let val = mem.load(self, va, width as usize)?;
             self.vreg_write_elem(vreg, idx, width, val);
             Ok(())
         }
@@ -80,6 +81,7 @@ impl RiscvCpu {
     /// `vl == 0` cannot hide a reserved form.
     pub(crate) fn vector_load_store(
         &mut self,
+        mem: &mut dyn MemoryOps,
         raw: u32,
         funct3: u8,
         vd: u8,
@@ -134,17 +136,17 @@ impl RiscvCpu {
                     let va = base.wrapping_add(i as u64);
                     let result = if store {
                         let val = self.vreg_read_byte(reg, byte);
-                        self.translate(va, mmu::AccessType::Store, 1)
-                            .map(|pa| self.phys_write(pa, 1, val as u64))
+                        mem.translate(self, va, mmu::AccessType::Store, 1)
+                            .map(|pa| mem.phys_write(self, pa, 1, val as u64))
                     } else {
-                        self.translate(va, mmu::AccessType::Load, 1).map(|pa| {
-                            let val = self.phys_read(pa, 1);
+                        mem.translate(self, va, mmu::AccessType::Load, 1).map(|pa| {
+                            let val = mem.phys_read(self, pa, 1);
                             self.vreg_write_byte(reg, byte, val as u8);
                         })
                     };
                     if let Err(fault) = result {
                         self.csr.vstart = i as u64;
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return false;
                     }
                 }
@@ -163,17 +165,18 @@ impl RiscvCpu {
                     let va = base.wrapping_add(byte_off);
                     let result = if store {
                         let val = self.vreg_read_elem_at(vd, byte_off, eew);
-                        self.translate(va, mmu::AccessType::Store, eew)
-                            .map(|pa| self.phys_write(pa, eew as usize, val))
+                        mem.translate(self, va, mmu::AccessType::Store, eew)
+                            .map(|pa| mem.phys_write(self, pa, eew as usize, val))
                     } else {
-                        self.translate(va, mmu::AccessType::Load, eew).map(|pa| {
-                            let val = self.phys_read(pa, eew as usize);
-                            self.vreg_write_elem_at(vd, byte_off, eew, val);
-                        })
+                        mem.translate(self, va, mmu::AccessType::Load, eew)
+                            .map(|pa| {
+                                let val = mem.phys_read(self, pa, eew as usize);
+                                self.vreg_write_elem_at(vd, byte_off, eew, val);
+                            })
                     };
                     if let Err(fault) = result {
                         self.csr.vstart = e;
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return false;
                     }
                 }
@@ -204,21 +207,21 @@ impl RiscvCpu {
                 for f in 0..fields {
                     let va = base.wrapping_add(i.wrapping_mul(group).wrapping_add(f * eew));
                     let reg = vd + (f * step) as u8;
-                    let result = self.vector_mem_access(va, eew, reg, i, store);
+                    let result = self.vector_mem_access(mem, va, eew, reg, i, store);
                     if let Err(fault) = result {
                         if ff {
                             if i == 0 {
                                 // A fault on the first element is a real
                                 // exception; later faults only reduce vl.
                                 self.csr.vstart = 0;
-                                self.take_trap(fault.cause, fault.tval);
+                                let _ = self.take_trap(fault.cause, fault.tval);
                                 return false;
                             }
                             loaded = i;
                             break 'segments;
                         }
                         self.csr.vstart = i;
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return false;
                     }
                 }
@@ -252,10 +255,10 @@ impl RiscvCpu {
                     let va = base
                         .wrapping_add(i.wrapping_mul(stride))
                         .wrapping_add(f * eew);
-                    let result = self.vector_mem_access(va, eew, reg, i, store);
+                    let result = self.vector_mem_access(mem, va, eew, reg, i, store);
                     if let Err(fault) = result {
                         self.csr.vstart = i;
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return false;
                     }
                 }
@@ -316,10 +319,10 @@ impl RiscvCpu {
                 for f in 0..fields {
                     let va = base.wrapping_add(index).wrapping_add(f * data_width);
                     let reg = vd + (f * step) as u8;
-                    let result = self.vector_mem_access(va, data_width, reg, i, store);
+                    let result = self.vector_mem_access(mem, va, data_width, reg, i, store);
                     if let Err(fault) = result {
                         self.csr.vstart = i;
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return false;
                     }
                 }

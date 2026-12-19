@@ -2,9 +2,9 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// Execute one T-Head XThead instruction (opcode `0x0B`).
-    pub(crate) fn execute_thead(&mut self, raw: u32) {
+    pub(crate) fn execute_thead(&mut self, mem: &mut dyn MemoryOps, raw: u32) {
         let f3 = ((raw >> 12) & 0x7) as u8;
         let rd = ((raw >> 7) & 0x1F) as u8;
         let rs1 = ((raw >> 15) & 0x1F) as u8;
@@ -22,9 +22,11 @@ impl RiscvCpu {
             }
             1 => self.execute_thead_alu(raw, rd, rs1, rs2, hi6),
             2 | 3 => self.execute_thead_extract(raw, rd, rs1, f3 == 2),
-            4 | 5 => self.execute_thead_mem(raw, rd, rs1, rs2, f3 == 4),
-            6 | 7 => self.execute_thead_fmem(raw, rd, rs1, rs2, f3 == 6),
-            _ => self.take_trap(2, 0),
+            4 | 5 => self.execute_thead_mem(mem, raw, rd, rs1, rs2, f3 == 4),
+            6 | 7 => self.execute_thead_fmem(mem, raw, rd, rs1, rs2, f3 == 6),
+            _ => {
+                let _ = self.take_trap(2, 0);
+            }
         }
     }
     /// XTheadBa/Bb/Bs/CondMov/Fmv/Mac register operations.
@@ -152,37 +154,57 @@ impl RiscvCpu {
         }
         self.pc += self.insn_size;
     }
-    pub(crate) fn thead_load_val(&mut self, va: u64, size: u64, signed: bool) -> Option<u64> {
-        let pa = match self.translate(va, mmu::AccessType::Load, size) {
+    pub(crate) fn thead_load_val(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        va: u64,
+        size: u64,
+        signed: bool,
+    ) -> Option<u64> {
+        let pa = match mem.translate(self, va, mmu::AccessType::Load, size) {
             Ok(pa) => pa,
             Err(fault) => {
-                self.take_trap(fault.cause, fault.tval);
+                let _ = self.take_trap(fault.cause, fault.tval);
                 return None;
             }
         };
         Some(match (size, signed) {
-            (1, true) => self.phys_read(pa, 1) as i8 as i64 as u64,
-            (1, false) => self.phys_read(pa, 1) & 0xFF,
-            (2, true) => self.phys_read(pa, 2) as i16 as i64 as u64,
-            (2, false) => self.phys_read(pa, 2) & 0xFFFF,
-            (4, true) => self.phys_read(pa, 4) as i32 as i64 as u64,
-            (4, false) => self.phys_read(pa, 4) & 0xFFFF_FFFF,
-            _ => self.phys_read(pa, 8),
+            (1, true) => mem.phys_read(self, pa, 1) as i8 as i64 as u64,
+            (1, false) => mem.phys_read(self, pa, 1) & 0xFF,
+            (2, true) => mem.phys_read(self, pa, 2) as i16 as i64 as u64,
+            (2, false) => mem.phys_read(self, pa, 2) & 0xFFFF,
+            (4, true) => mem.phys_read(self, pa, 4) as i32 as i64 as u64,
+            (4, false) => mem.phys_read(self, pa, 4) & 0xFFFF_FFFF,
+            _ => mem.phys_read(self, pa, 8),
         })
     }
-    pub(crate) fn thead_store_val(&mut self, va: u64, size: u64, val: u64) -> bool {
-        let pa = match self.translate(va, mmu::AccessType::Store, size) {
+    pub(crate) fn thead_store_val(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        va: u64,
+        size: u64,
+        val: u64,
+    ) -> bool {
+        let pa = match mem.translate(self, va, mmu::AccessType::Store, size) {
             Ok(pa) => pa,
             Err(fault) => {
-                self.take_trap(fault.cause, fault.tval);
+                let _ = self.take_trap(fault.cause, fault.tval);
                 return false;
             }
         };
-        self.phys_write(pa, size as usize, val);
+        mem.phys_write(self, pa, size as usize, val);
         true
     }
     /// XTheadMemIdx / XTheadMemPair memory operations.
-    pub(crate) fn execute_thead_mem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
+    pub(crate) fn execute_thead_mem(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        raw: u32,
+        rd: u8,
+        rs1: u8,
+        rs2: u8,
+        load: bool,
+    ) {
         let hi5 = (raw >> 27) & 0x1F;
         let imm2 = (raw >> 25) & 0x3;
         let imm5 = ((((raw >> 20) & 0x1F) << 27) as i32 >> 27) as i64;
@@ -208,7 +230,7 @@ impl RiscvCpu {
                 }
                 let preinc = hi5 & 0x2 == 0;
                 let va = base.wrapping_add(if preinc { inc_imm } else { 0 });
-                let Some(val) = self.thead_load_val(va, size, signed) else {
+                let Some(val) = self.thead_load_val(mem, va, size, signed) else {
                     return;
                 };
                 self.regs[rs1 as usize] = base.wrapping_add(inc_imm);
@@ -221,7 +243,7 @@ impl RiscvCpu {
                 let preinc = hi5 & 0x2 == 0;
                 let va = base.wrapping_add(if preinc { inc_imm } else { 0 });
                 let val = self.regs[rd as usize];
-                if !self.thead_store_val(va, size, val) {
+                if !self.thead_store_val(mem, va, size, val) {
                     return;
                 }
                 self.regs[rs1 as usize] = base.wrapping_add(inc_imm);
@@ -260,13 +282,13 @@ impl RiscvCpu {
             };
             let va = base.wrapping_add(offset << imm2);
             if load {
-                let Some(val) = self.thead_load_val(va, size, signed) else {
+                let Some(val) = self.thead_load_val(mem, va, size, signed) else {
                     return;
                 };
                 self.set_rd(rd, val);
             } else {
                 let val = self.regs[rd as usize];
-                if !self.thead_store_val(va, size, val) {
+                if !self.thead_store_val(mem, va, size, val) {
                     return;
                 }
             }
@@ -297,10 +319,10 @@ impl RiscvCpu {
         let va1 = base.wrapping_add(imm);
         let va2 = va1.wrapping_add(size);
         if load {
-            let Some(v1) = self.thead_load_val(va1, size, signed) else {
+            let Some(v1) = self.thead_load_val(mem, va1, size, signed) else {
                 return;
             };
-            let Some(v2) = self.thead_load_val(va2, size, signed) else {
+            let Some(v2) = self.thead_load_val(mem, va2, size, signed) else {
                 return;
             };
             self.set_rd(rd, v1);
@@ -308,17 +330,25 @@ impl RiscvCpu {
         } else {
             let v1 = self.regs[rd as usize];
             let v2 = self.regs[rs2 as usize];
-            if !self.thead_store_val(va1, size, v1) {
+            if !self.thead_store_val(mem, va1, size, v1) {
                 return;
             }
-            if !self.thead_store_val(va2, size, v2) {
+            if !self.thead_store_val(mem, va2, size, v2) {
                 return;
             }
         }
         self.pc += self.insn_size;
     }
     /// XTheadFMemIdx floating-point indexed loads and stores.
-    pub(crate) fn execute_thead_fmem(&mut self, raw: u32, rd: u8, rs1: u8, rs2: u8, load: bool) {
+    pub(crate) fn execute_thead_fmem(
+        &mut self,
+        mem: &mut dyn MemoryOps,
+        raw: u32,
+        rd: u8,
+        rs1: u8,
+        rs2: u8,
+        load: bool,
+    ) {
         let hi5 = (raw >> 27) & 0x1F;
         let imm2 = (raw >> 25) & 0x3;
         let (size, zext_offs) = match hi5 {
@@ -338,24 +368,24 @@ impl RiscvCpu {
         };
         let va = self.regs[rs1 as usize].wrapping_add(offset << imm2);
         if load {
-            let pa = match self.translate(va, mmu::AccessType::Load, size) {
+            let pa = match mem.translate(self, va, mmu::AccessType::Load, size) {
                 Ok(pa) => pa,
                 Err(fault) => {
-                    self.take_trap(fault.cause, fault.tval);
+                    let _ = self.take_trap(fault.cause, fault.tval);
                     return;
                 }
             };
             if size == 4 {
-                self.set_fp32_bits(rd, self.phys_read(pa, 4) as u32);
+                self.set_fp32_bits(rd, mem.phys_read(self, pa, 4) as u32);
             } else {
-                self.fregs[rd as usize] = self.phys_read(pa, 8);
+                self.fregs[rd as usize] = mem.phys_read(self, pa, 8);
             }
             self.mark_fp_dirty();
         } else {
-            let pa = match self.translate(va, mmu::AccessType::Store, size) {
+            let pa = match mem.translate(self, va, mmu::AccessType::Store, size) {
                 Ok(pa) => pa,
                 Err(fault) => {
-                    self.take_trap(fault.cause, fault.tval);
+                    let _ = self.take_trap(fault.cause, fault.tval);
                     return;
                 }
             };
@@ -364,7 +394,7 @@ impl RiscvCpu {
             } else {
                 self.fregs[rd as usize]
             };
-            self.phys_write(pa, size as usize, val);
+            mem.phys_write(self, pa, size as usize, val);
         }
         self.pc += self.insn_size;
     }

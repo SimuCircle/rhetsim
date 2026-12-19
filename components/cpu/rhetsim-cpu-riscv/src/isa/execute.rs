@@ -2,23 +2,8 @@
 
 use super::*;
 
-fn amo_op(funct5: u8) -> AtomicOp {
-    match funct5 {
-        0x01 => AtomicOp::Swap,
-        0x00 => AtomicOp::Add,
-        0x04 => AtomicOp::Xor,
-        0x0C => AtomicOp::And,
-        0x08 => AtomicOp::Or,
-        0x10 => AtomicOp::Min,
-        0x14 => AtomicOp::Max,
-        0x18 => AtomicOp::MinU,
-        0x1C => AtomicOp::MaxU,
-        _ => AtomicOp::Add,
-    }
-}
-
-impl RiscvCpu {
-    pub(crate) fn execute_vector(&mut self, raw: u32) {
+impl ArchState {
+    pub(crate) fn execute_vector(&mut self, mem: &mut dyn MemoryOps, raw: u32) {
         if !self.require_vector() {
             return;
         }
@@ -30,10 +15,10 @@ impl RiscvCpu {
         let vs2 = ((raw >> 20) & 0x1F) as u8;
         match opcode {
             0x07 => {
-                self.vector_load_store(raw, funct3, vd, rs1, false);
+                self.vector_load_store(mem, raw, funct3, vd, rs1, false);
             }
             0x27 => {
-                self.vector_load_store(raw, funct3, vd, rs1, true);
+                self.vector_load_store(mem, raw, funct3, vd, rs1, true);
             }
             0x57 => match funct3 {
                 7 => {
@@ -43,10 +28,12 @@ impl RiscvCpu {
                     self.vector_alu(raw, funct3, vd, vs2, rs1);
                 }
             },
-            _ => self.illegal_insn(),
+            _ => {
+                let _ = self.illegal_insn();
+            }
         }
     }
-    pub(crate) fn execute(&mut self, insn: Instruction) {
+    pub fn execute(&mut self, mem: &mut dyn MemoryOps, insn: Instruction) {
         match insn {
             Instruction::Lui { rd, imm } => {
                 self.set_rd(rd, imm as u64);
@@ -101,10 +88,10 @@ impl RiscvCpu {
                     2 | 6 => 4,
                     _ => 8,
                 };
-                let raw = match self.load_translated(va, size as usize) {
+                let raw = match mem.load(self, va, size as usize) {
                     Ok(val) => val,
                     Err(fault) => {
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return;
                     }
                 };
@@ -135,8 +122,8 @@ impl RiscvCpu {
                     _ => 8,
                 };
                 let val = self.regs[rs2 as usize];
-                if let Err(fault) = self.store_translated(va, size as usize, val) {
-                    self.take_trap(fault.cause, fault.tval);
+                if let Err(fault) = mem.store(self, va, size as usize, val) {
+                    let _ = self.take_trap(fault.cause, fault.tval);
                     return;
                 }
                 self.pc += self.insn_size;
@@ -148,7 +135,7 @@ impl RiscvCpu {
                 offset,
             } => {
                 if self.require_fp() {
-                    self.execute_fp_load(width, rd, rs1, offset);
+                    self.execute_fp_load(mem, width, rd, rs1, offset);
                 }
             }
             Instruction::FpStore {
@@ -158,7 +145,7 @@ impl RiscvCpu {
                 offset,
             } => {
                 if self.require_fp() {
-                    self.execute_fp_store(width, rs1, rs2, offset);
+                    self.execute_fp_store(mem, width, rs1, rs2, offset);
                 }
             }
             Instruction::FpOp {
@@ -200,11 +187,11 @@ impl RiscvCpu {
                 rs1,
                 funct12,
             } => self.execute_bitmanip_imm(opcode, funct3, rd, rs1, funct12),
-            Instruction::Cbo { op, rs1 } => self.execute_cbo(op, rs1),
+            Instruction::Cbo { op, rs1 } => self.execute_cbo(mem, op, rs1),
             Instruction::TheadSync => {
                 self.pc += self.insn_size;
             }
-            Instruction::Thead { raw } => self.execute_thead(raw),
+            Instruction::Thead { raw } => self.execute_thead(mem, raw),
             Instruction::OpImm {
                 funct3,
                 rd,
@@ -319,7 +306,7 @@ impl RiscvCpu {
             } => {
                 let csr_priv = ((csr >> 8) & 0x3) as u8;
                 if csr_priv > self.priv_mode {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 // Vector CSRs are inaccessible without an implemented V
@@ -328,7 +315,7 @@ impl RiscvCpu {
                 if csr::is_vector_csr(csr)
                     && (!self.csr.vector_present() || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0)
                 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 if matches!(csr, csr::FFLAGS | csr::FRM | csr::FCSR) && !self.require_fp() {
@@ -338,7 +325,7 @@ impl RiscvCpu {
                     && self.priv_mode == csr::PRV_S
                     && self.csr.mstatus & csr::MSTATUS_TVM != 0
                 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 let writes = match funct3 {
@@ -349,14 +336,15 @@ impl RiscvCpu {
                 // CSR addresses with bits [11:10] == 11 are read-only; a
                 // writing instruction targeting one is illegal.
                 if writes && (csr >> 10) & 0x3 == 0x3 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
-                let old = match self.csr.read(csr, self.time()) {
+                let now = mem.time(self);
+                let old = match self.csr.read(csr, now) {
                     Some(v) => v,
                     None => {
                         // Unsupported CSR: illegal instruction.
-                        self.illegal_insn();
+                        let _ = self.illegal_insn();
                         return;
                     }
                 };
@@ -407,7 +395,7 @@ impl RiscvCpu {
                 }
                 match csr {
                     csr::SATP => {
-                        self.satp_writes += 1;
+                        mem.note_satp_write();
                         self.tlb.flush();
                         self.flush_fast_tlb();
                     }
@@ -427,9 +415,7 @@ impl RiscvCpu {
                     csr::PMPCFG0 | csr::PMPCFG2 | csr::MSECCFG | 0x3B0..=0x3BF => {
                         self.tlb.flush();
                         self.flush_fast_tlb();
-                        if let Some(jit) = self.jit.as_mut() {
-                            jit.invalidate_all();
-                        }
+                        mem.invalidate_code();
                     }
                     _ => {}
                 }
@@ -445,12 +431,12 @@ impl RiscvCpu {
                         csr::MSTATUS | csr::SSTATUS | csr::MIE | csr::SIE | csr::MIP | csr::SIP
                     )
                 {
-                    self.check_interrupt();
+                    mem.check_interrupt(self);
                 }
             }
             Instruction::Mret => {
                 if self.priv_mode != csr::PRV_M {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 let (pc, mode) = self.csr.mret();
@@ -462,7 +448,7 @@ impl RiscvCpu {
                 if self.priv_mode < csr::PRV_S
                     || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TSR != 0)
                 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 let (pc, mode) = self.csr.sret();
@@ -472,7 +458,7 @@ impl RiscvCpu {
             }
             Instruction::Wfi => {
                 if self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TW != 0 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 self.wfi = true;
@@ -483,7 +469,7 @@ impl RiscvCpu {
                 if self.priv_mode < csr::PRV_S
                     || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TVM != 0)
                 {
-                    self.illegal_insn();
+                    let _ = self.illegal_insn();
                     return;
                 }
                 self.tlb.flush();
@@ -506,14 +492,15 @@ impl RiscvCpu {
                     mmu::AccessType::Store
                 };
                 let size = if funct3 == 2 { 4 } else { 8 };
-                let pa = match self.translate(va, access, size) {
+                let pa = match mem.translate(self, va, access, size) {
                     Ok(pa) => pa,
                     Err(fault) => {
-                        self.take_trap(fault.cause, fault.tval);
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return;
                     }
                 };
-                self.exec_amo(funct5, funct3, rd, rs2, pa);
+                let src = self.regs[rs2 as usize];
+                mem.amo(self, funct5, funct3, rd, src, pa);
                 self.pc += self.insn_size;
             }
             Instruction::Ecall => {
@@ -523,29 +510,28 @@ impl RiscvCpu {
                     3 => 11,
                     _ => 8,
                 };
-                self.take_trap(cause, 0);
+                let _ = self.take_trap(cause, 0);
             }
             Instruction::Ebreak => {
-                self.take_trap(3, self.pc);
+                let pc = self.pc;
+                let _ = self.take_trap(3, pc);
             }
             Instruction::Fence => {
-                if self.mttcg.is_some() {
-                    std::sync::atomic::fence(Ordering::SeqCst);
-                }
+                mem.fence();
                 self.pc += self.insn_size;
             }
             Instruction::FenceI => {
                 // A cold interpreted FENCE.I must flush this hart's JIT cache
                 // too (the compiled exit does); MTTCG additionally bumps the
                 // shared epoch so remote harts drop stale blocks.
-                self.fence_i();
+                mem.fence_i();
                 self.pc += self.insn_size;
             }
             Instruction::Vector { raw } => {
-                self.execute_vector(raw);
+                self.execute_vector(mem, raw);
             }
             Instruction::Unknown(_) => {
-                self.illegal_insn();
+                let _ = self.illegal_insn();
             }
         }
     }
@@ -628,154 +614,25 @@ impl RiscvCpu {
             _ => 0,
         }
     }
-    pub(crate) fn exec_amo(&mut self, funct5: u8, funct3: u8, rd: u8, rs2: u8, pa: u64) {
-        let src2 = self.regs[rs2 as usize];
-        let is_word = funct3 == 2;
-
-        if let Some(monitor) = self.mttcg.as_ref().map(|ctx| Arc::clone(&ctx.monitor)) {
-            let size = if is_word {
-                MemAccessSize::U32
-            } else {
-                MemAccessSize::U64
-            };
-            let hart = self.csr.mhartid;
-            match funct5 {
-                0x02 => {
-                    // LR: load and register a reservation.
-                    let raw = self.phys_atomic_load(pa, size);
-                    let val = if is_word {
-                        raw as i32 as i64 as u64
-                    } else {
-                        raw
-                    };
-                    monitor.lock().reserve(hart, pa, size as u8, raw);
-                    self.set_rd(rd, val);
-                }
-                0x03 => {
-                    // SC: succeed only if the reservation is still valid and
-                    // the compare-exchange matches the value loaded by LR.
-                    let mut state = monitor.lock();
-                    let success = match state.check_reservation(hart, pa, size as u8) {
-                        Some(expected) => {
-                            let old = self.phys_atomic_cas(pa, size, expected, src2);
-                            if old == expected {
-                                state.sc_done();
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        None => false,
-                    };
-                    state.clear(hart);
-                    drop(state);
-                    self.set_rd(rd, if success { 0 } else { 1 });
-                }
-                _ => {
-                    let op = amo_op(funct5);
-                    let mut state = monitor.lock();
-                    let raw_old = self.phys_atomic_rmw(pa, size, op, src2);
-                    state.amo_done();
-                    drop(state);
-                    let old = if is_word {
-                        raw_old as i32 as i64 as u64
-                    } else {
-                        raw_old
-                    };
-                    self.set_rd(rd, old);
-                }
-            }
-            self.reservation = None;
-            return;
-        }
-
-        match funct5 {
-            0x02 => {
-                // LR
-                let val = if is_word {
-                    self.phys_read(pa, 4) as i32 as i64 as u64
-                } else {
-                    self.phys_read(pa, 8)
-                };
-                self.set_rd(rd, val);
-                self.reservation = Some(pa);
-            }
-            0x03 => {
-                // SC
-                if self.reservation == Some(pa) {
-                    if is_word {
-                        self.phys_write(pa, 4, src2);
-                    } else {
-                        self.phys_write(pa, 8, src2);
-                    }
-                    self.set_rd(rd, 0);
-                } else {
-                    self.set_rd(rd, 1);
-                }
-                self.reservation = None;
-            }
-            _ => {
-                let (old, new_val) = if is_word {
-                    let old = self.phys_read(pa, 4) as i32 as i64 as u64;
-                    let s2 = src2 as i32;
-                    let o = old as i32;
-                    let nv = match funct5 {
-                        0x01 => src2 as u32,
-                        0x00 => o.wrapping_add(s2) as u32,
-                        0x04 => (old as u32) ^ (src2 as u32),
-                        0x0C => (old as u32) & (src2 as u32),
-                        0x08 => (old as u32) | (src2 as u32),
-                        0x10 => o.min(s2) as u32,
-                        0x14 => o.max(s2) as u32,
-                        0x18 => (old as u32).min(src2 as u32),
-                        0x1C => (old as u32).max(src2 as u32),
-                        _ => old as u32,
-                    };
-                    (old, nv as i32 as i64 as u64)
-                } else {
-                    let old = self.phys_read(pa, 8);
-                    let nv = match funct5 {
-                        0x01 => src2,
-                        0x00 => (old as i64).wrapping_add(src2 as i64) as u64,
-                        0x04 => old ^ src2,
-                        0x0C => old & src2,
-                        0x08 => old | src2,
-                        0x10 => (old as i64).min(src2 as i64) as u64,
-                        0x14 => (old as i64).max(src2 as i64) as u64,
-                        0x18 => old.min(src2),
-                        0x1C => old.max(src2),
-                        _ => old,
-                    };
-                    (old, nv)
-                };
-                if is_word {
-                    self.phys_write(pa, 4, new_val);
-                } else {
-                    self.phys_write(pa, 8, new_val);
-                }
-                self.set_rd(rd, old);
-            }
-        }
-    }
-    pub(crate) fn execute_cbo(&mut self, op: u8, rs1: u8) {
+    pub(crate) fn execute_cbo(&mut self, mem: &mut dyn MemoryOps, op: u8, rs1: u8) {
         match op {
             0..=2 => {}
             4 => {
                 let base = self.regs[rs1 as usize] & !0x3F;
                 for offset in (0..64).step_by(8) {
                     let va = base + offset;
-                    let pa = match self.translate(va, mmu::AccessType::Store, 8) {
+                    let pa = match mem.translate(self, va, mmu::AccessType::Store, 8) {
                         Ok(pa) => pa,
                         Err(fault) => {
-                            self.take_trap(fault.cause, fault.tval);
+                            let _ = self.take_trap(fault.cause, fault.tval);
                             return;
                         }
                     };
-                    self.phys_write(pa, 8, 0);
+                    mem.phys_write(self, pa, 8, 0);
                 }
             }
             _ => {
-                self.illegal_insn();
+                let _ = self.illegal_insn();
                 return;
             }
         }

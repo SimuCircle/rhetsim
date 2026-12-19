@@ -199,24 +199,7 @@ const STATE_FCSR: i32 = 312;
 const STATE_FP_DIRTY: i32 = 320;
 const STATE_FS: i32 = 328;
 
-pub const FAST_TLB_SIZE: usize = 1024;
-pub const FAST_TLB_MASK: i64 = (FAST_TLB_SIZE - 1) as i64;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FastTlbEntry {
-    pub tag: u64,
-    pub addend: u64,
-}
-
-impl FastTlbEntry {
-    pub const fn invalid() -> Self {
-        Self {
-            tag: u64::MAX,
-            addend: 0,
-        }
-    }
-}
+pub use crate::isa::mmu::{FastTlbEntry, FAST_TLB_MASK, FAST_TLB_SIZE};
 
 #[repr(C)]
 pub struct HelperContext {

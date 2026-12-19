@@ -1,6 +1,7 @@
 //! RISC-V interrupt input lines and service wiring.
 
-use crate::csr;
+use crate::isa::arch::ArchState;
+use crate::isa::csr;
 use crate::machine::state::RiscvCpu;
 use rhetsim_kit::rhetsim_core::irq::{IrqLineId, IrqLineSource, IrqProvider, TimerSource};
 use rhetsim_kit::sync::MutexExt;
@@ -29,73 +30,91 @@ pub enum RiscvIrqLine {
 
 pub(crate) const IRQ_LINE_COUNT: usize = 6;
 
+/// Update the platform interrupt lines into `mip` for the given virtual time.
+pub(crate) fn sync_irq_lines_state(
+    state: &mut ArchState,
+    irq_lines: &[Option<Arc<dyn IrqLineSource>>],
+    stip_line_owned: &mut bool,
+    ssip_line_owned: &mut bool,
+    time: u64,
+) {
+    let msoft = irq_lines[RiscvIrqLine::MSoft as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+    let mtimer = irq_lines[RiscvIrqLine::MTimer as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+    let mext = irq_lines[RiscvIrqLine::MExt as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+    let sext = irq_lines[RiscvIrqLine::SExt as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+    let ssoft = irq_lines[RiscvIrqLine::SSoft as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+    let stimer = irq_lines[RiscvIrqLine::STimer as usize]
+        .as_ref()
+        .map(|l| l.is_asserted());
+
+    apply_mip_bit(&mut state.csr.mip, csr::MIP_MSIP, msoft);
+    apply_mip_bit(&mut state.csr.mip, csr::MIP_MTIP, mtimer);
+    apply_mip_bit(&mut state.csr.mip, csr::MIP_MEIP, mext);
+    apply_mip_bit(&mut state.csr.mip, csr::MIP_SEIP, sext);
+
+    // Supervisor lines from the K230 CLINT extension (`sip`/`stimecmp`
+    // windows). Unlike the M-mode bits above, these share mip bits with
+    // M-mode software latches (OpenSBI injects STIP for SBI timers), so
+    // only clear a bit that this line itself raised.
+    if let Some(asserted) = ssoft {
+        if asserted {
+            state.csr.mip |= csr::MIP_SSIP;
+            *ssip_line_owned = true;
+        } else if *ssip_line_owned {
+            state.csr.mip &= !csr::MIP_SSIP;
+            *ssip_line_owned = false;
+        }
+    }
+
+    // Sstc: stimecmp is compared against the time CSR (we model time
+    // as insn_count). OpenSBI uses this path when it detects SSTC,
+    // instead of programming the CLINT and injecting STIP in software.
+    if state.csr.sstc_active {
+        let stip = time >= state.csr.stimecmp;
+        apply_mip_bit(&mut state.csr.mip, csr::MIP_STIP, Some(stip));
+    } else if let Some(asserted) = stimer {
+        if asserted {
+            state.csr.mip |= csr::MIP_STIP;
+            *stip_line_owned = true;
+        } else if *stip_line_owned {
+            state.csr.mip &= !csr::MIP_STIP;
+            *stip_line_owned = false;
+        }
+    }
+}
+
+fn apply_mip_bit(mip: &mut u64, bit: u64, state: Option<bool>) {
+    match state {
+        Some(true) => *mip |= bit,
+        Some(false) => *mip &= !bit,
+        None => {}
+    }
+}
+
 impl RiscvCpu {
     pub fn set_irq_line(&mut self, line: RiscvIrqLine, src: Arc<dyn IrqLineSource>) {
         self.irq_lines[line as usize] = Some(src);
     }
 
     pub(crate) fn sync_irq_lines(&mut self) {
-        let msoft = self.irq_lines[RiscvIrqLine::MSoft as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-        let mtimer = self.irq_lines[RiscvIrqLine::MTimer as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-        let mext = self.irq_lines[RiscvIrqLine::MExt as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-        let sext = self.irq_lines[RiscvIrqLine::SExt as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-        let ssoft = self.irq_lines[RiscvIrqLine::SSoft as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-        let stimer = self.irq_lines[RiscvIrqLine::STimer as usize]
-            .as_ref()
-            .map(|l| l.is_asserted());
-
-        Self::apply_mip_bit(&mut self.csr.mip, csr::MIP_MSIP, msoft);
-        Self::apply_mip_bit(&mut self.csr.mip, csr::MIP_MTIP, mtimer);
-        Self::apply_mip_bit(&mut self.csr.mip, csr::MIP_MEIP, mext);
-        Self::apply_mip_bit(&mut self.csr.mip, csr::MIP_SEIP, sext);
-
-        // Supervisor lines from the K230 CLINT extension (`sip`/`stimecmp`
-        // windows). Unlike the M-mode bits above, these share mip bits with
-        // M-mode software latches (OpenSBI injects STIP for SBI timers), so
-        // only clear a bit that this line itself raised.
-        if let Some(asserted) = ssoft {
-            if asserted {
-                self.csr.mip |= csr::MIP_SSIP;
-                self.ssip_line_owned = true;
-            } else if self.ssip_line_owned {
-                self.csr.mip &= !csr::MIP_SSIP;
-                self.ssip_line_owned = false;
-            }
-        }
-
-        // Sstc: stimecmp is compared against the time CSR (we model time
-        // as insn_count). OpenSBI uses this path when it detects SSTC,
-        // instead of programming the CLINT and injecting STIP in software.
-        if self.csr.sstc_active {
-            let stip = self.time() >= self.csr.stimecmp;
-            Self::apply_mip_bit(&mut self.csr.mip, csr::MIP_STIP, Some(stip));
-        } else if let Some(asserted) = stimer {
-            if asserted {
-                self.csr.mip |= csr::MIP_STIP;
-                self.stip_line_owned = true;
-            } else if self.stip_line_owned {
-                self.csr.mip &= !csr::MIP_STIP;
-                self.stip_line_owned = false;
-            }
-        }
-    }
-
-    fn apply_mip_bit(mip: &mut u64, bit: u64, state: Option<bool>) {
-        match state {
-            Some(true) => *mip |= bit,
-            Some(false) => *mip &= !bit,
-            None => {}
-        }
+        let time = self.time();
+        sync_irq_lines_state(
+            &mut self.arch,
+            &self.irq_lines,
+            &mut self.stip_line_owned,
+            &mut self.ssip_line_owned,
+            time,
+        );
     }
 
     /// Wire the per-hart interrupt lines and the shared time source from the

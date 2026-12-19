@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// Bytes per vector register.
     pub(crate) const VREG_BYTES: u64 = csr::VLEN_BITS / 8;
 

@@ -2,7 +2,7 @@
 
 use super::*;
 
-impl RiscvCpu {
+impl ArchState {
     /// True when the vector floating-point encoding is implemented.
     ///
     /// Checked before any lane work, so a reserved selector or a missing

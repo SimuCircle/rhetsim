@@ -754,6 +754,10 @@ name = "unit-rhetsim-runtime-mttcg-tests"
 path = "unit/rhetsim-runtime/mttcg/tests.rs"
 
 [[test]]
+name = "unit-rhetsim-cpu-riscv-isa-tests"
+path = "unit/rhetsim-cpu-riscv/isa/tests.rs"
+
+[[test]]
 name = "unit-rhetsim-cpu-riscv-cpu-tests"
 path = "unit/rhetsim-cpu-riscv/cpu/tests.rs"
 

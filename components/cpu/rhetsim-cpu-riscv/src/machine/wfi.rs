@@ -1,19 +1,14 @@
 //! WFI, virtual time and interrupt wake-up state for the RISC-V hart.
 
-use crate::machine::state::RiscvCpu;
+use crate::isa::arch::ArchState;
+use crate::machine::state::{MttcgContext, RiscvCpu};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 impl RiscvCpu {
     /// Virtual time observed by the `time` CSR and the Sstc comparator.
     pub fn time(&self) -> u64 {
-        if let Some(ctx) = &self.mttcg {
-            return ctx.clock.load(Ordering::Acquire);
-        }
-        if let Some(source) = &self.time_source {
-            return source();
-        }
-        self.insn_count.saturating_add(self.idle_time)
+        time_value(&self.arch, &self.mttcg, &self.time_source)
     }
 
     /// Use a shared clock (the CLINT mtime) for `time` and Sstc deadlines.
@@ -57,4 +52,19 @@ impl RiscvCpu {
     pub fn resume_from_wfi(&mut self) {
         self.wfi = false;
     }
+}
+
+/// Compute virtual time from architectural counters and the machine clock.
+pub(crate) fn time_value(
+    state: &ArchState,
+    mttcg: &Option<MttcgContext>,
+    time_source: &Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+) -> u64 {
+    if let Some(ctx) = mttcg {
+        return ctx.clock.load(Ordering::Acquire);
+    }
+    if let Some(source) = time_source {
+        return source();
+    }
+    state.insn_count.saturating_add(state.idle_time)
 }

@@ -1,6 +1,5 @@
 //! Unit, machine-control and execution-backend contracts for the RISC-V CPU.
 
-use crate::csr;
 use crate::engine::mttcg::RiscvMttcgHart;
 use crate::machine::state::{MemBackend, RiscvCpu};
 use rhetsim_kit::backend::execution::ExecutionBackend;
@@ -38,7 +37,7 @@ impl MachineCoreControl for RiscvCpu {
     }
 
     fn entry_pc(&self) -> Option<u64> {
-        Some(RiscvCpu::pc(self))
+        Some(self.pc())
     }
 }
 
@@ -67,26 +66,11 @@ impl Unit for RiscvCpu {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        self.regs = [0; 32];
-        self.pc = self.mem_base;
-        self.halted = false;
-        self.insn_count = 0;
-        self.wfi = false;
-        self.wfi_pulse = false;
-        self.idle_time = 0;
-        self.csr.reset();
-        self.reservation = None;
-        self.priv_mode = csr::PRV_M;
-        self.insn_size = 4;
-        self.vregs = [[0; 2]; 32];
-        self.cur_raw = 0;
+        self.arch.reset(self.mem_base);
         if let MemBackend::Flat { uart_output, .. } = &mut self.backend {
             uart_output.clear();
         }
-        self.tlb.flush();
-        self.flush_fast_tlb();
         self.jit_fault = None;
-        self.suppress_instret = false;
         self.slow_loads = 0;
         self.slow_stores = 0;
         self.sfence_count = 0;
