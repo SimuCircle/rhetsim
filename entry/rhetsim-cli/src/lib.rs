@@ -785,10 +785,7 @@ impl SharedTimingModel for UnitTimingModel {
     }
 
     fn timing_kind(&self) -> TimingKind {
-        let mut guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return TimingKind::Loose,
-        };
+        let mut guard = self.unit.lock_or_recover();
         guard
             .timing_model()
             .map(|model| model.timing_kind())
@@ -796,10 +793,7 @@ impl SharedTimingModel for UnitTimingModel {
     }
 
     fn take_events(&self) -> u32 {
-        let mut guard = match self.unit.lock() {
-            Ok(guard) => guard,
-            Err(_) => return 0,
-        };
+        let mut guard = self.unit.lock_or_recover();
         guard
             .timing_model()
             .map(|model| model.take_events())

@@ -530,14 +530,13 @@ impl RiscvSocDevice {
             state.device_id
         };
         if let Some(timeline) = &self.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
-                timeline.record_observed(
-                    self.host_bridge.sim_now_ns(),
-                    ClockDomain::KvmHost,
-                    "soc.flr",
-                    format!("device={device}"),
-                );
-            }
+            let mut timeline = timeline.lock_or_recover();
+            timeline.record_observed(
+                self.host_bridge.sim_now_ns(),
+                ClockDomain::KvmHost,
+                "soc.flr",
+                format!("device={device}"),
+            );
         }
         Ok(())
     }
@@ -550,14 +549,13 @@ impl RiscvSocDevice {
         };
         if let Some(device) = device {
             if let Some(timeline) = &self.timeline {
-                if let Ok(mut timeline) = timeline.lock() {
-                    timeline.record_observed(
-                        self.host_bridge.sim_now_ns(),
-                        ClockDomain::KvmHost,
-                        "soc.vf_flr",
-                        format!("vf={vf} device={device:#x}"),
-                    );
-                }
+                let mut timeline = timeline.lock_or_recover();
+                timeline.record_observed(
+                    self.host_bridge.sim_now_ns(),
+                    ClockDomain::KvmHost,
+                    "soc.vf_flr",
+                    format!("vf={vf} device={device:#x}"),
+                );
             }
         }
         Ok(())
@@ -714,9 +712,8 @@ impl RiscvSocDevice {
 
     /// Mark function 0 as part of a multifunction PCIe device.
     pub fn set_multifunction(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.config.set_multifunction();
-        }
+        let mut state = self.state.lock_or_recover();
+        state.config.set_multifunction();
     }
 
     fn raise_plic(&self, source: u32) {
@@ -726,10 +723,7 @@ impl RiscvSocDevice {
     }
 
     fn control_read(&self, offset: u64, data: &mut [u8]) {
-        let Ok(state) = self.state.lock() else {
-            data.fill(0);
-            return;
-        };
+        let state = self.state.lock_or_recover();
         let mut done_raw = [0u8; 8];
         let done = self
             .inner_mem
@@ -801,7 +795,8 @@ impl RiscvSocDevice {
         let mut start_dma = false;
         let mut raise_legacy = false;
         let mut flush = false;
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             if offset == HOST_DOORBELL_OFFSET && data.len() >= 4 {
                 state.host_doorbell = u32::from_le_bytes(data[..4].try_into().unwrap());
                 raise_legacy = true;
@@ -902,17 +897,15 @@ impl PciFunction for RiscvSocDevice {
     }
 
     fn config_read(&mut self, offset: usize, size: usize) -> u32 {
-        self.state
-            .lock()
-            .map_or(0xffff_ffff, |state| state.config.read(offset, size))
+        self.state.lock_or_recover().config.read(offset, size)
     }
 
     fn config_write(&mut self, offset: usize, size: usize, value: u32) {
         let mut flush = false;
-        let mut flr = false;
-        if let Ok(mut state) = self.state.lock() {
+        let flr = {
+            let mut state = self.state.lock_or_recover();
             state.config.write(offset, size, value);
-            flr = state.config.take_flr();
+            let flr = state.config.take_flr();
             let enabled = {
                 let data = state.config.data_mut();
                 data[0x42] = MSIX_TABLE_SIZE_FIELD as u8;
@@ -924,7 +917,8 @@ impl PciFunction for RiscvSocDevice {
             } else if offset < 0x44 && offset + size > 0x42 {
                 flush = true;
             }
-        }
+            flr
+        };
         if flush {
             msix::flush_pending(&self.state);
         }
@@ -956,7 +950,8 @@ impl PciFunction for RiscvSocDevice {
 
     fn sriov_vf_config_write(&mut self, index: usize, offset: usize, size: usize, value: u32) {
         let mut flr = false;
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock_or_recover();
             if let Some(Some(virtio)) = state.vf_virtio.get_mut(index) {
                 virtio.config_write(offset, size, value);
                 if offset <= 0xa9 && offset + size > 0xa8 {
@@ -1002,10 +997,9 @@ impl PciFunction for RiscvSocDevice {
     }
 
     fn poll_rx(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
-            for virtio in state.vf_virtio.iter_mut().flatten() {
-                virtio.poll_rx();
-            }
+        let mut state = self.state.lock_or_recover();
+        for virtio in state.vf_virtio.iter_mut().flatten() {
+            virtio.poll_rx();
         }
     }
 
