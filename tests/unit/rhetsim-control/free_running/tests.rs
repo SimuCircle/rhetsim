@@ -474,3 +474,53 @@ fn discover_shutdown_sinks_requires_role_and_respects_preferred_order() {
     );
     assert!(raw.request.lock().expect("lock").is_some());
 }
+
+struct MockSharedTimer {
+    clock: Arc<AtomicU64>,
+}
+
+impl rhetsim_core::irq::TimerSource for MockSharedTimer {
+    fn time_ticks(&self) -> u64 {
+        self.clock.load(Ordering::Acquire)
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clock.fetch_add(steps, Ordering::AcqRel);
+    }
+
+    fn shared_clock(&self) -> Option<Arc<AtomicU64>> {
+        Some(Arc::clone(&self.clock))
+    }
+}
+
+#[test]
+fn shared_group_clock_does_not_double_divide_and_keeps_frac_remainder() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let timer = Arc::new(MockSharedTimer {
+        clock: Arc::clone(&clock),
+    });
+    let group = FreeRunningPlatformGroup::new(Vec::new(), vec![timer], None);
+    let first = group.platform(2, None, true);
+    let second = group.platform(2, None, true);
+
+    // Aggregate: each scope contributes its retired steps once, with no
+    // extra total-group-hart divisor.
+    first.tick(2);
+    second.tick(2);
+    assert_eq!(clock.load(Ordering::Acquire), 4);
+
+    // Div: each scope divides by its own active hart count and retains the
+    // fractional remainder across short slices.
+    first.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 4);
+    first.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 5);
+    second.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 5);
+    second.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 6);
+    first.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 6);
+    first.tick_div(1, 2);
+    assert_eq!(clock.load(Ordering::Acquire), 7);
+}

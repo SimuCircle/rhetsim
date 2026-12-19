@@ -606,7 +606,13 @@ base = 268435456
             .filter(|event| event["observed"] == json!(false))
             .count())
     );
-    assert_eq!(evidence["timeline"]["observed"], json!(0));
+    assert_eq!(
+        evidence["timeline"]["observed"],
+        json!(timeline_events
+            .iter()
+            .filter(|event| event["observed"] == json!(true))
+            .count())
+    );
     assert_eq!(evidence["timeline"]["digest"], header["canonical_digest"]);
     assert_eq!(evidence["metrics"]["units"], 1);
     assert_eq!(evidence["metrics"]["digest"], metrics_value["digest"]);
@@ -629,10 +635,19 @@ base = 268435456
             .find(|artifact| artifact["path"] == path)
             .unwrap_or_else(|| panic!("missing artifact {path}"));
         let bytes = std::fs::read(&file).expect("read artifact");
-        assert_eq!(artifact["bytes"], json!(bytes.len() as u64));
+        let raw_record = evidence
+            .get("observed")
+            .and_then(|observed| observed.get("artifacts"))
+            .and_then(Value::as_array)
+            .and_then(|artifacts| artifacts.iter().find(|raw| raw["path"] == json!(path)));
+        let (expected_bytes, expected_sha) = match raw_record {
+            Some(raw) => (&raw["bytes"], &raw["sha256"]),
+            None => (&artifact["bytes"], &artifact["sha256"]),
+        };
+        assert_eq!(expected_bytes, &json!(bytes.len() as u64));
         assert_eq!(
-            artifact["sha256"],
-            json!(rhetsim_core::digest::sha256_prefixed(&bytes))
+            expected_sha,
+            &json!(rhetsim_core::digest::sha256_prefixed(&bytes))
         );
     }
     let report = std::fs::read_to_string(run_dir.join("report.md")).expect("read report.md");

@@ -119,7 +119,9 @@ pub const MTTCG_KIND: &str = "rhetsim-cpu-mttcg-mock";
 struct MockMttcgHart {
     halted: bool,
     waiting: bool,
+    pending: bool,
     deadline: u64,
+    platform: Arc<dyn MttcgPlatform>,
 }
 
 impl MttcgHart for MockMttcgHart {
@@ -136,12 +138,19 @@ impl MttcgHart for MockMttcgHart {
         self.waiting
     }
 
-    fn sync_interrupts(&mut self) {}
+    fn sync_interrupts(&mut self) {
+        self.pending = self.waiting && self.platform.mtime() >= self.deadline;
+    }
 
     fn wake_from_wfi(&mut self) -> bool {
-        self.waiting = false;
-        self.halted = true;
-        true
+        if self.waiting && self.pending {
+            self.waiting = false;
+            self.pending = false;
+            self.halted = true;
+            true
+        } else {
+            false
+        }
     }
 
     fn resume_from_wfi(&mut self) {
@@ -170,6 +179,7 @@ impl MttcgHart for MockMttcgHart {
     fn reset_state(&mut self) -> Result<(), String> {
         self.halted = false;
         self.waiting = true;
+        self.pending = false;
         Ok(())
     }
 
@@ -202,12 +212,14 @@ impl Unit for MockMttcgCpu {
     fn into_mttcg_hart(
         self: Box<Self>,
         _hart: usize,
-        _platform: Arc<dyn MttcgPlatform>,
+        platform: Arc<dyn MttcgPlatform>,
     ) -> Option<Box<dyn MttcgHart>> {
         Some(Box::new(MockMttcgHart {
             halted: false,
             waiting: true,
+            pending: false,
             deadline: 5,
+            platform,
         }))
     }
 }

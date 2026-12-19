@@ -113,13 +113,12 @@ impl FreeRunningPlatformGroup {
         Self { inner }
     }
 
-    /// Create a per-scope platform view. `tick_divisor` scales provider
-    /// ticks so aggregate/div clock semantics stay consistent across scopes
-    /// sharing one timer.
+    /// Create a per-scope platform view. Each scope owns its clock
+    /// fractional remainder and hook slot while sharing the underlying
+    /// providers and timers with the group.
     pub fn platform(
         &self,
         num_harts: usize,
-        tick_divisor: u64,
         console: Option<Arc<dyn ConsoleIo>>,
         allow_idle_advance: bool,
     ) -> Arc<dyn MttcgPlatform> {
@@ -130,22 +129,24 @@ impl FreeRunningPlatformGroup {
         };
         Arc::new(DomainMttcgPlatform {
             num_harts,
-            tick_divisor: tick_divisor.max(1),
             console,
             group: Arc::clone(&self.inner),
             slot,
             allow_idle_advance,
+            div_remainder: Mutex::new(0),
         })
     }
 }
 
 struct DomainMttcgPlatform {
     num_harts: usize,
-    tick_divisor: u64,
     console: Option<Arc<dyn ConsoleIo>>,
     group: Arc<PlatformGroupInner>,
     slot: usize,
     allow_idle_advance: bool,
+    /// Fractional instruction count retained between `Div` clock updates so
+    /// short slices do not lose ticks to integer truncation.
+    div_remainder: Mutex<u64>,
 }
 
 /// Build the shared MTTCG platform view from foundation contracts.
@@ -160,7 +161,26 @@ pub fn free_running_platform(
     console: Option<Arc<dyn ConsoleIo>>,
 ) -> Arc<dyn MttcgPlatform> {
     let group = FreeRunningPlatformGroup::new(providers, timers, console.clone());
-    group.platform(num_harts, 1, console, true)
+    group.platform(num_harts, console, true)
+}
+
+impl DomainMttcgPlatform {
+    fn advance_timer(&self, delta: u64) {
+        if delta == 0 {
+            return;
+        }
+        if self.group.timers.is_empty() {
+            // Without a timer source the fallback shared clock is the only
+            // work-driven time axis (used by device/QoS deadlines).
+            self.group
+                .fallback_clock
+                .fetch_add(delta, Ordering::Release);
+            return;
+        }
+        for timer in &self.group.timers {
+            timer.tick(delta);
+        }
+    }
 }
 
 impl MttcgPlatform for DomainMttcgPlatform {
@@ -186,20 +206,20 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn tick(&self, steps: u64) {
-        let delta = steps / self.tick_divisor;
-        if delta == 0 {
-            return;
-        }
-        if self.group.timers.is_empty() {
-            // Without a timer source the fallback shared clock is the only
-            // work-driven time axis (used by device/QoS deadlines).
-            self.group
-                .fallback_clock
-                .fetch_add(delta, Ordering::Release);
-            return;
-        }
-        for timer in &self.group.timers {
-            timer.tick(delta);
+        self.advance_timer(steps);
+    }
+
+    fn tick_div(&self, steps: u64, active_harts: u64) {
+        let active = active_harts.max(1);
+        let delta = {
+            let mut remainder = self.div_remainder.lock_or_recover();
+            let total = remainder.saturating_add(steps);
+            let delta = total / active;
+            *remainder = total % active;
+            delta
+        };
+        if delta > 0 {
+            self.advance_timer(delta);
         }
     }
 

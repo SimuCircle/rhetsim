@@ -70,6 +70,13 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     fn mtime(&self) -> u64;
     /// Advance the shared timer by `steps`.
     fn tick(&self, steps: u64);
+    /// Advance the shared timer for `Div` mode, dividing `steps` by the
+    /// number of currently running harts. Platforms that can retain a
+    /// fractional remainder across calls should override this so repeated
+    /// short slices do not lose ticks to integer truncation.
+    fn tick_div(&self, steps: u64, active_harts: u64) {
+        self.tick(steps / active_harts.max(1));
+    }
     /// Install (or clear) the wake hook on every device that can wake a hart.
     fn set_wake_hook(&self, hook: Option<WakeHook>);
     /// Enable/disable shared interrupt claims while harts run concurrently.

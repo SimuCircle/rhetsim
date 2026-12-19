@@ -345,3 +345,295 @@ fn deterministic_cpu_backends_support_noop_pause() {
     Backend::pause(&mut arm).expect("arm pause");
     Backend::resume(&mut arm).expect("arm resume");
 }
+
+struct SchedHart {
+    clock: Arc<AtomicU64>,
+    waiting: bool,
+    pending: bool,
+    deadline: u64,
+    remaining: u64,
+    executed: u64,
+    halted: bool,
+}
+
+impl SchedHart {
+    fn new(clock: Arc<AtomicU64>, remaining: u64, waiting: bool, deadline: u64) -> Self {
+        Self {
+            clock,
+            waiting,
+            pending: false,
+            deadline,
+            remaining,
+            executed: 0,
+            halted: remaining == 0,
+        }
+    }
+}
+
+impl rhetsim_core::backend::mttcg::MttcgHart for SchedHart {
+    fn exec(&mut self, slice: u64) -> Result<u64, String> {
+        if self.halted {
+            return Ok(0);
+        }
+        let steps = slice.min(self.remaining);
+        self.remaining -= steps;
+        self.executed += steps;
+        if self.remaining == 0 {
+            self.halted = true;
+            self.waiting = false;
+        }
+        Ok(steps)
+    }
+
+    fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    fn is_waiting_for_interrupt(&self) -> bool {
+        self.waiting
+    }
+
+    fn sync_interrupts(&mut self) {
+        if self.waiting && self.clock.load(Ordering::Acquire) >= self.deadline {
+            self.pending = true;
+        }
+    }
+
+    fn wake_from_wfi(&mut self) -> bool {
+        if self.waiting && self.pending {
+            self.waiting = false;
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn resume_from_wfi(&mut self) {
+        self.waiting = false;
+    }
+
+    fn insn_count(&self) -> u64 {
+        self.executed
+    }
+
+    fn pc(&self) -> u64 {
+        0
+    }
+
+    fn wake_deadline(&self, _horizon: u64) -> u64 {
+        if self.waiting {
+            self.deadline
+        } else {
+            u64::MAX
+        }
+    }
+
+    fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+struct SchedPlatform {
+    clock: Arc<AtomicU64>,
+    idle_advance: bool,
+}
+
+impl rhetsim_core::backend::mttcg::MttcgPlatform for SchedPlatform {
+    fn num_harts(&self) -> usize {
+        1
+    }
+
+    fn shared_clock(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.clock)
+    }
+
+    fn mtime(&self) -> u64 {
+        self.clock.load(Ordering::Acquire)
+    }
+
+    fn tick(&self, _steps: u64) {}
+
+    fn set_wake_hook(&self, _hook: Option<rhetsim_core::wake::WakeHook>) {}
+
+    fn set_smp_claim(&self, _enabled: bool) {}
+
+    fn take_uart_output(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn idle_advance_allowed(&self) -> bool {
+        self.idle_advance
+    }
+}
+
+fn scheduler_tuning() -> rhetsim_runtime::mttcg::MttcgTuning {
+    rhetsim_runtime::mttcg::MttcgTuning {
+        timebase_hz: 10_000_000,
+        idle_slice_ticks: 100_000,
+        idle_batch_jump: 10_000_000,
+        idle_horizon_ticks: 36_000_000_000,
+        idle_batch_rounds: 10_000,
+        init_marker: Vec::new(),
+        early_stop_on_init: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scheduler_free_running_scope(
+    platform: Arc<SchedPlatform>,
+    hart: SchedHart,
+    max_steps: u64,
+    slice: u64,
+    timeline: Option<rhetsim_core::time::TimelineHandle>,
+) -> rhetsim_runtime::FreeRunningScope {
+    rhetsim_runtime::FreeRunningScope {
+        harts: vec![Box::new(hart)],
+        platform,
+        config: rhetsim_runtime::mttcg::MttcgConfig {
+            enabled: true,
+            mode: Some(rhetsim_runtime::mttcg::MttcgMode::Safe),
+            clock: rhetsim_runtime::mttcg::MttcgClock::Aggregate,
+            slice,
+        },
+        mode: rhetsim_runtime::mttcg::MttcgMode::Safe,
+        tuning: scheduler_tuning(),
+        stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        max_steps,
+        fence_epoch: Arc::new(AtomicU64::new(0)),
+        interactive: false,
+        console_out: None,
+        all_output: Vec::new(),
+        poll_io: None,
+        device_poll: None,
+        device_next_event: None,
+        timeline,
+        last_stats: None,
+    }
+}
+
+#[test]
+fn free_running_paused_slices_do_not_spend_instruction_budget() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let platform = Arc::new(SchedPlatform {
+        clock: Arc::clone(&clock),
+        idle_advance: false,
+    });
+    let hart = SchedHart::new(Arc::clone(&clock), 5, true, 100);
+    let mut scheduler = Scheduler::new(10);
+    scheduler.add_scope(0);
+    scheduler.attach_free_running(
+        0,
+        scheduler_free_running_scope(Arc::clone(&platform), hart, 5, 2, None),
+    );
+    scheduler.start_scope(0).expect("start");
+
+    for _ in 0..4 {
+        scheduler
+            .run_quantum_with_slice(10, 3)
+            .expect("paused quantum");
+        assert!(
+            !scheduler.is_free_running_completed(0),
+            "paused slices must not consume max_steps"
+        );
+        assert_eq!(
+            scheduler.free_running_scope(0).expect("scope").harts[0].insn_count(),
+            0
+        );
+    }
+
+    clock.store(100, Ordering::Release);
+    let mut guard = 0;
+    while !scheduler.is_free_running_completed(0) && guard < 10 {
+        scheduler
+            .run_quantum_with_slice(10, 3)
+            .expect("active quantum");
+        guard += 1;
+    }
+    assert!(scheduler.is_free_running_completed(0));
+    assert_eq!(
+        scheduler.free_running_scope(0).expect("scope").harts[0].insn_count(),
+        5
+    );
+}
+
+#[test]
+fn free_running_zero_max_steps_is_unlimited() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let platform = Arc::new(SchedPlatform {
+        clock: Arc::clone(&clock),
+        idle_advance: true,
+    });
+    let hart = SchedHart::new(Arc::clone(&clock), 7, false, u64::MAX);
+    let mut scheduler = Scheduler::new(10);
+    scheduler.add_scope(0);
+    scheduler.attach_free_running(0, scheduler_free_running_scope(platform, hart, 0, 2, None));
+    scheduler.start_scope(0).expect("start");
+
+    let mut guard = 0;
+    while !scheduler.is_free_running_completed(0) && guard < 10 {
+        scheduler
+            .run_quantum_with_slice(10, 3)
+            .expect("active quantum");
+        guard += 1;
+    }
+    assert!(scheduler.is_free_running_completed(0));
+    assert_eq!(
+        scheduler.free_running_scope(0).expect("scope").harts[0].insn_count(),
+        7
+    );
+}
+
+fn run_free_running_timeline(quantum_ns: u64, slice_steps: u64) -> (String, bool) {
+    use rhetsim_core::time::Timeline;
+
+    let clock = Arc::new(AtomicU64::new(0));
+    let platform = Arc::new(SchedPlatform {
+        clock: Arc::clone(&clock),
+        idle_advance: true,
+    });
+    let hart = SchedHart::new(Arc::clone(&clock), 6, false, u64::MAX);
+    let timeline = Timeline::handle(0);
+    let mut scheduler = Scheduler::new(quantum_ns);
+    scheduler.attach_timeline(Arc::clone(&timeline));
+    scheduler.add_scope(0);
+    scheduler.attach_free_running(
+        0,
+        scheduler_free_running_scope(platform, hart, 0, 4, Some(Arc::clone(&timeline))),
+    );
+    scheduler.start_scope(0).expect("start");
+    for _ in 0..2 {
+        scheduler
+            .run_quantum_with_slice(quantum_ns, slice_steps)
+            .expect("quantum");
+    }
+    assert!(scheduler.is_free_running_completed(0));
+    let log = timeline.lock().expect("timeline");
+    assert!(
+        log.is_monotonic(),
+        "timeline moved backwards: {:?}",
+        log.events()
+            .iter()
+            .map(|event| (event.kind.as_str(), event.time_ns))
+            .collect::<Vec<_>>()
+    );
+    let observed_mttcg = log
+        .observed_events()
+        .iter()
+        .any(|event| event.kind.starts_with("mttcg."));
+    (log.canonical_sha256(), observed_mttcg)
+}
+
+#[test]
+fn canonical_timeline_digest_ignores_quantum_and_slice_granularity() {
+    let (digest_a, observed_a) = run_free_running_timeline(10, 2);
+    let (digest_b, observed_b) = run_free_running_timeline(20, 4);
+    assert_eq!(
+        digest_a, digest_b,
+        "canonical digest must not depend on slice/quantum granularity"
+    );
+    assert!(observed_a, "MTTCG telemetry should be recorded as observed");
+    assert!(observed_b);
+}

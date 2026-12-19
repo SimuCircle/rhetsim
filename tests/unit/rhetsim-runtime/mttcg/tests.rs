@@ -433,3 +433,161 @@ fn run_rejects_zero_harts() {
     };
     assert!(error.contains("at least one hart"), "{error}");
 }
+
+struct StepHart {
+    executed: u64,
+    limit: u64,
+    halted: bool,
+}
+
+impl StepHart {
+    fn new(limit: u64) -> Self {
+        Self {
+            executed: 0,
+            limit,
+            halted: false,
+        }
+    }
+}
+
+impl MttcgHart for StepHart {
+    fn exec(&mut self, slice: u64) -> Result<u64, String> {
+        if self.halted {
+            return Ok(0);
+        }
+        let steps = slice.min(self.limit.saturating_sub(self.executed));
+        self.executed += steps;
+        if self.executed >= self.limit {
+            self.halted = true;
+        }
+        Ok(steps)
+    }
+
+    fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    fn is_waiting_for_interrupt(&self) -> bool {
+        false
+    }
+
+    fn sync_interrupts(&mut self) {}
+
+    fn wake_from_wfi(&mut self) -> bool {
+        false
+    }
+
+    fn resume_from_wfi(&mut self) {}
+
+    fn insn_count(&self) -> u64 {
+        self.executed
+    }
+
+    fn pc(&self) -> u64 {
+        0
+    }
+
+    fn wake_deadline(&self, _horizon: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+#[test]
+fn zero_max_steps_runs_until_hart_halts() {
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(StepHart::new(12))];
+    let mut config = config();
+    config.slice = 4;
+    let (restored, result) = run_mttcg_boot(
+        harts,
+        platform,
+        Arc::new(AtomicBool::new(false)),
+        0,
+        false,
+        &config,
+        MttcgMode::Safe,
+        &tuning(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        Arc::new(AtomicU64::new(0)),
+    );
+    let stats = result.expect("unlimited run should finish when hart halts");
+    assert_eq!(stats.steps, 12);
+    assert_eq!(restored.len(), 1);
+    assert!(restored[0].is_halted());
+}
+
+#[test]
+fn mttcg_timeline_events_stay_monotonic_across_slices() {
+    use rhetsim_core::time::{ClockDomain, Timeline};
+
+    let timeline = Timeline::handle(0);
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let mut harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(HaltHart { pc: 0x1000 })];
+    let (restored, result) = run_mttcg_boot(
+        harts,
+        Arc::clone(&platform),
+        Arc::new(AtomicBool::new(false)),
+        1,
+        false,
+        &config(),
+        MttcgMode::Safe,
+        &tuning(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        Some(Arc::clone(&timeline)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    harts = restored;
+    result.expect("first slice");
+    timeline
+        .lock()
+        .expect("timeline")
+        .record(10, ClockDomain::Sim, "scheduler.quantum", "slice=2");
+    let (_, result) = run_mttcg_boot(
+        harts,
+        platform,
+        Arc::new(AtomicBool::new(false)),
+        1,
+        false,
+        &config(),
+        MttcgMode::Safe,
+        &tuning(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        Some(Arc::clone(&timeline)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    result.expect("second slice");
+    let log = timeline.lock().expect("timeline");
+    assert!(
+        log.is_monotonic(),
+        "timeline moved backwards: {:?}",
+        log.events()
+            .iter()
+            .map(|event| (event.kind.as_str(), event.time_ns))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !log.canonical_events()
+            .iter()
+            .any(|event| event.kind.starts_with("mttcg.")),
+        "MTTCG slice telemetry must stay out of the canonical digest"
+    );
+}

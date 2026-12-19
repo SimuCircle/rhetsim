@@ -54,6 +54,12 @@ struct ScopedSyncBus {
     bus: SyncBus,
 }
 
+type FreeRunningSliceResult = (
+    u32,
+    u64,
+    std::thread::Result<Result<crate::mttcg::MttcgStats, String>>,
+);
+
 /// One free-running (MTTCG) scope: the harts, shared device hooks and run
 /// knobs the runtime engine consumes. The composition root assembles these;
 /// the scheduler runs each one through the MTTCG engine instead of stepping
@@ -107,8 +113,11 @@ pub trait FreeRunningLifecycle: Send + Sync {
 /// Scheduler-owned progress state of one free-running scope.
 struct FreeRunningState {
     spec: FreeRunningScope,
-    /// Cumulative instruction limit handed to the engine so far.
-    issued_limit: u64,
+    /// Actual retired instructions accumulated across slices.
+    retired_steps: u64,
+    /// Last cumulative counter reported by the MTTCG engine, used to turn
+    /// hart cumulative instruction counts into per-slice progress deltas.
+    reported_steps: u64,
     /// The scope finished (halted, stopped, early marker or budget spent).
     completed: bool,
     /// Startup log emitted once per scope.
@@ -119,7 +128,8 @@ impl FreeRunningState {
     fn new(spec: FreeRunningScope) -> Self {
         Self {
             spec,
-            issued_limit: 0,
+            retired_steps: 0,
+            reported_steps: 0,
             completed: false,
             logged_start: false,
         }
@@ -249,7 +259,8 @@ impl Scheduler {
     /// boot after a power cycle).
     pub fn reset_free_running_progress(&mut self, scope: u32) {
         if let Some(state) = self.free_running.get_mut(&scope) {
-            state.issued_limit = 0;
+            state.retired_steps = 0;
+            state.reported_steps = 0;
             state.completed = false;
             state.logged_start = false;
             state.spec.stop.store(false, Ordering::Release);
@@ -620,21 +631,23 @@ impl Scheduler {
             .collect();
         let mut first_error: Option<String> = None;
         if !executing.is_empty() {
-            let results: Vec<(
-                u32,
-                std::thread::Result<Result<crate::mttcg::MttcgStats, String>>,
-            )> = std::thread::scope(|threads| {
+            let results: Vec<FreeRunningSliceResult> = std::thread::scope(|threads| {
                 let mut handles = Vec::new();
                 for (scope, state) in self.free_running.iter_mut() {
                     if !executing.contains(scope) || state.completed {
                         continue;
                     }
-                    let limit = state
-                        .issued_limit
-                        .saturating_add(slice_steps.max(1))
-                        .min(state.spec.max_steps)
-                        .max(state.issued_limit);
-                    state.issued_limit = limit;
+                    let remaining = if state.spec.max_steps == 0 {
+                        u64::MAX
+                    } else {
+                        state.spec.max_steps.saturating_sub(state.retired_steps)
+                    };
+                    let budget = slice_steps.max(1).min(remaining);
+                    if budget == 0 {
+                        state.completed = true;
+                        continue;
+                    }
+                    let limit = state.reported_steps.saturating_add(budget);
                     if !state.logged_start {
                         state.logged_start = true;
                         tracing::info!(
@@ -649,26 +662,32 @@ impl Scheduler {
                     let spec = &mut state.spec;
                     handles.push((
                         *scope,
+                        limit,
                         threads.spawn(move || run_free_running_slice(spec, limit)),
                     ));
                 }
                 handles
                     .into_iter()
-                    .map(|(scope, handle)| (scope, handle.join()))
+                    .map(|(scope, limit, handle)| (scope, limit, handle.join()))
                     .collect()
             });
             let mut machine_stop = false;
-            for (scope, joined) in results {
+            for (scope, limit, joined) in results {
                 let Some(state) = self.free_running.get_mut(&scope) else {
                     continue;
                 };
                 match joined {
                     Ok(Ok(stats)) => {
+                        let reported = stats.steps;
+                        let delta = reported.saturating_sub(state.reported_steps);
+                        state.reported_steps = state.reported_steps.max(reported);
+                        state.retired_steps = state.retired_steps.saturating_add(delta);
                         let stop_set = state.spec.stop.load(Ordering::Acquire);
                         let all_halted = !state.spec.harts.is_empty()
                             && state.spec.harts.iter().all(|hart| hart.is_halted());
-                        let budget_spent = state.issued_limit >= state.spec.max_steps;
-                        let reached_limit = stats.steps >= state.issued_limit;
+                        let budget_spent = state.spec.max_steps != 0
+                            && state.retired_steps >= state.spec.max_steps;
+                        let reached_limit = reported >= limit;
                         if all_halted {
                             state.completed = true;
                         } else if stop_set || budget_spent {
@@ -725,7 +744,7 @@ impl Scheduler {
 
         stats.quanta_executed = 1;
         self.now_ns = self.now_ns.saturating_add(quantum_ns);
-        self.record(
+        self.record_observed(
             "scheduler.quantum",
             format!(
                 "budget={} consumed={} now={}",
@@ -738,7 +757,7 @@ impl Scheduler {
     /// Run the simulation for `total_ns`.
     pub fn run(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
         if !self.any_scope_running() {
-            self.record(
+            self.record_observed(
                 "scheduler.start",
                 format!("mode=idle total_ns={} quantum_ns={}", total_ns, quantum_ns),
             );
@@ -746,7 +765,7 @@ impl Scheduler {
                 units_count: self.units.len(),
                 ..Default::default()
             };
-            self.record("scheduler.stop", "mode=idle elapsed=0 quanta=0".to_string());
+            self.record_observed("scheduler.stop", "mode=idle elapsed=0 quanta=0".to_string());
             return Ok(stats);
         }
 
@@ -762,7 +781,7 @@ impl Scheduler {
                 false
             };
         let mode = if timed { "event" } else { "quantum" };
-        self.record(
+        self.record_observed(
             "scheduler.start",
             format!(
                 "mode={} total_ns={} quantum_ns={} units={} now={}",
@@ -782,14 +801,16 @@ impl Scheduler {
         };
 
         match &result {
-            Ok(stats) => self.record(
+            Ok(stats) => self.record_observed(
                 "scheduler.stop",
                 format!(
                     "mode={} elapsed={} quanta={} now={}",
                     mode, stats.total_ns_elapsed, stats.quanta_executed, self.now_ns
                 ),
             ),
-            Err(error) => self.record("scheduler.error", format!("mode={mode} error={error}")),
+            Err(error) => {
+                self.record_observed("scheduler.error", format!("mode={mode} error={error}"))
+            }
         }
         result
     }
@@ -916,12 +937,22 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Record a scheduler event on the attached timeline at the current time.
+    /// Record a canonical scheduler lifecycle event at the current time.
     fn record(&self, kind: &str, detail: String) {
         if let Some(timeline) = &self.timeline {
             {
                 let mut timeline = timeline.lock_or_recover();
                 timeline.record(self.now_ns, ClockDomain::Sim, kind, detail);
+            }
+        }
+    }
+
+    /// Record slice/quantum scheduling telemetry outside the canonical digest.
+    fn record_observed(&self, kind: &str, detail: String) {
+        if let Some(timeline) = &self.timeline {
+            {
+                let mut timeline = timeline.lock_or_recover();
+                timeline.record_observed(self.now_ns, ClockDomain::Sim, kind, detail);
             }
         }
     }
@@ -1001,7 +1032,7 @@ impl Scheduler {
             if let Some(timeline) = &timeline {
                 {
                     let mut timeline = timeline.lock_or_recover();
-                    timeline.record(time_ns, ClockDomain::Sim, kind, detail);
+                    timeline.record_observed(time_ns, ClockDomain::Sim, kind, detail);
                 }
             }
         };

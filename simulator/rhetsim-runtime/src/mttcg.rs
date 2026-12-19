@@ -218,7 +218,7 @@ impl WakeHub {
         Self {
             clock,
             clock_mode,
-            active_harts: AtomicU32::new(1),
+            active_harts: AtomicU32::new(num_harts.max(1) as u32),
             stop,
             failed,
             state: Mutex::new(HubState {
@@ -394,7 +394,7 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
                 if steps > 0 {
                     match hub.clock_mode {
                         MttcgClock::Aggregate => platform.tick(steps),
-                        MttcgClock::Div => platform.tick(steps / hub.active_harts()),
+                        MttcgClock::Div => platform.tick_div(steps, hub.active_harts()),
                     }
                 }
             }
@@ -492,9 +492,10 @@ pub fn run_mttcg_boot(
         clock_mode.as_str(),
         config.slice
     );
-    record_mttcg(
+    let start_ns = tuning.ticks_to_ns(clock.load(Ordering::Acquire));
+    record_mttcg_observed(
         &timeline,
-        0,
+        start_ns,
         "mttcg.start",
         format!(
             "harts={} mode={} clock={} slice={}",
@@ -576,7 +577,7 @@ pub fn run_mttcg_boot(
                 .iter()
                 .map(|status| status.steps.load(Ordering::Relaxed))
                 .sum();
-            if steps >= max_steps {
+            if max_steps != 0 && steps >= max_steps {
                 break;
             }
             if steps >= next_progress {
@@ -819,25 +820,31 @@ pub fn run_mttcg_boot(
     (restored, stats)
 }
 
-fn record_mttcg(timeline: &Option<TimelineHandle>, time_ns: u64, kind: &str, detail: String) {
-    if let Some(timeline) = timeline {
-        {
-            let mut timeline = timeline.lock_or_recover();
-            timeline.record(time_ns, ClockDomain::Mttcg, kind, detail);
-        }
-    }
-}
-
 fn record_mttcg_observed(
     timeline: &Option<TimelineHandle>,
-    time_ns: u64,
+    local_time_ns: u64,
     kind: &str,
     detail: String,
 ) {
     if let Some(timeline) = timeline {
+        let mut timeline = timeline.lock_or_recover();
+        // MTTCG harts share the scheduler's timeline but advance their own
+        // instruction-driven clock. Stamp the global timeline axis at the
+        // current monotonic mark and keep the local clock in the domain
+        // sample so slice boundaries cannot move the global timeline
+        // backwards or perturb the canonical digest.
+        let global_time_ns = timeline.last_time_ns();
+        if timeline
+            .record_observed_domain_sample(
+                global_time_ns,
+                ClockDomain::Mttcg,
+                local_time_ns,
+                kind,
+                detail.clone(),
+            )
+            .is_err()
         {
-            let mut timeline = timeline.lock_or_recover();
-            timeline.record_observed(time_ns, ClockDomain::Mttcg, kind, detail);
+            timeline.record_observed(global_time_ns, ClockDomain::Mttcg, kind, detail);
         }
     }
 }

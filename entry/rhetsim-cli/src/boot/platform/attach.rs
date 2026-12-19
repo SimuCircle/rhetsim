@@ -549,23 +549,14 @@ pub(super) fn attach_boot(
     // may leave the root domain as a pure device provider; its execution
     // domains are attached below on one shared platform group.
     let root_ids = cpu_unit_ids(expanded, &root_path, &prep.catalog);
-    let shared_group_children: Vec<&DomainPath> = prep
-        .active_children
-        .iter()
-        .filter(|path| {
-            built
-                .platform
-                .domain(path)
-                .and_then(|domain| domain.shared_devices.as_ref())
-                .is_some_and(|binding| binding.provider.is_root())
-        })
-        .collect();
-    let shared_group_harts: usize = shared_group_children
-        .iter()
-        .map(|path| cpu_unit_ids(expanded, path, &prep.catalog).len())
-        .sum::<usize>()
-        + root_ids.len();
-    let shared_group = if !shared_group_children.is_empty() {
+    let has_shared_group_children = prep.active_children.iter().any(|path| {
+        built
+            .platform
+            .domain(path)
+            .and_then(|domain| domain.shared_devices.as_ref())
+            .is_some_and(|binding| binding.provider.is_root())
+    });
+    let shared_group = if has_shared_group_children {
         Some(FreeRunningPlatformGroup::new(
             root_providers.clone(),
             root_timers.clone(),
@@ -724,12 +715,7 @@ pub(super) fn attach_boot(
         };
         let root_engine_interactive = prep.root_engine_interactive;
         let platform = if let Some(group) = &shared_group {
-            group.platform(
-                root_cpus.len(),
-                shared_group_harts.max(1) as u64,
-                Some(Arc::clone(&root_uart)),
-                false,
-            )
+            group.platform(root_cpus.len(), Some(Arc::clone(&root_uart)), false)
         } else {
             free_running_platform(
                 root_cpus.len(),
@@ -953,12 +939,7 @@ pub(super) fn attach_boot(
             } else {
                 None
             };
-            group.platform(
-                child_cpus.len(),
-                shared_group_harts.max(1) as u64,
-                console,
-                false,
-            )
+            group.platform(child_cpus.len(), console, false)
         } else {
             free_running_platform(
                 child_cpus.len(),
