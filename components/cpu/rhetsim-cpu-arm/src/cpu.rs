@@ -1075,19 +1075,26 @@ impl ArmCpu {
             }
         }
     }
-    fn jit_load(cpu_ptr: *mut u8, addr: u64, size: u64) -> u64 {
+    fn jit_load(cpu_ptr: *mut u8, addr: u64, size: usize, _fault: *mut u64) -> u64 {
+        // SAFETY: generated code passes the live `cpu_ptr` from the shared
+        // `HelperContext`; `jit_step` moves the engine out of the CPU so no
+        // other reference to the CPU is live across the call.
         let cpu = unsafe { &*(cpu_ptr as *const ArmCpu) };
-        cpu.mem_read(addr, size as usize)
+        cpu.mem_read(addr, size)
     }
 
-    fn jit_store(cpu_ptr: *mut u8, addr: u64, size: u64, value: u64) {
+    fn jit_store(cpu_ptr: *mut u8, addr: u64, size: usize, value: u64, _fault: *mut u64) -> u64 {
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut ArmCpu) };
-        cpu.mem_write(addr, size as usize, value);
+        cpu.mem_write(addr, size, value);
+        0
     }
 
     fn jit_step(&mut self) -> bool {
-        let jit = match self.jit.as_mut() {
-            Some(jit) => jit as *mut ArmJitEngine,
+        // Move the engine out of the CPU so generated-code helpers can
+        // reconstruct `&mut ArmCpu` without aliasing `&mut ArmJitEngine`.
+        let mut jit = match self.jit.take() {
+            Some(jit) => jit,
             None => return false,
         };
         let mut state = ArmJitState {
@@ -1103,18 +1110,20 @@ impl ArmCpu {
             exit_pc: 0,
             insn_count: 0,
         };
+        // SAFETY: `self` outlives `jit.execute`; the engine is a local and no
+        // `&mut ArmCpu` is live while this pointer is formed. Generated-code
+        // helpers dereference it sequentially.
         let self_ptr = self as *mut ArmCpu as *mut u8;
-        let mut context = ArmHelperContext {
-            cpu_ptr: self_ptr,
-            load_fn: Self::jit_load,
-            store_fn: Self::jit_store,
-        };
+        let mut context = ArmHelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
         let fetch = |pc: u64| -> Result<u64, (u64, u64)> {
+            // SAFETY: called synchronously while compiling a block; the
+            // engine is a local variable and no CPU reference aliases it.
             let cpu = unsafe { &*(self_ptr as *const ArmCpu) };
             Ok(cpu.mem_read(pc, 4))
         };
-        let jit = unsafe { &mut *jit };
-        if !jit.execute(&mut state, &mut context, &fetch) {
+        let ok = jit.execute(&mut state, &mut context, &fetch);
+        self.jit = Some(jit);
+        if !ok {
             return false;
         }
         self.regs = state.regs;

@@ -1,7 +1,7 @@
 //! JIT runner, fetch/execute loop and execution-backend implementation.
 
 use crate::csr::{self, CsrFile};
-use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, JitEngine, FAST_TLB_SIZE};
+use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
 use crate::isa::arch::priv_name;
 use crate::isa::fp;
 use crate::isa::mmu;
@@ -68,9 +68,11 @@ impl RiscvCpu {
     }
 
     fn jit_load(cpu_ptr: *mut u8, va: u64, size: usize, fault_out: *mut u64) -> u64 {
-        // SAFETY: `cpu_ptr` is the pointer the host passed into the JIT
-        // helper context (`&mut RiscvCpu` in `execute`), alive for the block
-        // execution; `fault_out` is the host-owned fault slot.
+        // SAFETY: generated code passes the live `cpu_ptr` from the
+        // `HelperContext`; `jit_step` moves the engine out of the CPU and
+        // keeps FP state in a local array, so no other Rust reference to the
+        // CPU is live across this helper call. `fault_out` points to the
+        // host-owned fault slot.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_loads += 1;
         let segments = match cpu.translate_segments(va, mmu::AccessType::Load, size as u64) {
@@ -96,7 +98,7 @@ impl RiscvCpu {
     }
 
     fn jit_store(cpu_ptr: *mut u8, va: u64, size: usize, val: u64, fault_out: *mut u64) -> u64 {
-        // SAFETY: same pointer contract as `jit_load`.
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         cpu.slow_stores += 1;
         let segments = match cpu.translate_segments(va, mmu::AccessType::Store, size as u64) {
@@ -122,6 +124,7 @@ impl RiscvCpu {
     }
 
     fn jit_cbo_zero(cpu_ptr: *mut u8, base: u64, fault_out: *mut u64) -> u64 {
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
         let base = base & !0x3F;
         for offset in (0..64).step_by(8) {
@@ -130,6 +133,8 @@ impl RiscvCpu {
                 Ok(pa) => pa,
                 Err(f) => {
                     cpu.jit_fault = Some((f.cause, f.tval));
+                    // SAFETY: `fault_out` is the host-owned fault slot from
+                    // the helper context.
                     unsafe {
                         *fault_out = 1;
                     }
@@ -142,11 +147,16 @@ impl RiscvCpu {
     }
 
     fn jit_step(&mut self) -> bool {
-        let jit = match self.jit.as_mut() {
-            Some(j) => j as *mut JitEngine,
+        // Move the engine out of the CPU so generated-code helpers can
+        // reconstruct `&mut RiscvCpu` without aliasing `&mut JitEngine`.
+        let mut jit = match self.jit.take() {
+            Some(jit) => jit,
             None => return false,
         };
 
+        // FP registers live in a local array during block execution so the
+        // `fregs` raw pointer never aliases a reconstructed `&mut RiscvCpu`.
+        let mut fregs = self.fregs;
         let mut state = JitCpuState {
             regs: self.regs,
             pc: self.pc,
@@ -155,30 +165,29 @@ impl RiscvCpu {
             _pad: 0,
             insn_count: 0,
             raw_insn: 0,
-            fregs: self.fregs.as_mut_ptr(),
+            fregs: fregs.as_mut_ptr(),
             fcsr: self.csr.fcsr as u64,
             fp_dirty: 0,
             fs: self.csr.mstatus & csr::MSTATUS_FS_MASK,
         };
 
+        // SAFETY: `self` outlives `jit.execute`; the engine has been moved
+        // into a local variable and no `&mut RiscvCpu` is live while the raw
+        // pointer is formed. Helpers only dereference it sequentially.
         let self_ptr = self as *mut RiscvCpu as *mut u8;
-        let read_tlb_ptr = self.read_fast_tlb.as_mut_ptr();
-        let write_tlb_ptr = self.write_fast_tlb.as_mut_ptr();
-        let mut helper_ctx = HelperContext {
-            cpu_ptr: self_ptr,
-            load_fn: Self::jit_load,
-            store_fn: Self::jit_store,
-            read_tlb: read_tlb_ptr,
-            write_tlb: write_tlb_ptr,
-            fault: 0,
-            cbo_zero_fn: Self::jit_cbo_zero,
-        };
+        let mut helper_ctx = HelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        helper_ctx.read_tlb = self.read_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+        helper_ctx.write_tlb = self.write_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+        helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
         self.jit_fault = None;
 
         let priv_mode = self.priv_mode;
         let satp = self.csr.satp;
 
         let fetch_fn = |pc: u64| -> Result<u64, (u64, u64)> {
+            // SAFETY: called synchronously by `jit.execute` while compiling a
+            // block; the engine is a local variable and no other CPU
+            // reference is live.
             let cpu = unsafe { &mut *(self_ptr as *mut RiscvCpu) };
             let pa = match cpu.translate(pc, mmu::AccessType::Fetch, 2) {
                 Ok(pa) => pa,
@@ -210,14 +219,15 @@ impl RiscvCpu {
             }
         };
 
-        let jit = unsafe { &mut *jit };
         let ok = jit.execute(&mut state, &mut helper_ctx, priv_mode, satp, &fetch_fn);
+        self.jit = Some(jit);
         if !ok {
             return false;
         }
 
         // FP registers were updated in place through `state.fregs`; the
         // control/status register travels by value.
+        self.fregs = fregs;
         self.csr.fcsr = state.fcsr as u32;
         if state.fp_dirty != 0 {
             self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;

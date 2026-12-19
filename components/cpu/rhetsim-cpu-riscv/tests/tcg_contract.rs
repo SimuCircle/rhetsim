@@ -63,15 +63,10 @@ fn execute(block: &CompiledBlock) -> [u64; 32] {
         fp_dirty: 0,
         fs: 0,
     };
-    let mut context = HelperContext {
-        cpu_ptr: std::ptr::null_mut(),
-        load_fn: no_load,
-        store_fn: no_store,
-        read_tlb: read_tlb.as_mut_ptr(),
-        write_tlb: write_tlb.as_mut_ptr(),
-        fault: 0,
-        cbo_zero_fn: no_cbo,
-    };
+    let mut context = HelperContext::new(std::ptr::null_mut(), no_load, no_store);
+    context.read_tlb = read_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+    context.write_tlb = write_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+    context.cbo_zero_fn = no_cbo;
     frontend.execute(block, &mut state, &mut context);
     state.regs
 }

@@ -4,10 +4,10 @@ struct TestMem {
     memory: Vec<u8>,
 }
 
-fn test_load(cpu: *mut u8, addr: u64, size: u64) -> u64 {
+fn test_load(cpu: *mut u8, addr: u64, size: usize, _fault: *mut u64) -> u64 {
     let cpu = unsafe { &*(cpu as *const TestMem) };
     let start = addr as usize;
-    let end = start + size as usize;
+    let end = start + size;
     if end > cpu.memory.len() {
         return 0;
     }
@@ -18,16 +18,17 @@ fn test_load(cpu: *mut u8, addr: u64, size: u64) -> u64 {
     value
 }
 
-fn test_store(cpu: *mut u8, addr: u64, size: u64, value: u64) {
+fn test_store(cpu: *mut u8, addr: u64, size: usize, value: u64, _fault: *mut u64) -> u64 {
     let cpu = unsafe { &mut *(cpu as *mut TestMem) };
     let start = addr as usize;
-    let end = start + size as usize;
+    let end = start + size;
     if end > cpu.memory.len() {
-        return;
+        return 0;
     }
-    for index in 0..size as usize {
+    for index in 0..size {
         cpu.memory[start + index] = (value >> (index * 8)) as u8;
     }
+    0
 }
 
 fn run(insns: &[u32]) -> ArmJitState {
@@ -51,11 +52,11 @@ fn run(insns: &[u32]) -> ArmJitState {
         exit_pc: 0,
         insn_count: 0,
     };
-    let mut context = ArmHelperContext {
-        cpu_ptr: &mut memory as *mut TestMem as *mut u8,
-        load_fn: test_load,
-        store_fn: test_store,
-    };
+    let mut context = HelperContext::new(
+        &mut memory as *mut TestMem as *mut u8,
+        test_load,
+        test_store,
+    );
     let mut engine = ArmJitEngine::new();
     engine.set_hot_threshold(1);
     let fetch = |pc: u64| -> Result<u64, (u64, u64)> {

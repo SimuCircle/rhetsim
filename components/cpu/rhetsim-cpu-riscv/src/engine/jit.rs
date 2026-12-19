@@ -1,11 +1,7 @@
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::{Ieee32, Ieee64};
 use cranelift_codegen::ir::types::*;
-use cranelift_codegen::ir::Type;
-use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, FuncRef, Function, InstBuilder, MemFlagsData, Signature,
-    UserFuncName, Value,
-};
+use cranelift_codegen::ir::{Block, BlockArg, FuncRef, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use crate::isa::decode::{decode, decode_compressed, Instruction};
@@ -16,6 +12,9 @@ use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
 use rhetsim_tcg::host_backends::{native_backend, NativeHostBackend};
 use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
+pub use rhetsim_tcg::runtime::HelperContext;
+use rhetsim_tcg::runtime::{begin_block, block_function, execute_block, memflags};
+use std::ops::{Deref, DerefMut};
 
 const EXIT_ECALL: u64 = 1;
 const EXIT_TRAP: u64 = 2;
@@ -55,45 +54,17 @@ pub struct JitCpuState {
 }
 
 // The generated code accesses these fields at hard-coded offsets.
-const _: () = {
-    assert!(std::mem::offset_of!(JitCpuState, pc) == 256);
-    assert!(std::mem::offset_of!(JitCpuState, exit_reason) == 264);
-    assert!(std::mem::offset_of!(JitCpuState, exit_pc) == 272);
-    assert!(std::mem::offset_of!(JitCpuState, insn_count) == 288);
-    assert!(std::mem::offset_of!(JitCpuState, raw_insn) == 296);
-    assert!(std::mem::offset_of!(JitCpuState, fregs) == 304);
-    assert!(std::mem::offset_of!(JitCpuState, fcsr) == 312);
-    assert!(std::mem::offset_of!(JitCpuState, fp_dirty) == 320);
-    assert!(std::mem::offset_of!(JitCpuState, fs) == 328);
-};
-
-pub type JitBlockFn = unsafe extern "C" fn(*mut JitCpuState, *mut u8);
-
-// The extern "C" helper shims below are called only from JIT-generated
-// code; the pointers they receive are the state/context values the host
-// handed to the compiled block in `execute` (never foreign memory).
-// SAFETY invariant: every deref casts back a pointer the host produced
-// from live `JitCpuState`/`HelperContext` references.
-
-extern "C" fn helper_load(mem_ctx: *mut u8, addr: u64, size: u64) -> u64 {
-    let ctx = unsafe { &mut *(mem_ctx as *mut HelperContext) };
-    ctx.fault = 0;
-    (ctx.load_fn)(ctx.cpu_ptr, addr, size as usize, &mut ctx.fault)
-}
-
-extern "C" fn helper_store(mem_ctx: *mut u8, addr: u64, size: u64, val: u64) -> u64 {
-    let ctx = unsafe { &mut *(mem_ctx as *mut HelperContext) };
-    ctx.fault = 0;
-    (ctx.store_fn)(ctx.cpu_ptr, addr, size as usize, val, &mut ctx.fault)
-}
-
-extern "C" fn helper_cbo_zero(mem_ctx: *mut u8, base: u64) -> u64 {
-    let ctx = unsafe { &mut *(mem_ctx as *mut HelperContext) };
-    ctx.fault = 0;
-    let mut fault = 0u64;
-    let ret = (ctx.cbo_zero_fn)(ctx.cpu_ptr, base, &mut fault);
-    ctx.fault = fault;
-    ret
+rhetsim_tcg::assert_state_offsets! {
+    JitCpuState;
+    pc => 256,
+    exit_reason => 264,
+    exit_pc => 272,
+    insn_count => 288,
+    raw_insn => 296,
+    fregs => 304,
+    fcsr => 312,
+    fp_dirty => 320,
+    fs => 328,
 }
 
 // Cranelift's x86-64 backend lowers `fma` to the libm `fma`/`fmaf` libcalls
@@ -109,6 +80,8 @@ extern "C" fn helper_fma_f32(a: f32, b: f32, c: f32) -> f32 {
 
 extern "C" fn helper_fp_begin(state: *mut u8, rm: u64) {
     let frm = {
+        // SAFETY: generated code passes the live `JitCpuState` pointer from
+        // the block ABI.
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
@@ -117,16 +90,20 @@ extern "C" fn helper_fp_begin(state: *mut u8, rm: u64) {
 
 extern "C" fn helper_fp_end(state: *mut u8) {
     let flags = fp::end();
+    // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
 }
 
 extern "C" fn helper_fcvt_to_int(state: *mut u8, value_bits: u64, kind: u64, rm: u64) -> u64 {
     let frm = {
+        // SAFETY: generated code passes the live `JitCpuState` pointer from
+        // the block ABI.
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
     let (result, flags) = fp::fcvt_to_int(f64::from_bits(value_bits), kind as u8, rm as u8, frm);
+    // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
     result
@@ -140,10 +117,13 @@ extern "C" fn helper_fcvt_from_int(
     rm: u64,
 ) -> u64 {
     let frm = {
+        // SAFETY: generated code passes the live `JitCpuState` pointer from
+        // the block ABI.
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
     let (bits, flags) = fp::fcvt_from_int(value, kind as u8, is_double != 0, rm as u8, frm);
+    // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
     bits
@@ -157,10 +137,13 @@ extern "C" fn helper_fcvt_fmt(
     rm: u64,
 ) -> u64 {
     let frm = {
+        // SAFETY: generated code passes the live `JitCpuState` pointer from
+        // the block ABI.
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
     let (out, flags) = fp::fcvt_fmt(bits, from_double != 0, to_double != 0, rm as u8, frm);
+    // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
     out
@@ -201,27 +184,6 @@ const STATE_FS: i32 = 328;
 
 pub use crate::isa::mmu::{FastTlbEntry, FAST_TLB_MASK, FAST_TLB_SIZE};
 
-#[repr(C)]
-pub struct HelperContext {
-    pub cpu_ptr: *mut u8,
-    pub load_fn: fn(*mut u8, u64, usize, *mut u64) -> u64,
-    pub store_fn: fn(*mut u8, u64, usize, u64, *mut u64) -> u64,
-    pub read_tlb: *mut FastTlbEntry,
-    pub write_tlb: *mut FastTlbEntry,
-    /// Set by the helpers when the access raised a guest page fault; the
-    /// translated block checks this and exits with `EXIT_FAULT`.
-    pub fault: u64,
-    /// Zero a 64-byte cache block (`cbo.zero`).
-    pub cbo_zero_fn: fn(*mut u8, u64, *mut u64) -> u64,
-}
-
-// The generated code loads these fields at hard-coded offsets.
-const _: () = {
-    assert!(std::mem::offset_of!(HelperContext, read_tlb) == 24);
-    assert!(std::mem::offset_of!(HelperContext, write_tlb) == 32);
-    assert!(std::mem::offset_of!(HelperContext, fault) == 40);
-};
-
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub struct TbKey {
     pc: u64,
@@ -247,10 +209,6 @@ fn tb_cache_index(key: &TbKey) -> usize {
         ^ key.satp.rotate_left(23)
         ^ key.priv_mode as u64;
     (mixed >> 32) as usize
-}
-
-fn memflags() -> MemFlagsData {
-    MemFlagsData::new()
 }
 
 /// RISC-V frontend: decode, lower to Cranelift IR, and run compiled blocks.
@@ -356,12 +314,7 @@ impl RiscvFrontend {
         self.tb_counter += 1;
         let func_name = format!("tb_{}", self.tb_counter);
 
-        let mut sig = Signature::new(backend.call_conv());
-        sig.params.push(AbiParam::new(I64));
-        sig.params.push(AbiParam::new(I64));
-
-        let mut func =
-            Function::with_name_signature(UserFuncName::testcase(&func_name), sig.clone());
+        let mut func = block_function(&func_name, backend);
 
         let load_ref = backend.declare_helper(&mut func, "helper_load");
         let store_ref = backend.declare_helper(&mut func, "helper_store");
@@ -380,14 +333,7 @@ impl RiscvFrontend {
 
         {
             let mut builder = FunctionBuilder::new(&mut func, &mut self.fb_ctx);
-
-            let entry_block = builder.create_block();
-            builder.append_block_params_for_function_params(entry_block);
-            builder.switch_to_block(entry_block);
-            builder.seal_block(entry_block);
-
-            let state_ptr = builder.block_params(entry_block)[0];
-            let mem_ctx = builder.block_params(entry_block)[1];
+            let (state_ptr, mem_ctx) = begin_block(&mut builder);
 
             let read_tlb_base = builder.ins().load(I64, memflags(), mem_ctx, 24);
             let write_tlb_base = builder.ins().load(I64, memflags(), mem_ctx, 32);
@@ -1033,15 +979,12 @@ impl TcgFrontend for RiscvFrontend {
     }
 
     fn execute(&self, block: &CompiledBlock, state: &mut JitCpuState, context: &mut HelperContext) {
-        // SAFETY: `block.code` is executable machine code produced by the
-        // host backend for this exact JitBlockFn ABI; the transmute only
-        // reinterprets the pointer as a function pointer.
-        let code: JitBlockFn = unsafe { std::mem::transmute::<*const u8, JitBlockFn>(block.code) };
         state.insn_count = 0;
-        // SAFETY: `state`/`context` are the live references the backend
-        // layout contract requires (offsets asserted at compile time).
+        // SAFETY: the block was compiled by this frontend's host backend for
+        // the `JitCpuState`/`HelperContext` layouts asserted above, and both
+        // references stay live and exclusive for the duration of the call.
         unsafe {
-            code(state, context as *mut HelperContext as *mut u8);
+            execute_block(block, state, context);
         }
         state.regs[0] = 0;
     }
@@ -1052,13 +995,19 @@ pub struct JitEngine {
     engine: TcgEngine<RiscvFrontend, NativeHostBackend>,
 }
 
-// SAFETY: the engine's native backend and caches are internally
-// synchronized; concurrent `execute` calls share state through the
-// caller-provided per-hart references.
-unsafe impl Send for JitEngine {}
-// SAFETY: shared engine state is immutable after construction or guarded
-// internally (the compile cache), never the per-hart execution state.
-unsafe impl Sync for JitEngine {}
+impl Deref for JitEngine {
+    type Target = TcgEngine<RiscvFrontend, NativeHostBackend>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.engine
+    }
+}
+
+impl DerefMut for JitEngine {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.engine
+    }
+}
 
 impl Default for JitEngine {
     fn default() -> Self {
@@ -1089,38 +1038,6 @@ impl JitEngine {
         self.engine.invalidate_all();
     }
 
-    pub fn stats(&self) -> (u64, u64, u64) {
-        self.engine.stats()
-    }
-
-    pub fn cache_stats(&self) -> (u64, u64) {
-        self.engine.cache_stats()
-    }
-
-    pub fn compile_time_ns(&self) -> u64 {
-        self.engine.compile_time_ns()
-    }
-
-    pub fn hot_threshold(&self) -> u32 {
-        self.engine.hot_threshold()
-    }
-
-    pub fn tier_skips(&self) -> u64 {
-        self.engine.tier_skips()
-    }
-
-    pub fn set_hot_threshold(&mut self, threshold: u32) {
-        self.engine.set_hot_threshold(threshold);
-    }
-
-    pub fn fallback_count(&self) -> u64 {
-        self.engine.fallback_count()
-    }
-
-    pub fn invalidate_all(&mut self) {
-        self.engine.invalidate_all();
-    }
-
     pub fn execute(
         &mut self,
         state: &mut JitCpuState,
@@ -1139,98 +1056,21 @@ impl JitEngine {
 }
 
 pub fn helper_symbols() -> Vec<HelperSymbol> {
-    use cranelift_codegen::ir::types::{F32, F64, I64};
-    const I1: &[Type] = &[];
-    const LOAD: &[Type] = &[I64, I64, I64];
-    const STORE: &[Type] = &[I64, I64, I64, I64];
-    const CBO: &[Type] = &[I64, I64];
-    const CLMUL: &[Type] = &[I64, I64];
-    const FMA64: &[Type] = &[F64, F64, F64];
-    const FMA32: &[Type] = &[F32, F32, F32];
-    const FP_BEGIN: &[Type] = &[I64, I64];
-    const FP_END: &[Type] = &[I64];
-    const FCVT: &[Type] = &[I64, I64, I64, I64];
-    const FCVT_FROM: &[Type] = &[I64, I64, I64, I64, I64];
-    vec![
-        HelperSymbol {
-            name: "helper_load",
-            params: LOAD,
-            returns: &[I64],
-            address: helper_load as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_store",
-            params: STORE,
-            returns: &[I64],
-            address: helper_store as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_cbo_zero",
-            params: CBO,
-            returns: &[I64],
-            address: helper_cbo_zero as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_clmul",
-            params: CLMUL,
-            returns: &[I64],
-            address: helper_clmul as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_clmulh",
-            params: CLMUL,
-            returns: &[I64],
-            address: helper_clmulh as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_clmulr",
-            params: CLMUL,
-            returns: &[I64],
-            address: helper_clmulr as *const u8,
-        },
-        HelperSymbol {
-            name: "fma",
-            params: FMA64,
-            returns: &[F64],
-            address: helper_fma_f64 as *const u8,
-        },
-        HelperSymbol {
-            name: "fmaf",
-            params: FMA32,
-            returns: &[F32],
-            address: helper_fma_f32 as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_fp_begin",
-            params: FP_BEGIN,
-            returns: I1,
-            address: helper_fp_begin as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_fp_end",
-            params: FP_END,
-            returns: I1,
-            address: helper_fp_end as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_fcvt_to_int",
-            params: FCVT,
-            returns: &[I64],
-            address: helper_fcvt_to_int as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_fcvt_from_int",
-            params: FCVT_FROM,
-            returns: &[I64],
-            address: helper_fcvt_from_int as *const u8,
-        },
-        HelperSymbol {
-            name: "helper_fcvt_fmt",
-            params: FCVT_FROM,
-            returns: &[I64],
-            address: helper_fcvt_fmt as *const u8,
-        },
-    ]
+    rhetsim_tcg::helper_symbols! {
+        "helper_load" => rhetsim_tcg::runtime::helper_load: (I64, I64, I64) -> (I64),
+        "helper_store" => rhetsim_tcg::runtime::helper_store: (I64, I64, I64, I64) -> (I64),
+        "helper_cbo_zero" => rhetsim_tcg::runtime::helper_cbo_zero: (I64, I64) -> (I64),
+        "helper_clmul" => helper_clmul: (I64, I64) -> (I64),
+        "helper_clmulh" => helper_clmulh: (I64, I64) -> (I64),
+        "helper_clmulr" => helper_clmulr: (I64, I64) -> (I64),
+        "fma" => helper_fma_f64: (F64, F64, F64) -> (F64),
+        "fmaf" => helper_fma_f32: (F32, F32, F32) -> (F32),
+        "helper_fp_begin" => helper_fp_begin: (I64, I64) -> (),
+        "helper_fp_end" => helper_fp_end: (I64) -> (),
+        "helper_fcvt_to_int" => helper_fcvt_to_int: (I64, I64, I64, I64) -> (I64),
+        "helper_fcvt_from_int" => helper_fcvt_from_int: (I64, I64, I64, I64, I64) -> (I64),
+        "helper_fcvt_fmt" => helper_fcvt_fmt: (I64, I64, I64, I64, I64) -> (I64),
+    }
 }
 
 mod emit;

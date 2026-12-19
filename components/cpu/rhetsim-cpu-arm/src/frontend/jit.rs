@@ -2,10 +2,7 @@
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I64, I8};
-use cranelift_codegen::ir::{
-    AbiParam, Block, FuncRef, Function, InstBuilder, MemFlagsData, Signature, Type, UserFuncName,
-    Value,
-};
+use cranelift_codegen::ir::{Block, FuncRef, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use super::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
@@ -15,11 +12,15 @@ use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};
 use rhetsim_tcg::host_backends::{native_backend, NativeHostBackend};
 use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
+pub use rhetsim_tcg::runtime::HelperContext;
+use rhetsim_tcg::runtime::{begin_block, block_function, execute_block, memflags};
+use std::ops::{Deref, DerefMut};
 
 pub const EXIT_BLOCK_END: u64 = 1;
 pub const EXIT_SVC: u64 = 2;
 
-type ArmBlockFn = unsafe extern "C" fn(*mut ArmJitState, *mut u8);
+/// Compatibility alias for the shared helper context.
+pub type ArmHelperContext = HelperContext;
 
 #[repr(C)]
 pub struct ArmJitState {
@@ -47,38 +48,17 @@ const STATE_SPSR: i32 = STATE_ELR + 8;
 const STATE_EXIT_REASON: i32 = STATE_SPSR + 8;
 const STATE_EXIT_PC: i32 = STATE_EXIT_REASON + 8;
 
-const _: () = {
-    assert!(std::mem::offset_of!(ArmJitState, sp) == STATE_SP as usize);
-    assert!(std::mem::offset_of!(ArmJitState, pc) == STATE_PC as usize);
-    assert!(std::mem::offset_of!(ArmJitState, nzcv) == STATE_NZCV as usize);
-    assert!(std::mem::offset_of!(ArmJitState, daif) == STATE_DAIF as usize);
-    assert!(std::mem::offset_of!(ArmJitState, vbar_el1) == STATE_VBAR as usize);
-    assert!(std::mem::offset_of!(ArmJitState, elr_el1) == STATE_ELR as usize);
-    assert!(std::mem::offset_of!(ArmJitState, spsr_el1) == STATE_SPSR as usize);
-    assert!(std::mem::offset_of!(ArmJitState, exit_reason) == STATE_EXIT_REASON as usize);
-    assert!(std::mem::offset_of!(ArmJitState, exit_pc) == STATE_EXIT_PC as usize);
-};
-
-#[repr(C)]
-pub struct ArmHelperContext {
-    pub cpu_ptr: *mut u8,
-    pub load_fn: fn(*mut u8, u64, u64) -> u64,
-    pub store_fn: fn(*mut u8, u64, u64, u64),
-}
-
-extern "C" fn arm_helper_load(context: *mut u8, addr: u64, size: u64) -> u64 {
-    let context = unsafe { &mut *(context as *mut ArmHelperContext) };
-    let load = context.load_fn;
-    let cpu = context.cpu_ptr;
-    load(cpu, addr, size)
-}
-
-extern "C" fn arm_helper_store(context: *mut u8, addr: u64, size: u64, value: u64) -> u64 {
-    let context = unsafe { &mut *(context as *mut ArmHelperContext) };
-    let store = context.store_fn;
-    let cpu = context.cpu_ptr;
-    store(cpu, addr, size, value);
-    0
+rhetsim_tcg::assert_state_offsets! {
+    ArmJitState;
+    sp => STATE_SP as usize,
+    pc => STATE_PC as usize,
+    nzcv => STATE_NZCV as usize,
+    daif => STATE_DAIF as usize,
+    vbar_el1 => STATE_VBAR as usize,
+    elr_el1 => STATE_ELR as usize,
+    spsr_el1 => STATE_SPSR as usize,
+    exit_reason => STATE_EXIT_REASON as usize,
+    exit_pc => STATE_EXIT_PC as usize,
 }
 
 extern "C" fn arm_helper_sdiv(a: u64, b: u64) -> u64 {
@@ -146,11 +126,13 @@ impl TcgFrontend for ArmFrontend {
         state: &mut ArmJitState,
         context: &mut ArmHelperContext,
     ) {
-        let code: ArmBlockFn = unsafe { std::mem::transmute::<*const u8, ArmBlockFn>(block.code) };
         state.exit_reason = 0;
         state.exit_pc = state.pc;
+        // SAFETY: the block was compiled by this frontend's host backend for
+        // the `ArmJitState`/`HelperContext` layouts asserted above, and both
+        // references stay live and exclusive for the duration of the call.
         unsafe {
-            code(state, context as *mut ArmHelperContext as *mut u8);
+            execute_block(block, state, context);
         }
         state.pc = state.exit_pc;
         state.insn_count = block.insn_count;
@@ -190,12 +172,9 @@ impl ArmFrontend {
         }
         let end_pc = pc;
 
-        let mut signature = Signature::new(backend.call_conv());
-        signature.params.push(AbiParam::new(I64));
-        signature.params.push(AbiParam::new(I64));
-        let mut func = Function::with_name_signature(UserFuncName::testcase("arm_tb"), signature);
-        let load_ref = backend.declare_helper(&mut func, "arm_helper_load");
-        let store_ref = backend.declare_helper(&mut func, "arm_helper_store");
+        let mut func = block_function("arm_tb", backend);
+        let load_ref = backend.declare_helper(&mut func, "helper_load");
+        let store_ref = backend.declare_helper(&mut func, "helper_store");
         let sdiv_ref = backend.declare_helper(&mut func, "arm_helper_sdiv");
         let udiv_ref = backend.declare_helper(&mut func, "arm_helper_udiv");
         let frontend_config = backend.target_config();
@@ -203,12 +182,7 @@ impl ArmFrontend {
         let mut terminated = false;
         {
             let mut builder = FunctionBuilder::new(&mut func, &mut self.fb_ctx);
-            let entry = builder.create_block();
-            builder.append_block_params_for_function_params(entry);
-            builder.switch_to_block(entry);
-            builder.seal_block(entry);
-            let state_ptr = builder.block_params(entry)[0];
-            let mem_ctx = builder.block_params(entry)[1];
+            let (state_ptr, mem_ctx) = begin_block(&mut builder);
             let exit_block = builder.create_block();
             let ctx = EmitCtx {
                 state_ptr,
@@ -252,8 +226,19 @@ pub struct ArmJitEngine {
     engine: TcgEngine<ArmFrontend, NativeHostBackend>,
 }
 
-unsafe impl Send for ArmJitEngine {}
-unsafe impl Sync for ArmJitEngine {}
+impl Deref for ArmJitEngine {
+    type Target = TcgEngine<ArmFrontend, NativeHostBackend>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.engine
+    }
+}
+
+impl DerefMut for ArmJitEngine {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.engine
+    }
+}
 
 impl Default for ArmJitEngine {
     fn default() -> Self {
@@ -277,57 +262,15 @@ impl ArmJitEngine {
         let key = ArmKey { pc: state.pc };
         self.engine.execute(state, context, key, fetch)
     }
-
-    pub fn set_hot_threshold(&mut self, threshold: u32) {
-        self.engine.set_hot_threshold(threshold);
-    }
-
-    pub fn invalidate_all(&mut self) {
-        self.engine.invalidate_all();
-    }
-
-    pub fn stats(&self) -> (u64, u64, u64) {
-        self.engine.stats()
-    }
-
-    pub fn cache_stats(&self) -> (u64, u64) {
-        self.engine.cache_stats()
-    }
-
-    pub fn fallback_count(&self) -> u64 {
-        self.engine.fallback_count()
-    }
 }
 
 pub fn helper_symbols() -> Vec<HelperSymbol> {
-    const LOAD: &[Type] = &[I64, I64, I64];
-    const STORE: &[Type] = &[I64, I64, I64, I64];
-    vec![
-        HelperSymbol {
-            name: "arm_helper_load",
-            params: LOAD,
-            returns: &[I64],
-            address: arm_helper_load as *const u8,
-        },
-        HelperSymbol {
-            name: "arm_helper_store",
-            params: STORE,
-            returns: &[I64],
-            address: arm_helper_store as *const u8,
-        },
-        HelperSymbol {
-            name: "arm_helper_sdiv",
-            params: &[I64, I64],
-            returns: &[I64],
-            address: arm_helper_sdiv as *const u8,
-        },
-        HelperSymbol {
-            name: "arm_helper_udiv",
-            params: &[I64, I64],
-            returns: &[I64],
-            address: arm_helper_udiv as *const u8,
-        },
-    ]
+    rhetsim_tcg::helper_symbols! {
+        "helper_load" => rhetsim_tcg::runtime::helper_load: (I64, I64, I64) -> (I64),
+        "helper_store" => rhetsim_tcg::runtime::helper_store: (I64, I64, I64, I64) -> (I64),
+        "arm_helper_sdiv" => arm_helper_sdiv: (I64, I64) -> (I64),
+        "arm_helper_udiv" => arm_helper_udiv: (I64, I64) -> (I64),
+    }
 }
 
 struct EmitCtx {
@@ -338,10 +281,6 @@ struct EmitCtx {
     sdiv_ref: FuncRef,
     udiv_ref: FuncRef,
     exit_block: Block,
-}
-
-fn memflags() -> MemFlagsData {
-    MemFlagsData::new()
 }
 
 fn iconst(builder: &mut FunctionBuilder, value: u64) -> Value {

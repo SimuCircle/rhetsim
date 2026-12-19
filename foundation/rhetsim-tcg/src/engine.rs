@@ -104,6 +104,25 @@ pub struct TcgEngine<F: TcgFrontend, B: TcgHostBackend> {
     tier_skips: u64,
 }
 
+// SAFETY: `CompiledBlock` stores only a code pointer handed out by the host
+// backend's JIT module, which is `Send + Sync`; mutation is serialized behind
+// `&mut self`, and `&self` access only reads counters or immutable state.
+unsafe impl<F, B> Send for TcgEngine<F, B>
+where
+    F: TcgFrontend + Send,
+    B: TcgHostBackend + Send + Sync,
+{
+}
+
+// SAFETY: see the `Send` justification; shared access exposes only counters
+// and the frontend/backend immutable views.
+unsafe impl<F, B> Sync for TcgEngine<F, B>
+where
+    F: TcgFrontend + Send + Sync,
+    B: TcgHostBackend + Send + Sync,
+{
+}
+
 impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
     pub fn new(frontend: F, backend: B) -> Self {
         Self {

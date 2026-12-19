@@ -32,11 +32,13 @@ fn translate_and_compile<B: TcgHostBackend>(backend: &mut B) -> (CompiledBlock, 
     (compiled, meta)
 }
 
-fn no_load(_cpu: *mut u8, _addr: u64, _size: u64) -> u64 {
+fn no_load(_cpu: *mut u8, _addr: u64, _size: usize, _fault: *mut u64) -> u64 {
     0
 }
 
-fn no_store(_cpu: *mut u8, _addr: u64, _size: u64, _value: u64) {}
+fn no_store(_cpu: *mut u8, _addr: u64, _size: usize, _value: u64, _fault: *mut u64) -> u64 {
+    0
+}
 
 fn execute(block: &CompiledBlock) -> (u64, u64) {
     let frontend = ArmFrontend::new();
@@ -53,11 +55,7 @@ fn execute(block: &CompiledBlock) -> (u64, u64) {
         exit_pc: 0,
         insn_count: 0,
     };
-    let mut context = ArmHelperContext {
-        cpu_ptr: std::ptr::null_mut(),
-        load_fn: no_load,
-        store_fn: no_store,
-    };
+    let mut context = ArmHelperContext::new(std::ptr::null_mut(), no_load, no_store);
     frontend.execute(block, &mut state, &mut context);
     (state.regs[1], state.regs[2])
 }

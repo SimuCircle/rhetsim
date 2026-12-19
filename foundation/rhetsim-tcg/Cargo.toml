@@ -5,8 +5,6 @@ edition = "2021"
 
 [dependencies]
 cranelift-codegen = { version = "0.138", features = ["x86", "arm64"] }
+cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-jit = "0.138"
-
-[dev-dependencies]
-cranelift-frontend = "0.138"
