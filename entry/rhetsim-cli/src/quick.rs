@@ -6,7 +6,6 @@
 //! user supplies one with `-dtb`.
 
 use crate::cli::args::ParsedArgs;
-use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::dtb::count_cpu_nodes;
 use rhetsim_manifest::manifest::{BusDesc, Manifest};
@@ -640,9 +639,8 @@ fn prepare_dtb(
         }
     } else {
         runtime_dtb = true;
-        let options = DtbOptions {
-            model: format!("rhetsim,{model}"),
-            compatible: "riscv-virtio".to_string(),
+        let options = rhetsim_realizer::system_desc::SystemDtbOptions {
+            model: Some(format!("rhetsim,{model}")),
             bootargs: Some(
                 config
                     .append
@@ -650,13 +648,9 @@ fn prepare_dtb(
                     .unwrap_or_else(|| DEFAULT_BOOTARGS.to_string()),
             ),
             initrd: None,
-            ..DtbOptions::default()
         };
-        let builder = DtbBuilder::new(manifest, &RiscvProfileSource)
-            .map_err(|error| format!("build DTB: {error}"))?
-            .options(options);
-        let tree = builder
-            .build_tree()
+        let catalog = crate::catalog().map_err(|error| format!("catalog: {error}"))?;
+        let tree = rhetsim_realizer::system_desc::generate_dtb_tree(manifest, &catalog, &options)
             .map_err(|error| format!("build DTB: {error}"))?;
         let bytes = tree
             .to_bytes()

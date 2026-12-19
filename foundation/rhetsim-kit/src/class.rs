@@ -6,6 +6,7 @@ use crate::context::ComponentBuildCtx;
 use crate::execution::{ExecutionBinding, ResolvedExecution};
 use crate::registry::DomainPath;
 use crate::regs::RegisterMap;
+use crate::system_desc::{SystemDescUnit, SystemDescriber, SystemDescriberFactory};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::boot::BootContext;
 use rhetsim_core::error::OmniResult;
@@ -622,6 +623,8 @@ pub struct ComponentClass {
     /// boots Linux. Machine-core classes register their architecture's
     /// classification here so callers never depend on concrete CPU crates.
     pub boots_linux: Option<fn(&BootContext) -> bool>,
+    /// Optional system description contributor factory.
+    pub system_describer: Option<SystemDescriberFactory>,
     /// Composite child-domain and port declaration, if any.
     pub composite: Option<CompositeClassDesc>,
     /// Declarative behavior metadata for generic simulator selection.
@@ -650,6 +653,7 @@ impl ComponentClass {
             registers: None,
             factory: None,
             boots_linux: None,
+            system_describer: None,
             composite: None,
             behavior: ComponentBehavior::new(),
         }
@@ -859,6 +863,7 @@ pub struct ComponentClassBuilder {
     registers: Option<RegisterMap>,
     factory: Option<ComponentFactory>,
     boots_linux: Option<fn(&BootContext) -> bool>,
+    system_describer: Option<SystemDescriberFactory>,
     composite: Option<CompositeClassDesc>,
     behavior: ComponentBehavior,
 }
@@ -960,6 +965,15 @@ impl ComponentClassBuilder {
     /// architecture kernel image).
     pub fn boots_linux(mut self, classifier: fn(&BootContext) -> bool) -> Self {
         self.boots_linux = Some(classifier);
+        self
+    }
+
+    /// Register the system description contributor factory.
+    pub fn system_describer<F>(mut self, factory: F) -> Self
+    where
+        F: Fn(&SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> + Send + Sync + 'static,
+    {
+        self.system_describer = Some(Arc::new(factory));
         self
     }
 
@@ -1142,6 +1156,7 @@ impl ComponentClassBuilder {
             registers: self.registers,
             factory,
             boots_linux: self.boots_linux,
+            system_describer: self.system_describer,
             composite: self.composite,
             behavior: self.behavior.clone(),
         };

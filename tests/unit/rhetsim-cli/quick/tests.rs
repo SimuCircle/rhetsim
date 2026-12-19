@@ -1,7 +1,4 @@
 use rhetsim_cli::quick::*;
-use rhetsim_dtb::DtbBuilder;
-use rhetsim_dtb::DtbOptions;
-use rhetsim_dtb::RiscvProfileSource;
 use rhetsim_manifest::manifest::BusDesc;
 use rhetsim_manifest::manifest::Manifest;
 
@@ -252,16 +249,17 @@ fn builds_default_manifest() {
 fn validates_external_dtb_against_overrides() {
     let config = QuickConfig::default();
     let manifest = manifest_for(&config).expect("build");
-    let tree = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .options(DtbOptions {
-            model: "rhetsim,riscv-virt".to_string(),
-            compatible: "riscv-virtio".to_string(),
+    let catalog = rhetsim_cli::catalog().expect("catalog");
+    let tree = rhetsim_realizer::system_desc::generate_dtb_tree(
+        &manifest,
+        &catalog,
+        &rhetsim_realizer::system_desc::SystemDtbOptions {
+            model: Some("rhetsim,riscv-virt".to_string()),
             bootargs: Some(DEFAULT_BOOTARGS.to_string()),
-            ..DtbOptions::default()
-        })
-        .build_tree()
-        .expect("tree");
+            initrd: None,
+        },
+    )
+    .expect("tree");
     validate_external_dtb(&manifest, &tree, &config).expect("matching DTB");
 
     let bad_memory = QuickConfig {

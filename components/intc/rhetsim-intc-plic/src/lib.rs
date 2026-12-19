@@ -10,6 +10,8 @@
 //!
 //! Total size: 0x400000 (4 MiB)
 
+pub mod system_desc;
+
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
@@ -20,6 +22,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
 use rhetsim_kit::rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::system_desc::SystemDescriptionBehavior;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::Trace;
@@ -799,13 +802,19 @@ fn plic_register_map() -> RegisterMap {
 pub fn plic_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-plic", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new())
+        .behavior(
+            ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
+                formats: system_desc::behavior_formats(),
+            }),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSink,
             ComponentRole::IrqProvider,
+            ComponentRole::SystemDescriber,
         ])
+        .system_describer(system_desc::describer)
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("plic", FidelityLevel::Functional)])
         .config::<PlicConfig>()

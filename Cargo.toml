@@ -10,6 +10,7 @@ members = [
     "foundation/rhetsim-plugin-host",
     "entry/rhetsim-builtin",
     "foundation/rhetsim-fdt",
+    "foundation/rhetsim-acpi",
     "foundation/rhetsim-arm-intc-api",
     "foundation/rhetsim-riscv-isa",
     "foundation/rhetsim-pci",
@@ -80,6 +81,7 @@ rhetsim-kit-macros = { path = "foundation/rhetsim-kit-macros" }
 rhetsim-component-conformance = { path = "simulator/rhetsim-component-conformance" }
 rhetsim-builtin = { path = "entry/rhetsim-builtin" }
 rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
+rhetsim-acpi     = { path = "foundation/rhetsim-acpi" }
 rhetsim-arm-intc-api = { path = "foundation/rhetsim-arm-intc-api" }
 rhetsim-riscv-isa = { path = "foundation/rhetsim-riscv-isa" }
 rhetsim-pci      = { path = "foundation/rhetsim-pci" }

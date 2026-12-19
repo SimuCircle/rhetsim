@@ -63,6 +63,7 @@ FOUNDATION_ALLOWLIST = {
     "rhetsim-tcg",
     "rhetsim-cpu-profile",
     "rhetsim-fdt",
+    "rhetsim-acpi",
     "rhetsim-pci",
     "rhetsim-virtio-api",
     "rhetsim-riscv-isa",

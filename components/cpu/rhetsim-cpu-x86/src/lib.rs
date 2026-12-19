@@ -51,25 +51,51 @@ fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
         AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior,
     };
     use rhetsim_kit::boot::AssetKind;
-    ComponentBehavior::new().with_boot(BootBehavior {
-        requirements: BootRequirements {
-            assets: vec![
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::FIRMWARE),
-                    required: false,
-                },
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::KERNEL),
-                    required: false,
-                },
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::INITRD),
-                    required: false,
-                },
-            ],
-            services: Vec::new(),
-        },
-    })
+    ComponentBehavior::new()
+        .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
+            formats: vec![rhetsim_kit::system_desc::SystemDescFormat::Acpi],
+        })
+        .with_boot(BootBehavior {
+            description: Some(rhetsim_kit::system_desc::SystemDescriptionRequirement {
+                format: rhetsim_kit::system_desc::SystemDescFormat::Acpi,
+            }),
+            requirements: BootRequirements {
+                assets: vec![
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::FIRMWARE),
+                        required: false,
+                    },
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::KERNEL),
+                        required: false,
+                    },
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::INITRD),
+                        required: false,
+                    },
+                ],
+                services: Vec::new(),
+            },
+        })
+}
+
+/// Platform describer factory for the x86 CPU: ACPI tables for `harts` vCPUs.
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+fn x86_system_describer(
+    unit: &rhetsim_kit::system_desc::SystemDescUnit,
+) -> rhetsim_kit::error::OmniResult<Box<dyn rhetsim_kit::system_desc::SystemDescriber>> {
+    let value = if unit.config.is_null() {
+        serde_json::json!({})
+    } else {
+        unit.config.clone()
+    };
+    let config: crate::config::X86CpuConfig = serde_json::from_value(value).map_err(|error| {
+        rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            "x86 CPU '{}': invalid config: {error}",
+            unit.id
+        ))
+    })?;
+    Ok(Box::new(acpi::AcpiDescriber::new(config.harts, None)))
 }
 
 /// Component class for the x86 KVM CPU.
@@ -87,7 +113,9 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
             ComponentRole::Executable,
             ComponentRole::BootProtocol,
             ComponentRole::IrqSink,
+            ComponentRole::SystemDescriber,
         ])
+        .system_describer(x86_system_describer)
         .config::<crate::config::X86CpuConfig>()
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])

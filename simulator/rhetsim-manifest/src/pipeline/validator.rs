@@ -2,12 +2,10 @@
 //!
 //! Flat manifests are checked for duplicate ids, dangling bus/IRQ references
 //! and overlapping memory maps. Layered manifests additionally check that
-//! every CPU unit resolves to an implemented CPU profile and that the board
-//! DTB (or DTS) describes each hart consistently: the SoC `isa` is a common
-//! baseline and every hart's `riscv,isa` must be a subset of its profile's
-//! `dts_isa`.
+//! every CPU unit resolves to an implemented CPU profile. Board device-tree
+//! ISA properties are owned by the CPU component system describers, not this
+//! platform validator.
 
-use crate::dtb;
 use crate::expanded::{
     BoundaryDesc, BoundarySync, DomainPlan, ExpandedManifest, ExpandedUnit,
     EXPANDED_SCHEMA_VERSION, MIN_BOUNDARY_WINDOW_SIZE,
@@ -18,7 +16,7 @@ use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
-use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch, CpuProfileDesc};
+use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
 use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config};
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::class::ComponentFactory;
@@ -28,7 +26,6 @@ use rhetsim_kit::{
     PowerAction,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::Path;
 
 mod boot;
 mod boundaries;
@@ -195,8 +192,8 @@ impl Validator {
         Ok(report)
     }
 
-    /// Validate a layered composition: the structural checks plus SoC profile
-    /// and DTB ISA consistency.
+    /// Validate a layered composition: the structural checks plus CPU profile
+    /// checks when the manifest is layered.
     pub fn validate_layered(&self, resolved: &ResolvedLayers) -> OmniResult<ValidationReport> {
         let mut report = self.validate(&resolved.manifest)?;
         self.check_layer_consistency(resolved, &mut report);
@@ -823,176 +820,6 @@ fn effective_profile<'a>(
         .and_then(|value| value.as_str())
         .or_else(|| unit.config.get("isa").and_then(|value| value.as_str()))
         .or(layer_default)
-}
-
-/// Read the board CPU nodes with their hart ids, from the DTB or the DTS.
-fn board_cpu_entries(resolved: &ResolvedLayers) -> Result<Option<Vec<dtb::CpuIsaEntry>>, String> {
-    if let Some(dtb) = &resolved.machine.boot.dtb {
-        let path = resolved.base_dir.join(dtb);
-        let data =
-            std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-        return dtb::read_cpu_isa_entries(&data)
-            .map(Some)
-            .map_err(|error| format!("{}: {error}", path.display()));
-    }
-    if let Some(dts) = &resolved.board.dts {
-        let path = resolved.board_dir.join(dts);
-        let values = read_dts_isa(&path)?;
-        return Ok(Some(
-            values
-                .into_iter()
-                .map(|isa| dtb::CpuIsaEntry {
-                    reg: None,
-                    isa: Some(isa),
-                })
-                .collect(),
-        ));
-    }
-    Ok(None)
-}
-
-/// Map DTB CPU nodes to manifest CPU units. Hart ids (`reg`) are preferred;
-/// trees without them fall back to positional matching with a warning.
-fn map_cpu_entries<'a>(
-    entries: &'a [dtb::CpuIsaEntry],
-    unit_count: usize,
-    report: &mut ValidationReport,
-) -> Vec<Option<&'a dtb::CpuIsaEntry>> {
-    let mut mapped: Vec<Option<&dtb::CpuIsaEntry>> = vec![None; unit_count];
-    if entries.iter().all(|entry| entry.reg.is_some()) {
-        let mut seen = HashSet::new();
-        for entry in entries {
-            let reg = entry.reg.expect("all entries carry a reg");
-            if !seen.insert(reg) {
-                report
-                    .errors
-                    .push(format!("board DTB lists hart {reg} more than once"));
-                continue;
-            }
-            match usize::try_from(reg) {
-                Ok(index) if index < unit_count => mapped[index] = Some(entry),
-                _ => report.warnings.push(format!(
-                    "board DTB hart {reg} has no manifest CPU unit; ISA not checked"
-                )),
-            }
-        }
-        for (index, slot) in mapped.iter().enumerate() {
-            if slot.is_none() {
-                report.warnings.push(format!(
-                    "manifest CPU unit {index} has no board DTB node; ISA not checked"
-                ));
-            }
-        }
-    } else {
-        report
-            .warnings
-            .push("board DTB CPU nodes lack reg cells; matching them to units by position".into());
-        for (index, entry) in entries.iter().enumerate() {
-            if index < unit_count {
-                mapped[index] = Some(entry);
-            } else {
-                report.warnings.push(format!(
-                    "board DTB CPU node {index} has no manifest CPU unit; ISA not checked"
-                ));
-            }
-        }
-        for index in entries.len()..unit_count {
-            report.warnings.push(format!(
-                "manifest CPU unit {index} has no board DTB node; ISA not checked"
-            ));
-        }
-    }
-    mapped
-}
-
-fn hart_label(entry: &dtb::CpuIsaEntry, index: usize) -> String {
-    entry
-        .reg
-        .map(|reg| reg.to_string())
-        .unwrap_or_else(|| index.to_string())
-}
-
-pub fn read_dts_isa(path: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
-    let mut values = Vec::new();
-    for line in text.lines() {
-        let Some(index) = line.find("riscv,isa") else {
-            continue;
-        };
-        let rest = line[index + "riscv,isa".len()..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('"') else {
-            continue;
-        };
-        if let Some(end) = rest.find('"') {
-            values.push(rest[..end].to_string());
-        }
-    }
-    if values.is_empty() {
-        Err(format!("{}: no riscv,isa property", path.display()))
-    } else {
-        Ok(values)
-    }
-}
-
-pub fn normalize_isa(isa: &str) -> BTreeSet<String> {
-    let mut extensions = BTreeSet::new();
-    for (index, token) in isa
-        .trim()
-        .to_ascii_lowercase()
-        .split('_')
-        .filter(|token| !token.is_empty())
-        .enumerate()
-    {
-        if index == 0 {
-            let token = token
-                .strip_prefix("rv32")
-                .or_else(|| token.strip_prefix("rv64"))
-                .unwrap_or(token);
-            for (position, letter) in token.char_indices() {
-                match letter {
-                    'g' => {
-                        for extension in ["i", "m", "a", "f", "d", "zicsr", "zifencei"] {
-                            extensions.insert(extension.to_string());
-                        }
-                    }
-                    'b' => {
-                        for extension in ["zba", "zbb", "zbs"] {
-                            extensions.insert(extension.to_string());
-                        }
-                    }
-                    'x' | 'z' => {
-                        // Multi-letter extensions may follow the single-letter
-                        // tail without an underscore (`rv64imafdcvxthead`).
-                        extensions.insert(strip_version(&token[position..]).to_string());
-                        break;
-                    }
-                    other => {
-                        extensions.insert(other.to_string());
-                    }
-                }
-            }
-        } else {
-            extensions.insert(strip_version(token).to_string());
-        }
-    }
-    extensions
-}
-
-/// Drop a trailing `NpM` version suffix (`zicsr2p0` -> `zicsr`).
-fn strip_version(token: &str) -> &str {
-    match token.find(|c: char| c.is_ascii_digit()) {
-        Some(position) if token[position..].contains('p') => &token[..position],
-        _ => token,
-    }
-}
-
-fn join(values: &BTreeSet<String>) -> String {
-    values.iter().cloned().collect::<Vec<_>>().join(",")
 }
 
 fn check_declared_windows(

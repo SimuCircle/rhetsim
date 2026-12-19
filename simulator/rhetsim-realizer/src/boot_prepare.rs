@@ -10,7 +10,6 @@ use crate::boot::load_boot_context;
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_dtb::{DtbBuilder, DtbOptions, RiscvProfileSource};
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
 use rhetsim_kit::DomainPath;
 use rhetsim_manifest::boot_plan::DEFAULT_DTB_OFFSET;
@@ -288,7 +287,7 @@ fn prepare_child_context(
         }
         None => {
             let bootargs = explicit_append.unwrap_or(default_bootargs);
-            let bytes = generate_child_dtb(view, &bootargs, initrd, dtb_addr)?;
+            let bytes = generate_child_dtb(view, &bootargs, initrd, catalog, dtb_addr)?;
             (bytes, true)
         }
     };
@@ -321,45 +320,17 @@ fn generate_child_dtb(
     view: &DomainView<'_>,
     bootargs: &str,
     initrd: Option<(u64, u64)>,
-    dtb_addr: u64,
+    catalog: &rhetsim_kit::ComponentCatalog,
+    _dtb_addr: u64,
 ) -> OmniResult<Vec<u8>> {
-    let mut manifest = view.to_manifest();
-    for unit in &mut manifest.units {
-        if unit.kind != "rhetsim-cpu-riscv" {
-            continue;
-        }
-        if !unit.config.is_object() {
-            unit.config = serde_json::json!({});
-        }
-        let config = unit
-            .config
-            .as_object_mut()
-            .expect("config was normalized above");
-        if !config.contains_key("cpu_type") && !config.contains_key("isa") {
-            config.insert(
-                "cpu_type".to_string(),
-                serde_json::Value::String("rhetsim-rv64imac".to_string()),
-            );
-        }
-    }
-    let uart = view.first_of_kind("rhetsim-io-uart").ok_or_else(|| {
-        OmniError::InvalidConfig("child DTB generation requires a UART".to_string())
-    })?;
-    let options = DtbOptions {
-        model: "rhetsim,riscv-virt".to_string(),
-        compatible: "riscv-virtio".to_string(),
+    let options = crate::system_desc::SystemDtbOptions {
+        model: Some(format!("rhetsim,{}", view.expanded().name)),
         bootargs: Some(bootargs.to_string()),
         initrd,
-        uart_irq: view.irq_number(&uart.id).unwrap_or(10),
-        include_test: false,
-        dtb_addr: Some(dtb_addr),
-        ..DtbOptions::default()
     };
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?
-        .options(options)
-        .build()
-        .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
+    let bytes =
+        crate::system_desc::generate_domain_dtb(view.expanded(), view.path(), catalog, &options)
+            .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
     Fdt::parse(&bytes).map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
     Ok(bytes)
 }

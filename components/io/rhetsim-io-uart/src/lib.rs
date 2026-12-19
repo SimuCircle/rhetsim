@@ -1,5 +1,7 @@
 //! Minimal 16550-style UART component.
 
+pub mod system_desc;
+
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
@@ -11,6 +13,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{RegisterBank, RegisterMap};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::system_desc::SystemDescriptionBehavior;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{IrqOutput, Trace};
@@ -547,13 +550,19 @@ fn uart_register_map() -> RegisterMap {
 pub fn uart_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-uart", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new())
+        .behavior(
+            ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
+                formats: system_desc::behavior_formats(),
+            }),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSource,
             ComponentRole::Console,
+            ComponentRole::SystemDescriber,
         ])
+        .system_describer(system_desc::describer)
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("16550", FidelityLevel::Functional)])
         .config::<UartConfig>()

@@ -575,6 +575,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-acpi"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+]
+
+[[package]]
 name = "rhetsim-ai2d-model-api"
 version = "0.1.0"
 dependencies = [
@@ -758,6 +765,7 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
+ "rhetsim-acpi",
  "rhetsim-kit",
  "rhetsim-pci",
  "rhetsim-virtio-api",
@@ -785,10 +793,8 @@ dependencies = [
 name = "rhetsim-dtb"
 version = "0.1.0"
 dependencies = [
- "rhetsim-cpu-profile",
  "rhetsim-fdt",
- "rhetsim-manifest",
- "serde_json",
+ "rhetsim-kit",
  "thiserror",
 ]
 
@@ -1181,6 +1187,7 @@ dependencies = [
  "rhetsim-accel-gpgpu",
  "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
+ "rhetsim-acpi",
  "rhetsim-ai2d-model-api",
  "rhetsim-builtin",
  "rhetsim-bus-pci",

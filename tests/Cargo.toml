@@ -19,6 +19,7 @@ rhetsim-realizer = { path = "../simulator/rhetsim-realizer" }
 rhetsim-runtime = { path = "../simulator/rhetsim-runtime" }
 rhetsim-control = { path = "../simulator/rhetsim-control" }
 rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }
+rhetsim-acpi = { path = "../foundation/rhetsim-acpi" }
 rhetsim-cpu-mock = { path = "fixtures/mock_cpu" }
 rhetsim-cpu-riscv = { path = "../components/cpu/rhetsim-cpu-riscv" }
 rhetsim-cpu-arm = { path = "../components/cpu/rhetsim-cpu-arm" }
@@ -680,8 +681,8 @@ name = "unit-rhetsim-dtb-tests"
 path = "unit/rhetsim-dtb/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-dtb-riscv-tests"
-path = "unit/rhetsim-dtb/riscv/tests.rs"
+name = "unit-rhetsim-acpi-tests"
+path = "unit/rhetsim-acpi/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-hotplug-tests"
@@ -698,6 +699,10 @@ path = "unit/rhetsim-manifest/plans/dtb/tests.rs"
 [[test]]
 name = "unit-rhetsim-manifest-pipeline-validator-tests"
 path = "unit/rhetsim-manifest/pipeline/validator/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-system_desc-tests"
+path = "unit/rhetsim-realizer/system_desc/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-realizer-boot-tests"

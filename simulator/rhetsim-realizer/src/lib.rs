@@ -18,6 +18,7 @@ mod power_plan;
 pub mod power_runtime;
 mod realizer;
 mod scope_plan;
+pub mod system_desc;
 
 pub use boot::{
     default_offset as default_boot_offset, load_boot_context, patch_chosen, resolve_asset_path,

@@ -4,6 +4,8 @@
 //! formats (in-memory, raw file, qcow2 + COW overlay) live in
 //! `rhetsim-disk-image` so other block transports can share them.
 
+pub mod system_desc;
+
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::unit::UnitCaps;
@@ -256,8 +258,20 @@ fn build_virtio_blk_backend(
 pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-blk", ComponentCategory::Storage)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: system_desc::behavior_formats(),
+                },
+            ),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSource,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(system_desc::describer)
         .config::<VirtioBlkConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioBlkConfig>()?;

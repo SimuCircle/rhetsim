@@ -382,21 +382,17 @@ impl Validator {
             .iter()
             .filter(|unit| CpuArch::from_unit_kind(&unit.kind).is_some_and(CpuArch::has_profiles))
             .collect();
-        let mut profiles: Vec<Option<CpuProfileDesc>> = Vec::with_capacity(cpu_units.len());
         for unit in &cpu_units {
             let arch = CpuArch::from_unit_kind(&unit.kind).expect("CPU unit has an architecture");
             match effective_profile(arch, unit, resolved.cpu_profile.as_deref()) {
                 Some(name) => match lookup_cpu_profile(arch, name) {
-                    Ok(profile) => match profile.ensure_implemented() {
-                        Ok(()) => profiles.push(Some(profile)),
-                        Err(error) => {
+                    Ok(profile) => {
+                        if let Err(error) = profile.ensure_implemented() {
                             report.errors.push(format!("unit '{}': {error}", unit.id));
-                            profiles.push(None);
                         }
-                    },
+                    }
                     Err(error) => {
                         report.errors.push(format!("unit '{}': {error}", unit.id));
-                        profiles.push(None);
                     }
                 },
                 None => {
@@ -404,72 +400,6 @@ impl Validator {
                     report.warnings.push(format!(
                         "unit '{}' does not declare {key}; cannot verify a CPU profile",
                         unit.id
-                    ));
-                    profiles.push(None);
-                }
-            }
-        }
-
-        let Some(declared) = &resolved.isa else {
-            report.warnings.push(
-                "layered manifest does not declare a SoC ISA; DTB consistency not checked".into(),
-            );
-            return;
-        };
-        let entries = match board_cpu_entries(resolved) {
-            Ok(Some(entries)) => entries,
-            Ok(None) => {
-                report
-                    .warnings
-                    .push("no board DTB or DTS is available; ISA consistency not checked".into());
-                return;
-            }
-            Err(error) => {
-                report.errors.push(error);
-                return;
-            }
-        };
-        if entries.is_empty() {
-            report.warnings.push(
-                "board DTB advertises no CPU riscv,isa properties; ISA consistency not checked"
-                    .into(),
-            );
-            return;
-        }
-        let declared = normalize_isa(declared);
-        let mapped = map_cpu_entries(&entries, cpu_units.len(), report);
-        for (index, slot) in mapped.iter().enumerate() {
-            let Some(entry) = slot else {
-                continue;
-            };
-            let Some(isa) = entry.isa.as_deref() else {
-                report.warnings.push(format!(
-                    "board DTB node for unit '{}' has no riscv,isa; ISA not checked",
-                    cpu_units[index].id
-                ));
-                continue;
-            };
-            let actual = normalize_isa(isa);
-            let missing: BTreeSet<_> = declared.difference(&actual).cloned().collect();
-            if !missing.is_empty() {
-                report.errors.push(format!(
-                    "SoC ISA does not match the board DTB: declared [{}], hart {} DTB [{}] (missing: [{}])",
-                    join(&declared),
-                    hart_label(entry, index),
-                    join(&actual),
-                    join(&missing)
-                ));
-            }
-            if let Some(Some(profile)) = profiles.get(index) {
-                let profile_isa = normalize_isa(profile.dts_isa);
-                let extra: BTreeSet<_> = actual.difference(&profile_isa).cloned().collect();
-                if !extra.is_empty() {
-                    report.errors.push(format!(
-                        "unit '{}' uses '{}', but hart {} advertises extensions the profile does not declare: [{}]",
-                        cpu_units[index].id,
-                        profile.name,
-                        hart_label(entry, index),
-                        join(&extra)
                     ));
                 }
             }

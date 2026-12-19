@@ -59,7 +59,7 @@ pub struct LayerDef {
     /// SoC contained by this board layer (relative to the board file).
     #[serde(default)]
     pub soc: Option<PathBuf>,
-    /// ISA string the layer expects the board DTB to advertise.
+    /// Declared SoC ISA baseline (descriptive metadata).
     #[serde(default)]
     pub isa: Option<String>,
     /// Default CPU profile for units that do not declare their own

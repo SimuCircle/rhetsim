@@ -64,6 +64,7 @@ fn catalog_is_the_only_role_source() {
 #[test]
 fn behavior_serializes_as_pure_data() {
     let boot = BootBehavior {
+        description: None,
         requirements: BootRequirements {
             assets: vec![AssetRequirement {
                 kind: rhetsim_core::boot::AssetKind::new(rhetsim_core::boot::AssetKind::FIRMWARE),

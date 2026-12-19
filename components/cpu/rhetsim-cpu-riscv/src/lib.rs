@@ -9,6 +9,7 @@ pub mod mttcg;
 pub mod pmp;
 pub mod rvv_census;
 pub mod smp;
+pub mod system_desc;
 
 // ISA definitions and the JIT live in this component. Re-export them so the
 // public paths (`rhetsim_cpu_riscv::decode`, `::fp`, `::jit`, `::profile`)
@@ -20,6 +21,9 @@ use rhetsim_kit::behavior::{
 };
 use rhetsim_kit::boot::AssetKind;
 use rhetsim_kit::error::OmniError;
+use rhetsim_kit::system_desc::{
+    SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
+};
 use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
@@ -33,42 +37,49 @@ pub use smp::AtomicMonitor;
 /// the domain must provide main memory, a timer source and an interrupt
 /// provider.
 fn riscv_boot_behavior() -> ComponentBehavior {
-    ComponentBehavior::new().with_boot(BootBehavior {
-        requirements: BootRequirements {
-            assets: vec![
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::FIRMWARE),
-                    required: true,
-                },
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::KERNEL),
-                    required: false,
-                },
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::INITRD),
-                    required: false,
-                },
-                AssetRequirement {
-                    kind: AssetKind::new(AssetKind::DTB),
-                    required: false,
-                },
-            ],
-            services: vec![
-                ServiceRequirement {
-                    role: ComponentRole::MainMemory,
-                    min: 1,
-                },
-                ServiceRequirement {
-                    role: ComponentRole::TimerSource,
-                    min: 1,
-                },
-                ServiceRequirement {
-                    role: ComponentRole::IrqProvider,
-                    min: 1,
-                },
-            ],
-        },
-    })
+    ComponentBehavior::new()
+        .with_system_description(SystemDescriptionBehavior {
+            formats: system_desc::behavior_formats(),
+        })
+        .with_boot(BootBehavior {
+            description: Some(SystemDescriptionRequirement {
+                format: SystemDescFormat::Dtb,
+            }),
+            requirements: BootRequirements {
+                assets: vec![
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::FIRMWARE),
+                        required: true,
+                    },
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::KERNEL),
+                        required: false,
+                    },
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::INITRD),
+                        required: false,
+                    },
+                    AssetRequirement {
+                        kind: AssetKind::new(AssetKind::DTB),
+                        required: false,
+                    },
+                ],
+                services: vec![
+                    ServiceRequirement {
+                        role: ComponentRole::MainMemory,
+                        min: 1,
+                    },
+                    ServiceRequirement {
+                        role: ComponentRole::TimerSource,
+                        min: 1,
+                    },
+                    ServiceRequirement {
+                        role: ComponentRole::IrqProvider,
+                        min: 1,
+                    },
+                ],
+            },
+        })
 }
 
 /// Component class metadata and factory for the RISC-V CPU.
@@ -77,7 +88,12 @@ pub fn riscv_cpu_class() -> Result<ComponentClass, ComponentError> {
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(riscv_boot_behavior())
         .caps(UnitCaps::EXECUTABLE)
-        .roles(&[ComponentRole::Executable, ComponentRole::BootProtocol])
+        .roles(&[
+            ComponentRole::Executable,
+            ComponentRole::BootProtocol,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(system_desc::describer)
         .config::<RiscvCpuConfig>()
         .unit_factory(|ctx| {
             let config: RiscvCpuConfig = ctx.config()?;

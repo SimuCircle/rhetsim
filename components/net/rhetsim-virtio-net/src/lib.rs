@@ -17,6 +17,8 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
+pub mod system_desc;
+
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
@@ -640,8 +642,20 @@ fn parse_mac(text: &str) -> Result<[u8; 6], String> {
 pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-net", ComponentCategory::Net)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: system_desc::behavior_formats(),
+                },
+            ),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSource,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(system_desc::describer)
         .config::<VirtioNetConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioNetConfig>()?;

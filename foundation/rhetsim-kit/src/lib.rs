@@ -24,6 +24,7 @@ pub mod power;
 pub mod registry;
 pub mod regs;
 pub mod scope;
+pub mod system_desc;
 pub mod trace;
 
 pub use rhetsim_core;
@@ -79,6 +80,11 @@ pub use rhetsim_core::profile::{
     CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook, ProfileReportRequest,
 };
 pub use scope::{ExecutionScope, ExecutionScopeState, ScopeId, ScopeOrigin};
+pub use system_desc::{
+    CellValue, PhandleRef, PropValue, SystemDescBoard, SystemDescCtx, SystemDescFormat,
+    SystemDescFormats, SystemDescSink, SystemDescUnit, SystemDescWindow, SystemDescriber,
+    SystemDescriberFactory, SystemDescriptionBehavior, SystemDescriptionRequirement,
+};
 pub use trace::{Trace, TraceEvent, TraceSink};
 
 /// Derive macro for typed component configuration and its JSON schema.
@@ -100,6 +106,10 @@ pub mod prelude {
     pub use crate::registry::DomainPath;
     pub use crate::regs::{
         Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome,
+    };
+    pub use crate::system_desc::{
+        CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormats, SystemDescSink,
+        SystemDescUnit, SystemDescriber,
     };
     pub use crate::trace::{Trace, TraceEvent, TraceSink};
     pub use rhetsim_core::backend::timing::FidelityLevel;

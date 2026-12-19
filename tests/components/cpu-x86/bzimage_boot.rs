@@ -189,7 +189,32 @@ fn acpi_tables_are_valid() {
     assert_eq!(&rsdp[0..8], b"RSD PTR ");
     assert_eq!(rsdp.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
 
-    let fadt = cpu.read_guest(0x000e_0100, 268).unwrap();
+    let xsdt_addr = u64::from_le_bytes(rsdp[24..32].try_into().unwrap());
+    let xsdt_header = cpu.read_guest(xsdt_addr, 36).unwrap();
+    let xsdt_len = u32::from_le_bytes(xsdt_header[4..8].try_into().unwrap()) as usize;
+    let xsdt = cpu.read_guest(xsdt_addr, xsdt_len).unwrap();
+    let table_addr = |signature: &[u8; 4]| -> u64 {
+        xsdt[36..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|entry| u64::from_le_bytes(*entry))
+            .find(|&addr| {
+                cpu.read_guest(addr, 4)
+                    .map(|sig| &sig == signature)
+                    .unwrap_or(false)
+            })
+            .unwrap_or_else(|| panic!("table {:?} present in XSDT", signature))
+    };
+    let read_table = |signature: &[u8; 4]| -> (u64, Vec<u8>) {
+        let addr = table_addr(signature);
+        let header = cpu.read_guest(addr, 8).unwrap();
+        let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        (addr, cpu.read_guest(addr, len).unwrap())
+    };
+
+    let (fadt_addr, fadt) = read_table(b"FACP");
+    assert_eq!(fadt.len(), 268);
     assert_eq!(&fadt[0..4], b"FACP");
     assert_eq!(
         u32::from_le_bytes(fadt[0x38..0x3c].try_into().unwrap()),
@@ -228,7 +253,8 @@ fn acpi_tables_are_valid() {
     assert_eq!(fadt[0x80], 0x06); // RESET_VALUE
     assert_eq!(fadt.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
 
-    let mcfg = cpu.read_guest(0x000e_1100, 60).unwrap();
+    let (_mcfg_addr, mcfg) = read_table(b"MCFG");
+    assert_eq!(mcfg.len(), 60);
     assert_eq!(&mcfg[0..4], b"MCFG");
     assert_eq!(
         u64::from_le_bytes(mcfg[44..52].try_into().unwrap()),
@@ -238,8 +264,17 @@ fn acpi_tables_are_valid() {
     assert_eq!(mcfg[55], 15); // end bus
     assert_eq!(mcfg.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
 
-    let dsdt = cpu.read_guest(0x000e_0c00, 399).unwrap();
+    let (dsdt_addr, dsdt) = read_table(b"DSDT");
     assert_eq!(&dsdt[0..4], b"DSDT");
+    assert_eq!(
+        u64::from_le_bytes(fadt[0x8c..0x94].try_into().unwrap()),
+        dsdt_addr
+    );
+    assert_eq!(
+        u64::from_le_bytes(fadt[0x84..0x8c].try_into().unwrap()) == 0,
+        false
+    );
+    let _ = fadt_addr;
     assert_eq!(u32::from_le_bytes(dsdt[4..8].try_into().unwrap()), 399);
     assert!(dsdt[36..].windows(4).any(|name| name == b"_S5_"));
     assert!(dsdt[36..].windows(4).any(|name| name == b"PCI0"));

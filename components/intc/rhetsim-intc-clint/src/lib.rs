@@ -11,6 +11,8 @@
 //! K230 vendors use from S-mode (the RT-Smart BSP programs stimecmp directly
 //! instead of using SBI). Total size: 0xD000 + 8 * harts.
 
+pub mod system_desc;
+
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -19,6 +21,7 @@ use rhetsim_kit::rhetsim_core::irq::{
     IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
 };
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::system_desc::SystemDescriptionBehavior;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
@@ -649,13 +652,19 @@ impl TimerSource for ClintProvider {
 pub fn clint_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-clint", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
-        .behavior(ComponentBehavior::new())
+        .behavior(
+            ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
+                formats: system_desc::behavior_formats(),
+            }),
+        )
         .caps(UnitCaps::ADDRESSABLE)
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::TimerSource,
             ComponentRole::IrqProvider,
+            ComponentRole::SystemDescriber,
         ])
+        .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
             let num_harts = ctx
                 .config

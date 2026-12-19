@@ -1,11 +1,13 @@
-use rhetsim_dtb::riscv::*;
-use rhetsim_dtb::DtbOptions;
-use rhetsim_dtb::RiscvProfileSource;
 use rhetsim_fdt::Fdt;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::system_desc::{
+    PropValue, SystemDescCtx, SystemDescFormats, SystemDescSink, SystemDescUnit, SystemDescriber,
+};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentRole};
 use rhetsim_manifest::load_from_file;
-use rhetsim_manifest::manifest::BusDesc;
-use rhetsim_manifest::manifest::Manifest;
-use rhetsim_manifest::manifest::UnitDesc;
+use rhetsim_manifest::manifest::{BusDesc, Manifest, UnitDesc};
+use rhetsim_manifest::Expander;
+use rhetsim_realizer::system_desc::{generate_dtb_tree, SystemDtbOptions};
 use std::path::{Path, PathBuf};
 
 fn reference(path: &str) -> PathBuf {
@@ -14,72 +16,123 @@ fn reference(path: &str) -> PathBuf {
         .join(path)
 }
 
+fn catalog() -> rhetsim_kit::ComponentCatalog {
+    rhetsim_cli::catalog().expect("catalog")
+}
+
+fn options(model: &str) -> SystemDtbOptions {
+    SystemDtbOptions {
+        model: Some(model.to_string()),
+        bootargs: None,
+        initrd: None,
+    }
+}
+
 fn build(path: &str) -> Fdt {
     let manifest = load_from_file(&reference(path)).expect("load manifest");
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build DTB");
-    Fdt::parse(&bytes).expect("parse generated DTB")
+    generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt"))
+        .unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn build_error(manifest: &Manifest) -> String {
+    generate_dtb_tree(manifest, &catalog(), &options("rhetsim,riscv-virt"))
+        .expect_err("expected DTB error")
+        .to_string()
 }
 
 #[test]
 fn builds_riscv_virt_tree() {
     let fdt = build("embedded/riscv-virt/machine.toml");
     assert_eq!(
-        fdt.find("/cpus/cpu@0").expect("cpu0").string("riscv,isa"),
+        fdt.find("/").and_then(|root| root.string("compatible")),
+        Some("riscv-virtio")
+    );
+    assert_eq!(
+        fdt.find("/").and_then(|root| root.string("model")),
+        Some("rhetsim,riscv-virt")
+    );
+    assert_eq!(
+        fdt.find("/cpus/cpu@0")
+            .and_then(|cpu| cpu.string("riscv,isa")),
         Some("rv64imac")
     );
     assert_eq!(
-        fdt.find("/memory@80000000").expect("memory").cells("reg"),
+        fdt.find("/memory@80000000")
+            .and_then(|memory| memory.cells("reg")),
         Some(vec![0, 0x8000_0000, 0, 0x0400_0000])
     );
     let plic = fdt.find("/soc/interrupt-controller@c000000").expect("plic");
     assert_eq!(plic.cells("riscv,ndev"), Some(vec![64]));
-    let serial = fdt.find("/soc/serial@10000000").expect("serial");
     let plic_phandle = plic.cells("phandle").expect("plic phandle")[0];
+    let serial = fdt.find("/soc/serial@10000000").expect("serial");
     assert_eq!(serial.cells("interrupt-parent"), Some(vec![plic_phandle]));
+    assert_eq!(serial.cells("interrupts"), Some(vec![10]));
+    assert_eq!(serial.cells("clock-frequency"), Some(vec![3_686_400]));
+    assert_eq!(serial.cells("reg-shift"), Some(vec![0]));
+    assert_eq!(serial.cells("reg-io-width"), Some(vec![1]));
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.string("stdout-path")),
+        Some("/soc/serial@10000000")
+    );
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.cells("linux,initrd-start")),
+        Some(vec![0, 0])
+    );
+    let clint = fdt.find("/soc/clint@2000000").expect("clint");
+    assert_eq!(clint.string("compatible"), Some("riscv,clint0"));
+    assert_eq!(clint.cells("reg"), Some(vec![0, 0x0200_0000, 0, 0x1_0000]));
+    let cpu0_intc = fdt
+        .find("/cpus/cpu@0/interrupt-controller")
+        .expect("cpu0 intc");
+    let intc_phandle = cpu0_intc.cells("phandle").expect("intc phandle")[0];
+    let cpu1_intc = fdt
+        .find("/cpus/cpu@1/interrupt-controller")
+        .expect("cpu1 intc");
+    let cpu1_phandle = cpu1_intc.cells("phandle").expect("intc1 phandle")[0];
+    assert_eq!(
+        clint.cells("interrupts-extended"),
+        Some(vec![
+            intc_phandle,
+            3,
+            intc_phandle,
+            7,
+            cpu1_phandle,
+            3,
+            cpu1_phandle,
+            7
+        ])
+    );
+    assert!(fdt.find("/test@100000").is_some());
+    assert!(fdt.find("/poweroff").is_some());
+    assert!(fdt.find("/reboot").is_some());
+    // The virtio-mmio default node is absent when no virtio unit exists.
+    assert!(fdt.find("/soc/virtio_mmio@10001000").is_none());
 }
 
 #[test]
-fn include_test_false_omits_syscon_nodes() {
-    let manifest =
-        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
-    let default = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("default DTB");
-    let default = Fdt::parse(&default).expect("parse default");
-    assert!(default.find("/test@100000").is_some());
-
-    let options = DtbOptions {
-        include_test: false,
-        ..DtbOptions::default()
-    };
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .options(options)
-        .build()
-        .expect("child DTB");
-    let fdt = Fdt::parse(&bytes).expect("parse child DTB");
-    assert!(fdt.find("/cpus/cpu@0").is_some());
-    assert!(fdt.find("/test@100000").is_none());
-    assert!(fdt.find("/poweroff").is_none());
-    assert!(fdt.find("/reboot").is_none());
-}
-
-#[test]
-fn uart_uses_manifest_irq_and_reg_shift() {
-    let manifest = load_from_file(&reference("embedded/canmv-k230/machine.toml")).expect("load");
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build DTB");
-    let fdt = Fdt::parse(&bytes).expect("parse");
+fn builds_k230_uart_and_per_hart_isa() {
+    let fdt = build("embedded/canmv-k230/machine.toml");
+    assert!(fdt
+        .find("/cpus/cpu@0")
+        .and_then(|cpu| cpu.string("riscv,isa"))
+        .unwrap_or("")
+        .starts_with("rv64imafdc"));
+    let big = fdt
+        .find("/cpus/cpu@1")
+        .and_then(|cpu| cpu.string("riscv,isa"))
+        .unwrap_or("");
+    assert!(big.starts_with("rv64imafdcv"), "{big}");
     let uart = fdt.find("/soc/serial@91400000").expect("K230 uart0");
     assert_eq!(uart.cells("interrupts"), Some(vec![16]));
     assert_eq!(uart.cells("reg-shift"), Some(vec![2]));
     assert_eq!(uart.cells("reg-io-width"), Some(vec![4]));
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.string("stdout-path")),
+        Some("/soc/serial@91400000")
+    );
 }
 
 #[test]
@@ -138,11 +191,8 @@ fn emits_virtio_mmio_nodes() {
             }],
         });
     }
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build DTB");
-    let fdt = Fdt::parse(&bytes).expect("parse");
+    let fdt =
+        generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt")).expect("tree");
     let node = fdt
         .find("/soc/virtio_mmio@10001000")
         .expect("virtio-mmio node");
@@ -203,8 +253,7 @@ fn builds_every_profile() {
         let fdt = build(path);
         let isa = fdt
             .find("/cpus/cpu@0")
-            .expect("cpu0")
-            .string("riscv,isa")
+            .and_then(|cpu| cpu.string("riscv,isa"))
             .expect("isa");
         assert!(isa.starts_with(prefix), "{path}: {isa}");
     }
@@ -221,20 +270,15 @@ fn builds_per_hart_isa_from_profiles() {
     assert_eq!(cpus.len(), 2);
     cpus[1].config["cpu_type"] = serde_json::Value::String("thead-c908-v".to_string());
 
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build DTB");
-    let fdt = Fdt::parse(&bytes).expect("parse");
+    let fdt =
+        generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt")).expect("tree");
     let cpu0 = fdt
         .find("/cpus/cpu@0")
-        .expect("cpu0")
-        .string("riscv,isa")
+        .and_then(|cpu| cpu.string("riscv,isa"))
         .expect("isa0");
     let cpu1 = fdt
         .find("/cpus/cpu@1")
-        .expect("cpu1")
-        .string("riscv,isa")
+        .and_then(|cpu| cpu.string("riscv,isa"))
         .expect("isa1");
     assert!(cpu0.starts_with("rv64imafdc_"), "{cpu0}");
     assert!(cpu1.starts_with("rv64imafdcv_"), "{cpu1}");
@@ -242,44 +286,42 @@ fn builds_per_hart_isa_from_profiles() {
 }
 
 #[test]
-fn roundtrips_generated_tree() {
-    let manifest = load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load");
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build");
-    let parsed = Fdt::parse(&bytes).expect("parse");
-    let again = parsed.to_bytes().expect("serialize");
-    let parsed_again = Fdt::parse(&again).expect("parse again");
-    assert_eq!(parsed, parsed_again);
-    assert!(parsed.to_dts().contains("riscv,isa = \"rv64imac\""));
+fn domain_without_finisher_unit_omits_syscon_nodes() {
+    let mut manifest =
+        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
+    manifest
+        .units
+        .retain(|unit| unit.kind != "rhetsim-misc-sifive-test");
+    let fdt =
+        generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt")).expect("tree");
+    assert!(fdt.find("/test@100000").is_none());
+    assert!(fdt.find("/poweroff").is_none());
+    assert!(fdt.find("/reboot").is_none());
+    assert!(fdt.find("/cpus/cpu@0").is_some());
 }
 
 #[test]
-fn patches_chosen_on_generated_tree() {
+fn chosen_carries_bootargs_and_initrd() {
     let manifest = load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load");
-    let mut fdt = Fdt::parse(
-        &DtbBuilder::new(&manifest, &RiscvProfileSource)
-            .expect("builder")
-            .build()
-            .expect("build"),
+    let fdt = generate_dtb_tree(
+        &manifest,
+        &catalog(),
+        &SystemDtbOptions {
+            model: Some("rhetsim,riscv-virt".to_string()),
+            bootargs: Some("console=ttyS0".to_string()),
+            initrd: Some((0x8100_0000, 0x8100_1000)),
+        },
     )
-    .expect("parse");
-    fdt.patch_chosen(&rhetsim_fdt::ChosenPatch {
-        bootargs: Some("console=ttyS0".into()),
-        initrd: Some((0x8100_0000, 0x8100_1000)),
-    })
-    .expect("patch");
+    .expect("tree");
     let chosen = fdt.find("/chosen").expect("chosen");
     assert_eq!(chosen.string("bootargs"), Some("console=ttyS0"));
     assert_eq!(
         chosen.cells("linux,initrd-start"),
         Some(vec![0, 0x8100_0000])
     );
+    assert_eq!(chosen.cells("linux,initrd-end"), Some(vec![0, 0x8100_1000]));
 }
 
-/// Reference manifest with the CPU units replaced by `sockets.len()`
-/// socket-assigned harts; CLINT/PLIC are widened to match.
 fn socketed_manifest(sockets: &[u32]) -> Manifest {
     let mut manifest =
         load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
@@ -311,19 +353,8 @@ fn socketed_manifest(sockets: &[u32]) -> Manifest {
 
 fn build_with_sockets(sockets: &[u32]) -> Fdt {
     let manifest = socketed_manifest(sockets);
-    let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect("build DTB");
-    Fdt::parse(&bytes).expect("parse generated DTB")
-}
-
-fn build_error(manifest: &Manifest) -> String {
-    DtbBuilder::new(manifest, &RiscvProfileSource)
-        .expect("builder")
-        .build()
-        .expect_err("expected DTB error")
-        .to_string()
+    generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt"))
+        .expect("generated tree")
 }
 
 #[test]
@@ -367,31 +398,25 @@ fn builds_multi_socket_cpu_map() {
     ] {
         assert!(fdt.find(path).is_some(), "missing {path}");
     }
-    // Core ids restart per socket and the socket nodes replace the
-    // single-socket cluster directly under cpu-map.
     assert!(fdt.find("/cpus/cpu-map/socket0/cluster0/core2").is_none());
     assert!(fdt.find("/cpus/cpu-map/cluster0").is_none());
 
     let cpu0_phandle = fdt
         .find("/cpus/cpu@0")
-        .expect("cpu0")
-        .cells("phandle")
+        .and_then(|cpu| cpu.cells("phandle"))
         .expect("cpu0 phandle")[0];
     assert_eq!(
         fdt.find("/cpus/cpu-map/socket0/cluster0/core0")
-            .expect("socket0 core0")
-            .cells("cpu"),
+            .and_then(|core| core.cells("cpu")),
         Some(vec![cpu0_phandle])
     );
     let cpu2_phandle = fdt
         .find("/cpus/cpu@2")
-        .expect("cpu2")
-        .cells("phandle")
+        .and_then(|cpu| cpu.cells("phandle"))
         .expect("cpu2 phandle")[0];
     assert_eq!(
         fdt.find("/cpus/cpu-map/socket1/cluster0/core0")
-            .expect("socket1 core0")
-            .cells("cpu"),
+            .and_then(|core| core.cells("cpu")),
         Some(vec![cpu2_phandle])
     );
 }
@@ -410,8 +435,7 @@ fn manifest_has_no_cpu_map() {
     assert!(fdt.find("/cpus/cpu-map").is_none());
     assert!(fdt
         .find("/cpus/cpu@0")
-        .expect("cpu0")
-        .cells("phandle")
+        .and_then(|cpu| cpu.cells("phandle"))
         .is_none());
 }
 
@@ -450,4 +474,100 @@ fn rejects_non_integer_socket_id() {
     cpu.config["socket"] = serde_json::json!("zero");
     let error = build_error(&manifest);
     assert!(error.contains("unsigned integer"), "{error}");
+}
+
+#[test]
+fn arm_cpu_without_dtb_describer_reports_contract_error() {
+    let mut manifest =
+        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
+    for cpu in manifest
+        .units
+        .iter_mut()
+        .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+    {
+        cpu.kind = "rhetsim-cpu-arm".to_string();
+    }
+    let error = build_error(&manifest);
+    assert!(
+        error.contains("no unit provides a DTB describer"),
+        "{error}"
+    );
+    assert!(!error.contains("aarch64"), "{error}");
+}
+
+struct VirtualCpuDescriber;
+
+impl SystemDescriber for VirtualCpuDescriber {
+    fn supported_formats(&self) -> SystemDescFormats {
+        SystemDescFormats::DTB
+    }
+
+    fn describe(
+        &mut self,
+        ctx: &SystemDescCtx<'_>,
+        out: &mut dyn SystemDescSink,
+    ) -> OmniResult<()> {
+        out.add_node("/")?;
+        out.set_property("/", "compatible", PropValue::string("virtual,cpu"))?;
+        out.add_node("/cpus")?;
+        for (index, hart) in ctx.harts().into_iter().enumerate() {
+            out.add_node(&format!("/cpus/cpu@{index}"))?;
+            out.set_property(
+                &format!("/cpus/cpu@{index}"),
+                "reg",
+                PropValue::cells(&[index as u32]),
+            )?;
+            out.set_property(
+                &format!("/cpus/cpu@{index}"),
+                "model",
+                PropValue::string(&hart.id),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn virtual_class() -> ComponentClass {
+    ComponentClass::builder("test-virtual-cpu", ComponentCategory::Cpu)
+        .caps(rhetsim_kit::unit::UnitCaps::EXECUTABLE)
+        .roles(&[
+            ComponentRole::Executable,
+            ComponentRole::BootProtocol,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(|_unit: &SystemDescUnit| Ok(Box::new(VirtualCpuDescriber)))
+        .unit_factory(|_ctx| {
+            Err(rhetsim_kit::error::OmniError::InvalidConfig(
+                "virtual test class does not instantiate units".to_string(),
+            ))
+        })
+        .build()
+        .expect("virtual class")
+}
+
+#[test]
+fn virtual_cpu_describer_works_without_platform_changes() {
+    let mut catalog = rhetsim_kit::ComponentCatalog::new();
+    catalog.insert(virtual_class()).expect("insert class");
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "virtual"
+[[units]]
+id = "vcpu0"
+kind = "test-virtual-cpu"
+"#,
+    )
+    .expect("manifest");
+    let tree =
+        generate_dtb_tree(&manifest, &catalog, &options("virtual,board")).expect("virtual tree");
+    let expanded = Expander::new().expand(&manifest).expect("expand");
+    assert_eq!(expanded.domains.len(), 1);
+    assert_eq!(
+        tree.find("/").and_then(|root| root.string("compatible")),
+        Some("virtual,cpu")
+    );
+    assert_eq!(
+        tree.find("/cpus/cpu@0").and_then(|cpu| cpu.string("model")),
+        Some("vcpu0")
+    );
 }

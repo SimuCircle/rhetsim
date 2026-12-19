@@ -1,15 +1,15 @@
-//! DTB construction from platform manifests.
+//! Generic device-tree writer container.
 //!
-//! The generic FDT parser/serializer lives in `rhetsim-fdt`; this crate maps a
-//! loaded [`rhetsim_manifest::Manifest`] to the device tree a machine boots,
-//! dispatching to a per-architecture builder module.
+//! Architecture and device content comes from component [`SystemDescriber`]
+//! implementations through the [`SystemDescSink`] contract. This crate only
+//! owns the generic tree container: node/property insertion, symbolic phandle
+//! resolution and FDT serialization. The generic FDT parser/serializer lives
+//! in `rhetsim-fdt`.
 
-mod aarch64;
-pub mod riscv;
-
-use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
-use rhetsim_fdt::Fdt;
-use rhetsim_manifest::manifest::Manifest;
+use rhetsim_fdt::{Fdt, Node, Property, PropertyKind};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
+use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
@@ -27,120 +27,192 @@ impl DtbError {
     }
 }
 
-/// Resolve an architecture profile name to the ISA string it advertises.
-pub trait CpuProfileSource {
-    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str>;
+struct PendingProperty {
+    path: String,
+    name: String,
+    value: PropValue,
 }
 
-/// Profile source backed by the shared CPU profile registry.
-pub struct RiscvProfileSource;
-
-impl CpuProfileSource for RiscvProfileSource {
-    fn dts_isa(&self, arch: CpuArch, model: &str) -> Option<&'static str> {
-        lookup_cpu_profile(arch, model)
-            .ok()
-            .map(|profile| profile.dts_isa)
-    }
+/// Generic DTB sink backed by an in-memory FDT tree.
+///
+/// Components add nodes and properties; symbolic phandle references are
+/// resolved to deterministic numeric phandles when the tree is finalized.
+pub struct DtbWriter {
+    root: Node,
+    pending: Vec<PendingProperty>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DtbOptions {
-    pub model: String,
-    pub compatible: String,
-    pub bootargs: Option<String>,
-    pub initrd: Option<(u64, u64)>,
-    pub timebase_frequency: u32,
-    pub uart_clock_frequency: u32,
-    pub uart_irq: u32,
-    /// Emit the SiFive test/poweroff/reboot syscon nodes (root platforms).
-    pub include_test: bool,
-    /// Placement hint for the caller; not encoded in the DTB.
-    pub dtb_addr: Option<u64>,
-}
-
-impl Default for DtbOptions {
+impl Default for DtbWriter {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DtbWriter {
+    /// Create an empty tree with an empty root node.
+    pub fn new() -> Self {
         Self {
-            model: "rhetsim,riscv-virt".to_string(),
-            compatible: "riscv-virtio".to_string(),
-            bootargs: None,
-            initrd: None,
-            timebase_frequency: 10_000_000,
-            uart_clock_frequency: 3_686_400,
-            uart_irq: 10,
-            include_test: true,
-            dtb_addr: None,
-        }
-    }
-}
-
-/// Architecture-dispatched DTB builder.
-pub struct DtbBuilder<'a> {
-    inner: ArchBuilder<'a>,
-}
-
-enum ArchBuilder<'a> {
-    Riscv(riscv::DtbBuilder<'a>),
-}
-
-impl<'a> DtbBuilder<'a> {
-    pub fn new(
-        manifest: &'a Manifest,
-        profiles: &'a dyn CpuProfileSource,
-    ) -> Result<Self, DtbError> {
-        let arch = detect_arch(manifest)?;
-        let inner = match arch {
-            CpuArch::Riscv => ArchBuilder::Riscv(riscv::DtbBuilder::new(manifest, profiles)?),
-            other => return Err(aarch64::unsupported(other)),
-        };
-        Ok(Self { inner })
-    }
-
-    pub fn options(mut self, options: DtbOptions) -> Self {
-        self.inner = match self.inner {
-            ArchBuilder::Riscv(builder) => ArchBuilder::Riscv(builder.options(options)),
-        };
-        self
-    }
-
-    pub fn build(&self) -> Result<Vec<u8>, DtbError> {
-        match &self.inner {
-            ArchBuilder::Riscv(builder) => builder.build(),
+            root: Node::new(""),
+            pending: Vec::new(),
         }
     }
 
-    pub fn build_dts(&self) -> Result<String, DtbError> {
-        match &self.inner {
-            ArchBuilder::Riscv(builder) => builder.build_dts(),
-        }
-    }
-
+    /// Resolve pending properties/phandles and return the finalized tree.
     pub fn build_tree(&self) -> Result<Fdt, DtbError> {
-        match &self.inner {
-            ArchBuilder::Riscv(builder) => builder.build_tree(),
+        let mut root = self.root.clone();
+        let mut phandles: BTreeMap<String, (String, u32)> = BTreeMap::new();
+        let mut next_phandle = 1u32;
+
+        // Pass 1: register symbolic phandles. A property named "phandle"
+        // whose value is a single symbolic reference declares the node's
+        // phandle key.
+        for pending in &self.pending {
+            if pending.name != "phandle" {
+                continue;
+            }
+            let PropValue::CellRefs(cells) = &pending.value else {
+                continue;
+            };
+            if cells.len() != 1 {
+                continue;
+            }
+            let CellValue::Phandle(reference) = &cells[0] else {
+                continue;
+            };
+            let key = phandle_key(reference);
+            if let Some((existing_path, _)) = phandles.get(&key) {
+                if existing_path != &pending.path {
+                    return Err(DtbError::invalid(format!(
+                        "duplicate phandle reference '{key}' on '{existing_path}' and '{}'",
+                        pending.path
+                    )));
+                }
+                continue;
+            }
+            phandles.insert(key, (pending.path.clone(), next_phandle));
+            next_phandle = next_phandle
+                .checked_add(1)
+                .ok_or_else(|| DtbError::invalid("phandle overflow"))?;
         }
+
+        // Pass 2: apply properties in insertion order (last write wins).
+        for pending in &self.pending {
+            let node = node_at_mut(&mut root, &pending.path)?;
+            let property = match &pending.value {
+                PropValue::Empty => Property::empty(&pending.name),
+                PropValue::Cells(cells) => Property::cells(&pending.name, cells),
+                PropValue::CellRefs(cells) => {
+                    let mut values = Vec::with_capacity(cells.len());
+                    for cell in cells {
+                        match cell {
+                            CellValue::Cell(value) => values.push(*value),
+                            CellValue::Phandle(reference) => {
+                                let key = phandle_key(reference);
+                                let (_, number) = phandles.get(&key).ok_or_else(|| {
+                                    DtbError::invalid(format!(
+                                        "unresolved phandle reference '{key}' at {}:{}",
+                                        pending.path, pending.name
+                                    ))
+                                })?;
+                                values.push(*number);
+                            }
+                        }
+                    }
+                    Property::cells(&pending.name, &values)
+                }
+                PropValue::String(value) => Property::string(&pending.name, value),
+                PropValue::Strings(values) => {
+                    let mut bytes = Vec::new();
+                    for value in values {
+                        bytes.extend_from_slice(value.as_bytes());
+                        bytes.push(0);
+                    }
+                    Property::new(&pending.name, bytes, PropertyKind::Strings)
+                }
+                PropValue::Bytes(bytes) => Property::bytes(&pending.name, bytes.clone()),
+            };
+            node.set_property(property);
+        }
+
+        Ok(Fdt { root })
+    }
+
+    /// Resolve and serialize the tree as a DTB blob.
+    pub fn build(&self) -> Result<Vec<u8>, DtbError> {
+        Ok(self.build_tree()?.to_bytes()?)
+    }
+
+    /// Resolve and print the tree as DTS.
+    pub fn build_dts(&self) -> Result<String, DtbError> {
+        Ok(self.build_tree()?.to_dts())
     }
 }
 
-fn detect_arch(manifest: &Manifest) -> Result<CpuArch, DtbError> {
-    let mut arch: Option<CpuArch> = None;
-    for unit in &manifest.units {
-        let Some(found) = CpuArch::from_unit_kind(&unit.kind) else {
-            continue;
-        };
-        if let Some(existing) = arch {
-            if existing != found {
-                return Err(DtbError::invalid(format!(
-                    "manifest mixes CPU architectures '{}' and '{}'",
-                    existing.name(),
-                    found.name()
-                )));
-            }
-        } else {
-            arch = Some(found);
-        }
+fn phandle_key(reference: &PhandleRef) -> String {
+    match reference {
+        PhandleRef::Unit(unit) => format!("unit:{unit}"),
+        PhandleRef::Node { unit, name } => format!("node:{unit}/{name}"),
     }
-    arch.ok_or_else(|| DtbError::invalid("manifest has no CPU units"))
+}
+
+impl SystemDescSink for DtbWriter {
+    fn add_node(&mut self, path: &str) -> OmniResult<()> {
+        if !path.starts_with('/') {
+            return Err(OmniError::InvalidConfig(format!(
+                "DTB node path must start with '/': '{path}'"
+            )));
+        }
+        let mut node = &mut self.root;
+        for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+            if node.child(segment).is_none() {
+                node.add_child(Node::new(segment));
+            }
+            node = node
+                .child_mut(segment)
+                .ok_or_else(|| OmniError::Internal(format!("node '{segment}' was just created")))?;
+        }
+        Ok(())
+    }
+
+    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> OmniResult<()> {
+        if let Err(error) = node_at(&self.root, path) {
+            return Err(OmniError::InvalidConfig(format!(
+                "DTB property target '{path}' does not exist: {error}"
+            )));
+        }
+        self.pending.push(PendingProperty {
+            path: path.to_string(),
+            name: name.to_string(),
+            value,
+        });
+        Ok(())
+    }
+
+    fn add_acpi_table(&mut self, _signature: [u8; 4], _table: Vec<u8>) -> OmniResult<()> {
+        Err(OmniError::InvalidConfig(
+            "DTB sink does not accept ACPI tables".to_string(),
+        ))
+    }
+}
+
+fn node_at<'a>(root: &'a Node, path: &str) -> Result<&'a Node, DtbError> {
+    let mut node = root;
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        node = node
+            .child(segment)
+            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
+    }
+    Ok(node)
+}
+
+fn node_at_mut<'a>(root: &'a mut Node, path: &str) -> Result<&'a mut Node, DtbError> {
+    let mut node = root;
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        node = node
+            .child_mut(segment)
+            .ok_or_else(|| DtbError::invalid(format!("unknown node '{path}'")))?;
+    }
+    Ok(node)
 }
 
 /// Convenience for callers that have a DTB file rather than bytes.

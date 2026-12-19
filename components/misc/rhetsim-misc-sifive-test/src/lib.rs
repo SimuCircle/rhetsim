@@ -7,6 +7,8 @@
 //! Linux performs poweroff and reboot. The simulator observes the write here
 //! and stops or restarts the machine.
 
+pub mod system_desc;
+
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
@@ -191,8 +193,16 @@ impl Unit for SiFiveTestUnit {
 pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-misc-sifive-test", ComponentCategory::Misc)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: system_desc::behavior_formats(),
+                },
+            ),
+        )
         .caps(UnitCaps::ADDRESSABLE)
-        .roles(&[ComponentRole::MmioDevice])
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::SystemDescriber])
+        .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
             Ok(Box::new(SiFiveTestUnit::new(
                 ctx.id.as_str(),

@@ -108,7 +108,7 @@ impl<'a> DomainView<'a> {
     }
 
     /// Project this domain into the flat manifest used by legacy builders
-    /// such as `DtbBuilder`. The projection never falls back to a sibling or
+    /// such as the platform system description builder. The projection never falls back to a sibling or
     /// parent domain.
     pub fn to_manifest(&self) -> Manifest {
         Manifest {

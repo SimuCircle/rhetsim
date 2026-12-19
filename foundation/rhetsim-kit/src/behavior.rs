@@ -44,6 +44,9 @@ pub struct BootRequirements {
 pub struct BootBehavior {
     /// Asset/service requirements checked during validation and planning.
     pub requirements: BootRequirements,
+    /// Generated system description format required by this boot core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<crate::system_desc::SystemDescriptionRequirement>,
 }
 
 /// Declarative behavior metadata attached to a component class.
@@ -55,6 +58,8 @@ pub struct ComponentBehavior {
     pub memory: Option<MemoryBehavior>,
     /// Boot-flow requirements (assets and generic service roles).
     pub boot: Option<BootBehavior>,
+    /// System description formats contributed by this component class.
+    pub system_description: Option<crate::system_desc::SystemDescriptionBehavior>,
     /// Author sugar: synthesize a standalone TranslationDomain boundary for
     /// units of this class when the author did not declare one (IOMMU-style
     /// components).
@@ -73,6 +78,7 @@ impl ComponentBehavior {
         Self {
             memory: None,
             boot: None,
+            system_description: None,
             translation_domain: false,
             model_family: None,
             auxiliary: false,
@@ -88,6 +94,15 @@ impl ComponentBehavior {
     /// Declare boot-flow requirements.
     pub fn with_boot(mut self, boot: BootBehavior) -> Self {
         self.boot = Some(boot);
+        self
+    }
+
+    /// Declare system description formats contributed by this component.
+    pub fn with_system_description(
+        mut self,
+        description: crate::system_desc::SystemDescriptionBehavior,
+    ) -> Self {
+        self.system_description = Some(description);
         self
     }
 
