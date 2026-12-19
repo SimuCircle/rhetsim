@@ -447,3 +447,116 @@ fn overlay_adds_virtio_and_pci_nodes_from_component_describers() {
     let map = pci.cells("interrupt-map").expect("PCI interrupt-map");
     assert!(map.contains(&plic_phandle));
 }
+
+#[test]
+fn root_kernel_boot_generates_arm_dtb_and_patches_chosen() {
+    let manifest_text = r#"
+name = "arm-boot-prepare"
+
+[boot]
+kernel = "kernel.bin"
+initrd = "initrd.bin"
+initrd_addr = 0x80C00000
+append = "console=ttyAMA0"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+base = 0x80000000
+size_mb = 16
+
+[[units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[units.config]
+base = 0x08000000
+num_cpus = 1
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[units.config]
+base = 0x10000000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+targets = [
+  { unit = "dram0", base = 0x80000000, size = 16777216 },
+  { unit = "gic0", base = 0x08000000, size = 196608 },
+  { unit = "uart0", base = 0x10000000, size = 4096 },
+]
+"#;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-arm-root-dtb-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("kernel.bin"), [0xD4, 0x00, 0x00, 0x01]).expect("kernel");
+    std::fs::write(dir.join("initrd.bin"), b"INITRD").expect("initrd");
+
+    let catalog = rhetsim_cli::catalog().expect("catalog");
+    let manifest = rhetsim_manifest::load_from_str(manifest_text).expect("parse manifest");
+    let expanded = rhetsim_manifest::Expander::new()
+        .expand_with_catalog(&manifest, &catalog)
+        .expect("expand manifest");
+    let view = rhetsim_manifest::DomainView::root(&expanded).expect("root view");
+    let boot = expanded.root_boot().cloned().expect("root boot");
+    let (dram_base, _) = rhetsim_manifest::domain_dram(&view, &catalog);
+    let ctx = prepare_boot_context(
+        &expanded,
+        &DomainPath::root(),
+        &boot,
+        &dir,
+        dram_base,
+        &[],
+        &catalog,
+        None,
+    )
+    .expect("prepare root boot context");
+    let dtb = ctx.asset("dtb").expect("generated DTB asset");
+    assert_eq!(dtb.path, PathBuf::from("<generated>"));
+    assert!(dtb.addr >= 0x8000_0000 && dtb.addr < 0x8100_0000);
+    assert_eq!(dtb.digest, rhetsim_core::digest::sha256(&dtb.data));
+
+    let fdt = Fdt::parse(&dtb.data).expect("parse generated root DTB");
+    assert_eq!(
+        fdt.find("/").and_then(|root| root.string("compatible")),
+        Some("arm,virt")
+    );
+    assert!(fdt.find("/cpus/cpu@0").is_some());
+    assert!(fdt.find("/soc/interrupt-controller@8000000").is_some());
+    assert_eq!(
+        fdt.find("/timer")
+            .and_then(|timer| timer.string("compatible")),
+        Some("arm,armv8-timer")
+    );
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.string("bootargs")),
+        Some("console=ttyAMA0")
+    );
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.cells("linux,initrd-start")),
+        Some(vec![0, 0x80C0_0000])
+    );
+    assert_eq!(
+        fdt.find("/chosen")
+            .and_then(|chosen| chosen.cells("linux,initrd-end")),
+        Some(vec![0, 0x80C0_0006])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -58,6 +58,11 @@ pub fn load_boot_context(
     for asset in boot.assets() {
         let Some(path) = asset.path.filter(|path| !path.is_empty()) else {
             if asset.addr.is_some() {
+                // A DTB address without a DTB file is an address hint for the
+                // platform-generated device tree.
+                if asset.kind.name() == AssetKind::DTB {
+                    continue;
+                }
                 return Err(OmniError::InvalidConfig(format!(
                     "{} load address declared without a path",
                     asset.kind.name()

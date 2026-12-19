@@ -121,3 +121,26 @@ fn icc_sysreg_read_write() {
     gic.write_icc_reg(0, 0xC667, 1);
     assert_eq!(gic.read_icc_reg(0, 0xC667), 1);
 }
+
+#[test]
+fn gicv3_exposes_shared_timer_source_and_resets_clock() {
+    use rhetsim_kit::unit::Unit;
+
+    let mut gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    let timer = gic.as_timer_source().expect("timer source");
+    assert_eq!(timer.time_ticks(), 0);
+    assert!(timer.shared_clock().is_some());
+    timer.tick(7);
+    assert_eq!(timer.time_ticks(), 7);
+    timer.tick(3);
+    assert_eq!(timer.time_ticks(), 10);
+    assert_eq!(
+        timer
+            .shared_clock()
+            .expect("clock")
+            .load(std::sync::atomic::Ordering::Acquire),
+        10
+    );
+    gic.reset().expect("reset GIC");
+    assert_eq!(timer.time_ticks(), 0);
+}

@@ -131,6 +131,9 @@ impl ArmCpu {
     pub(crate) fn exec_budget(&mut self, budget_ns: u64) -> OmniResult<u64> {
         let mut executed = 0u64;
         while executed < budget_ns && !self.halted {
+            if !self.poll_spin_table_release() {
+                return Ok(executed);
+            }
             if self.check_interrupt() {
                 executed += 1;
                 continue;

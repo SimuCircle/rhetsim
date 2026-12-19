@@ -159,12 +159,28 @@ pub fn plan_boot_assets(
         };
         let (runnable, reason) = match role {
             BootDomainRole::Root => {
-                let runnable = boot
-                    .and_then(|boot| boot.firmware.as_deref())
-                    .is_some_and(|path| !path.is_empty());
+                let required = root_required_assets(&view, catalog);
+                let missing: Vec<&AssetKind> = required
+                    .iter()
+                    .filter(|kind| !boot_declares_asset(boot, kind))
+                    .collect();
+                let runnable = missing.is_empty();
                 let reason = (!runnable).then(|| {
-                    "no firmware asset; pass --firmware or declare [domains.boot] firmware"
-                        .to_string()
+                    if missing.len() == 1 {
+                        let name = missing[0].name();
+                        format!(
+                            "no {name} asset; pass --{name} or declare [domains.boot] {name}"
+                        )
+                    } else {
+                        let names = missing
+                            .iter()
+                            .map(|kind| kind.name())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "missing required boot assets: {names}; declare them under [domains.boot]"
+                        )
+                    }
                 });
                 (runnable, reason)
             }
@@ -196,8 +212,13 @@ pub fn plan_boot_assets(
             execution: plan.execution,
             boot_source: source,
             assets,
-            dtb_generated: role == BootDomainRole::ActiveChild
-                && boot.is_some_and(|boot| boot.kernel.is_some() && boot.dtb.is_none()),
+            dtb_generated: match role {
+                BootDomainRole::ActiveChild => {
+                    boot.is_some_and(|boot| boot.kernel.is_some() && boot.dtb.is_none())
+                }
+                BootDomainRole::Root => root_generates_dtb(&view, boot, catalog),
+                BootDomainRole::PassiveChild => false,
+            },
             runnable,
             reason,
         });
@@ -228,6 +249,65 @@ pub fn plan_boot_assets(
     }
 
     Ok(BootAssetPlan { domains, warnings })
+}
+
+/// Asset kinds required by the domain's boot-core classes.
+///
+/// Catalog behavior metadata is authoritative. Catalog-less/virtual test
+/// classes without boot metadata keep the historical firmware requirement.
+fn root_required_assets(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<AssetKind> {
+    let mut required: Vec<AssetKind> = Vec::new();
+    let mut saw_behavior = false;
+    for unit in view.units() {
+        if !is_boot_core(catalog, &unit.kind) {
+            continue;
+        }
+        let Some(boot) = catalog
+            .get(&unit.kind)
+            .and_then(|class| class.behavior.boot.as_ref())
+        else {
+            continue;
+        };
+        saw_behavior = true;
+        for requirement in &boot.requirements.assets {
+            if requirement.required && !required.contains(&requirement.kind) {
+                required.push(requirement.kind.clone());
+            }
+        }
+    }
+    if !saw_behavior {
+        required.push(AssetKind::new(AssetKind::FIRMWARE));
+    }
+    required
+}
+
+fn boot_declares_asset(boot: Option<&BootDesc>, kind: &AssetKind) -> bool {
+    boot.is_some_and(|boot| {
+        boot.assets()
+            .iter()
+            .any(|asset| &asset.kind == kind && asset.path.is_some_and(|path| !path.is_empty()))
+    })
+}
+
+/// Whether the root domain generates its DTB from component describers.
+fn root_generates_dtb(
+    view: &DomainView<'_>,
+    boot: Option<&BootDesc>,
+    catalog: &ComponentCatalog,
+) -> bool {
+    if !boot.is_some_and(|boot| boot.kernel.is_some() && boot.dtb.is_none()) {
+        return false;
+    }
+    view.units().iter().any(|unit| {
+        is_boot_core(catalog, &unit.kind)
+            && catalog
+                .get(&unit.kind)
+                .and_then(|class| class.behavior.boot.as_ref())
+                .and_then(|boot| boot.description.as_ref())
+                .is_some_and(|description| {
+                    description.format == rhetsim_kit::system_desc::SystemDescFormat::Dtb
+                })
+    })
 }
 
 fn effective_boot<'a>(

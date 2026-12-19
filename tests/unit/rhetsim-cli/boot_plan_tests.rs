@@ -617,3 +617,114 @@ kind = "rhetsim-intc-plic"
         "{error}"
     );
 }
+
+const ARM_ROOT_UNITS: &str = r#"
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[domains.units.config]
+base = 0x80000000
+size_mb = 16
+
+[[domains.units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+
+[domains.units.config]
+base = 0x08000000
+num_cpus = 1
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+
+[domains.units.config]
+mem_base = 0x80000000
+
+[[domains.units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[domains.units.config]
+base = 0x10000000
+
+[[domains.buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+targets = [
+  { unit = "dram0", base = 0x80000000, size = 16777216 },
+  { unit = "gic0", base = 0x08000000, size = 196608 },
+  { unit = "uart0", base = 0x10000000, size = 4096 },
+]
+"#;
+
+#[test]
+fn root_plan_accepts_arm_kernel_boot_with_generated_dtb() {
+    let text = format!(
+        r#"
+schema_version = 2
+name = "arm-plan"
+
+[boot]
+kernel = "Image"
+append = "console=ttyAMA0"
+
+[[domains]]
+id = "root"
+{ARM_ROOT_UNITS}
+"#
+    );
+    let loaded = rhetsim_manifest::load_document_from_str(&text).expect("parse manifest");
+    let ManifestDocument::Expanded(expanded) = loaded.document else {
+        panic!("expected expanded manifest");
+    };
+    let plan = boot_plan(&expanded, Path::new("/manifests")).expect("ARM boot plan");
+    let root = plan
+        .boot_assets
+        .domain(&rhetsim_kit::DomainPath::root())
+        .expect("root asset plan");
+    assert!(root.runnable, "{:?}", root.reason);
+    assert!(root.dtb_generated);
+    let kernel = root
+        .asset(rhetsim_manifest::AssetKind::KERNEL)
+        .expect("kernel asset");
+    assert_eq!(kernel.addr, Some(0x8020_0000));
+    assert!(root.asset(rhetsim_manifest::AssetKind::DTB).is_none());
+    assert!(root.asset(rhetsim_manifest::AssetKind::FIRMWARE).is_none());
+}
+
+#[test]
+fn root_preflight_requires_arm_kernel_asset() {
+    let text = format!(
+        r#"
+schema_version = 2
+name = "arm-plan-missing-kernel"
+
+[[domains]]
+id = "root"
+{ARM_ROOT_UNITS}
+"#
+    );
+    let loaded = rhetsim_manifest::load_document_from_str(&text).expect("parse manifest");
+    let ManifestDocument::Expanded(expanded) = loaded.document else {
+        panic!("expected expanded manifest");
+    };
+    let error = plan_error(&expanded);
+    assert!(error.contains("boot requires a kernel asset"), "{error}");
+    let plan = rhetsim_manifest::plan_boot_assets(
+        &expanded,
+        Path::new("."),
+        &rhetsim_cli::catalog().expect("catalog"),
+    )
+    .expect("asset plan");
+    let root = plan
+        .domain(&rhetsim_kit::DomainPath::root())
+        .expect("root asset plan");
+    assert!(!root.runnable);
+    assert!(root
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("kernel")));
+}

@@ -16,10 +16,11 @@ use crate::gicr::Gicr;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{
-    IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink,
+    IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
 };
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 pub const GICD_SIZE: u64 = 0x10000;
@@ -34,6 +35,8 @@ pub struct Gicv3 {
     pub gicd: Arc<RwLock<Gicd>>,
     pub gicrs: Arc<Vec<Gicr>>,
     pub giccs: Arc<RwLock<Vec<Gicc>>>,
+    /// Platform system-counter ticks consumed by the ARM Generic Timer.
+    clock: Arc<AtomicU64>,
 }
 
 impl Clone for Gicv3 {
@@ -46,6 +49,7 @@ impl Clone for Gicv3 {
             gicd: Arc::clone(&self.gicd),
             gicrs: Arc::clone(&self.gicrs),
             giccs: Arc::clone(&self.giccs),
+            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -63,6 +67,7 @@ impl Gicv3 {
             gicd: Arc::new(RwLock::new(Gicd::new(num_spis))),
             gicrs: Arc::new(gicrs),
             giccs: Arc::new(RwLock::new(giccs)),
+            clock: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -224,6 +229,10 @@ impl Unit for Gicv3 {
         Some(Arc::new(self.clone()))
     }
 
+    fn as_timer_source(&self) -> Option<Arc<dyn TimerSource>> {
+        Some(Arc::new(self.clone()))
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.gicd.write_or_recover().reset();
         for r in self.gicrs.iter() {
@@ -232,7 +241,22 @@ impl Unit for Gicv3 {
         for c in self.giccs.write_or_recover().iter_mut() {
             c.reset();
         }
+        self.clock.store(0, Ordering::Release);
         Ok(())
+    }
+}
+
+impl TimerSource for Gicv3 {
+    fn time_ticks(&self) -> u64 {
+        self.clock.load(Ordering::Acquire)
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clock.fetch_add(steps, Ordering::AcqRel);
+    }
+
+    fn shared_clock(&self) -> Option<Arc<AtomicU64>> {
+        Some(Arc::clone(&self.clock))
     }
 }
 

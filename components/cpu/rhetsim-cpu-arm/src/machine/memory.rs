@@ -1,6 +1,7 @@
 //! Bus-backed physical memory access and image loading for the AArch64 CPU.
 
 use crate::machine::state::ArmCpu;
+use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
 
@@ -48,5 +49,116 @@ impl ArmCpu {
 
     pub fn read_memory(&self, addr: u64, size: usize) -> u64 {
         self.mem_read(addr, size)
+    }
+
+    pub(crate) fn validate_load_range(&self, offset: u64, len: u64) -> OmniResult<()> {
+        let id = self.id.as_str();
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "AArch64 CPU '{id}': load offset 0x{offset:x} overflows address space"
+            ))
+        })?;
+        let end = addr.checked_add(len).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "AArch64 CPU '{id}': load range overflows at 0x{addr:x}"
+            ))
+        })?;
+        if len == 0 {
+            return Ok(());
+        }
+        let mappings = self.bus.dump_mappings(Some(0));
+        let mut cursor = addr;
+        while cursor < end {
+            let Some(mapping) = mappings
+                .iter()
+                .filter(|mapping| {
+                    mapping.attrs.writable
+                        && mapping.size > 0
+                        && cursor >= mapping.base
+                        && cursor < mapping.base.saturating_add(mapping.size)
+                })
+                .max_by_key(|mapping| mapping.base)
+            else {
+                return Err(OmniError::InvalidConfig(format!(
+                    "AArch64 CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
+                )));
+            };
+            let next = mapping.base.saturating_add(mapping.size).min(end);
+            if next <= cursor {
+                break;
+            }
+            cursor = next;
+        }
+        if cursor < end {
+            return Err(OmniError::InvalidConfig(format!(
+                "AArch64 CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_binary_checked(
+        &mut self,
+        data: &[u8],
+        offset: u64,
+        label: &str,
+    ) -> OmniResult<()> {
+        let id = self.id.as_str().to_string();
+        self.validate_load_range(offset, data.len() as u64)
+            .map_err(|error| OmniError::InvalidConfig(format!("{label} failed: {error}")))?;
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "AArch64 CPU '{id}': {label} offset 0x{offset:x} overflows address space"
+            ))
+        })?;
+        for (i, &byte) in data.iter().enumerate() {
+            let current = addr.checked_add(i as u64).ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "AArch64 CPU '{id}': {label} address overflows at offset 0x{offset:x}"
+                ))
+            })?;
+            self.bus
+                .write(
+                    current,
+                    MemAccessSize::U8,
+                    byte as u64,
+                    0,
+                    SecurityWorld::Normal,
+                )
+                .map_err(|error| {
+                    OmniError::InvalidConfig(format!(
+                        "AArch64 CPU '{id}': {label} failed at 0x{current:x}: {error}"
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fill_zero_checked(&mut self, offset: u64, len: u64) -> OmniResult<()> {
+        let id = self.id.as_str().to_string();
+        self.validate_load_range(offset, len)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "AArch64 CPU '{id}': zero-fill offset 0x{offset:x} overflows address space"
+            ))
+        })?;
+        for i in 0..len {
+            let current = addr.checked_add(i).ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "AArch64 CPU '{id}': zero-fill address overflows at offset 0x{offset:x}"
+                ))
+            })?;
+            self.bus
+                .write(current, MemAccessSize::U8, 0, 0, SecurityWorld::Normal)
+                .map_err(|error| {
+                    OmniError::InvalidConfig(format!(
+                        "AArch64 CPU '{id}': zero-fill failed at 0x{current:x}: {error}"
+                    ))
+                })?;
+        }
+        Ok(())
     }
 }

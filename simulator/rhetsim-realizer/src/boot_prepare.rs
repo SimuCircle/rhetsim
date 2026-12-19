@@ -99,9 +99,6 @@ fn prepare_root_context(
     catalog: &rhetsim_kit::ComponentCatalog,
     memory_override: Option<u64>,
 ) -> OmniResult<BootContext> {
-    let Some(dtb) = ctx.asset(AssetKind::DTB).cloned() else {
-        return Ok(ctx);
-    };
     let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
     let initrd = match ctx.asset(AssetKind::INITRD) {
         Some(asset) => {
@@ -128,8 +125,37 @@ fn prepare_root_context(
         }
         None => None,
     };
+    if let Some(dtb) = ctx.asset(AssetKind::DTB).cloned() {
+        let patched = patch_root_dtb(
+            &dtb.data,
+            expanded,
+            view.path(),
+            catalog,
+            ctx.desc.append.as_deref(),
+            initrd,
+            boundary_nodes,
+            memory_override,
+            dram_base,
+            dram_size,
+        )
+        .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
+        replace_dtb_asset(&mut ctx, &dtb, patched);
+        return Ok(ctx);
+    }
+    if ctx.asset(AssetKind::KERNEL).is_none() || !root_requires_generated_dtb(view, catalog) {
+        return Ok(ctx);
+    }
+    let dtb_addr = root_dtb_address(ctx.desc.dtb_addr, dram_base, dram_size);
+    let options = crate::system_desc::SystemDtbOptions {
+        model: Some(format!("rhetsim,{}", expanded.name)),
+        bootargs: ctx.desc.append.clone(),
+        initrd,
+    };
+    let generated =
+        crate::system_desc::generate_domain_dtb(expanded, view.path(), catalog, &options)
+            .map_err(|error| OmniError::InvalidConfig(format!("root DTB: {error}")))?;
     let patched = patch_root_dtb(
-        &dtb.data,
+        &generated,
         expanded,
         view.path(),
         catalog,
@@ -141,8 +167,69 @@ fn prepare_root_context(
         dram_size,
     )
     .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
-    replace_dtb_asset(&mut ctx, &dtb, patched);
+    info!(
+        target: "boot",
+        "  DTB     @ 0x{:08X}  ({} bytes, generated)",
+        dtb_addr,
+        patched.len()
+    );
+    let digest = sha256(&patched);
+    ctx.assets.push(LoadedBootAsset {
+        kind: AssetKind::new(AssetKind::DTB),
+        path: PathBuf::from("<generated>"),
+        addr: dtb_addr,
+        data: patched,
+        digest,
+    });
     Ok(ctx)
+}
+
+/// Whether a root executable boot core declares a generated DTB description.
+fn root_requires_generated_dtb(
+    view: &DomainView<'_>,
+    catalog: &rhetsim_kit::ComponentCatalog,
+) -> bool {
+    view.units().iter().any(|unit| {
+        let Some(class) = catalog.get(&unit.kind) else {
+            return false;
+        };
+        let is_boot_core = class.behavior.boot.is_some()
+            && rhetsim_kit::behavior::class_has_role(
+                Some(catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::Executable,
+            )
+            && rhetsim_kit::behavior::class_has_role(
+                Some(catalog),
+                &unit.kind,
+                rhetsim_kit::ComponentRole::BootProtocol,
+            );
+        is_boot_core
+            && class
+                .behavior
+                .boot
+                .as_ref()
+                .and_then(|boot| boot.description.as_ref())
+                .is_some_and(|description| {
+                    description.format == rhetsim_kit::system_desc::SystemDescFormat::Dtb
+                })
+    })
+}
+
+/// Pick a generated root DTB load address inside DRAM.
+fn root_dtb_address(requested: Option<u64>, dram_base: u64, dram_size: u64) -> u64 {
+    let end = dram_base.saturating_add(dram_size);
+    let candidate = requested.unwrap_or_else(|| dram_base.saturating_add(DEFAULT_DTB_OFFSET));
+    if dram_size >= 0x10000 && candidate >= dram_base && candidate.saturating_add(0x10000) <= end {
+        return candidate;
+    }
+    // Small DRAM regions: place the DTB in the top page of DRAM.
+    let page = 0x1000u64;
+    if end >= dram_base.saturating_add(page) {
+        (end - page) & !(page - 1)
+    } else {
+        dram_base
+    }
 }
 
 /// Apply generic root DTB preparation: `/chosen`, explicit memory override,

@@ -1,10 +1,12 @@
 //! Unit and execution-backend contracts for the AArch64 CPU.
 
+use crate::engine::mttcg::ArmMttcgHart;
 use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
-use rhetsim_kit::boot::BootProtocol;
+use rhetsim_kit::backend::mttcg::MttcgPlatform;
+use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 
@@ -69,6 +71,39 @@ fn set_sysreg_list(regs: &mut SysRegFile, values: &[u64; 25]) {
     regs.ctr_el0 = values[24];
 }
 
+impl MachineCoreControl for ArmCpu {
+    fn set_jit_enabled(&mut self, enabled: bool) {
+        ArmCpu::set_jit_enabled(self, enabled);
+    }
+
+    fn set_jit_hot_threshold(&mut self, threshold: u32) {
+        ArmCpu::set_jit_hot_threshold(self, threshold);
+    }
+
+    fn configure_boot_handoff(
+        &mut self,
+        hart_index: usize,
+        aux_entry: Option<u64>,
+        _local_core_view: bool,
+    ) -> OmniResult<()> {
+        if let Some(entry) = aux_entry {
+            if hart_index > 0 {
+                self.arch.set_pc(entry);
+            }
+        }
+        if self.boot_entry.is_some() {
+            self.hart_id = hart_index as u32;
+            self.arch.sysregs.set_mpidr_hart(hart_index as u32);
+            self.configure_spin_table_hart(hart_index);
+        }
+        Ok(())
+    }
+
+    fn entry_pc(&self) -> Option<u64> {
+        Some(self.arch.pc())
+    }
+}
+
 impl Unit for ArmCpu {
     fn id(&self) -> &UnitId {
         &self.id
@@ -93,9 +128,22 @@ impl Unit for ArmCpu {
         Some(self)
     }
 
+    fn as_machine_control(&mut self) -> Option<&mut dyn MachineCoreControl> {
+        Some(self)
+    }
+
+    fn into_mttcg_hart(
+        self: Box<Self>,
+        hart: usize,
+        platform: std::sync::Arc<dyn MttcgPlatform>,
+    ) -> Option<Box<dyn rhetsim_kit::backend::mttcg::MttcgHart>> {
+        Some(Box::new(ArmMttcgHart::new(*self, hart, platform)))
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.arch.reset(self.mem_base);
         self.timer_ppi_asserted = [false; 2];
+        self.spin_table_wait = None;
         self.mmu.flush_all();
         if let Some(jit) = self.jit.as_mut() {
             jit.invalidate_all();

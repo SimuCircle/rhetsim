@@ -3,9 +3,12 @@ pub mod gicc;
 pub mod gicd;
 pub mod gicr;
 pub mod gicv3;
+pub mod system_desc;
 
 pub use gicv3::Gicv3;
 
+use rhetsim_kit::behavior::ComponentBehavior;
+use rhetsim_kit::system_desc::SystemDescriptionBehavior;
 use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
@@ -13,12 +16,20 @@ use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRo
 pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-gicv3", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
+                formats: system_desc::behavior_formats(),
+            }),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSink,
             ComponentRole::IrqProvider,
+            ComponentRole::TimerSource,
+            ComponentRole::SystemDescriber,
         ])
+        .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
             let num_cpus = ctx
                 .config

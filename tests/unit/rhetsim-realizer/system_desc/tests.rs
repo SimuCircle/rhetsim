@@ -570,3 +570,126 @@ kind = "test-virtual-cpu"
         Some("vcpu0")
     );
 }
+
+#[test]
+fn arm_platform_describer_emits_cpu_gic_and_timer_nodes() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-virtual-platform"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+base = 0x80000000
+size_mb = 64
+
+[[units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[units.config]
+base = 0x08000000
+num_cpus = 2
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+
+[[units]]
+id = "cpu1"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+cpu = "cortex-a72"
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[units.config]
+base = 0x10000000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0", "cpu1"]
+targets = [
+  { unit = "dram0", base = 0x80000000, size = 67108864 },
+  { unit = "gic0", base = 0x08000000, size = 196608 },
+  { unit = "uart0", base = 0x10000000, size = 4096 },
+]
+
+[[buses]]
+kind = "irq"
+id = "irq-bus"
+connections = [{ from = "uart0", to = "gic0", irq = 33 }]
+"#,
+    )
+    .expect("ARM manifest");
+    let fdt = generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,arm-virt"))
+        .expect("generate ARM platform DTB");
+    assert_eq!(
+        fdt.find("/").and_then(|root| root.string("compatible")),
+        Some("arm,virt")
+    );
+    let gic = fdt
+        .find("/soc/interrupt-controller@8000000")
+        .expect("GICv3 node");
+    assert_eq!(gic.string("compatible"), Some("arm,gic-v3"));
+    assert!(gic.property("interrupt-controller").is_some());
+    assert_eq!(gic.cells("#interrupt-cells"), Some(vec![3]));
+    assert_eq!(
+        gic.cells("reg"),
+        Some(vec![0, 0x0800_0000, 0, 0x10000, 0, 0x0801_0000, 0, 0x40000])
+    );
+    let gic_phandle = gic.cells("phandle").expect("GIC phandle")[0];
+    assert_ne!(gic_phandle, 0);
+
+    let timer = fdt.find("/timer").expect("timer node");
+    assert_eq!(timer.string("compatible"), Some("arm,armv8-timer"));
+    assert!(timer.property("always-on").is_some());
+    assert_eq!(timer.cells("interrupt-parent"), Some(vec![gic_phandle]));
+    assert_eq!(
+        timer.cells("interrupts"),
+        Some(vec![1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4])
+    );
+
+    let cpu0 = fdt.find("/cpus/cpu@0").expect("cpu@0");
+    assert_eq!(cpu0.string("compatible"), Some("arm,cortex-a53"));
+    assert_eq!(cpu0.string("enable-method"), Some("spin-table"));
+    assert_eq!(cpu0.cells("reg"), Some(vec![0]));
+    assert_eq!(cpu0.cells("cpu-release-addr"), Some(vec![0, 0x8000_1000]));
+    let cpu1 = fdt.find("/cpus/cpu@1").expect("cpu@1");
+    assert_eq!(cpu1.string("compatible"), Some("arm,cortex-a72"));
+    assert_eq!(cpu1.string("enable-method"), Some("spin-table"));
+    assert_eq!(cpu1.cells("reg"), Some(vec![1]));
+    assert_eq!(cpu1.cells("cpu-release-addr"), Some(vec![0, 0x8000_1008]));
+    assert_eq!(
+        fdt.find("/memory@80000000")
+            .and_then(|memory| memory.cells("reg")),
+        Some(vec![0, 0x8000_0000, 0, 0x0400_0000])
+    );
+    let serial = fdt.find("/soc/serial@10000000").expect("serial node");
+    assert_eq!(serial.cells("interrupt-parent"), Some(vec![gic_phandle]));
+}
+
+#[test]
+fn arm_psci_enable_method_omits_spin_table_mailbox() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-psci"
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+enable_method = "psci"
+"#,
+    )
+    .expect("manifest");
+    let fdt = generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,arm-psci"))
+        .expect("generate DTB");
+    let cpu = fdt.find("/cpus/cpu@0").expect("cpu@0");
+    assert_eq!(cpu.string("enable-method"), Some("psci"));
+    assert!(cpu.cells("cpu-release-addr").is_none());
+}

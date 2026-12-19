@@ -91,6 +91,10 @@ name = "cli-domains"
 path = "cli/domains.rs"
 
 [[test]]
+name = "cli-arm_boot"
+path = "cli/arm_boot.rs"
+
+[[test]]
 name = "cli-x86_kvm"
 path = "cli/x86_kvm.rs"
 
@@ -876,6 +880,10 @@ path = "unit/rhetsim-cpu-arm/config/tests.rs"
 [[test]]
 name = "unit-rhetsim-cpu-arm-profile-tests"
 path = "unit/rhetsim-cpu-arm/profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-boot-tests"
+path = "unit/rhetsim-cpu-arm/boot/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-cpu-arm-cpu-tests"

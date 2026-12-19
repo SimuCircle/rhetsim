@@ -4,6 +4,7 @@ use crate::engine::jit::ArmJitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::mmu::ArmMmu;
 use crate::machine::ops::MachineOps;
+use crate::system::config::{DEFAULT_SPIN_TABLE_OFFSET, SPIN_TABLE_HART_STRIDE};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, IrqLineSource, TimerSource};
 use rhetsim_kit::unit::UnitId;
@@ -23,6 +24,10 @@ pub struct ArmCpu {
     pub(crate) hart_id: u32,
     pub(crate) boot_entry: Option<u64>,
     pub(crate) boot_dtb_addr: Option<u64>,
+    /// Base physical address of the per-hart spin-table mailbox page.
+    pub(crate) spin_table_base: u64,
+    /// When set, the hart polls this mailbox address before executing.
+    pub(crate) spin_table_wait: Option<u64>,
     pub(crate) jit: Option<ArmJitEngine>,
 }
 
@@ -66,6 +71,8 @@ impl ArmCpu {
             hart_id: 0,
             boot_entry: None,
             boot_dtb_addr: None,
+            spin_table_base: mem_base.wrapping_add(DEFAULT_SPIN_TABLE_OFFSET),
+            spin_table_wait: None,
             jit: default_jit(),
         }
     }
@@ -76,6 +83,22 @@ impl ArmCpu {
 
     pub fn set_sp(&mut self, sp: u64) {
         self.arch.set_sp(sp);
+    }
+
+    /// Set the base physical address of the spin-table release mailbox page.
+    pub fn set_spin_table_base(&mut self, addr: u64) {
+        self.spin_table_base = addr;
+    }
+
+    /// Base physical address of the spin-table release mailbox page.
+    pub fn spin_table_base(&self) -> u64 {
+        self.spin_table_base
+    }
+
+    /// Release mailbox address for `hart_index`.
+    pub fn spin_table_release_addr(&self, hart_index: usize) -> u64 {
+        self.spin_table_base
+            .wrapping_add(hart_index as u64 * SPIN_TABLE_HART_STRIDE)
     }
 
     pub fn set_jit_enabled(&mut self, enabled: bool) {
@@ -126,6 +149,16 @@ impl ArmCpu {
     /// Current platform timer ticks, when a `TimerSource` was wired at realize.
     pub fn timer_ticks(&self) -> Option<u64> {
         self.time_source.as_ref().map(|timer| timer.time_ticks())
+    }
+
+    /// Current Generic Timer counter value (platform timer or retired instructions).
+    pub fn timer_counter(&self) -> u64 {
+        self.current_timer_counter()
+    }
+
+    /// Whether a parked hart can be woken by an external interrupt source.
+    pub fn has_external_wake_source(&self) -> bool {
+        self.irq_line.is_some() || self.irq_controller.is_some()
     }
 
     /// Attach a generic timer source (normally wired by `realize`).

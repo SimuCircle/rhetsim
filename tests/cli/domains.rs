@@ -1172,7 +1172,16 @@ fn list_units_json_reports_descriptors_and_schema() {
         .iter()
         .find(|descriptor| descriptor["kind"] == "rhetsim-cpu-arm")
         .expect("ARM CPU descriptor");
-    assert_eq!(arm["profiles"], serde_json::json!([]));
+    let arm_profiles = arm["profiles"].as_array().expect("ARM profiles");
+    assert_eq!(arm_profiles.len(), 4);
+    assert_eq!(arm_profiles[0]["name"], "rhetsim-aarch64");
+    assert_eq!(
+        arm_profiles[0]["aliases"],
+        serde_json::json!(["aarch64", "armv8-a"])
+    );
+    assert!(arm_profiles
+        .iter()
+        .any(|profile| profile["name"] == "cortex-a72"));
     assert_eq!(uart["profiles"], serde_json::json!([]));
 }
 
@@ -1205,7 +1214,9 @@ fn list_units_human_output_shows_profiles() {
         .lines()
         .find(|line| line.contains("rhetsim-cpu-arm"))
         .expect("ARM line");
-    assert!(!arm.contains("profiles=["), "{arm}");
+    assert!(arm.contains("profiles=["), "{arm}");
+    assert!(arm.contains("rhetsim-aarch64"), "{arm}");
+    assert!(arm.contains("cortex-a72"), "{arm}");
 }
 
 #[test]
