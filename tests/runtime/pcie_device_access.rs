@@ -152,7 +152,7 @@ fn cpu_enumerates_and_accesses_pcie_devices() {
 
     // --- Create CPU and run ---
     let mut cpu = RiscvCpu::with_bus("rv-core0", Arc::clone(&bus), DRAM_BASE);
-    cpu.load_binary(&binary, 0);
+    cpu.load_binary(&binary, 0).expect("load binary");
 
     use rhetsim_core::backend::execution::ExecutionBackend;
     let consumed = cpu.exec(1000).expect("CPU exec");

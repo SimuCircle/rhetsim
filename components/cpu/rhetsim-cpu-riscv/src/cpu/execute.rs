@@ -355,6 +355,7 @@ impl RiscvCpu {
                         return;
                     }
                 };
+                let old_mstatus = self.csr.mstatus;
                 let src = self.regs[rs1 as usize];
                 match funct3 {
                     1 => {
@@ -405,12 +406,15 @@ impl RiscvCpu {
                         self.tlb.flush();
                         self.flush_fast_tlb();
                     }
-                    csr::MSTATUS => {
-                        // MPRV/MPP change the translation and PMP context of
+                    csr::MSTATUS | csr::SSTATUS => {
+                        // MPRV/MPP change the translation and PMP context and
+                        // SUM/MXR change the effective page permissions of
                         // subsequent data accesses.
-                        if (old ^ self.csr.mstatus) & (csr::MSTATUS_MPRV | csr::MSTATUS_MPP_MASK)
-                            != 0
-                        {
+                        let changed = csr::MSTATUS_MPRV
+                            | csr::MSTATUS_MPP_MASK
+                            | csr::MSTATUS_SUM
+                            | csr::MSTATUS_MXR;
+                        if (old_mstatus ^ self.csr.mstatus) & changed != 0 {
                             self.tlb.flush();
                             self.flush_fast_tlb();
                         }

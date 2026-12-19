@@ -28,7 +28,7 @@ fn riscv_hello_world() {
     cpu.set_uart_addr(UART_ADDR);
 
     let program = hello_program();
-    cpu.load_binary(&program, 0);
+    cpu.load_binary(&program, 0).expect("load binary");
 
     let consumed = cpu.exec(1000).expect("exec should succeed");
 
@@ -51,7 +51,7 @@ fn riscv_hello_via_scheduler() {
 
     let mut cpu = RiscvCpu::new("rv-core0", MEM_SIZE, MEM_BASE);
     cpu.set_uart_addr(UART_ADDR);
-    cpu.load_binary(&hello_program(), 0);
+    cpu.load_binary(&hello_program(), 0).expect("load binary");
 
     let cpu_arc: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(cpu)));
 

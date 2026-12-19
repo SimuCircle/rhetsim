@@ -49,7 +49,7 @@ fn run(image: &Image, jit_enabled: bool) -> Outcome {
     // actually exercised under the default tiering threshold.
     cpu.set_jit_hot_threshold(1);
     for (offset, bytes) in &image.segments {
-        cpu.load_binary(bytes, *offset);
+        cpu.load_binary(bytes, *offset).expect("load binary");
     }
     cpu.set_pc(image.entry);
     cpu.set_reg(10, 0); // a0 = hartid

@@ -361,26 +361,152 @@ impl RiscvCpu {
         self.cpu_type
     }
 
-    pub fn load_binary(&mut self, data: &[u8], offset: u64) {
+    /// Load `data` at `offset` bytes from `mem_base`, returning an error
+    /// instead of truncating or silently dropping bus write failures.
+    pub fn load_binary(&mut self, data: &[u8], offset: u64) -> OmniResult<()> {
+        let id = self.id.as_str().to_string();
+        self.validate_load_range(offset, data.len() as u64)?;
         match &mut self.backend {
             MemBackend::Flat { memory, .. } => {
-                let start = offset as usize;
-                let end = start + data.len();
-                if end <= memory.len() {
-                    memory[start..end].copy_from_slice(data);
+                let start = usize::try_from(offset).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load offset 0x{offset:x} does not fit host usize"
+                    ))
+                })?;
+                let end = start.checked_add(data.len()).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
+                    ))
+                })?;
+                if end > memory.len() {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
+                        memory.len()
+                    )));
                 }
+                memory[start..end].copy_from_slice(data);
+                Ok(())
             }
             MemBackend::Bus { bus } => {
-                let addr = self.mem_base + offset;
+                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
+                    ))
+                })?;
+                let world = access_world(self.priv_mode);
                 for (i, &byte) in data.iter().enumerate() {
-                    let _ = bus.write(
-                        addr + i as u64,
-                        MemAccessSize::U8,
-                        byte as u64,
-                        0,
-                        access_world(self.priv_mode),
-                    );
+                    let current = addr.checked_add(i as u64).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "RISC-V CPU '{id}': load address overflows at offset 0x{offset:x}"
+                        ))
+                    })?;
+                    bus.write(current, MemAccessSize::U8, byte as u64, 0, world)
+                        .map_err(|error| {
+                            OmniError::InvalidConfig(format!(
+                                "RISC-V CPU '{id}': load failed at 0x{current:x}: {error}"
+                            ))
+                        })?;
                 }
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_load_range(&self, offset: u64, len: u64) -> OmniResult<()> {
+        let id = self.id.as_str();
+        match &self.backend {
+            MemBackend::Flat { memory, .. } => {
+                let start = usize::try_from(offset).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load offset 0x{offset:x} does not fit host usize"
+                    ))
+                })?;
+                let len = usize::try_from(len).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load length 0x{len:x} does not fit host usize"
+                    ))
+                })?;
+                let end = start.checked_add(len).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
+                    ))
+                })?;
+                if end > memory.len() {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
+                        memory.len()
+                    )));
+                }
+            }
+            MemBackend::Bus { .. } => {
+                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
+                    ))
+                })?;
+                addr.checked_add(len).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_zero(&mut self, offset: u64, len: u64) -> OmniResult<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let id = self.id.as_str().to_string();
+        self.validate_load_range(offset, len)?;
+        match &mut self.backend {
+            MemBackend::Flat { memory, .. } => {
+                let start = usize::try_from(offset).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} does not fit host usize"
+                    ))
+                })?;
+                let len = usize::try_from(len).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': zero-fill length 0x{len:x} does not fit host usize"
+                    ))
+                })?;
+                let end = start.checked_add(len).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': zero-fill range overflows at 0x{offset:x}"
+                    ))
+                })?;
+                if end > memory.len() {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': zero-fill [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
+                        memory.len()
+                    )));
+                }
+                memory[start..end].fill(0);
+                Ok(())
+            }
+            MemBackend::Bus { bus } => {
+                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} overflows address space"
+                    ))
+                })?;
+                let world = access_world(self.priv_mode);
+                for i in 0..len {
+                    let current = addr.checked_add(i).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "RISC-V CPU '{id}': zero-fill address overflows at offset 0x{offset:x}"
+                        ))
+                    })?;
+                    bus.write(current, MemAccessSize::U8, 0, 0, world)
+                        .map_err(|error| {
+                            OmniError::InvalidConfig(format!(
+                                "RISC-V CPU '{id}': zero-fill failed at 0x{current:x}: {error}"
+                            ))
+                        })?;
+                }
+                Ok(())
             }
         }
     }
@@ -898,8 +1024,8 @@ impl RiscvCpu {
         va: u64,
         access: mmu::AccessType,
         priv_mode: u8,
-    ) -> Result<u64, mmu::PageFault> {
-        mmu::translate_sv39(
+    ) -> Result<(u64, u8), mmu::PageFault> {
+        mmu::translate_sv39_perms(
             va,
             self.csr.satp,
             access,
@@ -922,11 +1048,11 @@ impl RiscvCpu {
         let mode = (self.csr.satp >> 60) & 0xF;
         let pa = if mode == 0 || priv_mode == csr::PRV_M {
             va
-        } else if let Some(pa) = self.tlb.lookup(va, access) {
+        } else if let Some(pa) = self.tlb.lookup(va, access, priv_mode, self.csr.mstatus) {
             pa
         } else {
-            let pa = self.translate_walk(va, access, priv_mode)?;
-            self.tlb.fill(va, pa, access);
+            let (pa, page_perm) = self.translate_walk(va, access, priv_mode)?;
+            self.tlb.fill(va, pa, access, page_perm);
             pa
         };
         if !pmp::check(&self.csr, priv_mode, pa, size, access) {
@@ -1529,14 +1655,38 @@ impl RiscvCpu {
                 ))
             })?;
             for phdr in &elf.program_headers {
-                if phdr.p_type != PT_LOAD || phdr.p_filesz == 0 {
+                if phdr.p_type != PT_LOAD {
                     continue;
                 }
-                let file_end = (phdr.p_offset as usize)
-                    .checked_add(phdr.p_filesz as usize)
-                    .ok_or_else(|| {
-                        OmniError::InvalidConfig("ELF segment offset overflows".to_string())
-                    })?;
+                if phdr.p_filesz > phdr.p_memsz {
+                    return Err(OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': ELF PT_LOAD filesz {} exceeds memsz {}",
+                        self.id.as_str(),
+                        phdr.p_filesz,
+                        phdr.p_memsz
+                    )));
+                }
+                if phdr.p_memsz == 0 {
+                    continue;
+                }
+                let file_offset = usize::try_from(phdr.p_offset).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': ELF segment offset does not fit host usize",
+                        self.id.as_str()
+                    ))
+                })?;
+                let file_size = usize::try_from(phdr.p_filesz).map_err(|_| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': ELF segment filesz does not fit host usize",
+                        self.id.as_str()
+                    ))
+                })?;
+                let file_end = file_offset.checked_add(file_size).ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "RISC-V CPU '{}': ELF segment offset overflows",
+                        self.id.as_str()
+                    ))
+                })?;
                 if file_end > data.len() {
                     return Err(OmniError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF PT_LOAD segment exceeds file size",
@@ -1544,12 +1694,25 @@ impl RiscvCpu {
                     )));
                 }
                 let offset = self.mem_offset(phdr.p_vaddr, "ELF segment")?;
-                self.load_binary(&data[phdr.p_offset as usize..file_end], offset);
+                self.validate_load_range(offset, phdr.p_memsz)?;
+                if phdr.p_filesz > 0 {
+                    self.load_binary(&data[file_offset..file_end], offset)?;
+                }
+                let bss_len = phdr.p_memsz - phdr.p_filesz;
+                if bss_len > 0 {
+                    let bss_offset = offset.checked_add(phdr.p_filesz).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "RISC-V CPU '{}': ELF BSS offset overflows",
+                            self.id.as_str()
+                        ))
+                    })?;
+                    self.fill_zero(bss_offset, bss_len)?;
+                }
             }
             Ok((elf.entry, true))
         } else {
             let offset = self.mem_offset(addr, "firmware")?;
-            self.load_binary(data, offset);
+            self.load_binary(data, offset)?;
             Ok((addr, false))
         }
     }
@@ -1648,11 +1811,11 @@ impl BootProtocol for RiscvCpu {
             let _ = self.load_image_bytes(&kernel.data, kernel.addr)?;
         }
         if let Some(dtb) = ctx.asset(AssetKind::DTB) {
-            self.load_binary(&dtb.data, self.mem_offset(dtb.addr, "dtb")?);
+            self.load_binary(&dtb.data, self.mem_offset(dtb.addr, "dtb")?)?;
             self.boot_dtb_addr = Some(dtb.addr);
         }
         if let Some(initrd) = ctx.asset(AssetKind::INITRD) {
-            self.load_binary(&initrd.data, self.mem_offset(initrd.addr, "initrd")?);
+            self.load_binary(&initrd.data, self.mem_offset(initrd.addr, "initrd")?)?;
         }
         self.boot_entry = Some(entry);
         Ok(())

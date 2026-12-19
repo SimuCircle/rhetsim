@@ -300,7 +300,7 @@ fn replay(image: &Image, trace: &[Commit], name: &str) -> Result<(), String> {
     );
     cpu.set_jit_enabled(false);
     for (offset, bytes) in &image.segments {
-        cpu.load_binary(bytes, *offset);
+        cpu.load_binary(bytes, *offset).expect("load binary");
     }
     cpu.set_pc(image.entry);
     cpu.set_reg(10, 0); // a0 = hartid

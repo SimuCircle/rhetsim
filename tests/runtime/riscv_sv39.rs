@@ -30,12 +30,14 @@ fn csrrs(csr: u16, rs1: u8, rd: u8) -> u32 {
 
 fn emit(cpu: &mut RiscvCpu, offset: u64, insns: &[u32]) {
     for (i, insn) in insns.iter().enumerate() {
-        cpu.load_binary(&insn.to_le_bytes(), offset + (i * 4) as u64);
+        cpu.load_binary(&insn.to_le_bytes(), offset + (i * 4) as u64)
+            .expect("load binary");
     }
 }
 
 fn write_u64(cpu: &mut RiscvCpu, offset: u64, val: u64) {
-    cpu.load_binary(&val.to_le_bytes(), offset);
+    cpu.load_binary(&val.to_le_bytes(), offset)
+        .expect("load binary");
 }
 
 #[test]

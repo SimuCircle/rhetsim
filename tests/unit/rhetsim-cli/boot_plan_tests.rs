@@ -20,6 +20,10 @@ const ROOT_UNITS: &str = r#"
 id = "dram0"
 kind = "rhetsim-mem-dram"
 
+[domains.units.config]
+base = 0x80000000
+size = 0x100000
+
 [[domains.units]]
 id = "clint0"
 kind = "rhetsim-intc-clint"
@@ -36,7 +40,7 @@ kind = "rhetsim-cpu-riscv"
 kind = "mem"
 id = "sys-bus"
 initiators = []
-targets = []
+targets = [{ unit = "dram0", base = 0x80000000, size = 0x100000 }]
 "#;
 
 fn manifest_of(child: &str) -> ExpandedManifest {

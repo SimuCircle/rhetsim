@@ -54,6 +54,18 @@ fn a_field(cfg: u8) -> u8 {
     (cfg & PMP_A_MASK) >> 3
 }
 
+/// Convert L/R/W/X permission bits into the Smepmp truth-table operation
+/// number ({L, R, W, X} as a 4-bit value).
+fn smepmp_operation(cfg: u8) -> u8 {
+    ((cfg & PMP_L) >> 4) | ((cfg & PMP_R) << 2) | (cfg & PMP_W) | ((cfg & PMP_X) >> 2)
+}
+
+/// Whether `value` is rejected as a pmpcfg write while MML=1 and RLB=0.
+/// Adding executable M-mode-only or locked Shared-Region rules is forbidden.
+fn invalid_smepmp_cfg(mml: bool, rlb: bool, value: u8) -> bool {
+    mml && !rlb && matches!(smepmp_operation(value), 9 | 10 | 11 | 13)
+}
+
 /// True when writes to this PMP entry are ignored.
 pub fn entry_locked(mseccfg: u64, pmpcfg: &[u64; 2], index: usize) -> bool {
     if mseccfg & MSECCFG_RLB != 0 {
@@ -70,33 +82,19 @@ pub fn write_cfg(mseccfg: u64, pmpcfg: &mut [u64; 2], index: usize, value: u8) -
     let mml = mseccfg & MSECCFG_MML != 0;
     let rlb = mseccfg & MSECCFG_RLB != 0;
 
-    let mut locked = true;
-    if rlb {
-        locked = false;
-    }
-    if !mml && !entry_locked(mseccfg, pmpcfg, index) {
-        locked = false;
-    }
-    if mml {
-        // A locked entry may be created only as execute-only (M-mode
-        // execute region) ...
-        if value & PMP_L != 0 && value & PMP_X != PMP_X {
-            locked = false;
+    if !rlb {
+        if entry_locked(mseccfg, pmpcfg, index) {
+            return false;
         }
-        // ... or as the shared RWX region (no L, R=0, W=1, X=1).
-        if value & PMP_L != PMP_L && (value & (PMP_R | PMP_W | PMP_X)) != (PMP_W | PMP_X) {
-            locked = false;
+        if invalid_smepmp_cfg(mml, rlb, value) {
+            return false;
         }
-    }
-
-    if locked {
-        return false;
     }
     if cfg_byte(pmpcfg, index) == value {
         return false;
     }
     // Without MML the R=0, W=1 encoding is reserved and ignored.
-    if value & PMP_W != 0 && value & PMP_R == 0 && !mml {
+    if !mml && value & PMP_W != 0 && value & PMP_R == 0 {
         return false;
     }
     set_cfg_byte(pmpcfg, index, value);
@@ -163,11 +161,11 @@ fn entry_range(cfg: u8, addr: u64, prev_addr: u64) -> Option<(u64, u64)> {
         A_OFF => None,
         A_TOR => {
             let start = prev_addr << 2;
-            let end = (addr << 2).wrapping_sub(1);
-            if start > end {
+            let end_exclusive = addr << 2;
+            if end_exclusive <= start {
                 None
             } else {
-                Some((start, end))
+                Some((start, end_exclusive - 1))
             }
         }
         A_NA4 => {
@@ -195,7 +193,7 @@ fn entry_perms(cfg: u8, mode: u8, mml: bool) -> u8 {
 
     // Smepmp extended truth table, keyed by the 4-bit operation
     // {L, R, W, X}.
-    let op = ((cfg & PMP_L) >> 4) | ((cfg & PMP_R) << 2) | (cfg & PMP_W) | ((cfg & PMP_X) >> 2);
+    let op = smepmp_operation(cfg);
     if mode == PRV_M {
         match op {
             2 | 3 | 14 => PMP_R | PMP_W,

@@ -165,7 +165,7 @@ fn cpu_offloads_vector_add_to_gpgpu() {
     // 2. Create bus-backed CPU, load program into DRAM
     let mut cpu = RiscvCpu::with_bus("rv-core0", Arc::clone(&bus), DRAM_BASE);
     let program = build_vector_add_program();
-    cpu.load_binary(&program, 0);
+    cpu.load_binary(&program, 0).expect("load binary");
 
     // 3. Run CPU until it halts (writes vectors, configures GPU, rings doorbell, prints "OK")
     use rhetsim_core::backend::execution::ExecutionBackend;
@@ -259,7 +259,8 @@ fn cpu_and_gpgpu_on_same_scheduler() {
     let bus = Arc::new(bus);
 
     let mut cpu = RiscvCpu::with_bus("rv-core0", Arc::clone(&bus), DRAM_BASE);
-    cpu.load_binary(&build_vector_add_program(), 0);
+    cpu.load_binary(&build_vector_add_program(), 0)
+        .expect("load binary");
 
     let cpu_unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(cpu)));
     let gpu_unit: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(gpu)));

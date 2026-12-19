@@ -152,13 +152,15 @@ fn timer_interrupt_end_to_end() {
     // Load main code at MEM_BASE
     let main_code = build_main_code();
     for (i, insn) in main_code.iter().enumerate() {
-        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64);
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load binary");
     }
 
     // Load handler at HANDLER_OFFSET
     let handler_code = build_handler_code();
     for (i, insn) in handler_code.iter().enumerate() {
-        cpu.load_binary(&insn.to_le_bytes(), HANDLER_OFFSET + (i * 4) as u64);
+        cpu.load_binary(&insn.to_le_bytes(), HANDLER_OFFSET + (i * 4) as u64)
+            .expect("load binary");
     }
 
     // Tick CLINT past mtimecmp before entering the exec loop so the

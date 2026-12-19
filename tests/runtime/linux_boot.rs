@@ -143,9 +143,13 @@ fn linux_boot() {
     }
 
     // Firmware, kernel and DTB are shared in DRAM; load them through hart 0.
-    cpus[0].load_binary(&fw_data, 0);
-    cpus[0].load_binary(&kernel_data, KERNEL_ADDR - DRAM_BASE);
-    cpus[0].load_binary(&dtb_data, DTB_ADDR - DRAM_BASE);
+    cpus[0].load_binary(&fw_data, 0).expect("load binary");
+    cpus[0]
+        .load_binary(&kernel_data, KERNEL_ADDR - DRAM_BASE)
+        .expect("load binary");
+    cpus[0]
+        .load_binary(&dtb_data, DTB_ADDR - DRAM_BASE)
+        .expect("load binary");
 
     let (dram_ptr, dram_base, dram_sz) = dram.host_info();
     for (hart, cpu) in cpus.iter_mut().enumerate() {

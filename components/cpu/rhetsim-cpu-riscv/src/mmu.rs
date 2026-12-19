@@ -17,6 +17,11 @@ pub const PAGESIZE: u64 = 4096;
 const MSTATUS_SUM: u64 = 1 << 18;
 const MSTATUS_MXR: u64 = 1 << 19;
 
+const PERM_U: u8 = 1 << 0;
+const PERM_R: u8 = 1 << 1;
+const PERM_W: u8 = 1 << 2;
+const PERM_X: u8 = 1 << 3;
+
 #[derive(Debug, Clone, Copy)]
 pub enum AccessType {
     Fetch,
@@ -66,9 +71,32 @@ pub fn translate_sv39(
     pte_attr_mask: u64,
     phys_read_u64: &dyn Fn(u64) -> u64,
 ) -> Result<u64, PageFault> {
+    translate_sv39_perms(
+        va,
+        satp,
+        access,
+        priv_mode,
+        mstatus,
+        pte_attr_mask,
+        phys_read_u64,
+    )
+    .map(|(pa, _)| pa)
+}
+
+/// Translate a virtual address and return the leaf permission bits for
+/// caching in the TLB.
+pub(crate) fn translate_sv39_perms(
+    va: u64,
+    satp: u64,
+    access: AccessType,
+    priv_mode: u8,
+    mstatus: u64,
+    pte_attr_mask: u64,
+    phys_read_u64: &dyn Fn(u64) -> u64,
+) -> Result<(u64, u8), PageFault> {
     let mode = (satp >> 60) & 0xF;
     if mode == 0 || priv_mode == 3 {
-        return Ok(va);
+        return Ok((va, PERM_R | PERM_W | PERM_X));
     }
 
     let root_ppn = satp & 0x0FFF_FFFF_FFFF;
@@ -103,6 +131,7 @@ pub fn translate_sv39(
                 return Err(PageFault::new(access, va));
             }
 
+            let page_perm = perm_bits(pte);
             if pte & PTE_N != 0 {
                 // Only the standardized 64 KiB NAPOT encoding is accepted.
                 if level != 0 {
@@ -113,7 +142,7 @@ pub fn translate_sv39(
                     return Err(PageFault::new(access, va));
                 }
                 let ppn = (ppn & !0xF) | ((va >> 12) & 0xF);
-                return Ok((ppn << 12) | page_offset);
+                return Ok(((ppn << 12) | page_offset, page_perm));
             }
 
             let mut pa = page_offset;
@@ -125,7 +154,7 @@ pub fn translate_sv39(
                 };
                 pa |= bits << (12 + l * 9);
             }
-            return Ok(pa);
+            return Ok((pa, page_perm));
         }
 
         // Non-leaf: descend
@@ -136,6 +165,23 @@ pub fn translate_sv39(
     Err(PageFault::new(access, va))
 }
 
+fn perm_bits(pte: u64) -> u8 {
+    let mut perm = 0;
+    if pte & PTE_U != 0 {
+        perm |= PERM_U;
+    }
+    if pte & PTE_R != 0 {
+        perm |= PERM_R;
+    }
+    if pte & PTE_W != 0 {
+        perm |= PERM_W;
+    }
+    if pte & PTE_X != 0 {
+        perm |= PERM_X;
+    }
+    perm
+}
+
 fn check_perm(
     pte: u64,
     access: AccessType,
@@ -143,7 +189,17 @@ fn check_perm(
     mstatus: u64,
     va: u64,
 ) -> Result<(), PageFault> {
-    let u_bit = pte & PTE_U != 0;
+    check_perm_bits(perm_bits(pte), access, priv_mode, mstatus, va)
+}
+
+fn check_perm_bits(
+    perm: u8,
+    access: AccessType,
+    priv_mode: u8,
+    mstatus: u64,
+    va: u64,
+) -> Result<(), PageFault> {
+    let u_bit = perm & PERM_U != 0;
     let sum = mstatus & MSTATUS_SUM != 0;
     let mxr = mstatus & MSTATUS_MXR != 0;
 
@@ -156,7 +212,7 @@ fn check_perm(
 
     match access {
         AccessType::Fetch => {
-            if pte & PTE_X == 0 {
+            if perm & PERM_X == 0 {
                 return Err(PageFault::new(access, va));
             }
             if priv_mode == 1 && u_bit {
@@ -164,12 +220,12 @@ fn check_perm(
             }
         }
         AccessType::Load => {
-            if pte & PTE_R == 0 && !(mxr && pte & PTE_X != 0) {
+            if perm & PERM_R == 0 && !(mxr && perm & PERM_X != 0) {
                 return Err(PageFault::new(access, va));
             }
         }
         AccessType::Store => {
-            if pte & PTE_W == 0 {
+            if perm & PERM_W == 0 {
                 return Err(PageFault::new(access, va));
             }
         }
@@ -184,6 +240,7 @@ struct TlbEntry {
     va_page: u64,
     pa_page: u64,
     perm: u8,
+    page_perm: u8,
     valid: bool,
 }
 
@@ -193,6 +250,7 @@ impl TlbEntry {
             va_page: 0,
             pa_page: 0,
             perm: 0,
+            page_perm: 0,
             valid: false,
         }
     }
@@ -221,7 +279,7 @@ impl Tlb {
         }
     }
 
-    pub fn lookup(&self, va: u64, access: AccessType) -> Option<u64> {
+    pub fn lookup(&self, va: u64, access: AccessType, priv_mode: u8, mstatus: u64) -> Option<u64> {
         let va_page = va >> 12;
         let idx = (va_page as usize) & (TLB_SIZE - 1);
         let e = &self.entries[idx];
@@ -231,10 +289,13 @@ impl Tlb {
         if e.perm & access_mask(access) == 0 {
             return None;
         }
+        // SUM/MXR and privilege-dependent permissions are rechecked on every
+        // hit so a stale TLB entry cannot bypass a later policy change.
+        check_perm_bits(e.page_perm, access, priv_mode, mstatus, va).ok()?;
         Some((e.pa_page << 12) | (va & 0xFFF))
     }
 
-    pub fn fill(&mut self, va: u64, pa: u64, access: AccessType) {
+    pub fn fill(&mut self, va: u64, pa: u64, access: AccessType, page_perm: u8) {
         let va_page = va >> 12;
         let pa_page = pa >> 12;
         let idx = (va_page as usize) & (TLB_SIZE - 1);
@@ -242,11 +303,13 @@ impl Tlb {
         let e = &mut self.entries[idx];
         if e.valid && e.va_page == va_page {
             e.perm |= mask;
+            e.page_perm |= page_perm;
         } else {
             *e = TlbEntry {
                 va_page,
                 pa_page,
                 perm: mask,
+                page_perm,
                 valid: true,
             };
         }

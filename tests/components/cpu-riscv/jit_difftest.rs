@@ -326,7 +326,8 @@ fn run(program: &Program, jit_enabled: bool) -> RiscvCpu {
     // FP instructions are illegal while mstatus.FS is Off.
     cpu.csr_mut().mstatus |= MSTATUS_FS_DIRTY;
     for (i, insn) in program.insns.iter().enumerate() {
-        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64);
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load binary");
     }
     for (i, value) in program.regs.iter().enumerate() {
         cpu.set_reg(i, *value);
@@ -388,7 +389,10 @@ fn svnapot_page_matches_the_interpreter() {
         // Sv39: root @ PPN 1, L1 @ PPN 2, L0 @ PPN 3.
         // L0[4] is a 64 KiB NAPOT leaf with PPN 0x18 (low nibble 8),
         // mapping VA 0x4000 + off -> PA 0x14000 + off.
-        let mut pte = |offset: u64, value: u64| cpu.load_binary(&value.to_le_bytes(), offset);
+        let mut pte = |offset: u64, value: u64| {
+            cpu.load_binary(&value.to_le_bytes(), offset)
+                .expect("load binary")
+        };
         pte(0x1000, (2 << 10) | PTE_V);
         pte(0x2000, (3 << 10) | PTE_V);
         pte(
@@ -411,7 +415,8 @@ fn svnapot_page_matches_the_interpreter() {
             0x0000_0073,                  // ecall
         ];
         for (i, insn) in insns.iter().enumerate() {
-            cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64);
+            cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+                .expect("load binary");
         }
         cpu.set_pc(0);
         cpu.exec(10_000).unwrap();
@@ -462,4 +467,56 @@ fn random_programs_match_the_interpreter() {
         assert!(executions > 0, "seed {seed}: JIT executed no blocks");
         assert_eq!(fallbacks, 0, "seed {seed}: JIT fell back");
     }
+}
+
+#[test]
+fn sstatus_sum_clear_invalidates_jit_fast_tlb() {
+    use rhetsim_cpu_riscv::csr::{MSTATUS_MPRV, MSTATUS_SUM};
+
+    let mut cpu =
+        RiscvCpu::new_with_type("sum-jit", 0x1_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
+    cpu.set_jit_enabled(true);
+    cpu.set_jit_hot_threshold(1);
+    cpu.csr_mut().pmpaddr[0] = (1 << 54) - 1;
+    cpu.csr_mut().pmpcfg[0] = 0x1F;
+    let mut write = |offset: u64, value: u64| {
+        cpu.load_binary(&value.to_le_bytes(), offset)
+            .expect("load binary")
+    };
+    write(0x1000, (2 << 10) | PTE_V);
+    write(0x2000, (3 << 10) | PTE_V);
+    write(
+        0x3008,
+        (4 << 10) | PTE_V | PTE_R | PTE_W | (1 << 4) | PTE_A | PTE_D,
+    );
+    cpu.load_binary(&0x1122_3344u32.to_le_bytes(), 0x4000)
+        .expect("load data");
+    cpu.csr_mut().satp = (8u64 << 60) | 1;
+    cpu.csr_mut().mstatus = MSTATUS_MPRV | (1 << 11) | MSTATUS_SUM;
+    cpu.csr_mut().mtvec = 0x8000;
+
+    let lw = |rd: u32| (5 << 15) | (2 << 12) | (rd << 7) | 0x03;
+    let insns: [u32; 6] = [
+        0x0000_12B7, // lui x5, 1 -> VA 0x1000
+        lw(6),       // lw x6, 0(x5) fills the fast TLB
+        lw(7),       // lw x7, 0(x5) hits the fast TLB
+        0x0004_0437, // lui x8, 0x40 -> SUM bit (1 << 18)
+        0x1004_3073, // csrrc x0, sstatus, x8 (clears SUM)
+        lw(9),       // lw x9, 0(x5) must fault
+    ];
+    for (i, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load binary");
+    }
+    // Trap handler: halt via ecall? Use a self-loop and inspect mcause.
+    cpu.load_binary(&0x0000_006Fu32.to_le_bytes(), 0x8000)
+        .expect("load handler");
+    cpu.set_pc(0);
+    cpu.exec(200).expect("jit run");
+    assert_eq!(cpu.reg(6), 0x1122_3344);
+    assert_eq!(cpu.reg(7), 0x1122_3344);
+    assert_eq!(cpu.csr().mcause, 13);
+    assert_eq!(cpu.csr().mtval, 0x1000);
+    let (compiles, executions, _, _) = cpu.jit_stats().expect("JIT engine");
+    assert!(compiles > 0 && executions > 0, "JIT should have run");
 }

@@ -83,8 +83,9 @@ fn opensbi_boot() {
     let bus = Arc::new(bus);
 
     let mut cpu = RiscvCpu::with_bus("rv-core0", bus, DRAM_BASE);
-    cpu.load_binary(&fw_data, 0);
-    cpu.load_binary(&dtb_data, DTB_ADDR - DRAM_BASE);
+    cpu.load_binary(&fw_data, 0).expect("load binary");
+    cpu.load_binary(&dtb_data, DTB_ADDR - DRAM_BASE)
+        .expect("load binary");
 
     // Boot convention: a0=hartid, a1=DTB address
     cpu.set_reg(10, 0); // a0 = hart 0
