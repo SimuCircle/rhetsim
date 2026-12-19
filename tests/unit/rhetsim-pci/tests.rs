@@ -1,0 +1,481 @@
+use rhetsim_core::error::OmniResult;
+use rhetsim_core::irq::IrqSink;
+use rhetsim_core::irq::MsiDesc;
+use rhetsim_core::irq::MsiSender;
+use rhetsim_pci::*;
+
+#[derive(Default)]
+struct SinkLog {
+    raises: std::sync::Mutex<Vec<u32>>,
+}
+
+impl IrqSink for SinkLog {
+    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+        self.raises.lock().unwrap().push(irq_num);
+        Ok(())
+    }
+    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn irq_count(&self) -> u32 {
+        64
+    }
+}
+
+#[test]
+fn irq_sink_msi_sender_delivers_msix_vectors() {
+    let sink = std::sync::Arc::new(SinkLog::default());
+    let sender = IrqSinkMsiSender {
+        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
+        fixed_irq: None,
+    };
+    sender
+        .send_msi(&MsiDesc {
+            addr: 0xFEE0_0000,
+            data: 0x40,
+            vector: 3,
+        })
+        .expect("send");
+    assert_eq!(&*sink.raises.lock().unwrap(), &[3]);
+    // A pinned line wins over the vector number.
+    let pinned = IrqSinkMsiSender {
+        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
+        fixed_irq: Some(42),
+    };
+    pinned
+        .send_msi(&MsiDesc {
+            addr: 0xFEE0_0000,
+            data: 0x40,
+            vector: 3,
+        })
+        .expect("send");
+    assert_eq!(&*sink.raises.lock().unwrap(), &[3, 42]);
+}
+
+#[test]
+fn bar_sizing_and_assignment() {
+    let mut config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    assert_eq!(config.read(0x10, 4), 0);
+    config.write(0x10, 4, 0xffff_ffff);
+    assert_eq!(config.read(0x10, 4), 0xffff_c000);
+    config.write(0x10, 4, 0x8000_1234);
+    assert_eq!(config.bar0_base(), 0x8000_0000);
+}
+
+#[test]
+fn function_level_reset_latches_and_self_clears() {
+    let mut config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    let data = config.data_mut();
+    data[0x34] = 0x50;
+    data[0x50] = 0x10;
+    data[0x52] = 0x02;
+    config.enable_flr(0x50).expect("enable FLR");
+    assert_ne!(config.read(0x54, 4) & (1 << 28), 0, "FLR capability");
+
+    config.write(0x04, 2, 0x2); // memory enable
+    config.write(0x58, 2, 0x8000); // Device Control FLR bit
+    assert!(config.flr_pending());
+    assert_eq!(config.read(0x58, 2) & 0x8000, 0, "FLR bit self-clears");
+    assert_eq!(config.read(0x04, 2) & 0x2, 0, "command register resets");
+
+    assert!(config.take_flr());
+    assert!(!config.flr_pending());
+    config.write(0x58, 2, 0x0000);
+    assert!(!config.flr_pending(), "plain writes do not latch");
+}
+
+#[test]
+fn config_round_trip() {
+    let config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    assert_eq!(config.read(0x00, 2), 0x1af4);
+    assert_eq!(config.read(0x02, 2), 0x1042);
+    assert_eq!(config.read(0x0b, 1), 0x01); // mass storage base class
+    assert_eq!(config.read(0x09, 1), 0x00);
+}
+
+#[test]
+fn bar64_sizing_and_assignment() {
+    let mut config = PciConfig::new_64(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    config.write(0x10, 4, 0xffff_ffff);
+    assert_eq!(config.read(0x10, 4), 0xffff_c00c);
+    config.write(0x14, 4, 0xffff_ffff);
+    assert_eq!(config.read(0x14, 4), 0);
+    config.write(0x10, 4, 0x8000_0000);
+    config.write(0x14, 4, 0x0000_0001);
+    assert_eq!(config.bar0_base(), 0x1_8000_0000);
+    assert_eq!(config.read(0x10, 4) & 0xf, 0xc);
+}
+
+#[test]
+fn ecam_config_access() {
+    let mut host = PciHost::new();
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(ECAM_BASE, &mut id));
+    assert_eq!(u32::from_le_bytes(id) & 0xffff, 0x8086);
+    assert!(host.ecam_write(ECAM_BASE + 4, &[0x02, 0x00]));
+    let mut command = [0u8; 2];
+    assert!(host.ecam_read(ECAM_BASE + 4, &mut command));
+    assert_eq!(command, [0x02, 0x00]);
+    let mut outside = [0u8; 4];
+    assert!(!host.ecam_read(ECAM_BASE + ECAM_SIZE, &mut outside));
+}
+
+struct TestEndpoint {
+    bdf: (u8, u8, u8),
+    config: PciConfig,
+    value: u32,
+}
+
+impl TestEndpoint {
+    fn new(bdf: (u8, u8, u8)) -> Self {
+        Self {
+            bdf,
+            config: PciConfig::new(0x1234, 0x5678, 0, 0x020000, 0x1000),
+            value: 0,
+        }
+    }
+}
+
+impl PciFunction for TestEndpoint {
+    fn bdf(&self) -> (u8, u8, u8) {
+        self.bdf
+    }
+
+    fn config_read(&mut self, offset: usize, size: usize) -> u32 {
+        self.config.read(offset, size)
+    }
+
+    fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        self.config.write(offset, size, value);
+    }
+
+    fn bar0(&self) -> Option<(u64, u64)> {
+        let base = self.config.bar0_base();
+        (base != 0).then_some((base, 0x1000))
+    }
+
+    fn mmio_read(&mut self, _offset: u64, data: &mut [u8]) -> bool {
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (self.value >> (8 * index.min(3))) as u8;
+        }
+        true
+    }
+
+    fn mmio_write(&mut self, _offset: u64, data: &[u8]) -> bool {
+        let mut value = 0u32;
+        for (index, byte) in data.iter().enumerate().take(4) {
+            value |= (*byte as u32) << (8 * index);
+        }
+        self.value = value;
+        true
+    }
+
+    fn sriov_vf_bdf(&self, index: usize) -> Option<(u8, u8, u8)> {
+        self.config.sriov_vf_bdf(index)
+    }
+
+    fn sriov_vf_config_read(&mut self, index: usize, offset: usize, size: usize) -> u32 {
+        self.config.sriov_vf_config_read(index, offset, size)
+    }
+
+    fn sriov_vf_config_write(&mut self, index: usize, offset: usize, size: usize, value: u32) {
+        let _ = self
+            .config
+            .sriov_vf_config_write(index, offset, size, value);
+    }
+}
+
+#[test]
+fn root_port_config_and_endpoint_routing() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("first root port");
+    assert_eq!(bdf, (1, 0, 0));
+    host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
+
+    // Root port at 00:1c.0.
+    let root_port = ECAM_BASE + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+    let mut data = [0u8; 4];
+    assert!(host.ecam_read(root_port, &mut data));
+    assert_eq!(u32::from_le_bytes(data) & 0xffff, 0x8086);
+    let mut header = [0u8; 2];
+    assert!(host.ecam_read(root_port + 0x0e, &mut header));
+    assert_eq!(header[0], 0x01);
+    assert!(host.ecam_read(root_port + 0x18, &mut header));
+    assert_eq!(header[0], 0x00); // primary bus
+    assert_eq!(header[1], 0x01); // secondary bus
+    let mut cap = [0u8; 8];
+    assert!(host.ecam_read(root_port + 0x40, &mut cap));
+    assert_eq!(cap[0], 0x10); // PCIe capability
+    assert_eq!(cap[2], 0x42); // version 2, root port
+    let mut link = [0u8; 2];
+    assert!(host.ecam_read(root_port + 0x52, &mut link));
+    assert_eq!(u16::from_le_bytes(link), 0x2012);
+
+    // Endpoint behind the port at 01:00.0.
+    let endpoint = ECAM_BASE + (1 << 20);
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5678_1234);
+
+    // Bus numbers are writable; routing follows the bridge.
+    assert!(host.ecam_write(root_port + 0x19, &[0x03]));
+    let endpoint_bus3 = ECAM_BASE + (3 << 20);
+    assert!(host.ecam_read(endpoint_bus3, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5678_1234);
+    assert!(host.ecam_write(root_port + 0x19, &[0x01]));
+
+    assert_eq!(host.next_bdf(), Some((2, 0, 0)));
+}
+
+#[test]
+fn multifunction_config_and_mmio_routing() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("first root port");
+    let mut function0 = TestEndpoint::new(bdf);
+    function0.config.set_multifunction();
+    host.add_device(Box::new(function0)).unwrap();
+    let function1_bdf = (bdf.0, 0, 1);
+    let mut function1 = TestEndpoint::new(function1_bdf);
+    function1.config.set_multifunction();
+    host.add_device(Box::new(function1)).unwrap();
+
+    // The second function is visible through ECAM and has its own config.
+    let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20) + (1 << 12);
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5678_1234);
+    let mut header = [0u8; 1];
+    assert!(host.ecam_read(endpoint + 0x0e, &mut header));
+    assert_eq!(header[0], 0x80);
+
+    // Program distinct BARs and verify MMIO reaches the right function.
+    let endpoint0 = ECAM_BASE + (u64::from(bdf.0) << 20);
+    assert!(host.ecam_write(endpoint0 + 0x10, &0x8000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x10, &0x8000_1000u32.to_le_bytes()));
+    let mut value = [0u8; 4];
+    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0);
+    assert!(host.mmio_write(0x8000_1000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x8000_1000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
+    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0);
+
+    // A second function at an occupied slot is rejected.
+    assert!(host
+        .add_device(Box::new(TestEndpoint::new(function1_bdf)))
+        .is_err());
+}
+
+#[test]
+fn sriov_capability_and_vf_config_round_trip() {
+    let mut config = PciConfig::new(0x1b36, 0x5256, 1, 0x000b_4000, 0x1000);
+    config
+        .enable_sriov((1, 0, 0), 2, 0x5257, 0x1000)
+        .expect("enable SR-IOV");
+
+    // Extended capability header: ID 0x0010, version 1.
+    let header = config.read(0x100, 4);
+    assert_eq!(header & 0xffff, 0x0010);
+    assert_eq!((header >> 16) & 0xf, 1);
+    assert_eq!(config.read(0x10c, 2), 2); // InitialVFs
+    assert_eq!(config.read(0x10e, 2), 2); // TotalVFs
+    assert_eq!(config.sriov_vf_device_id(), Some(0x5257));
+    assert_eq!(config.sriov_enabled_vfs(), 0);
+
+    config.write(0x110, 2, 2); // NumVFs
+    config.write(0x108, 2, 1); // VF Enable
+    assert_eq!(config.sriov_num_vfs(), 2);
+    assert_eq!(config.sriov_enabled_vfs(), 2);
+    // PF RID 0x100 + VF offset 1 + index * stride 1.
+    assert_eq!(config.sriov_vf_bdf(0), Some((1, 0, 1)));
+    assert_eq!(config.sriov_vf_bdf(1), Some((1, 0, 2)));
+    assert_eq!(config.sriov_vf_bdf(2), None);
+
+    // VF config: VF device ID, command register and BAR0 aperture.
+    assert_eq!(config.sriov_vf_config_read(0, 0x02, 2), 0x5257);
+    let _ = config.sriov_vf_config_write(0, 0x04, 2, 0x0002);
+    assert_eq!(config.sriov_vf_config_read(0, 0x04, 2), 2);
+
+    config.write(0x124, 4, 0xffff_ffff); // size the VF BAR
+    assert_eq!(config.read(0x124, 4), 0xffff_f000);
+    config.write(0x124, 4, 0x8000_2000);
+    assert_eq!(config.sriov_vf_config_read(0, 0x10, 4), 0x8000_2000);
+    assert_eq!(config.sriov_vf_config_read(1, 0x10, 4), 0x8000_3000);
+
+    // FLR (Device Control bit 15) clears the VF command register.
+    assert!(config.sriov_vf_config_write(0, 0x58, 2, 0x8000));
+    assert_eq!(config.sriov_vf_config_read(0, 0x04, 2), 0);
+
+    // Disabling VFs hides every VF config space.
+    config.write(0x108, 2, 0);
+    assert_eq!(config.sriov_enabled_vfs(), 0);
+    assert_eq!(config.sriov_vf_config_read(0, 0x00, 4), 0xffff_ffff);
+    assert_eq!(config.sriov_vf_bdf(0), None);
+}
+
+#[test]
+fn pci_host_routes_vf_config_space() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("first root port");
+    let mut endpoint = TestEndpoint::new(bdf);
+    endpoint
+        .config
+        .enable_sriov(bdf, 1, 0x5679, 0x1000)
+        .expect("enable SR-IOV");
+    host.add_device(Box::new(endpoint)).unwrap();
+
+    let pf = ECAM_BASE + (u64::from(bdf.0) << 20);
+    assert!(host.ecam_write(pf + 0x110, &1u16.to_le_bytes())); // NumVFs
+    assert!(host.ecam_write(pf + 0x108, &1u16.to_le_bytes())); // VF Enable
+
+    // VF0 is PF RID + 1: bus 1, device 0, function 1.
+    let vf = pf + (1 << 12);
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
+
+    assert!(host.ecam_write(vf + 0x04, &2u16.to_le_bytes()));
+    let mut command = [0u8; 2];
+    assert!(host.ecam_read(vf + 0x04, &mut command));
+    assert_eq!(u16::from_le_bytes(command), 2);
+
+    assert!(host.ecam_write(vf + 0x58, &0x8000u16.to_le_bytes())); // FLR
+    assert!(host.ecam_read(vf + 0x04, &mut command));
+    assert_eq!(u16::from_le_bytes(command), 0);
+
+    // Turning VF Enable off removes the function from the bus.
+    assert!(host.ecam_write(pf + 0x108, &0u16.to_le_bytes()));
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+}
+
+#[test]
+fn bridge_windows_are_writable() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().unwrap();
+    host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
+    let root_port = ECAM_BASE + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+    assert!(host.ecam_write(root_port + 0x20, &[0x01, 0x00]));
+    assert!(host.ecam_write(root_port + 0x22, &[0x02, 0x00]));
+    let mut base = [0u8; 2];
+    assert!(host.ecam_read(root_port + 0x20, &mut base));
+    assert_eq!(base, [0x01, 0x00]);
+    let mut limit = [0u8; 2];
+    assert!(host.ecam_read(root_port + 0x22, &mut limit));
+    assert_eq!(limit, [0x02, 0x00]);
+}
+#[test]
+fn declared_slot_exposes_native_hotplug_registers_and_gates_visibility() {
+    let mut host = PciHost::with_ecam_base(0x3000_0000);
+    let bdf = (1, 0, 0);
+    host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
+        .unwrap();
+    host.bind_slot_function(bdf, Box::new(TestEndpoint::new(bdf)))
+        .unwrap();
+    let root_port = 0x3000_0000 + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+    let endpoint = 0x3000_0000 + (1 << 20);
+
+    // Slot implemented + slot capability bits.
+    let mut data = [0u8; 4];
+    assert!(host.ecam_read(root_port + 0x40, &mut data));
+    assert_ne!(u32::from_le_bytes(data) & (1 << 24), 0, "slot implemented");
+    assert!(host.ecam_read(root_port + 0x54, &mut data));
+    let sltcap = u32::from_le_bytes(data);
+    assert_ne!(sltcap & 0x40, 0, "hotplug capable");
+    assert_ne!(sltcap & 0x8, 0, "attention indicator");
+    assert_ne!(sltcap & 0x10, 0, "power indicator");
+    assert_ne!(sltcap & 0x40000, 0, "no command completed");
+
+    // Absent/powered off: endpoint config reads all ones.
+    assert!(host.ecam_read(endpoint, &mut data));
+    assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+    let slot = host.slot_state(bdf).unwrap();
+    assert!(!slot.present && !slot.power_on);
+
+    // Presence changes status and asserts INTx once the guest enables it.
+    let irq = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let irq_sink = std::sync::Arc::clone(&irq);
+    host.set_root_port_irq_handler(Box::new(move |gsi, level| {
+        irq_sink.lock().unwrap().push((gsi, level));
+    }));
+    let mut sltctl = [0u8; 2];
+    assert!(host.ecam_read(root_port + 0x58, &mut sltctl));
+    let enable = (u16::from_le_bytes(sltctl) | 0x0028 | 0x1000).to_le_bytes();
+    assert!(host.ecam_write(root_port + 0x58, &enable));
+    host.set_slot_presence(bdf, true).unwrap();
+    assert_eq!(
+        irq.lock().unwrap().last().copied(),
+        Some((ROOT_PORT_GSI_BASE, true)),
+        "hotplug interrupt asserted"
+    );
+    assert!(host.ecam_read(root_port + 0x5a, &mut sltctl));
+    let status = u16::from_le_bytes(sltctl);
+    assert_ne!(status & 0x40, 0, "presence detect state");
+    assert_ne!(status & 0x08, 0, "presence detect changed");
+
+    // Still gated while powered off.
+    assert!(host.ecam_read(endpoint, &mut data));
+    assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+    host.set_slot_power(bdf, true).unwrap();
+    assert!(host.ecam_read(endpoint, &mut data));
+    assert_eq!(u32::from_le_bytes(data), 0x5678_1234);
+
+    // BAR must fall inside the declared window.
+    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+    assert!(host.ecam_read(endpoint + 0x10, &mut data));
+    assert_eq!(u32::from_le_bytes(data) & !0xf, 0);
+    assert!(host.ecam_write(endpoint + 0x10, &0x4000_1000u32.to_le_bytes()));
+    assert!(host.ecam_read(endpoint + 0x10, &mut data));
+    assert_eq!(u32::from_le_bytes(data) & !0xf, 0x4000_1000);
+
+    // Guest W1C clears change bits.
+    let clear = 0x0108u16.to_le_bytes();
+    assert!(host.ecam_write(root_port + 0x5a, &clear));
+    assert_eq!(
+        irq.lock().unwrap().last().copied(),
+        Some((ROOT_PORT_GSI_BASE, false)),
+        "hotplug interrupt deasserted after W1C"
+    );
+    assert!(host.ecam_read(root_port + 0x5a, &mut sltctl));
+    assert_eq!(u16::from_le_bytes(sltctl) & 0x08, 0);
+
+    // Power off hides config and MMIO again; detach + presence removes it.
+    host.set_slot_power(bdf, false).unwrap();
+    assert!(host.ecam_read(endpoint, &mut data));
+    assert_eq!(u32::from_le_bytes(data), 0xffff_ffff);
+    host.detach_slot_function(bdf).unwrap();
+    host.set_slot_presence(bdf, false).unwrap();
+    assert!(!host.slot_state(bdf).unwrap().present);
+}
+
+#[test]
+fn guest_slot_control_writes_are_mediated_requests() {
+    let mut host = PciHost::with_ecam_base(0x3000_0000);
+    let bdf = (1, 0, 0);
+    host.declare_slot(bdf, None, true).unwrap();
+    host.set_slot_presence(bdf, true).unwrap();
+    let root_port = 0x3000_0000 + (u64::from(ROOT_PORT_DEVICES[0]) << 15);
+    // Guest requests power on (PCC=0) after previously being off.
+    let control = 0x0028u16.to_le_bytes();
+    assert!(host.ecam_write(root_port + 0x58, &control));
+    let requests = host.take_guest_slot_requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.bdf == bdf && request.action == GuestSlotAction::PowerOn));
+    assert!(!host.slot_state(bdf).unwrap().power_on);
+    // Platform applies it; then a guest power-off request is queued.
+    host.set_slot_power(bdf, true).unwrap();
+    let control = (0x0028u16 | 0x0400).to_le_bytes();
+    assert!(host.ecam_write(root_port + 0x58, &control));
+    let requests = host.take_guest_slot_requests();
+    assert!(requests
+        .iter()
+        .any(|request| request.action == GuestSlotAction::PowerOff));
+    // Guest requests disabled: write is ignored, no request queued.
+    let mut guest_off = PciHost::with_ecam_base(0x3000_0000);
+    guest_off.declare_slot(bdf, None, false).unwrap();
+    guest_off.set_slot_presence(bdf, true).unwrap();
+    assert!(guest_off.ecam_write(root_port + 0x58, &0u16.to_le_bytes()));
+    assert!(guest_off.take_guest_slot_requests().is_empty());
+}

@@ -10,7 +10,7 @@ default = ["kvm"]
 kvm = []
 
 [dev-dependencies]
-rhetsim-core = { path = "../foundation/rhetsim-core" }
+rhetsim-core = { path = "../foundation/rhetsim-core", features = ["serde"] }
 rhetsim-kit = { path = "../foundation/rhetsim-kit" }
 rhetsim-component-conformance = { path = "../simulator/rhetsim-component-conformance" }
 rhetsim-manifest = { path = "../simulator/rhetsim-manifest" }
@@ -54,6 +54,9 @@ serde_json = { workspace = true }
 toml = "0.8"
 tracing = { workspace = true }
 object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }
+rhetsim-cpu-profile = { path = "../foundation/rhetsim-cpu-profile" }
+rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
+rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
@@ -436,3 +439,159 @@ path = "runtime/vertical_slice.rs"
 [[test]]
 name = "unit-rhetsim-fdt-tests"
 path = "unit/rhetsim-fdt/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-profile-tests"
+path = "unit/rhetsim-cpu-profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-profile-riscv-tests"
+path = "unit/rhetsim-cpu-profile/riscv/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-checker-tests"
+path = "unit/rhetsim-core/checker/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-diag-tests"
+path = "unit/rhetsim-core/diag/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-digest-tests"
+path = "unit/rhetsim-core/digest/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-iommu-tests"
+path = "unit/rhetsim-core/iommu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-mem_handle-tests"
+path = "unit/rhetsim-core/mem_handle/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-memory_model-tests"
+path = "unit/rhetsim-core/memory_model/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-metrics-tests"
+path = "unit/rhetsim-core/metrics/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-observability-tests"
+path = "unit/rhetsim-core/observability/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-pio-tests"
+path = "unit/rhetsim-core/pio/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-qos-tests"
+path = "unit/rhetsim-core/qos/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-sync-tests"
+path = "unit/rhetsim-core/sync/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-time-tests"
+path = "unit/rhetsim-core/time/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-mem_bus-tests"
+path = "unit/rhetsim-core/bus/mem_bus/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-sync_bus-tests"
+path = "unit/rhetsim-core/bus/sync_bus/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-timing_coordinator-tests"
+path = "unit/rhetsim-core/bus/timing_coordinator/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-backend-transaction-tests"
+path = "unit/rhetsim-core/backend/transaction/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-behavior-tests"
+path = "unit/rhetsim-kit/behavior/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-boundary-tests"
+path = "unit/rhetsim-kit/boundary/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-catalog-tests"
+path = "unit/rhetsim-kit/catalog/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-class-tests"
+path = "unit/rhetsim-kit/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-clock-tests"
+path = "unit/rhetsim-kit/clock/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-config-tests"
+path = "unit/rhetsim-kit/config/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-conformance-tests"
+path = "unit/rhetsim-kit/conformance/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-dma-tests"
+path = "unit/rhetsim-kit/dma/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-dma_port-tests"
+path = "unit/rhetsim-kit/dma_port/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-execution-tests"
+path = "unit/rhetsim-kit/execution/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-irq-tests"
+path = "unit/rhetsim-kit/irq/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-power-tests"
+path = "unit/rhetsim-kit/power/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-registry-tests"
+path = "unit/rhetsim-kit/registry/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-regs-tests"
+path = "unit/rhetsim-kit/regs/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-scope-tests"
+path = "unit/rhetsim-kit/scope/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-trace-tests"
+path = "unit/rhetsim-kit/trace/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-pci-tests"
+path = "unit/rhetsim-pci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-plugin-tests"
+path = "unit/rhetsim-plugin/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-plugin-abi-tests"
+path = "unit/rhetsim-plugin-abi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-riscv-isa-tests"
+path = "unit/rhetsim-riscv-isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-api-iommu-tests"
+path = "unit/rhetsim-virtio-api/iommu/tests.rs"
