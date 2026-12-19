@@ -10,10 +10,14 @@ use rhetsim_cpu_arm::cpu::ArmCpu;
 use rhetsim_cpu_arm::isa::arch::ExceptionLevel;
 use rhetsim_cpu_arm::sysreg::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
+}
+
+fn movk(rd: u32, imm16: u32, shift: u32) -> u32 {
+    0xF280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
 }
 
 fn mrs(rt: u32, sysreg: u16) -> u32 {
@@ -393,4 +397,75 @@ fn el0_fp_simd_traps_until_cpacr_enables_fpen() {
     );
     run_until(&mut enabled, 100, |c| c.reg(14) == 0x77);
     assert_eq!(enabled.el(), ExceptionLevel::El0);
+}
+
+#[derive(Default)]
+struct RecordingSgiController {
+    calls: Mutex<Vec<(u32, u64, bool, u32)>>,
+}
+
+impl IrqController for RecordingSgiController {
+    fn pending_irq(&self, _hart: u32) -> Option<u32> {
+        None
+    }
+
+    fn acknowledge(&self, _hart: u32) -> Option<u32> {
+        None
+    }
+
+    fn end_of_interrupt(&self, _hart: u32, _intid: u32) {}
+
+    fn send_private_irq(
+        &self,
+        source_hart: u32,
+        target_affinity: u64,
+        broadcast: bool,
+        intid: u32,
+    ) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((source_hart, target_affinity, broadcast, intid));
+    }
+}
+
+#[test]
+fn icc_sgi1r_decodes_directed_target_lists_affinity_and_broadcast() {
+    let controller = Arc::new(RecordingSgiController::default());
+    let mut cpu = cpu();
+    cpu.wire_irq_services(0, &NoLineProvider, controller.clone());
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            // Directed SGI 3 to affinity 1 (target-list bit 1).
+            movz(0, 2, 0),
+            movk(0, 0x0300, 16),
+            msr(SYSREG_ICC_SGI1R_EL1, 0),
+            // Directed SGI 5 to affinity levels 1 and 0 (targets 1 and 3).
+            movz(0, 0xA, 0),
+            movk(0, 0x0500, 16),
+            msr(SYSREG_ICC_SGI1R_EL1, 0),
+            // Directed SGI 9 to affinity 0x202 (affinity1 = 2, target bit 2).
+            movz(0, 4, 0),
+            movk(0, 0x0902, 16),
+            msr(SYSREG_ICC_SGI1R_EL1, 0),
+            // Broadcast SGI 5 from CPU0 (IRM bit 40).
+            movz(0, 0x500, 16),
+            movk(0, 0x100, 32),
+            msr(SYSREG_ICC_SGI1R_EL1, 0),
+            svc(0),
+        ],
+    );
+    run_until(&mut cpu, 100, |c| c.is_halted() || c.pc() >= 48);
+    assert_eq!(
+        *controller.calls.lock().unwrap(),
+        vec![
+            (0, 1, false, 3),
+            (0, 1, false, 5),
+            (0, 3, false, 5),
+            (0, 0x202, false, 9),
+            (0, 0, true, 5),
+        ]
+    );
 }

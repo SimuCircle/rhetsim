@@ -102,9 +102,27 @@ fn resolve_asset(
     ))
 }
 
-fn write_manifest(dir: &Path, kernel: &Path, initrd: &Path) {
+fn write_manifest(dir: &Path, kernel: &Path, initrd: &Path, name: &str, cpus: usize) {
+    let cpu_units: String = (0..cpus)
+        .map(|index| {
+            format!(
+                r#"
+[[units]]
+id = "cpu{index}"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+"#
+            )
+        })
+        .collect();
+    let initiators = (0..cpus)
+        .map(|index| format!("\"cpu{index}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let gic_size = 0x10000 + cpus * 0x20000;
     let manifest = format!(
-        r#"name = "arm64-linux-test"
+        r#"name = "{name}"
 
 [boot]
 kernel = "{}"
@@ -124,15 +142,9 @@ id = "gic0"
 kind = "rhetsim-intc-gicv3"
 [units.config]
 base = 0x08000000
-num_cpus = 1
+num_cpus = {cpus}
 num_irqs = 64
-
-[[units]]
-id = "cpu0"
-kind = "rhetsim-cpu-arm"
-[units.config]
-mem_base = 0x80000000
-
+{cpu_units}
 [[units]]
 id = "uart0"
 kind = "rhetsim-io-uart"
@@ -149,10 +161,10 @@ base = 0x00100000
 [[buses]]
 kind = "mem"
 id = "sys-bus"
-initiators = ["cpu0"]
+initiators = [{initiators}]
 targets = [
   {{ unit = "dram0", base = 0x80000000, size = 134217728 }},
-  {{ unit = "gic0", base = 0x08000000, size = 196608 }},
+  {{ unit = "gic0", base = 0x08000000, size = {gic_size} }},
   {{ unit = "uart0", base = 0x10000000, size = 4096 }},
   {{ unit = "test0", base = 0x00100000, size = 4096 }},
 ]
@@ -173,9 +185,7 @@ irq = 42
     std::fs::write(dir.join("manifest.toml"), manifest).expect("write manifest");
 }
 
-#[test]
-fn arm64_linux_boots_to_init_and_powers_off() {
-    const TEST: &str = "arm64_linux_boot";
+fn resolve_assets(test: &str) -> Option<(PathBuf, PathBuf)> {
     let root = platform_root();
     let kernel = match resolve_asset(
         "RHETSIM_ARM64_KERNEL",
@@ -185,8 +195,8 @@ fn arm64_linux_boots_to_init_and_powers_off() {
     ) {
         Ok(path) => path,
         Err(reason) => {
-            support::skip_missing_arm64_asset(TEST, &reason);
-            return;
+            support::skip_missing_arm64_asset(test, &reason);
+            return None;
         }
     };
     let initrd = match resolve_asset(
@@ -197,24 +207,16 @@ fn arm64_linux_boots_to_init_and_powers_off() {
     ) {
         Ok(path) => path,
         Err(reason) => {
-            support::skip_missing_arm64_asset(TEST, &reason);
-            return;
+            support::skip_missing_arm64_asset(test, &reason);
+            return None;
         }
     };
+    Some((kernel, initrd))
+}
 
-    let dir = temp_dir("boot");
-    write_manifest(&dir, &kernel, &initrd);
-    let manifest = dir.join("manifest.toml");
-    let output = Command::new(support::cli_bin())
-        .arg(&manifest)
-        .args(["--batch", "--no-jit", "--steps", "40000000"])
-        .output()
-        .expect("run rhetsim");
-    let _ = std::fs::remove_dir_all(&dir);
-
+fn assert_clean_arm64_boot(output: &std::process::Output, markers: &[&str]) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-
     assert!(
         output.status.success(),
         "ARM64 Linux boot failed (status {:?})\nstderr:\n{stderr}\nstdout:\n{stdout}",
@@ -229,21 +231,7 @@ fn arm64_linux_boots_to_init_and_powers_off() {
         stderr.contains("generated"),
         "platform did not generate a DTB:\n{stderr}"
     );
-
-    for marker in [
-        "Linux version",
-        "Machine model: rhetsim,arm64-linux-test",
-        "CPU: All CPU(s) started at EL1",
-        "smp: Brought up 1 node, 1 CPU",
-        "arch_timer: cp15 timer(s) running at 62.50MHz (virt).",
-        "GICv3: 64 SPIs implemented",
-        "GICv3: CPU0: found redistributor 0 region 0:0x0000000008010000",
-        "10000000.serial: ttyS0 at MMIO 0x10000000",
-        "Run /init as init process",
-        "RHETSIM_ARM64_INIT_BEGIN",
-        "RHETSIM_ARM64_INIT_OK",
-        "reboot: Power down",
-    ] {
+    for marker in markers {
         assert!(
             stdout.contains(marker),
             "missing boot marker {marker:?} in UART output:\n{stdout}"
@@ -256,5 +244,83 @@ fn arm64_linux_boots_to_init_and_powers_off() {
     assert!(
         !stdout.contains("Kernel panic"),
         "kernel panicked:\n{stdout}"
+    );
+}
+
+#[test]
+fn arm64_linux_boots_to_init_and_powers_off() {
+    const TEST: &str = "arm64_linux_boot";
+    let Some((kernel, initrd)) = resolve_assets(TEST) else {
+        return;
+    };
+
+    let dir = temp_dir("boot");
+    write_manifest(&dir, &kernel, &initrd, "arm64-linux-test", 1);
+    let manifest = dir.join("manifest.toml");
+    let output = Command::new(support::cli_bin())
+        .arg(&manifest)
+        .args(["--batch", "--no-jit", "--steps", "40000000"])
+        .output()
+        .expect("run rhetsim");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_clean_arm64_boot(
+        &output,
+        &[
+            "Linux version",
+            "Machine model: rhetsim,arm64-linux-test",
+            "CPU: All CPU(s) started at EL1",
+            "smp: Brought up 1 node, 1 CPU",
+            "arch_timer: cp15 timer(s) running at 62.50MHz (virt).",
+            "GICv3: 64 SPIs implemented",
+            "GICv3: CPU0: found redistributor 0 region 0:0x0000000008010000",
+            "10000000.serial: ttyS0 at MMIO 0x10000000",
+            "Run /init as init process",
+            "RHETSIM_ARM64_INIT_BEGIN",
+            "RHETSIM_ARM64_INIT_OK",
+            "reboot: Power down",
+        ],
+    );
+}
+
+#[test]
+fn arm64_linux_smp_boots_two_harts_to_init_and_powers_off() {
+    const TEST: &str = "arm64_linux_smp_boot";
+    let Some((kernel, initrd)) = resolve_assets(TEST) else {
+        return;
+    };
+
+    let dir = temp_dir("smp");
+    write_manifest(&dir, &kernel, &initrd, "arm64-linux-smp-test", 2);
+    let manifest = dir.join("manifest.toml");
+    let output = Command::new(support::cli_bin())
+        .arg(&manifest)
+        .args(["--batch", "--no-jit", "--steps", "70000000"])
+        .output()
+        .expect("run rhetsim");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_clean_arm64_boot(
+        &output,
+        &[
+            "Linux version",
+            "Machine model: rhetsim,arm64-linux-smp-test",
+            "CPU: All CPU(s) started at EL1",
+            "arch_timer: cp15 timer(s) running at 62.50MHz (virt).",
+            "GICv3: 64 SPIs implemented",
+            "GICv3: CPU0: found redistributor 0 region 0:0x0000000008010000",
+            "smp: Bringing up secondary CPUs ...",
+            "Detected PIPT I-cache on CPU1",
+            "GICv3: CPU1: found redistributor 1 region 0:0x0000000008030000",
+            "CPU1: Booted secondary processor 0x0000000001 [0x410fd030]",
+            "smp: Brought up 1 node, 2 CPUs",
+            "SMP: Total of 2 processors activated.",
+            "alternatives: applying system-wide alternatives",
+            "10000000.serial: ttyS0 at MMIO 0x10000000",
+            "Run /init as init process",
+            "RHETSIM_ARM64_INIT_BEGIN",
+            "RHETSIM_ARM64_INIT_OK",
+            "reboot: Power down",
+        ],
     );
 }

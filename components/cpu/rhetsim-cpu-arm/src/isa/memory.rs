@@ -39,6 +39,7 @@ pub trait MemoryOps {
         state.exclusive = Some(ExclusiveAccess {
             addr: va,
             size: size as u8,
+            value: value & crate::isa::atomic::size_mask(size as u8),
         });
         Ok(value)
     }

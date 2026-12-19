@@ -1,7 +1,7 @@
 //! Machine-side implementation of the AArch64 ISA memory/environment contract.
 
 use crate::engine::jit::ArmJitEngine;
-use crate::isa::arch::{ArchState, StepOutcome};
+use crate::isa::arch::{ArchState, ExclusiveAccess, StepOutcome};
 use crate::isa::decode::{AtomicOp, BarrierKind};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessFault, AccessType, ArmMmu, TlbInvalidation};
@@ -56,6 +56,14 @@ fn mmu_enabled(state: &ArchState) -> bool {
 }
 
 impl MachineOps<'_> {
+    fn translate_atomic(&self, state: &ArchState, va: u64) -> Result<u64, AccessFault> {
+        if !mmu_enabled(state) {
+            return Ok(va);
+        }
+        self.mmu
+            .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)
+    }
+
     fn read_phys(&self, addr: u64, size: usize) -> u64 {
         self.bus
             .read(addr, access_size(size), 0, SecurityWorld::Normal)
@@ -189,8 +197,29 @@ impl MemoryOps for MachineOps<'_> {
             SYSREG_ICC_BPR1 => controller.set_binary_point(self.hart_id, value as u8),
             SYSREG_ICC_IGRPEN1 => controller.set_group_enabled(self.hart_id, value & 1 != 0),
             SYSREG_ICC_DIR_EL1 => controller.end_of_interrupt(self.hart_id, value as u32),
-            SYSREG_ICC_SRE_EL1 | SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1
-            | SYSREG_ICC_SGI1R_EL1 => {}
+            SYSREG_ICC_SGI1R_EL1 => {
+                let intid = ((value >> 24) & 0xF) as u32;
+                let broadcast = (value >> 40) & 1 != 0;
+                if broadcast {
+                    controller.send_private_irq(self.hart_id, 0, true, intid);
+                } else {
+                    let affinity = (u64::from((value >> 48) as u8) << 24)
+                        | (u64::from((value >> 32) as u8) << 16)
+                        | (u64::from((value >> 16) as u8) << 8);
+                    let target_list = value & 0xFFFF;
+                    for target in 0..16u32 {
+                        if target_list & (1 << target) != 0 {
+                            controller.send_private_irq(
+                                self.hart_id,
+                                affinity | u64::from(target),
+                                false,
+                                intid,
+                            );
+                        }
+                    }
+                }
+            }
+            SYSREG_ICC_SRE_EL1 | SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1 => {}
             _ => {}
         }
         true
@@ -215,6 +244,59 @@ impl MemoryOps for MachineOps<'_> {
         StepOutcome::Wfi
     }
 
+    fn exclusive_load(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        _acquire: bool,
+    ) -> Result<u64, AccessFault> {
+        let value = self.load(state, va, size, AccessType::Load)?;
+        let masked = value & value_mask(size);
+        state.exclusive = Some(ExclusiveAccess {
+            addr: va,
+            size: size as u8,
+            value: masked,
+        });
+        Ok(masked)
+    }
+
+    fn exclusive_store(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        value: u64,
+        _release: bool,
+    ) -> Result<bool, AccessFault> {
+        let reservation = state.exclusive.take();
+        let Some(reservation) = reservation else {
+            return Ok(false);
+        };
+        if reservation.addr != va || reservation.size != size as u8 {
+            return Ok(false);
+        }
+        let pa = if !mmu_enabled(state) {
+            va
+        } else {
+            self.mmu
+                .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)?
+        };
+        let mask = value_mask(size);
+        let expected = reservation.value & mask;
+        match self.bus.atomic_cas(
+            pa,
+            access_size(size),
+            expected,
+            value & mask,
+            0,
+            SecurityWorld::Normal,
+        ) {
+            Ok(old) => Ok((old & mask) == expected),
+            Err(_) => Ok(false),
+        }
+    }
+
     fn atomic_rmw(
         &mut self,
         state: &mut ArchState,
@@ -223,12 +305,25 @@ impl MemoryOps for MachineOps<'_> {
         operand: u64,
         op: AtomicOp,
     ) -> Result<u64, AccessFault> {
-        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-        let old = self.load(state, va, size, crate::isa::mmu::AccessType::Load)?;
-        let mask = crate::isa::atomic::size_mask(size as u8);
-        let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8);
-        self.store(state, va, size, new & mask)?;
-        Ok(old & mask)
+        let pa = self.translate_atomic(state, va)?;
+        let access = access_size(size);
+        let mask = value_mask(size);
+        loop {
+            let old = self
+                .bus
+                .atomic_load(pa, access, 0, SecurityWorld::Normal)
+                .unwrap_or(0)
+                & mask;
+            let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8) & mask;
+            match self
+                .bus
+                .atomic_cas(pa, access, old, new, 0, SecurityWorld::Normal)
+            {
+                Ok(observed) if (observed & mask) == old => return Ok(old),
+                Ok(_) => continue,
+                Err(_) => return Ok(old),
+            }
+        }
     }
 
     fn compare_and_swap(
@@ -239,14 +334,20 @@ impl MemoryOps for MachineOps<'_> {
         expected: u64,
         new: u64,
     ) -> Result<u64, AccessFault> {
-        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-        let old = self.load(state, va, size, crate::isa::mmu::AccessType::Load)?;
-        let mask = crate::isa::atomic::size_mask(size as u8);
-        let old_masked = old & mask;
-        if old_masked == expected & mask {
-            self.store(state, va, size, new & mask)?;
-        }
-        Ok(old_masked)
+        let pa = self.translate_atomic(state, va)?;
+        let mask = value_mask(size);
+        let old = self
+            .bus
+            .atomic_cas(
+                pa,
+                access_size(size),
+                expected & mask,
+                new & mask,
+                0,
+                SecurityWorld::Normal,
+            )
+            .unwrap_or(0);
+        Ok(old & mask)
     }
 
     fn invalidate_icache(&mut self, _state: &mut ArchState, _va: Option<u64>) {

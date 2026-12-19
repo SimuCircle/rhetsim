@@ -1,4 +1,4 @@
-use rhetsim_core::irq::IrqSink;
+use rhetsim_core::irq::{IrqController, IrqSink};
 use rhetsim_core::mem::MemTarget;
 use rhetsim_intc_gicv3::gicv3::*;
 use rhetsim_kit::mem::MemAccessSize;
@@ -190,4 +190,56 @@ fn mem_mapped_gicv3_linux_discovery_and_byte_lanes() {
     assert!(gic.gicrs[0].is_enabled(5));
     gic.write(0x6000 + 32 * 8, MemAccessSize::U64, 1).unwrap();
     assert_eq!(gic.gicd.read().unwrap().spi_target(32), 1);
+}
+
+#[test]
+fn sgi_send_private_irq_targets_affinity_and_broadcast() {
+    let gic = Gicv3::new("gic0", 3, 32, 0x0800_0000);
+    for cpu in 0..3 {
+        gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
+        gic.giccs.write().unwrap()[cpu].set_pmr(0xFF);
+        for intid in 0..16 {
+            gic.gicrs[cpu].set_enable(intid, true);
+            gic.gicrs[cpu].set_priority(intid, 0x20);
+        }
+    }
+
+    // Each redistributor advertises its affinity in GICR_TYPER and only the
+    // final redistributor sets LAST.
+    for cpu in 0..3usize {
+        let typer_addr = GICD_SIZE + (cpu as u64) * 0x20000 + 0x0008;
+        let expected = ((cpu as u64) << 32) | if cpu == 2 { 1 << 4 } else { 0 };
+        assert_eq!(
+            gic.read(typer_addr, MemAccessSize::U64).unwrap(),
+            expected,
+            "GICR_TYPER CPU{cpu}"
+        );
+    }
+
+    // Directed SGI 7 to affinity 2 reaches only CPU2.
+    gic.send_private_irq(0, 2, false, 7);
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.pending_irq(1), None);
+    assert_eq!(gic.pending_irq(2), Some(7));
+    assert_eq!(gic.acknowledge(2), 7);
+    gic.eoi(2, 7);
+
+    // Unknown affinity and out-of-range SGI IDs are ignored.
+    gic.send_private_irq(0, 9, false, 7);
+    gic.send_private_irq(0, 1, false, 16);
+    for cpu in 0..3 {
+        assert_eq!(gic.pending_irq(cpu), None);
+    }
+
+    // Broadcast SGI 3 from CPU1 reaches every peer except the source.
+    gic.send_private_irq(1, 0, true, 3);
+    assert_eq!(gic.pending_irq(0), Some(3));
+    assert_eq!(gic.pending_irq(1), None);
+    assert_eq!(gic.pending_irq(2), Some(3));
+    assert_eq!(gic.acknowledge(0), 3);
+    gic.eoi(0, 3);
+    assert_eq!(gic.acknowledge(2), 3);
+    gic.eoi(2, 3);
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.pending_irq(2), None);
 }

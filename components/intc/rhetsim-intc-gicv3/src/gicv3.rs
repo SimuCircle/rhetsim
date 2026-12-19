@@ -366,6 +366,32 @@ impl IrqController for Gicv3 {
             self.gicrs[hart].set_pending(intid as usize, pending);
         }
     }
+
+    fn send_private_irq(
+        &self,
+        source_hart: u32,
+        target_affinity: u64,
+        broadcast: bool,
+        intid: u32,
+    ) {
+        let intid = intid as usize;
+        if intid >= 16 {
+            return;
+        }
+        if broadcast {
+            for (index, gicr) in self.gicrs.iter().enumerate() {
+                if index as u32 != source_hart {
+                    gicr.set_pending(intid, true);
+                }
+            }
+        } else {
+            for gicr in self.gicrs.iter() {
+                if gicr.affinity() == target_affinity {
+                    gicr.set_pending(intid, true);
+                }
+            }
+        }
+    }
 }
 
 impl MemTarget for Gicv3 {
@@ -408,7 +434,7 @@ impl MemTarget for Gicv3 {
                         } else {
                             0
                         };
-                        let typer = ((cpu as u64) << 32) | last;
+                        let typer = (self.gicrs[cpu].affinity() << 32) | last;
                         if bytes <= 4 {
                             return Ok(typer & 0xFFFF_FFFF);
                         }

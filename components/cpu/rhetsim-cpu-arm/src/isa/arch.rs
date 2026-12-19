@@ -97,6 +97,9 @@ pub enum StepOutcome {
 pub struct ExclusiveAccess {
     pub addr: u64,
     pub size: u8,
+    /// Value observed by the load-exclusive; used by the store-exclusive
+    /// compare-and-swap step so concurrent harts cannot lose updates.
+    pub value: u64,
 }
 
 /// Architectural state of one AArch64 hart.

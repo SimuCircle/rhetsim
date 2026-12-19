@@ -40,6 +40,11 @@ impl Gicr {
         self.cpu_id
     }
 
+    /// Affinity value advertised in this PE's GICR_TYPER.
+    pub fn affinity(&self) -> u64 {
+        u64::from(self.cpu_id)
+    }
+
     pub fn set_enable(&self, intid: usize, en: bool) {
         if intid >= 32 {
             return;

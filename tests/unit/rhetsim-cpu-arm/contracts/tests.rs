@@ -125,6 +125,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     cpu.exclusive = Some(rhetsim_cpu_arm::isa::arch::ExclusiveAccess {
         addr: BASE + 0x40,
         size: 8,
+        value: 0x1122_3344_5566_7788,
     });
     cpu.cur_raw = 0x1234_5678;
 
@@ -155,8 +156,8 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert!(!restored.halted);
     assert_eq!(restored.insn_count, 123);
     assert_eq!(
-        restored.exclusive.map(|e| (e.addr, e.size)),
-        Some((BASE + 0x40, 8))
+        restored.exclusive.map(|e| (e.addr, e.size, e.value)),
+        Some((BASE + 0x40, 8, 0x1122_3344_5566_7788))
     );
     assert_eq!(restored.cur_raw, 0x1234_5678);
 

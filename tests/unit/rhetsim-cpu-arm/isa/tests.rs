@@ -305,6 +305,42 @@ fn exclusive_ldxr_stxr_ldar_stlr_and_barriers() {
 }
 
 #[test]
+fn exclusive_store_fails_when_memory_changed_since_load_exclusive() {
+    let insns = [
+        movz(1, 0x100, 0),
+        movz(0, 10, 0),
+        0xF900_0020,          // STR X0, [X1]
+        ldxr(8, 2, 1, false), // LDAXR/LL: X2 = 10
+        movz(0, 42, 0),
+        stxr(8, 3, 0, 1, false), // STXR W3, X0, [X1]
+        ldxr(8, 4, 1, false),
+        movz(0, 77, 0),
+        stxr(8, 5, 0, 1, false),
+        svc(0),
+    ];
+    let mut cpu = cpu_with(&insns, false);
+    cpu.exec(4).unwrap();
+    assert_eq!(cpu.pc(), 16);
+    assert_eq!(cpu.reg(2), 10, "load-exclusive observed initial value");
+    assert_eq!(cpu.read_memory(0x100, 8), 10);
+
+    // Model another hart's store landing after the load-exclusive: the
+    // reservation must be rejected by the compare-and-swap on STXR.
+    cpu.mem_write(0x100, 8, 99);
+    cpu.exec(2).unwrap();
+    assert_eq!(cpu.pc(), 24);
+    assert_eq!(cpu.reg(3), 1, "STXR reports failure");
+    assert_eq!(cpu.read_memory(0x100, 8), 99, "failing STXR must not store");
+
+    // A fresh load-exclusive/store-exclusive pair succeeds.
+    cpu.exec(3).unwrap();
+    assert_eq!(cpu.pc(), 36);
+    assert_eq!(cpu.reg(4), 99);
+    assert_eq!(cpu.reg(5), 0, "fresh STXR succeeds");
+    assert_eq!(cpu.read_memory(0x100, 8), 77);
+}
+
+#[test]
 fn daif_immediate_and_wfi_hint() {
     let insns = [
         0xD503_42DF, // MSR DAIFSet, #2 (mask IRQ)

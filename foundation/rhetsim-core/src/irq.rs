@@ -181,6 +181,19 @@ pub trait IrqController: Send + Sync {
 
     /// Assert or deassert a per-hart private interrupt (PPI/SGI).
     fn set_private_irq(&self, _hart: u32, _intid: u32, _pending: bool) {}
+
+    /// Deliver a software-generated private interrupt `intid` from
+    /// `source_hart` to the hart matching `target_affinity` (MPIDR/GICR
+    /// affinity value). When `broadcast` is set, deliver to every hart
+    /// except `source_hart`.
+    fn send_private_irq(
+        &self,
+        _source_hart: u32,
+        _target_affinity: u64,
+        _broadcast: bool,
+        _intid: u32,
+    ) {
+    }
 }
 
 /// Exposed by platform timers so machine cores and the scheduler can read

@@ -7,7 +7,7 @@ use crate::machine::unit::{set_sysreg_list, sysreg_list};
 use rhetsim_kit::error::{OmniError, OmniResult};
 
 /// Format version stored in `UnitSnapshot::version`.
-pub const ARM_SNAPSHOT_VERSION: u32 = 1;
+pub const ARM_SNAPSHOT_VERSION: u32 = 2;
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"ARM64SNP";
 
@@ -60,7 +60,7 @@ fn snapshot_size() -> usize {
         + 8 + 8 // fpcr, fpsr
         + 1 // halted
         + 8 // insn_count
-        + 1 + 8 + 1 // exclusive present, addr, size
+        + 1 + 8 + 1 + 8 // exclusive present, addr, size, value
         + 4 // cur_raw
         + 4 // hart_id
         + 8 // spin_table_base
@@ -126,11 +126,13 @@ pub(crate) fn save_arm_snapshot_data(cpu: &ArmCpu) -> Vec<u8> {
             data.push(1);
             data.extend_from_slice(&exclusive.addr.to_le_bytes());
             data.push(exclusive.size);
+            data.extend_from_slice(&exclusive.value.to_le_bytes());
         }
         None => {
             data.push(0);
             data.extend_from_slice(&0u64.to_le_bytes());
             data.push(0);
+            data.extend_from_slice(&0u64.to_le_bytes());
         }
     }
     data.extend_from_slice(&cpu.arch.cur_raw.to_le_bytes());
@@ -206,11 +208,13 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResul
     let exclusive_present = reader.u8()?;
     let exclusive_addr = reader.u64()?;
     let exclusive_size = reader.u8()?;
+    let exclusive_value = reader.u64()?;
     let exclusive = match exclusive_present {
         0 => None,
         1 => Some(crate::isa::arch::ExclusiveAccess {
             addr: exclusive_addr,
             size: exclusive_size,
+            value: exclusive_value,
         }),
         other => {
             return Err(OmniError::SnapshotError(format!(
