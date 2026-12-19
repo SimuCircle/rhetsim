@@ -133,12 +133,9 @@ FOUNDATION_ALLOWLIST = {
 # whitelist below.
 ARCH_FOUNDATION_CRATES = {
     "rhetsim-riscv-isa",
-    "rhetsim-arm-intc-api",
 }
 ARCH_DEP_ALLOWLIST = {
     "rhetsim-cpu-riscv": {"rhetsim-riscv-isa"},
-    "rhetsim-cpu-arm": {"rhetsim-arm-intc-api"},
-    "rhetsim-intc-gicv3": {"rhetsim-arm-intc-api"},
     "rhetsim-accel-gpgpu": {"rhetsim-riscv-isa"},
 }
 # Shared support libraries allowed for class crates.

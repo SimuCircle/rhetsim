@@ -139,6 +139,47 @@ pub trait IrqProvider: Send + Sync {
     fn set_wake_hook(&self, _hook: Option<crate::wake::WakeHook>) {}
 }
 
+/// Controller-side CPU interface operations exposed by interrupt controllers
+/// to machine cores.
+///
+/// The generic contract keeps architecture-specific system-register encodings
+/// inside the requesting CPU; controllers implement these operations in terms
+/// of their own state.
+pub trait IrqController: Send + Sync {
+    /// Highest-priority pending interrupt deliverable to `hart`, if any.
+    fn pending_irq(&self, hart: u32) -> Option<u32>;
+
+    /// Acknowledge and activate the highest-priority pending interrupt.
+    fn acknowledge(&self, hart: u32) -> Option<u32>;
+
+    /// Complete an interrupt previously acknowledged on `hart`.
+    fn end_of_interrupt(&self, hart: u32, intid: u32);
+
+    /// Priority mask for `hart` (controller-defined scale; 0 masks all).
+    fn priority_mask(&self, _hart: u32) -> u8 {
+        0
+    }
+
+    /// Set the priority mask for `hart`.
+    fn set_priority_mask(&self, _hart: u32, _value: u8) {}
+
+    /// Priority binary point for `hart`.
+    fn binary_point(&self, _hart: u32) -> u8 {
+        0
+    }
+
+    /// Set the priority binary point for `hart`.
+    fn set_binary_point(&self, _hart: u32, _value: u8) {}
+
+    /// Whether interrupt delivery is enabled for `hart`.
+    fn group_enabled(&self, _hart: u32) -> bool {
+        false
+    }
+
+    /// Enable or disable interrupt delivery for `hart`.
+    fn set_group_enabled(&self, _hart: u32, _enabled: bool) {}
+}
+
 /// Exposed by platform timers so machine cores and the scheduler can read
 /// and advance the shared time base without depending on a concrete timer
 /// device.

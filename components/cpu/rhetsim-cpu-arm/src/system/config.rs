@@ -1,12 +1,12 @@
 //! Typed configuration for the AArch64 CPU component.
 
-use crate::cpu::ArmCpu;
+use crate::machine::state::ArmCpu;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use std::sync::Arc;
 
 /// Default memory base when a CPU unit omits `mem_base`.
 pub const DEFAULT_MEM_BASE: u64 = 0x8000_0000;
-/// Default flat memory size used when no memory bus is attached.
+/// Default legacy memory size retained for manifest validation.
 pub const DEFAULT_MEM_SIZE: usize = 64 * 1024;
 
 /// Typed manifest configuration for an AArch64 CPU unit.
@@ -17,7 +17,8 @@ pub struct ArmCpuConfig {
     /// Physical base address of the CPU's memory view.
     #[serde(default)]
     pub mem_base: Option<u64>,
-    /// Flat memory size when no memory bus is attached.
+    /// Legacy memory size, validated for manifest compatibility; guest memory
+    /// itself comes from the domain `MemBus`.
     #[serde(default)]
     pub mem_size: Option<u64>,
     /// Reserved CPU model preset selector (ARM profiles are not registered yet).
@@ -52,7 +53,7 @@ impl ArmCpuConfig {
         self.mem_base.unwrap_or(default)
     }
 
-    /// Resolved flat memory size.
+    /// Resolved legacy memory size.
     pub fn resolved_mem_size(&self) -> Result<usize, String> {
         let size = self.mem_size.unwrap_or(DEFAULT_MEM_SIZE as u64);
         let size = usize::try_from(size)
@@ -70,10 +71,11 @@ impl ArmCpuConfig {
         mem_bus: Option<Arc<MemBus>>,
         default_mem_base: u64,
     ) -> Result<ArmCpu, String> {
+        let _ = self.resolved_mem_size()?;
         let mem_base = self.resolved_mem_base(default_mem_base);
-        Ok(match mem_bus {
-            Some(bus) => ArmCpu::with_bus(id, bus, mem_base),
-            None => ArmCpu::new(id, self.resolved_mem_size()?, mem_base),
-        })
+        // The realizer supplies the domain memory bus; catalog/conformance
+        // callers without a bus get an unmapped one.
+        let bus = mem_bus.unwrap_or_else(|| Arc::new(MemBus::new("unmapped")));
+        Ok(ArmCpu::with_bus(id, bus, mem_base))
     }
 }

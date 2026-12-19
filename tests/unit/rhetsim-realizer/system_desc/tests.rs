@@ -477,22 +477,21 @@ fn rejects_non_integer_socket_id() {
 }
 
 #[test]
-fn arm_cpu_without_dtb_describer_reports_contract_error() {
-    let mut manifest =
-        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
-    for cpu in manifest
-        .units
-        .iter_mut()
-        .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
-    {
-        cpu.kind = "rhetsim-cpu-arm".to_string();
-    }
-    let error = build_error(&manifest);
-    assert!(
-        error.contains("no unit provides a DTB describer"),
-        "{error}"
-    );
-    assert!(!error.contains("aarch64"), "{error}");
+fn arm_cpu_describer_contributes_cpu_nodes() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-test"
+[[units]]
+id = "arm0"
+kind = "rhetsim-cpu-arm"
+"#,
+    )
+    .expect("manifest");
+    let fdt = generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,arm-virt"))
+        .expect("ARM CPU describer contributes DTB nodes");
+    let cpu = fdt.find("/cpus/cpu@0").expect("cpu@0 node");
+    assert_eq!(cpu.string("device_type"), Some("cpu"));
+    assert_eq!(cpu.string("compatible"), Some("arm,cortex-a53"));
 }
 
 struct VirtualCpuDescriber;

@@ -5,8 +5,10 @@ use cranelift_codegen::ir::types::{I64, I8};
 use cranelift_codegen::ir::{Block, FuncRef, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
-use super::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
-use super::sysreg::{SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1};
+use crate::isa::decode::{decode, Cond, Instruction, ShiftType, WriteBack};
+use crate::isa::sysreg::{
+    SYSREG_DAIF, SYSREG_ELR_EL1, SYSREG_NZCV, SYSREG_SPSR_EL1, SYSREG_VBAR_EL1,
+};
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::{HelperSymbol, TcgHostBackend};

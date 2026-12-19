@@ -1,8 +1,12 @@
+#[path = "../../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_arm::cpu::*;
 
 fn cpu_with(insns: &[u32]) -> ArmCpu {
-    let mut cpu = ArmCpu::new("test", 65536, 0);
+    let mut cpu = arm_cpu_with_ram("test", 65536, 0);
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64);
     }
@@ -11,8 +15,8 @@ fn cpu_with(insns: &[u32]) -> ArmCpu {
 }
 
 #[test]
-fn flat_backend_wrapping_addresses_do_not_panic() {
-    let mut cpu = ArmCpu::new("wrap", 4096, 0);
+fn bus_backend_wrapping_addresses_do_not_panic() {
+    let mut cpu = arm_cpu_with_ram("wrap", 4096, 0);
     // addr + size wraps past u64::MAX; the old check passed the wrapped
     // value and indexed out of bounds.
     assert_eq!(cpu.mem_read(0xFFFF_FFFF_FFFF_FFFE, 4), 0);
@@ -180,7 +184,7 @@ fn test_save_load_state() {
     ]);
     cpu.exec(10).unwrap();
     let state = cpu.save_state().unwrap();
-    let mut cpu2 = ArmCpu::new("test2", 65536, 0);
+    let mut cpu2 = arm_cpu_with_ram("test2", 65536, 0);
     cpu2.load_state(&state).unwrap();
     assert_eq!(cpu2.reg(0), 42);
     assert!(cpu2.is_halted());

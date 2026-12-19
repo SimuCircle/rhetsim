@@ -11,6 +11,16 @@ use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 use rhetsim_mem_dram::Dram;
 use std::sync::Arc;
 
+/// Build an AArch64 CPU with `mem_size` bytes of DRAM mapped at `mem_base`.
+#[allow(dead_code)]
+pub fn arm_cpu_with_ram(id: &str, mem_size: usize, mem_base: u64) -> rhetsim_cpu_arm::ArmCpu {
+    let dram = Arc::new(Dram::with_base("dram0", mem_size, mem_base));
+    let mut bus = MemBus::new("sys-bus");
+    bus.map(dram as Arc<dyn MemTarget>, mem_base, MemAttrs::rw(), None)
+        .expect("map test DRAM");
+    rhetsim_cpu_arm::ArmCpu::with_bus(id, Arc::new(bus), mem_base)
+}
+
 /// Build a RISC-V CPU with `mem_size` bytes of DRAM mapped at `mem_base`.
 #[allow(dead_code)]
 pub fn cpu_with_ram(id: &str, mem_size: usize, mem_base: u64) -> RiscvCpu {

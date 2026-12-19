@@ -45,7 +45,7 @@ fn arm_gicv3_spi_interrupt() {
     let bus = Arc::new(bus);
 
     let mut cpu = ArmCpu::with_bus("arm0", bus.clone(), DRAM_BASE);
-    cpu.attach_gic(gic.clone(), 0);
+    cpu.wire_irq_services(0, &*gic, gic.clone());
     cpu.set_sp(DRAM_BASE + DRAM_SIZE as u64);
 
     // ── Main code at DRAM_BASE ────────────────────────────────────

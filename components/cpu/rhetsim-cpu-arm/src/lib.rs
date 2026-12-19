@@ -1,40 +1,24 @@
 //! AArch64 CPU component
 
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::unit::UnitCaps;
-use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+pub mod engine;
+pub mod isa;
+pub mod machine;
+pub mod system;
 
-pub mod config;
-pub mod cpu;
-pub mod frontend;
-pub mod mmu;
-pub mod profile;
+// Compatibility module paths kept stable for external users and tests.
+pub use engine::jit;
+pub use isa::{decode, mmu, profile, sysreg};
+pub use machine::state::ArmCpu;
+pub use system::class::arm_cpu_class;
+pub use system::config;
+pub use system::config::ArmCpuConfig;
+pub use system::description as system_desc;
 
-// The instruction decoder and the TCG frontend live in this component.
-pub use config::ArmCpuConfig;
-pub use cpu::ArmCpu;
-pub use frontend::decode;
-
-/// Component class metadata and factory for the AArch64 CPU.
-pub fn arm_cpu_class() -> Result<ComponentClass, ComponentError> {
-    ComponentClass::builder("rhetsim-cpu-arm", ComponentCategory::Cpu)
-        .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
-        .roles(&[ComponentRole::Executable])
-        .profiles(&profile::profile_descriptors())
-        .config::<ArmCpuConfig>()
-        .unit_factory(|ctx| {
-            let config: ArmCpuConfig = ctx.config()?;
-            let cpu = config
-                .build(
-                    ctx.id.as_str(),
-                    ctx.mem_bus.clone(),
-                    config::DEFAULT_MEM_BASE,
-                )
-                .map_err(OmniError::InvalidConfig)?;
-            Ok(Box::new(cpu))
-        })
-        .build()
+pub mod cpu {
+    pub use crate::machine::state::ArmCpu;
 }
 
-rhetsim_kit::register_component!(arm_cpu_class, ARM_CPU_CLASS_REGISTRATION);
+pub mod frontend {
+    pub use crate::engine::jit;
+    pub use crate::isa::{decode, sysreg};
+}

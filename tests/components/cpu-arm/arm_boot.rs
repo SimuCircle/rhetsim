@@ -1,6 +1,10 @@
 //! Bare-metal AArch64 boot test: run a self-checking image through the
 //! interpreter and the TCG frontend and compare the final machine state.
 
+#[path = "../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_arm::cpu::ArmCpu;
 
@@ -39,7 +43,7 @@ fn image() -> Vec<u8> {
 }
 
 fn boot(jit: bool) -> ArmCpu {
-    let mut cpu = ArmCpu::new("arm-boot", MEM_SIZE, MEM_BASE);
+    let mut cpu = arm_cpu_with_ram("arm-boot", MEM_SIZE, MEM_BASE);
     cpu.load_binary(&image(), 0);
     cpu.set_pc(0);
     if jit {

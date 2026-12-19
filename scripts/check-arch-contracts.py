@@ -17,7 +17,6 @@ from pathlib import Path
 
 ARCH_EXCLUSIVE = {
     "rhetsim-riscv-isa",
-    "rhetsim-arm-intc-api",
     "rhetsim-cpu-profile",
 }
 

@@ -445,6 +445,12 @@ pub trait Unit: Send + Sync {
         None
     }
 
+    /// Optional controller-side CPU interface (ack/eoi/priority), when this
+    /// unit owns an interrupt controller.
+    fn as_irq_controller(&self) -> Option<Arc<dyn crate::irq::IrqController>> {
+        None
+    }
+
     /// Expose this unit as a platform timer source, when it owns one.
     fn as_timer_source(&self) -> Option<Arc<dyn crate::irq::TimerSource>> {
         None

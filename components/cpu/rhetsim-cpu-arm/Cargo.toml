@@ -8,7 +8,6 @@ rhetsim-kit = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rhetsim-tcg = { workspace = true }
-rhetsim-arm-intc-api = { workspace = true }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 

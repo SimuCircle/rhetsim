@@ -15,13 +15,16 @@ use crate::gicd::Gicd;
 use crate::gicr::Gicr;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::rhetsim_core::irq::IrqSink;
+use rhetsim_kit::rhetsim_core::irq::{
+    IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink,
+};
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::{Arc, RwLock};
 
 pub const GICD_SIZE: u64 = 0x10000;
 const GICR_FRAME_SIZE: u64 = 0x20000; // RD_base + SGI_base, each 64 KiB
+const LINE_IRQ: &str = "irq";
 
 pub struct Gicv3 {
     id: UnitId,
@@ -29,21 +32,21 @@ pub struct Gicv3 {
     num_cpus: usize,
     num_spis: usize,
     pub gicd: Arc<RwLock<Gicd>>,
-    pub gicrs: Vec<Gicr>,
-    pub giccs: RwLock<Vec<Gicc>>,
+    pub gicrs: Arc<Vec<Gicr>>,
+    pub giccs: Arc<RwLock<Vec<Gicc>>>,
 }
 
-impl rhetsim_arm_intc_api::ArmGic for Gicv3 {
-    fn pending_irq(&self, cpu: usize) -> Option<u32> {
-        Gicv3::pending_irq(self, cpu)
-    }
-
-    fn read_icc_reg(&self, cpu: usize, reg: u16) -> u64 {
-        Gicv3::read_icc_reg(self, cpu, reg)
-    }
-
-    fn write_icc_reg(&self, cpu: usize, reg: u16, val: u64) {
-        Gicv3::write_icc_reg(self, cpu, reg, val)
+impl Clone for Gicv3 {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            base: self.base,
+            num_cpus: self.num_cpus,
+            num_spis: self.num_spis,
+            gicd: Arc::clone(&self.gicd),
+            gicrs: Arc::clone(&self.gicrs),
+            giccs: Arc::clone(&self.giccs),
+        }
     }
 }
 
@@ -58,8 +61,8 @@ impl Gicv3 {
             num_cpus,
             num_spis,
             gicd: Arc::new(RwLock::new(Gicd::new(num_spis))),
-            gicrs,
-            giccs: RwLock::new(giccs),
+            gicrs: Arc::new(gicrs),
+            giccs: Arc::new(RwLock::new(giccs)),
         }
     }
 
@@ -213,15 +216,114 @@ impl Unit for Gicv3 {
         Some(Arc::new(self.sink_handle()))
     }
 
+    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
+        Some(Arc::new(self.clone()))
+    }
+
+    fn as_irq_controller(&self) -> Option<Arc<dyn IrqController>> {
+        Some(Arc::new(self.clone()))
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
         self.gicd.write_or_recover().reset();
-        for r in &self.gicrs {
+        for r in self.gicrs.iter() {
             r.reset();
         }
         for c in self.giccs.write_or_recover().iter_mut() {
             c.reset();
         }
         Ok(())
+    }
+}
+
+/// Per-hart IRQ line backed by the GICv3 pending state.
+struct GicIrqLine {
+    gic: Gicv3,
+    hart: usize,
+}
+
+impl IrqLineSource for GicIrqLine {
+    fn is_asserted(&self) -> bool {
+        self.gic.pending_irq(self.hart).is_some()
+    }
+}
+
+impl IrqProvider for Gicv3 {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        use std::sync::OnceLock;
+        static LINES: OnceLock<Vec<IrqLineDesc>> = OnceLock::new();
+        LINES.get_or_init(|| {
+            vec![IrqLineDesc {
+                id: IrqLineId(LINE_IRQ.to_string()),
+            }]
+        })
+    }
+
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
+        if id.0.as_str() != LINE_IRQ || hart as usize >= self.num_cpus {
+            return None;
+        }
+        Some(Arc::new(GicIrqLine {
+            gic: self.clone(),
+            hart: hart as usize,
+        }))
+    }
+}
+
+impl IrqController for Gicv3 {
+    fn pending_irq(&self, hart: u32) -> Option<u32> {
+        Gicv3::pending_irq(self, hart as usize)
+    }
+
+    fn acknowledge(&self, hart: u32) -> Option<u32> {
+        let intid = Gicv3::acknowledge(self, hart as usize);
+        (intid != 1023).then_some(intid)
+    }
+
+    fn end_of_interrupt(&self, hart: u32, intid: u32) {
+        Gicv3::eoi(self, hart as usize, intid);
+    }
+
+    fn priority_mask(&self, hart: u32) -> u8 {
+        let hart = hart as usize;
+        if hart >= self.num_cpus {
+            return 0;
+        }
+        self.giccs.read_or_recover()[hart].pmr()
+    }
+
+    fn set_priority_mask(&self, hart: u32, value: u8) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_pmr(value);
+        }
+    }
+
+    fn binary_point(&self, hart: u32) -> u8 {
+        let hart = hart as usize;
+        if hart >= self.num_cpus {
+            return 0;
+        }
+        self.giccs.read_or_recover()[hart].bpr()
+    }
+
+    fn set_binary_point(&self, hart: u32, value: u8) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_bpr(value);
+        }
+    }
+
+    fn group_enabled(&self, hart: u32) -> bool {
+        let hart = hart as usize;
+        hart < self.num_cpus && self.giccs.read_or_recover()[hart].group1_enabled()
+    }
+
+    fn set_group_enabled(&self, hart: u32, enabled: bool) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_group1_enabled(enabled);
+        }
     }
 }
 

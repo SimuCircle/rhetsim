@@ -199,7 +199,7 @@ fn arm_soc_full_platform() {
 
     // ── Build ARM CPU ─────────────────────────────────────────
     let mut cpu = ArmCpu::with_bus("arm-core0", bus2.clone(), DRAM_BASE);
-    cpu.attach_gic(gic.clone(), 0);
+    cpu.wire_irq_services(0, &*gic, gic.clone());
     cpu.set_sp(DRAM_BASE + DRAM_SIZE as u64);
 
     // Register assignments:

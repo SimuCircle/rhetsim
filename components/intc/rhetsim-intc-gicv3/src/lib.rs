@@ -14,7 +14,11 @@ pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-gicv3", ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSink])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSink,
+            ComponentRole::IrqProvider,
+        ])
         .unit_factory(|ctx| {
             let num_cpus = ctx
                 .config

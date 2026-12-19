@@ -3,7 +3,7 @@
 #[path = "../support/cpu.rs"]
 mod cpu_support;
 
-use cpu_support::cpu_with_ram;
+use cpu_support::{arm_cpu_with_ram, cpu_with_ram};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -344,7 +344,7 @@ fn deterministic_cpu_backends_support_noop_pause() {
     Backend::pause(&mut riscv).expect("riscv pause");
     Backend::resume(&mut riscv).expect("riscv resume");
 
-    let mut arm = rhetsim_cpu_arm::ArmCpu::new("cpu0", 4096, 0);
+    let mut arm = arm_cpu_with_ram("cpu0", 4096, 0);
     assert!(Backend::supports_pause(&arm));
     Backend::pause(&mut arm).expect("arm pause");
     Backend::resume(&mut arm).expect("arm resume");
