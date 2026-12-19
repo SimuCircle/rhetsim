@@ -6,16 +6,16 @@
 //! (schema, loader, expander, validator); component crates keep depending on
 //! the `rhetsim-kit` author/contract API only.
 
-mod boot;
-mod boot_prepare;
-mod boundary_channel;
-mod boundary_ext;
+pub mod boot;
+pub mod boot_prepare;
+pub mod boundary_channel;
+pub mod boundary_ext;
 mod boundary_plan;
-mod dma_port;
-mod fidelity;
-mod power_manager;
+pub mod dma_port;
+pub mod fidelity;
+pub mod power_manager;
 mod power_plan;
-mod power_runtime;
+pub mod power_runtime;
 mod realizer;
 mod scope_plan;
 

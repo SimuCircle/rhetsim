@@ -31,33 +31,33 @@ pub struct UnitModelInfo {
 
 /// One declared metric in a unit snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MetricDescriptorRecord {
-    pub(crate) name: String,
-    pub(crate) unit: &'static str,
-    pub(crate) kind: &'static str,
-    pub(crate) invariant: bool,
-    pub(crate) description: String,
+pub struct MetricDescriptorRecord {
+    pub name: String,
+    pub unit: &'static str,
+    pub kind: &'static str,
+    pub invariant: bool,
+    pub description: String,
 }
 
 /// One sampled metric value in a unit snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MetricSampleRecord {
-    pub(crate) name: String,
-    pub(crate) value: u64,
-    pub(crate) canonical: bool,
+pub struct MetricSampleRecord {
+    pub name: String,
+    pub value: u64,
+    pub canonical: bool,
 }
 
 /// Metrics for one realized unit.
 #[derive(Clone, Debug)]
-pub(crate) struct MetricUnitRecord {
-    pub(crate) id: String,
-    pub(crate) kind: String,
-    pub(crate) domain: String,
-    pub(crate) model: Option<String>,
-    pub(crate) fidelity: Option<String>,
-    pub(crate) deterministic: bool,
-    pub(crate) descriptors: Vec<MetricDescriptorRecord>,
-    pub(crate) samples: Vec<MetricSampleRecord>,
+pub struct MetricUnitRecord {
+    pub id: String,
+    pub kind: String,
+    pub domain: String,
+    pub model: Option<String>,
+    pub fidelity: Option<String>,
+    pub deterministic: bool,
+    pub descriptors: Vec<MetricDescriptorRecord>,
+    pub samples: Vec<MetricSampleRecord>,
 }
 
 /// A complete metrics snapshot plus its canonical digest.
@@ -77,7 +77,7 @@ impl MetricsBundle {
         Self::from_units(Vec::new())
     }
 
-    pub(crate) fn from_units(mut units: Vec<MetricUnitRecord>) -> Self {
+    pub fn from_units(mut units: Vec<MetricUnitRecord>) -> Self {
         units.sort_by(|left, right| left.id.cmp(&right.id));
         let canonical_samples: usize = units
             .iter()
@@ -271,7 +271,7 @@ fn canonical_projection_from_parts(
 }
 
 /// Whether a `metrics.json` document contains any observed sample.
-pub(crate) fn has_observed_samples(document: &Value) -> bool {
+pub fn has_observed_samples(document: &Value) -> bool {
     document
         .get("observed_samples")
         .and_then(Value::as_u64)
@@ -293,7 +293,7 @@ pub(crate) fn has_observed_samples(document: &Value) -> bool {
 }
 
 /// Reconstruct the canonical projection used by the metrics digest.
-pub(crate) fn canonical_projection(document: &Value) -> Option<Value> {
+pub fn canonical_projection(document: &Value) -> Option<Value> {
     let schema_version = document.get("schema_version")?.clone();
     let units = document.get("units")?.as_array()?;
     let proj_units: Vec<Value> = units
@@ -350,12 +350,12 @@ fn sample_record(sample: &MetricSample, canonical: bool) -> MetricSampleRecord {
     }
 }
 
-fn model_is_deterministic(model: Option<&ModelDesc>) -> bool {
+pub fn model_is_deterministic(model: Option<&ModelDesc>) -> bool {
     model.is_some_and(|model| model.guarantees.deterministic)
 }
 
 /// Resolve model metadata for every realized component instance.
-pub(crate) fn collect_unit_models(
+pub fn collect_unit_models(
     platform: &Platform,
     catalog: &ComponentCatalog,
 ) -> BTreeMap<String, UnitModelInfo> {
@@ -384,7 +384,7 @@ pub(crate) fn collect_unit_models(
 }
 
 /// Sample every realized unit that exposes a [`MetricsSource`].
-pub(crate) fn collect_metrics(
+pub fn collect_metrics(
     platform: &Platform,
     models: &BTreeMap<String, UnitModelInfo>,
 ) -> MetricsBundle {
@@ -441,119 +441,11 @@ fn snapshot_unit(
 }
 
 /// Canonical projection bytes for a metrics document with observed samples.
-pub(crate) fn canonical_artifact_bytes(document: &Value) -> Option<(u64, String)> {
+pub fn canonical_artifact_bytes(document: &Value) -> Option<(u64, String)> {
     let projection = canonical_projection(document)?;
     let text = canonical_json(&projection);
     Some((
         text.len() as u64,
         rhetsim_core::digest::sha256_prefixed(text.as_bytes()),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn desc(name: &'static str, invariant: bool) -> MetricDescriptorRecord {
-        MetricDescriptorRecord {
-            name: name.to_string(),
-            unit: "count",
-            kind: "counter",
-            invariant,
-            description: "test metric".to_string(),
-        }
-    }
-
-    fn sample(name: &str, value: u64, canonical: bool) -> MetricSampleRecord {
-        MetricSampleRecord {
-            name: name.to_string(),
-            value,
-            canonical,
-        }
-    }
-
-    fn unit(id: &str, deterministic: bool, samples: Vec<MetricSampleRecord>) -> MetricUnitRecord {
-        MetricUnitRecord {
-            id: id.to_string(),
-            kind: "test-kind".to_string(),
-            domain: "root".to_string(),
-            model: Some("functional".to_string()),
-            fidelity: Some("functional".to_string()),
-            deterministic,
-            descriptors: vec![desc("jobs", true)],
-            samples,
-        }
-    }
-
-    #[test]
-    fn canonical_samples_enter_digest_and_observed_do_not() {
-        let canonical =
-            MetricsBundle::from_units(vec![unit("a", true, vec![sample("jobs", 3, true)])]);
-        let observed_a = MetricsBundle::from_units(vec![
-            unit("a", true, vec![sample("jobs", 3, true)]),
-            unit("b", false, vec![sample("jobs", 9, false)]),
-        ]);
-        let observed_b = MetricsBundle::from_units(vec![
-            unit("a", true, vec![sample("jobs", 3, true)]),
-            unit("b", false, vec![sample("jobs", 42, false)]),
-        ]);
-        assert_eq!(observed_a.canonical_digest(), observed_b.canonical_digest());
-        assert_ne!(canonical.canonical_digest(), observed_a.canonical_digest());
-        assert_eq!(observed_a.canonical_sample_count(), 1);
-        assert_eq!(observed_a.observed_sample_count(), 1);
-        assert_eq!(
-            observed_a.canonical_digest(),
-            canonical_sha256(&canonical_projection(observed_a.document()).unwrap())
-        );
-        let document = observed_a.document();
-        assert_eq!(
-            document["units"][1]["samples"][0]["canonical"],
-            json!(false)
-        );
-        assert_eq!(document["aggregate"][0]["name"], json!("jobs"));
-        assert!(has_observed_samples(document));
-    }
-
-    #[test]
-    fn aggregates_by_contract_name() {
-        let bundle = MetricsBundle::from_units(vec![
-            unit("a", true, vec![sample("jobs", 2, true)]),
-            unit("b", true, vec![sample("jobs", 5, true)]),
-        ]);
-        assert_eq!(
-            bundle.document()["aggregate"],
-            json!([{"name": "jobs", "value": 7, "canonical": true}])
-        );
-        assert_eq!(bundle.unit_count(), 2);
-        assert_eq!(bundle.descriptor_count(), 2);
-        assert_eq!(bundle.canonical_sample_count(), 2);
-    }
-
-    #[test]
-    fn undeclared_model_metrics_are_observed() {
-        use rhetsim_kit::backend::timing::FidelityLevel;
-        use rhetsim_kit::class::ModelGuarantees;
-
-        let functional = ModelDesc::new("functional", FidelityLevel::Functional);
-        let host_driven =
-            ModelDesc::new("kvm", FidelityLevel::Functional).guarantees(ModelGuarantees {
-                deterministic: false,
-                ..ModelGuarantees::FUNCTIONAL
-            });
-        assert!(!model_is_deterministic(None));
-        assert!(model_is_deterministic(Some(&functional)));
-        assert!(!model_is_deterministic(Some(&host_driven)));
-    }
-
-    #[test]
-    fn empty_bundle_is_valid_and_digested() {
-        let bundle = MetricsBundle::empty();
-        assert_eq!(bundle.document()["schema_version"], json!(1));
-        assert_eq!(bundle.document()["units"], json!([]));
-        assert_eq!(bundle.document()["digest_alg"], json!("sha256"));
-        assert_eq!(
-            bundle.document()["digest"],
-            json!(bundle.canonical_digest())
-        );
-    }
 }

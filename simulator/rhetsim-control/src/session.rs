@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-mod commands;
+pub mod commands;
 mod evidence;
 use commands::audience_name;
 
@@ -893,6 +893,3 @@ impl Session {
         });
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -53,10 +53,10 @@ impl Default for EvidenceMetadata {
 
 /// One applied control command recorded in evidence.
 #[derive(Clone, Debug)]
-pub(crate) struct EvidenceCommand {
-    pub(crate) request_id: u64,
-    pub(crate) name: &'static str,
-    pub(crate) ok: bool,
+pub struct EvidenceCommand {
+    pub request_id: u64,
+    pub name: &'static str,
+    pub ok: bool,
 }
 
 /// One artifact file with its canonical content hash.
@@ -65,11 +65,11 @@ pub(crate) struct EvidenceCommand {
 /// non-canonical data (for example observed metric samples).  The canonical
 /// fields stay in the evidence digest; raw hashes move under `observed`.
 #[derive(Clone, Debug)]
-pub(crate) struct ArtifactRecord {
-    pub(crate) path: String,
-    pub(crate) bytes: u64,
-    pub(crate) sha256: String,
-    pub(crate) observed: Option<(u64, String)>,
+pub struct ArtifactRecord {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub observed: Option<(u64, String)>,
 }
 
 /// Canonical timeline summary embedded in evidence.
@@ -86,24 +86,24 @@ pub struct TimelineEvidence {
 }
 
 /// Snapshot of session state handed to the evidence writer.
-pub(crate) struct EvidenceInput<'a> {
-    pub(crate) label: &'a str,
-    pub(crate) metadata: &'a EvidenceMetadata,
-    pub(crate) state: &'static str,
-    pub(crate) steps: u64,
-    pub(crate) simulated_ns: Option<u64>,
-    pub(crate) command_count: u64,
-    pub(crate) event_count: u64,
-    pub(crate) commands: Vec<EvidenceCommand>,
-    pub(crate) complete: bool,
-    pub(crate) exit_code: i32,
-    pub(crate) started_at_unix_ns: u64,
-    pub(crate) ended_at_unix_ns: u64,
-    pub(crate) metrics: Option<&'a crate::metrics::MetricsBundle>,
-    pub(crate) checker: Option<&'a crate::checker::CheckerBundle>,
-    pub(crate) timeline: Option<&'a TimelineEvidence>,
-    pub(crate) ips: Option<Value>,
-    pub(crate) slots: Option<Value>,
+pub struct EvidenceInput<'a> {
+    pub label: &'a str,
+    pub metadata: &'a EvidenceMetadata,
+    pub state: &'static str,
+    pub steps: u64,
+    pub simulated_ns: Option<u64>,
+    pub command_count: u64,
+    pub event_count: u64,
+    pub commands: Vec<EvidenceCommand>,
+    pub complete: bool,
+    pub exit_code: i32,
+    pub started_at_unix_ns: u64,
+    pub ended_at_unix_ns: u64,
+    pub metrics: Option<&'a crate::metrics::MetricsBundle>,
+    pub checker: Option<&'a crate::checker::CheckerBundle>,
+    pub timeline: Option<&'a TimelineEvidence>,
+    pub ips: Option<Value>,
+    pub slots: Option<Value>,
 }
 
 /// Render deterministic compact canonical JSON with sorted object keys.
@@ -163,7 +163,7 @@ fn exit_status(complete: bool, exit_code: i32) -> &'static str {
     }
 }
 
-pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRecord]) -> String {
+pub fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRecord]) -> String {
     let status = exit_status(input.complete, input.exit_code);
     let mut out = String::new();
     out.push_str("# RhetSim evidence report\n\n");
@@ -288,7 +288,7 @@ pub(crate) fn report_markdown(input: &EvidenceInput<'_>, artifacts: &[ArtifactRe
     out
 }
 
-pub(crate) fn evidence_json(
+pub fn evidence_json(
     input: &EvidenceInput<'_>,
     artifacts: &[ArtifactRecord],
 ) -> Result<String, String> {
@@ -416,141 +416,4 @@ pub(crate) fn evidence_json(
         .map_err(|error| format!("serialize evidence: {error}"))?;
     text.push('\n');
     Ok(text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn metadata() -> EvidenceMetadata {
-        let mut metadata = EvidenceMetadata {
-            manifest_digest: Some(sha256_prefixed(b"manifest")),
-            source: Some("scenario".to_string()),
-            backend: Some("platform".to_string()),
-            seed: 7,
-            checker_mode: Some("off".to_string()),
-            run_time_ns: Some(10_000),
-            quantum_ns: Some(1_000),
-            replayable: true,
-            component_pins: BTreeMap::new(),
-            env: BTreeMap::new(),
-        };
-        metadata
-            .component_pins
-            .insert("rhetsim".to_string(), "abc123".to_string());
-        metadata
-            .env
-            .insert("RHETSIM_BUILD_VERSION".to_string(), "0.1.0".to_string());
-        metadata
-    }
-
-    fn input<'a>(metadata: &'a EvidenceMetadata) -> EvidenceInput<'a> {
-        EvidenceInput {
-            label: "demo",
-            metadata,
-            state: "destroyed",
-            steps: 5,
-            simulated_ns: Some(40),
-            command_count: 1,
-            event_count: 2,
-            commands: vec![EvidenceCommand {
-                request_id: 0,
-                name: "status",
-                ok: true,
-            }],
-            complete: true,
-            exit_code: 0,
-            started_at_unix_ns: 100,
-            ended_at_unix_ns: 200,
-            metrics: None,
-            checker: None,
-            timeline: None,
-            ips: None,
-            slots: None,
-        }
-    }
-
-    #[test]
-    fn canonical_json_sorts_keys_and_is_compact() {
-        let value = json!({"b": 1, "a": {"z": true, "c": [1, "x"]}});
-        assert_eq!(
-            canonical_json(&value),
-            r#"{"a":{"c":[1,"x"],"z":true},"b":1}"#
-        );
-        let digest = canonical_sha256(&value);
-        assert!(digest.starts_with("sha256:"));
-        assert_eq!(digest.len(), "sha256:".len() + 64);
-        assert_eq!(
-            digest,
-            canonical_sha256(&json!({"a": {"c": [1, "x"], "z": true}, "b": 1}))
-        );
-    }
-
-    #[test]
-    fn evidence_digest_excludes_observed_and_digest_fields() {
-        let metadata = metadata();
-        let artifacts = [ArtifactRecord {
-            path: "logs/guest.log".to_string(),
-            bytes: 5,
-            sha256: sha256_prefixed(b"hello"),
-            observed: None,
-        }];
-        let text = evidence_json(&input(&metadata), &artifacts).expect("evidence JSON");
-        let value: Value = serde_json::from_str(&text).expect("parse evidence");
-        assert_eq!(value["schema_version"], json!(1));
-        assert_eq!(value["digest_alg"], json!("sha256"));
-        assert_eq!(value["complete"], json!(true));
-        assert_eq!(value["replayable"], json!(true));
-        assert_eq!(
-            value["manifest"]["digest"],
-            json!(sha256_prefixed(b"manifest"))
-        );
-        assert_eq!(
-            value["artifacts"][0]["sha256"],
-            json!(sha256_prefixed(b"hello"))
-        );
-        assert!(value["observed"]["started_at_unix_ns"].as_u64().is_some());
-        let digest = value["digest"].as_str().expect("digest");
-        let mut body = value.clone();
-        let object = body.as_object_mut().expect("object");
-        object.remove("digest");
-        object.remove("digest_alg");
-        object.remove("observed");
-        assert_eq!(digest, canonical_sha256(&body));
-
-        let mut later = input(&metadata);
-        later.ended_at_unix_ns = 999;
-        let later_text = evidence_json(&later, &artifacts).expect("later evidence");
-        let later_value: Value = serde_json::from_str(&later_text).expect("parse later");
-        assert_eq!(later_value["digest"], value["digest"]);
-    }
-
-    #[test]
-    fn partial_evidence_marks_complete_false_and_exit_partial() {
-        let metadata = metadata();
-        let mut partial = input(&metadata);
-        partial.complete = false;
-        partial.exit_code = 1;
-        let text = evidence_json(&partial, &[]).expect("partial evidence");
-        let value: Value = serde_json::from_str(&text).expect("parse partial");
-        assert_eq!(value["complete"], json!(false));
-        assert_eq!(value["session"]["exit_status"], json!("partial"));
-    }
-
-    #[test]
-    fn report_is_deterministic_and_lists_artifacts() {
-        let metadata = metadata();
-        let artifacts = [ArtifactRecord {
-            path: "logs/guest.log".to_string(),
-            bytes: 5,
-            sha256: sha256_prefixed(b"hello"),
-            observed: None,
-        }];
-        let report = report_markdown(&input(&metadata), &artifacts);
-        assert!(report.starts_with("# RhetSim evidence report"));
-        assert!(report.contains("manifest: `demo`"));
-        assert!(report.contains("logs/guest.log"));
-        assert!(report.contains(&sha256_prefixed(b"hello")));
-        assert_eq!(report, report_markdown(&input(&metadata), &artifacts));
-    }
 }

@@ -1185,6 +1185,7 @@ dependencies = [
  "rhetsim-cpu-profile",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
+ "rhetsim-dtb",
  "rhetsim-fdt",
  "rhetsim-hotplug",
  "rhetsim-intc-clint",

@@ -1,6 +1,6 @@
 mod data;
-mod pipeline;
-mod plans;
+pub mod pipeline;
+pub mod plans;
 
 pub use data::{expanded, layers, manifest, profile, view};
 pub use pipeline::{composite, expander, loader, validator};

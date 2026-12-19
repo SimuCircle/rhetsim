@@ -3,7 +3,7 @@
 use super::*;
 use rhetsim_core::sync::MutexExt;
 
-pub(super) fn builtin_registry() -> CommandRegistry {
+pub fn builtin_registry() -> CommandRegistry {
     let mut registry = CommandRegistry::new();
     registry
         .register(StopCommand)
@@ -115,7 +115,7 @@ impl TypedCommand for ShutdownCommand {
 }
 
 #[derive(Serialize)]
-pub(super) struct Status {
+pub struct Status {
     state: &'static str,
     step: u64,
     queued: usize,
@@ -124,7 +124,7 @@ pub(super) struct Status {
     run_dir: Option<String>,
 }
 
-pub(super) struct StatusCommand;
+pub struct StatusCommand;
 
 impl TypedCommand for StatusCommand {
     type Args = ();
@@ -156,14 +156,14 @@ impl TypedCommand for StatusCommand {
     }
 }
 
-pub(super) fn audience_name(audience: Audience) -> &'static str {
+pub fn audience_name(audience: Audience) -> &'static str {
     match audience {
         Audience::User => "user",
         Audience::Dev => "dev",
     }
 }
 
-pub(super) fn class_name(class: CommandClass) -> &'static str {
+pub fn class_name(class: CommandClass) -> &'static str {
     match class {
         CommandClass::Query => "query",
         CommandClass::Lifecycle => "lifecycle",
@@ -174,18 +174,18 @@ pub(super) fn class_name(class: CommandClass) -> &'static str {
 }
 
 #[derive(Serialize)]
-pub(super) struct HelpEntry {
+pub struct HelpEntry {
     name: &'static str,
     audience: &'static str,
     class: &'static str,
 }
 
 #[derive(Serialize)]
-pub(super) struct Help {
+pub struct Help {
     commands: Vec<HelpEntry>,
 }
 
-pub(super) struct HelpCommand;
+pub struct HelpCommand;
 
 impl TypedCommand for HelpCommand {
     type Args = ();

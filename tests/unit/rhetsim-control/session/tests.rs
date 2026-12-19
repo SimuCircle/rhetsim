@@ -1,7 +1,15 @@
-use super::commands::{HelpCommand, StatusCommand};
-use super::*;
-use crate::command::{CommandError, TypedCommand};
+use rhetsim_control::checker::CheckerBundle;
+use rhetsim_control::command::Audience;
+use rhetsim_control::command::CommandClass;
+use rhetsim_control::command::CommandRegistry;
+use rhetsim_control::command::{CommandError, TypedCommand};
+use rhetsim_control::evidence::EvidenceMetadata;
+use rhetsim_control::metrics::MetricsBundle;
+use rhetsim_control::run_dir::RunDir;
+use rhetsim_control::session::commands::{HelpCommand, StatusCommand};
+use rhetsim_control::session::*;
 use serde_json::json;
+use serde_json::Value;
 
 struct Mutate;
 
@@ -412,7 +420,7 @@ fn shutdown_writes_minimal_evidence() {
     object.remove("digest");
     object.remove("digest_alg");
     object.remove("observed");
-    assert_eq!(digest, crate::evidence::canonical_sha256(&body));
+    assert_eq!(digest, rhetsim_control::evidence::canonical_sha256(&body));
     let artifacts = evidence["artifacts"].as_array().unwrap();
     let guest = artifacts
         .iter()
@@ -617,22 +625,26 @@ impl SessionRuntime for SnapshotRuntime {
     }
 }
 
-fn metric_unit(id: &str, value: u64, canonical: bool) -> crate::metrics::MetricUnitRecord {
-    crate::metrics::MetricUnitRecord {
+fn metric_unit(
+    id: &str,
+    value: u64,
+    canonical: bool,
+) -> rhetsim_control::metrics::MetricUnitRecord {
+    rhetsim_control::metrics::MetricUnitRecord {
         id: id.to_string(),
         kind: "rhetsim-test".to_string(),
         domain: "root".to_string(),
         model: Some("functional".to_string()),
         fidelity: Some("functional".to_string()),
         deterministic: canonical,
-        descriptors: vec![crate::metrics::MetricDescriptorRecord {
+        descriptors: vec![rhetsim_control::metrics::MetricDescriptorRecord {
             name: "jobs".to_string(),
             unit: "count",
             kind: "counter",
             invariant: true,
             description: "completed jobs".to_string(),
         }],
-        samples: vec![crate::metrics::MetricSampleRecord {
+        samples: vec![rhetsim_control::metrics::MetricSampleRecord {
             name: "jobs".to_string(),
             value,
             canonical,
@@ -746,7 +758,7 @@ fn evidence_bundle_writes_metrics_and_checker_artifacts() {
     object.remove("digest");
     object.remove("digest_alg");
     object.remove("observed");
-    assert_eq!(digest, crate::evidence::canonical_sha256(&body));
+    assert_eq!(digest, rhetsim_control::evidence::canonical_sha256(&body));
 }
 
 #[test]

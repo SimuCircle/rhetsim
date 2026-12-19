@@ -57,6 +57,7 @@ object = { version = "0.36", default-features = false, features = ["read_core", 
 rhetsim-cpu-profile = { path = "../foundation/rhetsim-cpu-profile" }
 rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
 rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
+rhetsim-dtb = { path = "../simulator/rhetsim-dtb" }
 
 [target.'cfg(target_arch = "x86_64")'.dev-dependencies]
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
@@ -595,3 +596,123 @@ path = "unit/rhetsim-riscv-isa/tests.rs"
 [[test]]
 name = "unit-rhetsim-virtio-api-iommu-tests"
 path = "unit/rhetsim-virtio-api/iommu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-session-tests"
+path = "unit/rhetsim-control/session/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-component-conformance-conformance-tests"
+path = "unit/rhetsim-component-conformance/conformance/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-checker-tests"
+path = "unit/rhetsim-control/checker/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-command-tests"
+path = "unit/rhetsim-control/command/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-cross_model-tests"
+path = "unit/rhetsim-control/cross_model/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-evidence-tests"
+path = "unit/rhetsim-control/evidence/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-execute-tests"
+path = "unit/rhetsim-control/execute/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-free_running-tests"
+path = "unit/rhetsim-control/free_running/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-metrics-tests"
+path = "unit/rhetsim-control/metrics/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-provider-tests"
+path = "unit/rhetsim-control/provider/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-providers-tests"
+path = "unit/rhetsim-control/providers/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-replay-tests"
+path = "unit/rhetsim-control/replay/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-request-tests"
+path = "unit/rhetsim-control/request/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-run_dir-tests"
+path = "unit/rhetsim-control/run_dir/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-scenario-tests"
+path = "unit/rhetsim-control/scenario/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dtb-tests"
+path = "unit/rhetsim-dtb/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dtb-riscv-tests"
+path = "unit/rhetsim-dtb/riscv/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-hotplug-tests"
+path = "unit/rhetsim-hotplug/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ip-tests"
+path = "unit/rhetsim-ip/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-manifest-plans-dtb-tests"
+path = "unit/rhetsim-manifest/plans/dtb/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-manifest-pipeline-validator-tests"
+path = "unit/rhetsim-manifest/pipeline/validator/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boot-tests"
+path = "unit/rhetsim-realizer/boot/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boot_prepare-tests"
+path = "unit/rhetsim-realizer/boot_prepare/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boundary_channel-tests"
+path = "unit/rhetsim-realizer/boundary_channel/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boundary_ext-tests"
+path = "unit/rhetsim-realizer/boundary_ext/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-dma_port-tests"
+path = "unit/rhetsim-realizer/dma_port/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-fidelity-tests"
+path = "unit/rhetsim-realizer/fidelity/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-power_manager-tests"
+path = "unit/rhetsim-realizer/power_manager/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-power_runtime-tests"
+path = "unit/rhetsim-realizer/power_runtime/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-runtime-mttcg-tests"
+path = "unit/rhetsim-runtime/mttcg/tests.rs"

@@ -1,0 +1,325 @@
+use rhetsim_core::error::OmniResult;
+use rhetsim_core::iommu::TranslationState;
+use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
+use rhetsim_core::irq::IrqLine;
+use rhetsim_core::irq::IrqSink;
+use rhetsim_core::irq::MsiDesc;
+use rhetsim_core::qos::{QosArbitration, QosProfile, QosRequest};
+use rhetsim_core::security::MemSecurity;
+use rhetsim_kit::Boundary;
+use rhetsim_kit::BoundaryCapabilities;
+use rhetsim_kit::BoundaryId;
+use rhetsim_kit::BoundaryKind;
+use rhetsim_kit::BoundarySide;
+use rhetsim_kit::BoundarySideId;
+use rhetsim_kit::BoundaryState;
+use rhetsim_kit::{BoundaryProbe, DomainPath};
+use rhetsim_realizer::boundary_channel::{ChannelBoundary, DeclarativeBoundary};
+use rhetsim_realizer::boundary_ext::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+fn side(id: BoundarySideId, domain: &str, view: &str) -> BoundarySide {
+    BoundarySide {
+        id,
+        domain: DomainPath::new(domain),
+        view: rhetsim_core::unit::UnitId::new(view),
+        window_base: 0,
+        window_size: 0x1000,
+        irq: None,
+        irq_sink: None,
+    }
+}
+
+fn sides() -> [BoundarySide; 2] {
+    [
+        side(BoundarySideId::A, "root", "a0"),
+        side(BoundarySideId::B, "child", "b0"),
+    ]
+}
+
+struct Sink {
+    raises: AtomicU32,
+}
+
+impl IrqSink for Sink {
+    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+        self.raises.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn irq_count(&self) -> u32 {
+        1
+    }
+}
+
+#[test]
+fn new_kinds_advertise_their_capabilities() {
+    assert_eq!(BoundaryKind::FabricPort.name(), "fabric_port");
+    assert!(BoundaryKind::FabricPort
+        .capabilities()
+        .contains(BoundaryCapabilities::FABRIC_WINDOW));
+    assert!(BoundaryKind::TranslationDomain
+        .capabilities()
+        .contains(BoundaryCapabilities::TRANSLATION));
+    assert!(BoundaryKind::IrqDomain
+        .capabilities()
+        .contains(BoundaryCapabilities::IRQ_REMAP));
+    assert!(BoundaryKind::SecurityDomain
+        .capabilities()
+        .contains(BoundaryCapabilities::SECURITY));
+    let pcie = BoundaryKind::PcieFunction.capabilities();
+    assert!(pcie.contains(BoundaryCapabilities::FUNCTION_RESET));
+    assert!(pcie.contains(BoundaryCapabilities::DECLARATIVE_PATH));
+    assert!(!pcie.contains(BoundaryCapabilities::ADDRESS_WINDOW));
+    assert!(!pcie.contains(BoundaryCapabilities::DMA_PORT));
+}
+
+fn plain_boundary_has_no_timed_qos() -> bool {
+    let plain = FabricPortBoundary::new(BoundaryId::new("plain"), sides(), Vec::new());
+    plain.timed_qos().is_none()
+}
+
+#[test]
+fn fabric_port_qos_plans_latency_bandwidth_and_priority() {
+    let profile = QosProfile::new(8, 120, 2, QosArbitration::StrictPriority);
+    let boundary = FabricPortBoundary::new(
+        BoundaryId::new("noc0"),
+        sides(),
+        vec![FabricRoute {
+            side: BoundarySideId::A,
+            base: 0x1000,
+            size: 0x1000,
+            target_base: 0x8000,
+        }],
+    )
+    .with_qos(profile);
+    assert!(boundary.capabilities().contains(BoundaryCapabilities::QOS));
+    assert_eq!(boundary.qos_profile(), Some(profile));
+    assert!(boundary.qos_model().is_some());
+    // The runtime timed adapter is exposed through the Boundary trait so
+    // entry timing can drain deterministic completions.
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let adapter = boundary.timed_qos().expect("timed adapter").clone();
+    adapter.submit(64, 0).expect("submit");
+    adapter.advance_ns(128).expect("advance");
+    assert_eq!(adapter.take_events(), 1);
+    assert_eq!(adapter.drain_completions()[0].ready_ns, 128);
+    // Trait default: non-fabric boundaries expose no adapter.
+    assert!(plain_boundary_has_no_timed_qos());
+    let completions = boundary
+        .qos_plan(&[
+            QosRequest::new(1, 64, 0),
+            QosRequest::new(2, 64, 1),
+            QosRequest::new(3, 64, 2).priority(5),
+        ])
+        .expect("qos plan");
+    let ids: Vec<u64> = completions.iter().map(|completion| completion.id).collect();
+    assert_eq!(ids, vec![1, 3, 2]);
+    assert_eq!(completions[0].ready_ns, 128);
+    assert_eq!(completions[1].start_ns, 128);
+    assert_eq!(completions[1].ready_ns, 256);
+    assert_eq!(completions[2].start_ns, 256);
+    assert_eq!(completions[2].ready_ns, 384);
+
+    let plain = FabricPortBoundary::new(BoundaryId::new("noc1"), sides(), Vec::new());
+    assert!(!plain.capabilities().contains(BoundaryCapabilities::QOS));
+    assert!(plain.qos_profile().is_none());
+    assert!(plain.qos_plan(&[]).is_err());
+}
+
+#[test]
+fn translation_state_maps_and_resets_per_stream() {
+    let state = TranslationState::new();
+    state.attach(0x100, DomainId(1)).expect("attach");
+    state
+        .map(0x100, 0x1000, 0x2000, 0x8000_0000, IommuPerms::rw())
+        .expect("map");
+    assert_eq!(
+        state
+            .translate(0x100, 0x1800, 4, IommuAccess::Read)
+            .expect("translate"),
+        0x8000_0800
+    );
+    state
+        .map(0x100, 0x3000, 0x4000, 0x9000_0000, IommuPerms::ro())
+        .expect("map ro");
+    assert!(state
+        .translate(0x100, 0x3000, 4, IommuAccess::Write)
+        .is_err());
+    state.reset_stream(0x100);
+    assert!(state
+        .translate(0x100, 0x1800, 4, IommuAccess::Read)
+        .is_err());
+}
+
+#[test]
+fn irq_domain_routes_and_resets_per_stream() {
+    let state = IrqDomainState::new(8192, 32);
+    let sink = Arc::new(Sink {
+        raises: AtomicU32::new(0),
+    });
+    let line = IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 40);
+    state
+        .program(
+            7,
+            3,
+            8195,
+            MsiDesc {
+                addr: 0,
+                data: 0,
+                vector: 3,
+            },
+            Some(line),
+        )
+        .expect("program");
+    assert_eq!(state.deliver(7, 3).expect("deliver"), 8195);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    state.reset_stream(7);
+    assert!(state.deliver(7, 3).is_err());
+}
+
+#[test]
+fn security_boundary_checks_side_worlds() {
+    let boundary = SecurityBoundary::new(
+        BoundaryId::new("sec0"),
+        sides(),
+        [MemSecurity::Secure, MemSecurity::NonSecure],
+    );
+    assert!(boundary
+        .check(BoundarySideId::A, MemSecurity::Secure)
+        .is_ok());
+    assert!(boundary
+        .check(BoundarySideId::A, MemSecurity::NonSecure)
+        .is_ok());
+    assert!(boundary
+        .check(BoundarySideId::B, MemSecurity::Secure)
+        .is_err());
+    assert!(boundary
+        .check(BoundarySideId::B, MemSecurity::NonSecure)
+        .is_ok());
+}
+
+#[test]
+fn pcie_function_reset_invalidates_only_the_function_stream() {
+    let translation = Arc::new(TranslationState::new());
+    translation.attach(0x100, DomainId(1)).expect("attach");
+    translation.attach(0x200, DomainId(2)).expect("attach");
+    translation
+        .map(0x100, 0x0, 0x1000, 0x8000_0000, IommuPerms::rw())
+        .expect("map 100");
+    translation
+        .map(0x200, 0x0, 0x1000, 0x9000_0000, IommuPerms::rw())
+        .expect("map 200");
+    let irq = Arc::new(IrqDomainState::new(0, 8));
+    for stream in [0x100, 0x200] {
+        irq.program(
+            stream,
+            0,
+            stream & 0x7,
+            MsiDesc {
+                addr: 0,
+                data: stream,
+                vector: 0,
+            },
+            None,
+        )
+        .expect("program IRQ route");
+    }
+    let routing = Arc::new(PcieFunctionRouting::new(
+        Some(Arc::clone(&translation)),
+        Some(Arc::clone(&irq)),
+        0x100,
+    ));
+    let mut boundary = PcieFunctionBoundary::new(BoundaryId::new("pf0"), sides(), routing.clone());
+    boundary.reset_function(BoundarySideId::A).expect("flr");
+    assert!(translation
+        .translate(0x100, 0, 4, IommuAccess::Read)
+        .is_err());
+    assert!(translation
+        .translate(0x200, 0, 4, IommuAccess::Read)
+        .is_ok());
+    assert!(irq.deliver(0x100, 0).is_err(), "function vector removed");
+    assert!(irq.deliver(0x200, 0).is_ok(), "peer stream survives");
+    assert_eq!(routing.epoch(), 1);
+}
+
+#[test]
+fn external_domain_boundary_loopback_and_lifecycle() {
+    let caps = BoundaryKind::ExternalDomain.capabilities() | BoundaryCapabilities::DMA_PORT;
+    let mut boundary = ExternalDomainBoundary::new(
+        BoundaryId::new("ext0"),
+        sides(),
+        caps,
+        Box::new(LoopbackTransport::new("test_double")),
+    );
+    assert_eq!(boundary.kind(), BoundaryKind::ExternalDomain);
+    assert_eq!(boundary.kind().name(), "external_domain");
+    assert_eq!(boundary.transport_name(), "test_double");
+    assert!(boundary
+        .capabilities()
+        .contains(BoundaryCapabilities::ADDRESS_WINDOW));
+    assert!(boundary
+        .capabilities()
+        .contains(BoundaryCapabilities::IRQ_ROUTE));
+    assert!(boundary
+        .capabilities()
+        .contains(BoundaryCapabilities::DECLARATIVE_PATH));
+    assert!(boundary
+        .capabilities()
+        .contains(BoundaryCapabilities::DMA_PORT));
+    boundary.arm().expect("arm");
+    boundary.quiesce().expect("quiesce");
+    boundary.arm().expect("re-arm");
+    assert_eq!(boundary.exchange(b"ping").expect("exchange"), b"ping");
+    assert_eq!(boundary.roundtrips(), 1);
+    assert_eq!(
+        boundary
+            .probe(BoundarySideId::A, &BoundaryProbe::ExternalRoundTrips)
+            .expect("probe"),
+        1
+    );
+    boundary.reset().expect("reset");
+    assert_eq!(boundary.state(), BoundaryState::Created);
+}
+
+#[test]
+fn cxl_and_chiplet_capabilities_follow_declarations() {
+    assert_eq!(BoundaryKind::Cxl.name(), "cxl");
+    assert_eq!(BoundaryKind::Chiplet.name(), "chiplet");
+    let cxl = BoundaryKind::Cxl.capabilities() | BoundaryCapabilities::COHERENCY;
+    assert!(cxl.contains(BoundaryCapabilities::ADDRESS_WINDOW));
+    assert!(cxl.contains(BoundaryCapabilities::COHERENCY));
+    let chiplet = BoundaryKind::Chiplet.capabilities()
+        | BoundaryCapabilities::COHERENCY
+        | BoundaryCapabilities::QOS;
+    assert!(chiplet.contains(BoundaryCapabilities::FABRIC_WINDOW));
+    assert!(chiplet.contains(BoundaryCapabilities::COHERENCY));
+    let mut decl =
+        DeclarativeBoundary::new(BoundaryKind::Chiplet, BoundaryId::new("d2d0"), sides())
+            .with_capabilities(chiplet);
+    assert_eq!(decl.kind(), BoundaryKind::Chiplet);
+    assert!(decl.capabilities().contains(BoundaryCapabilities::QOS));
+    decl.arm().expect("arm");
+    decl.quiesce().expect("quiesce");
+}
+
+#[test]
+fn channel_probe_reads_shared_data() {
+    let build = ChannelBoundary::build(BoundaryId::new("mhu0"), sides());
+    let mut boundary = build.boundary;
+    boundary.arm().expect("arm");
+    // The shared data register is written by the view; probing it here
+    // exercises the boundary-owned observation path.
+    assert_eq!(
+        boundary
+            .probe(BoundarySideId::A, &BoundaryProbe::DataRegister { index: 0 })
+            .expect("probe"),
+        0
+    );
+    assert!(boundary
+        .probe(BoundarySideId::A, &BoundaryProbe::DataRegister { index: 9 })
+        .is_err());
+}

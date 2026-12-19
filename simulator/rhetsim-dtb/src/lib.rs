@@ -5,7 +5,7 @@
 //! dispatching to a per-architecture builder module.
 
 mod aarch64;
-mod riscv;
+pub mod riscv;
 
 use rhetsim_cpu_profile::{lookup as lookup_cpu_profile, CpuArch};
 use rhetsim_fdt::Fdt;
@@ -148,71 +148,4 @@ pub fn read_dtb(path: &Path) -> Result<Fdt, DtbError> {
     let data = std::fs::read(path)
         .map_err(|error| DtbError::invalid(format!("read {}: {error}", path.display())))?;
     Ok(Fdt::parse(&data)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_manifest::load_from_file;
-    use std::path::{Path, PathBuf};
-
-    fn reference(path: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../platforms/reference")
-            .join(path)
-    }
-
-    fn riscv_manifest() -> Manifest {
-        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest")
-    }
-
-    #[test]
-    fn dispatches_riscv_manifest() {
-        let manifest = riscv_manifest();
-        let bytes = DtbBuilder::new(&manifest, &RiscvProfileSource)
-            .expect("dispatched builder")
-            .build()
-            .expect("build DTB");
-        let fdt = Fdt::parse(&bytes).expect("parse");
-        assert_eq!(
-            fdt.find("/cpus/cpu@0").expect("cpu0").string("riscv,isa"),
-            Some("rv64imac")
-        );
-    }
-
-    #[test]
-    fn rejects_unimplemented_architecture() {
-        let mut manifest = riscv_manifest();
-        for cpu in manifest
-            .units
-            .iter_mut()
-            .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
-        {
-            cpu.kind = "rhetsim-cpu-aarch64".to_string();
-        }
-        let error = DtbBuilder::new(&manifest, &RiscvProfileSource)
-            .err()
-            .expect("aarch64 DTB is reserved")
-            .to_string();
-        assert!(error.contains("aarch64"), "{error}");
-    }
-
-    #[test]
-    fn rejects_mixed_cpu_architectures() {
-        let mut manifest = riscv_manifest();
-        let mut arm = manifest
-            .units
-            .iter()
-            .find(|unit| unit.kind == "rhetsim-cpu-riscv")
-            .expect("riscv cpu")
-            .clone();
-        arm.id = "arm-core0".to_string();
-        arm.kind = "rhetsim-cpu-arm".to_string();
-        manifest.units.push(arm);
-        let error = DtbBuilder::new(&manifest, &RiscvProfileSource)
-            .err()
-            .expect("mixed architecture rejected")
-            .to_string();
-        assert!(error.contains("mixes CPU architectures"), "{error}");
-    }
 }

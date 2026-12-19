@@ -53,7 +53,7 @@ pub struct BuiltScope {
     pub exec_units: usize,
 }
 
-fn replayable_from_parts(
+pub fn replayable_from_parts(
     scope_modes: impl Iterator<Item = ExecutionScopeKind>,
     has_free_running: bool,
     has_kvm_backend: bool,
@@ -1218,37 +1218,5 @@ where
             }
         }
         drop(scheduler);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn replayable_requires_deterministic_scopes_and_no_host_paths() {
-        let det = [ExecutionScopeKind::Deterministic];
-        assert!(replayable_from_parts(det.into_iter(), false, false, false));
-        assert!(!replayable_from_parts(det.into_iter(), true, false, false));
-        assert!(!replayable_from_parts(det.into_iter(), false, true, false));
-        assert!(!replayable_from_parts(det.into_iter(), false, false, true));
-
-        let free = [
-            ExecutionScopeKind::Deterministic,
-            ExecutionScopeKind::FreeRunning,
-        ];
-        assert!(!replayable_from_parts(
-            free.into_iter(),
-            false,
-            false,
-            false
-        ));
-        let host = [ExecutionScopeKind::HostDriven];
-        assert!(!replayable_from_parts(
-            host.into_iter(),
-            false,
-            false,
-            false
-        ));
     }
 }

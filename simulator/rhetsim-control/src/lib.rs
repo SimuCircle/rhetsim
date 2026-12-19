@@ -3,10 +3,10 @@
 
 pub mod checker;
 pub mod command;
-mod cross_model;
+pub mod cross_model;
 pub mod evidence;
 pub mod execute;
-mod free_running;
+pub mod free_running;
 mod ip_commands;
 pub mod manifest_overrides;
 pub mod metrics;
