@@ -58,11 +58,34 @@ pub fn default_free_running_tuning() -> MttcgTuning {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotActivity {
+    Inactive,
+    Running,
+    Parked,
+}
+
+struct GroupSlot {
+    hook: Option<WakeHook>,
+    smp_claim: bool,
+    activity: SlotActivity,
+}
+
+impl GroupSlot {
+    fn new() -> Self {
+        Self {
+            hook: None,
+            smp_claim: false,
+            activity: SlotActivity::Inactive,
+        }
+    }
+}
+
 struct PlatformGroupInner {
     providers: Vec<Arc<dyn IrqProvider>>,
     timers: Vec<Arc<dyn TimerSource>>,
     fallback_clock: Arc<AtomicU64>,
-    hooks: Mutex<Vec<Option<WakeHook>>>,
+    slots: Mutex<Vec<GroupSlot>>,
 }
 
 /// Shared wake/resource group for one or more free-running scopes that use
@@ -87,17 +110,16 @@ impl FreeRunningPlatformGroup {
             providers,
             timers,
             fallback_clock: Arc::new(AtomicU64::new(0)),
-            hooks: Mutex::new(Vec::new()),
+            slots: Mutex::new(Vec::new()),
         });
         let hooks = {
             let inner = Arc::clone(&inner);
             Arc::new(move || {
                 let active: Vec<WakeHook> = inner
-                    .hooks
+                    .slots
                     .lock_or_recover()
                     .iter()
-                    .flatten()
-                    .cloned()
+                    .filter_map(|slot| slot.hook.clone())
                     .collect();
                 for hook in active {
                     hook();
@@ -106,6 +128,9 @@ impl FreeRunningPlatformGroup {
         };
         for provider in &inner.providers {
             provider.set_wake_hook(Some(Arc::clone(&hooks)));
+        }
+        for timer in &inner.timers {
+            timer.set_wake_hook(Some(Arc::clone(&hooks)));
         }
         if let Some(console) = wake_console {
             console.set_wake_hook(Some(hooks));
@@ -123,9 +148,9 @@ impl FreeRunningPlatformGroup {
         allow_idle_advance: bool,
     ) -> Arc<dyn MttcgPlatform> {
         let slot = {
-            let mut hooks = self.inner.hooks.lock_or_recover();
-            hooks.push(None);
-            hooks.len() - 1
+            let mut slots = self.inner.slots.lock_or_recover();
+            slots.push(GroupSlot::new());
+            slots.len() - 1
         };
         Arc::new(DomainMttcgPlatform {
             num_harts,
@@ -224,15 +249,22 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut hooks = self.group.hooks.lock_or_recover();
-        if let Some(slot) = hooks.get_mut(self.slot) {
-            *slot = hook;
+        let mut slots = self.group.slots.lock_or_recover();
+        if let Some(slot) = slots.get_mut(self.slot) {
+            slot.hook = hook;
         }
     }
 
     fn set_smp_claim(&self, enabled: bool) {
+        let any_claim = {
+            let mut slots = self.group.slots.lock_or_recover();
+            if let Some(slot) = slots.get_mut(self.slot) {
+                slot.smp_claim = enabled;
+            }
+            slots.iter().any(|slot| slot.smp_claim)
+        };
         for provider in &self.group.providers {
-            provider.set_smp_claim(enabled);
+            provider.set_smp_claim(any_claim);
         }
     }
 
@@ -252,7 +284,45 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 
     fn idle_advance_allowed(&self) -> bool {
-        self.allow_idle_advance
+        if !self.allow_idle_advance {
+            return false;
+        }
+        let slots = self.group.slots.lock_or_recover();
+        if slots
+            .iter()
+            .any(|slot| slot.activity == SlotActivity::Running)
+        {
+            return false;
+        }
+        let leader = slots
+            .iter()
+            .position(|slot| slot.activity == SlotActivity::Parked);
+        leader == Some(self.slot)
+    }
+
+    fn enter_scope_slice(&self) {
+        self.set_activity(SlotActivity::Running);
+    }
+
+    fn set_all_harts_parked(&self, all_parked: bool) {
+        self.set_activity(if all_parked {
+            SlotActivity::Parked
+        } else {
+            SlotActivity::Running
+        });
+    }
+
+    fn leave_scope_slice(&self) {
+        self.set_activity(SlotActivity::Inactive);
+    }
+}
+
+impl DomainMttcgPlatform {
+    fn set_activity(&self, activity: SlotActivity) {
+        let mut slots = self.group.slots.lock_or_recover();
+        if let Some(slot) = slots.get_mut(self.slot) {
+            slot.activity = activity;
+        }
     }
 }
 
@@ -526,6 +596,51 @@ pub(crate) type DomainScopeSpecs = Vec<(ScopeId, FreeRunningScope)>;
 /// Power lifecycle hooks keyed by scheduler scope.
 pub(crate) type DomainScopeLifecycles = BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>>;
 
+fn push_unique<T: ?Sized>(list: &mut Vec<Arc<T>>, item: Arc<T>) {
+    if !list.iter().any(|existing| Arc::ptr_eq(existing, &item)) {
+        list.push(item);
+    }
+}
+
+struct GroupMaterials {
+    providers: Vec<Arc<dyn IrqProvider>>,
+    timers: Vec<Arc<dyn TimerSource>>,
+    console: Option<Arc<dyn ConsoleIo>>,
+}
+
+fn collect_group_materials(
+    platform: &Platform,
+    domain_index: usize,
+    expanded: &rhetsim_manifest::ExpandedManifest,
+    catalog: &ComponentCatalog,
+) -> GroupMaterials {
+    let domain = &platform.domains[domain_index];
+    let mut providers = domain.shared_providers.clone();
+    let mut timers = domain.shared_timers.clone();
+    for id in domain.units.all_ids() {
+        let Some(unit) = domain.units.get(&id) else {
+            continue;
+        };
+        let guard = unit.lock_or_recover();
+        if guard.caps().contains(UnitCaps::EXECUTABLE) {
+            continue;
+        }
+        if let Some(provider) = guard.as_irq_provider() {
+            push_unique(&mut providers, provider);
+        }
+        if let Some(timer) = guard.as_timer_source() {
+            push_unique(&mut timers, timer);
+        }
+    }
+    let preferred = declared_unit_ids(expanded, &domain.path);
+    let console = discover_console(domain, &preferred, Some(catalog));
+    GroupMaterials {
+        providers,
+        timers,
+        console,
+    }
+}
+
 /// Assemble free-running scopes for every `FreeRunning` domain scope that owns
 /// executable units.
 pub(crate) fn build_domain_scopes(
@@ -538,6 +653,7 @@ pub(crate) fn build_domain_scopes(
     let plans = expanded.domain_plan().map_err(|error| error.to_string())?;
     let mut specs = Vec::new();
     let mut lifecycles: BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>> = BTreeMap::new();
+    let mut groups: BTreeMap<DomainPath, FreeRunningPlatformGroup> = BTreeMap::new();
     let mut qos_by_domain: BTreeMap<DomainPath, Vec<Arc<TimedQosAdapter>>> = BTreeMap::new();
     for boundary in platform.boundaries() {
         let Some(adapter) = boundary.timed_qos() else {
@@ -615,9 +731,40 @@ pub(crate) fn build_domain_scopes(
         };
 
         let preferred_console = declared_unit_ids(&expanded, &plan.path);
+        let owner_path = platform.domains[domain_index]
+            .shared_devices
+            .as_ref()
+            .map(|binding| binding.provider.clone())
+            .unwrap_or_else(|| plan.path.clone());
+        let group = if let Some(group) = groups.get(&owner_path) {
+            group.clone()
+        } else {
+            let owner_index = if owner_path == plan.path {
+                domain_index
+            } else {
+                platform
+                    .domains
+                    .iter()
+                    .position(|domain| domain.path == owner_path)
+                    .ok_or_else(|| {
+                        format!(
+                            "shared-device provider '{}' for domain '{}' is not realized",
+                            owner_path.as_str(),
+                            plan.path.as_str()
+                        )
+                    })?
+            };
+            let materials =
+                collect_group_materials(platform, owner_index, &expanded, catalog.as_ref());
+            let group = FreeRunningPlatformGroup::new(
+                materials.providers,
+                materials.timers,
+                materials.console,
+            );
+            groups.insert(owner_path, group.clone());
+            group
+        };
         let domain: &mut DomainRuntime = &mut platform.domains[domain_index];
-        let mut providers = domain.shared_providers.clone();
-        let mut timers: Vec<Arc<dyn TimerSource>> = Vec::new();
         let mut reset_units: Vec<UnitArc> = Vec::new();
         let all_ids = domain.units.all_ids();
         for id in all_ids {
@@ -629,19 +776,13 @@ pub(crate) fn build_domain_scopes(
                 continue;
             }
             reset_units.push(Arc::clone(&unit));
-            if let Some(provider) = guard.as_irq_provider() {
-                providers.push(provider);
-            }
-            if let Some(timer) = guard.as_timer_source() {
-                timers.push(timer);
-            }
         }
         let console = discover_console(domain, &preferred_console, Some(catalog.as_ref()));
         let writer = discover_console_writer(domain);
         let host_memories: Vec<Arc<dyn rhetsim_core::host::HostMemory>> =
             domain.host_memory.values().cloned().collect();
         let num_harts = executable_ids.len();
-        let platform_impl = free_running_platform(num_harts, providers, timers, console);
+        let platform_impl = group.platform(num_harts, console, true);
         let ns_per_tick = 1_000_000_000 / FREE_RUNNING_TIMEBASE_HZ;
         let qos_clock = crate::qos_poll::FabricQosClock::new(
             qos_by_domain.remove(&plan.path).unwrap_or_default(),

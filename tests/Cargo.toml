@@ -450,6 +450,10 @@ name = "runtime-scoped_scheduling"
 path = "runtime/scoped_scheduling.rs"
 
 [[test]]
+name = "runtime-shared_free_running"
+path = "runtime/shared_free_running.rs"
+
+[[test]]
 name = "runtime-timer_interrupt"
 path = "runtime/timer_interrupt.rs"
 

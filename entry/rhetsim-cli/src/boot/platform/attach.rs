@@ -581,15 +581,22 @@ pub(super) fn attach_boot(
     };
     let ns_per_tick = 1_000_000_000 / TIMEBASE_HZ;
     let device_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let timing_poller = Arc::new(rhetsim_control::SerializedTimingPoller::new(Arc::clone(
+        &timing,
+    )));
     let device_poll_fn: Arc<dyn Fn() + Send + Sync> = {
-        let timing = Arc::clone(&timing);
+        let poller = Arc::clone(&timing_poller);
         let timer = Arc::clone(&root_timer);
         let slot = Arc::clone(&device_error);
         let stop = Arc::clone(&root_stop);
         let fabric_qos = fabric_qos.clone();
         let qos_timeline = timeline.clone();
         Arc::new(move || {
-            if let Err(error) = timing.advance_ticks(timer.time_ticks(), ns_per_tick) {
+            // Shared scopes call this hook from parallel slice threads.
+            // Serialize the timer read and coordinator advance so an older
+            // snapshot cannot arrive after a newer one and move time
+            // backwards.
+            if let Err(error) = poller.advance_ticks(timer.as_ref(), ns_per_tick) {
                 {
                     let mut error_slot = slot.lock_or_recover();
                     if error_slot.is_none() {

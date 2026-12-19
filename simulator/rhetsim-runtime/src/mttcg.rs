@@ -12,10 +12,10 @@ use rhetsim_core::wake::WakeHook;
 use std::any::Any;
 use std::io::Write as IoWrite;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 /// Instructions a hart executes between scheduling bookkeeping updates.
 pub const DEFAULT_SLICE: u64 = 1024;
@@ -156,8 +156,9 @@ impl HartStatus {
 struct HubState {
     parked: Vec<bool>,
     deadlines: Vec<u64>,
-    force_resume: Vec<bool>,
+    active: Vec<bool>,
     min_deadline: u64,
+    wake_generation: u64,
 }
 
 impl HubState {
@@ -189,7 +190,6 @@ enum ParkResult {
     Woke,
     Stop,
     Failed,
-    ForceResume,
 }
 
 /// Park/unpark rendezvous between the hart workers and the idle manager.
@@ -200,7 +200,6 @@ enum ParkResult {
 struct WakeHub {
     clock: Arc<AtomicU64>,
     clock_mode: MttcgClock,
-    active_harts: AtomicU32,
     stop: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
     state: Mutex<HubState>,
@@ -210,40 +209,53 @@ struct WakeHub {
 impl WakeHub {
     fn new(
         num_harts: usize,
+        initial_active: Vec<bool>,
         clock: Arc<AtomicU64>,
         clock_mode: MttcgClock,
         stop: Arc<AtomicBool>,
         failed: Arc<AtomicBool>,
     ) -> Self {
+        let mut active = initial_active;
+        active.resize(num_harts, false);
         Self {
             clock,
             clock_mode,
-            active_harts: AtomicU32::new(num_harts.max(1) as u32),
             stop,
             failed,
             state: Mutex::new(HubState {
                 parked: vec![false; num_harts],
                 deadlines: vec![u64::MAX; num_harts],
-                force_resume: vec![false; num_harts],
+                active,
                 min_deadline: u64::MAX,
+                wake_generation: 0,
             }),
             cv: Condvar::new(),
         }
     }
 
-    fn set_active_harts(&self, active: usize) {
-        self.active_harts
-            .store(active.max(1) as u32, Ordering::Relaxed);
+    fn set_hart_active(&self, hart: usize, active: bool) {
+        let mut state = self.state.lock_or_recover();
+        if let Some(slot) = state.active.get_mut(hart) {
+            *slot = active;
+        }
     }
 
     fn active_harts(&self) -> u64 {
-        u64::from(self.active_harts.load(Ordering::Relaxed).max(1))
+        let state = self.state.lock_or_recover();
+        let active = state.active.iter().filter(|active| **active).count();
+        active.max(1) as u64
+    }
+
+    fn generation(&self) -> u64 {
+        self.state.lock_or_recover().wake_generation
     }
 
     fn notify(&self) {
         // Hold the mutex while notifying; waiters use the same mutex for their
-        // predicate check, which rules out a lost wakeup.
-        let _state = self.state.lock_or_recover();
+        // predicate check, which rules out a lost wakeup. The generation bump
+        // also covers wakes delivered between a hart's interrupt poll and park.
+        let mut state = self.state.lock_or_recover();
+        state.wake_generation = state.wake_generation.wrapping_add(1);
         self.cv.notify_all();
     }
 
@@ -271,7 +283,7 @@ impl WakeHub {
         true
     }
 
-    fn park(&self, hart: usize, deadline: u64) -> ParkResult {
+    fn park(&self, hart: usize, deadline: u64, observed_generation: u64) -> ParkResult {
         let mut state = self.state.lock_or_recover();
         state.parked[hart] = true;
         state.deadlines[hart] = deadline;
@@ -280,9 +292,11 @@ impl WakeHub {
             ParkResult::Stop
         } else if self.failed.load(Ordering::Acquire) {
             ParkResult::Failed
-        } else if state.force_resume[hart] {
-            state.force_resume[hart] = false;
-            ParkResult::ForceResume
+        } else if state.wake_generation != observed_generation {
+            // A device wake hint arrived after the caller snapshotted the
+            // generation (and possibly after its interrupt poll). Return so
+            // the caller re-polls without sleeping.
+            ParkResult::Woke
         } else if deadline != u64::MAX && self.clock.load(Ordering::Acquire) >= deadline {
             ParkResult::Woke
         } else {
@@ -298,16 +312,6 @@ impl WakeHub {
         state.deadlines[hart] = u64::MAX;
         state.recompute_min();
         result
-    }
-
-    fn force_resume_all(&self) {
-        let mut state = self.state.lock_or_recover();
-        for hart in 0..state.parked.len() {
-            if state.parked[hart] {
-                state.force_resume[hart] = true;
-            }
-        }
-        self.cv.notify_all();
     }
 }
 
@@ -361,30 +365,40 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
             break;
         }
         if cpu.is_waiting_for_interrupt() {
-            let deadline = cpu.wake_deadline(idle_horizon);
-            if deadline == u64::MAX {
-                // No enabled wake source: WFI is architecturally a NOP, so
-                // resume and keep executing (a device IRQ may arrive later).
-                cpu.resume_from_wfi();
-            } else {
-                status.publish(&*cpu, true);
-                match hub.park(hart, deadline) {
-                    ParkResult::Stop | ParkResult::Failed => break,
-                    ParkResult::ForceResume => cpu.resume_from_wfi(),
-                    ParkResult::Woke => {
-                        cpu.sync_interrupts();
-                        let _ = cpu.wake_from_wfi();
+            // Snapshot the wake generation before polling interrupt lines:
+            // a wake hint delivered between this poll and park is detected by
+            // the generation mismatch instead of sleeping for the safety poll.
+            let generation = hub.generation();
+            cpu.sync_interrupts();
+            if !cpu.wake_from_wfi() {
+                let deadline = cpu.wake_deadline(idle_horizon);
+                if deadline == u64::MAX && !cpu.has_external_wake_source() {
+                    // No enabled wake source: WFI is architecturally a NOP.
+                    cpu.resume_from_wfi();
+                } else {
+                    status.publish(&*cpu, true);
+                    hub.set_hart_active(hart, false);
+                    match hub.park(hart, deadline, generation) {
+                        ParkResult::Stop | ParkResult::Failed => break,
+                        ParkResult::Woke => {
+                            cpu.sync_interrupts();
+                            let woken = cpu.wake_from_wfi();
+                            if woken || !cpu.is_waiting_for_interrupt() {
+                                hub.set_hart_active(hart, true);
+                            }
+                        }
                     }
-                }
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                if cpu.is_waiting_for_interrupt() {
-                    continue;
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if cpu.is_waiting_for_interrupt() {
+                        continue;
+                    }
                 }
             }
         }
 
+        hub.set_hart_active(hart, true);
         status.publish(&*cpu, false);
         match cpu.exec(slice) {
             Ok(steps) => {
@@ -404,11 +418,16 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
                 break;
             }
         }
-        status.publish(&*cpu, cpu.is_waiting_for_interrupt());
+        let waiting = cpu.is_waiting_for_interrupt();
+        if waiting {
+            hub.set_hart_active(hart, false);
+        }
+        status.publish(&*cpu, waiting);
         if platform.mtime() >= hub.min_deadline() {
             hub.notify();
         }
     }
+    hub.set_hart_active(hart, false);
     status.publish(&*cpu, cpu.is_waiting_for_interrupt());
     cpu
 }
@@ -451,8 +470,13 @@ pub fn run_mttcg_boot(
     // engine call must not latch the external stop flag, or a resumed slice
     // would terminate immediately.
     let call_stop = Arc::new(AtomicBool::new(false));
+    let initial_active: Vec<bool> = cpus
+        .iter()
+        .map(|cpu| !cpu.is_halted() && !cpu.is_waiting_for_interrupt())
+        .collect();
     let hub = Arc::new(WakeHub::new(
         num_harts,
+        initial_active,
         clock.clone(),
         clock_mode,
         call_stop.clone(),
@@ -483,6 +507,14 @@ pub fn run_mttcg_boot(
         Arc::new(move || hub.notify())
     };
     platform.set_wake_hook(Some(hook));
+    platform.enter_scope_slice();
+    struct SliceScopeGuard<'a>(&'a dyn MttcgPlatform);
+    impl Drop for SliceScopeGuard<'_> {
+        fn drop(&mut self) {
+            self.0.leave_scope_slice();
+        }
+    }
+    let _scope_guard = SliceScopeGuard(platform.as_ref());
 
     debug!(
         target: "boot",
@@ -545,7 +577,6 @@ pub fn run_mttcg_boot(
     let mut idle_ticks = 0u64;
     let mut slice_idle_ticks = 0u64;
     let mut slice_pause = false;
-    let mut no_source_rounds = 0u64;
     let mut next_progress = 10_000_000u64;
     let mut last_kick = Instant::now();
     // Return from idle after one interactive slice of virtual time even in
@@ -568,11 +599,6 @@ pub fn run_mttcg_boot(
             if let Some(poll) = device_poll {
                 poll();
             }
-            let active = statuses
-                .iter()
-                .filter(|status| status.state.load(Ordering::Acquire) == HART_RUNNING)
-                .count();
-            hub.set_active_harts(active);
             let steps: u64 = statuses
                 .iter()
                 .map(|status| status.steps.load(Ordering::Relaxed))
@@ -623,6 +649,7 @@ pub fn run_mttcg_boot(
             }
 
             let (all_parked, hub_deadline) = hub.snapshot(&statuses);
+            platform.set_all_harts_parked(all_parked);
             let device_deadline = device_next_event
                 .and_then(|next| next())
                 .unwrap_or(u64::MAX);
@@ -655,23 +682,15 @@ pub fn run_mttcg_boot(
                             slice_pause = true;
                             break;
                         }
-                    } else if !idle_advance_allowed {
+                    } else {
+                        // Every live hart is parked with only an asynchronous
+                        // external wake source (no timeout arm). Return the
+                        // slice instead of resuming WFI as a NOP busy loop;
+                        // scheduler hooks / device wake hints service it.
                         slice_pause = true;
                         break;
-                    } else {
-                        hub.force_resume_all();
-                        no_source_rounds += 1;
-                        if no_source_rounds > tuning.idle_batch_rounds {
-                            warn!(
-                                target: "boot",
-                                "all harts parked with no reachable timer; stopping"
-                            );
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_micros(200));
                     }
                 } else {
-                    no_source_rounds = 0;
                     let now = clock.load(Ordering::Acquire);
                     if device_deadline <= now {
                         // A device or platform hook deadline is due; return to
@@ -719,7 +738,6 @@ pub fn run_mttcg_boot(
                     }
                 }
             } else {
-                no_source_rounds = 0;
                 // Running harts drive the clock. Wake parked harts
                 // periodically so external PLIC/UART interrupts are polled
                 // even if a device hook was missed.

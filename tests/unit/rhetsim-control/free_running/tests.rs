@@ -524,3 +524,169 @@ fn shared_group_clock_does_not_double_divide_and_keeps_frac_remainder() {
     first.tick_div(1, 2);
     assert_eq!(clock.load(Ordering::Acquire), 7);
 }
+
+struct MockIrqProvider {
+    lines: Vec<rhetsim_core::irq::IrqLineDesc>,
+    wake_hook: Mutex<Option<rhetsim_core::wake::WakeHook>>,
+    wake_installs: AtomicUsize,
+    smp_claim: AtomicBool,
+    smp_claim_events: AtomicUsize,
+}
+
+impl MockIrqProvider {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            wake_hook: Mutex::new(None),
+            wake_installs: AtomicUsize::new(0),
+            smp_claim: AtomicBool::new(false),
+            smp_claim_events: AtomicUsize::new(0),
+        }
+    }
+
+    fn fire_wake(&self) {
+        let hook = self.wake_hook.lock().expect("wake hook").clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+impl rhetsim_core::irq::IrqProvider for MockIrqProvider {
+    fn irq_lines(&self) -> &[rhetsim_core::irq::IrqLineDesc] {
+        &self.lines
+    }
+
+    fn line(
+        &self,
+        _hart: u32,
+        _id: &rhetsim_core::irq::IrqLineId,
+    ) -> Option<Arc<dyn rhetsim_core::irq::IrqLineSource>> {
+        None
+    }
+
+    fn set_smp_claim(&self, enabled: bool) {
+        self.smp_claim.store(enabled, Ordering::Release);
+        self.smp_claim_events.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn set_wake_hook(&self, hook: Option<rhetsim_core::wake::WakeHook>) {
+        self.wake_installs.fetch_add(1, Ordering::AcqRel);
+        *self.wake_hook.lock().expect("wake hook") = hook;
+    }
+}
+
+#[test]
+fn shared_group_fans_out_wake_hooks_and_reference_counts_smp_claim() {
+    let provider = Arc::new(MockIrqProvider::new());
+    let group = FreeRunningPlatformGroup::new(
+        vec![Arc::clone(&provider) as Arc<dyn rhetsim_core::irq::IrqProvider>],
+        Vec::new(),
+        None,
+    );
+    let first = group.platform(1, None, true);
+    let second = group.platform(1, None, true);
+
+    let first_wakes = Arc::new(AtomicUsize::new(0));
+    let second_wakes = Arc::new(AtomicUsize::new(0));
+    {
+        let first_wakes = Arc::clone(&first_wakes);
+        first.set_wake_hook(Some(Arc::new(move || {
+            first_wakes.fetch_add(1, Ordering::AcqRel);
+        })));
+    }
+    {
+        let second_wakes = Arc::clone(&second_wakes);
+        second.set_wake_hook(Some(Arc::new(move || {
+            second_wakes.fetch_add(1, Ordering::AcqRel);
+        })));
+    }
+    provider.fire_wake();
+    assert_eq!(first_wakes.load(Ordering::Acquire), 1);
+    assert_eq!(second_wakes.load(Ordering::Acquire), 1);
+
+    // Clearing one scope's slot must not clear the sibling's hook.
+    first.set_wake_hook(None);
+    provider.fire_wake();
+    assert_eq!(first_wakes.load(Ordering::Acquire), 1);
+    assert_eq!(second_wakes.load(Ordering::Acquire), 2);
+    let installs = provider.wake_installs.load(Ordering::Acquire);
+    assert!(
+        installs >= 1,
+        "group installs the fanout hook on the provider"
+    );
+
+    // SMP claim stays enabled until every scope releases it.
+    first.set_smp_claim(true);
+    assert!(provider.smp_claim.load(Ordering::Acquire));
+    second.set_smp_claim(true);
+    first.set_smp_claim(false);
+    assert!(provider.smp_claim.load(Ordering::Acquire));
+    second.set_smp_claim(false);
+    assert!(!provider.smp_claim.load(Ordering::Acquire));
+}
+
+#[test]
+fn shared_group_idle_advance_requires_all_slots_parked_and_elects_a_leader() {
+    let group = FreeRunningPlatformGroup::new(Vec::new(), Vec::new(), None);
+    let first = group.platform(1, None, true);
+    let second = group.platform(1, None, true);
+    let boot = group.platform(1, None, false);
+
+    assert!(!first.idle_advance_allowed());
+    first.enter_scope_slice();
+    second.enter_scope_slice();
+    boot.enter_scope_slice();
+    boot.set_all_harts_parked(true);
+    assert!(
+        !boot.idle_advance_allowed(),
+        "boot shared groups keep per-slice idle advance disabled"
+    );
+    boot.leave_scope_slice();
+
+    first.set_all_harts_parked(true);
+    second.set_all_harts_parked(false);
+    assert!(
+        !first.idle_advance_allowed(),
+        "a parked scope must not advance while a sibling still runs"
+    );
+    assert!(!second.idle_advance_allowed());
+
+    second.set_all_harts_parked(true);
+    assert!(first.idle_advance_allowed(), "lowest parked slot is leader");
+    assert!(!second.idle_advance_allowed());
+
+    first.leave_scope_slice();
+    assert!(
+        second.idle_advance_allowed(),
+        "next parked slot becomes leader once the first is inactive"
+    );
+}
+
+#[test]
+fn serialized_timing_poller_keeps_concurrent_shared_polls_monotonic() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let timer = Arc::new(MockSharedTimer {
+        clock: Arc::clone(&clock),
+    });
+    let coordinator =
+        Arc::new(rhetsim_core::bus::timing_coordinator::TimingCoordinator::new("shared-poll"));
+    let poller = Arc::new(rhetsim_control::SerializedTimingPoller::new(coordinator));
+    let mut threads = Vec::new();
+    for _ in 0..4 {
+        let poller = Arc::clone(&poller);
+        let timer = Arc::clone(&timer);
+        let clock = Arc::clone(&clock);
+        threads.push(std::thread::spawn(move || {
+            for _ in 0..250 {
+                clock.fetch_add(1, Ordering::AcqRel);
+                poller
+                    .advance_ticks(timer.as_ref(), 10)
+                    .expect("serialized poll must never move time backwards");
+            }
+        }));
+    }
+    for thread in threads {
+        thread.join().expect("poll thread");
+    }
+}

@@ -591,3 +591,267 @@ fn mttcg_timeline_events_stay_monotonic_across_slices() {
         "MTTCG slice telemetry must stay out of the canonical digest"
     );
 }
+
+struct ExternalWaitHart {
+    waiting: bool,
+    pending: bool,
+    executed: Arc<AtomicU64>,
+    syncs: Arc<AtomicU64>,
+}
+
+impl MttcgHart for ExternalWaitHart {
+    fn exec(&mut self, _slice: u64) -> Result<u64, String> {
+        self.executed.fetch_add(1, Ordering::AcqRel);
+        Ok(1)
+    }
+
+    fn is_halted(&self) -> bool {
+        false
+    }
+
+    fn is_waiting_for_interrupt(&self) -> bool {
+        self.waiting
+    }
+
+    fn sync_interrupts(&mut self) {
+        self.syncs.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn wake_from_wfi(&mut self) -> bool {
+        if self.waiting && self.pending {
+            self.waiting = false;
+            self.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn resume_from_wfi(&mut self) {
+        self.waiting = false;
+    }
+
+    fn insn_count(&self) -> u64 {
+        self.executed.load(Ordering::Acquire)
+    }
+
+    fn pc(&self) -> u64 {
+        0
+    }
+
+    fn wake_deadline(&self, _horizon: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn has_external_wake_source(&self) -> bool {
+        true
+    }
+
+    fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+#[test]
+fn external_only_wfi_parks_instead_of_busy_nop_execution() {
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let executed = Arc::new(AtomicU64::new(0));
+    let syncs = Arc::new(AtomicU64::new(0));
+    let hart = ExternalWaitHart {
+        waiting: true,
+        pending: false,
+        executed: Arc::clone(&executed),
+        syncs: Arc::clone(&syncs),
+    };
+    let (restored, result) = run_mttcg_boot(
+        vec![Box::new(hart) as Box<dyn MttcgHart>],
+        platform,
+        Arc::new(AtomicBool::new(false)),
+        5,
+        false,
+        &config(),
+        MttcgMode::Safe,
+        &tuning(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        Arc::new(AtomicU64::new(0)),
+    );
+    let stats = result.expect("external-only WFI run");
+    assert!(stats.paused, "external-only WFI returns a paused slice");
+    assert_eq!(stats.steps, 0);
+    assert_eq!(
+        executed.load(Ordering::Acquire),
+        0,
+        "WFI must not be resumed as a NOP busy loop"
+    );
+    assert!(
+        syncs.load(Ordering::Acquire) >= 1,
+        "lines polled before park"
+    );
+    assert!(restored[0].is_waiting_for_interrupt());
+}
+
+struct DivHart {
+    executed: u64,
+    limit: u64,
+    waiting: bool,
+    external: bool,
+    waiting_flag: bool,
+}
+
+impl DivHart {
+    fn running(limit: u64) -> Self {
+        Self {
+            executed: 0,
+            limit,
+            waiting: false,
+            external: false,
+            waiting_flag: false,
+        }
+    }
+
+    fn external_wait() -> Self {
+        Self {
+            executed: 0,
+            limit: u64::MAX,
+            waiting: true,
+            external: true,
+            waiting_flag: true,
+        }
+    }
+}
+
+impl MttcgHart for DivHart {
+    fn exec(&mut self, slice: u64) -> Result<u64, String> {
+        if self.executed >= self.limit {
+            return Ok(0);
+        }
+        let steps = slice.min(self.limit - self.executed);
+        self.executed += steps;
+        Ok(steps)
+    }
+
+    fn is_halted(&self) -> bool {
+        !self.waiting && self.executed >= self.limit
+    }
+
+    fn is_waiting_for_interrupt(&self) -> bool {
+        self.waiting
+    }
+
+    fn sync_interrupts(&mut self) {
+        self.waiting = self.waiting_flag;
+    }
+
+    fn wake_from_wfi(&mut self) -> bool {
+        false
+    }
+
+    fn resume_from_wfi(&mut self) {
+        self.waiting = false;
+    }
+
+    fn insn_count(&self) -> u64 {
+        self.executed
+    }
+
+    fn pc(&self) -> u64 {
+        0
+    }
+
+    fn wake_deadline(&self, _horizon: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn has_external_wake_source(&self) -> bool {
+        self.external
+    }
+
+    fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
+
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
+struct DivPlatform {
+    clock: Arc<AtomicU64>,
+    active_seen: Arc<std::sync::Mutex<Vec<u64>>>,
+}
+
+impl MttcgPlatform for DivPlatform {
+    fn num_harts(&self) -> usize {
+        2
+    }
+
+    fn shared_clock(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.clock)
+    }
+
+    fn mtime(&self) -> u64 {
+        self.clock.load(Ordering::Acquire)
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clock.fetch_add(steps, Ordering::AcqRel);
+    }
+
+    fn tick_div(&self, _steps: u64, active_harts: u64) {
+        self.active_seen
+            .lock()
+            .expect("active log")
+            .push(active_harts);
+    }
+
+    fn set_wake_hook(&self, _hook: Option<WakeHook>) {}
+
+    fn set_smp_claim(&self, _enabled: bool) {}
+
+    fn take_uart_output(&self) -> Vec<u8> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn div_clock_excludes_parked_harts_from_active_count() {
+    let active_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let platform = Arc::new(DivPlatform {
+        clock: Arc::new(AtomicU64::new(0)),
+        active_seen: Arc::clone(&active_seen),
+    });
+    let harts: Vec<Box<dyn MttcgHart>> = vec![
+        Box::new(DivHart::external_wait()),
+        Box::new(DivHart::running(3)),
+    ];
+    let (_, result) = run_mttcg_boot(
+        harts,
+        platform,
+        Arc::new(AtomicBool::new(false)),
+        3,
+        false,
+        &config(),
+        MttcgMode::Safe,
+        &tuning(),
+        &mut None,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
+        None,
+        Arc::new(AtomicU64::new(0)),
+    );
+    let stats = result.expect("div run");
+    assert_eq!(stats.steps, 3);
+    let seen = active_seen.lock().expect("active log");
+    assert!(!seen.is_empty(), "running hart must drive the clock");
+    assert!(
+        seen.iter().all(|active| *active == 1),
+        "parked sibling must not be counted as active: {seen:?}"
+    );
+}

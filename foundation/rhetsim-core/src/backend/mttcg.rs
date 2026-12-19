@@ -29,6 +29,13 @@ pub trait MttcgHart: Send + 'static {
     /// Earliest enabled timer deadline, or `u64::MAX` when no timer is armed
     /// within `horizon` ticks from now.
     fn wake_deadline(&self, horizon: u64) -> u64;
+    /// Whether an enabled asynchronous interrupt source (for example a PLIC
+    /// external interrupt) can wake this hart without a finite timer
+    /// deadline. When true, WFI must park until a device wake hint or the
+    /// runtime safety poll instead of being treated as a no-op.
+    fn has_external_wake_source(&self) -> bool {
+        false
+    }
     /// Wire this hart into the shared clock and the host fence epoch.
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>);
 
@@ -97,4 +104,14 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     fn idle_advance_allowed(&self) -> bool {
         true
     }
+
+    /// Mark a scope engine slice as active. Shared platform groups use this
+    /// activity state to coordinate idle clock advancement across scopes.
+    fn enter_scope_slice(&self) {}
+
+    /// Publish whether every live hart in this slice is parked in WFI.
+    fn set_all_harts_parked(&self, _all_parked: bool) {}
+
+    /// Mark the scope engine slice as inactive (returned to the scheduler).
+    fn leave_scope_slice(&self) {}
 }

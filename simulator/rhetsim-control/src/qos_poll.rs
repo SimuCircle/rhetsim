@@ -6,12 +6,14 @@
 //! observed `qos.completion` timeline events with their deterministic
 //! `ready_ns` breakdown and declarative traffic class.
 
-use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
+use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingAdvance, TimingCoordinator};
+use rhetsim_core::error::OmniResult;
+use rhetsim_core::irq::TimerSource;
 use rhetsim_core::qos::{QosCompletion, TimedQosAdapter};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, TimelineHandle};
 use rhetsim_core::unit::UnitId;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Record one QoS completion as an observed timeline event.
 pub fn record_qos_completion(
@@ -94,5 +96,34 @@ impl FabricQosClock {
     /// Earliest pending QoS completion deadline in nanoseconds.
     pub fn next_event_ns(&self) -> Option<u64> {
         self.coordinator.next_event_ns()
+    }
+}
+
+/// Serializes reading a shared timer and advancing one coordinator so
+/// parallel free-running scopes sharing a device set cannot observe an older
+/// timer snapshot after a newer one and move coordinator time backwards.
+pub struct SerializedTimingPoller {
+    coordinator: Arc<TimingCoordinator>,
+    lock: Mutex<()>,
+}
+
+impl SerializedTimingPoller {
+    /// Wrap `coordinator` with a poll serialization lock.
+    pub fn new(coordinator: Arc<TimingCoordinator>) -> Self {
+        Self {
+            coordinator,
+            lock: Mutex::new(()),
+        }
+    }
+
+    /// Read `timer` and advance the coordinator under the poll lock.
+    pub fn advance_ticks(
+        &self,
+        timer: &dyn TimerSource,
+        ns_per_tick: u64,
+    ) -> OmniResult<TimingAdvance> {
+        let _guard = self.lock.lock_or_recover();
+        let ticks = timer.time_ticks();
+        self.coordinator.advance_ticks(ticks, ns_per_tick)
     }
 }
