@@ -1,11 +1,16 @@
 //! Component contract tests: DebugBackend, Unit snapshots and MetricsSource.
 
+#[path = "../../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::{cpu_with_ram, cpu_with_ram_type};
 use rhetsim_cpu_riscv::csr;
 use rhetsim_cpu_riscv::{
     riscv_cpu_class, RiscvCpu, RiscvCpuType, DEBUG_REG_CSR_BASE, DEBUG_REG_F0, DEBUG_REG_PC,
     DEBUG_REG_VREG_BASE, DEBUG_REG_X0, RISCV_SNAPSHOT_VERSION,
 };
 use rhetsim_kit::backend::execution::{DebugBackend, ExecutionBackend, StepResult};
+use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::metrics::sample;
 use rhetsim_kit::unit::{Unit, UnitCaps};
@@ -13,7 +18,7 @@ use rhetsim_kit::unit::{Unit, UnitCaps};
 const BASE: u64 = 0x8000_0000;
 
 fn cpu_with(insns: &[u32], cpu_type: RiscvCpuType) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new_with_type("test", 4096, BASE, cpu_type);
+    let mut cpu = cpu_with_ram_type("test", 4096, BASE, cpu_type);
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
             .expect("load instruction");
@@ -125,7 +130,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(snapshot.unit_id.as_str(), "test");
     assert_eq!(snapshot.version, RISCV_SNAPSHOT_VERSION);
 
-    let mut restored = RiscvCpu::new_with_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
+    let mut restored = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
     restored.regs[5] = 0;
     restored.load_snapshot(&snapshot).expect("load snapshot");
 
@@ -160,8 +165,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(restored.csr.vtype, 3);
     assert_eq!(restored.csr.vcsr, 7);
 
-    let mut wrong_unit =
-        RiscvCpu::new_with_type("other", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
+    let mut wrong_unit = cpu_with_ram_type("other", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
     let error = wrong_unit
         .load_snapshot(&snapshot)
         .expect_err("unit id mismatch must fail");
@@ -182,7 +186,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert!(matches!(error, OmniError::SnapshotError(_)), "{error}");
 
     let mut other_profile =
-        RiscvCpu::new_with_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Advanced);
+        cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Advanced);
     let error = other_profile
         .load_snapshot(&snapshot)
         .expect_err("profile mismatch must fail");
@@ -237,6 +241,6 @@ fn class_and_unit_declare_debug_and_snapshot_caps() {
     let class = riscv_cpu_class().expect("class");
     let required = UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE;
     assert!(class.caps.contains(required), "class caps {:?}", class.caps);
-    let cpu = RiscvCpu::new("caps", 4096, BASE);
+    let cpu = cpu_with_ram("caps", 4096, BASE);
     assert!(cpu.caps().contains(required));
 }

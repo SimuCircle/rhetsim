@@ -7,6 +7,10 @@
 //!   4. S-mode trap handler: sets marker, advances sepc, SRET
 //!   5. S-mode: clear stvec, ECALL → delegated but stvec=0 → halt
 
+#[path = "../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
 
@@ -42,7 +46,7 @@ fn write_u64(cpu: &mut RiscvCpu, offset: u64, val: u64) {
 
 #[test]
 fn sv39_m_to_s_with_paging() {
-    let mut cpu = RiscvCpu::new("rv0", 0x1_0000, 0);
+    let mut cpu = cpu_with_ram("rv0", 0x1_0000, 0);
     // PMP default-denies S/U accesses without a matching entry; cover the
     // whole address space like firmware would.
     cpu.csr_mut().pmpaddr[0] = (1 << 54) - 1;

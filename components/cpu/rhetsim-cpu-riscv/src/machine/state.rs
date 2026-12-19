@@ -17,17 +17,6 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-pub(crate) enum MemBackend {
-    Flat {
-        memory: Vec<u8>,
-        uart_output: Vec<u8>,
-        uart_addr: u64,
-    },
-    Bus {
-        bus: Arc<MemBus>,
-    },
-}
-
 /// Opt-in MTTCG context. Present only when the hart runs under a free-running
 /// runtime with a shared clock.
 pub(crate) struct MttcgContext {
@@ -54,7 +43,7 @@ pub struct RiscvCpu {
     /// Shared virtual clock (the CLINT mtime) overriding the per-hart
     /// instruction counter, so every hart observes the same `time` value.
     pub(crate) time_source: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
-    pub(crate) backend: MemBackend,
+    pub(crate) bus: Arc<MemBus>,
     pub(crate) mttcg: Option<MttcgContext>,
     pub jit: Option<JitEngine>,
     pub(crate) dram_host_ptr: Option<(*mut u8, u64, u64)>,
@@ -92,43 +81,10 @@ impl DerefMut for RiscvCpu {
 // driven by exactly one hart thread at a time (Scheduler contract).
 unsafe impl Send for RiscvCpu {}
 // SAFETY: shared CPU state is either immutable after realize or internally
-// synchronized (backend locks); see the Send justification.
+// synchronized (bus locks); see the Send justification.
 unsafe impl Sync for RiscvCpu {}
 
 impl RiscvCpu {
-    pub fn new(id: &str, mem_size: usize, mem_base: u64) -> Self {
-        Self::new_with_type(id, mem_size, mem_base, RiscvCpuType::default())
-    }
-
-    pub fn new_with_type(id: &str, mem_size: usize, mem_base: u64, cpu_type: RiscvCpuType) -> Self {
-        Self {
-            id: UnitId::new(id),
-            arch: ArchState::new(cpu_type, mem_base),
-            mem_base,
-            boot_entry: None,
-            boot_dtb_addr: None,
-            initiator: 0,
-            time_source: None,
-            backend: MemBackend::Flat {
-                memory: vec![0u8; mem_size],
-                uart_output: Vec::new(),
-                uart_addr: 0,
-            },
-            mttcg: None,
-            jit: Some(JitEngine::new_for(cpu_type)),
-            dram_host_ptr: None,
-            jit_fault: None,
-            slow_loads: 0,
-            slow_stores: 0,
-            sfence_count: 0,
-            satp_writes: 0,
-            irq_lines: std::array::from_fn(|_| None),
-            stip_line_owned: false,
-            ssip_line_owned: false,
-            debug: DebugState::default(),
-        }
-    }
-
     pub fn with_bus(id: &str, bus: Arc<MemBus>, mem_base: u64) -> Self {
         Self::with_bus_type(id, bus, mem_base, RiscvCpuType::default())
     }
@@ -147,7 +103,7 @@ impl RiscvCpu {
             boot_dtb_addr: None,
             initiator: 0,
             time_source: None,
-            backend: MemBackend::Bus { bus },
+            bus,
             mttcg: None,
             jit: Some(JitEngine::new_for(cpu_type)),
             dram_host_ptr: None,
@@ -168,90 +124,71 @@ impl RiscvCpu {
     pub fn load_binary(&mut self, data: &[u8], offset: u64) -> OmniResult<()> {
         let id = self.id.as_str().to_string();
         self.validate_load_range(offset, data.len() as u64)?;
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
+            ))
+        })?;
         let world = access_world(self.priv_mode);
-        match &mut self.backend {
-            MemBackend::Flat { memory, .. } => {
-                let start = usize::try_from(offset).map_err(|_| {
+        for (i, &byte) in data.iter().enumerate() {
+            let current = addr.checked_add(i as u64).ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "RISC-V CPU '{id}': load address overflows at offset 0x{offset:x}"
+                ))
+            })?;
+            self.bus
+                .write(current, MemAccessSize::U8, byte as u64, 0, world)
+                .map_err(|error| {
                     OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load offset 0x{offset:x} does not fit host usize"
+                        "RISC-V CPU '{id}': load failed at 0x{current:x}: {error}"
                     ))
                 })?;
-                let end = start.checked_add(data.len()).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
-                    ))
-                })?;
-                if end > memory.len() {
-                    return Err(OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
-                        memory.len()
-                    )));
-                }
-                memory[start..end].copy_from_slice(data);
-                Ok(())
-            }
-            MemBackend::Bus { bus } => {
-                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
-                    ))
-                })?;
-                for (i, &byte) in data.iter().enumerate() {
-                    let current = addr.checked_add(i as u64).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
-                            "RISC-V CPU '{id}': load address overflows at offset 0x{offset:x}"
-                        ))
-                    })?;
-                    bus.write(current, MemAccessSize::U8, byte as u64, 0, world)
-                        .map_err(|error| {
-                            OmniError::InvalidConfig(format!(
-                                "RISC-V CPU '{id}': load failed at 0x{current:x}: {error}"
-                            ))
-                        })?;
-                }
-                Ok(())
-            }
         }
+        Ok(())
     }
 
     pub(crate) fn validate_load_range(&self, offset: u64, len: u64) -> OmniResult<()> {
         let id = self.id.as_str();
-        match &self.backend {
-            MemBackend::Flat { memory, .. } => {
-                let start = usize::try_from(offset).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load offset 0x{offset:x} does not fit host usize"
-                    ))
-                })?;
-                let len = usize::try_from(len).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load length 0x{len:x} does not fit host usize"
-                    ))
-                })?;
-                let end = start.checked_add(len).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
-                    ))
-                })?;
-                if end > memory.len() {
-                    return Err(OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
-                        memory.len()
-                    )));
-                }
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
+            ))
+        })?;
+        let end = addr.checked_add(len).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
+            ))
+        })?;
+        if len == 0 {
+            return Ok(());
+        }
+        let mappings = self.bus.dump_mappings(Some(0));
+        let mut cursor = addr;
+        while cursor < end {
+            let Some(mapping) = mappings
+                .iter()
+                .filter(|mapping| {
+                    mapping.attrs.writable
+                        && mapping.size > 0
+                        && cursor >= mapping.base
+                        && cursor < mapping.base.saturating_add(mapping.size)
+                })
+                .max_by_key(|mapping| mapping.base)
+            else {
+                return Err(OmniError::InvalidConfig(format!(
+                    "RISC-V CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
+                )));
+            };
+            let next = mapping.base.saturating_add(mapping.size).min(end);
+            if next <= cursor {
+                break;
             }
-            MemBackend::Bus { .. } => {
-                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
-                    ))
-                })?;
-                addr.checked_add(len).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
-                    ))
-                })?;
-            }
+            cursor = next;
+        }
+        if cursor < end {
+            return Err(OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
+            )));
         }
         Ok(())
     }
@@ -262,87 +199,38 @@ impl RiscvCpu {
         }
         let id = self.id.as_str().to_string();
         self.validate_load_range(offset, len)?;
+        let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} overflows address space"
+            ))
+        })?;
         let world = access_world(self.priv_mode);
-        match &mut self.backend {
-            MemBackend::Flat { memory, .. } => {
-                let start = usize::try_from(offset).map_err(|_| {
+        for i in 0..len {
+            let current = addr.checked_add(i).ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "RISC-V CPU '{id}': zero-fill address overflows at offset 0x{offset:x}"
+                ))
+            })?;
+            self.bus
+                .write(current, MemAccessSize::U8, 0, 0, world)
+                .map_err(|error| {
                     OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} does not fit host usize"
+                        "RISC-V CPU '{id}': zero-fill failed at 0x{current:x}: {error}"
                     ))
                 })?;
-                let len = usize::try_from(len).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': zero-fill length 0x{len:x} does not fit host usize"
-                    ))
-                })?;
-                let end = start.checked_add(len).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': zero-fill range overflows at 0x{offset:x}"
-                    ))
-                })?;
-                if end > memory.len() {
-                    return Err(OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': zero-fill [0x{start:x}..0x{end:x}) exceeds memory size 0x{:x}",
-                        memory.len()
-                    )));
-                }
-                memory[start..end].fill(0);
-                Ok(())
-            }
-            MemBackend::Bus { bus } => {
-                let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
-                        "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} overflows address space"
-                    ))
-                })?;
-                for i in 0..len {
-                    let current = addr.checked_add(i).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
-                            "RISC-V CPU '{id}': zero-fill address overflows at offset 0x{offset:x}"
-                        ))
-                    })?;
-                    bus.write(current, MemAccessSize::U8, 0, 0, world)
-                        .map_err(|error| {
-                            OmniError::InvalidConfig(format!(
-                                "RISC-V CPU '{id}': zero-fill failed at 0x{current:x}: {error}"
-                            ))
-                        })?;
-                }
-                Ok(())
-            }
         }
+        Ok(())
     }
+
     /// Apply the architecture boot handoff recorded by `prepare_boot`:
     /// a0 = hart id, a1 = DTB address (when declared), pc = entry.
-    pub fn apply_boot_handoff(&mut self, hart: u32) {
+    pub(crate) fn apply_boot_handoff(&mut self, hart: u32) {
         self.set_reg(10, u64::from(hart));
         if let Some(dtb) = self.boot_dtb_addr {
             self.set_reg(11, dtb);
         }
         if let Some(entry) = self.boot_entry {
             self.pc = entry;
-        }
-    }
-
-    /// Set the bus initiator id used for this hart's memory accesses.
-    pub fn set_initiator(&mut self, initiator: u32) {
-        self.initiator = initiator;
-    }
-
-    /// Enable or disable the JIT. Trace consumers that need instruction
-    /// granularity (`exec` / `cpu`) disable it so every instruction retires
-    /// through the interpreter.
-    pub fn set_jit_enabled(&mut self, enabled: bool) {
-        if enabled {
-            if self.jit.is_none() {
-                let mut jit = JitEngine::new_for(self.cpu_type);
-                if self.mttcg.is_some() {
-                    jit.set_mttcg(true);
-                }
-                self.jit = Some(jit);
-            }
-        } else {
-            self.jit = None;
         }
     }
 
@@ -380,37 +268,13 @@ impl RiscvCpu {
         self.jit.is_some()
     }
 
-    /// Set the JIT tiering threshold. `1` compiles on the first execution;
-    /// larger values interpret cold blocks until they are hot.
-    pub fn set_jit_hot_threshold(&mut self, threshold: u32) {
-        if let Some(jit) = self.jit.as_mut() {
-            jit.set_hot_threshold(threshold);
-        }
-    }
-
-    pub fn set_uart_addr(&mut self, addr: u64) {
-        if let MemBackend::Flat { uart_addr, .. } = &mut self.backend {
-            *uart_addr = addr;
-        }
-    }
-
-    pub fn uart_output(&self) -> &[u8] {
-        match &self.backend {
-            MemBackend::Flat { uart_output, .. } => uart_output,
-            MemBackend::Bus { .. } => &[],
-        }
-    }
-    pub fn set_dram_direct(&mut self, ptr: *mut u8, base: u64, size: u64) {
-        self.dram_host_ptr = Some((ptr, base, size));
-    }
     /// Split the hart into architectural state and the machine environment
     /// used by ISA execution.
     pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, MachineOps<'_>) {
         let RiscvCpu {
             arch,
-            mem_base,
             initiator,
-            backend,
+            bus,
             mttcg,
             jit,
             time_source,
@@ -423,9 +287,8 @@ impl RiscvCpu {
         (
             arch,
             MachineOps {
-                backend,
+                bus,
                 initiator: *initiator,
-                mem_base: *mem_base,
                 mttcg,
                 jit,
                 time_source,

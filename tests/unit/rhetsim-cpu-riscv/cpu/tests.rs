@@ -1,5 +1,9 @@
 // Instruction encodings are written with explicit zero fields for clarity.
 #![allow(clippy::identity_op)]
+#[path = "../../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::{cpu_with_ram, cpu_with_ram_type};
 use rhetsim_cpu_riscv::csr;
 
 use rhetsim_cpu_riscv::cpu::*;
@@ -7,6 +11,7 @@ use rhetsim_cpu_riscv::fp;
 use rhetsim_cpu_riscv::pmp;
 use rhetsim_cpu_riscv::profile::RiscvCpuType;
 use rhetsim_kit::backend::ExecutionBackend;
+use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::mem::MemAccessSize;
 use std::sync::Arc;
@@ -16,7 +21,7 @@ fn cpu_with(insns: &[u32]) -> RiscvCpu {
 }
 
 fn cpu_with_type(insns: &[u32], cpu_type: RiscvCpuType) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new_with_type("test", 4096, 0x8000_0000, cpu_type);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0x8000_0000, cpu_type);
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
             .expect("load binary");
@@ -135,7 +140,7 @@ fn test_lui() {
 
 #[test]
 fn test_store_load() {
-    let mut cpu = RiscvCpu::new("test", 8192, 0);
+    let mut cpu = cpu_with_ram("test", 8192, 0);
     let insns: Vec<u32> = vec![
         0x02A00093, // ADDI x1, x0, 42
         0x10000113, // ADDI x2, x0, 256
@@ -177,16 +182,39 @@ fn test_jal() {
 
 #[test]
 fn test_uart_output() {
+    use rhetsim_core::mem::{MemAttrs, MemTarget};
+    use rhetsim_io_uart::Uart;
+
     let uart_addr = 0x1000_0000u64;
-    let mut cpu = RiscvCpu::new("test", 4096, 0x8000_0000);
-    cpu.set_uart_addr(uart_addr);
+    let uart = Arc::new(Uart::new("uart0"));
+    let dram = Arc::new(rhetsim_mem_dram::Dram::with_base(
+        "dram0",
+        4096,
+        0x8000_0000,
+    ));
+    let mut bus = MemBus::new("sys-bus");
+    bus.map(
+        dram as Arc<dyn MemTarget>,
+        0x8000_0000,
+        MemAttrs::rw(),
+        None,
+    )
+    .unwrap();
+    bus.map(
+        uart.clone() as Arc<dyn MemTarget>,
+        uart_addr,
+        MemAttrs::rw(),
+        None,
+    )
+    .unwrap();
+    let mut cpu = RiscvCpu::with_bus("test", Arc::new(bus), 0x8000_0000);
     let insns: Vec<u32> = vec![0x10000137, 0x04800093, 0x00110023, 0x00000073];
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
             .expect("load binary");
     }
     cpu.exec(10).unwrap();
-    assert_eq!(cpu.uart_output(), b"H");
+    assert_eq!(uart.take_output(), b"H");
 }
 
 #[test]
@@ -194,7 +222,7 @@ fn test_save_load_state() {
     let mut cpu = cpu_with(&[0x02A00093, 0x00000073]);
     cpu.exec(10).unwrap();
     let state = cpu.save_state().unwrap();
-    let mut cpu2 = RiscvCpu::new("test2", 4096, 0x8000_0000);
+    let mut cpu2 = cpu_with_ram("test2", 4096, 0x8000_0000);
     cpu2.load_state(&state).unwrap();
     assert_eq!(cpu2.reg(1), 42);
     assert!(cpu2.is_halted());
@@ -299,7 +327,7 @@ fn test_rem() {
 
 #[test]
 fn test_lr_sc_w() {
-    let mut cpu = RiscvCpu::new("test", 8192, 0);
+    let mut cpu = cpu_with_ram("test", 8192, 0);
     let sw = (0 << 25) | (1 << 20) | (2 << 15) | (2 << 12) | (0 << 7) | 0x23;
     let lr_w = (0x02 << 27) | (0 << 20) | (2 << 15) | (2 << 12) | (3 << 7) | 0x2F;
     let sc_w = (0x03 << 27) | (4 << 20) | (2 << 15) | (2 << 12) | (5 << 7) | 0x2F;
@@ -320,7 +348,7 @@ fn test_lr_sc_w() {
 
 #[test]
 fn test_amoadd_w() {
-    let mut cpu = RiscvCpu::new("test", 8192, 0);
+    let mut cpu = cpu_with_ram("test", 8192, 0);
     let sw = (0 << 25) | (1 << 20) | (2 << 15) | (2 << 12) | (0 << 7) | 0x23;
     let amoadd_w = (0x00 << 27) | (4 << 20) | (2 << 15) | (2 << 12) | (3 << 7) | 0x2F;
     let lw_x5 = (0 << 20) | (2 << 15) | (2 << 12) | (5 << 7) | 0x03;
@@ -339,7 +367,7 @@ fn test_amoadd_w() {
 
 #[test]
 fn test_trap_delivery_and_mret() {
-    let mut cpu = RiscvCpu::new("test", 8192, 0);
+    let mut cpu = cpu_with_ram("test", 8192, 0);
     let csrrw_mtvec = (0x305 << 20) | (1 << 15) | (1 << 12) | (0 << 7) | 0x73;
     let csrrs_mie = (0x304 << 20) | (2 << 15) | (2 << 12) | (0 << 7) | 0x73;
     let csrrs_mstatus = (0x300 << 20) | (3 << 15) | (2 << 12) | (0 << 7) | 0x73;
@@ -380,7 +408,7 @@ fn test_m_to_s_mode_transition() {
     // M-mode code: set mepc, set MPP=S, MRET → enter S-mode
     // S-mode code: set x10 = 1, ECALL → back to M-mode
     // M-mode handler: set x11 = 1, halt
-    let mut cpu = RiscvCpu::new("test", 0x10000, 0);
+    let mut cpu = cpu_with_ram("test", 0x10000, 0);
     // PMP default-denies S/U accesses without a matching entry, so
     // cover the whole address space like firmware would.
     cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
@@ -490,7 +518,7 @@ fn th_pair(funct3: u32, hi5: u32, rd1: u32, rs: u32, rd2: u32, sh2: u32) -> u32 
 }
 
 fn run_thead(insns: &[u32], setup: impl FnOnce(&mut RiscvCpu)) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new("thead", 8192, 0);
+    let mut cpu = cpu_with_ram("thead", 8192, 0);
     setup(&mut cpu);
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
@@ -680,7 +708,7 @@ fn test_thead_cmo_is_nop() {
 
 #[test]
 fn test_pmp_denies_s_mode_load() {
-    let mut cpu = RiscvCpu::new("pmp", 0x10000, 0);
+    let mut cpu = cpu_with_ram("pmp", 0x10000, 0);
     // 4 KiB NAPOT RW region at 0x1000 for S/U.
     cpu.csr_mut().pmpaddr[0] = (0x1000 >> 2) | (4096 / 8 - 1);
     cpu.csr_mut().pmpcfg[0] = 0x1F;
@@ -751,7 +779,7 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     // 0x200: fence.i
     // 0x204: jal ra, 0x40
     // 0x208: ecall
-    let mut cpu = RiscvCpu::new("cold-fence-i", 65536, 0);
+    let mut cpu = cpu_with_ram("cold-fence-i", 65536, 0);
     cpu.set_jit_enabled(true);
     // Default hot_threshold (64) is left untouched.
     let load = |cpu: &mut RiscvCpu, addr: u64, insn: u32| {
@@ -812,7 +840,7 @@ fn run_jit_parity_program_setup(
     jit_enabled: bool,
     setup: impl FnOnce(&mut RiscvCpu),
 ) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new("parity", 8192, 0);
+    let mut cpu = cpu_with_ram("parity", 8192, 0);
     cpu.set_jit_enabled(jit_enabled);
     // Keep the parity tests exercising compilation.
     cpu.set_jit_hot_threshold(1);
@@ -1041,7 +1069,7 @@ fn thead_sync_is_a_noop() {
 
 #[test]
 fn compressed_instruction_traps_without_c_extension() {
-    let mut cpu = RiscvCpu::new_with_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Ima);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Ima);
     cpu.load_binary(&0x0001u16.to_le_bytes(), 0)
         .expect("load binary"); // C.NOP
     cpu.set_pc(0);
@@ -1054,7 +1082,7 @@ fn compressed_instruction_traps_without_c_extension() {
 
 #[test]
 fn compressed_fp_load_store_execute() {
-    let mut cpu = RiscvCpu::new_with_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
     cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
     cpu.set_fp64(8, -42.5);
 
@@ -1075,7 +1103,7 @@ fn compressed_fp_load_store_execute() {
 
 #[test]
 fn compressed_fp_load_store_sp_execute() {
-    let mut cpu = RiscvCpu::new_with_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
     cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
     cpu.set_reg(2, 0x200); // sp
     cpu.set_fp64(8, 3.25);
@@ -4350,7 +4378,7 @@ fn test_vector_shift_left_and_zimm5() {
 }
 
 fn sv39_perm_cpu() -> RiscvCpu {
-    let mut cpu = RiscvCpu::new("sv39-perm", 0x1_0000, 0);
+    let mut cpu = cpu_with_ram("sv39-perm", 0x1_0000, 0);
     // Allow S-mode accesses to the whole address space.
     cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
     cpu.csr_mut().pmpcfg[0] = 0x1F;
@@ -4454,7 +4482,7 @@ fn encode_elf64(entry: u64, segments: &[(u64, u64, &[u8])]) -> Vec<u8> {
 fn elf_loader_zeroes_bss_and_handles_bss_only_segments() {
     use rhetsim_kit::boot::BootProtocol;
 
-    let mut cpu = RiscvCpu::new("elf", 0x4000, 0x8000_0000);
+    let mut cpu = cpu_with_ram("elf", 0x4000, 0x8000_0000);
     cpu.load_binary(&[0xAA; 32], 0x1000).expect("prefill");
     cpu.load_binary(&[0xAA; 24], 0x1100).expect("prefill");
     let image = encode_elf64(
@@ -4479,7 +4507,7 @@ fn elf_loader_zeroes_bss_and_handles_bss_only_segments() {
 fn loader_reports_bounds_and_elf_validation_errors() {
     use rhetsim_kit::boot::BootProtocol;
 
-    let mut cpu = RiscvCpu::new("bounds", 16, 0);
+    let mut cpu = cpu_with_ram("bounds", 16, 0);
     assert!(cpu.load_binary(&[0xAA; 4], 14).is_err());
     assert_eq!(cpu.phys_read(14, 1), 0);
 
@@ -4488,7 +4516,7 @@ fn loader_reports_bounds_and_elf_validation_errors() {
     assert!(bus_cpu.load_binary(&[1], 0).is_err());
 
     let bad_sizes = encode_elf64(0, &[(0, 2, &[1, 2, 3, 4])]);
-    let mut bad_cpu = RiscvCpu::new("bad-elf", 0x1000, 0);
+    let mut bad_cpu = cpu_with_ram("bad-elf", 0x1000, 0);
     assert!(bad_cpu.load_aux_image(&bad_sizes, 0).is_err());
 
     let short_file = {

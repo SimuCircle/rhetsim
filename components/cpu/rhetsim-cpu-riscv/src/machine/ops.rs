@@ -8,18 +8,18 @@ use crate::machine::memory::{
     access_world, phys_read_mem, phys_write_mem, read_segments_mem, translate_mem,
     translate_segments_mem, write_segments_mem, AccessSegments,
 };
-use crate::machine::state::{MemBackend, MttcgContext};
+use crate::machine::state::MttcgContext;
 use crate::machine::trap::check_interrupt_state;
 use crate::machine::wfi::time_value;
-use rhetsim_kit::mem::{access_mask, apply_atomic_op, AtomicOp, MemAccessSize};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub(crate) struct MachineOps<'a> {
-    pub(crate) backend: &'a mut MemBackend,
+    pub(crate) bus: &'a MemBus,
     pub(crate) initiator: u32,
-    pub(crate) mem_base: u64,
     pub(crate) mttcg: &'a mut Option<MttcgContext>,
     pub(crate) jit: &'a mut Option<JitEngine>,
     pub(crate) time_source: &'a Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
@@ -63,20 +63,9 @@ fn amo_op(funct5: u8) -> AtomicOp {
 
 impl MachineOps<'_> {
     fn phys_atomic_load(&self, state: &ArchState, addr: u64, size: MemAccessSize) -> u64 {
-        let backend: &MemBackend = self.backend;
-        match backend {
-            MemBackend::Flat { .. } => phys_read_mem(
-                backend,
-                self.initiator,
-                self.mem_base,
-                state,
-                addr,
-                size as usize,
-            ),
-            MemBackend::Bus { bus } => bus
-                .atomic_load(addr, size, self.initiator, access_world(state.priv_mode))
-                .unwrap_or(0),
-        }
+        self.bus
+            .atomic_load(addr, size, self.initiator, access_world(state.priv_mode))
+            .unwrap_or(0)
     }
 
     fn phys_atomic_rmw(
@@ -87,37 +76,16 @@ impl MachineOps<'_> {
         op: AtomicOp,
         src: u64,
     ) -> u64 {
-        if let MemBackend::Bus { bus } = &mut *self.backend {
-            return bus
-                .atomic_rmw(
-                    addr,
-                    size,
-                    op,
-                    src,
-                    self.initiator,
-                    access_world(state.priv_mode),
-                )
-                .unwrap_or(0);
-        }
-        let old = phys_read_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            addr,
-            size as usize,
-        );
-        let new = apply_atomic_op(old, src, size, op);
-        phys_write_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            addr,
-            size as usize,
-            new,
-        );
-        old
+        self.bus
+            .atomic_rmw(
+                addr,
+                size,
+                op,
+                src,
+                self.initiator,
+                access_world(state.priv_mode),
+            )
+            .unwrap_or(0)
     }
 
     fn phys_atomic_cas(
@@ -128,38 +96,16 @@ impl MachineOps<'_> {
         expected: u64,
         new: u64,
     ) -> u64 {
-        if let MemBackend::Bus { bus } = &mut *self.backend {
-            return bus
-                .atomic_cas(
-                    addr,
-                    size,
-                    expected,
-                    new,
-                    self.initiator,
-                    access_world(state.priv_mode),
-                )
-                .unwrap_or(0);
-        }
-        let old = phys_read_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            addr,
-            size as usize,
-        );
-        if old == (expected & access_mask(size)) {
-            phys_write_mem(
-                self.backend,
-                self.initiator,
-                self.mem_base,
-                state,
+        self.bus
+            .atomic_cas(
                 addr,
-                size as usize,
+                size,
+                expected,
                 new,
-            );
-        }
-        old
+                self.initiator,
+                access_world(state.priv_mode),
+            )
+            .unwrap_or(0)
     }
 
     pub(crate) fn translate_segments(
@@ -169,15 +115,7 @@ impl MachineOps<'_> {
         access: AccessType,
         size: u64,
     ) -> Result<AccessSegments, PageFault> {
-        translate_segments_mem(
-            state,
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            va,
-            access,
-            size,
-        )
+        translate_segments_mem(state, self.bus, self.initiator, va, access, size)
     }
 }
 
@@ -189,46 +127,22 @@ impl MemoryOps for MachineOps<'_> {
         access: AccessType,
         size: u64,
     ) -> Result<u64, PageFault> {
-        translate_mem(
-            state,
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            va,
-            access,
-            size,
-        )
+        translate_mem(state, self.bus, self.initiator, va, access, size)
     }
 
     fn phys_read(&mut self, state: &ArchState, addr: u64, size: usize) -> u64 {
-        phys_read_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            addr,
-            size,
-        )
+        phys_read_mem(self.bus, self.initiator, state, addr, size)
     }
 
     fn phys_write(&mut self, state: &ArchState, addr: u64, size: usize, value: u64) {
-        phys_write_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            addr,
-            size,
-            value,
-        );
+        phys_write_mem(self.bus, self.initiator, state, addr, size, value);
     }
 
     fn load(&mut self, state: &mut ArchState, va: u64, size: usize) -> Result<u64, PageFault> {
         let segments = self.translate_segments(state, va, AccessType::Load, size as u64)?;
         Ok(read_segments_mem(
-            self.backend,
+            self.bus,
             self.initiator,
-            self.mem_base,
             state,
             &segments,
         ))
@@ -242,14 +156,7 @@ impl MemoryOps for MachineOps<'_> {
         value: u64,
     ) -> Result<(), PageFault> {
         let segments = self.translate_segments(state, va, AccessType::Store, size as u64)?;
-        write_segments_mem(
-            self.backend,
-            self.initiator,
-            self.mem_base,
-            state,
-            &segments,
-            value,
-        );
+        write_segments_mem(self.bus, self.initiator, state, &segments, value);
         Ok(())
     }
 
@@ -316,11 +223,12 @@ impl MemoryOps for MachineOps<'_> {
         match funct5 {
             0x02 => {
                 // LR
+                let size = if is_word { 4 } else { 8 };
+                let raw = phys_read_mem(self.bus, self.initiator, state, pa, size);
                 let val = if is_word {
-                    phys_read_mem(self.backend, self.initiator, self.mem_base, state, pa, 4) as i32
-                        as i64 as u64
+                    raw as i32 as i64 as u64
                 } else {
-                    phys_read_mem(self.backend, self.initiator, self.mem_base, state, pa, 8)
+                    raw
                 };
                 state.set_rd(rd, val);
                 state.reservation = Some(pa);
@@ -328,27 +236,8 @@ impl MemoryOps for MachineOps<'_> {
             0x03 => {
                 // SC
                 if state.reservation == Some(pa) {
-                    if is_word {
-                        phys_write_mem(
-                            self.backend,
-                            self.initiator,
-                            self.mem_base,
-                            state,
-                            pa,
-                            4,
-                            src2,
-                        );
-                    } else {
-                        phys_write_mem(
-                            self.backend,
-                            self.initiator,
-                            self.mem_base,
-                            state,
-                            pa,
-                            8,
-                            src2,
-                        );
-                    }
+                    let size = if is_word { 4 } else { 8 };
+                    phys_write_mem(self.bus, self.initiator, state, pa, size, src2);
                     state.set_rd(rd, 0);
                 } else {
                     state.set_rd(rd, 1);
@@ -356,10 +245,10 @@ impl MemoryOps for MachineOps<'_> {
                 state.reservation = None;
             }
             _ => {
+                let size = if is_word { 4 } else { 8 };
+                let raw = phys_read_mem(self.bus, self.initiator, state, pa, size);
                 let (old, new_val) = if is_word {
-                    let old =
-                        phys_read_mem(self.backend, self.initiator, self.mem_base, state, pa, 4)
-                            as i32 as i64 as u64;
+                    let old = raw as i32 as i64 as u64;
                     let s2 = src2 as i32;
                     let o = old as i32;
                     let nv = match funct5 {
@@ -376,8 +265,7 @@ impl MemoryOps for MachineOps<'_> {
                     };
                     (old, nv as i32 as i64 as u64)
                 } else {
-                    let old =
-                        phys_read_mem(self.backend, self.initiator, self.mem_base, state, pa, 8);
+                    let old = raw;
                     let nv = match funct5 {
                         0x01 => src2,
                         0x00 => (old as i64).wrapping_add(src2 as i64) as u64,
@@ -392,27 +280,7 @@ impl MemoryOps for MachineOps<'_> {
                     };
                     (old, nv)
                 };
-                if is_word {
-                    phys_write_mem(
-                        self.backend,
-                        self.initiator,
-                        self.mem_base,
-                        state,
-                        pa,
-                        4,
-                        new_val,
-                    );
-                } else {
-                    phys_write_mem(
-                        self.backend,
-                        self.initiator,
-                        self.mem_base,
-                        state,
-                        pa,
-                        8,
-                        new_val,
-                    );
-                }
+                phys_write_mem(self.bus, self.initiator, state, pa, size, new_val);
                 state.set_rd(rd, old);
             }
         }

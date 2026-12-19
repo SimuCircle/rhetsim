@@ -6,14 +6,18 @@
 //! no-op when the variable is absent, matching the `linux_boot` integration
 //! test's behaviour.
 
+#[path = "../../support/cpu.rs"]
+mod cpu_support;
 #[path = "../../support/mod.rs"]
 mod support;
 
 mod common;
 
 use common::{is_riscv_ptest, parse_image, Image, MEM_BASE, MEM_SIZE};
+use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
+use rhetsim_core::boot::MachineCoreControl;
+use rhetsim_cpu_riscv::RiscvCpuType;
 use std::path::PathBuf;
 
 const MAX_STEPS: u64 = 2_000_000;
@@ -38,7 +42,7 @@ struct Outcome {
 }
 
 fn run(image: &Image, jit_enabled: bool) -> Outcome {
-    let mut cpu = RiscvCpu::new_with_type(
+    let mut cpu = cpu_with_ram_type(
         "isa-test",
         MEM_SIZE,
         MEM_BASE,

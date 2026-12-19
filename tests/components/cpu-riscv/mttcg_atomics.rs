@@ -5,6 +5,7 @@
 //! the sum of both harts' iterations for the interpreter and JIT engines.
 
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_cpu_riscv::{AtomicMonitor, RiscvCpu, RiscvCpuType};
@@ -132,9 +133,9 @@ fn run_atomics(words: &[u32], jit: bool, raw: bool, harts: u64) -> u64 {
                 RiscvCpuType::default(),
             );
             if let Some(dm) = direct {
-                cpu.set_dram_direct(dm.ptr(), dm.base(), dm.size());
+                cpu.set_direct_memory(dm.ptr(), dm.base(), dm.size());
             }
-            cpu.set_hartid(hart);
+            cpu.csr_mut().mhartid = hart;
             cpu.set_reg(10, hart);
             cpu.set_pc(MEM_BASE);
             cpu.set_jit_enabled(jit);
@@ -224,8 +225,8 @@ fn run_atomics_via_adapter(words: &[u32], jit: bool) -> u64 {
             MEM_BASE,
             RiscvCpuType::default(),
         );
-        cpu.set_hartid(hart as u64);
-        cpu.set_reg(10, hart as u64);
+        cpu.csr_mut().mhartid = hart;
+        cpu.set_reg(10, hart);
         cpu.set_pc(MEM_BASE);
         cpu.set_jit_enabled(jit);
         harts.push(

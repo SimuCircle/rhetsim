@@ -7,7 +7,7 @@ use crate::isa::fp;
 use crate::isa::mmu;
 use crate::isa::pmp;
 use crate::machine::ops::fence_i_impl;
-use crate::machine::state::{MemBackend, RiscvCpu};
+use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -146,16 +146,6 @@ impl RiscvCpu {
             Some(j) => j as *mut JitEngine,
             None => return false,
         };
-
-        if self.dram_host_ptr.is_none() {
-            if let MemBackend::Flat { memory, .. } = &self.backend {
-                self.dram_host_ptr = Some((
-                    memory.as_ptr() as *mut u8,
-                    self.mem_base,
-                    memory.len() as u64,
-                ));
-            }
-        }
 
         let mut state = JitCpuState {
             regs: self.regs,

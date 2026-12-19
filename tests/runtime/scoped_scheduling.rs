@@ -1,5 +1,9 @@
 //! F1.4 — scope-gated scheduler tests.
 
+#[path = "../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -335,7 +339,7 @@ fn shared_execution_scope_is_the_single_lifecycle_authority() {
 fn deterministic_cpu_backends_support_noop_pause() {
     use rhetsim_kit::backend::execution::ExecutionBackend as Backend;
 
-    let mut riscv = rhetsim_cpu_riscv::RiscvCpu::new("cpu0", 4096, 0x8000_0000);
+    let mut riscv = cpu_with_ram("cpu0", 4096, 0x8000_0000);
     assert!(Backend::supports_pause(&riscv));
     Backend::pause(&mut riscv).expect("riscv pause");
     Backend::resume(&mut riscv).expect("riscv resume");

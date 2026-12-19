@@ -12,13 +12,17 @@
 //! instruction at a time and compares that state before every commit, stopping
 //! at the first instruction of the `write_tohost` pass/fail loop.
 
+#[path = "../../support/cpu.rs"]
+mod cpu_support;
 #[path = "../../support/mod.rs"]
 mod support;
 
 mod common;
 
 use common::{is_riscv_ptest, parse_image, Image, MEM_BASE, MEM_SIZE};
+use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{MCAUSE_INTERRUPT, PRV_S};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 use std::path::{Path, PathBuf};
@@ -292,7 +296,7 @@ fn replay(image: &Image, trace: &[Commit], name: &str) -> Result<(), String> {
         .write_tohost
         .ok_or_else(|| format!("{name}: ELF has no write_tohost symbol"))?;
 
-    let mut cpu = RiscvCpu::new_with_type(
+    let mut cpu = cpu_with_ram_type(
         "spike-difftest",
         MEM_SIZE,
         MEM_BASE,

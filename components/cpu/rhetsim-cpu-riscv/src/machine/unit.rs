@@ -1,23 +1,39 @@
 //! Unit, machine-control and execution-backend contracts for the RISC-V CPU.
 
+use crate::engine::jit::JitEngine;
 use crate::engine::mttcg::RiscvMttcgHart;
 use crate::machine::snapshot::RISCV_SNAPSHOT_VERSION;
-use crate::machine::state::{MemBackend, RiscvCpu};
+use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::metrics::MetricsSource;
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use std::any::Any;
 
 impl MachineCoreControl for RiscvCpu {
     fn set_jit_enabled(&mut self, enabled: bool) {
-        RiscvCpu::set_jit_enabled(self, enabled);
+        if enabled {
+            if self.jit.is_none() {
+                let mut jit = JitEngine::new_for(self.cpu_type);
+                if self.mttcg.is_some() {
+                    jit.set_mttcg(true);
+                }
+                self.jit = Some(jit);
+            }
+        } else {
+            self.jit = None;
+        }
+    }
+
+    fn set_jit_hot_threshold(&mut self, threshold: u32) {
+        if let Some(jit) = self.jit.as_mut() {
+            jit.set_hot_threshold(threshold);
+        }
     }
 
     fn set_direct_memory(&mut self, ptr: *mut u8, base: u64, size: u64) {
-        self.set_dram_direct(ptr, base, size);
+        self.dram_host_ptr = Some((ptr, base, size));
     }
 
     fn configure_boot_handoff(
@@ -27,7 +43,7 @@ impl MachineCoreControl for RiscvCpu {
         local_core_view: bool,
     ) -> OmniResult<()> {
         if local_core_view {
-            self.set_hartid(0);
+            self.csr_mut().mhartid = 0;
             self.set_reg(10, 0);
         }
         if let Some(entry) = aux_entry {
@@ -59,8 +75,8 @@ impl Unit for RiscvCpu {
         // The platform assigns executable-unit indices; use it as the guest
         // hart id and bus initiator.
         if let Some(hart) = ctx.hart_id {
-            self.set_hartid(hart as u64);
-            self.set_initiator(hart);
+            self.csr_mut().mhartid = u64::from(hart);
+            self.initiator = hart;
             self.wire_hart_providers(ctx, hart);
             // Architecture handoff recorded by prepare_boot.
             self.apply_boot_handoff(hart);
@@ -70,9 +86,6 @@ impl Unit for RiscvCpu {
 
     fn reset(&mut self) -> OmniResult<()> {
         self.arch.reset(self.mem_base);
-        if let MemBackend::Flat { uart_output, .. } = &mut self.backend {
-            uart_output.clear();
-        }
         self.jit_fault = None;
         self.slow_loads = 0;
         self.slow_stores = 0;
@@ -121,10 +134,6 @@ impl Unit for RiscvCpu {
     }
 
     fn as_machine_control(&mut self) -> Option<&mut dyn MachineCoreControl> {
-        Some(self)
-    }
-
-    fn into_any(self: Box<Self>) -> Option<Box<dyn Any>> {
         Some(self)
     }
 

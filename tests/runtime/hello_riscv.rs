@@ -1,7 +1,12 @@
 //! End-to-end test: RV64I CPU writes "Hello from RhetSim!\n" to UART
 
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::bus::mem_bus::MemBus;
+use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_cpu_riscv::RiscvCpu;
+use rhetsim_io_uart::Uart;
+use rhetsim_mem_dram::Dram;
+use std::sync::Arc;
 
 const MEM_BASE: u64 = 0x8000_0000;
 const MEM_SIZE: usize = 64 * 1024;
@@ -22,10 +27,28 @@ fn hello_program() -> Vec<u8> {
     program.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
+fn hello_cpu() -> (RiscvCpu, Arc<Uart>) {
+    let uart = Arc::new(Uart::new("uart0"));
+    let dram = Arc::new(Dram::with_base("dram0", MEM_SIZE, MEM_BASE));
+    let mut bus = MemBus::new("sys-bus");
+    bus.map(dram as Arc<dyn MemTarget>, MEM_BASE, MemAttrs::rw(), None)
+        .expect("map dram");
+    bus.map(
+        uart.clone() as Arc<dyn MemTarget>,
+        UART_ADDR,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map uart");
+    (
+        RiscvCpu::with_bus("rv-core0", Arc::new(bus), MEM_BASE),
+        uart,
+    )
+}
+
 #[test]
 fn riscv_hello_world() {
-    let mut cpu = RiscvCpu::new("rv-core0", MEM_SIZE, MEM_BASE);
-    cpu.set_uart_addr(UART_ADDR);
+    let (mut cpu, uart) = hello_cpu();
 
     let program = hello_program();
     cpu.load_binary(&program, 0).expect("load binary");
@@ -34,7 +57,7 @@ fn riscv_hello_world() {
 
     assert!(cpu.is_halted(), "CPU should halt after ECALL");
     assert_eq!(
-        std::str::from_utf8(cpu.uart_output()).unwrap(),
+        std::str::from_utf8(&uart.take_output()).unwrap(),
         "Hello from RhetSim!\n"
     );
 
@@ -49,8 +72,7 @@ fn riscv_hello_via_scheduler() {
     use rhetsim_runtime::Scheduler;
     use std::sync::{Arc, Mutex};
 
-    let mut cpu = RiscvCpu::new("rv-core0", MEM_SIZE, MEM_BASE);
-    cpu.set_uart_addr(UART_ADDR);
+    let (mut cpu, uart) = hello_cpu();
     cpu.load_binary(&hello_program(), 0).expect("load binary");
 
     let cpu_arc: Arc<Mutex<Box<dyn Unit>>> = Arc::new(Mutex::new(Box::new(cpu)));
@@ -62,4 +84,8 @@ fn riscv_hello_via_scheduler() {
 
     // CPU halts after 42 instructions, so total consumed = 42 ns.
     assert_eq!(stats.total_ns_elapsed, 42);
+    assert_eq!(
+        std::str::from_utf8(&uart.take_output()).unwrap(),
+        "Hello from RhetSim!\n"
+    );
 }

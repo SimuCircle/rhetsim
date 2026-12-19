@@ -6,7 +6,8 @@ use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{self, AccessType, PageFault};
 use crate::isa::pmp;
 use crate::isa::profile::RiscvCpuType;
-use crate::machine::state::{MemBackend, RiscvCpu};
+use crate::machine::state::RiscvCpu;
+use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
@@ -67,113 +68,74 @@ fn pte_attr_mask(state: &ArchState) -> u64 {
     }
 }
 
+fn access_size(size: usize) -> MemAccessSize {
+    match size {
+        1 => MemAccessSize::U8,
+        2 => MemAccessSize::U16,
+        4 => MemAccessSize::U32,
+        8 => MemAccessSize::U64,
+        _ => MemAccessSize::U8,
+    }
+}
+
 pub(crate) fn phys_read_mem(
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     addr: u64,
     size: usize,
 ) -> u64 {
-    match backend {
-        MemBackend::Flat {
-            memory, uart_addr, ..
-        } => {
-            if *uart_addr != 0 && addr == *uart_addr + 5 {
-                return 0x60;
-            }
-            let mem_end = mem_base + memory.len() as u64;
-            if addr >= mem_base && addr < mem_end {
-                let off = (addr - mem_base) as usize;
-                let end = (off + size).min(memory.len());
-                let mut val = 0u64;
-                for i in 0..(end - off) {
-                    val |= (memory[off + i] as u64) << (i * 8);
-                }
-                val
-            } else {
-                0
-            }
-        }
-        MemBackend::Bus { bus } => {
-            let access_size = match size {
-                1 => MemAccessSize::U8,
-                2 => MemAccessSize::U16,
-                4 => MemAccessSize::U32,
-                8 => MemAccessSize::U64,
-                _ => MemAccessSize::U8,
-            };
-            match bus.read(addr, access_size, initiator, access_world(state.priv_mode)) {
-                Ok(value) => value,
-                Err(_) => {
-                    tracing::trace!(
-                        target: trace_cat::MMIO,
-                        addr = format_args!("0x{addr:X}"),
-                        size,
-                        "unmapped read"
-                    );
-                    0
-                }
-            }
+    match bus.read(
+        addr,
+        access_size(size),
+        initiator,
+        access_world(state.priv_mode),
+    ) {
+        Ok(value) => value,
+        Err(_) => {
+            tracing::trace!(
+                target: trace_cat::MMIO,
+                addr = format_args!("0x{addr:X}"),
+                size,
+                "unmapped read"
+            );
+            0
         }
     }
 }
 
 pub(crate) fn phys_write_mem(
-    backend: &mut MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     addr: u64,
     size: usize,
     val: u64,
 ) {
-    let world = access_world(state.priv_mode);
-    match backend {
-        MemBackend::Flat {
-            memory,
-            uart_output,
-            uart_addr,
-        } => {
-            if *uart_addr != 0 && addr == *uart_addr {
-                uart_output.push(val as u8);
-                return;
-            }
-            let mem_end = mem_base + memory.len() as u64;
-            if addr >= mem_base && addr < mem_end {
-                let off = (addr - mem_base) as usize;
-                let end = (off + size).min(memory.len());
-                for i in 0..(end - off) {
-                    memory[off + i] = (val >> (i * 8)) as u8;
-                }
-            }
-        }
-        MemBackend::Bus { bus } => {
-            let access_size = match size {
-                1 => MemAccessSize::U8,
-                2 => MemAccessSize::U16,
-                4 => MemAccessSize::U32,
-                8 => MemAccessSize::U64,
-                _ => MemAccessSize::U8,
-            };
-            if bus.write(addr, access_size, val, initiator, world).is_err() {
-                tracing::trace!(
-                    target: trace_cat::MMIO,
-                    addr = format_args!("0x{addr:X}"),
-                    size,
-                    val = format_args!("0x{val:X}"),
-                    "unmapped write"
-                );
-            }
-        }
+    if bus
+        .write(
+            addr,
+            access_size(size),
+            val,
+            initiator,
+            access_world(state.priv_mode),
+        )
+        .is_err()
+    {
+        tracing::trace!(
+            target: trace_cat::MMIO,
+            addr = format_args!("0x{addr:X}"),
+            size,
+            val = format_args!("0x{val:X}"),
+            "unmapped write"
+        );
     }
 }
 
 fn translate_walk_mem(
     state: &ArchState,
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     va: u64,
     access: AccessType,
     priv_mode: u8,
@@ -185,15 +147,14 @@ fn translate_walk_mem(
         priv_mode,
         state.csr.mstatus,
         pte_attr_mask(state),
-        &|addr| phys_read_mem(backend, initiator, mem_base, state, addr, 8),
+        &|addr| phys_read_mem(bus, initiator, state, addr, 8),
     )
 }
 
 pub(crate) fn translate_mem(
     state: &mut ArchState,
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     va: u64,
     access: AccessType,
     size: u64,
@@ -205,8 +166,7 @@ pub(crate) fn translate_mem(
     } else if let Some(pa) = state.tlb.lookup(va, access, priv_mode, state.csr.mstatus) {
         pa
     } else {
-        let (pa, page_perm) =
-            translate_walk_mem(state, backend, initiator, mem_base, va, access, priv_mode)?;
+        let (pa, page_perm) = translate_walk_mem(state, bus, initiator, va, access, priv_mode)?;
         state.tlb.fill(va, pa, access, page_perm);
         pa
     };
@@ -218,9 +178,8 @@ pub(crate) fn translate_mem(
 
 pub(crate) fn translate_segments_mem(
     state: &mut ArchState,
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     va: u64,
     access: AccessType,
     size: u64,
@@ -232,7 +191,7 @@ pub(crate) fn translate_segments_mem(
     let page_size = mmu::PAGESIZE;
     let offset = va & (page_size - 1);
     let first_len = size.min(page_size - offset);
-    let first_pa = translate_mem(state, backend, initiator, mem_base, va, access, first_len)?;
+    let first_pa = translate_mem(state, bus, initiator, va, access, first_len)?;
     segments.push(AccessSegment {
         pa: first_pa,
         len: first_len,
@@ -240,9 +199,7 @@ pub(crate) fn translate_segments_mem(
     let remaining = size - first_len;
     if remaining > 0 {
         let second_va = va.wrapping_add(first_len);
-        let second_pa = translate_mem(
-            state, backend, initiator, mem_base, second_va, access, remaining,
-        )?;
+        let second_pa = translate_mem(state, bus, initiator, second_va, access, remaining)?;
         segments.push(AccessSegment {
             pa: second_pa,
             len: remaining,
@@ -252,9 +209,8 @@ pub(crate) fn translate_segments_mem(
 }
 
 fn read_physical_segment_mem(
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     mut pa: u64,
     mut len: u64,
@@ -276,7 +232,7 @@ fn read_physical_segment_mem(
         } else {
             (1u64 << (chunk * 8)) - 1
         };
-        let part = phys_read_mem(backend, initiator, mem_base, state, pa, chunk as usize) & mask;
+        let part = phys_read_mem(bus, initiator, state, pa, chunk as usize) & mask;
         value |= part.wrapping_shl(shift);
         pa = pa.wrapping_add(chunk);
         len -= chunk;
@@ -289,9 +245,8 @@ fn read_physical_segment_mem(
 }
 
 fn write_physical_segment_mem(
-    backend: &mut MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     mut pa: u64,
     mut len: u64,
@@ -307,15 +262,7 @@ fn write_physical_segment_mem(
         } else {
             1
         };
-        phys_write_mem(
-            backend,
-            initiator,
-            mem_base,
-            state,
-            pa,
-            chunk as usize,
-            value,
-        );
+        phys_write_mem(bus, initiator, state, pa, chunk as usize, value);
         pa = pa.wrapping_add(chunk);
         len -= chunk;
         if len == 0 {
@@ -326,17 +273,15 @@ fn write_physical_segment_mem(
 }
 
 pub(crate) fn read_segments_mem(
-    backend: &MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     segments: &AccessSegments,
 ) -> u64 {
     let mut value = 0u64;
     let mut shift = 0u32;
     for segment in segments.iter() {
-        let part =
-            read_physical_segment_mem(backend, initiator, mem_base, state, segment.pa, segment.len);
+        let part = read_physical_segment_mem(bus, initiator, state, segment.pa, segment.len);
         value |= part.wrapping_shl(shift);
         shift += (segment.len * 8) as u32;
     }
@@ -344,9 +289,8 @@ pub(crate) fn read_segments_mem(
 }
 
 pub(crate) fn write_segments_mem(
-    backend: &mut MemBackend,
+    bus: &MemBus,
     initiator: u32,
-    mem_base: u64,
     state: &ArchState,
     segments: &AccessSegments,
     value: u64,
@@ -358,15 +302,7 @@ pub(crate) fn write_segments_mem(
         } else {
             value.wrapping_shr(shift)
         };
-        write_physical_segment_mem(
-            backend,
-            initiator,
-            mem_base,
-            state,
-            segment.pa,
-            segment.len,
-            part,
-        );
+        write_physical_segment_mem(bus, initiator, state, segment.pa, segment.len, part);
         shift += (segment.len * 8) as u32;
     }
 }
@@ -375,26 +311,11 @@ impl RiscvCpu {
     // ── Physical memory access (no MMU translation) ───────────
 
     pub fn phys_read(&self, addr: u64, size: usize) -> u64 {
-        phys_read_mem(
-            &self.backend,
-            self.initiator,
-            self.mem_base,
-            &self.arch,
-            addr,
-            size,
-        )
+        phys_read_mem(&self.bus, self.initiator, &self.arch, addr, size)
     }
 
     pub fn phys_write(&mut self, addr: u64, size: usize, val: u64) {
-        phys_write_mem(
-            &mut self.backend,
-            self.initiator,
-            self.mem_base,
-            &self.arch,
-            addr,
-            size,
-            val,
-        );
+        phys_write_mem(&self.bus, self.initiator, &self.arch, addr, size, val);
     }
 
     /// Translate a virtual address and enforce PMP on the resulting
@@ -423,23 +344,10 @@ impl RiscvCpu {
     }
 
     pub(crate) fn read_segments(&self, segments: &AccessSegments) -> u64 {
-        read_segments_mem(
-            &self.backend,
-            self.initiator,
-            self.mem_base,
-            &self.arch,
-            segments,
-        )
+        read_segments_mem(&self.bus, self.initiator, &self.arch, segments)
     }
 
     pub(crate) fn write_segments(&mut self, segments: &AccessSegments, value: u64) {
-        write_segments_mem(
-            &mut self.backend,
-            self.initiator,
-            self.mem_base,
-            &self.arch,
-            segments,
-            value,
-        );
+        write_segments_mem(&self.bus, self.initiator, &self.arch, segments, value);
     }
 }

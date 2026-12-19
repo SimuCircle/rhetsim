@@ -111,24 +111,13 @@ impl MttcgHart for RiscvMttcgHart {
         self.cpu
             .prepare_boot(boot)
             .map_err(|error| error.to_string())?;
-        self.cpu.set_hartid(self.hart as u64);
-        self.cpu.set_initiator(self.hart as u32);
+        self.cpu.csr_mut().mhartid = self.hart as u64;
+        self.cpu.initiator = self.hart as u32;
         self.cpu.apply_boot_handoff(self.hart as u32);
         Ok(())
     }
 
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
         self
-    }
-}
-
-impl RiscvCpu {
-    /// Convert this realized CPU into a free-running hart adapter.
-    pub fn into_mttcg_hart_boxed(
-        self: Box<Self>,
-        hart: usize,
-        platform: Arc<dyn MttcgPlatform>,
-    ) -> Box<dyn MttcgHart> {
-        Box::new(RiscvMttcgHart::new(*self, hart, platform))
     }
 }

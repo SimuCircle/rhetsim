@@ -7,7 +7,12 @@
 //! normalisation is still a compliance gap); CSRs, integer registers and the
 //! translation state are compared exactly.
 
+#[path = "../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{CsrFile, MSTATUS_FS_DIRTY};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 
@@ -313,7 +318,7 @@ fn generate(seed: u64) -> Program {
 }
 
 fn run(program: &Program, jit_enabled: bool) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new_with_type(
+    let mut cpu = cpu_with_ram_type(
         "difftest",
         MEM_SIZE,
         MEM_BASE,
@@ -376,8 +381,7 @@ const PTE_N: u64 = 1 << 63;
 #[test]
 fn svnapot_page_matches_the_interpreter() {
     fn setup(jit_enabled: bool) -> RiscvCpu {
-        let mut cpu =
-            RiscvCpu::new_with_type("svnapot", 0x2_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
+        let mut cpu = cpu_with_ram_type("svnapot", 0x2_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
         cpu.set_jit_enabled(jit_enabled);
         cpu.set_jit_hot_threshold(1);
 
@@ -473,8 +477,7 @@ fn random_programs_match_the_interpreter() {
 fn sstatus_sum_clear_invalidates_jit_fast_tlb() {
     use rhetsim_cpu_riscv::csr::{MSTATUS_MPRV, MSTATUS_SUM};
 
-    let mut cpu =
-        RiscvCpu::new_with_type("sum-jit", 0x1_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("sum-jit", 0x1_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
     cpu.set_jit_enabled(true);
     cpu.set_jit_hot_threshold(1);
     cpu.csr_mut().pmpaddr[0] = (1 << 54) - 1;

@@ -125,6 +125,9 @@ pub trait MachineCoreControl: Send {
     /// Enable or disable the machine core's JIT engine.
     fn set_jit_enabled(&mut self, _enabled: bool) {}
 
+    /// Set the JIT tiering threshold (1 compiles on first execution).
+    fn set_jit_hot_threshold(&mut self, _threshold: u32) {}
+
     /// Provide a direct host pointer to guest memory for fast paths.
     fn set_direct_memory(&mut self, _ptr: *mut u8, _base: u64, _size: u64) {}
 

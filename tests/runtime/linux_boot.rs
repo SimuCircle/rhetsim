@@ -10,6 +10,7 @@
 //!   DTB    loaded at 0x8200_0000
 
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::{MemAttrs, MemTarget};
@@ -122,7 +123,7 @@ fn linux_boot() {
     let mut cpus: Vec<RiscvCpu> = Vec::with_capacity(NUM_HARTS);
     for hart in 0..NUM_HARTS {
         let mut cpu = RiscvCpu::with_bus(&format!("rv-core{hart}"), bus.clone(), DRAM_BASE);
-        cpu.set_hartid(hart as u64);
+        cpu.csr_mut().mhartid = hart as u64;
         cpu.set_irq_line(
             RiscvIrqLine::MTimer,
             Arc::new(ClintLine::new(clint.clone(), hart, true)),
@@ -153,7 +154,7 @@ fn linux_boot() {
 
     let (dram_ptr, dram_base, dram_sz) = dram.host_info();
     for (hart, cpu) in cpus.iter_mut().enumerate() {
-        cpu.set_dram_direct(dram_ptr, dram_base, dram_sz);
+        cpu.set_direct_memory(dram_ptr, dram_base, dram_sz);
         cpu.set_reg(10, hart as u64); // a0 = hartid
         cpu.set_reg(11, DTB_ADDR); // a1 = DTB
         cpu.set_pc(DRAM_BASE);

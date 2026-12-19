@@ -1,6 +1,11 @@
 //! Cross-page load/store translations for interpreter, JIT and FP paths.
 
+#[path = "../../support/cpu.rs"]
+mod cpu_support;
+
+use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
+use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{MSTATUS_FS_DIRTY, MSTATUS_MPRV};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 
@@ -39,7 +44,7 @@ fn fp_store(rs2: u32, rs1: u32) -> u32 {
 }
 
 fn setup_cpu(second_flags: u64, pmp_whole_space: bool, jit: bool) -> RiscvCpu {
-    let mut cpu = RiscvCpu::new_with_type("cross-page", 0x1_0000, 0, RiscvCpuType::default());
+    let mut cpu = cpu_with_ram_type("cross-page", 0x1_0000, 0, RiscvCpuType::default());
     if jit {
         cpu.set_jit_enabled(true);
         cpu.set_jit_hot_threshold(1);

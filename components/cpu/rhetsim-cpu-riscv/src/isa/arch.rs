@@ -103,12 +103,6 @@ impl ArchState {
         self.pc = pc;
     }
 
-    /// Set the hart ID reported by the `mhartid` CSR. Must be called before
-    /// the CPU starts (OpenSBI and Linux use it to identify the hart).
-    pub fn set_hartid(&mut self, hartid: u64) {
-        self.csr.mhartid = hartid;
-    }
-
     pub fn pc(&self) -> u64 {
         self.pc
     }
