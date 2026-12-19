@@ -11,6 +11,9 @@ use std::sync::Arc;
 pub struct TraceEvent {
     /// Component kind (the tracing target).
     pub target: String,
+    /// Qualified unit id of the emitting component, when traced through
+    /// [`crate::ComponentBuildCtx::trace`].
+    pub unit: Option<String>,
     /// Event category, e.g. `mmio`, `irq`, `dma`.
     pub category: String,
     /// Human-readable message.
@@ -27,21 +30,33 @@ pub trait TraceSink: Send + Sync {
 #[derive(Clone)]
 pub struct Trace {
     target: &'static str,
+    unit: Option<String>,
     sink: Option<Arc<dyn TraceSink>>,
 }
 
 impl Trace {
     /// Create a handle backed by `tracing`.
     pub fn new(target: &'static str) -> Self {
-        Self { target, sink: None }
+        Self {
+            target,
+            unit: None,
+            sink: None,
+        }
     }
 
     /// Create a handle that forwards to a recording sink.
     pub fn with_sink(target: &'static str, sink: Arc<dyn TraceSink>) -> Self {
         Self {
             target,
+            unit: None,
             sink: Some(sink),
         }
+    }
+
+    /// Attach the qualified unit id that owns this trace handle.
+    pub fn with_unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
+        self
     }
 
     /// Whether trace emission is active.
@@ -55,6 +70,7 @@ impl Trace {
         if let Some(sink) = &self.sink {
             sink.emit(TraceEvent {
                 target: self.target.to_string(),
+                unit: self.unit.clone(),
                 category: category.to_string(),
                 message,
             });

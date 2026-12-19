@@ -98,6 +98,15 @@ pub fn hotplug_fixture_cli_bin() -> PathBuf {
     build_workspace_bin("rhetsim-hotplug-fixture-cli", "rhetsim-hotplug-fixture-cli")
 }
 
+/// CLI fixture frontend with the multi-fidelity cross-model class registered.
+#[allow(dead_code)]
+pub fn cross_model_fixture_cli_bin() -> PathBuf {
+    build_workspace_bin(
+        "rhetsim-fixture-cross-model",
+        "rhetsim-cross-model-fixture-cli",
+    )
+}
+
 /// Path to the unified `rhetsim` binary (alias of `cli_bin`).
 #[allow(dead_code)]
 pub fn rhetsim_bin() -> PathBuf {

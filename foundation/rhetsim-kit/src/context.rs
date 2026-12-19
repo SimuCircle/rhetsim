@@ -82,11 +82,12 @@ impl ComponentBuildCtx<'_> {
         self.clock.clone().unwrap_or_default()
     }
 
-    /// Trace handle for this component kind.
+    /// Trace handle for this component kind, tagged with the qualified unit id.
     pub fn trace(&self, target: &'static str) -> Trace {
-        match &self.trace_sink {
+        let trace = match &self.trace_sink {
             Some(sink) => Trace::with_sink(target, Arc::clone(sink)),
             None => Trace::new(target),
-        }
+        };
+        trace.with_unit(self.id.as_str())
     }
 }

@@ -72,18 +72,22 @@ fn cross_model_checker_reports_rules_and_gates_fail_mode() {
     use rhetsim_kit::conformance::{CanonicalEvent, CrossModelObservation};
     use std::collections::BTreeMap;
     let base = CrossModelObservation {
+        unit: String::new(),
         model: "functional".to_string(),
         io_contract: true,
         preserves_invariant_metrics: true,
+        canonical_events_comparable: true,
         canonical_events: vec![CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1")],
         invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
         metrics: BTreeMap::from([("jobs".to_string(), 1), ("duration".to_string(), 0)]),
         tolerances: Vec::new(),
     };
     let timed = CrossModelObservation {
+        unit: String::new(),
         model: "loose".to_string(),
         io_contract: true,
         preserves_invariant_metrics: true,
+        canonical_events_comparable: true,
         canonical_events: vec![
             CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1"),
             CanonicalEvent::dma("dev", "complete job=1"),
@@ -199,9 +203,11 @@ fn cross_model_checker_treats_empty_and_consistent_observations_as_clean() {
 
     // Identical observations: Fail mode must not reject a clean pair.
     let base = CrossModelObservation {
+        unit: String::new(),
         model: "functional".to_string(),
         io_contract: true,
         preserves_invariant_metrics: true,
+        canonical_events_comparable: true,
         canonical_events: vec![CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1")],
         invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
         metrics: BTreeMap::from([("jobs".to_string(), 1)]),
@@ -212,4 +218,38 @@ fn cross_model_checker_treats_empty_and_consistent_observations_as_clean() {
     fail.check(&[base, identical])
         .expect("consistent observations must pass Fail mode");
     assert!(fail.violations().is_empty());
+}
+
+#[test]
+fn cross_model_summary_formats_unit_models_and_applied_rules() {
+    use rhetsim_kit::class::ModelTolerance;
+    use rhetsim_kit::conformance::CrossModelObservation;
+    use std::collections::BTreeMap;
+    let observation = |model: &str, tolerance: Option<ModelTolerance>| CrossModelObservation {
+        unit: "u0".to_string(),
+        model: model.to_string(),
+        io_contract: true,
+        preserves_invariant_metrics: true,
+        canonical_events_comparable: false,
+        canonical_events: Vec::new(),
+        invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+        metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+        tolerances: tolerance.into_iter().collect(),
+    };
+    let observations = vec![
+        observation("functional", None),
+        observation(
+            "loose",
+            Some(ModelTolerance::new("jobs", "functional", 0, 0)),
+        ),
+    ];
+    let summary = cross_model_summary(&observations);
+    assert_eq!(
+        summary.models,
+        vec!["u0:functional".to_string(), "u0:loose".to_string()]
+    );
+    assert_eq!(
+        summary.rules,
+        vec!["cross_model_invariant_metric", "cross_model_tolerance"]
+    );
 }

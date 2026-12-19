@@ -10,7 +10,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::conformance::{
-    compare_cross_model_observations, CrossModelObservation, CrossModelRule,
+    compare_cross_model_observations, cross_model_applied_rules, CrossModelObservation,
 };
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -109,13 +109,18 @@ pub fn cross_model_summary(observations: &[CrossModelObservation]) -> CrossModel
     CrossModelSummary {
         models: observations
             .iter()
-            .map(|observation| observation.model.clone())
+            .map(|observation| {
+                if observation.unit.is_empty() {
+                    observation.model.clone()
+                } else {
+                    format!("{}:{}", observation.unit, observation.model)
+                }
+            })
             .collect(),
-        rules: vec![
-            CrossModelRule::CanonicalEvent.name(),
-            CrossModelRule::InvariantMetric.name(),
-            CrossModelRule::MetricTolerance.name(),
-        ],
+        rules: cross_model_applied_rules(observations)
+            .into_iter()
+            .map(|rule| rule.name())
+            .collect(),
     }
 }
 

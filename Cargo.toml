@@ -36,6 +36,7 @@ members = [
     "tests/fixtures/virtual_cpu",
     "tests/fixtures/hotplug-virtio-pci",
     "tests/fixtures/hotplug-fixture-cli",
+    "tests/fixtures/cross_model",
     "tests/fixtures/plugin-timer",
     "tests/fixtures/plugin-high-fidelity",
     "components/intc/rhetsim-intc-gicv3",

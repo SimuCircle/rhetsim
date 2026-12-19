@@ -227,18 +227,22 @@ fn check_cross_model(
         }
         observations.push(match model {
             Some(model) => CrossModelObservation {
+                unit: String::new(),
                 model: model.name.clone(),
                 io_contract: model.guarantees.io_contract,
                 preserves_invariant_metrics: model.guarantees.preserves_invariant_metrics,
+                canonical_events_comparable: true,
                 canonical_events,
                 invariant_metrics,
                 metrics,
                 tolerances: model.tolerances.clone(),
             },
             None => CrossModelObservation {
+                unit: String::new(),
                 model: level.name().to_string(),
                 io_contract: true,
                 preserves_invariant_metrics: true,
+                canonical_events_comparable: true,
                 canonical_events,
                 invariant_metrics,
                 metrics,

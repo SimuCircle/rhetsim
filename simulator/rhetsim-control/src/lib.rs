@@ -26,8 +26,8 @@ pub use checker::{
 };
 pub use command::{Audience, CommandClass, CommandError, CommandRegistry, RequestId, TypedCommand};
 pub use cross_model::{
-    built_mem_violations, built_metrics_bundle, collect_cross_model_observation,
-    write_cross_model_evidence, CanonicalEventRecorder, FanoutTraceSink,
+    built_mem_violations, built_metrics_bundle, collect_cross_model_observations,
+    write_cross_model_evidence, CanonicalEventRecorder, CrossModelPassEvidence, FanoutTraceSink,
 };
 pub use evidence::{
     canonical_json, canonical_sha256, EvidenceMetadata, EVIDENCE_DIGEST_ALG,

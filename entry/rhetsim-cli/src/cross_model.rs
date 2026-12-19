@@ -1,11 +1,12 @@
 //! `--cross-model` multi-pass runner (A2 runtime wiring).
 //!
 //! One pass per fidelity level declared by the manifest's multi-fidelity
-//! components: the same workload runs once per level, each pass collects a
-//! [`CrossModelObservation`] from realized platform state, and the shared A2
-//! rules compare all observations afterwards. Violations merge into the
-//! checker bundle written as `checker.json` (with the `cross_model` summary
-//! section) under `./rhetsim-runs/<name>-cross-model/`.
+//! components: the same workload runs once per level, each pass collects
+//! per-unit [`CrossModelObservation`]s from realized platform state, and the
+//! shared A2 rules compare each unit across passes within the unit's own
+//! execution-mode contract. Violations merge into the checker bundle written
+//! as `checker.json` under `./rhetsim-runs/<name>-cross-model/`, together with
+//! per-pass metrics snapshots; evidence is written in Warn and Fail modes.
 
 use crate::cli::args::ParsedArgs;
 use crate::cli::{self, CliError};
@@ -14,7 +15,7 @@ use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::checker::{Checker, CheckerMode, Violation};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::conformance::CrossModelObservation;
-use rhetsim_manifest::{FidelityRequest, ManifestDocument};
+use rhetsim_manifest::{ExpandedManifest, FidelityRequest, ManifestDocument};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -25,34 +26,28 @@ use tracing::{info, warn};
 pub struct CrossModelPass {
     pub(crate) recorder: Arc<rhetsim_control::CanonicalEventRecorder>,
     pub(crate) fidelity: FidelityLevel,
+    pub(crate) forced_nondeterministic: bool,
     pub(crate) observations: Arc<Mutex<Vec<CrossModelObservation>>>,
     pub(crate) pass_index: usize,
     pub(crate) mem_violations: Arc<Mutex<Vec<Violation>>>,
-    pub(crate) metrics: Arc<Mutex<Option<rhetsim_control::MetricsBundle>>>,
+    pub(crate) metrics: Arc<Mutex<Vec<rhetsim_control::CrossModelPassEvidence>>>,
 }
 
-/// Unit kinds used by the document whose class declares multiple fidelities.
+/// Unit kinds used by the expanded document whose class declares multiple
+/// fidelities. The document must already include composite expansion so
+/// multi-fidelity child-domain units are discovered.
 fn multi_fidelity_kinds(
-    document: &ManifestDocument,
+    expanded: &ExpandedManifest,
     catalog: &rhetsim_kit::ComponentCatalog,
 ) -> Vec<String> {
     let mut kinds: BTreeSet<String> = BTreeSet::new();
-    match document {
-        ManifestDocument::Author(manifest) => {
-            for unit in manifest.units.iter().chain(manifest.templates.iter()) {
-                kinds.insert(unit.kind.clone());
-            }
+    for domain in &expanded.domains {
+        for unit in &domain.units {
+            kinds.insert(unit.kind.clone());
         }
-        ManifestDocument::Expanded(expanded) => {
-            for domain in &expanded.domains {
-                for unit in &domain.units {
-                    kinds.insert(unit.kind.clone());
-                }
-            }
-            for template in &expanded.slot_templates {
-                kinds.insert(template.kind.clone());
-            }
-        }
+    }
+    for template in &expanded.slot_templates {
+        kinds.insert(template.kind.clone());
     }
     kinds
         .into_iter()
@@ -75,22 +70,38 @@ fn fidelity_request(level: FidelityLevel) -> FidelityRequest {
     }
 }
 
-/// Collect the observation produced by one pass of `run_document`.
+/// Collect the observations produced by one pass of `run_document`.
 pub(crate) fn record_pass(
     pass: &CrossModelPass,
     built: &rhetsim_control::BuiltPlatform,
     catalog: &rhetsim_kit::ComponentCatalog,
 ) {
-    let observation = rhetsim_control::collect_cross_model_observation(
+    let deterministic = !pass.forced_nondeterministic && built.is_replayable();
+    let observations = rhetsim_control::collect_cross_model_observations(
         &built.platform,
         catalog,
         pass.fidelity,
+        deterministic,
         &pass.recorder,
     );
-    pass.observations.lock_or_recover().push(observation);
-    if pass.pass_index == 0 {
-        *pass.mem_violations.lock_or_recover() = rhetsim_control::built_mem_violations(built);
-        *pass.metrics.lock_or_recover() = Some(rhetsim_control::built_metrics_bundle(built));
+    pass.observations.lock_or_recover().extend(observations);
+    pass.mem_violations
+        .lock_or_recover()
+        .extend(rhetsim_control::built_mem_violations(built));
+    pass.metrics
+        .lock_or_recover()
+        .push(rhetsim_control::CrossModelPassEvidence {
+            pass_index: pass.pass_index,
+            fidelity: pass.fidelity,
+            metrics: rhetsim_control::built_metrics_bundle(built),
+        });
+}
+
+fn push_unique_violations(target: &mut Vec<Violation>, source: Vec<Violation>) {
+    for violation in source {
+        if !target.contains(&violation) {
+            target.push(violation);
+        }
     }
 }
 
@@ -115,8 +126,23 @@ pub(crate) fn run(
             "--cross-model cannot be combined with --monitor/--dev-monitor/--qmp",
         ));
     }
+    if parsed.str("--fidelity").is_some()
+        || parsed.str("--fidelity-for").is_some()
+        || parsed.str("--kpu-model").is_some()
+        || parsed.str("--ai2d-model").is_some()
+    {
+        return Err(crate::cli::usage_error(
+            "--cross-model cannot be combined with --fidelity/--fidelity-for/--kpu-model/--ai2d-model",
+        ));
+    }
     let catalog = crate::catalog().map_err(crate::cli::runtime_error)?;
-    let kinds = multi_fidelity_kinds(document, &catalog);
+    // Normalize to the fully expanded document (including component
+    // companions and composite child domains) so discovery and per-pass
+    // fidelity overrides cover every realized unit kind.
+    let expanded = document
+        .to_expanded_with_catalog(&catalog)
+        .map_err(|error| crate::cli::runtime_error(format!("expand manifest: {error}")))?;
+    let kinds = multi_fidelity_kinds(&expanded, &catalog);
     if kinds.is_empty() {
         return Err(crate::cli::usage_error(
             "--cross-model requires at least one unit whose class declares multiple fidelity levels",
@@ -134,12 +160,15 @@ pub(crate) fn run(
             "--cross-model requires at least two distinct fidelity levels across the multi-fidelity units",
         ));
     }
+    let forced_nondeterministic = crate::mttcg::config_from_args(parsed)
+        .map_err(crate::cli::usage_error)?
+        .enabled;
 
     let observations = Arc::new(Mutex::new(Vec::new()));
     let mem_violations = Arc::new(Mutex::new(Vec::new()));
-    let metrics = Arc::new(Mutex::new(None));
+    let metrics = Arc::new(Mutex::new(Vec::new()));
     for (index, level) in levels.iter().enumerate() {
-        let mut pass_document = document.clone();
+        let mut pass_document = ManifestDocument::Expanded(expanded.clone());
         let pairs: Vec<(String, FidelityRequest)> = kinds
             .iter()
             .filter(|kind| {
@@ -153,6 +182,7 @@ pub(crate) fn run(
         let pass = CrossModelPass {
             recorder: Arc::new(rhetsim_control::CanonicalEventRecorder::new()),
             fidelity: *level,
+            forced_nondeterministic,
             observations: Arc::clone(&observations),
             pass_index: index,
             mem_violations: Arc::clone(&mem_violations),
@@ -181,31 +211,33 @@ pub(crate) fn run(
 
     let observations = observations.lock_or_recover().clone();
     let checker = rhetsim_control::CrossModelChecker::new(checker_mode);
-    // In Fail mode the first violation aborts with a non-zero exit; in Warn
-    // mode violations are recorded and reported below.
-    checker
-        .check(&observations)
-        .map_err(|error| crate::cli::runtime_error(error.to_string()))?;
+    // In Fail mode `check` records every violation and returns the first as an
+    // error; evidence must still be written before the command exits.
+    let check_result = checker.check(&observations);
     let cross_violations = checker.violations();
-    let mut combined = mem_violations.lock_or_recover().clone();
+    let mut memory_violations = Vec::new();
+    push_unique_violations(
+        &mut memory_violations,
+        mem_violations.lock_or_recover().clone(),
+    );
+    let memory_count = memory_violations.len();
+    let mut combined = memory_violations;
     combined.extend(cross_violations.clone());
+    let summary = rhetsim_control::cross_model_summary(&observations);
     let bundle = rhetsim_control::CheckerBundle::from_violations_with_cross_model(
         checker_mode,
         combined,
-        Some(rhetsim_control::cross_model_summary(&observations)),
+        Some(summary),
     );
-    let metrics_bundle = metrics
-        .lock_or_recover()
-        .clone()
-        .unwrap_or_else(rhetsim_control::MetricsBundle::empty);
+    let pass_evidence = metrics.lock_or_recover().clone();
     let root =
-        rhetsim_control::run_dir::RunDir::for_session(&format!("{}-cross-model", document.name()));
+        rhetsim_control::run_dir::RunDir::for_session(&format!("{}-cross-model", expanded.name));
     let evidence_dir =
-        rhetsim_control::write_cross_model_evidence(root.root(), &bundle, &metrics_bundle)
+        rhetsim_control::write_cross_model_evidence(root.root(), &bundle, &pass_evidence)
             .map_err(crate::cli::runtime_error)?;
     info!(
         target: "cross-model",
-        "compared {} model passes through {}; violations: {}",
+        "compared {} unit observations across {} passes; violations: {}",
         observations.len(),
         levels.len(),
         cross_violations.len()
@@ -225,9 +257,12 @@ pub(crate) fn run(
     );
     if !bundle.passed() {
         return Err(crate::cli::runtime_error(format!(
-            "cross-model checker failed with {} violation(s)",
-            cross_violations.len()
+            "cross-model checker failed with {} violation(s) ({} cross-model, {} memory)",
+            bundle.total(),
+            cross_violations.len(),
+            memory_count
         )));
     }
+    check_result.map_err(|error| crate::cli::runtime_error(error.to_string()))?;
     Ok(())
 }

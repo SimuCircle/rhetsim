@@ -52,6 +52,7 @@ rhetsim-ip = { path = "../simulator/rhetsim-ip" }
 rhetsim-hotplug = { path = "../simulator/rhetsim-hotplug" }
 rhetsim-misc-hotplug-endpoint = { path = "../components/misc/rhetsim-misc-hotplug-endpoint" }
 rhetsim-plugin-abi = { path = "../foundation/rhetsim-plugin-abi" }
+rhetsim-fixture-cross-model = { path = "fixtures/cross_model" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.8"

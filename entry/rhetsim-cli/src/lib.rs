@@ -1102,6 +1102,9 @@ fn apply_fidelity_override(document: &mut ManifestDocument, request: FidelityReq
                     unit.fidelity = Some(request);
                 }
             }
+            for template in &mut expanded.slot_templates {
+                template.fidelity = Some(request);
+            }
         }
     }
 }
@@ -1132,6 +1135,11 @@ fn apply_fidelity_for(document: &mut ManifestDocument, pairs: &[(String, Fidelit
                     if let Some(request) = request_for(&unit.kind) {
                         unit.fidelity = Some(request);
                     }
+                }
+            }
+            for template in &mut expanded.slot_templates {
+                if let Some(request) = request_for(&template.kind) {
+                    template.fidelity = Some(request);
                 }
             }
         }
@@ -1194,6 +1202,14 @@ fn apply_model_family_override(
                 for unit in &mut domain.units {
                     apply(&unit.id, &unit.kind, &mut unit.config, &mut unit.fidelity);
                 }
+            }
+            for template in &mut expanded.slot_templates {
+                apply(
+                    &template.id,
+                    &template.kind,
+                    &mut template.config,
+                    &mut template.fidelity,
+                );
             }
         }
     }

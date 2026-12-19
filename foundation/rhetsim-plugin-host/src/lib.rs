@@ -865,6 +865,7 @@ struct HostState {
 struct HostEnv {
     api: RhHostUnitV1,
     kind: String,
+    unit: String,
     clock: Clock,
     /// Security world the host unit was realized in; enforced on DMA.
     world: rhetsim_kit::security::SecurityWorld,
@@ -875,6 +876,7 @@ struct HostEnv {
 impl HostEnv {
     fn new(
         kind: &'static str,
+        unit: &str,
         clock: Clock,
         world: rhetsim_kit::security::SecurityWorld,
         trace_sink: Option<Arc<dyn rhetsim_kit::TraceSink>>,
@@ -893,6 +895,7 @@ impl HostEnv {
                 irq_set: host_irq_set,
             },
             kind: kind.to_string(),
+            unit: unit.to_string(),
             clock,
             world,
             trace_sink,
@@ -945,6 +948,7 @@ unsafe extern "C" fn host_trace_emit(userdata: *mut c_void, category: RhStr, mes
     if let Some(sink) = &env.trace_sink {
         sink.emit(rhetsim_kit::TraceEvent {
             target: env.kind.clone(),
+            unit: Some(env.unit.clone()),
             category,
             message,
         });
@@ -1098,6 +1102,7 @@ fn create_plugin_unit(
     let irq_descs = irq_descs(&irq_ports);
     let env = HostEnv::new(
         kind,
+        ctx.id.as_str(),
         clock,
         ctx.world,
         ctx.trace_sink.clone(),

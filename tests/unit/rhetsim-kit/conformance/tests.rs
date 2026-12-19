@@ -380,18 +380,22 @@ fn cross_model_observations_consume_guarantees_and_tolerances() {
     use std::collections::BTreeMap;
     let event = CanonicalEvent::mmio("dev0", "write offset=0x0 value=0x1");
     let base = CrossModelObservation {
+        unit: String::new(),
         model: "functional".to_string(),
         io_contract: true,
         preserves_invariant_metrics: true,
+        canonical_events_comparable: true,
         canonical_events: vec![event.clone()],
         invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
         metrics: BTreeMap::from([("jobs".to_string(), 1), ("duration".to_string(), 0)]),
         tolerances: Vec::new(),
     };
     let mut timed = CrossModelObservation {
+        unit: String::new(),
         model: "loose".to_string(),
         io_contract: true,
         preserves_invariant_metrics: true,
+        canonical_events_comparable: true,
         canonical_events: vec![event.clone(), CanonicalEvent::dma("dev", "complete job=1")],
         invariant_metrics: BTreeMap::from([("jobs".to_string(), 2)]),
         metrics: BTreeMap::from([("jobs".to_string(), 2), ("duration".to_string(), 100)]),
@@ -432,4 +436,92 @@ fn cross_model_observations_consume_guarantees_and_tolerances() {
         findings[0].detail.contains("deviates by 101"),
         "{findings:?}"
     );
+}
+
+#[test]
+fn cross_model_observations_are_grouped_by_unit() {
+    use std::collections::BTreeMap;
+    let observation =
+        |unit: &str,
+         model: &str,
+         events: Vec<CanonicalEvent>,
+         duration: u64,
+         tolerance: Option<ModelTolerance>| CrossModelObservation {
+            unit: unit.to_string(),
+            model: model.to_string(),
+            io_contract: true,
+            preserves_invariant_metrics: true,
+            canonical_events_comparable: true,
+            canonical_events: events,
+            invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+            metrics: BTreeMap::from([
+                ("jobs".to_string(), 1),
+                ("duration_ns".to_string(), duration),
+            ]),
+            tolerances: tolerance.into_iter().collect(),
+        };
+    let event = CanonicalEvent::dma("dev", "complete job=1");
+    let tolerance = || ModelTolerance::new("duration_ns", "functional", 10, 0);
+    let observations = vec![
+        observation("u0", "functional", vec![event.clone()], 100, None),
+        observation("u0", "loose", vec![event.clone()], 100, Some(tolerance())),
+        observation("u1", "functional", vec![event.clone()], 100, None),
+        observation("u1", "loose", vec![event.clone()], 200, Some(tolerance())),
+    ];
+    let findings = compare_cross_model_observations(&observations);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule, CrossModelRule::MetricTolerance);
+    assert!(findings[0].detail.contains("unit 'u1'"), "{findings:?}");
+    assert!(
+        !findings[0].detail.contains("unknown model"),
+        "{findings:?}"
+    );
+}
+
+#[test]
+fn non_deterministic_observations_skip_canonical_rule() {
+    use std::collections::BTreeMap;
+    let observation = |model: &str, detail: &str, comparable: bool| CrossModelObservation {
+        unit: "u0".to_string(),
+        model: model.to_string(),
+        io_contract: true,
+        preserves_invariant_metrics: true,
+        canonical_events_comparable: comparable,
+        canonical_events: vec![CanonicalEvent::dma("dev", detail)],
+        invariant_metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+        metrics: BTreeMap::from([("jobs".to_string(), 1)]),
+        tolerances: Vec::new(),
+    };
+    let non_deterministic = vec![
+        observation("functional", "complete job=1", false),
+        observation("loose", "complete job=2", false),
+    ];
+    let findings = compare_cross_model_observations(&non_deterministic);
+    assert!(findings.is_empty(), "{findings:?}");
+    let rules = cross_model_applied_rules(&non_deterministic);
+    assert!(
+        !rules.contains(&CrossModelRule::CanonicalEvent),
+        "{rules:?}"
+    );
+    assert!(
+        rules.contains(&CrossModelRule::InvariantMetric),
+        "{rules:?}"
+    );
+
+    let deterministic = vec![
+        observation("functional", "complete job=1", true),
+        observation("loose", "complete job=2", true),
+    ];
+    let findings = compare_cross_model_observations(&deterministic);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule, CrossModelRule::CanonicalEvent);
+    assert!(findings[0].detail.contains("unit 'u0'"), "{findings:?}");
+    assert!(cross_model_applied_rules(&deterministic).contains(&CrossModelRule::CanonicalEvent));
+
+    // A mixed group is not compared canonically either.
+    let mixed = vec![
+        observation("functional", "complete job=1", true),
+        observation("loose", "complete job=2", false),
+    ];
+    assert!(compare_cross_model_observations(&mixed).is_empty());
 }

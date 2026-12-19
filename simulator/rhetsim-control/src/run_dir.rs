@@ -97,8 +97,16 @@ impl RunDir {
 
     /// Atomically write `metrics.json`.
     pub(crate) fn write_metrics(&self, text: &str) -> io::Result<PathBuf> {
+        self.write_metrics_named("metrics.json", text)
+    }
+
+    /// Atomically write a named metrics snapshot under the run directory.
+    pub(crate) fn write_metrics_named(&self, name: &str, text: &str) -> io::Result<PathBuf> {
+        let path = self.root.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         self.ensure()?;
-        let path = self.metrics_path();
         write_atomic(&path, text.as_bytes())?;
         Ok(path)
     }

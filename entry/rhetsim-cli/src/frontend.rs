@@ -238,7 +238,9 @@ pub(crate) fn list_observability(parsed: &ParsedArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn parse_checker_mode(parsed: &ParsedArgs) -> Result<rhetsim_core::checker::CheckerMode, CliError> {
+pub(crate) fn parse_checker_mode(
+    parsed: &ParsedArgs,
+) -> Result<rhetsim_core::checker::CheckerMode, CliError> {
     match parsed.str("--checker") {
         Some(raw) => match crate::parse_checker(&raw) {
             Some(mode) => Ok(mode),
@@ -248,6 +250,32 @@ fn parse_checker_mode(parsed: &ParsedArgs) -> Result<rhetsim_core::checker::Chec
         },
         None => Ok(rhetsim_core::checker::CheckerMode::Off),
     }
+}
+
+/// Reject option combinations that would otherwise bypass `--cross-model`.
+pub(crate) fn validate_cross_model_usage(
+    parsed: &ParsedArgs,
+    has_inspect: bool,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    if !parsed.flag("--cross-model") {
+        return Ok(());
+    }
+    if has_inspect || dry_run {
+        return Err(usage_error(
+            "--cross-model cannot be combined with --dry-run or inspect options",
+        ));
+    }
+    if parsed.str("--fidelity").is_some()
+        || parsed.str("--fidelity-for").is_some()
+        || parsed.str("--kpu-model").is_some()
+        || parsed.str("--ai2d-model").is_some()
+    {
+        return Err(usage_error(
+            "--cross-model cannot be combined with --fidelity/--fidelity-for/--kpu-model/--ai2d-model",
+        ));
+    }
+    Ok(())
 }
 
 /// Run a `rhetsim run <scenario|manifest>` command line.
@@ -350,6 +378,7 @@ pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), Cli
             "--dry-run cannot be combined with inspect options",
         ));
     }
+    validate_cross_model_usage(parsed, action.is_some(), dry_run)?;
     let request = if let Some(action) = action {
         Request::Inspect {
             source: source.clone(),
@@ -445,6 +474,7 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(
         Err(error) => return Err(usage_error(error)),
     };
     let source = ManifestSource::File(path.clone());
+    validate_cross_model_usage(parsed, action.is_some(), parsed.flag("--dry-run"))?;
     let request = match action {
         Some(action) => Request::Inspect {
             source: source.clone(),

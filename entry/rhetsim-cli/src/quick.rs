@@ -412,6 +412,27 @@ fn quick_runtime(error: impl Into<String>) -> CliError {
     CliError::runtime(error)
 }
 
+fn reject_unsupported_options(parsed: &ParsedArgs) -> Result<(), CliError> {
+    if parsed.flag("--cross-model") {
+        return Err(quick_usage(
+            "--cross-model is not supported in quick mode; use manifest mode",
+        ));
+    }
+    for flag in [
+        "--fidelity",
+        "--fidelity-for",
+        "--kpu-model",
+        "--ai2d-model",
+    ] {
+        if parsed.str(flag).is_some() {
+            return Err(quick_usage(format!(
+                "{flag} is not supported in quick mode; use manifest mode"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn x86_overrides(
     config: &QuickConfig,
     parsed: &ParsedArgs,
@@ -491,6 +512,8 @@ fn quick_overrides(
 }
 
 fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(), CliError> {
+    reject_unsupported_options(parsed)?;
+    let checker_mode = crate::frontend::parse_checker_mode(parsed)?;
     let config = parse_parsed(parsed).map_err(quick_usage)?;
     let overrides = quick_overrides(&config, parsed)?;
     let machine = rhetsim_control::MachineRef::new(config.machine.clone());
@@ -567,7 +590,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
         &source,
         parsed,
         diag,
-        rhetsim_core::checker::CheckerMode::Off,
+        checker_mode,
         crate::RunContext::default(),
     )?;
     drop(temp_dtb);

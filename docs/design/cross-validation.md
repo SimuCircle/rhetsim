@@ -52,14 +52,17 @@ checker 复用同一套比较逻辑。
 
 ### 2.2 Model guarantees 消费
 
-`CrossModelObservation` 记录每个 fidelity 的 `io_contract` /
-`preserves_invariant_metrics`、事件序列、invariant metrics、全部 metric
-值与 tolerance 声明。`compare_cross_model_observations` 的规则：
+`CrossModelObservation` 记录每个 unit 的 `unit` 标识、fidelity 对应的
+model 名、`io_contract` / `preserves_invariant_metrics`、canonical 事件
+可比性（`canonical_events_comparable`，由运行时执行模式决定）、事件序列、
+invariant metrics、全部 metric 值与 tolerance 声明。运行时按 unit 拆分
+observation；`compare_cross_model_observations` 先按 `unit` 分组，再在组内
+比较，因此不同 unit 的 metric / model 同名不会互相覆盖或串用 tolerance。
 
 | guarantee | 消费方式 |
 |---|---|
-| `io_contract = true` | 与第一个 `io_contract = true` 的基线模型做 canonical 事件序列精确比较；`false` 跳过 |
-| `preserves_invariant_metrics = true` | 与第一个 `preserves_invariant_metrics = true` 的基线比较所有 invariant metrics；`false` 跳过 |
+| `io_contract = true` | 在同一 unit 组内且该组所有 observation 都 `canonical_events_comparable = true` 时，与第一个 `io_contract = true` 的基线模型做 canonical 事件序列精确比较；否则跳过 canonical 规则 |
+| `preserves_invariant_metrics = true` | 在同一 unit 组内与第一个 `preserves_invariant_metrics = true` 的基线比较所有 invariant metrics；`false` 跳过 |
 | `latency_modeled = true` | 至少一个纳秒 unit 的 metric 必须非零 |
 | `deferred_completion = true` | exercise 必须推进过 modeled time（`clock.now_ns() > 0`），且结束后不能遗留 pending timing event |
 
@@ -132,16 +135,32 @@ conformance 覆盖正向工作负载以及 canonical 分歧与 tolerance 越界�
   与 `summary.by_rule`。
 
 运行时接线（`--cross-model`）：`rhetsim-cli` 提供独立的多趟运行入口
-（默认关闭），对 manifest 中 class 声明多 fidelity 的组件逐档重跑同一
-workload——每趟经 `CanonicalEventRecorder`（trace 类别 `dma`/`mmio`/`irq`
-翻译为 canonical 事件）与 platform 指标快照（`invariant=true` 的采样 +
-全部采样 + class `ModelDesc.tolerances`）组装 `CrossModelObservation`；
-全部趟次结束后 `CrossModelChecker` 按 `--checker` 模式比较（`Fail` 即
-非零退出），violations 与首趟内存检查 violation 合并为
-`CheckerBundle::from_violations_with_cross_model`，`checker.json` 带
-`cross_model` 摘要段（models + 三条规则名）与稳定 digest，evidence 写入
-`./rhetsim-runs/<name>-cross-model/`。当前 canonical 事件覆盖组件 trace
-派生类别（加速器 `dma` 完成序列构成 IO 契约）；MMIO 总线级 tap 未接线。
+（默认关闭），先将文档按 catalog 完整展开（含 component companions、
+composite 子域与 `slot_templates`），再对声明多 fidelity 的 unit kind
+逐档重跑同一 workload；每趟只给声明该 fidelity 的类应用 override，并按
+unit 收集 observation：`CanonicalEventRecorder`（trace 类别 `dma`/`mmio`/
+`irq` 翻译为 canonical 事件，`ComponentBuildCtx::trace` 携带 qualified unit
+id）按 unit 归集事件，platform 指标按 unit 分别记录，模型名 / guarantees /
+tolerances 直接取该 unit 实际 resolved fidelity 的 `ModelDesc`。v1 运行时
+`trace` 事件（含 KPU/AI2D/NPU 的 `dma` 完成事件、UART/PLIC）仍是 canonical
+序列来源；MMIO 总线级 tap 未接线。
+
+执行模式决定 canonical 规则是否适用：只有确定性运行（所有相关 scope 为
+`Deterministic`、无 free-running/MTTCG scope、无 KVM backend、无
+non-deterministic 模型声明）才比较 canonical 事件序列；FreeRunning /
+HostDriven / KVM / MTTCG 运行只比较 invariant metrics 与 tolerance。
+`checker.json` 的 `cross_model.rules` 只列出实际应用的规则。
+
+全部趟次结束后 `CrossModelChecker` 按 `--checker` 模式比较；`Fail` 模式
+同样先写出 `checker.json` 与 metrics，再以总 violation 数（包含内存检查
+与 cross-model）非零退出。所有趟的内存检查 violation 去重合并；每趟
+metrics 分别写为 `metrics-pass-<n>-<fidelity>.json`，根 `metrics.json`
+保留首趟以兼容现有 evidence 布局。`checker.json` 带 `cross_model` 摘要段
+（qualified `unit:model` 列表 + 实际应用规则）与稳定 digest，evidence
+写入 `./rhetsim-runs/<name>-cross-model/`。`--cross-model` 与
+`--dry-run`/inspect 选项、显式 fidelity/model override 互斥；quick mode
+显式拒绝 `--cross-model` 与 fidelity/model override，`rhetsim-test` 继续
+拒绝 `--cross-model`。
 
 ## 5. 决策索引
 

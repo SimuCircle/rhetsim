@@ -16,14 +16,23 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// One recorded canonical event plus its emitting unit, when known.
+#[derive(Debug, Clone)]
+struct RecordedCanonicalEvent {
+    unit: Option<String>,
+    event: CanonicalEvent,
+}
+
 /// Runtime canonical-event recorder.
 ///
 /// Component trace events in the canonical categories (`dma`, `mmio`,
 /// `irq`/`plic`/`clint`) are translated into A2 canonical events. Accelerator
 /// components emit `dma` completion events, which form the cross-model IO
-/// contract for functional vs performance comparisons.
+/// contract for functional vs performance comparisons. Events emitted through
+/// `ComponentBuildCtx::trace` carry the qualified unit id, allowing the
+/// runtime collector to scope the sequence to one unit.
 pub struct CanonicalEventRecorder {
-    events: Mutex<Vec<CanonicalEvent>>,
+    events: Mutex<Vec<RecordedCanonicalEvent>>,
 }
 
 impl std::fmt::Debug for CanonicalEventRecorder {
@@ -51,7 +60,21 @@ impl CanonicalEventRecorder {
 
     /// All canonical events recorded so far, in order.
     pub fn events(&self) -> Vec<CanonicalEvent> {
-        self.events.lock_or_recover().clone()
+        self.events
+            .lock_or_recover()
+            .iter()
+            .map(|recorded| recorded.event.clone())
+            .collect()
+    }
+
+    /// Canonical events emitted by one qualified unit, in order.
+    pub fn events_for_unit(&self, unit: &str) -> Vec<CanonicalEvent> {
+        self.events
+            .lock_or_recover()
+            .iter()
+            .filter(|recorded| recorded.unit.as_deref() == Some(unit))
+            .map(|recorded| recorded.event.clone())
+            .collect()
     }
 
     /// Number of recorded events.
@@ -83,7 +106,10 @@ impl TraceSink for CanonicalEventRecorder {
             _ => None,
         };
         if let Some(record) = canonical {
-            self.events.lock_or_recover().push(record);
+            self.events.lock_or_recover().push(RecordedCanonicalEvent {
+                unit: event.unit,
+                event: record,
+            });
         }
     }
 }
@@ -108,22 +134,26 @@ impl TraceSink for FanoutTraceSink {
     }
 }
 
-/// Assemble one pass's cross-model observation from realized platform state.
+struct CollectedUnitMetrics {
+    invariant_metrics: BTreeMap<String, u64>,
+    metrics: BTreeMap<String, u64>,
+}
+
+/// Assemble one pass's per-unit cross-model observations from realized platform
+/// state.
 ///
-/// `fidelity` names the fidelity level every multi-fidelity unit used in this
-/// pass; the observation carries the canonical event sequence, the invariant
-/// metric values and the per-model tolerance envelopes declared by the
-/// classes.
-pub fn collect_cross_model_observation(
+/// Only realized units whose class declares multiple fidelity levels and whose
+/// resolved fidelity equals this pass's `fidelity` produce observations.
+/// Model guarantees and tolerances come from the resolved `ModelDesc` for this
+/// unit; metric maps are never flattened across units.
+pub fn collect_cross_model_observations(
     platform: &Platform,
     catalog: &ComponentCatalog,
     fidelity: FidelityLevel,
+    deterministic: bool,
     recorder: &CanonicalEventRecorder,
-) -> CrossModelObservation {
-    let mut invariant_metrics: BTreeMap<String, u64> = BTreeMap::new();
-    let mut metrics: BTreeMap<String, u64> = BTreeMap::new();
-    let mut tolerances = Vec::new();
-    let mut model_name: Option<String> = None;
+) -> Vec<CrossModelObservation> {
+    let mut metrics_by_unit: BTreeMap<String, CollectedUnitMetrics> = BTreeMap::new();
     for domain in &platform.domains {
         for unit in domain.units.inner().all_units() {
             let guard = unit.lock_or_recover();
@@ -135,29 +165,72 @@ pub fn collect_cross_model_observation(
                 .iter()
                 .map(|desc| (desc.name, desc.invariant))
                 .collect();
+            let mut invariant_metrics = BTreeMap::new();
+            let mut metrics = BTreeMap::new();
             for sample in source.sample_metrics() {
                 metrics.insert(sample.name.to_string(), sample.value);
                 if invariant.get(sample.name).copied().unwrap_or(false) {
                     invariant_metrics.insert(sample.name.to_string(), sample.value);
                 }
             }
-            if let Some(class) = catalog.get(guard.kind()) {
-                if let Some(model) = class.models.iter().find(|model| model.fidelity == fidelity) {
-                    model_name.get_or_insert_with(|| model.name.clone());
-                    tolerances.extend(model.tolerances.iter().cloned());
-                }
-            }
+            metrics_by_unit.insert(
+                guard.id().as_str().to_string(),
+                CollectedUnitMetrics {
+                    invariant_metrics,
+                    metrics,
+                },
+            );
         }
     }
-    CrossModelObservation {
-        model: model_name.unwrap_or_else(|| fidelity.name().to_string()),
-        io_contract: true,
-        preserves_invariant_metrics: true,
-        canonical_events: recorder.events(),
-        invariant_metrics,
-        metrics,
-        tolerances,
+
+    let mut observations = Vec::new();
+    for domain in &platform.domains {
+        for component in &domain.components {
+            let Some(class) = catalog.get(&component.class_kind) else {
+                continue;
+            };
+            if class.fidelities.len() <= 1 {
+                continue;
+            }
+            let actual = platform
+                .fidelity
+                .get(component.id.as_str())
+                .copied()
+                .unwrap_or(fidelity);
+            if actual != fidelity {
+                continue;
+            }
+            let unit_id = component.id.to_string();
+            let model = class.model_for(actual);
+            let (model_name, io_contract, preserves_invariant_metrics, tolerances) = match model {
+                Some(model) => (
+                    model.name.clone(),
+                    model.guarantees.io_contract,
+                    model.guarantees.preserves_invariant_metrics,
+                    model.tolerances.clone(),
+                ),
+                None => (actual.name().to_string(), true, true, Vec::new()),
+            };
+            let collected = metrics_by_unit
+                .remove(&unit_id)
+                .unwrap_or(CollectedUnitMetrics {
+                    invariant_metrics: BTreeMap::new(),
+                    metrics: BTreeMap::new(),
+                });
+            observations.push(CrossModelObservation {
+                unit: unit_id.clone(),
+                model: model_name,
+                io_contract,
+                preserves_invariant_metrics,
+                canonical_events_comparable: deterministic,
+                canonical_events: recorder.events_for_unit(&unit_id),
+                invariant_metrics: collected.invariant_metrics,
+                metrics: collected.metrics,
+                tolerances,
+            });
+        }
     }
+    observations
 }
 
 /// Memory-access checker violations recorded by one realized run.
@@ -169,12 +242,26 @@ pub fn built_mem_violations(platform: &crate::execute::BuiltPlatform) -> Vec<Vio
         .unwrap_or_default()
 }
 
-/// Write the merged cross-model evidence bundle (`checker.json` with the
-/// `cross_model` summary plus the first pass's `metrics.json`) under `root`.
+/// One fidelity pass's metrics evidence snapshot.
+#[derive(Debug, Clone)]
+pub struct CrossModelPassEvidence {
+    /// Zero-based pass index.
+    pub pass_index: usize,
+    /// Fidelity level run by this pass.
+    pub fidelity: FidelityLevel,
+    /// Metrics snapshot collected after this pass.
+    pub metrics: crate::metrics::MetricsBundle,
+}
+
+/// Write the merged cross-model evidence bundle under `root`.
+///
+/// `checker.json` carries the merged `cross_model` summary and violations.
+/// The root `metrics.json` keeps the first pass for compatibility, and every
+/// pass also gets its own `metrics-pass-<n>-<fidelity>.json` snapshot.
 pub fn write_cross_model_evidence(
     root: &Path,
     checker: &crate::checker::CheckerBundle,
-    metrics: &crate::metrics::MetricsBundle,
+    passes: &[CrossModelPassEvidence],
 ) -> Result<PathBuf, String> {
     let run_dir = crate::run_dir::RunDir::new(root);
     run_dir
@@ -183,9 +270,23 @@ pub fn write_cross_model_evidence(
     run_dir
         .write_checker(&checker.to_json_pretty())
         .map_err(|error| format!("write checker: {error}"))?;
+    let first = passes
+        .first()
+        .map(|pass| pass.metrics.clone())
+        .unwrap_or_else(crate::metrics::MetricsBundle::empty);
     run_dir
-        .write_metrics(&metrics.to_json_pretty())
+        .write_metrics(&first.to_json_pretty())
         .map_err(|error| format!("write metrics: {error}"))?;
+    for pass in passes {
+        let name = format!(
+            "metrics-pass-{}-{}.json",
+            pass.pass_index + 1,
+            pass.fidelity.name()
+        );
+        run_dir
+            .write_metrics_named(&name, &pass.metrics.to_json_pretty())
+            .map_err(|error| format!("write {name}: {error}"))?;
+    }
     Ok(run_dir.root().to_path_buf())
 }
 

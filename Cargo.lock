@@ -799,6 +799,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-fixture-cross-model"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-cli",
+ "rhetsim-core",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rhetsim-fixture-vcpu"
 version = "0.1.0"
 dependencies = [
@@ -1203,6 +1214,7 @@ dependencies = [
  "rhetsim-disk-image",
  "rhetsim-dtb",
  "rhetsim-fdt",
+ "rhetsim-fixture-cross-model",
  "rhetsim-fixture-vcpu",
  "rhetsim-hotplug",
  "rhetsim-intc-clint",

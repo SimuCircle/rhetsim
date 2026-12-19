@@ -587,12 +587,19 @@ pub struct CrossModelFinding {
 /// Observable model result fed into cross-model validation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CrossModelObservation {
-    /// Model name.
+    /// Qualified unit identity. Empty for single-component conformance.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    /// Model name (unique within one unit's observations).
     pub model: String,
     /// Whether the model preserves the external IO contract.
     pub io_contract: bool,
     /// Whether the model preserves invariant metrics.
     pub preserves_invariant_metrics: bool,
+    /// Whether canonical events were recorded under a deterministic execution
+    /// scope and may be compared across passes.
+    #[serde(default)]
+    pub canonical_events_comparable: bool,
     /// Canonical MMIO/IRQ/DMA event sequence.
     pub canonical_events: Vec<CanonicalEvent>,
     /// Invariant metric values by contract name.
@@ -643,66 +650,93 @@ pub fn tolerance_allows(reference: u64, actual: u64, tolerance: &ModelTolerance)
     diff <= u128::from(tolerance.absolute) + relative
 }
 
-/// Validate a set of model observations according to the A2 contract:
-///
-/// - models claiming `io_contract` must match the first `io_contract` model's
-///   canonical MMIO/IRQ/DMA event sequence exactly;
-/// - models claiming `preserves_invariant_metrics` must match the first such
-///   model's invariant metrics exactly;
-/// - declared tolerances bound non-invariant metrics against their named
-///   reference model using [`tolerance_allows`].
-pub fn compare_cross_model_observations(
+fn observation_groups(
     observations: &[CrossModelObservation],
-) -> Vec<CrossModelFinding> {
-    let mut findings = Vec::new();
-    if let Some(baseline_index) = observations.iter().position(|obs| obs.io_contract) {
-        let baseline = &observations[baseline_index];
-        for (index, obs) in observations.iter().enumerate() {
-            if index == baseline_index || !obs.io_contract {
-                continue;
-            }
-            if let Err(error) =
-                compare_canonical_events(&baseline.canonical_events, &obs.canonical_events)
-            {
-                findings.push(CrossModelFinding {
-                    rule: CrossModelRule::CanonicalEvent,
-                    detail: format!("{} vs {}: {error}", baseline.model, obs.model),
-                });
+) -> Vec<(&str, Vec<&CrossModelObservation>)> {
+    let mut groups: Vec<(&str, Vec<&CrossModelObservation>)> = Vec::new();
+    for observation in observations {
+        let key = observation.unit.as_str();
+        if let Some((_, group)) = groups.iter_mut().find(|(unit, _)| *unit == key) {
+            group.push(observation);
+        } else {
+            groups.push((key, vec![observation]));
+        }
+    }
+    groups
+}
+
+fn compare_observation_group(
+    unit: &str,
+    observations: &[&CrossModelObservation],
+    findings: &mut Vec<CrossModelFinding>,
+) {
+    let prefix = if unit.is_empty() {
+        String::new()
+    } else {
+        format!("unit '{unit}': ")
+    };
+    // Canonical events are only comparable when every pass for this unit ran
+    // under a deterministic execution scope.
+    if observations
+        .iter()
+        .all(|observation| observation.canonical_events_comparable)
+    {
+        if let Some(baseline_index) = observations
+            .iter()
+            .position(|observation| observation.io_contract)
+        {
+            let baseline = observations[baseline_index];
+            for (index, observation) in observations.iter().enumerate() {
+                if index == baseline_index || !observation.io_contract {
+                    continue;
+                }
+                if let Err(error) = compare_canonical_events(
+                    &baseline.canonical_events,
+                    &observation.canonical_events,
+                ) {
+                    findings.push(CrossModelFinding {
+                        rule: CrossModelRule::CanonicalEvent,
+                        detail: format!(
+                            "{prefix}{} vs {}: {error}",
+                            baseline.model, observation.model
+                        ),
+                    });
+                }
             }
         }
     }
     if let Some(baseline_index) = observations
         .iter()
-        .position(|obs| obs.preserves_invariant_metrics)
+        .position(|observation| observation.preserves_invariant_metrics)
     {
-        let baseline = &observations[baseline_index];
-        for (index, obs) in observations.iter().enumerate() {
-            if index == baseline_index || !obs.preserves_invariant_metrics {
+        let baseline = observations[baseline_index];
+        for (index, observation) in observations.iter().enumerate() {
+            if index == baseline_index || !observation.preserves_invariant_metrics {
                 continue;
             }
             for (name, value) in &baseline.invariant_metrics {
-                match obs.invariant_metrics.get(name) {
+                match observation.invariant_metrics.get(name) {
                     Some(observed) if observed == value => {}
                     Some(observed) => findings.push(CrossModelFinding {
                         rule: CrossModelRule::InvariantMetric,
                         detail: format!(
-                            "invariant metric '{name}' differs: {}={value} {}={observed}",
-                            baseline.model, obs.model
+                            "{prefix}invariant metric '{name}' differs: {}={value} {}={observed}",
+                            baseline.model, observation.model
                         ),
                     }),
                     None => findings.push(CrossModelFinding {
                         rule: CrossModelRule::InvariantMetric,
                         detail: format!(
-                            "{}: invariant metric '{name}' is missing (present at {})",
-                            obs.model, baseline.model
+                            "{prefix}{}: invariant metric '{name}' is missing (present at {})",
+                            observation.model, baseline.model
                         ),
                     }),
                 }
             }
         }
     }
-    for obs in observations {
-        for tolerance in &obs.tolerances {
+    for observation in observations {
+        for tolerance in &observation.tolerances {
             let Some(reference) = observations
                 .iter()
                 .find(|candidate| candidate.model == tolerance.reference)
@@ -710,18 +744,18 @@ pub fn compare_cross_model_observations(
                 findings.push(CrossModelFinding {
                     rule: CrossModelRule::MetricTolerance,
                     detail: format!(
-                        "{}: tolerance metric '{}' references unknown model '{}'",
-                        obs.model, tolerance.metric, tolerance.reference
+                        "{prefix}{}: tolerance metric '{}' references unknown model '{}'",
+                        observation.model, tolerance.metric, tolerance.reference
                     ),
                 });
                 continue;
             };
-            let Some(actual) = obs.metrics.get(&tolerance.metric).copied() else {
+            let Some(actual) = observation.metrics.get(&tolerance.metric).copied() else {
                 findings.push(CrossModelFinding {
                     rule: CrossModelRule::MetricTolerance,
                     detail: format!(
-                        "{}: tolerance metric '{}' is missing",
-                        obs.model, tolerance.metric
+                        "{prefix}{}: tolerance metric '{}' is missing",
+                        observation.model, tolerance.metric
                     ),
                 });
                 continue;
@@ -730,7 +764,7 @@ pub fn compare_cross_model_observations(
                 findings.push(CrossModelFinding {
                     rule: CrossModelRule::MetricTolerance,
                     detail: format!(
-                        "{}: reference model has no metric '{}'",
+                        "{prefix}{}: reference model has no metric '{}'",
                         reference.model, tolerance.metric
                     ),
                 });
@@ -741,8 +775,8 @@ pub fn compare_cross_model_observations(
                 findings.push(CrossModelFinding {
                     rule: CrossModelRule::MetricTolerance,
                     detail: format!(
-                        "{}: metric '{}'={} vs {}={} deviates by {} (allowed relative {}%, absolute {})",
-                        obs.model,
+                        "{prefix}{}: metric '{}'={} vs {}={} deviates by {} (allowed relative {}%, absolute {})",
+                        observation.model,
                         tolerance.metric,
                         actual,
                         reference.model,
@@ -755,7 +789,59 @@ pub fn compare_cross_model_observations(
             }
         }
     }
+}
+
+/// Validate a set of model observations according to the A2 contract:
+///
+/// Observations are grouped by `unit`; rules are applied within each unit so
+/// identical metric names or model names across units never collide.
+///
+/// - models claiming `io_contract` must match the first `io_contract` model's
+///   canonical MMIO/IRQ/DMA event sequence exactly, when every observation in
+///   the unit group is canonical-comparable (deterministic execution);
+/// - models claiming `preserves_invariant_metrics` must match the first such
+///   model's invariant metrics exactly;
+/// - declared tolerances bound non-invariant metrics against their named
+///   reference model in the same unit using [`tolerance_allows`].
+pub fn compare_cross_model_observations(
+    observations: &[CrossModelObservation],
+) -> Vec<CrossModelFinding> {
+    let mut findings = Vec::new();
+    for (unit, group) in observation_groups(observations) {
+        compare_observation_group(unit, &group, &mut findings);
+    }
     findings
+}
+
+/// Rules actually applicable to `observations`, in stable order.
+pub fn cross_model_applied_rules(observations: &[CrossModelObservation]) -> Vec<CrossModelRule> {
+    let groups = observation_groups(observations);
+    let mut rules = Vec::new();
+    let canonical = groups.iter().any(|(_, group)| {
+        group.len() > 1
+            && group
+                .iter()
+                .all(|observation| observation.canonical_events_comparable)
+            && group.iter().any(|observation| observation.io_contract)
+    });
+    if canonical {
+        rules.push(CrossModelRule::CanonicalEvent);
+    }
+    if groups.iter().any(|(_, group)| {
+        group.len() > 1
+            && group
+                .iter()
+                .any(|observation| observation.preserves_invariant_metrics)
+    }) {
+        rules.push(CrossModelRule::InvariantMetric);
+    }
+    if observations
+        .iter()
+        .any(|observation| !observation.tolerances.is_empty())
+    {
+        rules.push(CrossModelRule::MetricTolerance);
+    }
+    rules
 }
 
 pub fn check_config(class: &ComponentClass, config: &Value) -> Result<(), String> {
