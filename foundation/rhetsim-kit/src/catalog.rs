@@ -1,5 +1,6 @@
 //! Built-in component catalog and self-registration.
 
+use crate::behavior::AttachRole;
 use crate::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentFactory, ModelDesc,
 };
@@ -128,6 +129,13 @@ impl ComponentCatalog {
             .values()
             .filter(|class| class.category == category)
             .collect()
+    }
+
+    /// First class declaring the given generic attachment role.
+    pub fn find_by_attach(&self, role: AttachRole) -> Option<&Arc<ComponentClass>> {
+        self.classes
+            .values()
+            .find(|class| class.behavior.attach == Some(role))
     }
 
     /// Number of registered classes.

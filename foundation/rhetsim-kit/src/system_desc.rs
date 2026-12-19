@@ -243,6 +243,23 @@ impl<'a> SystemDescCtx<'a> {
             .filter(|unit| unit.has_role(role))
             .collect()
     }
+
+    /// Primary interrupt controller unit: the first `IrqProvider` that is not
+    /// also a `TimerSource` (an external interrupt controller such as a PLIC),
+    /// falling back to the first `IrqProvider`.
+    pub fn primary_irq_provider(&self) -> Option<&SystemDescUnit> {
+        self.units
+            .iter()
+            .find(|unit| {
+                unit.has_role(ComponentRole::IrqProvider)
+                    && !unit.has_role(ComponentRole::TimerSource)
+            })
+            .or_else(|| {
+                self.units
+                    .iter()
+                    .find(|unit| unit.has_role(ComponentRole::IrqProvider))
+            })
+    }
 }
 
 /// Sink receiving component contributions.
@@ -257,6 +274,15 @@ pub trait SystemDescSink {
     /// Add one ACPI table. The platform container owns RSDP/XSDT and checksum
     /// assembly.
     fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> OmniResult<()>;
+
+    /// Bind the primary device-tree node path contributed for `unit_id`.
+    ///
+    /// Overlay sinks use this to resolve symbolic phandle references to
+    /// existing nodes without knowing component kinds.
+    fn bind_unit(&mut self, _unit_id: &str, _path: &str) {}
+
+    /// Bind a named child device-tree node path contributed for `unit_id`.
+    fn bind_node(&mut self, _unit_id: &str, _name: &str, _path: &str) {}
 }
 
 /// Component-side system description contributor.

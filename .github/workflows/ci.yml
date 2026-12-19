@@ -34,12 +34,19 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Component dependency rule
-        run: scripts/check-component-deps.sh
+        run: |
+          scripts/check-component-deps.sh --self-test
+          scripts/check-component-deps.sh
 
       - name: Layer dependency rule
         run: |
           scripts/check-layer-deps.sh
           scripts/check-layer-deps.sh --self-test
+
+      - name: Architecture contract gate
+        run: |
+          python3 scripts/check-arch-contracts.py --self-test
+          python3 scripts/check-arch-contracts.py
 
       - name: Component template
         run: |

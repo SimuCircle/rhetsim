@@ -49,6 +49,59 @@ pub struct BootBehavior {
     pub description: Option<crate::system_desc::SystemDescriptionRequirement>,
 }
 
+/// Generic device attachment profile advertised by a component class.
+///
+/// CLI device flags (block/network media, PCI host) resolve the component
+/// class through this metadata instead of matching concrete kind strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachRole {
+    /// MMIO block device (for example virtio-mmio block).
+    BlockMmio,
+    /// MMIO network device (for example virtio-mmio net).
+    NetMmio,
+    /// PCI block function attached behind a PCI host bridge.
+    BlockPci,
+    /// PCI network function attached behind a PCI host bridge.
+    NetPci,
+    /// PCI host bridge.
+    PciHost,
+    /// Removable boot image slot (for example an SD card controller).
+    ImageSlot,
+}
+
+impl AttachRole {
+    /// Stable name used in descriptors and diagnostics.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::BlockMmio => "block_mmio",
+            Self::NetMmio => "net_mmio",
+            Self::BlockPci => "block_pci",
+            Self::NetPci => "net_pci",
+            Self::PciHost => "pci_host",
+            Self::ImageSlot => "image_slot",
+        }
+    }
+}
+
+/// Placeholder replaced with the owning unit id in companion configs.
+pub const SELF_UNIT_PLACEHOLDER: &str = "$self";
+
+/// Default companion unit materialized for a component class in author
+/// manifests when the catalog is available.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionUnit {
+    /// Preferred unit id.
+    pub id: String,
+    /// Canonical manifest kind of the companion unit.
+    pub kind: String,
+    /// Config template; exact `"$self"` strings are replaced with the owning
+    /// unit id.
+    #[serde(default)]
+    pub config: serde_json::Value,
+}
+
 /// Declarative behavior metadata attached to a component class.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "snake_case")]
@@ -66,10 +119,16 @@ pub struct ComponentBehavior {
     pub translation_domain: bool,
     /// Accelerator model family for CLI model selectors (e.g. `--kpu-model`).
     /// Generic entry code selects units by this declared family, not by kind.
-    pub model_family: Option<&'static str>,
+    pub model_family: Option<String>,
     /// Adapter-owned auxiliary unit: allowed alongside a bootable machine
     /// core without a boot role (e.g. composite child-domain bridge units).
     pub auxiliary: bool,
+    /// Generic CLI attachment role advertised by this component class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<AttachRole>,
+    /// Default companion units expanded with this class in author manifests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<CompanionUnit>,
 }
 
 impl ComponentBehavior {
@@ -82,6 +141,8 @@ impl ComponentBehavior {
             translation_domain: false,
             model_family: None,
             auxiliary: false,
+            attach: None,
+            companions: Vec::new(),
         }
     }
 
@@ -113,8 +174,8 @@ impl ComponentBehavior {
     }
 
     /// Declare the accelerator model family for CLI model selectors.
-    pub const fn with_model_family(mut self, family: &'static str) -> Self {
-        self.model_family = Some(family);
+    pub fn with_model_family(mut self, family: impl Into<String>) -> Self {
+        self.model_family = Some(family.into());
         self
     }
 
@@ -123,6 +184,29 @@ impl ComponentBehavior {
         self.auxiliary = true;
         self
     }
+
+    /// Declare the generic CLI attachment role of this component class.
+    pub const fn with_attach(mut self, attach: AttachRole) -> Self {
+        self.attach = Some(attach);
+        self
+    }
+
+    /// Declare default companion units expanded with this class.
+    pub fn with_companions(mut self, companions: Vec<CompanionUnit>) -> Self {
+        self.companions = companions;
+        self
+    }
+}
+
+/// Whether a kind's class declares the given attachment role.
+pub fn class_has_attach(
+    catalog: Option<&crate::catalog::ComponentCatalog>,
+    kind: &str,
+    role: AttachRole,
+) -> bool {
+    catalog
+        .and_then(|catalog| catalog.get(kind))
+        .is_some_and(|class| class.behavior.attach == Some(role))
 }
 
 /// Marker for memory-component semantics.

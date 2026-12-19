@@ -842,3 +842,93 @@ fn shared_active_child_reason(
     }
     None
 }
+
+/// Validate the boot core requirements of the root boot domain and its
+/// shared-device execution domains through catalog-declared behavior.
+///
+/// Every class-declared `BootBehavior.requirements` service role must be
+/// provided by the domain (or its shared-device provider), and every
+/// required asset must be declared by the domain's boot description.
+pub fn validate_boot_requirements(
+    view: &DomainView<'_>,
+    catalog: &ComponentCatalog,
+) -> OmniResult<()> {
+    let expanded = view.expanded();
+    let mut domains: Vec<DomainView<'_>> = vec![view.clone()];
+    if let Ok(plans) = expanded.domain_plan() {
+        for plan in plans {
+            if plan.parent.is_some() && plan.domain.shared_devices.is_some() {
+                if let Ok(domain) = DomainView::at(expanded, &plan.path) {
+                    domains.push(domain);
+                }
+            }
+        }
+    }
+
+    let mut boot_core_found = false;
+    for domain in &domains {
+        let cores: Vec<&crate::expanded::ExpandedUnit> = domain
+            .units()
+            .iter()
+            .filter(|unit| is_boot_core(catalog, &unit.kind))
+            .collect();
+        if cores.is_empty() {
+            continue;
+        }
+        boot_core_found = true;
+        let provider = domain.shared_device_provider();
+        let provider = provider.as_ref().unwrap_or(domain);
+        for core in cores {
+            let Some(class) = catalog.get(&core.kind) else {
+                continue;
+            };
+            let Some(boot) = class.behavior.boot.as_ref() else {
+                continue;
+            };
+            for requirement in &boot.requirements.services {
+                let providers = provider
+                    .units()
+                    .iter()
+                    .filter(|unit| class_has_role(Some(catalog), &unit.kind, requirement.role))
+                    .count();
+                if (providers as u32) < requirement.min {
+                    return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                        "boot requires a {} unit in domain '{}' (found {providers}, need {})",
+                        requirement.role.name(),
+                        provider.path().as_str(),
+                        requirement.min
+                    )));
+                }
+            }
+            for requirement in &boot.requirements.assets {
+                if !requirement.required {
+                    continue;
+                }
+                let declared = domain.boot().is_some_and(|boot| {
+                    boot.assets().iter().any(|asset| {
+                        asset.kind == requirement.kind
+                            && asset.path.is_some_and(|path| !path.is_empty())
+                    })
+                });
+                if !declared {
+                    return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                        "boot requires a {} asset",
+                        requirement.kind.name()
+                    )));
+                }
+            }
+        }
+    }
+    if !boot_core_found {
+        return Err(rhetsim_core::error::OmniError::InvalidConfig(
+            "boot requires at least one bootable executable unit (Executable + BootProtocol)"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_boot_core(catalog: &ComponentCatalog, kind: &str) -> bool {
+    class_has_role(Some(catalog), kind, ComponentRole::Executable)
+        && class_has_role(Some(catalog), kind, ComponentRole::BootProtocol)
+}

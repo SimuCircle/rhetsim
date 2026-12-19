@@ -188,6 +188,33 @@ kind = "rhetsim-cpu-x86"
 }
 
 #[test]
+fn catalog_expansion_materializes_component_companions() {
+    let manifest = load_from_str(
+        r#"
+name = "x86-companions"
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+"#,
+    )
+    .expect("manifest");
+    let catalog = rhetsim_cli::catalog().expect("catalog");
+    let expanded = Expander::new()
+        .expand_with_catalog(&manifest, &catalog)
+        .expect("expand with catalog");
+    let root = &expanded.domains[0];
+    let pci = root
+        .units
+        .iter()
+        .find(|unit| unit.id == "pci0")
+        .expect("pci companion");
+    assert_eq!(pci.kind, "rhetsim-bus-pci");
+    assert_eq!(pci.config["host"], "cpu0");
+    assert!(root.units.iter().any(|unit| unit.id == "com1"));
+    assert!(root.units.iter().any(|unit| unit.id == "kvm-service0"));
+}
+
+#[test]
 fn x86_author_manifest_preserves_explicit_device_units() {
     let manifest = load_from_str(
         r#"

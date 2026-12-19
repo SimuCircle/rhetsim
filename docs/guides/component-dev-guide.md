@@ -101,6 +101,12 @@ rhetsim_kit::regs! {
 回退到 `RegisterBank::read_at/write_at`。把 `RegisterMap` 挂到
 `ComponentClass` 上，validator 与工具即可知道寄存器布局。
 
+`ComponentBehavior` 也承载通用平台编排元数据：`boot.requirements` 声明
+资产/角色需求，`attach` 声明 CLI 设备挂载能力（block/net、PCI/media slot），
+`companions` 声明 author manifest 的默认伴随单元（配置中的 `"$self"` 会替换为
+所属 unit id）。`SystemDescriber` 通过 `SystemDescSink::bind_unit` /
+`bind_node` 绑定节点，供 `DtbOverlay` 解析预编译 DTB 中的符号 phandle。
+
 ### 3.3 Unit、MemTarget 与 IRQ
 
 - `Unit::id()` / `kind()`：稳定身份与 canonical kind；
@@ -111,7 +117,11 @@ rhetsim_kit::regs! {
   `write(offset, size, value)`，访问大小用 `MemAccessSize`；
 - `Unit::realize(ctx)`：从 `RealizeCtx` 解析资源句柄，例如
   `IrqOutput::resolve(ctx.irq_router, self.id(), "irq")`；
-- `Unit::reset()`：恢复上电默认状态，并降下电平 IRQ。
+- `Unit::reset()`：恢复上电默认状态，并降下电平 IRQ；
+- `Unit::as_machine_control()`：可选的通用机器核控制句柄（JIT 开关、直接内存
+  映射、局部核心/辅助镜像 boot handoff），平台不 downcast 具体 CPU 类型；
+- `Unit::reset_on_domain_lifecycle()`：域生命周期是否 reset 该单元（边界
+  plumbing 可返回 `false`）。
 
 组件不直接持有其他域或具体总线的句柄；跨域/跨边界资源通过
 `RealizeCtx` 与 host 提供的句柄访问。

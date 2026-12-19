@@ -399,15 +399,15 @@ impl PlatformHooks for BootPlatformHooks {
                         self.root_stop.store(true, Ordering::Release);
                     }
                 } else {
-                    let now = self.clint.mtime();
+                    let now = self.timer.time_ticks();
                     if deadline > now {
                         let advance = (deadline - now).min(IDLE_BATCH_JUMP);
-                        self.clint.tick(advance);
+                        self.timer.tick(advance);
                     }
                 }
             }
         }
-        let mtime = self.clint.mtime();
+        let mtime = self.timer.time_ticks();
         // Scheduled hotplug actions and mediated guest slot requests.
         if !self.prep.slot_actions.is_empty() {
             while let Some(action) = self.prep.slot_actions.get(self.slots_next_action) {
@@ -507,9 +507,9 @@ impl PlatformHooks for BootPlatformHooks {
                 continue;
             }
             let child_now = self
-                .child_clints
+                .child_timers
                 .get(*child)
-                .map(|clint| clint.mtime())
+                .map(|timer| timer.time_ticks())
                 .unwrap_or(mtime);
             if child_now < *at {
                 continue;
@@ -615,7 +615,7 @@ impl PlatformHooks for BootPlatformHooks {
         if let Some(error) = self.take_device_error() {
             return Err(error);
         }
-        let mtime_ns = clint_ticks_to_ns(self.clint.mtime());
+        let mtime_ns = clint_ticks_to_ns(self.timer.time_ticks());
         let pending = self.shared.lock_or_recover().pending_exit.take();
         let request = pending.or_else(|| self.poll_exit_sinks());
         let mut idle_ticks = 0u64;

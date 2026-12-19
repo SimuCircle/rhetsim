@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
+mod overlay;
+pub use overlay::DtbOverlay;
+
 #[derive(Debug, Error)]
 pub enum DtbError {
     #[error("{0}")]

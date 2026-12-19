@@ -7,9 +7,9 @@
 //! This module is the single scope/lifecycle builder for both execution
 //! paths: the generic control flow (via [`build_domain_scopes`]) and the CLI
 //! boot adapter (via [`build_free_running_scope`] + [`build_domain_lifecycle`]).
-//! Concrete CPU configuration (JIT switch, DRAM direct mapping, boot
-//! handoff) stays in the entry adapter, which hands the builder plain
-//! `Box<dyn Unit>` values.
+//! Host-driven CPU configuration (JIT switch, DRAM direct mapping, boot
+//! handoff) stays in the entry adapter through `Unit::as_machine_control`;
+//! the builder receives plain `Box<dyn Unit>` values.
 
 use crate::execute::UnitArc;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
@@ -56,10 +56,6 @@ pub fn default_free_running_tuning() -> MttcgTuning {
         early_stop_on_init: false,
     }
 }
-
-/// Kind of composite boundary plumbing units that boundary state management
-/// resets itself; scope lifecycles skip them.
-pub const BOUNDARY_VIEW_KIND: &str = "rhetsim-boundary-channel-view";
 
 struct PlatformGroupInner {
     providers: Vec<Arc<dyn IrqProvider>>,
@@ -448,9 +444,8 @@ impl DomainScopeLifecycle {
     fn discard(&self, harts: &mut Vec<Box<dyn MttcgHart>>) -> Result<(), String> {
         for unit in &self.units {
             let mut guard = unit.lock_or_recover();
-            if guard.kind() == BOUNDARY_VIEW_KIND {
-                // Boundary channel views are boundary-owned plumbing; the
-                // boundary state machine resets them itself.
+            if !guard.reset_on_domain_lifecycle() {
+                // Boundary-owned plumbing is reset by the boundary state machine.
                 continue;
             }
             guard.reset().map_err(|error| error.to_string())?;

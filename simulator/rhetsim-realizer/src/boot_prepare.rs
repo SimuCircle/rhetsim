@@ -7,15 +7,18 @@
 //! realization: what the realizer reads is the final tree the guest sees.
 
 use crate::boot::load_boot_context;
+use crate::system_desc::apply_dtb_overlay;
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_dtb::DtbOverlay;
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
+use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
 use rhetsim_kit::DomainPath;
 use rhetsim_manifest::boot_plan::DEFAULT_DTB_OFFSET;
 use rhetsim_manifest::expanded::ExpandedManifest;
 use rhetsim_manifest::DomainView;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// One boundary side window described in the root device tree.
@@ -25,46 +28,29 @@ pub struct BoundaryDtNode<'a> {
     pub base: u64,
     /// Window size in bytes.
     pub size: u64,
-    /// Optional PLIC IRQ line.
+    /// Optional IRQ line.
     pub irq: Option<u32>,
+    /// Interrupt-controller unit id routing `irq`, when connected.
+    pub irq_parent: Option<&'a str>,
     /// Boundary id (`rhetsim,boundary-id`).
     pub boundary_id: &'a str,
     /// Side name (`rhetsim,side`).
     pub side: &'a str,
 }
 
-/// QEMU-virt PCIe host bridge layout.
-#[derive(Clone, Copy)]
-pub struct PciDtSpec {
-    ecam_base: u64,
-    ecam_size: u64,
-    mmio_base: u64,
-    mmio_size: u64,
-    devices: u32,
-}
-
-const PCI_ECAM_BASE: u64 = 0x3000_0000;
-const PCI_ECAM_SIZE: u64 = 0x0100_0000;
-const PCI_MMIO_BASE: u64 = 0x4000_0000;
-const PCI_MMIO_SIZE: u64 = 0x4000_0000;
-const PCI_INTX_IRQ_BASE: u32 = 32;
-const PCI_INTX_LINES_PER_PORT: u32 = 4;
-const PCI_ROOT_PORT_FIRST_DEV: u32 = 4;
-const PCI_ROOT_PORT_STRIDE: u32 = 4;
-const SIFIVE_TEST_SIZE: u64 = 0x1000;
-const VIRTIO_MMIO_SIZE: u64 = 0x1000;
-
 /// Load and prepare the boot context of one domain.
 ///
-/// For RISC-V domains this patches the root DTB (bootargs, initrd, memory
-/// size, virtio/boundary/PCIe/finisher nodes) and validates or generates the
-/// active-child DTB. Other architectures keep the loaded assets unchanged.
+/// The platform keeps prebuilt device trees authoritative: `/chosen` and an
+/// explicit memory override are patched generically, and component
+/// [`SystemDescriber`](rhetsim_kit::system_desc::SystemDescriber)
+/// contributions are applied as an overlay that adds missing nodes while
+/// preserving existing board nodes and properties.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_boot_context(
     expanded: &ExpandedManifest,
     path: &DomainPath,
     boot: &rhetsim_manifest::manifest::BootDesc,
-    manifest_dir: &std::path::Path,
+    manifest_dir: &Path,
     dram_base: u64,
     boundary_nodes: &[BoundaryDtNode<'_>],
     catalog: &rhetsim_kit::ComponentCatalog,
@@ -142,74 +128,125 @@ fn prepare_root_context(
         }
         None => None,
     };
-    let virtio_nodes: Vec<(u64, u64, u32)> = view
-        .units()
-        .iter()
-        .filter_map(|unit| {
-            if unit.kind != "rhetsim-io-virtio-blk" && unit.kind != "rhetsim-io-virtio-net" {
-                return None;
-            }
-            let base = view.target_base(&unit.id)?;
-            let size = view.target_window(&unit.id).unwrap_or(VIRTIO_MMIO_SIZE);
-            let irq = view.irq_number(&unit.id).unwrap_or(0);
-            Some((base, size, irq))
-        })
-        .collect();
-    let test_base = view
-        .first_of_kind("rhetsim-misc-sifive-test")
-        .and_then(|unit| view.target_base(&unit.id))
-        .unwrap_or(0);
-    let pci_spec = view.first_of_kind("rhetsim-bus-pci").map(|unit| {
-        let config = &unit.config;
-        let mut devices = view
-            .units()
-            .iter()
-            .filter(|unit| {
-                unit.kind == "rhetsim-io-virtio-blk-pci" || unit.kind == "rhetsim-io-virtio-net-pci"
-            })
-            .count() as u32;
-        for slot in &expanded.slots {
-            if let Some(bdf) = slot.bdf {
-                devices = devices.max(u32::from(bdf.bus));
-            }
-        }
-        PciDtSpec {
-            ecam_base: config
-                .get("ecam_base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(PCI_ECAM_BASE),
-            ecam_size: config
-                .get("ecam_size")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(PCI_ECAM_SIZE),
-            mmio_base: config
-                .get("mmio_base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(PCI_MMIO_BASE),
-            mmio_size: config
-                .get("mmio_size")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(PCI_MMIO_SIZE),
-            devices,
-        }
-    });
-    let patched = patch_boot_dtb(
+    let patched = patch_root_dtb(
         &dtb.data,
-        &DtbPatchSpec {
-            bootargs: ctx.desc.append.as_deref(),
-            initrd,
-            memory_size: memory_override,
-            dram_base,
-            dram_size,
-            virtio_nodes: &virtio_nodes,
-            boundary_nodes,
-            pci: pci_spec.as_ref(),
-            reset_mmio: (test_base != 0).then_some(test_base),
-        },
+        expanded,
+        view.path(),
+        catalog,
+        ctx.desc.append.as_deref(),
+        initrd,
+        boundary_nodes,
+        memory_override,
+        dram_base,
+        dram_size,
     )
     .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
     replace_dtb_asset(&mut ctx, &dtb, patched);
     Ok(ctx)
+}
+
+/// Apply generic root DTB preparation: `/chosen`, explicit memory override,
+/// component describer overlay and boundary channel nodes.
+#[allow(clippy::too_many_arguments)]
+pub fn patch_root_dtb(
+    data: &[u8],
+    expanded: &ExpandedManifest,
+    path: &DomainPath,
+    catalog: &rhetsim_kit::ComponentCatalog,
+    bootargs: Option<&str>,
+    initrd: Option<(u64, u64)>,
+    boundary_nodes: &[BoundaryDtNode<'_>],
+    memory_size: Option<u64>,
+    dram_base: u64,
+    dram_size: u64,
+) -> OmniResult<Vec<u8>> {
+    let mut fdt = Fdt::parse(data)
+        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+    fdt.patch_chosen(&ChosenPatch {
+        bootargs: bootargs.map(str::to_string),
+        initrd,
+    })
+    .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+    apply_memory_override(&mut fdt, memory_size, dram_base, dram_size)
+        .map_err(OmniError::InvalidConfig)?;
+    let mut overlay = DtbOverlay::from_fdt(&fdt);
+    apply_dtb_overlay(expanded, path, catalog, &mut overlay, None)?;
+    for node in boundary_nodes {
+        add_boundary_node(&mut overlay, node)?;
+    }
+    let tree = overlay
+        .finish()
+        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+    tree.to_bytes()
+        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))
+}
+
+fn add_boundary_node(overlay: &mut DtbOverlay, spec: &BoundaryDtNode<'_>) -> OmniResult<()> {
+    let path = format!("/soc/channel@{:x}", spec.base);
+    overlay.add_node(&path)?;
+    overlay.set_property(
+        &path,
+        "compatible",
+        PropValue::strings(&["rhetsim,boundary-channel"]),
+    )?;
+    overlay.set_property(
+        &path,
+        "reg",
+        PropValue::cells(&address_size_cells(spec.base, spec.size)),
+    )?;
+    if let (Some(irq), Some(parent)) = (spec.irq, spec.irq_parent) {
+        overlay.set_property(
+            &path,
+            "interrupt-parent",
+            PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(
+                parent.to_string(),
+            ))]),
+        )?;
+        overlay.set_property(&path, "interrupts", PropValue::cells(&[irq]))?;
+    }
+    overlay.set_property(
+        &path,
+        "rhetsim,boundary-id",
+        PropValue::string(spec.boundary_id),
+    )?;
+    overlay.set_property(&path, "rhetsim,side", PropValue::string(spec.side))?;
+    overlay.set_property(&path, "status", PropValue::string("okay"))?;
+    Ok(())
+}
+
+fn apply_memory_override(
+    fdt: &mut Fdt,
+    memory_size: Option<u64>,
+    dram_base: u64,
+    dram_size: u64,
+) -> Result<(), String> {
+    let Some(size) = memory_size else {
+        return Ok(());
+    };
+    let Some(node) = find_node_with_device_type(&mut fdt.root, "memory") else {
+        return Ok(());
+    };
+    let base = node.cells("reg").and_then(|cells| match cells.as_slice() {
+        [high, low, ..] => Some((u64::from(*high) << 32) | u64::from(*low)),
+        _ => None,
+    });
+    let Some(base) = base else {
+        return Ok(());
+    };
+    let dram_end = dram_base
+        .checked_add(dram_size)
+        .ok_or_else(|| "domain DRAM range overflows".to_string())?;
+    let end = base
+        .checked_add(size)
+        .ok_or_else(|| "memory override range overflows".to_string())?;
+    if base < dram_base || end > dram_end {
+        return Err(format!(
+            "memory override {size:#x} at DTB base {base:#x} exceeds the domain DRAM range {:#x}..{:#x}",
+            dram_base, dram_end
+        ));
+    }
+    node.set_property(Property::cells("reg", &address_size_cells(base, size)));
+    Ok(())
 }
 
 fn prepare_child_context(
@@ -348,176 +385,6 @@ fn replace_dtb_asset(ctx: &mut BootContext, previous: &LoadedBootAsset, data: Ve
     }
 }
 
-/// Context for one boot DTB patch pass.
-pub struct DtbPatchSpec<'a> {
-    pub bootargs: Option<&'a str>,
-    pub initrd: Option<(u64, u64)>,
-    pub memory_size: Option<u64>,
-    /// Domain DRAM range for validating a memory override.
-    pub dram_base: u64,
-    pub dram_size: u64,
-    pub virtio_nodes: &'a [(u64, u64, u32)],
-    pub boundary_nodes: &'a [BoundaryDtNode<'a>],
-    pub pci: Option<&'a PciDtSpec>,
-    pub reset_mmio: Option<u64>,
-}
-
-pub fn patch_boot_dtb(data: &[u8], spec: &DtbPatchSpec<'_>) -> Result<Vec<u8>, String> {
-    let mut fdt = Fdt::parse(&crate::boot::patch_chosen(
-        data,
-        spec.bootargs,
-        spec.initrd,
-    )?)
-    .map_err(|error| error.to_string())?;
-    if let Some(size) = spec.memory_size {
-        if let Some(node) = find_node_with_device_type(&mut fdt.root, "memory") {
-            let base = node.cells("reg").and_then(|cells| match cells.as_slice() {
-                [high, low, ..] => Some((u64::from(*high) << 32) | u64::from(*low)),
-                _ => None,
-            });
-            if let Some(base) = base {
-                let dram_end = spec
-                    .dram_base
-                    .checked_add(spec.dram_size)
-                    .ok_or_else(|| "domain DRAM range overflows".to_string())?;
-                let end = base
-                    .checked_add(size)
-                    .ok_or_else(|| "memory override range overflows".to_string())?;
-                if base < spec.dram_base || end > dram_end {
-                    return Err(format!(
-                        "memory override {size:#x} at DTB base {base:#x} exceeds the domain DRAM range {:#x}..{:#x}",
-                        spec.dram_base, dram_end
-                    ));
-                }
-                node.set_property(Property::cells("reg", &address_size_cells(base, size)));
-            }
-        }
-    }
-    if let Some(base) = spec.reset_mmio {
-        if let Some(node) = find_test_node(&mut fdt.root) {
-            node.name = format!("test@{base:x}");
-            node.set_property(Property::cells(
-                "reg",
-                &address_size_cells(base, SIFIVE_TEST_SIZE),
-            ));
-        }
-    }
-    if !spec.virtio_nodes.is_empty() {
-        let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
-        let nodes: Vec<Node> = spec
-            .virtio_nodes
-            .iter()
-            .map(|(base, size, irq)| {
-                let mut node = Node::new(format!("virtio_mmio@{base:x}"));
-                node.set_property(Property::strings("compatible", &["virtio,mmio"]));
-                node.set_property(Property::cells("reg", &address_size_cells(*base, *size)));
-                node.set_property(Property::cells("interrupt-parent", &[plic]));
-                node.set_property(Property::cells("interrupts", &[*irq]));
-                node
-            })
-            .collect();
-        let parent = match fdt
-            .root
-            .children
-            .iter()
-            .position(|child| child.name == "soc")
-        {
-            Some(index) => &mut fdt.root.children[index],
-            None => &mut fdt.root,
-        };
-        for node in nodes {
-            if parent.child(&node.name).is_none() {
-                parent.add_child(node);
-            }
-        }
-    }
-    if !spec.boundary_nodes.is_empty() {
-        let plic = if spec.boundary_nodes.iter().any(|node| node.irq.is_some()) {
-            Some(plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?)
-        } else {
-            None
-        };
-        let nodes: Vec<Node> = spec
-            .boundary_nodes
-            .iter()
-            .map(|spec| {
-                let mut node = Node::new(format!("channel@{:x}", spec.base));
-                node.set_property(Property::strings(
-                    "compatible",
-                    &["rhetsim,boundary-channel"],
-                ));
-                node.set_property(Property::cells(
-                    "reg",
-                    &address_size_cells(spec.base, spec.size),
-                ));
-                if let (Some(irq), Some(plic)) = (spec.irq, plic) {
-                    node.set_property(Property::cells("interrupt-parent", &[plic]));
-                    node.set_property(Property::cells("interrupts", &[irq]));
-                }
-                node.set_property(Property::string("rhetsim,boundary-id", spec.boundary_id));
-                node.set_property(Property::string("rhetsim,side", spec.side));
-                node.set_property(Property::string("status", "okay"));
-                node
-            })
-            .collect();
-        let parent = match fdt
-            .root
-            .children
-            .iter()
-            .position(|child| child.name == "soc")
-        {
-            Some(index) => &mut fdt.root.children[index],
-            None => &mut fdt.root,
-        };
-        for node in nodes {
-            if parent.child(&node.name).is_none() {
-                parent.add_child(node);
-            }
-        }
-    }
-    if let Some(pci) = spec.pci {
-        let plic = plic_phandle(&fdt.root).ok_or_else(|| "DTB has no PLIC phandle".to_string())?;
-        let mut node = Node::new(format!("pci@{:x}", pci.ecam_base));
-        node.set_property(Property::strings("compatible", &["pci-host-ecam-generic"]));
-        node.set_property(Property::string("device_type", "pci"));
-        node.set_property(Property::cells("#address-cells", &[3]));
-        node.set_property(Property::cells("#size-cells", &[2]));
-        node.set_property(Property::cells("#interrupt-cells", &[1]));
-        node.set_property(Property::cells(
-            "reg",
-            &address_size_cells(pci.ecam_base, pci.ecam_size),
-        ));
-        let last_bus = (pci.ecam_size / 0x10_0000).saturating_sub(1) as u32;
-        node.set_property(Property::cells("bus-range", &[0, last_bus]));
-        node.set_property(Property::cells(
-            "ranges",
-            &[
-                0x0200_0000,
-                (pci.mmio_base >> 32) as u32,
-                pci.mmio_base as u32,
-                (pci.mmio_base >> 32) as u32,
-                pci.mmio_base as u32,
-                (pci.mmio_size >> 32) as u32,
-                pci.mmio_size as u32,
-            ],
-        ));
-        node.set_property(Property::cells("interrupt-map-mask", &[0xffff, 0, 0, 7]));
-        let mut map = Vec::with_capacity(pci.devices as usize * 4 * 6);
-        for port in 0..pci.devices {
-            let devfn = (PCI_ROOT_PORT_FIRST_DEV + port * PCI_ROOT_PORT_STRIDE) << 11;
-            let irq_base = PCI_INTX_IRQ_BASE + port * PCI_INTX_LINES_PER_PORT;
-            for pin in 1..=4u32 {
-                map.extend_from_slice(&[devfn, 0, 0, pin, plic, irq_base + pin - 1]);
-            }
-        }
-        node.set_property(Property::cells("interrupt-map", &map));
-        if fdt.root.child(&node.name).is_none() {
-            fdt.root.add_child(node);
-        }
-    }
-    fdt.to_bytes().map_err(|error| error.to_string())
-}
-
 pub fn address_size_cells(base: u64, size: u64) -> Vec<u32> {
     vec![
         (base >> 32) as u32,
@@ -537,31 +404,4 @@ fn find_node_with_device_type<'a>(node: &'a mut Node, kind: &str) -> Option<&'a 
         }
     }
     None
-}
-
-fn find_test_node(node: &mut Node) -> Option<&mut Node> {
-    if node.name.starts_with("test@") {
-        return Some(node);
-    }
-    for child in &mut node.children {
-        if let Some(found) = find_test_node(child) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-pub fn plic_phandle(node: &Node) -> Option<u32> {
-    if let Some(compatible) = node.property("compatible") {
-        let is_plic = compatible
-            .as_strings()
-            .is_some_and(|values| values.contains(&"riscv,plic0"))
-            || compatible.as_str() == Some("riscv,plic0");
-        if is_plic {
-            return node
-                .cells("phandle")
-                .and_then(|cells| cells.first().copied());
-        }
-    }
-    node.children.iter().find_map(plic_phandle)
 }

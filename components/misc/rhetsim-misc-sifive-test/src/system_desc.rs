@@ -47,6 +47,7 @@ impl SystemDescriber for SiFiveTestDescriber {
         out: &mut dyn SystemDescSink,
     ) -> OmniResult<()> {
         let path = format!("/test@{:x}", self.base);
+        out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;
         out.set_property(
             &path,

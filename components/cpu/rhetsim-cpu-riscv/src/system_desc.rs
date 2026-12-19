@@ -87,6 +87,7 @@ impl SystemDescriber for RiscvCpuDescriber {
         let isa = cpu_type.profile().dts_isa;
         let index = self.hart_index;
         let cpu_path = format!("/cpus/cpu@{index}");
+        out.bind_unit(&self.unit_id, &cpu_path);
         out.add_node(&cpu_path)?;
         out.set_property(&cpu_path, "device_type", PropValue::string("cpu"))?;
         out.set_property(&cpu_path, "reg", PropValue::cells(&[index as u32]))?;
@@ -105,6 +106,7 @@ impl SystemDescriber for RiscvCpuDescriber {
         }
 
         let intc_path = format!("{cpu_path}/interrupt-controller");
+        out.bind_node(&self.unit_id, "interrupt-controller", &intc_path);
         out.add_node(&intc_path)?;
         out.set_property(&intc_path, "#address-cells", PropValue::cells(&[0]))?;
         out.set_property(&intc_path, "#interrupt-cells", PropValue::cells(&[1]))?;

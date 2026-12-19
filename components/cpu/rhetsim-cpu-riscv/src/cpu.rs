@@ -12,7 +12,7 @@ use crate::smp::AtomicMonitor;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::backend::execution::ExecutionBackend;
-use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};
+use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol, MachineCoreControl};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -1663,6 +1663,39 @@ impl BootProtocol for RiscvCpu {
     }
 }
 
+impl MachineCoreControl for RiscvCpu {
+    fn set_jit_enabled(&mut self, enabled: bool) {
+        RiscvCpu::set_jit_enabled(self, enabled);
+    }
+
+    fn set_direct_memory(&mut self, ptr: *mut u8, base: u64, size: u64) {
+        self.set_dram_direct(ptr, base, size);
+    }
+
+    fn configure_boot_handoff(
+        &mut self,
+        hart_index: usize,
+        aux_entry: Option<u64>,
+        local_core_view: bool,
+    ) -> OmniResult<()> {
+        if local_core_view {
+            self.set_hartid(0);
+            self.set_reg(10, 0);
+        }
+        if let Some(entry) = aux_entry {
+            if hart_index > 0 {
+                self.set_reg(11, 0);
+                self.set_pc(entry);
+            }
+        }
+        Ok(())
+    }
+
+    fn entry_pc(&self) -> Option<u64> {
+        Some(RiscvCpu::pc(self))
+    }
+}
+
 impl Unit for RiscvCpu {
     fn id(&self) -> &UnitId {
         &self.id
@@ -1723,6 +1756,10 @@ impl Unit for RiscvCpu {
     }
 
     fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
+        Some(self)
+    }
+
+    fn as_machine_control(&mut self) -> Option<&mut dyn MachineCoreControl> {
         Some(self)
     }
 

@@ -22,10 +22,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$ROOT/Cargo.toml"
 ALL=0
+SELF_TEST=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --manifest-path) MANIFEST="$2"; shift 2 ;;
         --manifest-path=*) MANIFEST="${1#*=}"; shift ;;
+        --self-test) SELF_TEST=1; shift ;;
         --migrated-file|--migrated-file=*)
             # Accepted for backwards compatibility; the gate now discovers
             # every class/model crate automatically.
@@ -33,12 +35,73 @@ while [ $# -gt 0 ]; do
             ;;
         --all) ALL=1; shift ;;
         --help|-h)
-            echo "usage: $0 [--manifest-path PATH] [--all]"
+            echo "usage: $0 [--manifest-path PATH] [--all] [--self-test]"
             exit 0
             ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+
+if [ "$SELF_TEST" -eq 1 ]; then
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    mkdir -p "$tmp/foundation/rhetsim-kit/src" \
+        "$tmp/foundation/rhetsim-riscv-isa/src" \
+        "$tmp/components/rhetsim-cpu-riscv/src" \
+        "$tmp/components/rhetsim-generic/src"
+    cat > "$tmp/Cargo.toml" <<'TOML'
+[workspace]
+resolver = "2"
+members = [
+    "foundation/rhetsim-kit",
+    "foundation/rhetsim-riscv-isa",
+    "components/rhetsim-cpu-riscv",
+    "components/rhetsim-generic",
+]
+TOML
+    for pkg in "foundation/rhetsim-kit:rhetsim-kit" "foundation/rhetsim-riscv-isa:rhetsim-riscv-isa"; do
+        dir="${pkg%%:*}"; name="${pkg##*:}"
+        cat > "$tmp/$dir/Cargo.toml" <<TOML
+[package]
+name = "$name"
+version = "0.1.0"
+edition = "2021"
+TOML
+        : > "$tmp/$dir/src/lib.rs"
+    done
+    cat > "$tmp/components/rhetsim-cpu-riscv/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-cpu-riscv"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+rhetsim-riscv-isa = { path = "../../foundation/rhetsim-riscv-isa" }
+TOML
+    : > "$tmp/components/rhetsim-cpu-riscv/src/lib.rs"
+    cat > "$tmp/components/rhetsim-generic/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-generic"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+TOML
+    : > "$tmp/components/rhetsim-generic/src/lib.rs"
+    "$0" --manifest-path "$tmp/Cargo.toml" >/dev/null
+    printf '%s\n' 'rhetsim-riscv-isa = { path = "../../foundation/rhetsim-riscv-isa" }'         >> "$tmp/components/rhetsim-generic/Cargo.toml"
+    if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
+        echo "component-deps self-test: architecture-exclusive dependency was accepted" >&2
+        exit 1
+    fi
+    if ! grep -Fq "architecture-exclusive" "$tmp/err"; then
+        echo "component-deps self-test: missing diagnostic" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
+    echo "component-deps self-test: ok"
+    exit 0
+fi
 
 python3 - "$MANIFEST" "$ALL" <<'PY'
 import json
@@ -65,8 +128,18 @@ FOUNDATION_ALLOWLIST = {
     "rhetsim-acpi",
     "rhetsim-pci",
     "rhetsim-virtio-api",
+}
+# Architecture-specific foundation crates allowed only for the component
+# whitelist below.
+ARCH_FOUNDATION_CRATES = {
     "rhetsim-riscv-isa",
     "rhetsim-arm-intc-api",
+}
+ARCH_DEP_ALLOWLIST = {
+    "rhetsim-cpu-riscv": {"rhetsim-riscv-isa"},
+    "rhetsim-cpu-arm": {"rhetsim-arm-intc-api"},
+    "rhetsim-intc-gicv3": {"rhetsim-arm-intc-api"},
+    "rhetsim-accel-gpgpu": {"rhetsim-riscv-isa"},
 }
 # Shared support libraries allowed for class crates.
 SUPPORT_LIBRARIES = {"rhetsim-disk-image"}
@@ -113,6 +186,7 @@ for name in targets:
         continue
     role = classify(name, package)
     allowed = {"rhetsim-kit"} | FOUNDATION_ALLOWLIST
+    arch_allowed = ARCH_DEP_ALLOWLIST.get(name, set())
     if role in ("class", "model"):
         allowed |= {dep for dep in packages if is_model_api(dep)}
         # Model API crates may live outside the workspace metadata (external
@@ -138,7 +212,12 @@ for name in targets:
             errors.append(
                 f"component '{name}' depends on 'linkme'; use register_component! from rhetsim-kit"
             )
-        elif dep.startswith("rhetsim-") and dep not in allowed:
+        elif dep in ARCH_FOUNDATION_CRATES and dep not in arch_allowed:
+            errors.append(
+                f"component '{name}' ({role}) depends on architecture-exclusive crate '{dep}'; "
+                f"only whitelisted components may depend on it"
+            )
+        elif dep.startswith("rhetsim-") and dep not in allowed and dep not in arch_allowed:
             errors.append(
                 f"component '{name}' ({role}) depends on '{dep}'; allowed: rhetsim-kit + foundation allowlist"
                 + (" + model API" if role in ("class", "model") else "")

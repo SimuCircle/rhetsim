@@ -2,13 +2,12 @@
 //!
 //! All documents run through the same control-plane path
 //! (`Realizer -> BuiltPlatform -> Scheduler`). Boot documents attach one
-//! free-running scope per executable RISC-V domain and a platform hook that
+//! free-running scope per executable domain and a platform hook that
 //! services console I/O, scripted input, power control, hotplug slots, boot
 //! sequencing, media profile hooks and memory dumps between scheduler
 //! quanta.
 
 use crate::boot::console::{self, ConsoleState, SharedSink};
-use crate::boot::find_shared;
 use crate::boot::hotplug::{parse_slot_actions, BootSlotAction};
 use crate::boot::plan::{boot_plan, BootPlan};
 use crate::boot::power;
@@ -26,14 +25,13 @@ use rhetsim_control::{
     RuntimeContext,
 };
 use rhetsim_core::backend::timing::TimingKind;
-use rhetsim_core::boot::BootProtocol;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
 use rhetsim_core::host::{ConsoleIo, ExitKind, ExitRequest, HostMemory, ShutdownSink};
+use rhetsim_core::irq::TimerSource;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 
-use rhetsim_builtin::boot::{Clint, Plic, RiscvCpu};
 use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
 use rhetsim_runtime::mttcg::MttcgTuning;
 use rhetsim_runtime::{BootSequencer, Scheduler};
@@ -128,8 +126,8 @@ pub(crate) struct BootPlatformHooks {
     root_uart: Arc<dyn ConsoleIo>,
     aux_uart: Option<Arc<dyn ConsoleIo>>,
     child_uarts: Vec<Arc<dyn ConsoleIo>>,
-    child_clints: Vec<Arc<Clint>>,
-    clint: Arc<Clint>,
+    child_timers: Vec<Arc<dyn TimerSource>>,
+    timer: Arc<dyn TimerSource>,
     exit_sinks: Vec<Arc<dyn ShutdownSink>>,
     timing: Arc<TimingCoordinator>,
     metrics_units: Vec<Arc<Mutex<Box<dyn Unit>>>>,

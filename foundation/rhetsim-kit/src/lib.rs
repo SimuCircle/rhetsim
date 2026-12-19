@@ -41,8 +41,8 @@ pub use rhetsim_core::{
 };
 
 pub use behavior::{
-    AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior, MemoryBehavior,
-    ServiceRequirement,
+    AssetRequirement, AttachRole, BootBehavior, BootRequirements, CompanionUnit, ComponentBehavior,
+    MemoryBehavior, ServiceRequirement, SELF_UNIT_PLACEHOLDER,
 };
 pub use boundary::{
     encode_power_status, Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind,
@@ -74,7 +74,7 @@ pub use irq::IrqOutput;
 pub use power::{DomainPowerState, PowerAction, PowerGrant};
 pub use registry::{DomainPath, ScopedUnitRegistry};
 pub use regs::{Access, RegSpec, RegisterArray, RegisterBank, RegisterMap, WriteOutcome};
-pub use rhetsim_core::boot::BootProtocol;
+pub use rhetsim_core::boot::{BootProtocol, MachineCoreControl};
 pub use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem, DmaPortLookup};
 pub use rhetsim_core::profile::{
     CompositeReportRequest, CompositeStage, ProfileComposer, ProfileHook, ProfileReportRequest,

@@ -799,6 +799,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-fixture-vcpu"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "rhetsim-kit",
+]
+
+[[package]]
 name = "rhetsim-hotplug"
 version = "0.1.0"
 dependencies = [
@@ -1195,6 +1203,7 @@ dependencies = [
  "rhetsim-disk-image",
  "rhetsim-dtb",
  "rhetsim-fdt",
+ "rhetsim-fixture-vcpu",
  "rhetsim-hotplug",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",

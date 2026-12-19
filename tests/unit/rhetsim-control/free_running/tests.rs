@@ -66,6 +66,7 @@ struct MockUnit {
     kind: &'static str,
     resets: Arc<AtomicUsize>,
     hart_index: Option<usize>,
+    reset_on_lifecycle: bool,
 }
 
 impl Unit for MockUnit {
@@ -81,6 +82,9 @@ impl Unit for MockUnit {
     fn reset(&mut self) -> OmniResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn reset_on_domain_lifecycle(&self) -> bool {
+        self.reset_on_lifecycle
     }
     fn into_mttcg_hart(
         self: Box<Self>,
@@ -108,6 +112,17 @@ fn mock_unit(
         kind,
         resets: Arc::clone(resets),
         hart_index: mttcg.then_some(0),
+        reset_on_lifecycle: true,
+    })
+}
+
+fn mock_lifecycle_exempt_unit(id: &str, resets: &Arc<AtomicUsize>) -> Box<dyn Unit> {
+    Box::new(MockUnit {
+        id: UnitId::new(id),
+        kind: "mock-boundary-view",
+        resets: Arc::clone(resets),
+        hart_index: None,
+        reset_on_lifecycle: false,
     })
 }
 
@@ -182,10 +197,8 @@ fn lifecycle_discards_units_and_harts_but_skips_boundary_views() {
                 false,
                 &dev_resets,
             ))),
-            Arc::new(Mutex::new(mock_unit(
+            Arc::new(Mutex::new(mock_lifecycle_exempt_unit(
                 "view0",
-                BOUNDARY_VIEW_KIND,
-                false,
                 &view_resets,
             ))),
         ],

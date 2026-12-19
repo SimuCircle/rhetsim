@@ -45,7 +45,7 @@ pub use free_running::{
     FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS, FREE_RUNNING_IDLE_SLICE_TICKS,
     FREE_RUNNING_TIMEBASE_HZ,
 };
-pub use manifest_overrides::{apply_boot_overrides, ensure_x86_machine_units, BootOverrides};
+pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,

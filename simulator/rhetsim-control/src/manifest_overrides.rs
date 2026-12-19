@@ -5,8 +5,8 @@
 //! stays a flag parser and providers/manifest remain the single execution
 //! source.
 
-use rhetsim_kit::behavior::class_has_role;
-use rhetsim_kit::ComponentRole;
+use rhetsim_kit::behavior::{class_has_attach, class_has_role, AttachRole};
+use rhetsim_kit::{ComponentCatalog, ComponentRole};
 use rhetsim_manifest::manifest::{BusDesc, IrqConnectionDesc, MemTargetDesc};
 use rhetsim_virtio_api::{NetBackendKind, VIRTIO_MMIO_SIZE};
 
@@ -68,108 +68,16 @@ const PCI_MMIO_SIZE: u64 = 0x4000_0000;
 const PCI_INTX_IRQ_BASE: u32 = 32;
 const PCI_INTX_LINES_PER_PORT: u32 = 4;
 
-/// Entry policy for x86 machine-core domains: materialize the default x86
-/// machine device units when the author did not declare them explicitly.
-///
-/// This is control-layer platform data (the generic manifest expander no
-/// longer injects a default device set); quick-mode manifests come from the
-/// reference layered machine data and already declare these units.
-pub fn ensure_x86_machine_units(expanded: &mut rhetsim_manifest::ExpandedManifest) {
-    let cpu_units: Vec<(String, String)> = expanded
-        .domains
-        .iter()
-        .flat_map(|domain| {
-            domain
-                .units
-                .iter()
-                .filter(|unit| unit.kind == "rhetsim-cpu-x86")
-                .map(|unit| (domain.id.clone(), unit.id.clone()))
+fn attach_kind(catalog: &ComponentCatalog, role: AttachRole) -> Result<String, String> {
+    catalog
+        .find_by_attach(role)
+        .map(|class| class.kind.clone())
+        .ok_or_else(|| {
+            format!(
+                "component catalog has no class declaring attach role '{}'",
+                role.name()
+            )
         })
-        .collect();
-    for (domain_id, cpu_id) in cpu_units {
-        let Some(domain) = expanded
-            .domains
-            .iter_mut()
-            .find(|domain| domain.id == domain_id)
-        else {
-            continue;
-        };
-        let mut defaults: Vec<(&str, String, serde_json::Value)> = vec![
-            (
-                "rhetsim-x86-kvm-service",
-                "kvm-service0".to_string(),
-                serde_json::json!({"host": cpu_id, "irqchip": true, "pit": true}),
-            ),
-            (
-                "rhetsim-bus-pci",
-                "pci0".to_string(),
-                serde_json::json!({
-                    "host": cpu_id,
-                    "ecam_base": 0xE000_0000u64,
-                    "ecam_size": 0x0100_0000u64,
-                }),
-            ),
-            (
-                "rhetsim-x86-pm-timer",
-                "pm-timer0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-smi",
-                "smi0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-s5",
-                "s5".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-com1",
-                "com1".to_string(),
-                serde_json::json!({"host": cpu_id, "base": 0x3f8u16, "irq": 4u32}),
-            ),
-            (
-                "rhetsim-x86-cmos",
-                "cmos0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-reset",
-                "reset0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-            (
-                "rhetsim-x86-fw-cfg",
-                "fw-cfg0".to_string(),
-                serde_json::json!({"host": cpu_id}),
-            ),
-        ];
-        for (kind, preferred_id, config) in defaults.drain(..) {
-            if domain.units.iter().any(|unit| unit.kind == kind) {
-                continue;
-            }
-            let mut id = preferred_id;
-            let mut suffix = 0u32;
-            while domain.units.iter().any(|unit| unit.id == id) {
-                suffix += 1;
-                id = format!(
-                    "{}_{suffix}",
-                    kind.replace("rhetsim-", "").replace('-', "_")
-                );
-            }
-            domain.units.push(rhetsim_manifest::ExpandedUnit {
-                id,
-                kind: kind.to_string(),
-                config,
-                backend: Default::default(),
-                timing: Default::default(),
-                fidelity: None,
-                execution: None,
-                depends_on: Vec::new(),
-            });
-        }
-    }
 }
 
 pub fn apply_boot_overrides(
@@ -217,7 +125,7 @@ pub fn apply_boot_overrides(
         if let Some(sdhci) = root
             .units
             .iter_mut()
-            .find(|unit| unit.kind == "rhetsim-io-sdhci")
+            .find(|unit| class_has_attach(Some(catalog), &unit.kind, AttachRole::ImageSlot))
         {
             if !sdhci.config.is_object() {
                 sdhci.config = serde_json::json!({});
@@ -285,7 +193,7 @@ pub fn apply_boot_overrides(
     let mut legacy_blk_irqs = Vec::new();
     let mut blk_index = 0usize;
     for unit in root.units.iter_mut() {
-        if unit.kind != "rhetsim-io-virtio-blk" {
+        if !class_has_attach(Some(catalog), &unit.kind, AttachRole::BlockMmio) {
             continue;
         }
         let index = blk_index;
@@ -354,15 +262,17 @@ pub fn apply_boot_overrides(
     let has_virtio_blk = root
         .units
         .iter()
-        .any(|unit| unit.kind == "rhetsim-io-virtio-blk");
+        .any(|unit| class_has_attach(Some(catalog), &unit.kind, AttachRole::BlockMmio));
     if !cli_disks.is_empty() && !has_virtio_blk {
+        let block_mmio_kind = attach_kind(catalog, AttachRole::BlockMmio)?;
         let mut base = VIRTIO_MMIO_FIRST_BASE;
         let mut irq = VIRTIO_MMIO_FIRST_IRQ;
         let existing: Vec<(String, u32)> = root
             .units
             .iter()
             .filter(|unit| {
-                unit.kind == "rhetsim-io-virtio-blk" || unit.kind == "rhetsim-io-virtio-net"
+                class_has_attach(Some(catalog), &unit.kind, AttachRole::BlockMmio)
+                    || class_has_attach(Some(catalog), &unit.kind, AttachRole::NetMmio)
             })
             .map(|unit| (unit.id.clone(), 0))
             .collect();
@@ -388,7 +298,7 @@ pub fn apply_boot_overrides(
                 let id = format!("virtio-blk{index}");
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
-                    kind: "rhetsim-io-virtio-blk".to_string(),
+                    kind: block_mmio_kind.clone(),
                     backend: Default::default(),
                     timing: Default::default(),
                     fidelity: None,
@@ -429,15 +339,25 @@ pub fn apply_boot_overrides(
         if !root
             .units
             .iter()
-            .any(|unit| unit.kind == "rhetsim-io-virtio-net")
+            .any(|unit| class_has_attach(Some(catalog), &unit.kind, AttachRole::NetMmio))
         {
+            let net_mmio_kind = attach_kind(catalog, AttachRole::NetMmio)?;
             let mut base = VIRTIO_MMIO_FIRST_BASE;
             let mut irq = VIRTIO_MMIO_FIRST_IRQ;
             for bus in &root.buses {
                 if let BusDesc::Mem { targets, .. } = bus {
                     for target in targets {
                         if let Some(unit) = root.units.iter().find(|unit| {
-                            unit.id == target.unit && unit.kind.starts_with("rhetsim-io-virtio-")
+                            unit.id == target.unit
+                                && (class_has_attach(
+                                    Some(catalog),
+                                    &unit.kind,
+                                    AttachRole::BlockMmio,
+                                ) || class_has_attach(
+                                    Some(catalog),
+                                    &unit.kind,
+                                    AttachRole::NetMmio,
+                                ))
                         }) {
                             let _ = unit;
                             base = base.max(target.base + target.size.unwrap_or(VIRTIO_MMIO_SIZE));
@@ -456,7 +376,7 @@ pub fn apply_boot_overrides(
                 let id = "virtio-net0".to_string();
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
-                    kind: "rhetsim-io-virtio-net".to_string(),
+                    kind: net_mmio_kind.clone(),
                     backend: Default::default(),
                     timing: Default::default(),
                     fidelity: None,
@@ -500,15 +420,16 @@ pub fn apply_boot_overrides(
         let host_id = root
             .units
             .iter()
-            .find(|unit| unit.kind == "rhetsim-bus-pci")
+            .find(|unit| class_has_attach(Some(catalog), &unit.kind, AttachRole::PciHost))
             .map(|unit| unit.id.clone());
         let host_id = match host_id {
             Some(id) => id,
             None => {
+                let pci_host_kind = attach_kind(catalog, AttachRole::PciHost)?;
                 let id = "pci0".to_string();
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
-                    kind: "rhetsim-bus-pci".to_string(),
+                    kind: pci_host_kind,
                     backend: Default::default(),
                     timing: Default::default(),
                     fidelity: None,
@@ -528,12 +449,22 @@ pub fn apply_boot_overrides(
             }
         };
         if let Some(plic) = plic_id.clone() {
+            let block_pci_kind = if pci_blk_disks.is_empty() {
+                None
+            } else {
+                Some(attach_kind(catalog, AttachRole::BlockPci)?)
+            };
+            let net_pci_kind = if pci_net_spec.is_some() {
+                Some(attach_kind(catalog, AttachRole::NetPci)?)
+            } else {
+                None
+            };
             let mut port_index = 0usize;
             for (index, disk) in pci_blk_disks.iter().enumerate() {
                 let id = format!("pci-virtio-blk{index}");
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
-                    kind: "rhetsim-io-virtio-blk-pci".to_string(),
+                    kind: block_pci_kind.clone().expect("checked above"),
                     backend: Default::default(),
                     timing: Default::default(),
                     fidelity: None,
@@ -557,7 +488,7 @@ pub fn apply_boot_overrides(
                 let id = "pci-virtio-net0".to_string();
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
-                    kind: "rhetsim-io-virtio-net-pci".to_string(),
+                    kind: net_pci_kind.clone().expect("checked above"),
                     backend: Default::default(),
                     timing: Default::default(),
                     fidelity: None,

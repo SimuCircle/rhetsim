@@ -911,12 +911,13 @@ harts = 1
 "#,
     )
     .expect("parse author manifest");
+    let catalog = rhetsim_cli::catalog().expect("catalog");
     let mut expanded = rhetsim_manifest::Expander::new()
-        .expand(&author)
+        .expand_with_catalog(&author, &catalog)
         .expect("expand author manifest");
-    // Entry policy injects the default x86 device set for author manifests;
-    // expanded manifests are authoritative, so apply it explicitly here.
-    rhetsim_control::ensure_x86_machine_units(&mut expanded);
+    // Author expansion adds the x86 companion device set through the
+    // catalog; expanded manifests are authoritative, so remove COM1 here to
+    // verify the machine core does not install a builtin console.
     expanded.domains[0]
         .units
         .retain(|unit| unit.kind != "rhetsim-x86-com1");

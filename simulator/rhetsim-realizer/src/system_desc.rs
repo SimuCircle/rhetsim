@@ -7,7 +7,7 @@
 //! component describers.
 
 use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_dtb::DtbWriter;
+use rhetsim_dtb::{DtbOverlay, DtbWriter};
 use rhetsim_fdt::Fdt;
 use rhetsim_kit::behavior::{class_has_role, memory_size_from_config};
 use rhetsim_kit::catalog::ComponentCatalog;
@@ -157,6 +157,60 @@ pub fn generate_dtb(
     let tree = generate_dtb_tree(manifest, catalog, options)?;
     tree.to_bytes()
         .map_err(|error| OmniError::InvalidConfig(format!("DTB: {error}")))
+}
+
+/// Apply every catalog component's DTB contribution to an existing tree
+/// overlay for one domain.
+///
+/// The overlay sink preserves existing board nodes and properties while
+/// adding missing component-described nodes (for example dynamically
+/// attached virtio or PCI units). Returns `Ok(())` when no describer applies.
+pub fn apply_dtb_overlay(
+    expanded: &ExpandedManifest,
+    path: &DomainPath,
+    catalog: &ComponentCatalog,
+    overlay: &mut DtbOverlay,
+    model: Option<&str>,
+) -> OmniResult<()> {
+    let view = DomainView::at(expanded, path)?;
+    let units = build_unit_views(&view, catalog);
+    let ctx = SystemDescCtx {
+        units: &units,
+        board: SystemDescBoard { model },
+    };
+    for (unit_desc, unit_view) in view.units().iter().zip(units.iter()) {
+        let Some(class) = catalog.get(&unit_desc.kind) else {
+            continue;
+        };
+        let Some(factory) = class.system_describer.as_ref() else {
+            if class.roles.contains(&ComponentRole::SystemDescriber) {
+                return Err(OmniError::InvalidConfig(format!(
+                    "unit '{}' (kind '{}'): class declares SystemDescriber but has no describer factory",
+                    unit_view.id, unit_desc.kind
+                )));
+            }
+            continue;
+        };
+        let mut describer = factory(unit_view).map_err(|error| {
+            OmniError::InvalidConfig(format!(
+                "unit '{}' (kind '{}'): system describer: {error}",
+                unit_view.id, unit_desc.kind
+            ))
+        })?;
+        if !describer
+            .supported_formats()
+            .contains(SystemDescFormats::DTB)
+        {
+            continue;
+        }
+        describer.describe(&ctx, overlay).map_err(|error| {
+            OmniError::InvalidConfig(format!(
+                "unit '{}' (kind '{}'): system description: {error}",
+                unit_view.id, unit_desc.kind
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<SystemDescUnit> {

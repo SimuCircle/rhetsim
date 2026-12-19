@@ -14,6 +14,7 @@ pub fn behavior_formats() -> Vec<SystemDescFormat> {
 }
 
 struct ClintDescriber {
+    unit_id: String,
     base: u64,
     size: u64,
     num_harts: u64,
@@ -35,6 +36,7 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
         .and_then(|window| window.size)
         .unwrap_or(DEFAULT_SIZE);
     Ok(Box::new(ClintDescriber {
+        unit_id: unit.id.clone(),
         base,
         size,
         num_harts,
@@ -60,6 +62,7 @@ impl SystemDescriber for ClintDescriber {
             )));
         }
         let path = format!("/soc/clint@{:x}", self.base);
+        out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;
         out.set_property(&path, "compatible", PropValue::string("riscv,clint0"))?;
         out.set_property(

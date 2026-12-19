@@ -7,9 +7,10 @@ pub use pipeline::{composite, expander, loader, validator};
 pub use plans::{boot_plan, dtb};
 
 pub use boot_plan::{
-    domain_dram, plan_boot_assets, shared_device_group_cpus, BootAssetPlan, BootDescSource,
-    BootDomainRole, DomainBootAsset, DomainBootPlan, DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE,
-    DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET, DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
+    domain_dram, plan_boot_assets, shared_device_group_cpus, validate_boot_requirements,
+    BootAssetPlan, BootDescSource, BootDomainRole, DomainBootAsset, DomainBootPlan,
+    DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE, DEFAULT_DTB_OFFSET, DEFAULT_FIRMWARE_OFFSET,
+    DEFAULT_INITRD_OFFSET, DEFAULT_KERNEL_OFFSET,
 };
 pub use composite::expand_composites;
 pub use expanded::{
@@ -21,7 +22,7 @@ pub use expanded::{
     TranslationMapDesc, WakeSourceDesc, DEFAULT_BOUNDARY_WINDOW_SIZE, EXPANDED_SCHEMA_VERSION,
     MIN_BOUNDARY_WINDOW_SIZE,
 };
-pub use expander::Expander;
+pub use expander::{expand_companions, Expander};
 
 pub use layers::{
     is_layered_toml, load_layered, load_layered_from_strs, LayerDef, MachineDef, ResolvedLayers,

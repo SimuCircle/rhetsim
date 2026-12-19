@@ -44,6 +44,65 @@ fn kvm_model() -> rhetsim_kit::class::ModelDesc {
     })
 }
 
+/// Default companion units materialized alongside an x86 machine core in
+/// author manifests (the generic expander substitutes `$self` with the CPU
+/// unit id).
+fn x86_companions() -> Vec<rhetsim_kit::behavior::CompanionUnit> {
+    use rhetsim_kit::behavior::{CompanionUnit, SELF_UNIT_PLACEHOLDER};
+    let host = SELF_UNIT_PLACEHOLDER;
+    vec![
+        CompanionUnit {
+            id: "kvm-service0".to_string(),
+            kind: "rhetsim-x86-kvm-service".to_string(),
+            config: serde_json::json!({"host": host, "irqchip": true, "pit": true}),
+        },
+        CompanionUnit {
+            id: "pci0".to_string(),
+            kind: "rhetsim-bus-pci".to_string(),
+            config: serde_json::json!({
+                "host": host,
+                "ecam_base": 0xE000_0000u64,
+                "ecam_size": 0x0100_0000u64,
+            }),
+        },
+        CompanionUnit {
+            id: "pm-timer0".to_string(),
+            kind: "rhetsim-x86-pm-timer".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+        CompanionUnit {
+            id: "smi0".to_string(),
+            kind: "rhetsim-x86-smi".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+        CompanionUnit {
+            id: "s5".to_string(),
+            kind: "rhetsim-x86-s5".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+        CompanionUnit {
+            id: "com1".to_string(),
+            kind: "rhetsim-x86-com1".to_string(),
+            config: serde_json::json!({"host": host, "base": 0x3f8u16, "irq": 4u32}),
+        },
+        CompanionUnit {
+            id: "cmos0".to_string(),
+            kind: "rhetsim-x86-cmos".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+        CompanionUnit {
+            id: "reset0".to_string(),
+            kind: "rhetsim-x86-reset".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+        CompanionUnit {
+            id: "fw-cfg0".to_string(),
+            kind: "rhetsim-x86-fw-cfg".to_string(),
+            config: serde_json::json!({"host": host}),
+        },
+    ]
+}
+
 /// x86 boot assets: firmware and kernel are both optional entry images
 /// (either one may boot the machine core).
 fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
@@ -52,6 +111,7 @@ fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
     };
     use rhetsim_kit::boot::AssetKind;
     ComponentBehavior::new()
+        .with_companions(x86_companions())
         .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
             formats: vec![rhetsim_kit::system_desc::SystemDescFormat::Acpi],
         })

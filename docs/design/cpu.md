@@ -296,8 +296,9 @@ harts = 1
   factory registry）进入 catalog；entry/boot 与 DPU 组件不直接
   `RiscvCpu::new`/`ArmCpu::new`。组件同时实现 `Unit::into_mttcg_hart` 与
   `BootProtocol::load_aux_image`，boot adapter 不再自建 hart/platform 适配。
-- **boot/DTB 按 arch 分派（CPU-MOD-B）**：RISC-V boot/DTB 保持行为；按 arch
-  分模块，新增 ISA 不改 RISC-V 路径。
+- **通用 boot/DTB 契约（CPU-MOD-B）**：boot/DTB 按 CPU 组件声明的
+  `BootProtocol`/`SystemDescriber`/`MachineCoreControl` 与 catalog 元数据
+  工作；平台不再按架构分派或 downcast 具体 CPU 类型，新增 ISA 不改平台路径。
 - **接缝契约测试（CPU-MOD-T）**：`TcgFrontend` 固定 guest block → IR 在
   x86_64 与 aarch64 后端分别执行并比对；`TcgHostBackend` 固定 IR 程序 →
   宿主执行比对；profile ISA 字符串/misa/DTB 一致性；CPU CK conformance

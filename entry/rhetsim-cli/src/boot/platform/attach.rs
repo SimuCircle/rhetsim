@@ -1,11 +1,11 @@
-//! Free-running scope assembly for the RISC-V boot platform.
+//! Free-running scope assembly for the boot platform.
 //!
-//! This entry-owned adapter extracts realized CPU units, applies the
-//! concrete RISC-V CPU configuration (JIT switch, direct DRAM, big-core
-//! handoff, `local_core_view`) and hands plain `Box<dyn Unit>` values to the
-//! shared `rhetsim-control` scope/lifecycle builders. Scope assembly, hart
-//! conversion and power lifecycle live in control/foundation; only the
-//! RISC-V configuration adaptation stays here.
+//! This entry-owned adapter extracts realized executable units through the
+//! catalog `Executable` role, applies generic machine-core tuning through the
+//! `MachineCoreControl` contract (JIT switch, direct DRAM, big-core handoff,
+//! local core view) and hands plain `Box<dyn Unit>` values to the shared
+//! `rhetsim-control` scope/lifecycle builders. Scope assembly, hart
+//! conversion and power lifecycle live in control/foundation.
 
 use super::*;
 use rhetsim_control::{
@@ -128,13 +128,23 @@ fn domain_desc<'a>(
     }
 }
 
-fn cpu_unit_ids(expanded: &ExpandedManifest, path: &DomainPath) -> Vec<UnitId> {
+fn cpu_unit_ids(
+    expanded: &ExpandedManifest,
+    path: &DomainPath,
+    catalog: &rhetsim_kit::ComponentCatalog,
+) -> Vec<UnitId> {
     domain_desc(expanded, path)
         .map(|domain| {
             domain
                 .units
                 .iter()
-                .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
+                .filter(|unit| {
+                    rhetsim_kit::behavior::class_has_role(
+                        Some(catalog),
+                        &unit.kind,
+                        rhetsim_kit::ComponentRole::Executable,
+                    )
+                })
                 .map(|unit| path.qualify(&unit.id))
                 .collect()
         })
@@ -165,30 +175,24 @@ fn remove_unit_from_built(built: &mut BuiltPlatform, ids: &[UnitId]) {
     }
 }
 
-fn take_cpus(
+fn take_executable_units(
     built: &mut BuiltPlatform,
     path: &DomainPath,
     ids: &[UnitId],
-) -> Result<Vec<RiscvCpu>, String> {
+) -> Result<Vec<Box<dyn Unit>>, String> {
     let domain = built
         .platform
         .domain_mut(path)
         .ok_or_else(|| format!("domain '{}' is missing after realization", path.as_str()))?;
-    let mut cpus = Vec::with_capacity(ids.len());
+    let mut units = Vec::with_capacity(ids.len());
     for id in ids {
         let unit = domain
             .units
             .take(id)
             .ok_or_else(|| format!("CPU unit '{}' is missing after realization", id.as_str()))?;
-        let any = unit
-            .into_any()
-            .ok_or_else(|| format!("CPU unit '{}' cannot be extracted", id.as_str()))?;
-        let cpu = *any
-            .downcast::<RiscvCpu>()
-            .map_err(|_| format!("CPU unit '{}' has an unexpected type", id.as_str()))?;
-        cpus.push(cpu);
+        units.push(unit);
     }
-    Ok(cpus)
+    Ok(units)
 }
 
 fn console_by_id(
@@ -230,22 +234,6 @@ fn primary_irq_sink(
     None
 }
 
-fn find_pci_host(
-    root: &rhetsim_realizer::DomainRuntime,
-) -> Option<Arc<Mutex<rhetsim_pci::PciHost>>> {
-    for id in root.units.all_ids() {
-        let unit = root.units.get(&id)?;
-        let guard = unit.lock_or_recover();
-        let Some(handle) = guard.shared_handle() else {
-            continue;
-        };
-        if let Ok(host) = handle.downcast::<Mutex<rhetsim_pci::PciHost>>() {
-            return Some(host);
-        }
-    }
-    None
-}
-
 fn view_unit_config(view: &DomainView<'_>, id: &UnitId) -> serde_json::Value {
     view.units()
         .iter()
@@ -277,7 +265,8 @@ fn timer_sources(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn TimerS
 }
 
 /// Collect the non-executable units of a domain as its power-lifecycle reset
-/// set (boundary channel views are skipped by the shared lifecycle itself).
+/// set (units that opt out via `Unit::reset_on_domain_lifecycle` are skipped
+/// by the shared lifecycle itself).
 fn reset_units_of(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
     domain
         .units
@@ -360,6 +349,7 @@ pub(super) fn attach_boot(
         .scope
         .ok_or_else(|| "root domain has no execution scope".to_string())?;
     let exit_sinks: Vec<Arc<dyn ShutdownSink>> = built.shutdown_sinks_for(&root_path).to_vec();
+    let pci_host = rhetsim_pci::find_any_pci_host(&built.platform.services);
 
     {
         let mut shared = shared.lock_or_recover();
@@ -372,10 +362,10 @@ pub(super) fn attach_boot(
     let root_domain = built.platform.root();
     let root_providers = hart_irq_providers(root_domain);
     let root_timers = timer_sources(root_domain);
-    let clint: Arc<Clint> = find_shared(root_domain)
-        .ok_or_else(|| "root machine requires a RISC-V CLINT unit".to_string())?;
-    let _plic: Arc<Plic> = find_shared(root_domain)
-        .ok_or_else(|| "root machine requires a RISC-V PLIC unit".to_string())?;
+    let root_timer = root_timers
+        .first()
+        .cloned()
+        .ok_or_else(|| "root domain has no timer source".to_string())?;
     let root_uart = discover_console(
         root_domain,
         &declared_unit_ids(expanded, &root_path),
@@ -515,7 +505,7 @@ pub(super) fn attach_boot(
     }
 
     // PCI host IRQ routing (shared with the hotplug slot controller).
-    if let Some(host) = find_pci_host(root_domain) {
+    if let Some(host) = pci_host.clone() {
         if let Some(sink) = primary_irq_sink(root_domain, &root_view) {
             let mut host_guard = host.lock_or_recover();
             host_guard.set_endpoint_irq_sink(Arc::clone(&sink));
@@ -558,7 +548,7 @@ pub(super) fn attach_boot(
     // Extract root CPUs into free-running harts. A shared-device manifest
     // may leave the root domain as a pure device provider; its execution
     // domains are attached below on one shared platform group.
-    let root_ids = cpu_unit_ids(expanded, &root_path);
+    let root_ids = cpu_unit_ids(expanded, &root_path, &prep.catalog);
     let shared_group_children: Vec<&DomainPath> = prep
         .active_children
         .iter()
@@ -572,7 +562,7 @@ pub(super) fn attach_boot(
         .collect();
     let shared_group_harts: usize = shared_group_children
         .iter()
-        .map(|path| cpu_unit_ids(expanded, path).len())
+        .map(|path| cpu_unit_ids(expanded, path, &prep.catalog).len())
         .sum::<usize>()
         + root_ids.len();
     let shared_group = if !shared_group_children.is_empty() {
@@ -602,13 +592,13 @@ pub(super) fn attach_boot(
     let device_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let device_poll_fn: Arc<dyn Fn() + Send + Sync> = {
         let timing = Arc::clone(&timing);
-        let clint = Arc::clone(&clint);
+        let timer = Arc::clone(&root_timer);
         let slot = Arc::clone(&device_error);
         let stop = Arc::clone(&root_stop);
         let fabric_qos = fabric_qos.clone();
         let qos_timeline = timeline.clone();
         Arc::new(move || {
-            if let Err(error) = timing.advance_ticks(clint.mtime(), ns_per_tick) {
+            if let Err(error) = timing.advance_ticks(timer.time_ticks(), ns_per_tick) {
                 {
                     let mut error_slot = slot.lock_or_recover();
                     if error_slot.is_none() {
@@ -657,10 +647,12 @@ pub(super) fn attach_boot(
 
     if !root_ids.is_empty() {
         remove_unit_from_built(built, &root_ids);
-        let mut root_cpus = take_cpus(built, &root_path, &root_ids)?;
+        let mut root_cpus = take_executable_units(built, &root_path, &root_ids)?;
         if prep.jit_disabled {
-            for cpu in &mut root_cpus {
-                cpu.set_jit_enabled(false);
+            for unit in &mut root_cpus {
+                if let Some(control) = unit.as_machine_control() {
+                    control.set_jit_enabled(false);
+                }
             }
         }
         let mut mttcg_mode = if prep.mttcg_active {
@@ -701,36 +693,41 @@ pub(super) fn attach_boot(
         }
         if use_direct {
             let (ptr, base, size) = root_dram_host.host_info();
-            for cpu in &mut root_cpus {
-                cpu.set_dram_direct(ptr, base, size);
+            for unit in &mut root_cpus {
+                if let Some(control) = unit.as_machine_control() {
+                    control.set_direct_memory(ptr, base, size);
+                }
             }
         }
+        let mut big_entry = None;
         if let Some(big) = &prep.big_core {
             if root_cpus.len() < 2 {
                 return Err("big-core firmware requires at least two harts".to_string());
             }
-            let big_entry = BootProtocol::load_aux_image(&mut root_cpus[0], &big.data, big.addr)
+            let protocol = root_cpus[0]
+                .as_boot_protocol()
+                .ok_or_else(|| "boot core does not expose a boot protocol".to_string())?;
+            let entry = protocol
+                .load_aux_image(&big.data, big.addr)
                 .map_err(|error| error.to_string())?;
-            for (hart, cpu) in root_cpus.iter_mut().enumerate() {
-                if prep.local_core_view {
-                    cpu.set_hartid(0);
-                    cpu.set_reg(10, 0);
-                }
-                if hart > 0 {
-                    cpu.set_reg(11, 0);
-                    cpu.set_pc(big_entry);
-                }
-            }
+            big_entry = Some(entry);
             info!(
                 target: "boot",
                 "  Big core  0x{:08X} (harts 1..{})",
-                big_entry,
+                entry,
                 root_cpus.len()
             );
-        } else if prep.local_core_view {
-            for cpu in &mut root_cpus {
-                cpu.set_hartid(0);
-                cpu.set_reg(10, 0);
+        }
+        for (hart, unit) in root_cpus.iter_mut().enumerate() {
+            if let Some(control) = unit.as_machine_control() {
+                control
+                    .configure_boot_handoff(hart, big_entry, prep.local_core_view)
+                    .map_err(|error| error.to_string())?;
+            } else if big_entry.is_some() {
+                return Err(format!(
+                    "executable unit '{}' does not support auxiliary boot images",
+                    unit.id().as_str()
+                ));
             }
         }
         info!(
@@ -761,10 +758,7 @@ pub(super) fn attach_boot(
                 Some(Arc::clone(&root_uart)),
             )
         };
-        let units: Vec<Box<dyn Unit>> = root_cpus
-            .into_iter()
-            .map(|cpu| Box::new(cpu) as Box<dyn Unit>)
-            .collect();
+        let units: Vec<Box<dyn Unit>> = root_cpus;
         let console_out: Option<Box<dyn IoWrite + Send>> = if root_engine_interactive {
             None
         } else {
@@ -807,7 +801,7 @@ pub(super) fn attach_boot(
     // lifecycles through the shared control builder.
     let mut child_scopes = Vec::new();
     let mut child_uarts = Vec::new();
-    let mut child_clints = Vec::new();
+    let mut child_hook_timers = Vec::new();
     let mut shared_console_assigned = false;
     for (index, child_path) in prep.active_children.iter().enumerate() {
         let child_domain = built.platform.domain(child_path).ok_or_else(|| {
@@ -827,16 +821,14 @@ pub(super) fn attach_boot(
             .clone()
             .filter(|binding| binding.provider.is_root());
         let is_shared = shared_binding.is_some();
-        let child_clint: Arc<Clint> = if is_shared {
-            Arc::clone(&clint)
+        let child_timer: Arc<dyn TimerSource> = if is_shared {
+            Arc::clone(&root_timer)
         } else {
-            find_shared(child_domain)
-                .ok_or_else(|| format!("child '{}' has no CLINT", child_path.as_str()))?
+            timer_sources(child_domain)
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("child '{}' has no timer source", child_path.as_str()))?
         };
-        if !is_shared {
-            let _child_plic: Arc<Plic> = find_shared(child_domain)
-                .ok_or_else(|| format!("child '{}' has no PLIC", child_path.as_str()))?;
-        }
         let child_uart = if is_shared {
             if !shared_console_assigned {
                 Arc::clone(&root_uart)
@@ -851,6 +843,7 @@ pub(super) fn attach_boot(
             )
             .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
         };
+        child_hook_timers.push(Arc::clone(&child_timer));
         let child_timers = timer_sources(child_domain);
         let child_providers = if is_shared {
             child_domain.shared_providers.clone()
@@ -879,31 +872,42 @@ pub(super) fn attach_boot(
         let host_memories: Vec<Arc<dyn HostMemory>> =
             child_domain.host_memory.values().cloned().collect();
         let reset_units = reset_units_of(child_domain);
-        let child_ids = cpu_unit_ids(expanded, child_path);
+        let child_ids = cpu_unit_ids(expanded, child_path, &prep.catalog);
         remove_unit_from_built(built, &child_ids);
-        let mut child_cpus = take_cpus(built, child_path, &child_ids)?;
+        let mut child_cpus = take_executable_units(built, child_path, &child_ids)?;
         if child_cpus.is_empty() {
             return Err(format!("child '{}' has no CPU", child_path.as_str()));
         }
         if prep.jit_disabled {
-            for cpu in &mut child_cpus {
-                cpu.set_jit_enabled(false);
+            for unit in &mut child_cpus {
+                if let Some(control) = unit.as_machine_control() {
+                    control.set_jit_enabled(false);
+                }
             }
         }
         let child_multi = child_cpus.len() > 1;
         if is_shared {
             if prep.local_core_view {
-                for cpu in &mut child_cpus {
-                    cpu.set_hartid(0);
-                    cpu.set_reg(10, 0);
+                for (hart, unit) in child_cpus.iter_mut().enumerate() {
+                    if let Some(control) = unit.as_machine_control() {
+                        control
+                            .configure_boot_handoff(hart, None, true)
+                            .map_err(|error| error.to_string())?;
+                    }
                 }
             }
         } else if !child_multi {
             let (ptr, base, size) = child_dram_host.host_info();
-            for cpu in &mut child_cpus {
-                cpu.set_dram_direct(ptr, base, size);
+            for unit in &mut child_cpus {
+                if let Some(control) = unit.as_machine_control() {
+                    control.set_direct_memory(ptr, base, size);
+                }
             }
         }
+        let child_entry = child_cpus[0]
+            .as_machine_control()
+            .and_then(|control| control.entry_pc())
+            .unwrap_or(0);
         let boot_desc = child_view.boot().cloned().unwrap_or_default();
         let is_linux = boot_desc.kernel.is_some();
         if is_shared {
@@ -915,7 +919,7 @@ pub(super) fn attach_boot(
                 target: "boot",
                 "shared-device domain '{}' entry 0x{:08X} in scope {} (harts={}, provider=root, hart_base={})",
                 child_path.as_str(),
-                child_cpus[0].pc(),
+                child_entry,
                 child_scope,
                 child_cpus.len(),
                 hart_base
@@ -925,7 +929,7 @@ pub(super) fn attach_boot(
                 target: "boot",
                 "active child '{}' entry 0x{:08X} in scope {} ({}, dtb={})",
                 child_path.as_str(),
-                child_cpus[0].pc(),
+                child_entry,
                 child_scope,
                 if is_linux { "linux" } else { "bare-metal" },
                 if !is_linux {
@@ -959,7 +963,6 @@ pub(super) fn attach_boot(
             clock: prep.mttcg.clock,
             slice: prep.mttcg.slice,
         };
-        child_clints.push(Arc::clone(&child_clint));
         let shared_primary = is_shared && !shared_console_assigned;
         if shared_primary {
             shared_console_assigned = true;
@@ -988,10 +991,7 @@ pub(super) fn attach_boot(
             .as_ref()
             .map(|binding| binding.hart_base as usize)
             .unwrap_or(0);
-        let units: Vec<Box<dyn Unit>> = child_cpus
-            .into_iter()
-            .map(|cpu| Box::new(cpu) as Box<dyn Unit>)
-            .collect();
+        let units: Vec<Box<dyn Unit>> = child_cpus;
         let child_console_out: Option<Box<dyn IoWrite + Send>> = if shared_primary {
             if prep.root_engine_interactive {
                 None
@@ -1078,8 +1078,8 @@ pub(super) fn attach_boot(
         root_uart,
         aux_uart,
         child_uarts,
-        child_clints,
-        clint,
+        child_timers: child_hook_timers,
+        timer: root_timer,
         exit_sinks,
         timing,
         metrics_units,

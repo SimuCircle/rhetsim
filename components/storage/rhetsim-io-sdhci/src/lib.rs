@@ -622,6 +622,10 @@ pub struct SdhciConfig {
 pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-sdhci", ComponentCategory::Storage)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_attach(rhetsim_kit::behavior::AttachRole::ImageSlot),
+        )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .config::<SdhciConfig>()

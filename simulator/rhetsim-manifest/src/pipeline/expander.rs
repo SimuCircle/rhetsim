@@ -107,6 +107,7 @@ impl Expander {
     ) -> OmniResult<ExpandedManifest> {
         let expanded = self.expand(manifest)?;
         let mut expanded = crate::composite::expand_composites(&expanded, catalog)?;
+        expand_companions(&mut expanded, catalog)?;
         synthesize_iommu_boundaries(&mut expanded, Some(catalog))?;
         Ok(expanded)
     }
@@ -315,6 +316,81 @@ fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniRe
         }
     }
     Ok(bus)
+}
+
+/// Expand component-class companion units into author manifests.
+///
+/// Each class may declare default companion units in its behavior metadata;
+/// a companion is injected once per domain when no unit of that kind is
+/// already present. Exact `"$self"` strings in companion configs are
+/// replaced with the owning unit id. Expanded manifests passed directly to
+/// the runtime are authoritative and skip this pass.
+pub fn expand_companions(
+    manifest: &mut ExpandedManifest,
+    catalog: &ComponentCatalog,
+) -> OmniResult<()> {
+    use rhetsim_kit::behavior::SELF_UNIT_PLACEHOLDER;
+    fn substitute_self(value: &serde_json::Value, owner: &str) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) if text == SELF_UNIT_PLACEHOLDER => {
+                serde_json::Value::String(owner.to_string())
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(
+                items
+                    .iter()
+                    .map(|item| substitute_self(item, owner))
+                    .collect(),
+            ),
+            serde_json::Value::Object(map) => serde_json::Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), substitute_self(item, owner)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    for domain in &mut manifest.domains {
+        let owners: Vec<(String, String)> = domain
+            .units
+            .iter()
+            .map(|unit| (unit.id.clone(), unit.kind.clone()))
+            .collect();
+        let mut additions = Vec::new();
+        for (owner_id, kind) in owners {
+            let Some(class) = catalog.get(&kind) else {
+                continue;
+            };
+            for companion in &class.behavior.companions {
+                if domain.units.iter().any(|unit| unit.kind == companion.kind)
+                    || additions
+                        .iter()
+                        .any(|unit: &ExpandedUnit| unit.kind == companion.kind)
+                {
+                    continue;
+                }
+                let mut id = companion.id.clone();
+                let mut suffix = 0u32;
+                while domain.units.iter().any(|unit| unit.id == id)
+                    || additions.iter().any(|unit: &ExpandedUnit| unit.id == id)
+                {
+                    suffix += 1;
+                    id = format!("{}_{}", companion.id, suffix);
+                }
+                additions.push(ExpandedUnit {
+                    id,
+                    kind: companion.kind.clone(),
+                    config: substitute_self(&companion.config, &owner_id),
+                    backend: Default::default(),
+                    timing: Default::default(),
+                    fidelity: None,
+                    execution: None,
+                    depends_on: Vec::new(),
+                });
+            }
+        }
+        domain.units.extend(additions);
+    }
+    Ok(())
 }
 
 /// Author sugar for `config.iommu`: synthesize the explicit TranslationDomain

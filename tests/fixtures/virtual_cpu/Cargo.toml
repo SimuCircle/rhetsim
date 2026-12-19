@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-fixture-vcpu"
+version = "0.1.0"
+edition = "2021"
+description = "Virtual CPU test fixture proving the CPU-as-unit contracts"
+
+[dependencies]
+rhetsim-kit = { workspace = true }
+rhetsim-core = { workspace = true }

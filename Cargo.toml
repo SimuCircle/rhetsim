@@ -33,6 +33,7 @@ members = [
     "components/cpu/rhetsim-cpu-riscv",
     "components/cpu/rhetsim-cpu-x86",
     "tests/fixtures/mock_cpu",
+    "tests/fixtures/virtual_cpu",
     "tests/fixtures/hotplug-virtio-pci",
     "tests/fixtures/hotplug-fixture-cli",
     "tests/fixtures/plugin-timer",

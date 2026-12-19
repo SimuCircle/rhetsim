@@ -74,6 +74,7 @@ impl SystemDescriber for PlicDescriber {
             )));
         }
         let path = format!("/soc/interrupt-controller@{:x}", self.base);
+        out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;
         out.set_property(&path, "compatible", PropValue::string("riscv,plic0"))?;
         out.set_property(

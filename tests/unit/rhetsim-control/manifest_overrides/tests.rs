@@ -1,0 +1,135 @@
+use rhetsim_control::manifest_overrides::{apply_boot_overrides, BootOverrides};
+use rhetsim_kit::behavior::{class_has_attach, AttachRole};
+use rhetsim_kit::ComponentCatalog;
+use rhetsim_manifest::manifest::BusDesc;
+use rhetsim_manifest::ExpandedManifest;
+
+fn catalog() -> ComponentCatalog {
+    rhetsim_cli::catalog().expect("catalog")
+}
+
+fn expanded_manifest(with_sdhci: bool) -> ExpandedManifest {
+    let mut units = String::from(
+        r#"
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+base = 0x80000000
+size = 0x04000000
+
+[[domains.units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+
+[[domains.units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-riscv"
+"#,
+    );
+    if with_sdhci {
+        units.push_str(
+            r#"
+[[domains.units]]
+id = "sdhci0"
+kind = "rhetsim-io-sdhci"
+"#,
+        );
+    }
+    let text = format!(
+        "schema_version = 2\nname = \"overrides\"\n\n[[domains]]\nid = \"root\"\n{units}\n\
+         [[domains.buses]]\nkind = \"mem\"\nid = \"sys-bus\"\ninitiators = []\ntargets = []\n"
+    );
+    match rhetsim_manifest::load_document_from_str(&text)
+        .expect("parse")
+        .document
+    {
+        rhetsim_manifest::ManifestDocument::Expanded(expanded) => expanded,
+        rhetsim_manifest::ManifestDocument::Author(_) => panic!("expected expanded"),
+    }
+}
+
+#[test]
+fn attach_metadata_resolves_device_classes_without_kind_checks() {
+    let catalog = catalog();
+    for (role, kind) in [
+        (AttachRole::BlockMmio, "rhetsim-io-virtio-blk"),
+        (AttachRole::NetMmio, "rhetsim-io-virtio-net"),
+        (AttachRole::BlockPci, "rhetsim-io-virtio-blk-pci"),
+        (AttachRole::NetPci, "rhetsim-io-virtio-net-pci"),
+        (AttachRole::PciHost, "rhetsim-bus-pci"),
+        (AttachRole::ImageSlot, "rhetsim-io-sdhci"),
+    ] {
+        let class = catalog.find_by_attach(role).expect("attach class");
+        assert_eq!(class.kind, kind, "{}", role.name());
+    }
+    assert!(class_has_attach(
+        Some(&catalog),
+        "rhetsim-io-virtio-blk",
+        AttachRole::BlockMmio
+    ));
+}
+
+#[test]
+fn boot_overrides_inject_units_through_catalog_classes() {
+    let catalog = catalog();
+    let mut expanded = expanded_manifest(true);
+    let overrides = BootOverrides {
+        memory: Some(0x0800_0000),
+        sd_image: Some("card.img".to_string()),
+        virtio_blk: vec!["disk.img".to_string()],
+        virtio_net: true,
+        net_backend: Some("null".to_string()),
+        pci_virtio_blk: vec!["pci.img".to_string()],
+        pci_virtio_net: true,
+        pci_net_backend: Some("null".to_string()),
+        ..BootOverrides::default()
+    };
+    apply_boot_overrides(&mut expanded, &overrides, &catalog).expect("override");
+    let root = &expanded.domains[0];
+    let dram = root.units.iter().find(|unit| unit.id == "dram0").unwrap();
+    assert_eq!(dram.config["size"], 0x0800_0000u64);
+    let sdhci = root.units.iter().find(|unit| unit.id == "sdhci0").unwrap();
+    assert_eq!(sdhci.config["image"], "card.img");
+    for (id, kind) in [
+        ("virtio-blk0", "rhetsim-io-virtio-blk"),
+        ("virtio-net0", "rhetsim-io-virtio-net"),
+        ("pci0", "rhetsim-bus-pci"),
+        ("pci-virtio-blk0", "rhetsim-io-virtio-blk-pci"),
+        ("pci-virtio-net0", "rhetsim-io-virtio-net-pci"),
+    ] {
+        let unit = root
+            .units
+            .iter()
+            .find(|unit| unit.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(unit.kind, kind, "{id}");
+    }
+    let irq = root
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Irq { connections, .. } => Some(connections),
+            _ => None,
+        })
+        .expect("irq bus");
+    assert!(irq
+        .iter()
+        .any(|connection| connection.from == "virtio-blk0"));
+    assert!(irq
+        .iter()
+        .any(|connection| connection.from == "pci-virtio-net0"));
+    let mem = root
+        .buses
+        .iter()
+        .find_map(|bus| match bus {
+            BusDesc::Mem { targets, .. } => Some(targets),
+            _ => None,
+        })
+        .expect("mem bus");
+    assert!(mem.iter().any(|target| target.unit == "pci0"));
+}

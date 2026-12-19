@@ -259,11 +259,11 @@ pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-blk", ComponentCategory::Storage)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(
-            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
-                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
                     formats: system_desc::behavior_formats(),
-                },
-            ),
+                })
+                .with_attach(rhetsim_kit::behavior::AttachRole::BlockMmio),
         )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[
@@ -334,6 +334,10 @@ fn validate_virtio_blk_pci_config(config: &VirtioBlkPciConfig) -> Result<(), Str
 pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-blk-pci", ComponentCategory::Storage)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_attach(rhetsim_kit::behavior::AttachRole::BlockPci),
+        )
         .caps(UnitCaps::empty())
         .roles(&[ComponentRole::MmioDevice])
         .config::<VirtioBlkPciConfig>()

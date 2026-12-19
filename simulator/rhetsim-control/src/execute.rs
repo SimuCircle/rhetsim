@@ -287,20 +287,16 @@ pub fn build_platform(
 
     let mut platform = match document {
         ManifestDocument::Author(manifest) => {
-            // Control-layer platform data: author manifests for an x86
-            // machine core get the default x86 device set before realization
-            // (the generic expander no longer injects machine defaults).
             let validator = rhetsim_manifest::Validator::new();
             let report = validator
-                .validate(manifest)
+                .validate_with_catalog(manifest, &catalog)
                 .map_err(|error| error.to_string())?;
             if !report.is_ok() {
                 return Err(report.errors.join("; "));
             }
-            let mut expanded = rhetsim_manifest::Expander::new()
-                .expand(manifest)
+            let expanded = rhetsim_manifest::Expander::new()
+                .expand_with_catalog(manifest, &catalog)
                 .map_err(|error| error.to_string())?;
-            crate::manifest_overrides::ensure_x86_machine_units(&mut expanded);
             realizer.realize_expanded_author(&expanded, manifest_dir, manifest)
         }
         ManifestDocument::Expanded(expanded) => realizer.realize_expanded(expanded, manifest_dir),
@@ -482,12 +478,7 @@ fn build_hotplug(
             // Boot documents inject a `pci0` bus-pci unit whose host owns the
             // static ECAM/MMIO windows; reuse that host so slots and boot devices
             // share one root complex (IRQ routing and windows stay consistent).
-            let existing = platform.root().units.all_ids().into_iter().find_map(|id| {
-                let unit = platform.root().units.get(&id)?;
-                let guard = unit.lock_or_recover();
-                let handle = guard.shared_handle()?;
-                handle.downcast::<Mutex<PciHost>>().ok()
-            });
+            let existing = rhetsim_pci::find_any_pci_host(&platform.services);
             Some(existing.unwrap_or_else(|| {
                 Arc::new(Mutex::new(PciHost::with_ecam_base(SLOT_PCI_ECAM_BASE)))
             }))

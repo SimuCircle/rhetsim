@@ -368,6 +368,14 @@ pub trait Unit: Send + Sync {
         QuiesceStatus::Ready
     }
 
+    /// Whether a domain-scope power lifecycle resets this unit.
+    ///
+    /// Boundary-owned plumbing units return `false`; the boundary state
+    /// machine resets them itself.
+    fn reset_on_domain_lifecycle(&self) -> bool {
+        true
+    }
+
     /// Apply slot power state (default: no-op).
     fn set_power(&mut self, _state: UnitPowerState) -> OmniResult<()> {
         Ok(())
@@ -422,6 +430,12 @@ pub trait Unit: Send + Sync {
     /// The platform calls this before realization to let the unit parse and
     /// validate the loaded boot assets.
     fn as_boot_protocol(&mut self) -> Option<&mut dyn crate::boot::BootProtocol> {
+        None
+    }
+
+    /// Optional host-side machine-core control handle (execution tuning and
+    /// boot handoff).
+    fn as_machine_control(&mut self) -> Option<&mut dyn crate::boot::MachineCoreControl> {
         None
     }
 

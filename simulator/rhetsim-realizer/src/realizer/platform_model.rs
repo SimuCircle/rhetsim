@@ -200,6 +200,9 @@ pub struct Platform {
     pub domain_run_gates: BTreeMap<DomainPath, Arc<dyn RunGate>>,
     /// Domain -> security world derived from the security boundaries.
     pub world_map: BTreeMap<DomainPath, SecurityWorld>,
+    /// Type-erased services published during realization (for example PCI
+    /// host handles used by hotplug and boot slots).
+    pub services: SharedServices,
 }
 
 impl Platform {

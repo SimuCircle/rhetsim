@@ -67,6 +67,7 @@ impl SystemDescriber for UartDescriber {
         out: &mut dyn SystemDescSink,
     ) -> OmniResult<()> {
         let path = format!("/soc/serial@{:x}", self.base);
+        out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;
         out.set_property(&path, "compatible", PropValue::string("ns16550a"))?;
         out.set_property(

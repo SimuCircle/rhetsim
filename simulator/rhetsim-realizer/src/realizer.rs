@@ -120,14 +120,14 @@ impl Realizer {
         manifest_dir: &Path,
     ) -> OmniResult<Platform> {
         let validator = Validator::new();
-        let report = validator.validate(manifest)?;
+        let report = validator.validate_with_catalog(manifest, &self.catalog)?;
         if !report.is_ok() {
             return Err(rhetsim_core::error::OmniError::RealizeFailed(
                 report.errors.join("; "),
             ));
         }
 
-        let expanded = Expander::new().expand(manifest)?;
+        let expanded = Expander::new().expand_with_catalog(manifest, &self.catalog)?;
         self.realize_expanded_domains(&expanded, manifest_dir, Some(manifest))
     }
 
@@ -247,6 +247,7 @@ impl Realizer {
             warnings,
             domain_run_gates,
             world_map,
+            services,
         })
     }
 
@@ -350,6 +351,7 @@ impl Realizer {
                     base: view.window_base,
                     size: view.window_size,
                     irq: view.irq,
+                    irq_parent: view.irq_sink.as_ref().map(|id| id.as_str()),
                     boundary_id: &view.boundary_id,
                     side: view.side.name(),
                 })
@@ -935,6 +937,7 @@ impl Realizer {
             warnings,
             domain_run_gates,
             world_map,
+            services,
         })
     }
 

@@ -14,6 +14,7 @@ pub fn behavior_formats() -> Vec<SystemDescFormat> {
 }
 
 struct VirtioMmioDescriber {
+    unit_id: String,
     base: u64,
     size: u64,
     irq: u32,
@@ -31,6 +32,7 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
         .and_then(|window| window.size)
         .unwrap_or(VIRTIO_MMIO_SIZE);
     Ok(Box::new(VirtioMmioDescriber {
+        unit_id: unit.id.clone(),
         base,
         size,
         irq: unit.irq.unwrap_or(0),
@@ -50,6 +52,7 @@ impl SystemDescriber for VirtioMmioDescriber {
         out: &mut dyn SystemDescSink,
     ) -> OmniResult<()> {
         let path = format!("/soc/virtio_mmio@{:x}", self.base);
+        out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;
         out.set_property(&path, "compatible", PropValue::strings(self.compatibles))?;
         out.set_property(

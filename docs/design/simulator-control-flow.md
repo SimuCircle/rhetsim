@@ -134,7 +134,7 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/src/main.rs` / `lib.rs` | argv → Request；`Inspect` 与 `execute` 分发；统一退出码 |
 | `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；DTB 准备/校验与 boot 资产检查由 provider 能力驱动，不在 CLI 里按 CPU 架构特判 |
 | `entry/rhetsim-cli/src/inspect.rs` | 只读检查动作渲染 |
-| `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks；`platform/attach.rs` 负责 free-running scope 配置（复用 control `free_running_platform` 与组件 `MttcgHart` adapter），`platform/hooks.rs` 负责 hooks/电源生命周期；console 按 `ComponentRole::Console` + `ConsoleIo` 绑定，guest shutdown/reset 通过轮询 `ShutdownSink`（`ExitRequest`）驱动；Option B：entry 持有 RISC-V boot adapter，公共流程不按 machine 分支 |
+| `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks；`platform/attach.rs` 按 catalog `Executable` 角色提取 `Box<dyn Unit>`，经通用 `MachineCoreControl` 应用 JIT/直接内存/辅助镜像/局部核心视图配置，并经 `TimerSource` 驱动时间；`platform/hooks.rs` 负责 hooks/电源生命周期；console 按 `ComponentRole::Console` + `ConsoleIo` 绑定，guest shutdown/reset 通过轮询 `ShutdownSink`（`ExitRequest`）驱动，不依赖具体 CPU/中断类型或 downcast |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
 | `simulator/rhetsim-control/src/request.rs` | `Request` / `ManifestSource` / `Overrides` |
 | `simulator/rhetsim-control/src/provider.rs` | `MachineProvider` / `MachineRegistry` |
@@ -142,10 +142,10 @@ Manifest（+ RunOptions）
 | `simulator/rhetsim-control/src/scenario.rs` | scenario 解析与默认值 |
 | `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
 | `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播）；按 `ComponentRole::Console`/`ShutdownSink` 与声明顺序发现 console 和 exit sinks |
-| `simulator/rhetsim-control/src/manifest_overrides.rs` | 类型化 `BootOverrides` 的 manifest 归一化/unit-bus 注入 |
+| `simulator/rhetsim-control/src/manifest_overrides.rs` | 类型化 `BootOverrides` 的 manifest 归一化/unit-bus 注入；通过 catalog 的 `AttachRole` 元数据选择设备类，不判断 kind |
 | `simulator/rhetsim-ip` | 本地 IP 包、conformance 门禁与 session 加载 |
 | `simulator/rhetsim-manifest` | manifest 文档、expander、validator、boot asset plan |
-| `simulator/rhetsim-realizer` | Realizer/Platform、boot 资产与 DTB 准备（`BootProtocol`，辅助镜像经 `load_aux_image`）、scope/power 运行时 |
+| `simulator/rhetsim-realizer` | Realizer/Platform（暴露 `SharedServices`）、boot 资产与 DTB 准备（`BootContext` + 组件 `SystemDescriber` + `DtbOverlay`，辅助镜像经 `load_aux_image`）、scope/power 运行时 |
 | `simulator/rhetsim-runtime` | scheduler、boot sequencer、MTTCG 引擎（trait 在 foundation） |
 | `components/cpu/rhetsim-cpu-*` | per-arch CPU 组件与执行适配；trait 在 foundation |
 | `foundation/rhetsim-plugin*` | 动态插件 ABI、loader 与作者 SDK |
@@ -163,6 +163,9 @@ Manifest（+ RunOptions）
 4. 设备构造必须经 ComponentClass；CLI/boot 不按 unit kind 直接 `new`。
 5. 后端选择只看 Manifest/CPU class 的声明，不看 machine 名字。
 6. 新增 machine：新增 Provider 或 reference manifest，不改 CLI 公共流程。
+7. 平台通用层禁止具体 CPU/设备 kind 字面量、具体类型、downcast 与架构分支；
+   由 `scripts/check-arch-contracts.py --self-test && scripts/check-arch-contracts.py`
+   验证（provider 数据模块与 builtin 链接锚点按规则白名单）。
 
 CI/门禁包含相应的 grep 与来源等价检查（dev-platform
 `scripts/lib/check_5a_invariants.py`）：覆盖全部 machine provider 名称、

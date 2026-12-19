@@ -43,6 +43,10 @@ pub struct PciHostConfig {
     /// machine core and attach the legacy CF8/CFC config ports to its PIO bus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// First interrupt source used for root-port INTx lines in device-tree
+    /// descriptions.
+    #[serde(default = "default_intx_irq_base")]
+    pub intx_irq_base: u32,
 }
 
 impl Default for PciHostConfig {
@@ -53,8 +57,13 @@ impl Default for PciHostConfig {
             mmio_base: DEFAULT_MMIO_BASE,
             mmio_size: DEFAULT_MMIO_SIZE,
             host: None,
+            intx_irq_base: default_intx_irq_base(),
         }
     }
+}
+
+fn default_intx_irq_base() -> u32 {
+    32
 }
 
 fn default_ecam_base() -> u64 {
@@ -291,8 +300,16 @@ impl IoPortDevice for PciConfigIo {
 pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Bus)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_attach(rhetsim_kit::behavior::AttachRole::PciHost)
+                .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: crate::system_desc::behavior_formats(),
+                }),
+        )
         .caps(UnitCaps::ADDRESSABLE)
-        .roles(&[ComponentRole::MmioDevice])
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::SystemDescriber])
+        .system_describer(crate::system_desc::describer)
         .config::<PciHostConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<PciHostConfig>()?;

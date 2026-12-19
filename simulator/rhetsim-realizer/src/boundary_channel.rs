@@ -243,6 +243,10 @@ impl Unit for ChannelView {
     fn reset(&mut self) -> OmniResult<()> {
         reset_shared(&self.shared)
     }
+
+    fn reset_on_domain_lifecycle(&self) -> bool {
+        false
+    }
 }
 
 impl MemTarget for ChannelView {

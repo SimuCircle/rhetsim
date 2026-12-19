@@ -1151,7 +1151,7 @@ fn apply_model_family_override(
                      fidelity: &mut Option<FidelityRequest>| {
         let declared = catalog
             .get(unit_kind)
-            .is_some_and(|class| class.behavior.model_family == Some(family));
+            .is_some_and(|class| class.behavior.model_family.as_deref() == Some(family));
         if !declared {
             return;
         }
@@ -1203,13 +1203,9 @@ fn expand_document(
     document: &ManifestDocument,
 ) -> Result<rhetsim_manifest::ExpandedManifest, String> {
     let catalog = catalog()?;
-    let mut expanded = document
+    let expanded = document
         .to_expanded_with_catalog(&catalog)
         .map_err(|error| error.to_string())?;
-    // Entry-level platform data: x86 machine-core manifests receive the
-    // default device set (control owns the table, entry applies it on every
-    // expansion path for uniform inspect/boot output).
-    rhetsim_control::ensure_x86_machine_units(&mut expanded);
     Ok(expanded)
 }
 

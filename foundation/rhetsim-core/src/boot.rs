@@ -115,6 +115,40 @@ pub trait BootProtocol: Send {
     }
 }
 
+/// Host-side control handle for executable machine-core tuning.
+///
+/// The platform uses this generic contract for execution knobs that vary by
+/// implementation: JIT mode, direct host-memory mapping and heterogeneous /
+/// local-view boot handoff. Components that do not use a knob keep the
+/// default no-op implementation.
+pub trait MachineCoreControl: Send {
+    /// Enable or disable the machine core's JIT engine.
+    fn set_jit_enabled(&mut self, _enabled: bool) {}
+
+    /// Provide a direct host pointer to guest memory for fast paths.
+    fn set_direct_memory(&mut self, _ptr: *mut u8, _base: u64, _size: u64) {}
+
+    /// Configure the boot entry for this hart after optional auxiliary-image
+    /// loading and local-core-view selection.
+    ///
+    /// `hart_index` is the unit's index in the domain's executable order;
+    /// `aux_entry` is the secondary-core entry returned by
+    /// [`BootProtocol::load_aux_image`], when an auxiliary image was loaded.
+    fn configure_boot_handoff(
+        &mut self,
+        _hart_index: usize,
+        _aux_entry: Option<u64>,
+        _local_core_view: bool,
+    ) -> OmniResult<()> {
+        Ok(())
+    }
+
+    /// Current entry PC, when the core exposes one for diagnostics.
+    fn entry_pc(&self) -> Option<u64> {
+        None
+    }
+}
+
 /// Borrowed declaration of one boot asset.
 #[derive(Debug, Clone)]
 pub struct BootAssetRef<'a> {

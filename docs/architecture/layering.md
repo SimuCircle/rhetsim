@@ -182,12 +182,15 @@ simulator/
 
 ### 4.4 dtb / system description
 
-- `rhetsim-dtb`：通用 DTB 容器（`DtbWriter`），实现
-  `rhetsim-kit::system_desc::SystemDescSink`；依赖 fdt/kit，不感知架构或
-  具体组件。
+- `rhetsim-dtb`：通用 DTB 容器（`DtbWriter` 与预编译树 overlay
+  `DtbOverlay`），实现 `rhetsim-kit::system_desc::SystemDescSink`；依赖
+  fdt/kit，不感知架构或具体组件。
 - 平台侧 DTB 组装在 `rhetsim-realizer::system_desc`：调用各 class 的
   `SystemDescriber` 贡献节点/属性，并补 root/chosen/memory；架构/设备内容
-  归组件 describer。ACPI 表容器在 `foundation/rhetsim-acpi`。
+  归组件 describer。预编译 DTB 作为权威板级资产：平台只做通用 `/chosen`/
+  memory override，并以 overlay 增补缺失节点、按 `SystemDescSink` 绑定解析
+  phandle（不覆盖已有板级属性和 phandle）；ACPI 表容器在
+  `foundation/rhetsim-acpi`。
 
 ### 4.5 control
 
@@ -195,21 +198,28 @@ simulator/
   Session/monitor 控制面 API、证据/metrics/timeline 编排；`free_running`
   提供通用 FreeRunning scope 与 `free_running_platform`（foundation
   `IrqProvider`/`TimerSource`/`ConsoleIo`/`ShutdownSink` 契约），
-  `manifest_overrides` 负责把类型化 `BootOverrides` 应用于已加载 manifest。
+  `manifest_overrides` 负责把类型化 `BootOverrides` 应用于已加载 manifest，
+  设备类通过 catalog 的 `ComponentBehavior.attach` 元数据解析，不再匹配
+  具体 kind；x86 默认伴随设备由 `ComponentBehavior.companions` 在
+  `expand_with_catalog` 中通用展开。
 - 控制面端点走通用契约：console 通过 `ComponentRole::Console` +
   `Unit::console_io()`/`console_writer()` 按 catalog role 与声明顺序发现；
   guest shutdown/reset 通过 `ShutdownSink`/`ExitRequest` 轮询（SiFiveTest、
   x86 ACPI S5/reset 等组件实现），平台不依赖具体 finisher 类型或硬编码
   console id。
 - entry 的公共流程保持薄：argv → Request、Inspect/execute 分发。
-- RISC-V firmware boot 的 entry adapter（`boot/`）负责启动 preflight、
-  console/脚本输入、hooks、big-core 固件 handoff 和 free-running scope 配置；
-  MTTCG platform 复用 control 的 `free_running_platform`，hart adapter 复用组件的
-  `Unit::into_mttcg_hart` / `RiscvCpu` 适配器，架构辅助镜像经
-  `BootProtocol::load_aux_image` 加载，不再在 CLI 复制平台实现（明确隔离的
-  Option B 边界）。
+- firmware boot 的 entry adapter（`boot/`）负责启动 preflight、console/
+  脚本输入、hooks、big-core 辅助镜像 handoff 和 free-running scope 配置；
+  CPU 按 catalog 的 `Executable` 角色发现，执行调优/局部核心视图经通用
+  `MachineCoreControl` 契约，时间源走 `TimerSource`，PCI host 经 `Platform`
+  暴露的 `SharedServices` 查找；MTTCG platform 复用 control 的
+  `free_running_platform`，hart adapter 复用组件的 `Unit::into_mttcg_hart`，
+  架构辅助镜像经 `BootProtocol::load_aux_image` 加载，CLI 不再依赖具体 CPU/
+  中断控制器类型或 downcast。
 - MachineProvider 注册表放 control 的模块；不再单独建
-  `rhetsim-machines`。
+  `rhetsim-machines`。`providers.rs` 是允许保留 machine 名与 kind 模板数据的
+  provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
+  门禁检查（`ARCH-001..006` / `FOUND-001/002`，带 `--self-test` 与棘轮基线）。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
 
 ### 4.6 ip

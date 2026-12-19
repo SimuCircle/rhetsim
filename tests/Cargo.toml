@@ -21,6 +21,7 @@ rhetsim-control = { path = "../simulator/rhetsim-control" }
 rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }
 rhetsim-acpi = { path = "../foundation/rhetsim-acpi" }
 rhetsim-cpu-mock = { path = "fixtures/mock_cpu" }
+rhetsim-fixture-vcpu = { path = "fixtures/virtual_cpu" }
 rhetsim-cpu-riscv = { path = "../components/cpu/rhetsim-cpu-riscv" }
 rhetsim-cpu-arm = { path = "../components/cpu/rhetsim-cpu-arm" }
 rhetsim-mem-dram = { path = "../components/memory/rhetsim-mem-dram" }
@@ -384,6 +385,10 @@ name = "runtime-dpu_child"
 path = "runtime/dpu_child.rs"
 
 [[test]]
+name = "runtime-cpu_as_unit"
+path = "runtime/cpu_as_unit.rs"
+
+[[test]]
 name = "runtime-end_to_end"
 path = "runtime/end_to_end.rs"
 
@@ -638,6 +643,10 @@ path = "unit/rhetsim-control/execute/tests.rs"
 [[test]]
 name = "unit-rhetsim-control-free_running-tests"
 path = "unit/rhetsim-control/free_running/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-manifest_overrides-tests"
+path = "unit/rhetsim-control/manifest_overrides/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-control-metrics-tests"

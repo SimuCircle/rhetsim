@@ -643,11 +643,11 @@ pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-net", ComponentCategory::Net)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(
-            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
-                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
                     formats: system_desc::behavior_formats(),
-                },
-            ),
+                })
+                .with_attach(rhetsim_kit::behavior::AttachRole::NetMmio),
         )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[
@@ -720,6 +720,10 @@ fn validate_virtio_net_pci_config(config: &VirtioNetPciConfig) -> Result<(), Str
 pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-virtio-net-pci", ComponentCategory::Net)
         .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_attach(rhetsim_kit::behavior::AttachRole::NetPci),
+        )
         .caps(UnitCaps::empty())
         .roles(&[ComponentRole::MmioDevice])
         .config::<VirtioNetPciConfig>()
