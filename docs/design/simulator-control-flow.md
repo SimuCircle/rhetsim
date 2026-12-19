@@ -134,14 +134,14 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/src/main.rs` / `lib.rs` | argv → Request；`Inspect` 与 `execute` 分发；统一退出码 |
 | `entry/rhetsim-cli/src/quick.rs` | quick flags → `Overrides`；DTB 准备/校验与 boot 资产检查由 provider 能力驱动，不在 CLI 里按 CPU 架构特判 |
 | `entry/rhetsim-cli/src/inspect.rs` | 只读检查动作渲染 |
-| `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks；`platform/attach.rs` 负责 free-running scope 配置（复用 control `free_running_platform` 与组件 `MttcgHart` adapter），`platform/hooks.rs` 负责 hooks/电源生命周期；Option B：entry 持有 RISC-V boot adapter，公共流程不按 machine 分支 |
+| `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks；`platform/attach.rs` 负责 free-running scope 配置（复用 control `free_running_platform` 与组件 `MttcgHart` adapter），`platform/hooks.rs` 负责 hooks/电源生命周期；console 按 `ComponentRole::Console` + `ConsoleIo` 绑定，guest shutdown/reset 通过轮询 `ShutdownSink`（`ExitRequest`）驱动；Option B：entry 持有 RISC-V boot adapter，公共流程不按 machine 分支 |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
 | `simulator/rhetsim-control/src/request.rs` | `Request` / `ManifestSource` / `Overrides` |
 | `simulator/rhetsim-control/src/provider.rs` | `MachineProvider` / `MachineRegistry` |
 | `simulator/rhetsim-control/src/providers.rs` | 内置 quick machine providers |
 | `simulator/rhetsim-control/src/scenario.rs` | scenario 解析与默认值 |
 | `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
-| `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播） |
+| `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播）；按 `ComponentRole::Console`/`ShutdownSink` 与声明顺序发现 console 和 exit sinks |
 | `simulator/rhetsim-control/src/manifest_overrides.rs` | 类型化 `BootOverrides` 的 manifest 归一化/unit-bus 注入 |
 | `simulator/rhetsim-ip` | 本地 IP 包、conformance 门禁与 session 加载 |
 | `simulator/rhetsim-manifest` | manifest 文档、expander、validator、boot asset plan |

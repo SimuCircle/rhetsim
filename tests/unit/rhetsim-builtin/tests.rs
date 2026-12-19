@@ -87,6 +87,21 @@ fn x86_machine_device_classes_are_registered() {
     assert!(service
         .roles
         .contains(&rhetsim_kit::class::ComponentRole::IrqSink));
+    let com1 = catalog.get("rhetsim-x86-com1").expect("COM1 class");
+    assert!(com1
+        .roles
+        .contains(&rhetsim_kit::class::ComponentRole::Console));
+    for kind in ["rhetsim-x86-s5", "rhetsim-x86-reset"] {
+        let class = catalog
+            .get(kind)
+            .unwrap_or_else(|| panic!("missing {kind}"));
+        assert!(
+            class
+                .roles
+                .contains(&rhetsim_kit::class::ComponentRole::ShutdownSink),
+            "{kind} must declare ShutdownSink"
+        );
+    }
 }
 
 #[test]
@@ -130,6 +145,15 @@ fn uart_class_is_registered() {
     let uart = catalog.get("rhetsim-io-uart").expect("UART class");
     assert_eq!(uart.kind, "rhetsim-io-uart");
     assert!(uart.caps.contains(rhetsim_kit::unit::UnitCaps::ADDRESSABLE));
+    assert!(uart
+        .roles
+        .contains(&rhetsim_kit::class::ComponentRole::Console));
+    let finisher = catalog
+        .get("rhetsim-misc-sifive-test")
+        .expect("SiFive test class");
+    assert!(finisher
+        .roles
+        .contains(&rhetsim_kit::class::ComponentRole::ShutdownSink));
 }
 
 #[test]

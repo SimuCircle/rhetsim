@@ -23,6 +23,32 @@ pub trait ConsoleIo: Send + Sync {
     fn set_wake_hook(&self, hook: Option<WakeHook>);
 }
 
+/// Kind of terminal request raised by a guest-facing shutdown endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitKind {
+    /// Guest requested a clean power-off.
+    PowerOff,
+    /// Guest requested a platform reset/reboot.
+    Reset,
+    /// Guest reported a terminal failure.
+    Failure,
+}
+
+/// One terminal request raised by a guest-facing shutdown endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitRequest {
+    /// Requested terminal transition.
+    pub kind: ExitKind,
+    /// Optional guest-provided exit/failure code.
+    pub code: Option<u32>,
+}
+
+/// Host-side view of a component that accepts guest exit/power/reset requests.
+pub trait ShutdownSink: Send + Sync {
+    /// Consume the pending terminal request, if any.
+    fn take_exit_request(&self) -> Option<ExitRequest>;
+}
+
 /// Control interface for a device driven by another peripheral (for example
 /// an I2C camera sensor's stream-enable hook).
 pub trait StreamControl: Send + Sync {

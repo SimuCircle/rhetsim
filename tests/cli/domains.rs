@@ -1395,3 +1395,150 @@ kind = "rhetsim-cpu-riscv"
         "{stdout}"
     );
 }
+
+fn rv_lui(rd: u32, imm20: u32) -> u32 {
+    (imm20 << 12) | (rd << 7) | 0x37
+}
+
+fn rv_addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+    (((imm as u32) & 0xfff) << 20) | (rs1 << 15) | (rd << 7) | 0x13
+}
+
+fn rv_store(opcode_funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
+    let imm = imm as u32;
+    (((imm >> 5) & 0x7f) << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (opcode_funct3 << 12)
+        | ((imm & 0x1f) << 7)
+        | 0x23
+}
+
+fn endpoint_firmware(marker: &[u8], finisher: u32) -> Vec<u8> {
+    let mut words = vec![
+        rv_lui(5, 0x10000), // x5 = UART base 0x10000000
+        rv_lui(6, 0x100),   // x6 = SiFive test base 0x100000
+    ];
+    for &byte in marker {
+        words.push(rv_addi(10, 0, i32::from(byte)));
+        words.push(rv_store(0, 10, 5, 0)); // sb x10, 0(x5)
+    }
+    words.push(rv_lui(11, finisher >> 12));
+    words.push(rv_addi(11, 11, (finisher & 0xfff) as i32));
+    words.push(rv_store(2, 11, 6, 0)); // sw x11, 0(x6)
+    words.push(0x0000_006f); // j .
+    words
+        .into_iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
+}
+
+fn write_endpoint_manifest(dir: &Path, firmware: &[u8]) {
+    std::fs::create_dir_all(dir).expect("create endpoint dir");
+    std::fs::write(dir.join("fw.bin"), firmware).expect("write firmware");
+    std::fs::write(
+        dir.join("manifest.toml"),
+        r#"name = "baremetal-finish"
+
+[boot]
+firmware = "fw.bin"
+firmware_addr = 0x80000000
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+base = 0x80000000
+size_mb = 16
+
+[[units]]
+id = "clint0"
+kind = "rhetsim-intc-clint"
+[units.config]
+base = 0x02000000
+num_harts = 1
+
+[[units]]
+id = "plic0"
+kind = "rhetsim-intc-plic"
+[units.config]
+base = 0x0c000000
+num_sources = 64
+num_contexts = 2
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-riscv"
+[units.config]
+cpu_type = "rhetsim-rv64imac"
+mem_base = 0x80000000
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[units.config]
+base = 0x10000000
+
+[[units]]
+id = "test0"
+kind = "rhetsim-misc-sifive-test"
+[units.config]
+base = 0x00100000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+targets = [
+  { unit = "dram0", base = 0x80000000, size = 16777216 },
+  { unit = "clint0", base = 0x02000000, size = 65536 },
+  { unit = "plic0", base = 0x0c000000, size = 4194304 },
+  { unit = "uart0", base = 0x10000000, size = 4096 },
+  { unit = "test0", base = 0x00100000, size = 4096 },
+]
+"#,
+    )
+    .expect("write manifest");
+}
+
+#[test]
+fn boot_platform_consumes_generic_poweroff_and_reset_endpoints() {
+    let dir = temp_dir().join("boot-endpoints-poweroff");
+    let marker = b"POWEROFF_OK\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0x5555));
+    let manifest = dir.join("manifest.toml");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--steps",
+        "1000000",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(output.stdout, marker);
+    assert!(stderr.contains("guest poweroff requested"), "{stderr}");
+    assert!(
+        stderr.contains("Boot SUCCESS: guest powered off"),
+        "{stderr}"
+    );
+
+    let dir = temp_dir().join("boot-endpoints-reset");
+    let marker = b"RESET_OK\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0x7777));
+    let manifest = dir.join("manifest.toml");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--steps",
+        "1000000",
+        "--max-reboots",
+        "1",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let mut expected = Vec::new();
+    expected.extend_from_slice(marker);
+    expected.extend_from_slice(marker);
+    assert_eq!(output.stdout, expected);
+    assert!(stderr.contains("guest reset: rebooting"), "{stderr}");
+}

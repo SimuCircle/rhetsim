@@ -194,8 +194,13 @@ simulator/
 - `rhetsim-control`：Request、MachineProvider、ScenarioProvider、execute、
   Session/monitor 控制面 API、证据/metrics/timeline 编排；`free_running`
   提供通用 FreeRunning scope 与 `free_running_platform`（foundation
-  `HartIrqProvider`/`ConsoleIo` 契约），`manifest_overrides` 负责把类型化
-  `BootOverrides` 应用于已加载 manifest。
+  `IrqProvider`/`TimerSource`/`ConsoleIo`/`ShutdownSink` 契约），
+  `manifest_overrides` 负责把类型化 `BootOverrides` 应用于已加载 manifest。
+- 控制面端点走通用契约：console 通过 `ComponentRole::Console` +
+  `Unit::console_io()`/`console_writer()` 按 catalog role 与声明顺序发现；
+  guest shutdown/reset 通过 `ShutdownSink`/`ExitRequest` 轮询（SiFiveTest、
+  x86 ACPI S5/reset 等组件实现），平台不依赖具体 finisher 类型或硬编码
+  console id。
 - entry 的公共流程保持薄：argv → Request、Inspect/execute 分发。
 - RISC-V firmware boot 的 entry adapter（`boot/`）负责启动 preflight、
   console/脚本输入、hooks、big-core 固件 handoff 和 free-running scope 配置；

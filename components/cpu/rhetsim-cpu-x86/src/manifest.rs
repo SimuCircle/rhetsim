@@ -315,10 +315,6 @@ impl Unit for X86MachineUnit {
         <KvmCpu as Unit>::reset(&mut self.cpu)
     }
 
-    fn reset_requested(&self) -> bool {
-        self.cpu.reset_requested()
-    }
-
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
         self.cpu.execution_backend()
     }

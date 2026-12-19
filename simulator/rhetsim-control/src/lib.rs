@@ -38,8 +38,9 @@ pub use execute::{
     SchedulerRuntime,
 };
 pub use free_running::{
-    build_domain_lifecycle, build_free_running_scope, default_free_running_tuning,
-    discover_console, discover_console_writer, free_running_platform, BootContextProvider,
+    build_domain_lifecycle, build_free_running_scope, collect_platform_exit_sinks,
+    default_free_running_tuning, discover_console, discover_console_writer,
+    discover_platform_console, discover_shutdown_sinks, free_running_platform, BootContextProvider,
     FreeRunningPlatformGroup, FreeRunningSpec, FREE_RUNNING_IDLE_BATCH_JUMP,
     FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS, FREE_RUNNING_IDLE_SLICE_TICKS,
     FREE_RUNNING_TIMEBASE_HZ,

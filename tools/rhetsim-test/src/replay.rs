@@ -372,7 +372,8 @@ pub(crate) fn run(
     info!(target: "monitor", "Replay run directory: {}", run_dir.root().display());
     monitor::record_start_and_topology(&mut session, document, &metadata, &built);
 
-    let console = monitor::find_console(&built.platform);
+    let catalog = rhetsim_cli::catalog().ok();
+    let console = monitor::find_console(&built.platform, catalog.as_ref());
     let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
         Ok(file) => Some(file),
         Err(error) => {

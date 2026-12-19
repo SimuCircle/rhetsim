@@ -194,9 +194,17 @@ fn take_cpus(
 fn console_by_id(
     domain: &rhetsim_realizer::DomainRuntime,
     id: &UnitId,
+    catalog: &rhetsim_kit::ComponentCatalog,
 ) -> Option<Arc<dyn ConsoleIo>> {
     let unit = domain.units.get(id)?;
     let guard = unit.lock_or_recover();
+    if !rhetsim_kit::behavior::class_has_role(
+        Some(catalog),
+        guard.kind(),
+        rhetsim_kit::ComponentRole::Console,
+    ) {
+        return None;
+    }
     guard.console_io()
 }
 
@@ -351,11 +359,14 @@ pub(super) fn attach_boot(
         .execution
         .scope
         .ok_or_else(|| "root domain has no execution scope".to_string())?;
+    let exit_sinks: Vec<Arc<dyn ShutdownSink>> = built.shutdown_sinks_for(&root_path).to_vec();
 
     {
         let mut shared = shared.lock_or_recover();
         shared.hooks.begin_boot();
         shared.timeline = timeline.clone();
+        shared.pending_exit = None;
+        shared.last_request = None;
     }
 
     let root_domain = built.platform.root();
@@ -365,9 +376,12 @@ pub(super) fn attach_boot(
         .ok_or_else(|| "root machine requires a RISC-V CLINT unit".to_string())?;
     let _plic: Arc<Plic> = find_shared(root_domain)
         .ok_or_else(|| "root machine requires a RISC-V PLIC unit".to_string())?;
-    let finisher: Option<Arc<SiFiveTest>> = find_shared(root_domain);
-    let root_uart = discover_console(root_domain, &declared_unit_ids(expanded, &root_path))
-        .ok_or_else(|| "root domain has no console-capable unit".to_string())?;
+    let root_uart = discover_console(
+        root_domain,
+        &declared_unit_ids(expanded, &root_path),
+        Some(prep.catalog.as_ref()),
+    )
+    .ok_or_else(|| "root domain has no console-capable unit".to_string())?;
     root_uart.set_console(prep.interactive && !prep.session_mode);
     {
         let mut slot = prep.console.uart_slot.lock_or_recover();
@@ -379,9 +393,10 @@ pub(super) fn attach_boot(
         if id.is_empty() {
             None
         } else {
-            let console = console_by_id(root_domain, &UnitId::new(id)).ok_or_else(|| {
-                format!("auxiliary console unit '{id}' is missing or exposes no console")
-            })?;
+            let console =
+                console_by_id(root_domain, &UnitId::new(id), &prep.catalog).ok_or_else(|| {
+                    format!("auxiliary console unit '{id}' is missing or exposes no console")
+                })?;
             {
                 let mut slot = prep.console.aux_uart_slot.lock_or_recover();
                 *slot = Some(Arc::clone(&console));
@@ -395,10 +410,6 @@ pub(super) fn attach_boot(
     };
 
     let root_stop = Arc::new(AtomicBool::new(false));
-    if let Some(finisher) = &finisher {
-        finisher.reset_state();
-        finisher.set_stop(Arc::clone(&root_stop));
-    }
     if prep.interactive && !prep.session_mode {
         {
             let mut slot = prep.console.stop_slot.lock_or_recover();
@@ -833,8 +844,12 @@ pub(super) fn attach_boot(
                 aux_uart.clone().unwrap_or_else(|| Arc::clone(&root_uart))
             }
         } else {
-            discover_console(child_domain, &declared_unit_ids(expanded, child_path))
-                .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
+            discover_console(
+                child_domain,
+                &declared_unit_ids(expanded, child_path),
+                Some(prep.catalog.as_ref()),
+            )
+            .ok_or_else(|| format!("child '{}' has no console UART", child_path.as_str()))?
         };
         let child_timers = timer_sources(child_domain);
         let child_providers = if is_shared {
@@ -1065,7 +1080,7 @@ pub(super) fn attach_boot(
         child_uarts,
         child_clints,
         clint,
-        finisher,
+        exit_sinks,
         timing,
         metrics_units,
         profile_devices,

@@ -13,6 +13,7 @@ use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
+use rhetsim_core::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::sync::MutexExt;
@@ -66,6 +67,28 @@ pub fn replayable_from_parts(
 }
 
 impl BuiltPlatform {
+    /// Shutdown sinks discovered in `path` before execution units were
+    /// consumed by scopes/adapters.
+    pub fn shutdown_sinks_for(&self, path: &DomainPath) -> &[Arc<dyn ShutdownSink>] {
+        self.exit_sinks
+            .iter()
+            .find(|(domain, _)| domain == path)
+            .map(|(_, sinks)| sinks.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Poll all domain shutdown sinks and consume the first pending request.
+    pub fn take_exit_request(&self) -> Option<ExitRequest> {
+        for (_, sinks) in &self.exit_sinks {
+            for sink in sinks {
+                if let Some(request) = sink.take_exit_request() {
+                    return Some(request);
+                }
+            }
+        }
+        None
+    }
+
     /// Whether this realized platform can be replayed deterministically.
     ///
     /// A run is replayable only when every realized scope is deterministic,
@@ -198,6 +221,8 @@ pub struct BuiltPlatform {
     pub free_running: Vec<(ScopeId, FreeRunningScope)>,
     /// Power lifecycle hooks for free-running scopes.
     pub free_running_lifecycles: BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>>,
+    /// Shutdown sinks per domain, snapshotted before units are consumed.
+    pub exit_sinks: Vec<(DomainPath, Vec<Arc<dyn ShutdownSink>>)>,
     /// Optional platform run hooks (boot services).
     pub hooks: Option<Box<dyn PlatformHooks>>,
 }
@@ -313,6 +338,7 @@ pub fn build_platform(
         );
     }
 
+    let exit_sinks = crate::free_running::collect_platform_exit_sinks(&platform, Some(&catalog));
     let (free_running, free_running_lifecycles) = crate::free_running::build_domain_scopes(
         &mut platform,
         &catalog,
@@ -405,6 +431,7 @@ pub fn build_platform(
         unit_models,
         free_running,
         free_running_lifecycles,
+        exit_sinks,
         hooks: None,
     })
 }
@@ -850,10 +877,13 @@ impl SessionRuntime for SchedulerRuntime {
                 return true;
             }
         }
-        self.built
-            .exec_units
-            .iter()
-            .any(|(_, _, unit)| unit.lock_or_recover().reset_requested())
+        matches!(
+            self.built.take_exit_request(),
+            Some(ExitRequest {
+                kind: ExitKind::Reset,
+                ..
+            })
+        )
     }
 
     fn metrics_snapshot(&self) -> Option<MetricsBundle> {
@@ -1171,13 +1201,27 @@ where
         for id in &scope_ids {
             let _ = scheduler.stop_scope_preserving_state(*id);
         }
+        let exit_request = built.take_exit_request();
+        if let Some(ExitRequest {
+            kind: ExitKind::Failure,
+            code,
+        }) = exit_request
+        {
+            return Err(ExecuteError::Run(match code {
+                Some(code) => format!("guest reported failure (code {code})"),
+                None => "guest reported failure".to_string(),
+            }));
+        }
         let reset = hooks
             .as_mut()
             .is_some_and(|hooks| hooks.reset_requested(&built))
-            || built
-                .exec_units
-                .iter()
-                .any(|(_, _, unit)| unit.lock_or_recover().reset_requested());
+            || matches!(
+                exit_request,
+                Some(ExitRequest {
+                    kind: ExitKind::Reset,
+                    ..
+                })
+            );
         sim_now = scheduler.now_ns();
         if !reset {
             return Ok(ExecuteReport {

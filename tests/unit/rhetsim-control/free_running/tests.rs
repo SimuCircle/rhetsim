@@ -239,3 +239,225 @@ fn lifecycle_cold_boot_reloads_a_fresh_context_each_time() {
     );
     assert_eq!(hart_reloads.load(Ordering::SeqCst), 2);
 }
+
+struct MockConsoleIo {
+    output: Vec<u8>,
+}
+
+impl MockConsoleIo {
+    fn new(output: &[u8]) -> Self {
+        Self {
+            output: output.to_vec(),
+        }
+    }
+}
+
+impl rhetsim_core::host::ConsoleIo for MockConsoleIo {
+    fn take_output(&self) -> Vec<u8> {
+        self.output.clone()
+    }
+    fn push_input(&self, _data: &[u8]) {}
+    fn has_input(&self) -> bool {
+        false
+    }
+    fn set_console(&self, _enable: bool) {}
+    fn set_wake_hook(&self, _hook: Option<rhetsim_core::wake::WakeHook>) {}
+}
+
+struct MockConsoleUnit {
+    id: UnitId,
+    kind: &'static str,
+    console: Arc<MockConsoleIo>,
+}
+
+impl Unit for MockConsoleUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+    fn console_io(&self) -> Option<Arc<dyn rhetsim_core::host::ConsoleIo>> {
+        Some(Arc::clone(&self.console) as Arc<dyn rhetsim_core::host::ConsoleIo>)
+    }
+}
+
+#[derive(Default)]
+struct MockExitSink {
+    request: Mutex<Option<rhetsim_core::host::ExitRequest>>,
+}
+
+impl MockExitSink {
+    fn request(&self, kind: rhetsim_core::host::ExitKind) {
+        *self.request.lock().expect("lock") =
+            Some(rhetsim_core::host::ExitRequest { kind, code: None });
+    }
+}
+
+impl rhetsim_core::host::ShutdownSink for MockExitSink {
+    fn take_exit_request(&self) -> Option<rhetsim_core::host::ExitRequest> {
+        self.request.lock().expect("lock").take()
+    }
+}
+
+struct MockExitUnit {
+    id: UnitId,
+    kind: &'static str,
+    sink: Arc<MockExitSink>,
+}
+
+impl Unit for MockExitUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
+    }
+    fn shutdown_sink(&self) -> Option<Arc<dyn rhetsim_core::host::ShutdownSink>> {
+        Some(Arc::clone(&self.sink) as Arc<dyn rhetsim_core::host::ShutdownSink>)
+    }
+}
+
+fn endpoint_catalog(
+    classes: &[(&str, &[rhetsim_kit::ComponentRole])],
+) -> rhetsim_kit::ComponentCatalog {
+    let mut catalog = rhetsim_kit::ComponentCatalog::default();
+    for (kind, roles) in classes {
+        let class = rhetsim_kit::ComponentClass::builder(*kind, rhetsim_kit::ComponentCategory::Io)
+            .roles(roles)
+            .unit_factory(|_| {
+                Err(rhetsim_core::error::OmniError::InvalidConfig(
+                    "probe".into(),
+                ))
+            })
+            .build()
+            .expect("endpoint class");
+        catalog.insert(class).expect("insert endpoint class");
+    }
+    catalog
+}
+
+fn endpoint_domain(units: Vec<Box<dyn Unit>>) -> rhetsim_realizer::DomainRuntime {
+    let path = rhetsim_kit::DomainPath::root();
+    let mut registry = rhetsim_kit::registry::ScopedUnitRegistry::new(path.clone());
+    for unit in units {
+        registry.register(unit).expect("register unit");
+    }
+    rhetsim_realizer::DomainRuntime {
+        path,
+        parent: None,
+        units: registry,
+        buses: rhetsim_realizer::BusSet::new(),
+        host_memory: Default::default(),
+        irq_router: rhetsim_core::bus::irq_bus::IrqRouter::new(),
+        execution: rhetsim_kit::execution::ResolvedExecution {
+            binding: rhetsim_kit::execution::ExecutionBinding::Inherit,
+            scope: None,
+            mode: None,
+        },
+        clock: None,
+        shared_devices: None,
+        shared_providers: Vec::new(),
+        shared_timers: Vec::new(),
+        components: Vec::new(),
+    }
+}
+
+#[test]
+fn discover_console_requires_console_role_and_respects_preferred_order() {
+    let raw = Arc::new(MockConsoleIo::new(b"raw"));
+    let a = Arc::new(MockConsoleIo::new(b"console-a"));
+    let b = Arc::new(MockConsoleIo::new(b"console-b"));
+    let domain = endpoint_domain(vec![
+        Box::new(MockConsoleUnit {
+            id: UnitId::new("raw"),
+            kind: "raw-console",
+            console: Arc::clone(&raw),
+        }),
+        Box::new(MockConsoleUnit {
+            id: UnitId::new("console-a"),
+            kind: "console-kind",
+            console: Arc::clone(&a),
+        }),
+        Box::new(MockConsoleUnit {
+            id: UnitId::new("console-b"),
+            kind: "console-kind",
+            console: b,
+        }),
+    ]);
+    let catalog = endpoint_catalog(&[
+        ("raw-console", &[]),
+        ("console-kind", &[rhetsim_kit::ComponentRole::Console]),
+    ]);
+    let preferred = [
+        UnitId::new("raw"),
+        UnitId::new("console-b"),
+        UnitId::new("console-a"),
+    ];
+    let selected = discover_console(&domain, &preferred, Some(&catalog)).expect("console");
+    assert_eq!(selected.take_output(), b"console-b");
+    let preferred = [UnitId::new("console-a"), UnitId::new("console-b")];
+    let selected = discover_console(&domain, &preferred, Some(&catalog)).expect("console");
+    assert_eq!(selected.take_output(), b"console-a");
+    // Without catalog metadata the capability fallback still works.
+    assert!(discover_console(&domain, &[], None).is_some());
+}
+
+#[test]
+fn discover_shutdown_sinks_requires_role_and_respects_preferred_order() {
+    let raw = Arc::new(MockExitSink::default());
+    let a = Arc::new(MockExitSink::default());
+    let b = Arc::new(MockExitSink::default());
+    let domain = endpoint_domain(vec![
+        Box::new(MockExitUnit {
+            id: UnitId::new("raw"),
+            kind: "raw-exit",
+            sink: Arc::clone(&raw),
+        }),
+        Box::new(MockExitUnit {
+            id: UnitId::new("sink-a"),
+            kind: "exit-kind",
+            sink: Arc::clone(&a),
+        }),
+        Box::new(MockExitUnit {
+            id: UnitId::new("sink-b"),
+            kind: "exit-kind",
+            sink: Arc::clone(&b),
+        }),
+    ]);
+    let catalog = endpoint_catalog(&[
+        ("raw-exit", &[]),
+        ("exit-kind", &[rhetsim_kit::ComponentRole::ShutdownSink]),
+    ]);
+    raw.request(rhetsim_core::host::ExitKind::Failure);
+    b.request(rhetsim_core::host::ExitKind::PowerOff);
+    a.request(rhetsim_core::host::ExitKind::Reset);
+    let preferred = [
+        UnitId::new("raw"),
+        UnitId::new("sink-b"),
+        UnitId::new("sink-a"),
+    ];
+    let sinks = discover_shutdown_sinks(&domain, &preferred, Some(&catalog));
+    assert_eq!(sinks.len(), 2);
+    assert_eq!(
+        sinks[0].take_exit_request(),
+        Some(rhetsim_core::host::ExitRequest {
+            kind: rhetsim_core::host::ExitKind::PowerOff,
+            code: None,
+        })
+    );
+    assert_eq!(
+        sinks[1].take_exit_request(),
+        Some(rhetsim_core::host::ExitRequest {
+            kind: rhetsim_core::host::ExitKind::Reset,
+            code: None,
+        })
+    );
+    assert!(raw.request.lock().expect("lock").is_some());
+}

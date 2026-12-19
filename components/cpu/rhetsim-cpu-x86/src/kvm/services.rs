@@ -2,6 +2,7 @@
 
 use super::smp::install_stop_signal;
 use super::*;
+use rhetsim_kit::pio::PioPowerAction;
 use rhetsim_kit::sync::{CondvarExt, MutexExt};
 
 /// Host-side RX kick state shared with socket/TAP readers.

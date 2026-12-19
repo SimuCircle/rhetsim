@@ -4,4 +4,3 @@
 pub use rhetsim_cpu_riscv::{csr, AtomicMonitor, RiscvCpu};
 pub use rhetsim_intc_clint::Clint;
 pub use rhetsim_intc_plic::Plic;
-pub use rhetsim_misc_sifive_test::{ResetRequest, SiFiveTest};

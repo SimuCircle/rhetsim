@@ -14,13 +14,14 @@
 use crate::execute::UnitArc;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::boot::BootContext;
-use rhetsim_core::host::ConsoleIo;
+use rhetsim_core::host::{ConsoleIo, ShutdownSink};
 use rhetsim_core::irq::{IrqProvider, TimerSource};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
-use rhetsim_kit::{ComponentCatalog, ExecutionScopeKind, ScopeId};
+use rhetsim_kit::behavior::class_has_role;
+use rhetsim_kit::{ComponentCatalog, ComponentRole, DomainPath, ExecutionScopeKind, ScopeId};
 use rhetsim_realizer::{prepare_boot_context, DomainRuntime, Platform};
 use rhetsim_runtime::mttcg::{MttcgClock, MttcgConfig, MttcgMode, MttcgTuning, DEFAULT_SLICE};
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope};
@@ -230,11 +231,32 @@ impl MttcgPlatform for DomainMttcgPlatform {
     }
 }
 
+/// Declared unit ids of one domain in manifest order, qualified with the
+/// domain path (empty when the view cannot be resolved).
+fn declared_unit_ids(
+    expanded: &rhetsim_manifest::ExpandedManifest,
+    path: &DomainPath,
+) -> Vec<UnitId> {
+    rhetsim_manifest::DomainView::at(expanded, path)
+        .map(|view| {
+            view.units()
+                .iter()
+                .map(|unit| path.qualify(&unit.id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The first console-capable unit in `preferred` declaration order followed
 /// by the domain's remaining unit ids.
+///
+/// When `catalog` is provided, only classes declaring
+/// [`ComponentRole::Console`] are considered; capability (`console_io`) and
+/// role metadata must agree.
 pub fn discover_console(
     domain: &DomainRuntime,
     preferred: &[UnitId],
+    catalog: Option<&ComponentCatalog>,
 ) -> Option<Arc<dyn ConsoleIo>> {
     let mut ids: Vec<UnitId> = preferred.to_vec();
     for id in domain.units.all_ids() {
@@ -247,11 +269,82 @@ pub fn discover_console(
             continue;
         };
         let guard = unit.lock_or_recover();
+        if let Some(catalog) = catalog {
+            if !class_has_role(Some(catalog), guard.kind(), ComponentRole::Console) {
+                continue;
+            }
+        }
         if let Some(console) = guard.console_io() {
             return Some(console);
         }
     }
     None
+}
+
+/// The first console-capable unit across a realized platform's domains in
+/// declaration order.
+pub fn discover_platform_console(
+    platform: &Platform,
+    catalog: Option<&ComponentCatalog>,
+) -> Option<Arc<dyn ConsoleIo>> {
+    for domain in &platform.domains {
+        let preferred = declared_unit_ids(&platform.expanded, &domain.path);
+        if let Some(console) = discover_console(domain, &preferred, catalog) {
+            return Some(console);
+        }
+    }
+    None
+}
+
+/// Shutdown sinks exposed by a domain's units in `preferred` declaration
+/// order followed by the domain's remaining unit ids.
+///
+/// When `catalog` is provided, only classes declaring
+/// [`ComponentRole::ShutdownSink`] are considered.
+pub fn discover_shutdown_sinks(
+    domain: &DomainRuntime,
+    preferred: &[UnitId],
+    catalog: Option<&ComponentCatalog>,
+) -> Vec<Arc<dyn ShutdownSink>> {
+    let mut ids: Vec<UnitId> = preferred.to_vec();
+    for id in domain.units.all_ids() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut sinks = Vec::new();
+    for id in ids {
+        let Some(unit) = domain.units.get(&id) else {
+            continue;
+        };
+        let guard = unit.lock_or_recover();
+        if let Some(catalog) = catalog {
+            if !class_has_role(Some(catalog), guard.kind(), ComponentRole::ShutdownSink) {
+                continue;
+            }
+        }
+        if let Some(sink) = guard.shutdown_sink() {
+            sinks.push(sink);
+        }
+    }
+    sinks
+}
+
+/// Snapshot every domain's shutdown sinks before execution units are consumed
+/// by free-running scopes or boot adapters.
+pub fn collect_platform_exit_sinks(
+    platform: &Platform,
+    catalog: Option<&ComponentCatalog>,
+) -> Vec<(DomainPath, Vec<Arc<dyn ShutdownSink>>)> {
+    platform
+        .domains
+        .iter()
+        .filter_map(|domain| {
+            let preferred = declared_unit_ids(&platform.expanded, &domain.path);
+            let sinks = discover_shutdown_sinks(domain, &preferred, catalog);
+            (!sinks.is_empty()).then(|| (domain.path.clone(), sinks))
+        })
+        .collect()
 }
 
 /// The first unit-owned console writer in the domain (adapter-owned inner
@@ -479,10 +572,10 @@ pub(crate) fn build_domain_scopes(
             _ => None,
         };
 
+        let preferred_console = declared_unit_ids(&expanded, &plan.path);
         let domain: &mut DomainRuntime = &mut platform.domains[domain_index];
         let mut providers = domain.shared_providers.clone();
         let mut timers: Vec<Arc<dyn TimerSource>> = Vec::new();
-        let mut console = None;
         let mut reset_units: Vec<UnitArc> = Vec::new();
         let all_ids = domain.units.all_ids();
         for id in all_ids {
@@ -500,10 +593,8 @@ pub(crate) fn build_domain_scopes(
             if let Some(timer) = guard.as_timer_source() {
                 timers.push(timer);
             }
-            if console.is_none() {
-                console = guard.console_io();
-            }
         }
+        let console = discover_console(domain, &preferred_console, Some(catalog.as_ref()));
         let writer = discover_console_writer(domain);
         let host_memories: Vec<Arc<dyn rhetsim_core::host::HostMemory>> =
             domain.host_memory.values().cloned().collect();

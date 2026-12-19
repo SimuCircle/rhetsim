@@ -92,7 +92,8 @@ pub(crate) fn run(
     let built = preparation.build_platform(checker_mode, runtime_options.timeline.clone())?;
     let executed = !built.exec_units.is_empty() || !built.free_running.is_empty();
     let checker = built.checker.clone();
-    let console = find_console(&built.platform);
+    let catalog = crate::catalog().ok();
+    let console = find_console(&built.platform, catalog.as_ref());
 
     let session_id = format!("{}-{}", document.name(), std::process::id());
     let run_dir = match parsed.str("--run-dir") {
@@ -654,23 +655,11 @@ fn mute_console_output(platform: &Platform) {
     }
 }
 
-pub fn find_console(platform: &Platform) -> Option<Arc<dyn ConsoleIo>> {
-    let mut first = None;
-    let mut uart0 = None;
-    for domain in &platform.domains {
-        for unit in domain.units.inner().all_units() {
-            let guard = unit.lock_or_recover();
-            let Some(console) = guard.console_io() else {
-                continue;
-            };
-            if guard.id().as_str() == "uart0" || guard.id().as_str().ends_with(".uart0") {
-                uart0 = Some(console);
-            } else if first.is_none() {
-                first = Some(console);
-            }
-        }
-    }
-    uart0.or(first)
+pub fn find_console(
+    platform: &Platform,
+    catalog: Option<&rhetsim_kit::ComponentCatalog>,
+) -> Option<Arc<dyn ConsoleIo>> {
+    rhetsim_control::discover_platform_console(platform, catalog)
 }
 
 fn drain_console(

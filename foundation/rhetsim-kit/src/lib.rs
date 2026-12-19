@@ -117,7 +117,7 @@ pub mod prelude {
     pub use rhetsim_core::diag::TraceCategory;
     pub use rhetsim_core::dma_port::DmaPortGuestMem;
     pub use rhetsim_core::error::{OmniError, OmniResult};
-    pub use rhetsim_core::host::ConsoleIo;
+    pub use rhetsim_core::host::{ConsoleIo, ExitKind, ExitRequest, ShutdownSink};
     pub use rhetsim_core::irq::{IrqSink, IrqSourceDesc};
     pub use rhetsim_core::mem::{MemAccessSize, MemTarget};
     pub use rhetsim_core::metrics::{

@@ -12,8 +12,6 @@ struct SmpShared {
     io_exit_port: Option<u16>,
     stop: AtomicBool,
     halted: AtomicBool,
-    /// The stop was a reset (reboot) rather than a poweroff.
-    reset: AtomicBool,
     error: Mutex<Option<String>>,
     /// `pthread_t` of every vCPU thread, used to interrupt blocked KVM_RUNs.
     threads: Mutex<Vec<libc::pthread_t>>,
@@ -156,12 +154,9 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                         eprint!("{}", byte as char);
                     }
                 }
-                if let Some(action) = shared.host.take_power_request() {
+                if shared.host.take_power_request().is_some() {
                     if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
                         eprintln!("x86 vCPU{index}: shutdown requested via port {port:#x}");
-                    }
-                    if action == PioPowerAction::Reset {
-                        shared.reset.store(true, Ordering::Relaxed);
                     }
                     shared.halted.store(true, Ordering::Relaxed);
                     shared.stop.store(true, Ordering::Relaxed);
@@ -270,7 +265,6 @@ impl KvmCpu {
             io_exit_port: self.io_exit_port,
             stop: AtomicBool::new(false),
             halted: AtomicBool::new(false),
-            reset: AtomicBool::new(false),
             error: Mutex::new(None),
             threads: Mutex::new(vec![0; self.vcpus.len()]),
         });
@@ -343,7 +337,6 @@ impl KvmCpu {
         }
         self.vcpus = restored;
         self.halted = shared.halted.load(Ordering::Relaxed);
-        self.reset_requested = shared.reset.load(Ordering::Relaxed);
 
         let output = shared.host.console_output();
         let final_chunk = (output.len() > written).then(|| output[written..].to_vec());

@@ -28,12 +28,12 @@ use rhetsim_control::{
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::boot::BootProtocol;
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingCoordinator};
-use rhetsim_core::host::{ConsoleIo, HostMemory};
+use rhetsim_core::host::{ConsoleIo, ExitKind, ExitRequest, HostMemory, ShutdownSink};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 
-use rhetsim_builtin::boot::{Clint, Plic, ResetRequest, RiscvCpu, SiFiveTest};
+use rhetsim_builtin::boot::{Clint, Plic, RiscvCpu};
 use rhetsim_manifest::{BootDomainRole, DomainView, ExpandedManifest, ManifestDocument};
 use rhetsim_runtime::mttcg::MttcgTuning;
 use rhetsim_runtime::{BootSequencer, Scheduler};
@@ -101,7 +101,8 @@ struct BootShared {
     exit_time_ns: u64,
     last_pc: u64,
     last_halted: bool,
-    last_request: Option<ResetRequest>,
+    pending_exit: Option<ExitRequest>,
+    last_request: Option<ExitRequest>,
     poweroff: bool,
     guest_failure: bool,
     reset_exhausted: bool,
@@ -129,7 +130,7 @@ pub(crate) struct BootPlatformHooks {
     child_uarts: Vec<Arc<dyn ConsoleIo>>,
     child_clints: Vec<Arc<Clint>>,
     clint: Arc<Clint>,
-    finisher: Option<Arc<SiFiveTest>>,
+    exit_sinks: Vec<Arc<dyn ShutdownSink>>,
     timing: Arc<TimingCoordinator>,
     metrics_units: Vec<Arc<Mutex<Box<dyn Unit>>>>,
     profile_devices: Vec<ProfileDevice>,
@@ -212,6 +213,7 @@ impl RunPreparation {
                 exit_time_ns: 0,
                 last_pc: 0,
                 last_halted: false,
+                pending_exit: None,
                 last_request: None,
                 poweroff: false,
                 guest_failure: false,

@@ -8,7 +8,7 @@ use crate::fwcfg::FwCfg;
 use crate::kvm::KvmHostServices;
 use crate::uart::Serial8250;
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::host::ConsoleIo;
+use rhetsim_kit::host::{ConsoleIo, ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::pio::{IoPortDevice, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::service::SharedServices;
@@ -125,6 +125,31 @@ impl KvmSharedState {
 
     pub(crate) fn take_power_request(&self) -> Option<PioPowerAction> {
         self.power_request.lock_or_recover().take()
+    }
+}
+
+/// Pending generic exit request exposed by a legacy x86 power/reset device.
+#[derive(Default)]
+struct DeviceExitSink {
+    request: Mutex<Option<ExitRequest>>,
+}
+
+impl DeviceExitSink {
+    fn request(&self, kind: ExitKind) {
+        let mut slot = self.request.lock_or_recover();
+        if slot.is_none() {
+            *slot = Some(ExitRequest { kind, code: None });
+        }
+    }
+
+    fn clear(&self) {
+        *self.request.lock_or_recover() = None;
+    }
+}
+
+impl ShutdownSink for DeviceExitSink {
+    fn take_exit_request(&self) -> Option<ExitRequest> {
+        self.request.lock_or_recover().take()
     }
 }
 
@@ -678,6 +703,7 @@ fn validate_s5_config(config: &S5Config) -> Result<(), String> {
 struct S5Port {
     port: u16,
     state: Arc<KvmSharedState>,
+    exit: Arc<DeviceExitSink>,
 }
 
 impl IoPortDevice for S5Port {
@@ -701,6 +727,7 @@ impl IoPortDevice for S5Port {
                 eprintln!("x86 guest shutdown requested via port {port:#x}");
             }
             self.state.request_power(PioPowerAction::PowerOff);
+            self.exit.request(ExitKind::PowerOff);
         }
         true
     }
@@ -711,6 +738,7 @@ pub struct S5Unit {
     host_id: String,
     port: u16,
     services: SharedServices,
+    exit: Arc<DeviceExitSink>,
 }
 
 impl Unit for S5Unit {
@@ -731,8 +759,16 @@ impl Unit for S5Unit {
             Arc::new(S5Port {
                 port: self.port,
                 state: host.shared_state(),
+                exit: Arc::clone(&self.exit),
             }),
         )
+    }
+    fn reset(&mut self) -> OmniResult<()> {
+        self.exit.clear();
+        Ok(())
+    }
+    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
+        Some(Arc::clone(&self.exit) as Arc<dyn ShutdownSink>)
     }
 }
 
@@ -771,6 +807,7 @@ struct ResetPort {
     port: u16,
     keyboard_port: Option<u16>,
     state: Arc<KvmSharedState>,
+    exit: Arc<DeviceExitSink>,
 }
 
 impl ResetPort {
@@ -779,6 +816,7 @@ impl ResetPort {
             eprintln!("x86 guest reset requested via port {port:#x}");
         }
         self.state.request_power(PioPowerAction::Reset);
+        self.exit.request(ExitKind::Reset);
     }
 }
 
@@ -811,6 +849,7 @@ pub struct ResetUnit {
     port: u16,
     keyboard_port: Option<u16>,
     services: SharedServices,
+    exit: Arc<DeviceExitSink>,
 }
 
 impl Unit for ResetUnit {
@@ -829,12 +868,20 @@ impl Unit for ResetUnit {
             port: self.port,
             keyboard_port: self.keyboard_port,
             state: host.shared_state(),
+            exit: Arc::clone(&self.exit),
         });
         host.attach_pio(self.port, 1, Arc::clone(&device) as Arc<dyn IoPortDevice>)?;
         if let Some(keyboard) = self.keyboard_port {
             host.attach_pio(keyboard, 1, device)?;
         }
         Ok(())
+    }
+    fn reset(&mut self) -> OmniResult<()> {
+        self.exit.clear();
+        Ok(())
+    }
+    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
+        Some(Arc::clone(&self.exit) as Arc<dyn ShutdownSink>)
     }
 }
 
@@ -964,7 +1011,7 @@ fn build_com1_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(COM1_KIND, ComponentCategory::Char)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::empty())
-        .roles(&[ComponentRole::MmioDevice])
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::Console])
         .config::<Com1Config>()
         .unit_factory(|ctx| {
             let config = ctx.config::<Com1Config>()?;
@@ -1044,7 +1091,7 @@ fn build_s5_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(S5_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::empty())
-        .roles(&[ComponentRole::MmioDevice])
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::ShutdownSink])
         .config::<S5Config>()
         .unit_factory(|ctx| {
             let config = ctx.config::<S5Config>()?;
@@ -1053,6 +1100,7 @@ fn build_s5_class() -> Result<ComponentClass, ComponentError> {
                 host_id: config.host,
                 port: config.port,
                 services: ctx.services.clone(),
+                exit: Arc::new(DeviceExitSink::default()),
             }))
         })
         .build()
@@ -1062,7 +1110,7 @@ fn build_reset_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(RESET_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::empty())
-        .roles(&[ComponentRole::MmioDevice])
+        .roles(&[ComponentRole::MmioDevice, ComponentRole::ShutdownSink])
         .config::<ResetConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<ResetConfig>()?;
@@ -1072,6 +1120,7 @@ fn build_reset_class() -> Result<ComponentClass, ComponentError> {
                 port: config.port,
                 keyboard_port: config.keyboard_port,
                 services: ctx.services.clone(),
+                exit: Arc::new(DeviceExitSink::default()),
             }))
         })
         .build()
@@ -1200,12 +1249,14 @@ pub(crate) fn install_standalone_devices(host: &Arc<KvmHostServices>, memory_siz
         Arc::new(S5Port {
             port: 0x604,
             state: Arc::clone(&state),
+            exit: Arc::new(DeviceExitSink::default()),
         }),
     );
     let reset = Arc::new(ResetPort {
         port: 0xcf9,
         keyboard_port: Some(0x64),
         state,
+        exit: Arc::new(DeviceExitSink::default()),
     });
     let _ = host_ref.attach_pio(0xcf9, 1, Arc::clone(&reset) as Arc<dyn IoPortDevice>);
     let _ = host_ref.attach_pio(0x64, 1, reset);

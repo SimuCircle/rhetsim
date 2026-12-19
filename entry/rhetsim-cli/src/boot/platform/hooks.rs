@@ -95,6 +95,31 @@ impl PlatformBootOps for BootDomainOps {
 }
 
 impl BootPlatformHooks {
+    /// Consume one pending request from the platform's shutdown sinks.
+    fn poll_exit_sinks(&self) -> Option<ExitRequest> {
+        for sink in &self.exit_sinks {
+            if let Some(request) = sink.take_exit_request() {
+                return Some(request);
+            }
+        }
+        None
+    }
+
+    /// Poll shutdown sinks and latch the first request of this boot.
+    fn capture_exit_request(&self) -> bool {
+        if self.shared.lock_or_recover().pending_exit.is_some() {
+            return false;
+        }
+        let Some(request) = self.poll_exit_sinks() else {
+            return false;
+        };
+        let mut shared = self.shared.lock_or_recover();
+        if shared.pending_exit.is_none() {
+            shared.pending_exit = Some(request);
+        }
+        true
+    }
+
     fn all_free_running_scopes(&self) -> Vec<ScopeId> {
         std::iter::once(self.root_scope)
             .chain(self.child_scopes.iter().copied())
@@ -318,6 +343,9 @@ impl PlatformHooks for BootPlatformHooks {
                 ),
             );
         }
+        if self.capture_exit_request() {
+            self.root_stop.store(true, Ordering::Release);
+        }
         self.refresh_hook_deadline();
         Ok(())
     }
@@ -325,6 +353,9 @@ impl PlatformHooks for BootPlatformHooks {
     fn after_quantum(&mut self, ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
         if let Some(error) = self.take_device_error() {
             return Err(error);
+        }
+        if self.capture_exit_request() {
+            self.root_stop.store(true, Ordering::Release);
         }
         if !self.prep.shared_boot_domains.is_empty() {
             if self.prep.max_steps != u64::MAX {
@@ -585,10 +616,8 @@ impl PlatformHooks for BootPlatformHooks {
             return Err(error);
         }
         let mtime_ns = clint_ticks_to_ns(self.clint.mtime());
-        let request = self
-            .finisher
-            .as_ref()
-            .and_then(|finisher| finisher.take_request());
+        let pending = self.shared.lock_or_recover().pending_exit.take();
+        let request = pending.or_else(|| self.poll_exit_sinks());
         let mut idle_ticks = 0u64;
         for scope in self.all_free_running_scopes() {
             if let Some(spec) = ctx.scheduler.free_running_scope(scope) {
@@ -650,7 +679,10 @@ impl PlatformHooks for BootPlatformHooks {
         shared.last_halted = halted;
         let timeline = shared.timeline.clone();
         match request {
-            Some(ResetRequest::PowerOff) => {
+            Some(ExitRequest {
+                kind: ExitKind::PowerOff,
+                ..
+            }) => {
                 info!(target: "boot", "guest poweroff requested");
                 shared.poweroff = true;
                 record_timeline_handle(
@@ -660,8 +692,18 @@ impl PlatformHooks for BootPlatformHooks {
                     format!("steps={}", stats.0),
                 );
             }
-            Some(ResetRequest::Failure) => {
-                error!(target: "boot", "guest reported failure via the SiFive test finisher");
+            Some(ExitRequest {
+                kind: ExitKind::Failure,
+                code,
+            }) => {
+                match code {
+                    Some(code) => {
+                        error!(target: "boot", "guest reported failure via a shutdown endpoint (code {code})")
+                    }
+                    None => {
+                        error!(target: "boot", "guest reported failure via a shutdown endpoint")
+                    }
+                }
                 shared.guest_failure = true;
                 record_timeline_handle(
                     &timeline,
@@ -670,7 +712,10 @@ impl PlatformHooks for BootPlatformHooks {
                     format!("steps={}", stats.0),
                 );
             }
-            Some(ResetRequest::Reset) => {
+            Some(ExitRequest {
+                kind: ExitKind::Reset,
+                ..
+            }) => {
                 if shared.reboots >= self.prep.max_reboots {
                     warn!(
                         target: "boot",
@@ -712,6 +757,13 @@ impl PlatformHooks for BootPlatformHooks {
 
     fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
         let shared = self.shared.lock_or_recover();
-        shared.last_request == Some(ResetRequest::Reset) && !shared.reset_exhausted
+        let request = shared.pending_exit.or(shared.last_request);
+        matches!(
+            request,
+            Some(ExitRequest {
+                kind: ExitKind::Reset,
+                ..
+            })
+        ) && !shared.reset_exhausted
     }
 }

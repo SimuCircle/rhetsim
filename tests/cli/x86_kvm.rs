@@ -944,3 +944,79 @@ harts = 1
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+fn com1_payload_with_port_out(marker: &[u8], port: u16, value: u16, byte_access: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    for &byte in marker {
+        code.extend_from_slice(&[0xba, 0xf8, 0x03]); // mov dx, 0x03f8
+        code.extend_from_slice(&[0xb0, byte]); // mov al, imm8
+        code.push(0xee); // out dx, al
+    }
+    code.extend_from_slice(&[0xba]); // mov dx, port
+    code.extend_from_slice(&port.to_le_bytes());
+    if byte_access {
+        code.extend_from_slice(&[0xb0, value as u8]); // mov al, imm8
+        code.push(0xee); // out dx, al
+    } else {
+        code.extend_from_slice(&[0xb8]); // mov ax, imm16
+        code.extend_from_slice(&value.to_le_bytes());
+        code.push(0xef); // out dx, ax
+    }
+    code.push(0xf4); // hlt
+    code
+}
+
+#[test]
+fn quick_mode_acpi_reset_reboots_and_poweroff_consumes_exit_sink() {
+    if !support::require_kvm("x86 KVM CLI exit sink test") {
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("rhetsim-x86-exit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let reset_payload = dir.join("reset.bin");
+    let reset_marker = b"RESET_BOOT\n";
+    std::fs::write(
+        &reset_payload,
+        com1_payload_with_port_out(reset_marker, 0xcf9, 0x06, true),
+    )
+    .expect("write reset payload");
+    let output = Command::new(support::cli_bin())
+        .arg("-machine")
+        .arg("x86-kvm")
+        .arg("-kernel")
+        .arg(&reset_payload)
+        .args(["--max-reboots", "1", "-nographic"])
+        .output()
+        .expect("run reset payload");
+    assert!(
+        output.status.success(),
+        "reset run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected_reset = [reset_marker.as_slice(), reset_marker.as_slice()].concat();
+    assert_eq!(output.stdout, expected_reset);
+
+    let poweroff_payload = dir.join("poweroff.bin");
+    let poweroff_marker = b"POWEROFF_BOOT\n";
+    std::fs::write(
+        &poweroff_payload,
+        com1_payload_with_port_out(poweroff_marker, 0x604, 0x2000, false),
+    )
+    .expect("write poweroff payload");
+    let output = Command::new(support::cli_bin())
+        .arg("-machine")
+        .arg("x86-kvm")
+        .arg("-kernel")
+        .arg(&poweroff_payload)
+        .arg("-nographic")
+        .output()
+        .expect("run poweroff payload");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "poweroff run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, poweroff_marker);
+}

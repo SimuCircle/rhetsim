@@ -10,13 +10,12 @@
 pub mod system_desc;
 
 use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use std::any::Any;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 /// Finisher address on the QEMU `virt` machine.
 pub const SIFIVE_TEST_BASE: u64 = 0x10_0000;
@@ -32,21 +31,9 @@ const REQUEST_POWEROFF: u8 = 1;
 const REQUEST_FAILURE: u8 = 2;
 const REQUEST_RESET: u8 = 3;
 
-/// A terminal request written by the guest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResetRequest {
-    /// `0x5555`: shut down successfully.
-    PowerOff,
-    /// `0x3333`: report failure.
-    Failure,
-    /// `0x7777`: reset the machine.
-    Reset,
-}
-
 /// SiFive test finisher.
 pub struct SiFiveTest {
     request: AtomicU8,
-    stop: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl Default for SiFiveTest {
@@ -59,21 +46,7 @@ impl SiFiveTest {
     pub fn new() -> Self {
         Self {
             request: AtomicU8::new(REQUEST_NONE),
-            stop: Mutex::new(None),
         }
-    }
-
-    /// Build a finisher that also raises `stop` on a terminal write, so both
-    /// the sequential and MTTCG run loops can terminate promptly.
-    pub fn with_stop(stop: Arc<AtomicBool>) -> Self {
-        let test = Self::new();
-        test.set_stop(stop);
-        test
-    }
-
-    /// Install or clear the per-boot stop flag.
-    pub fn set_stop(&self, stop: Arc<AtomicBool>) {
-        *self.stop.lock_or_recover() = Some(stop);
     }
 
     /// Clear the pending terminal request (used on reboot).
@@ -82,22 +55,23 @@ impl SiFiveTest {
     }
 
     /// Peek at the pending request without consuming it.
-    pub fn request(&self) -> Option<ResetRequest> {
+    pub fn request(&self) -> Option<ExitRequest> {
         Self::decode(self.request.load(Ordering::Acquire))
     }
 
     /// Consume the pending request.
-    pub fn take_request(&self) -> Option<ResetRequest> {
+    pub fn take_exit_request(&self) -> Option<ExitRequest> {
         Self::decode(self.request.swap(REQUEST_NONE, Ordering::AcqRel))
     }
 
-    fn decode(code: u8) -> Option<ResetRequest> {
-        match code {
-            REQUEST_POWEROFF => Some(ResetRequest::PowerOff),
-            REQUEST_FAILURE => Some(ResetRequest::Failure),
-            REQUEST_RESET => Some(ResetRequest::Reset),
-            _ => None,
-        }
+    fn decode(code: u8) -> Option<ExitRequest> {
+        let kind = match code {
+            REQUEST_POWEROFF => ExitKind::PowerOff,
+            REQUEST_FAILURE => ExitKind::Failure,
+            REQUEST_RESET => ExitKind::Reset,
+            _ => return None,
+        };
+        Some(ExitRequest { kind, code: None })
     }
 
     fn request_code(&self, code: u8) {
@@ -105,9 +79,12 @@ impl SiFiveTest {
         let _ =
             self.request
                 .compare_exchange(REQUEST_NONE, code, Ordering::AcqRel, Ordering::Relaxed);
-        if let Some(stop) = self.stop.lock_or_recover().as_ref() {
-            stop.store(true, Ordering::Release);
-        }
+    }
+}
+
+impl ShutdownSink for SiFiveTest {
+    fn take_exit_request(&self) -> Option<ExitRequest> {
+        SiFiveTest::take_exit_request(self)
     }
 }
 
@@ -184,8 +161,8 @@ impl Unit for SiFiveTestUnit {
         Ok(())
     }
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn ShutdownSink>)
     }
 }
 
@@ -201,7 +178,11 @@ pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
             ),
         )
         .caps(UnitCaps::ADDRESSABLE)
-        .roles(&[ComponentRole::MmioDevice, ComponentRole::SystemDescriber])
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::SystemDescriber,
+            ComponentRole::ShutdownSink,
+        ])
         .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
             Ok(Box::new(SiFiveTestUnit::new(

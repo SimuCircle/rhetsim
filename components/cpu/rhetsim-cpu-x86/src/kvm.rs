@@ -34,7 +34,7 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::iommu::IommuProgram;
 use rhetsim_kit::mem::{GuestMem, MemAccessSize};
-use rhetsim_kit::pio::{PioBus, PioHost, PioPowerAction};
+use rhetsim_kit::pio::{PioBus, PioHost};
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 use rhetsim_kit::security::SecurityWorld;
@@ -134,8 +134,6 @@ pub struct KvmCpu {
     entry: u64,
     stack: u64,
     halted: bool,
-    /// The guest reset the machine instead of powering off.
-    reset_requested: bool,
     /// Run `exec` for its budget instead of until the guest halts.
     ///
     /// Set by a bzImage boot, whose guest has no natural halt and would
@@ -435,7 +433,6 @@ impl KvmCpu {
             entry: DEFAULT_ENTRY,
             stack: DEFAULT_STACK,
             halted: false,
-            reset_requested: false,
             budgeted_exec: false,
             budget_debt_ns: 0,
             paused: false,
@@ -678,7 +675,6 @@ impl KvmCpu {
     /// Reset the vCPU into its configured mode at `entry` with `stack`.
     fn reset_hart(&mut self) -> OmniResult<()> {
         self.halted = false;
-        self.reset_requested = false;
         self.budgeted_exec = false;
         self.budget_debt_ns = 0;
         self.paused = false;
@@ -1009,11 +1005,10 @@ impl KvmCpu {
                         }
                     }
                     self.flush_console();
-                    if let Some(action) = self.host.take_power_request() {
+                    if self.host.take_power_request().is_some() {
                         if std::env::var_os("RHETSIM_X86_DEBUG").is_some() {
                             eprintln!("x86 guest shutdown requested via port {port:#x}");
                         }
-                        self.reset_requested = action == PioPowerAction::Reset;
                         self.halted = true;
                         if self.console {
                             let _ = std::io::stdout().flush();
@@ -1186,11 +1181,6 @@ impl KvmCpu {
         self.halted
     }
 
-    /// Whether the guest asked for a reset (reboot) instead of a poweroff.
-    pub fn reset_requested(&self) -> bool {
-        self.reset_requested
-    }
-
     /// Override the exit guard (mainly for tests).
     pub fn set_max_exits(&mut self, max_exits: u64) {
         self.max_exits = max_exits;
@@ -1286,10 +1276,6 @@ impl Unit for KvmCpu {
 
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_hart()
-    }
-
-    fn reset_requested(&self) -> bool {
-        KvmCpu::reset_requested(self)
     }
 
     fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {

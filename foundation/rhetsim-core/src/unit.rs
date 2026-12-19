@@ -383,13 +383,6 @@ pub trait Unit: Send + Sync {
         None
     }
 
-    /// 上一次运行是否由 guest 请求复位（而不是关机/停止）。
-    ///
-    /// 平台执行器据此决定是重建机器继续运行，还是正常结束。
-    fn reset_requested(&self) -> bool {
-        false
-    }
-
     // ── 接口向下转型 ────────────────────────────────────────
     /// 以内存目标视图访问此 Unit
     fn as_mem_target(&self) -> Option<&dyn MemTarget> {
@@ -401,6 +394,10 @@ pub trait Unit: Send + Sync {
     }
     /// 以宿主控制台视图访问此 Unit
     fn console_io(&self) -> Option<Arc<dyn ConsoleIo>> {
+        None
+    }
+    /// Guest exit/power/reset endpoint view, when this unit owns one.
+    fn shutdown_sink(&self) -> Option<Arc<dyn crate::host::ShutdownSink>> {
         None
     }
     /// Host-side view of guest memory owned by a machine-core unit.
