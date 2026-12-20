@@ -27,6 +27,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod boot;
 mod boundaries;
+mod check_domains;
 mod units;
 
 #[derive(Debug, Default, Clone)]
