@@ -15,12 +15,12 @@
 // Test instruction encodings spell out zero fields for readability.
 #![allow(clippy::identity_op, clippy::eq_op)]
 
-use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
+use rhetsim_gpgpu_hetero::Gpgpu;
 use std::sync::Arc;
 
 const DRAM_BASE: u64 = 0;

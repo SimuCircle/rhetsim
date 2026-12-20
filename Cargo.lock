@@ -546,15 +546,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-accel-gpgpu"
-version = "0.1.0"
-dependencies = [
- "rhetsim-kit",
- "rhetsim-riscv-isa",
- "serde",
-]
-
-[[package]]
 name = "rhetsim-accel-kpu"
 version = "0.1.0"
 dependencies = [
@@ -594,7 +585,6 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-accel-ai2d",
  "rhetsim-accel-dpu",
- "rhetsim-accel-gpgpu",
  "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
  "rhetsim-bus-pci",
@@ -602,6 +592,7 @@ dependencies = [
  "rhetsim-cpu-arm",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
+ "rhetsim-gpgpu-hetero",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",
@@ -810,6 +801,15 @@ version = "0.1.0"
 dependencies = [
  "rhetsim-core",
  "rhetsim-kit",
+]
+
+[[package]]
+name = "rhetsim-gpgpu-hetero"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-riscv-isa",
+ "serde",
 ]
 
 [[package]]
@@ -1189,7 +1189,6 @@ dependencies = [
  "object",
  "rhetsim-accel-ai2d",
  "rhetsim-accel-dpu",
- "rhetsim-accel-gpgpu",
  "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
  "rhetsim-acpi",
@@ -1210,6 +1209,7 @@ dependencies = [
  "rhetsim-fdt",
  "rhetsim-fixture-cross-model",
  "rhetsim-fixture-vcpu",
+ "rhetsim-gpgpu-hetero",
  "rhetsim-hotplug",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",

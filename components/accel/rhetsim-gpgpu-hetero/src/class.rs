@@ -16,7 +16,7 @@ use rhetsim_kit::unit::{Unit, UnitCaps};
 use rhetsim_kit::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind.
-pub const KIND: &str = "rhetsim-accel-gpgpu";
+pub const KIND: &str = "rhetsim-gpgpu-hetero";
 
 /// Metrics exposed by every GPGPU model.
 pub const GPGPU_METRICS: &[MetricDesc] = &[
@@ -104,7 +104,7 @@ fn build_gpgpu(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<
 
 fn gpgpu_evidence(method: &str) -> ModelEvidence {
     ModelEvidence::analytical(method)
-        .reference("components/accel/rhetsim-accel-gpgpu/src/cmd_proc.rs (GpgpuTiming)")
+        .reference("components/accel/rhetsim-gpgpu-hetero/src/cmd_proc.rs (GpgpuTiming)")
         .confidence(ConfidenceLevel::Low, None)
 }
 

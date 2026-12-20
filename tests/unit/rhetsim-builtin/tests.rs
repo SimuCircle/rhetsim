@@ -213,7 +213,7 @@ fn ai2d_model_family_is_registered() {
 
 #[test]
 fn gpgpu_model_family_is_registered() {
-    assert_model_family("rhetsim-accel-gpgpu");
+    assert_model_family("rhetsim-gpgpu-hetero");
 }
 #[test]
 fn component_registrations_are_linked_exactly_once() {

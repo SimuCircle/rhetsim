@@ -88,7 +88,7 @@ fn device_project_board_and_soc_load() {
             "gpgpu/hetero",
             "hetero",
             "x86-kvm-gpgpu",
-            "rhetsim-accel-gpgpu",
+            "rhetsim-gpgpu-hetero",
         ),
         (
             "dpu/sapphire",

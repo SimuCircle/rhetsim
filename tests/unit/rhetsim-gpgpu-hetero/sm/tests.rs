@@ -1,8 +1,8 @@
 // Test instruction encodings spell out zero fields for readability.
 #![allow(clippy::identity_op, clippy::eq_op)]
 
-use rhetsim_accel_gpgpu::sm::*;
-use rhetsim_accel_gpgpu::vram_ctrl::GpgpuVram;
+use rhetsim_gpgpu_hetero::sm::*;
+use rhetsim_gpgpu_hetero::vram_ctrl::GpgpuVram;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::prelude::MemTarget;
 use std::sync::Arc;

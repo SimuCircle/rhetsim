@@ -159,7 +159,7 @@ ARCH_FOUNDATION_CRATES = {
 # decoder; it must not depend on the sibling CPU component.
 ARCH_DEP_ALLOWLIST = {
     "rhetsim-cpu-riscv": {"rhetsim-riscv-isa"},
-    "rhetsim-accel-gpgpu": {"rhetsim-riscv-isa"},
+    "rhetsim-gpgpu-hetero": {"rhetsim-riscv-isa"},
 }
 # Shared support libraries allowed for class crates.
 SUPPORT_LIBRARIES = {"rhetsim-disk-image"}

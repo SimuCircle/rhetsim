@@ -1,12 +1,12 @@
 //! Transaction/completion integration: memory, DMA and GPGPU share one
 //! submit/completion contract, and the L0 fast paths stay unchanged.
 
-use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::transaction::{MemTransaction, Request, RequestOp, TransactionEngine};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::Unit;
+use rhetsim_gpgpu_hetero::Gpgpu;
 use rhetsim_io_dma::DmaEngine;
 use rhetsim_mem_dram::Dram;
 use std::sync::Arc;

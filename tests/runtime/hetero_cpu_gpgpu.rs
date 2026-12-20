@@ -6,13 +6,13 @@
 //!   0x4000_1000 — GPGPU VRAM (64 KiB)
 //!   0x8000_0000 — DRAM (64 KiB, CPU code + stack)
 
-use rhetsim_accel_gpgpu::cmd_proc;
-use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::Unit;
 use rhetsim_cpu_riscv::RiscvCpu;
+use rhetsim_gpgpu_hetero::cmd_proc;
+use rhetsim_gpgpu_hetero::Gpgpu;
 use rhetsim_io_uart::Uart;
 use rhetsim_mem_dram::Dram;
 use rhetsim_runtime::Scheduler;

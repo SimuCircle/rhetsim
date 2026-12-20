@@ -1,13 +1,13 @@
 //! Composition and lifecycle tests: instantiate -> realize -> connect ->
 //! reset -> run, across components from different classes.
 
-use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_cpu_mock::MockCpu;
+use rhetsim_gpgpu_hetero::Gpgpu;
 use rhetsim_intc_clint::Clint;
 use rhetsim_intc_plic::Plic;
 use rhetsim_io_uart::Uart;
@@ -53,7 +53,7 @@ fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
 fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     match ctx.kind {
         "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(ctx.id.as_str()))),
-        "rhetsim-accel-gpgpu" => {
+        "rhetsim-gpgpu-hetero" => {
             let vram_size = ctx
                 .config
                 .get("vram_size")
@@ -118,7 +118,7 @@ fn catalog() -> ComponentCatalog {
             .expect("memory class");
         catalog.insert(class).expect("insert memory class");
     }
-    for kind in ["rhetsim-cpu-mock", "rhetsim-accel-gpgpu"] {
+    for kind in ["rhetsim-cpu-mock", "rhetsim-gpgpu-hetero"] {
         let class = ComponentClass::builder(kind, ComponentCategory::Misc)
             .version(version)
             .caps(UnitCaps::EXECUTABLE)
@@ -311,7 +311,7 @@ name = "compose-accel-mem"
 
 [[units]]
 id = "gpgpu0"
-kind = "rhetsim-accel-gpgpu"
+kind = "rhetsim-gpgpu-hetero"
 [units.config]
 vram_size = 0x10000
 

@@ -62,7 +62,7 @@ members = [
     "components/io/rhetsim-io-dma",
     "components/io/rhetsim-io-mailbox",
     "components/misc/rhetsim-misc-sifive-test",
-    "components/accel/rhetsim-accel-gpgpu",
+    "components/accel/rhetsim-gpgpu-hetero",
     "components/accel/rhetsim-accel-npu",
     "components/accel/rhetsim-accel-kpu",
     "components/accel/rhetsim-accel-ai2d",

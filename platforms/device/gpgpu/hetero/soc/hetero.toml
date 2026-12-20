@@ -82,4 +82,4 @@ host = "cpu0"
 
 [[units]]
 id = "gpgpu0"
-kind = "rhetsim-accel-gpgpu"
+kind = "rhetsim-gpgpu-hetero"

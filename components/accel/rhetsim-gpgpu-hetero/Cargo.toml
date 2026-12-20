@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-accel-gpgpu"
+name = "rhetsim-gpgpu-hetero"
 version = "0.1.0"
 edition = "2021"
 

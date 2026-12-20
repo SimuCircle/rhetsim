@@ -14,13 +14,13 @@
 //!   3. RISC-V coprocessor reads result from VRAM, sums all elements,
 //!      writes total (110) to shared DRAM offset 0x100
 
-use rhetsim_accel_gpgpu::Gpgpu;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_cpu_arm::cpu::ArmCpu;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
+use rhetsim_gpgpu_hetero::Gpgpu;
 use std::sync::Arc;
 
 const DRAM_BASE: u64 = 0;
