@@ -479,3 +479,36 @@ fn guest_slot_control_writes_are_mediated_requests() {
     assert!(guest_off.ecam_write(root_port + 0x58, &0u16.to_le_bytes()));
     assert!(guest_off.take_guest_slot_requests().is_empty());
 }
+
+#[test]
+fn msix_table_capability_and_pba_use_device_offsets() {
+    let mut config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    let mut table = MsixTable::new(2, 0x800, 0x900);
+    table.write_capability(&mut config, 0x40, 0x50);
+
+    assert_eq!(config.read(0x40, 1), 0x11);
+    assert_eq!(config.read(0x41, 1), 0x50);
+    assert_eq!(config.read(0x42, 2), 1);
+    assert_eq!(config.read(0x44, 4), 0x800);
+    assert_eq!(config.read(0x48, 4), 0x900);
+    assert_eq!(config.msix_control(), 1);
+
+    let mut entry = [0u8; 16];
+    entry[0..8].copy_from_slice(&0xFEE0_0000u64.to_le_bytes());
+    entry[8..12].copy_from_slice(&0x40u32.to_le_bytes());
+    table.write_table_bytes(0, &entry);
+    assert_eq!(table.entry(0).expect("entry").address, 0xFEE0_0000);
+    assert!(!table.is_masked(0));
+    assert!(!table.is_masked(1));
+
+    table.set_pending(1);
+    assert_eq!(table.read_pba_byte(0), 0x02);
+    assert_eq!(table.descriptor(0).expect("desc").data, 0x40);
+    table.write_pba_byte(0, 0x02);
+    assert_eq!(table.pending(), 0);
+
+    table.write_table_byte(12, 1);
+    assert!(table.is_masked(0));
+    table.reset();
+    assert_eq!(table.entry(0), Some(MsixEntry::default()));
+}

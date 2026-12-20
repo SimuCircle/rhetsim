@@ -8,11 +8,11 @@
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
-use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
+use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiSender};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_pci::{PciConfig, PciFunction, PciHost};
+use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
 pub use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
     VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
@@ -67,26 +67,17 @@ struct CommonCfg {
     queue_select: u16,
 }
 
-#[derive(Clone, Copy, Default)]
-struct MsixEntry {
-    address: u64,
-    data: u32,
-    control: u32,
-}
-
 pub struct VirtioPci {
     bdf: (u8, u8, u8),
     config: PciConfig,
     backend: Box<dyn VirtioBackend>,
-    /// MSI-X pending bits: a masked or unaddressed vector sets its bit;
-    /// clearing the mask (or writing the PBA) replays the interrupt.
-    msix_pending: u64,
+    /// MSI-X table/PBA state; offsets are BAR-relative.
+    msix: MsixTable,
     mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
     common: CommonCfg,
     queues: Vec<Queue>,
     isr: u8,
-    msix_table: [MsixEntry; MSIX_TABLE_ENTRIES],
     /// GSI currently asserted through the legacy INTx line.
     intx_line: Option<u32>,
     /// Direct level-triggered INTx line (RISC-V PLIC, tests).
@@ -102,6 +93,7 @@ impl VirtioPci {
     ) -> Self {
         let device_id = VIRTIO_PCI_DEVICE_BASE + backend.device_type();
         // Modern virtio-pci devices use a 64-bit memory BAR.
+        let msix = MsixTable::new(MSIX_TABLE_ENTRIES, MSIX_TABLE_OFFSET, MSIX_PBA_OFFSET);
         let mut config = PciConfig::new_64(
             VIRTIO_VENDOR_ID,
             device_id,
@@ -119,13 +111,6 @@ impl VirtioPci {
                                // device type (0x40 + type). UEFI's Virtio10 driver requires it.
             data[0x2c..0x2e].copy_from_slice(&VIRTIO_VENDOR_ID.to_le_bytes());
             data[0x2e..0x30].copy_from_slice(&(0x40u16 + backend.device_type()).to_le_bytes());
-            // MSI-X capability (0x40): four vectors, table in BAR0.
-            data[0x40] = 0x11;
-            data[0x41] = 0x50;
-            data[0x42] = (MSIX_TABLE_ENTRIES as u8).wrapping_sub(1); // table size - 1
-            data[0x43] = 0x00;
-            data[0x44..0x48].copy_from_slice(&((MSIX_TABLE_OFFSET as u32) & !0x7).to_le_bytes());
-            data[0x48..0x4c].copy_from_slice(&((MSIX_PBA_OFFSET as u32) & !0x7).to_le_bytes());
             // Vendor capabilities: common, notify, ISR, device config.
             vendor_cap(data, 0x50, 0x60, 1, COMMON_OFFSET, 0x38);
             notify_cap(data, 0x60, 0x74);
@@ -138,6 +123,7 @@ impl VirtioPci {
             data[0xac..0xb0].copy_from_slice(&0x12u32.to_le_bytes());
             data[0xb2..0xb4].copy_from_slice(&0x2012u16.to_le_bytes());
         }
+        msix.write_capability(&mut config, 0x40, 0x50);
         let num_queues = backend.num_queues();
         Self {
             bdf,
@@ -155,8 +141,7 @@ impl VirtioPci {
             },
             queues: (0..num_queues).map(|_| Queue::new()).collect(),
             isr: 0,
-            msix_table: [MsixEntry::default(); MSIX_TABLE_ENTRIES],
-            msix_pending: 0,
+            msix,
             intx_line: None,
             intx: None,
         }
@@ -191,8 +176,7 @@ impl VirtioPci {
     pub fn reset_slot(&mut self) {
         self.reset_device();
         self.config.reset_for_slot();
-        self.msix_table = [MsixEntry::default(); MSIX_TABLE_ENTRIES];
-        self.msix_pending = 0;
+        self.msix.reset();
         self.common = CommonCfg {
             device_feature_select: 0,
             driver_feature_select: 0,
@@ -379,74 +363,43 @@ impl VirtioPci {
             // back to vector 0: that is the config vector.
             return;
         }
-        let entry = match self.msix_table.get(vector as usize) {
-            Some(entry) => *entry,
-            None => return,
+        let Some(entry) = self.msix.entry(vector as usize) else {
+            return;
         };
-        if entry.control & 1 != 0 || entry.address == 0 {
+        if entry.masked() || entry.address == 0 {
             // Masked or unaddressed: hold the interrupt as pending instead of
             // dropping it; unmasking replays it.
-            self.msix_pending |= 1 << vector;
+            self.msix.set_pending(vector as usize);
             return;
         }
         if self
             .msi
-            .send_msi(&MsiDesc {
-                addr: entry.address,
-                data: entry.data,
-                vector: u32::from(vector),
-            })
+            .send_msi(&entry.descriptor(u32::from(vector)))
             .is_err()
         {
-            self.msix_pending |= 1 << vector;
+            self.msix.set_pending(vector as usize);
         }
     }
 
     /// Replay every pending MSI-X interrupt whose entry is unmasked and
     /// addressed. Callers invoke this after a table write or PBA write.
     fn replay_msix_pending(&mut self) {
-        let mut pending = self.msix_pending;
-        for (index, entry) in self.msix_table.iter().enumerate() {
+        let pending = self.msix.pending();
+        for index in 0..self.msix.vectors() {
             let bit = 1u64 << index;
             if pending & bit == 0 {
                 continue;
             }
-            if entry.control & 1 != 0 || entry.address == 0 {
+            let Some(entry) = self.msix.entry(index) else {
+                continue;
+            };
+            if entry.masked() || entry.address == 0 {
                 continue;
             }
-            if self
-                .msi
-                .send_msi(&MsiDesc {
-                    addr: entry.address,
-                    data: entry.data,
-                    vector: index as u32,
-                })
-                .is_ok()
-            {
-                pending &= !bit;
+            if self.msi.send_msi(&entry.descriptor(index as u32)).is_ok() {
+                self.msix.clear_pending(index);
             }
         }
-        self.msix_pending = pending;
-    }
-
-    /// MSI-X PBA byte read: pending bit N is bit (N % 8) of byte (N / 8).
-    fn pba_read_byte(&self, offset: u64) -> u8 {
-        let byte = (offset / 8) as usize;
-        if byte >= 8 {
-            return 0;
-        }
-        (self.msix_pending >> (byte * 8)) as u8
-    }
-
-    /// MSI-X PBA byte write: a 1 bit clears the pending bit (spec behavior),
-    /// then any unmasked pending entries replay.
-    fn pba_write_byte(&mut self, offset: u64, value: u8) {
-        let byte = (offset / 8) as usize;
-        if byte >= 8 {
-            return;
-        }
-        self.msix_pending &= !(u64::from(value) << (byte * 8));
-        self.replay_msix_pending();
     }
 
     /// Assert the legacy INTx line using the GSI the guest programmed into the
@@ -488,37 +441,6 @@ impl VirtioPci {
             }
             let _ = self.msi.set_irq_line(gsi, false);
         }
-    }
-
-    fn msix_read_byte(&self, offset: u64) -> u8 {
-        let index = (offset / 16) as usize;
-        if index >= self.msix_table.len() {
-            return 0;
-        }
-        let field = (offset % 16) as usize;
-        let mut bytes = [0u8; 16];
-        bytes[0..8].copy_from_slice(&self.msix_table[index].address.to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.msix_table[index].data.to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.msix_table[index].control.to_le_bytes());
-        bytes[field]
-    }
-
-    fn msix_write_byte(&mut self, offset: u64, byte: u8) {
-        let index = (offset / 16) as usize;
-        if index >= self.msix_table.len() {
-            return;
-        }
-        let field = (offset % 16) as usize;
-        let entry = &mut self.msix_table[index];
-        let mut bytes = [0u8; 16];
-        bytes[0..8].copy_from_slice(&entry.address.to_le_bytes());
-        bytes[8..12].copy_from_slice(&entry.data.to_le_bytes());
-        bytes[12..16].copy_from_slice(&entry.control.to_le_bytes());
-        bytes[field] = byte;
-        entry.address = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-        entry.data = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        entry.control = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-        self.replay_msix_pending();
     }
 }
 
@@ -577,9 +499,9 @@ impl PciFunction for VirtioPci {
             } else if (DEVICE_OFFSET..DEVICE_OFFSET + 0x100).contains(&address) {
                 self.backend.config_read(address - DEVICE_OFFSET)
             } else if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&address) {
-                self.msix_read_byte(address - MSIX_TABLE_OFFSET)
+                self.msix.read_table_byte(address - MSIX_TABLE_OFFSET)
             } else if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&address) {
-                self.pba_read_byte(address - MSIX_PBA_OFFSET)
+                self.msix.read_pba_byte(address - MSIX_PBA_OFFSET)
             } else {
                 0
             };
@@ -607,15 +529,17 @@ impl PciFunction for VirtioPci {
             return true;
         }
         if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&offset) {
-            for (index, byte) in data.iter().enumerate() {
-                self.msix_write_byte(offset + index as u64 - MSIX_TABLE_OFFSET, *byte);
-            }
+            self.msix
+                .write_table_bytes(offset - MSIX_TABLE_OFFSET, data);
+            self.replay_msix_pending();
             return true;
         }
         if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&offset) {
             for (index, byte) in data.iter().enumerate() {
-                self.pba_write_byte(offset + index as u64 - MSIX_PBA_OFFSET, *byte);
+                self.msix
+                    .write_pba_byte(offset + index as u64 - MSIX_PBA_OFFSET, *byte);
             }
+            self.replay_msix_pending();
             return true;
         }
         if offset < NOTIFY_OFFSET {

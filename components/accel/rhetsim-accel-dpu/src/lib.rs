@@ -16,7 +16,7 @@ use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::time::{ClockDomain, HostTimeBridge, TimelineHandle};
-use rhetsim_pci::{PciConfig, PciFunction, MAX_VFS};
+use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, MAX_VFS};
 use rhetsim_virtio_api::host::PcieEndpointContext;
 use rhetsim_virtio_api::{
     net_backend, virtio_function, BackendStats, NetBackendKind, NullKicker, RxKicker,
@@ -190,8 +190,7 @@ fn default_firmware() -> Option<Arc<Vec<u8>>> {
 pub(crate) struct State {
     pub(crate) config: PciConfig,
     pub(crate) host_doorbell: u32,
-    pub(crate) msix_table: [u8; MSIX_TABLE_BYTES],
-    pub(crate) msix_pending: u16,
+    pub(crate) msix: MsixTable,
     pub(crate) msi: Arc<dyn MsiSender>,
     pub(crate) dma: DmaRegs,
     pub(crate) whitelist: [u8; WHITELIST_BYTES],
@@ -338,24 +337,19 @@ impl RiscvSocDevice {
             timeline,
         } = args;
         let mut config = PciConfig::new_64(VENDOR_ID, DEVICE_ID, 1, CLASS_CODE, BAR_SIZE);
+        let msix_table = MsixTable::new(MSIX_VECTORS, MSIX_TABLE_OFFSET, MSIX_PBA_OFFSET);
         {
             let data = config.data_mut();
             data[0x06] |= 0x10; // capabilities list
             data[0x34] = 0x40; // first capability
-                               // MSI-X capability: two vectors, table/PBA in BAR0.
-            data[0x40] = 0x11;
-            data[0x41] = 0x50;
-            data[0x42] = MSIX_TABLE_SIZE_FIELD as u8;
-            data[0x43] = 0;
-            data[0x44..0x48].copy_from_slice(&((MSIX_TABLE_OFFSET as u32) & !0x7).to_le_bytes());
-            data[0x48..0x4c].copy_from_slice(&((MSIX_PBA_OFFSET as u32) & !0x7).to_le_bytes());
-            // PCIe capability: version 2, endpoint, link up at 5 GT/s x1.
+                               // PCIe capability: version 2, endpoint, link up at 5 GT/s x1.
             data[0x50] = 0x10;
             data[0x51] = 0x00;
             data[0x52] = 0x02;
             data[0x5c..0x60].copy_from_slice(&0x12u32.to_le_bytes());
             data[0x62..0x64].copy_from_slice(&0x2012u16.to_le_bytes());
         }
+        msix_table.write_capability(&mut config, 0x40, 0x50);
         config.enable_flr(0x50)?;
         let RiscvSocOptions {
             guest_mem,
@@ -406,8 +400,7 @@ impl RiscvSocDevice {
         let state = Arc::new(Mutex::new(State {
             config,
             host_doorbell: 0,
-            msix_table: [0u8; MSIX_TABLE_BYTES],
-            msix_pending: 0,
+            msix: msix_table,
             msi,
             dma: DmaRegs {
                 inner_size: dma_inner_size,
@@ -532,7 +525,7 @@ impl RiscvSocDevice {
         let device = {
             let mut state = self.state.lock_or_recover();
             state.irq_remap.invalidate_device(DeviceId(state.device_id));
-            state.msix_pending = 0;
+            state.msix.clear_all_pending();
             state.mbox_status = 0;
             state.mbox_rx = 0;
             for vf in 0..MAX_VFS {
@@ -743,7 +736,6 @@ impl RiscvSocDevice {
             .unwrap_or(false);
         let status = 1u32 | if done { 2 } else { 0 };
         let hart_count = HART_COUNT as u32;
-        let pba = msix::pba(&state).to_le_bytes();
         for (index, byte) in data.iter_mut().enumerate() {
             let at = offset + index as u64;
             *byte = match at {
@@ -788,10 +780,10 @@ impl RiscvSocDevice {
                 at if at >= MSIX_TABLE_OFFSET
                     && at < MSIX_TABLE_OFFSET + MSIX_TABLE_BYTES as u64 =>
                 {
-                    state.msix_table[(at - MSIX_TABLE_OFFSET) as usize]
+                    state.msix.read_table_byte(at - MSIX_TABLE_OFFSET)
                 }
                 at if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 8).contains(&at) => {
-                    pba[(at - MSIX_PBA_OFFSET) as usize]
+                    state.msix.read_pba_byte(at - MSIX_PBA_OFFSET)
                 }
                 _ => 0,
             };
@@ -844,8 +836,9 @@ impl RiscvSocDevice {
             } else if offset >= MSIX_TABLE_OFFSET
                 && offset + data.len() as u64 <= MSIX_TABLE_OFFSET + MSIX_TABLE_BYTES as u64
             {
-                let start = (offset - MSIX_TABLE_OFFSET) as usize;
-                state.msix_table[start..start + data.len()].copy_from_slice(data);
+                state
+                    .msix
+                    .write_table_bytes(offset - MSIX_TABLE_OFFSET, data);
                 flush = true;
             }
         }
@@ -924,7 +917,7 @@ impl PciFunction for RiscvSocDevice {
                 data[0x43] & 0x80 != 0
             };
             if !enabled {
-                state.msix_pending = 0;
+                state.msix.clear_all_pending();
             } else if offset < 0x44 && offset + size > 0x42 {
                 flush = true;
             }
