@@ -59,7 +59,7 @@ fn profile_hooks_summarize_and_write_component_reports() {
     assert!(!kpu.supports_report());
 
     let ai2d = ProfileDevice::from_unit(
-        build_unit("rhetsim-accel-ai2d", FidelityLevel::Functional),
+        build_unit("rhetsim-k230-ai2d", FidelityLevel::Functional),
         &json!({}),
     )
     .expect("functional AI2D hook");
@@ -85,7 +85,7 @@ fn profile_hooks_summarize_and_write_component_reports() {
     assert!(perf_kpu.supports_report());
 
     let perf_ai2d = ProfileDevice::from_unit(
-        build_unit("rhetsim-accel-ai2d", FidelityLevel::Loose),
+        build_unit("rhetsim-k230-ai2d", FidelityLevel::Loose),
         &json!({}),
     )
     .expect("performance AI2D hook");

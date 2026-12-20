@@ -74,7 +74,7 @@ initiator_id = 2
 
 [[units]]
 id       = "ai2d0"
-kind     = "rhetsim-accel-ai2d"
+kind     = "rhetsim-k230-ai2d"
 # Same MMIO/IRQ 191 contract; `fidelity = "loose"` selects the performance
 # model with delayed completion and no output writes.
 fidelity = "functional"

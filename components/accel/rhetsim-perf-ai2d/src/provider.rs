@@ -34,11 +34,11 @@ fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniRes
         TimingKind::Loose,
     );
     ai2d.set_initiator(initiator);
-    ai2d.set_trace(ctx.trace("rhetsim-accel-ai2d"));
+    ai2d.set_trace(ctx.trace("rhetsim-k230-ai2d"));
     Ok(Box::new(ai2d))
 }
 
-/// Model provider plugged into the IP class crate's `rhetsim-accel-ai2d`.
+/// Model provider plugged into the IP class crate's `rhetsim-k230-ai2d`.
 pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
     let levels = [
         ("performance-analytical", FidelityLevel::Analytical),

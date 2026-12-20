@@ -34,7 +34,7 @@ rhetsim-intc-plic = { path = "../components/intc/rhetsim-intc-plic" }
 rhetsim-intc-gicv3 = { path = "../components/intc/rhetsim-intc-gicv3" }
 rhetsim-accel-npu = { path = "../components/accel/rhetsim-accel-npu" }
 rhetsim-accel-kpu = { path = "../components/accel/rhetsim-accel-kpu" }
-rhetsim-accel-ai2d = { path = "../components/accel/rhetsim-accel-ai2d" }
+rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
 rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
 rhetsim-accel-dpu = { path = "../components/accel/rhetsim-accel-dpu" }
 rhetsim-perf-kpu = { path = "../components/accel/rhetsim-perf-kpu" }
@@ -778,8 +778,8 @@ name = "unit-rhetsim-cpu-riscv-cpu-tests"
 path = "unit/rhetsim-cpu-riscv/cpu/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-ai2d-tests"
-path = "unit/rhetsim-accel-ai2d/tests.rs"
+name = "unit-rhetsim-k230-ai2d-tests"
+path = "unit/rhetsim-k230-ai2d/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-accel-dpu-class-tests"

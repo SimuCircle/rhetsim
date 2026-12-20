@@ -4,7 +4,6 @@
 //! the final binary. The `pub use` lines below are intentional anchors; the
 //! CLI depends on this crate and therefore sees every built-in class.
 
-pub use rhetsim_accel_ai2d;
 pub use rhetsim_accel_dpu;
 pub use rhetsim_accel_kpu;
 pub use rhetsim_accel_npu;
@@ -23,6 +22,7 @@ pub use rhetsim_io_mailbox;
 pub use rhetsim_io_rng;
 pub use rhetsim_io_sdhci;
 pub use rhetsim_io_uart;
+pub use rhetsim_k230_ai2d;
 pub use rhetsim_kit;
 pub use rhetsim_mem_dram;
 pub use rhetsim_mem_gddr;

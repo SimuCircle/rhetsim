@@ -13,7 +13,7 @@ pub use job::{decode, execute, Outcome, TileConfig};
 pub use work_counters::{measure, Ai2dWorkCounters};
 
 /// Canonical manifest kind of the AI2D component class.
-pub const KIND: &str = "rhetsim-accel-ai2d";
+pub const KIND: &str = "rhetsim-k230-ai2d";
 
 /// MMIO window size.
 pub const MMIO_SIZE: u64 = 0x400;

@@ -283,7 +283,7 @@ base = 0x80400000
 
 [[units]]
 id = "ai2d0"
-kind = "rhetsim-accel-ai2d"
+kind = "rhetsim-k230-ai2d"
 
 [units.config]
 base = 0x80400C00

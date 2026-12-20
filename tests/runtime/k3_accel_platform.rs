@@ -1,7 +1,6 @@
 //! Realizer integration: the K230 KPU/AI2D units are addressable through the
 //! memory bus and their level IRQs are wired to PLIC sources 189/191.
 
-use rhetsim_accel_ai2d::{Ai2d, REG_CALC_ENABLE_WORD};
 use rhetsim_accel_kpu::{Kpu, REG_CTRL, REG_STATUS, STATUS_INTR};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
@@ -9,6 +8,7 @@ use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_k230_ai2d::{Ai2d, REG_CALC_ENABLE_WORD};
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
@@ -157,7 +157,7 @@ fn realized_accelerators_are_addressable_and_wired() {
         .build()
         .expect("kpu class");
     catalog.insert(kpu_class).expect("insert kpu class");
-    let ai2d_class = ComponentClass::builder("rhetsim-accel-ai2d", ComponentCategory::Misc)
+    let ai2d_class = ComponentClass::builder("rhetsim-k230-ai2d", ComponentCategory::Misc)
         .version("0.1.0")
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .fidelities(&[FidelityLevel::Functional])
@@ -200,7 +200,7 @@ base = 0x80400000
 
 [[units]]
 id = "ai2d0"
-kind = "rhetsim-accel-ai2d"
+kind = "rhetsim-k230-ai2d"
 [units.config]
 base = 0x80400C00
 

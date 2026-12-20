@@ -65,7 +65,7 @@ members = [
     "components/accel/rhetsim-gpgpu-hetero",
     "components/accel/rhetsim-accel-npu",
     "components/accel/rhetsim-accel-kpu",
-    "components/accel/rhetsim-accel-ai2d",
+    "components/accel/rhetsim-k230-ai2d",
     "components/accel/rhetsim-accel-dpu",
     "entry/rhetsim-cli",
     "tests",

@@ -523,15 +523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-accel-ai2d"
-version = "0.1.0"
-dependencies = [
- "rhetsim-ai2d-model-api",
- "rhetsim-kit",
- "tracing",
-]
-
-[[package]]
 name = "rhetsim-accel-dpu"
 version = "0.1.0"
 dependencies = [
@@ -583,7 +574,6 @@ dependencies = [
 name = "rhetsim-builtin"
 version = "0.1.0"
 dependencies = [
- "rhetsim-accel-ai2d",
  "rhetsim-accel-dpu",
  "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
@@ -603,6 +593,7 @@ dependencies = [
  "rhetsim-io-rng",
  "rhetsim-io-sdhci",
  "rhetsim-io-uart",
+ "rhetsim-k230-ai2d",
  "rhetsim-kit",
  "rhetsim-mem-dram",
  "rhetsim-mem-gddr",
@@ -924,6 +915,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-k230-ai2d"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-ai2d-model-api",
+ "rhetsim-kit",
+ "tracing",
+]
+
+[[package]]
 name = "rhetsim-kit"
 version = "0.1.0"
 dependencies = [
@@ -1187,7 +1187,6 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "object",
- "rhetsim-accel-ai2d",
  "rhetsim-accel-dpu",
  "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
@@ -1222,6 +1221,7 @@ dependencies = [
  "rhetsim-io-sdhci",
  "rhetsim-io-uart",
  "rhetsim-ip",
+ "rhetsim-k230-ai2d",
  "rhetsim-kit",
  "rhetsim-kpu-model-api",
  "rhetsim-manifest",

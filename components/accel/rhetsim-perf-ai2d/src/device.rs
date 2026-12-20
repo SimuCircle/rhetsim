@@ -277,7 +277,7 @@ impl Ai2dPerf {
             ns_per_tick: ns_per_tick.max(1),
             timing,
             timing_kind,
-            trace: Trace::new("rhetsim-accel-ai2d"),
+            trace: Trace::new("rhetsim-k230-ai2d"),
             events: AtomicU32::new(0),
         }
     }
@@ -460,7 +460,7 @@ impl Unit for Ai2dPerf {
     }
 
     fn kind(&self) -> &'static str {
-        "rhetsim-accel-ai2d"
+        "rhetsim-k230-ai2d"
     }
 
     fn caps(&self) -> UnitCaps {

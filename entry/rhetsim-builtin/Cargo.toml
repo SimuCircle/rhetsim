@@ -17,7 +17,7 @@ rhetsim-accel-npu = { workspace = true }
 rhetsim-accel-dpu = { path = "../../components/accel/rhetsim-accel-dpu" }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-accel-kpu = { path = "../../components/accel/rhetsim-accel-kpu" }
-rhetsim-accel-ai2d = { path = "../../components/accel/rhetsim-accel-ai2d" }
+rhetsim-k230-ai2d = { path = "../../components/accel/rhetsim-k230-ai2d" }
 rhetsim-perf-kpu = { workspace = true }
 rhetsim-perf-ai2d = { workspace = true }
 rhetsim-gpgpu-hetero = { path = "../../components/accel/rhetsim-gpgpu-hetero" }

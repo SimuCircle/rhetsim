@@ -18,7 +18,7 @@ fn build_ai2d(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let initiator = config.initiator_id.unwrap_or(3);
     let mut ai2d = Ai2d::new(ctx.id.as_str(), base);
     ai2d.set_initiator(initiator);
-    ai2d.set_trace(ctx.trace("rhetsim-accel-ai2d"));
+    ai2d.set_trace(ctx.trace("rhetsim-k230-ai2d"));
     Ok(Box::new(ai2d))
 }
 

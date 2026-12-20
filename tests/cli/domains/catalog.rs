@@ -161,7 +161,7 @@ kind = "rhetsim-accel-kpu"
 fidelity = "functional"
 [[units]]
 id = "ai2d0"
-kind = "rhetsim-accel-ai2d"
+kind = "rhetsim-k230-ai2d"
 fidelity = "functional"
 "#,
     );
@@ -194,7 +194,7 @@ fn print_models_reports_families_guarantees_and_metrics() {
     let families = families.as_array().expect("family array");
     let ai2d = families
         .iter()
-        .find(|family| family["kind"] == "rhetsim-accel-ai2d")
+        .find(|family| family["kind"] == "rhetsim-k230-ai2d")
         .expect("AI2D family");
     let models = ai2d["models"].as_array().expect("AI2D models");
     assert_eq!(models.len(), 4);

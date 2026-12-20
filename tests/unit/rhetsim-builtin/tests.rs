@@ -208,7 +208,7 @@ fn kpu_model_family_is_registered() {
 
 #[test]
 fn ai2d_model_family_is_registered() {
-    assert_model_family("rhetsim-accel-ai2d");
+    assert_model_family("rhetsim-k230-ai2d");
 }
 
 #[test]

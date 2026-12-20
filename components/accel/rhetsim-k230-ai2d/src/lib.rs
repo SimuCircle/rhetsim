@@ -126,7 +126,7 @@ impl Ai2d {
             world: SecurityWorld::Normal,
             state: RwLock::new(Ai2dState::default()),
             irq_line: None,
-            trace: Trace::new("rhetsim-accel-ai2d"),
+            trace: Trace::new("rhetsim-k230-ai2d"),
         }
     }
 
@@ -177,7 +177,7 @@ impl Unit for Ai2d {
     }
 
     fn kind(&self) -> &'static str {
-        "rhetsim-accel-ai2d"
+        "rhetsim-k230-ai2d"
     }
 
     fn caps(&self) -> UnitCaps {
@@ -399,7 +399,7 @@ impl MemTarget for Ai2d {
                             state.failed_jobs = state.failed_jobs.saturating_add(1);
                             state.intr_num = INTR_EXCEPTION;
                             tracing::warn!(
-                                target: "rhetsim_accel_ai2d",
+                                target: "rhetsim_k230_ai2d",
                                 reason,
                                 "ai2d: unsupported configuration"
                             );

@@ -1,12 +1,12 @@
 //! AI2D register trigger/ack and interrupt tests.
 
-use rhetsim_accel_ai2d::{
-    Ai2d, INTR_EXCEPTION, INTR_OK, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
-};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_k230_ai2d::{
+    Ai2d, INTR_EXCEPTION, INTR_OK, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 

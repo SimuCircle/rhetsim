@@ -1,5 +1,5 @@
-use rhetsim_accel_ai2d::*;
 use rhetsim_core::mem::MemTarget;
+use rhetsim_k230_ai2d::*;
 use rhetsim_kit::mem::MemAccessSize;
 
 fn trigger(ai2d: &Ai2d) {
