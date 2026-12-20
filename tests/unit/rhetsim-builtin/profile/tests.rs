@@ -1,8 +1,8 @@
+use rhetsim_ai2d_k230_perf::Ai2dWorkCounters;
 use rhetsim_builtin::profile::*;
 use rhetsim_builtin::rhetsim_kit::ProfileComposer;
 use rhetsim_core::profile::CompositeReportRequest;
 use rhetsim_core::profile::CompositeStage;
-use rhetsim_perf_ai2d::Ai2dWorkCounters;
 use rhetsim_perf_kpu::KpuInstructionCounts;
 use rhetsim_perf_kpu::KpuWorkCounters;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -48,8 +48,8 @@ fn kpu_snapshot() -> rhetsim_perf_kpu::PerfSnapshot {
     }
 }
 
-fn ai2d_snapshot() -> rhetsim_perf_ai2d::PerfSnapshot {
-    rhetsim_perf_ai2d::PerfSnapshot {
+fn ai2d_snapshot() -> rhetsim_ai2d_k230_perf::PerfSnapshot {
+    rhetsim_ai2d_k230_perf::PerfSnapshot {
         work: Ai2dWorkCounters {
             jobs: 15,
             output_pixels: 172_800,

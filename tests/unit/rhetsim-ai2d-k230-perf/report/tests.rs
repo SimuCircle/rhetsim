@@ -1,6 +1,6 @@
-use rhetsim_perf_ai2d::device::PerfSnapshot;
-use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
-use rhetsim_perf_ai2d::report::*;
+use rhetsim_ai2d_k230_perf::device::PerfSnapshot;
+use rhetsim_ai2d_k230_perf::prepare::Ai2dWorkCounters;
+use rhetsim_ai2d_k230_perf::report::*;
 
 fn snapshot() -> PerfSnapshot {
     PerfSnapshot {

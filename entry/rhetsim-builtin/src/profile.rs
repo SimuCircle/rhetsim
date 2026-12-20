@@ -37,7 +37,8 @@ impl ProfileComposer for PipelineComposer {
                     kpu_config = stage.config_json.clone();
                 }
                 "ai2d" => {
-                    ai2d = downcast::<rhetsim_perf_ai2d::PerfSnapshot>(stage.snapshot.as_ref());
+                    ai2d =
+                        downcast::<rhetsim_ai2d_k230_perf::PerfSnapshot>(stage.snapshot.as_ref());
                     ai2d_config = stage.config_json.clone();
                 }
                 _ => {}

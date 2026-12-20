@@ -1,3 +1,7 @@
+use rhetsim_ai2d_k230_perf::device::*;
+use rhetsim_ai2d_k230_perf::prepare::prepare;
+use rhetsim_ai2d_k230_perf::prepare::Ai2dWorkCounters;
+use rhetsim_ai2d_k230_perf::timing::Ai2dTiming;
 use rhetsim_ai2d_model_api::INTR_EXCEPTION;
 use rhetsim_ai2d_model_api::INTR_OK;
 use rhetsim_ai2d_model_api::REG_CALC_ENABLE_WORD;
@@ -16,10 +20,6 @@ use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::Clock;
-use rhetsim_perf_ai2d::device::*;
-use rhetsim_perf_ai2d::prepare::prepare;
-use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
-use rhetsim_perf_ai2d::timing::Ai2dTiming;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;

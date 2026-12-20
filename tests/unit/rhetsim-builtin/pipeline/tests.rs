@@ -1,5 +1,5 @@
+use rhetsim_ai2d_k230_perf::Ai2dWorkCounters;
 use rhetsim_builtin::pipeline::*;
-use rhetsim_perf_ai2d::Ai2dWorkCounters;
 use rhetsim_perf_kpu::KpuInstructionCounts;
 use rhetsim_perf_kpu::KpuWorkCounters;
 
@@ -46,7 +46,7 @@ fn snapshots(
     frames: u64,
 ) -> (
     rhetsim_perf_kpu::PerfSnapshot,
-    rhetsim_perf_ai2d::PerfSnapshot,
+    rhetsim_ai2d_k230_perf::PerfSnapshot,
 ) {
     (
         rhetsim_perf_kpu::PerfSnapshot {
@@ -57,7 +57,7 @@ fn snapshots(
             last_duration_ns: 0,
             pending: false,
         },
-        rhetsim_perf_ai2d::PerfSnapshot {
+        rhetsim_ai2d_k230_perf::PerfSnapshot {
             work: ai2d_work_n(frames),
             jobs: 15 * frames,
             failed_jobs: 0,
@@ -69,7 +69,7 @@ fn snapshots(
 
 fn inputs<'a>(
     kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
-    ai2d: &'a rhetsim_perf_ai2d::PerfSnapshot,
+    ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
     config: &'a serde_json::Value,
     frames: u64,
 ) -> Inputs<'a> {
@@ -182,7 +182,7 @@ fn rejects_work_not_divisible_by_frames() {
     let (kpu, ai2d) = snapshots(2);
     let mut work = ai2d.work;
     work.output_pixels -= 1;
-    let ai2d = rhetsim_perf_ai2d::PerfSnapshot { work, ..ai2d };
+    let ai2d = rhetsim_ai2d_k230_perf::PerfSnapshot { work, ..ai2d };
     let config = serde_json::json!({});
     let error = build_json(&inputs(&kpu, &ai2d, &config, 2)).expect_err("non-divisible");
     assert!(error.contains("ai2d.output_pixels"), "{error}");

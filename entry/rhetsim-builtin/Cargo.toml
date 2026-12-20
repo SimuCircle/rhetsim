@@ -19,7 +19,7 @@ rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-accel-kpu = { path = "../../components/accel/rhetsim-accel-kpu" }
 rhetsim-k230-ai2d = { path = "../../components/accel/rhetsim-k230-ai2d" }
 rhetsim-perf-kpu = { workspace = true }
-rhetsim-perf-ai2d = { workspace = true }
+rhetsim-ai2d-k230-perf = { workspace = true }
 rhetsim-gpgpu-hetero = { path = "../../components/accel/rhetsim-gpgpu-hetero" }
 rhetsim-cpu-arm = { path = "../../components/cpu/rhetsim-cpu-arm" }
 rhetsim-cpu-riscv = { path = "../../components/cpu/rhetsim-cpu-riscv" }

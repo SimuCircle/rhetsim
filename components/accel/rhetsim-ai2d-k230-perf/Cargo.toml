@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-perf-ai2d"
+name = "rhetsim-ai2d-k230-perf"
 version = "0.1.0"
 edition = "2021"
 

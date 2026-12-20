@@ -55,7 +55,7 @@ pub fn ai2d_model_provider() -> Result<ModelProvider, ComponentError> {
                 _ => "AI2D resource accounting: pixel issue/line-buffer/DMA bounds, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
             };
             let evidence = ModelEvidence::analytical(method)
-                .reference("components/accel/rhetsim-perf-ai2d/src/timing.rs (Ai2dTiming)")
+                .reference("components/accel/rhetsim-ai2d-k230-perf/src/timing.rs (Ai2dTiming)")
                 .confidence(ConfidenceLevel::Low, None);
             let model = ModelDesc::new(name, level)
                 .guarantees(ModelGuarantees::EVENT_TIMED)

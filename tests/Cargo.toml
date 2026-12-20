@@ -38,7 +38,7 @@ rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
 rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
 rhetsim-accel-dpu = { path = "../components/accel/rhetsim-accel-dpu" }
 rhetsim-perf-kpu = { path = "../components/accel/rhetsim-perf-kpu" }
-rhetsim-perf-ai2d = { path = "../components/accel/rhetsim-perf-ai2d" }
+rhetsim-ai2d-k230-perf = { path = "../components/accel/rhetsim-ai2d-k230-perf" }
 rhetsim-virtio-api = { workspace = true }
 rhetsim-virtio = { path = "../components/virtio/rhetsim-virtio" }
 rhetsim-virtio-net = { path = "../components/net/rhetsim-virtio-net" }
@@ -834,20 +834,20 @@ name = "unit-rhetsim-kpu-model-api-isa-tests"
 path = "unit/rhetsim-kpu-model-api/isa/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-ai2d-device-tests"
-path = "unit/rhetsim-perf-ai2d/device/tests.rs"
+name = "unit-rhetsim-ai2d-k230-perf-device-tests"
+path = "unit/rhetsim-ai2d-k230-perf/device/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-ai2d-report-tests"
-path = "unit/rhetsim-perf-ai2d/report/tests.rs"
+name = "unit-rhetsim-ai2d-k230-perf-report-tests"
+path = "unit/rhetsim-ai2d-k230-perf/report/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-ai2d-timing-tests"
-path = "unit/rhetsim-perf-ai2d/timing/tests.rs"
+name = "unit-rhetsim-ai2d-k230-perf-timing-tests"
+path = "unit/rhetsim-ai2d-k230-perf/timing/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-ai2d-prepare-tests"
-path = "unit/rhetsim-perf-ai2d/prepare/tests.rs"
+name = "unit-rhetsim-ai2d-k230-perf-prepare-tests"
+path = "unit/rhetsim-ai2d-k230-perf/prepare/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-perf-kpu-analyze-tests"

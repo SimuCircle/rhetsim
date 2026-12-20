@@ -7,7 +7,7 @@ use rhetsim_kit::prelude::MemAccessSize;
 
 fn ai2d_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.
-    let _ = rhetsim_perf_ai2d::ai2d_model_provider();
+    let _ = rhetsim_ai2d_k230_perf::ai2d_model_provider();
     rhetsim_kit::ComponentCatalog::builtin()
         .expect("built-in catalog")
         .get("rhetsim-k230-ai2d")

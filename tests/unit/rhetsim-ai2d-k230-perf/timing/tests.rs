@@ -1,6 +1,6 @@
+use rhetsim_ai2d_k230_perf::prepare::Ai2dWorkCounters;
+use rhetsim_ai2d_k230_perf::timing::*;
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
-use rhetsim_perf_ai2d::timing::*;
 
 fn workload() -> Ai2dWorkCounters {
     Ai2dWorkCounters {

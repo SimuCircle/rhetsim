@@ -17,8 +17,8 @@
 //! canonical JSON (sorted keys, `,`/`:` separators) with the `digest` field
 //! omitted, matching the existing K230 performance reports.
 
+use rhetsim_ai2d_k230_perf::timing::{Ai2dTiming, Ai2dTimingBreakdown};
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_perf_ai2d::timing::{Ai2dTiming, Ai2dTimingBreakdown};
 use rhetsim_perf_kpu::timing::{KpuTiming, KpuTimingBreakdown};
 use rhetsim_perf_kpu::KpuInstructionCounts;
 use std::path::Path;
@@ -31,7 +31,7 @@ pub struct Inputs<'a> {
     pub kpu_config: &'a serde_json::Value,
     pub ai2d_config: &'a serde_json::Value,
     pub kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
-    pub ai2d: &'a rhetsim_perf_ai2d::PerfSnapshot,
+    pub ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
 }
 
 /// Values written to the report; the CLI logs the same numbers.
@@ -129,10 +129,10 @@ fn divide_exact(value: u64, frames: u64, field: &str) -> Result<u64, String> {
 }
 
 fn divide_ai2d_work(
-    work: &rhetsim_perf_ai2d::Ai2dWorkCounters,
+    work: &rhetsim_ai2d_k230_perf::Ai2dWorkCounters,
     frames: u64,
-) -> Result<rhetsim_perf_ai2d::Ai2dWorkCounters, String> {
-    Ok(rhetsim_perf_ai2d::Ai2dWorkCounters {
+) -> Result<rhetsim_ai2d_k230_perf::Ai2dWorkCounters, String> {
+    Ok(rhetsim_ai2d_k230_perf::Ai2dWorkCounters {
         jobs: divide_exact(work.jobs, frames, "ai2d.jobs")?,
         output_pixels: divide_exact(work.output_pixels, frames, "ai2d.output_pixels")?,
         pad_pixels: divide_exact(work.pad_pixels, frames, "ai2d.pad_pixels")?,
@@ -175,9 +175,9 @@ fn divide_kpu_work(
 struct Report<'a> {
     label: &'a str,
     frames: u64,
-    ai2d: &'a rhetsim_perf_ai2d::PerfSnapshot,
+    ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
     kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
-    ai2d_pf_work: rhetsim_perf_ai2d::Ai2dWorkCounters,
+    ai2d_pf_work: rhetsim_ai2d_k230_perf::Ai2dWorkCounters,
     kpu_pf_work: rhetsim_perf_kpu::KpuWorkCounters,
     ai2d_balanced: Ai2dTiming,
     ai2d_accurate: Ai2dTiming,

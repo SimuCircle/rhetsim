@@ -27,7 +27,7 @@ members = [
     "components/accel/rhetsim-ai2d-model-api",
     "components/accel/rhetsim-kpu-model-api",
     "components/accel/rhetsim-perf-kpu",
-    "components/accel/rhetsim-perf-ai2d",
+    "components/accel/rhetsim-ai2d-k230-perf",
     "components/cpu/rhetsim-cpu-arm",
     "components/cpu/rhetsim-cpu-riscv",
     "components/cpu/rhetsim-cpu-x86",
@@ -101,7 +101,7 @@ rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
 rhetsim-ai2d-model-api = { path = "components/accel/rhetsim-ai2d-model-api" }
 rhetsim-kpu-model-api = { path = "components/accel/rhetsim-kpu-model-api" }
 rhetsim-perf-kpu = { path = "components/accel/rhetsim-perf-kpu" }
-rhetsim-perf-ai2d = { path = "components/accel/rhetsim-perf-ai2d" }
+rhetsim-ai2d-k230-perf = { path = "components/accel/rhetsim-ai2d-k230-perf" }
 serde            = { version = "1", features = ["derive"] }
 serde_json       = "1.0.157"
 thiserror        = "1"
