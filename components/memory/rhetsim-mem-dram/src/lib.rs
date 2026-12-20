@@ -16,8 +16,7 @@ use rhetsim_kit::mem::{
 };
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 fn decode(data: &[u8], off: usize, size: MemAccessSize) -> u64 {
     match size {
@@ -51,181 +50,10 @@ fn encode(data: &mut [u8], off: usize, size: MemAccessSize, val: u64) {
     }
 }
 
-// ── MTTCG raw (lock-free) access helpers ─────────────────────
-//
-// The buffer is stable for the lifetime of the Dram; raw mode must be enabled
-// before any hart thread starts. Plain accesses are used by generated code;
-// atomic accesses use host atomics so AMO/LR/SC stay word-atomic.
-
-fn raw_ptr(dm: &DirectMemory, base: u64, offset: u64, nbytes: usize) -> Option<*mut u8> {
-    let pa = base.checked_add(offset)?;
-    let off = dm.offset_of(pa)?;
-    if off.checked_add(nbytes)? > dm.size() as usize {
-        return None;
-    }
-    // SAFETY: `offset_of` verified `pa` is inside the buffer and the bounds
-    // check above keeps `off + nbytes` within the same stable allocation.
-    Some(unsafe { dm.ptr().add(off) })
-}
-
-fn raw_decode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
-    let ptr = raw_ptr(dm, base, offset, size as usize)?;
-    // SAFETY: `raw_ptr` checked the stable allocation bounds; accesses use
-    // unaligned loads so any in-bounds guest address is valid.
-    let val = unsafe {
-        match size {
-            MemAccessSize::U8 => ptr.read() as u64,
-            MemAccessSize::U16 => u16::from_le((ptr as *const u16).read_unaligned()) as u64,
-            MemAccessSize::U32 => u32::from_le((ptr as *const u32).read_unaligned()) as u64,
-            MemAccessSize::U64 => u64::from_le((ptr as *const u64).read_unaligned()),
-            MemAccessSize::U128 => unreachable!("128-bit access rejected before raw decode"),
-        }
-    };
-    Some(val)
-}
-
-fn raw_encode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize, val: u64) -> bool {
-    let Some(ptr) = raw_ptr(dm, base, offset, size as usize) else {
-        return false;
-    };
-    // SAFETY: `raw_ptr` checked the stable allocation bounds; unaligned
-    // stores are valid for the selected width.
-    unsafe {
-        match size {
-            MemAccessSize::U8 => ptr.write(val as u8),
-            MemAccessSize::U16 => (ptr as *mut u16).write_unaligned((val as u16).to_le()),
-            MemAccessSize::U32 => (ptr as *mut u32).write_unaligned((val as u32).to_le()),
-            MemAccessSize::U64 => (ptr as *mut u64).write_unaligned(val.to_le()),
-            MemAccessSize::U128 => unreachable!("128-bit access rejected before raw encode"),
-        }
-    }
-    true
-}
-
-fn raw_atomic_ptr<T>(
-    dm: &DirectMemory,
-    base: u64,
-    offset: u64,
-    size: MemAccessSize,
-) -> Option<*mut T> {
-    let ptr = raw_ptr(dm, base, offset, size as usize)?;
-    if !(ptr as usize).is_multiple_of(size as usize) {
-        return None;
-    }
-    Some(ptr as *mut T)
-}
-
-fn raw_atomic_load(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
-    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
-    // alignment before constructing the `Atomic*` reference.
-    let val = unsafe {
-        match size {
-            MemAccessSize::U8 => {
-                let ptr = raw_atomic_ptr::<AtomicU8>(dm, base, offset, size)?;
-                (*ptr).load(Ordering::Relaxed) as u64
-            }
-            MemAccessSize::U16 => {
-                let ptr = raw_atomic_ptr::<AtomicU16>(dm, base, offset, size)?;
-                (*ptr).load(Ordering::Relaxed) as u64
-            }
-            MemAccessSize::U32 => {
-                let ptr = raw_atomic_ptr::<AtomicU32>(dm, base, offset, size)?;
-                (*ptr).load(Ordering::Relaxed) as u64
-            }
-            MemAccessSize::U64 => {
-                let ptr = raw_atomic_ptr::<AtomicU64>(dm, base, offset, size)?;
-                (*ptr).load(Ordering::Relaxed)
-            }
-            MemAccessSize::U128 => return None,
-        }
-    };
-    Some(val)
-}
-
-fn raw_atomic_cas(
-    dm: &DirectMemory,
-    base: u64,
-    offset: u64,
-    size: MemAccessSize,
-    expected: u64,
-    new: u64,
-) -> Option<u64> {
-    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
-    // alignment before constructing the `Atomic*` reference.
-    let old = unsafe {
-        match size {
-            MemAccessSize::U8 => {
-                let ptr = raw_atomic_ptr::<AtomicU8>(dm, base, offset, size)?;
-                (*ptr)
-                    .compare_exchange(
-                        expected as u8,
-                        new as u8,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )
-                    .unwrap_or_else(|old| old) as u64
-            }
-            MemAccessSize::U16 => {
-                let ptr = raw_atomic_ptr::<AtomicU16>(dm, base, offset, size)?;
-                (*ptr)
-                    .compare_exchange(
-                        expected as u16,
-                        new as u16,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )
-                    .unwrap_or_else(|old| old) as u64
-            }
-            MemAccessSize::U32 => {
-                let ptr = raw_atomic_ptr::<AtomicU32>(dm, base, offset, size)?;
-                (*ptr)
-                    .compare_exchange(
-                        expected as u32,
-                        new as u32,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )
-                    .unwrap_or_else(|old| old) as u64
-            }
-            MemAccessSize::U64 => {
-                let ptr = raw_atomic_ptr::<AtomicU64>(dm, base, offset, size)?;
-                (*ptr)
-                    .compare_exchange(expected, new, Ordering::SeqCst, Ordering::SeqCst)
-                    .unwrap_or_else(|old| old)
-            }
-            MemAccessSize::U128 => return None,
-        }
-    };
-    Some(old)
-}
-
-fn raw_atomic_rmw(
-    dm: &DirectMemory,
-    base: u64,
-    offset: u64,
-    size: MemAccessSize,
-    op: AtomicOp,
-    src: u64,
-) -> Option<u64> {
-    if size == MemAccessSize::U128 {
-        return None;
-    }
-    loop {
-        let old = raw_atomic_load(dm, base, offset, size)?;
-        let new = apply_atomic_op(old, src, size, op);
-        let observed = raw_atomic_cas(dm, base, offset, size, old, new)?;
-        if observed == old {
-            return Some(old);
-        }
-    }
-}
-
 pub struct Dram {
     id: UnitId,
     base: u64,
     data: RwLock<Vec<u8>>,
-    /// Set once when MTTCG fast mode enables lock-free access.
-    raw: OnceLock<DirectMemory>,
     /// Optional analytical timing parameters (L1/L2 modeling).
     timing: Option<MemoryTiming>,
 }
@@ -236,7 +64,6 @@ impl Dram {
             id: UnitId::new(id),
             base: 0,
             data: RwLock::new(vec![0u8; size]),
-            raw: OnceLock::new(),
             timing: None,
         }
     }
@@ -246,7 +73,6 @@ impl Dram {
             id: UnitId::new(id),
             base,
             data: RwLock::new(vec![0u8; size]),
-            raw: OnceLock::new(),
             timing: None,
         }
     }
@@ -257,7 +83,6 @@ impl Dram {
             id: UnitId::new(id),
             base,
             data: RwLock::new(vec![0u8; size]),
-            raw: OnceLock::new(),
             timing: Some(timing),
         }
     }
@@ -307,23 +132,20 @@ impl Dram {
         Ok(())
     }
 
-    /// Enable the MTTCG fast path: data accesses switch to raw pointer
-    /// reads/writes and host atomics. Returns the shared handle, or `None` if
-    /// the backing buffer is not 8-byte aligned. Must be called before any
-    /// hart thread starts.
+    /// Return a stable direct-memory handle for the single-thread JIT fast
+    /// TLB, or `None` if the backing buffer is not 8-byte aligned. DRAM
+    /// accesses themselves always use the synchronized locked path; MTTCG
+    /// clears the CPU-side handle so concurrent harts never touch raw memory.
     pub fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
-        if let Some(dm) = self.raw.get() {
-            return Some(*dm);
-        }
         let (ptr, base, size) = self.host_info();
         if ptr.is_null() || !(ptr as usize).is_multiple_of(8) {
             return None;
         }
         // SAFETY: the Vec buffer is stable for the Dram's lifetime (it is never
-        // resized), and raw mode is enabled before any hart thread starts.
-        let dm = unsafe { DirectMemory::new(ptr, base, size) };
-        let _ = self.raw.set(dm);
-        self.raw.get().copied()
+        // resized). Raw MTTCG accesses are disabled; this handle is only kept
+        // for API compatibility and single-thread callers that clear it on
+        // entering MTTCG.
+        Some(unsafe { DirectMemory::new(ptr, base, size) })
     }
 }
 
@@ -363,10 +185,6 @@ impl MemTarget for Dram {
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
         validate_access_size(size)?;
-        if let Some(dm) = self.raw.get() {
-            return raw_decode(dm, self.base, offset, size)
-                .ok_or(OmniError::AddressNotMapped(self.base + offset));
-        }
         let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
@@ -378,13 +196,6 @@ impl MemTarget for Dram {
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
         validate_access_size(size)?;
-        if let Some(dm) = self.raw.get() {
-            return if raw_encode(dm, self.base, offset, size, val) {
-                Ok(())
-            } else {
-                Err(OmniError::AddressNotMapped(self.base + offset))
-            };
-        }
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
@@ -397,10 +208,6 @@ impl MemTarget for Dram {
 
     fn atomic_load(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
         validate_access_size(size)?;
-        if let Some(dm) = self.raw.get() {
-            return raw_atomic_load(dm, self.base, offset, size)
-                .ok_or(OmniError::AddressNotMapped(self.base + offset));
-        }
         self.read(offset, size)
     }
 
@@ -412,10 +219,6 @@ impl MemTarget for Dram {
         src: u64,
     ) -> OmniResult<u64> {
         validate_access_size(size)?;
-        if let Some(dm) = self.raw.get() {
-            return raw_atomic_rmw(dm, self.base, offset, size, op, src)
-                .ok_or(OmniError::AddressNotMapped(self.base + offset));
-        }
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
@@ -435,10 +238,6 @@ impl MemTarget for Dram {
         new: u64,
     ) -> OmniResult<u64> {
         validate_access_size(size)?;
-        if let Some(dm) = self.raw.get() {
-            return raw_atomic_cas(dm, self.base, offset, size, expected, new)
-                .ok_or(OmniError::AddressNotMapped(self.base + offset));
-        }
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
@@ -453,18 +252,6 @@ impl MemTarget for Dram {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-        if let Some(dm) = self.raw.get() {
-            let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
-                return Err(OmniError::AddressNotMapped(self.base + offset));
-            };
-            // SAFETY: `raw_ptr` validated the stable source range and the
-            // destination slice is a valid writable buffer; `copy` also
-            // tolerates aliasing if a caller passes guest-backed storage.
-            unsafe {
-                std::ptr::copy(ptr, buf.as_mut_ptr(), buf.len());
-            }
-            return Ok(());
-        }
         let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
@@ -475,17 +262,6 @@ impl MemTarget for Dram {
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
-        if let Some(dm) = self.raw.get() {
-            let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
-                return Err(OmniError::AddressNotMapped(self.base + offset));
-            };
-            // SAFETY: `raw_ptr` validated the stable destination range and
-            // the source slice is readable for `buf.len()` bytes.
-            unsafe {
-                std::ptr::copy(buf.as_ptr(), ptr, buf.len());
-            }
-            return Ok(());
-        }
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {

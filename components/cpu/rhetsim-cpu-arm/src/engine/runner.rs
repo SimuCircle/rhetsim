@@ -1,9 +1,10 @@
 //! Interpreter loop and JIT step driver for the AArch64 CPU.
 
-use crate::engine::jit::{ArmHelperContext, ArmJitState, EXIT_SVC};
+use crate::engine::jit::{ArmHelperContext, ArmJitState, EXIT_FAULT, EXIT_SVC};
 use crate::isa::arch::ExceptionLevel;
 use crate::isa::decode::{decode, Instruction};
 use crate::isa::memory::MemoryOps;
+use crate::isa::mmu::AccessType;
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::error::OmniResult;
 
@@ -47,19 +48,38 @@ impl ArmCpu {
         state.insn_count += 1;
     }
 
-    fn jit_load(cpu_ptr: *mut u8, addr: u64, size: usize, _fault: *mut u64) -> u64 {
+    fn jit_load(cpu_ptr: *mut u8, addr: u64, size: usize, fault_out: *mut u64) -> u64 {
         // SAFETY: generated code passes the live `cpu_ptr` from the shared
         // `HelperContext`; `jit_step` moves the engine out of the CPU so no
         // other reference to the CPU is live across the call.
-        let cpu = unsafe { &*(cpu_ptr as *const ArmCpu) };
-        cpu.mem_read(addr, size)
+        let cpu = unsafe { &mut *(cpu_ptr as *mut ArmCpu) };
+        match cpu.mem_read_checked(addr, size, AccessType::Load, addr) {
+            Ok(value) => value,
+            Err(fault) => {
+                cpu.jit_fault = Some(fault);
+                // SAFETY: `fault_out` is the host-owned fault slot.
+                unsafe {
+                    *fault_out = 1;
+                }
+                0
+            }
+        }
     }
 
-    fn jit_store(cpu_ptr: *mut u8, addr: u64, size: usize, value: u64, _fault: *mut u64) -> u64 {
+    fn jit_store(cpu_ptr: *mut u8, addr: u64, size: usize, value: u64, fault_out: *mut u64) -> u64 {
         // SAFETY: same pointer/lifetime contract as `jit_load`.
         let cpu = unsafe { &mut *(cpu_ptr as *mut ArmCpu) };
-        cpu.mem_write(addr, size, value);
-        0
+        match cpu.mem_write_checked(addr, size, value, AccessType::Store, addr) {
+            Ok(()) => 0,
+            Err(fault) => {
+                cpu.jit_fault = Some(fault);
+                // SAFETY: `fault_out` is the host-owned fault slot.
+                unsafe {
+                    *fault_out = 1;
+                }
+                1
+            }
+        }
     }
 
     fn jit_allowed(&self) -> bool {
@@ -100,11 +120,13 @@ impl ArmCpu {
         // helpers dereference it sequentially.
         let self_ptr = self as *mut ArmCpu as *mut u8;
         let mut context = ArmHelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        self.jit_fault = None;
         let fetch = |pc: u64| -> Result<u64, (u64, u64)> {
             // SAFETY: called synchronously while compiling a block; the
             // engine is a local variable and no CPU reference aliases it.
             let cpu = unsafe { &*(self_ptr as *const ArmCpu) };
-            Ok(cpu.mem_read(pc, 4))
+            cpu.mem_read_checked(pc, 4, AccessType::Fetch, pc)
+                .map_err(|_| (0u64, pc))
         };
         let ok = jit.execute(&mut state, &mut context, &fetch);
         self.jit = Some(jit);
@@ -123,7 +145,13 @@ impl ArmCpu {
         if state.eret_applied != 0 {
             self.arch.apply_spsr_mode();
         }
-        if state.exit_reason == EXIT_SVC {
+        if state.exit_reason == EXIT_FAULT {
+            self.arch.pc = state.exit_pc;
+            if let Some(fault) = self.jit_fault.take() {
+                self.exceptions += 1;
+                self.arch.take_access_fault(fault);
+            }
+        } else if state.exit_reason == EXIT_SVC {
             self.exceptions += 1;
             if self.arch.sysregs.vbar_el1 == 0 {
                 self.arch.halted = true;

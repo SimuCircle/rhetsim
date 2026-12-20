@@ -224,23 +224,38 @@ pub fn decode(insn: u32) -> Instruction {
             rd: rd(insn),
             offset: j_imm(insn),
         },
-        0x67 => Instruction::Jalr {
-            rd: rd(insn),
-            rs1: rs1(insn),
-            offset: i_imm(insn),
-        },
-        0x63 => Instruction::Branch {
-            funct3: funct3(insn),
-            rs1: rs1(insn),
-            rs2: rs2(insn),
-            offset: b_imm(insn),
-        },
-        0x03 => Instruction::Load {
-            funct3: funct3(insn),
-            rd: rd(insn),
-            rs1: rs1(insn),
-            offset: i_imm(insn),
-        },
+        0x67 => {
+            if funct3(insn) != 0 {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::Jalr {
+                rd: rd(insn),
+                rs1: rs1(insn),
+                offset: i_imm(insn),
+            }
+        }
+        0x63 => {
+            if matches!(funct3(insn), 2 | 3) {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::Branch {
+                funct3: funct3(insn),
+                rs1: rs1(insn),
+                rs2: rs2(insn),
+                offset: b_imm(insn),
+            }
+        }
+        0x03 => {
+            if funct3(insn) == 7 {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::Load {
+                funct3: funct3(insn),
+                rd: rd(insn),
+                rs1: rs1(insn),
+                offset: i_imm(insn),
+            }
+        }
         0x07 => match funct3(insn) {
             2 => Instruction::FpLoad {
                 width: 4,
@@ -258,12 +273,17 @@ pub fn decode(insn: u32) -> Instruction {
             0 | 5..=7 => Instruction::Vector { raw: insn },
             _ => Instruction::Unknown(insn),
         },
-        0x23 => Instruction::Store {
-            funct3: funct3(insn),
-            rs1: rs1(insn),
-            rs2: rs2(insn),
-            offset: s_imm(insn),
-        },
+        0x23 => {
+            if funct3(insn) > 3 {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::Store {
+                funct3: funct3(insn),
+                rs1: rs1(insn),
+                rs2: rs2(insn),
+                offset: s_imm(insn),
+            }
+        }
         0x27 => match funct3(insn) {
             2 => Instruction::FpStore {
                 width: 4,
@@ -281,22 +301,45 @@ pub fn decode(insn: u32) -> Instruction {
             0 | 5..=7 => Instruction::Vector { raw: insn },
             _ => Instruction::Unknown(insn),
         },
-        0x53 => Instruction::FpOp {
-            funct7: funct7(insn),
-            funct3: funct3(insn),
-            rd: rd(insn),
-            rs1: rs1(insn),
-            rs2: rs2(insn),
-        },
-        0x43 | 0x47 | 0x4B | 0x4F => Instruction::FpFma {
-            opcode: (insn & 0x7F) as u8,
-            funct7: funct7(insn),
-            rm: funct3(insn),
-            rd: rd(insn),
-            rs1: rs1(insn),
-            rs2: rs2(insn),
-            rs3: ((insn >> 27) & 0x1F) as u8,
-        },
+        0x53 => {
+            let f7 = funct7(insn);
+            let f3 = funct3(insn);
+            let valid_rm = matches!(f3, 0..=4 | 7);
+            let valid = match f7 {
+                0x00 | 0x01 | 0x04 | 0x05 | 0x08 | 0x09 | 0x0C | 0x0D | 0x20 | 0x21 | 0x2C
+                | 0x2D | 0x60 | 0x61 | 0x68 | 0x69 => valid_rm,
+                0x10 | 0x11 | 0x50 | 0x51 => f3 <= 2,
+                0x14 | 0x15 | 0x70 | 0x71 => f3 <= 1,
+                0x78 | 0x79 => f3 == 0,
+                _ => false,
+            };
+            if !valid {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::FpOp {
+                funct7: f7,
+                funct3: f3,
+                rd: rd(insn),
+                rs1: rs1(insn),
+                rs2: rs2(insn),
+            }
+        }
+        0x43 | 0x47 | 0x4B | 0x4F => {
+            let rm = funct3(insn);
+            let fmt = (insn >> 25) & 0x3;
+            if !matches!(rm, 0..=4 | 7) || fmt > 1 {
+                return Instruction::Unknown(insn);
+            }
+            Instruction::FpFma {
+                opcode: (insn & 0x7F) as u8,
+                funct7: funct7(insn),
+                rm,
+                rd: rd(insn),
+                rs1: rs1(insn),
+                rs2: rs2(insn),
+                rs3: ((insn >> 27) & 0x1F) as u8,
+            }
+        }
         0x13 => {
             let f3 = funct3(insn);
             let f7 = funct7(insn);
@@ -313,6 +356,16 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     funct12,
                 }
+            } else if (f3 == 1 && f6 == 0) || (f3 == 5 && matches!(f6, 0 | 0x10)) {
+                Instruction::OpImm {
+                    funct3: f3,
+                    rd: rd(insn),
+                    rs1: rs1(insn),
+                    imm: i_imm(insn),
+                    funct7: f7,
+                }
+            } else if f3 == 1 || f3 == 5 {
+                Instruction::Unknown(insn)
             } else {
                 Instruction::OpImm {
                     funct3: f3,
@@ -346,7 +399,21 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     rs2: rs2(insn),
                 }
-            } else {
+            } else if f7 == 0x01
+                || matches!(
+                    (f3, f7),
+                    (0, 0x00)
+                        | (0, 0x20)
+                        | (1, 0x00)
+                        | (2, 0x00)
+                        | (3, 0x00)
+                        | (4, 0x00)
+                        | (5, 0x00)
+                        | (5, 0x20)
+                        | (6, 0x00)
+                        | (7, 0x00)
+                )
+            {
                 Instruction::Op {
                     funct3: f3,
                     funct7: f7,
@@ -354,6 +421,8 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     rs2: rs2(insn),
                 }
+            } else {
+                Instruction::Unknown(insn)
             }
         }
         0x1B => {
@@ -368,7 +437,7 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     funct12,
                 }
-            } else {
+            } else if (f3 == 0) || (f3 == 1 && f7 == 0) || (f3 == 5 && (f7 == 0x00 || f7 == 0x20)) {
                 Instruction::OpImm32 {
                     funct3: f3,
                     rd: rd(insn),
@@ -376,6 +445,8 @@ pub fn decode(insn: u32) -> Instruction {
                     imm: i_imm(insn),
                     funct7: f7,
                 }
+            } else {
+                Instruction::Unknown(insn)
             }
         }
         0x3B => {
@@ -391,7 +462,12 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     rs2: rs2(insn),
                 }
-            } else {
+            } else if (f7 == 0x01 && matches!(f3, 0 | 4 | 5 | 6 | 7))
+                || matches!(
+                    (f3, f7),
+                    (0, 0x00) | (0, 0x20) | (1, 0x00) | (5, 0x00) | (5, 0x20)
+                )
+            {
                 Instruction::Op32 {
                     funct3: f3,
                     funct7: f7,
@@ -399,6 +475,8 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn),
                     rs2: rs2(insn),
                 }
+            } else {
+                Instruction::Unknown(insn)
             }
         }
         0x73 => {
@@ -414,7 +492,7 @@ pub fn decode(insn: u32) -> Instruction {
                     // Svinval fine-grained fences.
                     0x180 | 0x1A0 => Instruction::SfenceVma { rs1: 0, rs2: 0 },
                     _ => {
-                        if (insn >> 25) == 0x09 {
+                        if (insn >> 25) == 0x09 && rd(insn) == 0 {
                             Instruction::SfenceVma {
                                 rs1: rs1(insn),
                                 rs2: rs2(insn),
@@ -424,7 +502,7 @@ pub fn decode(insn: u32) -> Instruction {
                         }
                     }
                 }
-            } else {
+            } else if matches!(f3, 1 | 2 | 3 | 5 | 6 | 7) {
                 // CSR instructions: funct3 1-3 = CSRRW/CSRRS/CSRRC
                 //                   funct3 5-7 = CSRRWI/CSRRSI/CSRRCI
                 let csr_addr = ((insn >> 20) & 0xFFF) as u16;
@@ -434,6 +512,8 @@ pub fn decode(insn: u32) -> Instruction {
                     rs1: rs1(insn), // for Imm variants, this is uimm
                     csr: csr_addr,
                 }
+            } else {
+                Instruction::Unknown(insn)
             }
         }
         0x0B => match insn {
@@ -445,24 +525,35 @@ pub fn decode(insn: u32) -> Instruction {
             _ => Instruction::Thead { raw: insn },
         },
         0x0F => match funct3(insn) {
+            0 => Instruction::Fence,
             1 => Instruction::FenceI,
             2 => Instruction::Cbo {
                 op: ((insn >> 20) & 0xF) as u8,
                 rs1: rs1(insn),
             },
-            _ => Instruction::Fence,
+            _ => Instruction::Unknown(insn),
         },
         0x57 => Instruction::Vector { raw: insn },
         0x2F => {
-            // A extension (atomics)
+            // A extension (atomics): only .W/.D and the defined funct5 ops.
             let f5 = (insn >> 27) & 0x1F;
+            let f3 = funct3(insn);
             let aq = (insn >> 26) & 1 != 0;
             let rl = (insn >> 25) & 1 != 0;
+            let valid_op = matches!(
+                f5,
+                0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x08 | 0x0C | 0x10 | 0x14 | 0x18 | 0x1C
+            );
+            // LR encodes rs2=0; SC uses rs2 as its store-data source.
+            let valid = matches!(f3, 2 | 3) && valid_op && (f5 != 0x02 || rs2(insn) == 0);
+            if !valid {
+                return Instruction::Unknown(insn);
+            }
             Instruction::Amo {
                 funct5: f5 as u8,
                 aq,
                 rl,
-                funct3: funct3(insn),
+                funct3: f3,
                 rd: rd(insn),
                 rs1: rs1(insn),
                 rs2: rs2(insn),
@@ -586,6 +677,9 @@ pub fn decode_compressed(half: u16) -> Instruction {
                 0b001 => {
                     // C.ADDIW: addiw rd, rd, imm
                     let rd = ((half >> 7) & 0x1F) as u8;
+                    if rd == 0 {
+                        return Instruction::Unknown(half as u32);
+                    }
                     let imm = ((half >> 2) & 0x1F) | (((half >> 12) & 0x1) << 5);
                     let imm = ((imm as i16) << 10 >> 10) as i64;
                     Instruction::OpImm32 {
@@ -629,6 +723,8 @@ pub fn decode_compressed(half: u16) -> Instruction {
                             imm: nzimm,
                             funct7: 0,
                         }
+                    } else if rd == 0 {
+                        Instruction::Unknown(half as u32)
                     } else {
                         // C.LUI: lui rd, nzimm
                         let nzimm = ((half >> 2) & 0x1F) | (((half >> 12) & 0x1) << 5);
@@ -796,6 +892,9 @@ pub fn decode_compressed(half: u16) -> Instruction {
                 0b001 => {
                     // C.FLDSP: fld rd, offset(sp)
                     let rd = ((half >> 7) & 0x1F) as u8;
+                    if rd == 0 {
+                        return Instruction::Unknown(half as u32);
+                    }
                     let off = ((half >> 5) & 0x3) << 3
                         | ((half >> 12) & 0x1) << 5
                         | ((half >> 2) & 0x7) << 6;
@@ -809,6 +908,9 @@ pub fn decode_compressed(half: u16) -> Instruction {
                 0b010 => {
                     // C.LWSP: lw rd, offset(sp)
                     let rd = ((half >> 7) & 0x1F) as u8;
+                    if rd == 0 {
+                        return Instruction::Unknown(half as u32);
+                    }
                     let off = ((half >> 4) & 0x7) << 2
                         | ((half >> 12) & 0x1) << 5
                         | ((half >> 2) & 0x3) << 6;
@@ -822,6 +924,9 @@ pub fn decode_compressed(half: u16) -> Instruction {
                 0b011 => {
                     // C.LDSP: ld rd, offset(sp)
                     let rd = ((half >> 7) & 0x1F) as u8;
+                    if rd == 0 {
+                        return Instruction::Unknown(half as u32);
+                    }
                     let off = ((half >> 5) & 0x3) << 3
                         | ((half >> 12) & 0x1) << 5
                         | ((half >> 2) & 0x7) << 6;
@@ -838,6 +943,9 @@ pub fn decode_compressed(half: u16) -> Instruction {
                     let rs2 = ((half >> 2) & 0x1F) as u8;
                     if bit12 == 0 {
                         if rs2 == 0 {
+                            if rd == 0 {
+                                return Instruction::Unknown(half as u32);
+                            }
                             // C.JR: jalr x0, 0(rs1)
                             Instruction::Jalr {
                                 rd: 0,

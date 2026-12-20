@@ -159,12 +159,21 @@ impl ArchState {
                     let result = if store {
                         let val = self.vreg_read_byte(reg, byte);
                         mem.translate(self, va, mmu::AccessType::Store, 1)
-                            .map(|pa| mem.phys_write(self, pa, 1, val as u64))
+                            .and_then(|pa| {
+                                mem.phys_write_checked(self, pa, 1, val as u64)
+                                    .map_err(|_| {
+                                        mmu::PageFault::access_fault(mmu::AccessType::Store, va)
+                                    })
+                            })
                     } else {
-                        mem.translate(self, va, mmu::AccessType::Load, 1).map(|pa| {
-                            let val = mem.phys_read(self, pa, 1);
-                            self.vreg_write_byte(reg, byte, val as u8);
-                        })
+                        mem.translate(self, va, mmu::AccessType::Load, 1)
+                            .and_then(|pa| {
+                                let val = mem.phys_read_checked(self, pa, 1).map_err(|_| {
+                                    mmu::PageFault::access_fault(mmu::AccessType::Load, va)
+                                })?;
+                                self.vreg_write_byte(reg, byte, val as u8);
+                                Ok(())
+                            })
                     };
                     if let Err(fault) = result {
                         self.csr.vstart = i as u64;
@@ -188,12 +197,20 @@ impl ArchState {
                     let result = if store {
                         let val = self.vreg_read_elem_at(vd, byte_off, eew);
                         mem.translate(self, va, mmu::AccessType::Store, eew)
-                            .map(|pa| mem.phys_write(self, pa, eew as usize, val))
+                            .and_then(|pa| {
+                                mem.phys_write_checked(self, pa, eew as usize, val)
+                                    .map_err(|_| {
+                                        mmu::PageFault::access_fault(mmu::AccessType::Store, va)
+                                    })
+                            })
                     } else {
                         mem.translate(self, va, mmu::AccessType::Load, eew)
-                            .map(|pa| {
-                                let val = mem.phys_read(self, pa, eew as usize);
+                            .and_then(|pa| {
+                                let val = mem.phys_read_checked(self, pa, eew as usize).map_err(
+                                    |_| mmu::PageFault::access_fault(mmu::AccessType::Load, va),
+                                )?;
                                 self.vreg_write_elem_at(vd, byte_off, eew, val);
+                                Ok(())
                             })
                     };
                     if let Err(fault) = result {

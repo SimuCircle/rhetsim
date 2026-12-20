@@ -332,9 +332,18 @@ fn bitmanip_zbc_zbs() {
 
 #[test]
 fn thead_sync_is_a_noop() {
-    let mut cpu = cpu_with(&[0x0180_000B, 0x0000_0073]);
+    let mut cpu = cpu_with_type(&[0x0180_000B, 0x0000_0073], RiscvCpuType::C908);
     cpu.exec(10).unwrap();
     assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 11); // ECALL from M-mode
+}
+
+#[test]
+fn thead_instructions_trap_without_profile() {
+    let mut cpu = cpu_with(&[0x0180_000B]);
+    cpu.exec(4).unwrap();
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 2);
 }
 
 #[test]
@@ -765,4 +774,288 @@ fn bm_op(opcode: u32, funct7: u32, funct3: u32, rd: u32, rs1: u32, rs2: u32) -> 
 
 fn bm_imm(opcode: u32, funct3: u32, rd: u32, rs1: u32, funct12: u32) -> u32 {
     (funct12 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn r_enc(opcode: u32, funct3: u32, funct7: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+    (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn csr_enc(funct3: u32, rd: u32, rs1: u32, csr: u32) -> u32 {
+    (csr << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x73
+}
+
+fn run_program_at(
+    id: &str,
+    cpu_type: RiscvCpuType,
+    mem_size: usize,
+    base: u64,
+    insns: &[u32],
+    jit: bool,
+) -> RiscvCpu {
+    let mut cpu = cpu_with_ram_type(id, mem_size, base, cpu_type);
+    cpu.set_jit_enabled(jit);
+    cpu.set_jit_hot_threshold(1);
+    for (i, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load binary");
+    }
+    cpu.set_pc(base);
+    cpu.exec(100).unwrap();
+    cpu
+}
+
+#[test]
+fn reserved_encodings_trap_identically_in_jit_and_interpreter() {
+    let reserved = [
+        r_enc(0x33, 0, 0x7F, 5, 1, 2),
+        (0x01 << 25) | (1 << 12) | (5 << 7) | 0x1B,
+        r_enc(0x3B, 2, 0, 5, 1, 2),
+        (0x05 << 27) | (2 << 20) | (1 << 15) | (2 << 12) | (5 << 7) | 0x2F,
+        (0x340 << 20) | (4 << 12) | (5 << 7) | 0x73,
+        (3 << 12) | (5 << 7) | 0x0F,
+        (1 << 12) | (5 << 7) | 0x67,
+        (2 << 12) | 0x63,
+        (7 << 12) | (5 << 7) | 0x03,
+        (4 << 12) | 0x23,
+    ];
+    for raw in reserved {
+        let interp = run_program_at("invalid", RiscvCpuType::Virt, 0x1000, 0x1000, &[raw], false);
+        let jit = run_program_at(
+            "invalid-jit",
+            RiscvCpuType::Virt,
+            0x1000,
+            0x1000,
+            &[raw],
+            true,
+        );
+        for cpu in [&interp, &jit] {
+            assert!(cpu.is_halted(), "{raw:#010x}");
+            assert_eq!(cpu.csr().mcause, 2, "{raw:#010x}");
+            assert_eq!(cpu.csr().mtval, u64::from(raw), "{raw:#010x}");
+            assert_eq!(cpu.pc(), 0x1000, "{raw:#010x}");
+            assert_eq!(cpu.reg(5), 0, "rd must not be written for {raw:#010x}");
+        }
+    }
+}
+
+#[test]
+fn bus_errors_become_guest_access_faults() {
+    // DRAM is mapped at 0x1000..0x2000; 0x2000 is unmapped.
+    let load_prog = vec![
+        (2 << 12) | (2 << 7) | 0x37, // lui x2, 2 -> 0x2000
+        i_type(0x03, 1, 2, 2, 0),    // lw x1, 0(x2)
+    ];
+    let store_prog = vec![
+        (2 << 12) | (2 << 7) | 0x37,              // lui x2, 2 -> 0x2000
+        (2 << 12) | (2 << 15) | (1 << 20) | 0x23, // sw x1, 0(x2)
+    ];
+    let amo_prog = vec![
+        (2 << 12) | (2 << 7) | 0x37, // lui x2, 2 -> 0x2000
+        (2 << 12) | (2 << 15) | (1 << 20) | (3 << 7) | 0x2F, // amoadd.w x3, x1, (x2)
+    ];
+
+    for (name, prog, cause) in [
+        ("load", load_prog, 5u64),
+        ("store", store_prog, 7u64),
+        ("amo", amo_prog, 7u64),
+    ] {
+        for jit in [false, true] {
+            let cpu = run_program_at(
+                &format!("bus-{name}-{jit}"),
+                RiscvCpuType::Virt,
+                0x1000,
+                0x1000,
+                &prog,
+                jit,
+            );
+            assert!(cpu.is_halted(), "{name} jit={jit}");
+            assert_eq!(cpu.csr().mcause, cause, "{name} jit={jit}");
+            assert_eq!(cpu.csr().mtval, 0x2000, "{name} jit={jit}");
+            assert_eq!(cpu.reg(1), 0, "{name} jit={jit}");
+        }
+    }
+
+    // Instruction fetch from unmapped memory is an instruction access fault.
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram_type("bus-fetch", 0x1000, 0x1000, RiscvCpuType::Virt);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.set_pc(0x2000);
+        cpu.exec(10).unwrap();
+        assert!(cpu.is_halted());
+        assert_eq!(cpu.csr().mcause, 1, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, 0x2000, "jit={jit}");
+    }
+}
+
+#[test]
+fn page_table_walk_bus_error_becomes_access_fault() {
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram_type("walk-fault", 0x1000, 0x1000, RiscvCpuType::Virt);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+        cpu.csr_mut().pmpcfg[0] = 0x1F;
+        // Root page table at PPN 3 (0x3000), which is unmapped.
+        cpu.csr_mut().satp = (8u64 << 60) | 3;
+        cpu.csr_mut().mstatus = csr::MSTATUS_MPRV | (1 << 11);
+        let insns = [
+            (4 << 12) | (2 << 7) | 0x37, // lui x2, 4 -> VA 0x4000
+            i_type(0x03, 1, 2, 2, 0),    // lw x1, 0(x2)
+        ];
+        for (i, insn) in insns.iter().enumerate() {
+            cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+                .unwrap();
+        }
+        cpu.set_pc(0x1000);
+        cpu.exec(100).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 5, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, 0x4000, "jit={jit}");
+    }
+}
+
+#[test]
+fn fp_and_cbo_instructions_are_gated_by_profile() {
+    for jit in [false, true] {
+        let fadd = fp_op(0x01, 0, 3, 1, 2); // fadd.d f3, f1, f2
+        let cpu = run_program_at(
+            &format!("ima-fp-{jit}"),
+            RiscvCpuType::RhetSimRv64Ima,
+            0x1000,
+            0x1000,
+            &[fadd],
+            jit,
+        );
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, u64::from(fadd));
+    }
+
+    // The fixture profile has neither FP nor CBO: even with FS enabled, both
+    // FP and CBO trap as illegal instructions.
+    for insn in [fp_op(0x01, 0, 3, 1, 2), cbo(4, 2), cbo(0, 2)] {
+        let mut cpu = cpu_with_ram_type("ima-gate", 0x1000, 0x1000, RiscvCpuType::RhetSimRv64Ima);
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.load_binary(&insn.to_le_bytes(), 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.set_jit_enabled(false);
+        cpu.exec(10).unwrap();
+        assert_eq!(cpu.csr().mcause, 2, "{insn:#010x}");
+        assert_eq!(cpu.csr().mtval, u64::from(insn));
+    }
+}
+
+#[test]
+fn unmapped_csr_instructions_trap() {
+    let read_unknown = csr_enc(2, 1, 0, 0x7C0); // csrrs x1, 0x7c0, x0
+    for jit in [false, true] {
+        let cpu = run_program_at(
+            &format!("csr-unmapped-{jit}"),
+            RiscvCpuType::Virt,
+            0x1000,
+            0x1000,
+            &[read_unknown],
+            jit,
+        );
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, u64::from(read_unknown));
+        assert_eq!(cpu.reg(1), 0);
+    }
+}
+
+#[test]
+fn misa_warl_write_updates_extension_gates() {
+    let addi_x2 = i_type(0x13, 2, 0, 0, 4); // addi x2, x0, 4
+    let csrrc_misa = csr_enc(3, 0, 2, 0x301); // csrrc x0, misa, x2
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram_type(
+            &format!("misa-warl-{jit}"),
+            0x1000,
+            0x1000,
+            RiscvCpuType::Virt,
+        );
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        let mut image = Vec::new();
+        image.extend_from_slice(&addi_x2.to_le_bytes());
+        image.extend_from_slice(&csrrc_misa.to_le_bytes());
+        image.extend_from_slice(&0x0001u16.to_le_bytes()); // C.NOP
+        cpu.load_binary(&image, 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.exec(100).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().misa & (1 << 2), 0, "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, 1, "jit={jit}");
+    }
+}
+
+#[test]
+fn counter_csrs_respect_mcounteren_and_scounteren() {
+    let read_cycle = csr_enc(2, 1, 0, 0xC00);
+    let ecall: u32 = 0x0000_0073;
+    for jit in [false, true] {
+        // S-mode with mcounteren.CY=0 traps.
+        let mut cpu = cpu_with_ram_type("counter-denied", 0x1000, 0x1000, RiscvCpuType::Virt);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+        cpu.csr_mut().pmpcfg[0] = 0x1F;
+        cpu.load_binary(&read_cycle.to_le_bytes(), 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.set_priv_mode(csr::PRV_S);
+        cpu.exec(10).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, u64::from(read_cycle), "jit={jit}");
+
+        // S-mode with mcounteren.CY=1 reads cycle normally.
+        let mut cpu = cpu_with_ram_type("counter-allowed", 0x1000, 0x1000, RiscvCpuType::Virt);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+        cpu.csr_mut().pmpcfg[0] = 0x1F;
+        cpu.csr_mut().mcounteren = 1;
+        let mut image = Vec::new();
+        image.extend_from_slice(&read_cycle.to_le_bytes());
+        image.extend_from_slice(&ecall.to_le_bytes());
+        cpu.load_binary(&image, 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.set_priv_mode(csr::PRV_S);
+        cpu.exec(10).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 9, "ECALL from S-mode, jit={jit}");
+
+        // U-mode additionally requires scounteren.
+        let mut cpu = cpu_with_ram_type("counter-u", 0x1000, 0x1000, RiscvCpuType::Virt);
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.csr_mut().pmpaddr[0] = pmp::PMPADDR_MASK;
+        cpu.csr_mut().pmpcfg[0] = 0x1F;
+        cpu.csr_mut().mcounteren = 1;
+        cpu.load_binary(&read_cycle.to_le_bytes(), 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.set_priv_mode(csr::PRV_U);
+        cpu.exec(10).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+
+        cpu.csr_mut().scounteren = 1;
+        cpu.halted = false;
+        cpu.set_pc(0x1000);
+        let mut image = Vec::new();
+        image.extend_from_slice(&read_cycle.to_le_bytes());
+        image.extend_from_slice(&ecall.to_le_bytes());
+        cpu.load_binary(&image, 0).unwrap();
+        cpu.exec(10).unwrap();
+        assert_eq!(cpu.csr().mcause, 8, "ECALL from U-mode, jit={jit}");
+    }
+}
+
+#[test]
+fn riscv_cpu_is_auto_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<RiscvCpu>();
 }

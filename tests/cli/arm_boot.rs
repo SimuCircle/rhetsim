@@ -113,8 +113,8 @@ fn bare_metal_program(marker: &[u8]) -> Vec<u8> {
 fn arm64_image_program(marker: &[u8]) -> Vec<u8> {
     let mut code = vec![
         movz_x(2, 0x1000, 1),
-        movz_x(5, 0x1000, 1),
-        movk_x(5, 0x1008, 0), // touch the spin-table page
+        movz_x(5, 0x8000, 1),
+        movk_x(5, 0x1008, 0), // touch the spin-table page (0x8000_1008)
         str_xt(5, 5),
     ];
     write_uart_bytes(&mut code, marker);

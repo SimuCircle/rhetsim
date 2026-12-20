@@ -439,6 +439,38 @@ impl RiscvCpuType {
         self.profile().implemented.contains(IsaExtensions::V)
     }
 
+    /// True when the profile implements single-precision floating point (F).
+    pub fn has_fp(self) -> bool {
+        self.profile().implemented.contains(IsaExtensions::F)
+    }
+
+    /// True when the profile implements double-precision floating point (D).
+    pub fn has_double(self) -> bool {
+        self.profile().implemented.contains(IsaExtensions::D)
+    }
+
+    /// True when the profile implements T-Head XThead vendor instructions.
+    pub fn has_xthead(self) -> bool {
+        self.profile().implemented.contains(IsaExtensions::XTHEAD)
+    }
+
+    /// True when the profile implements the XTheadSync barrier.
+    pub fn has_xthead_sync(self) -> bool {
+        self.profile()
+            .implemented
+            .contains(IsaExtensions::XTHEAD_SYNC)
+    }
+
+    /// True when the profile implements Zicbom cache-block management.
+    pub fn has_zicbom(self) -> bool {
+        self.profile().implemented.contains(IsaExtensions::ZICBOM)
+    }
+
+    /// True when the profile implements Zicboz cache-block zeroing.
+    pub fn has_zicboz(self) -> bool {
+        self.profile().implemented.contains(IsaExtensions::ZICBOZ)
+    }
+
     pub fn misa(self) -> u64 {
         self.profile().misa()
     }

@@ -316,3 +316,44 @@ fn decode_amo_add_w() {
         other => panic!("unexpected: {:?}", other),
     }
 }
+
+#[test]
+fn reserved_encodings_decode_unknown() {
+    let reserved = [
+        // JALR funct3 != 0
+        (1 << 12) | (1 << 7) | 0x67,
+        // Branch funct3=2/3
+        (2 << 12) | 0x63,
+        (3 << 12) | 0x63,
+        // Load funct3=7, Store funct3=4
+        (7 << 12) | (1 << 7) | 0x03,
+        (4 << 12) | 0x23,
+        // OP invalid funct7/funct3 pairing
+        (0x7F << 25) | (2 << 15) | (1 << 7) | 0x33,
+        (0x20 << 25) | (1 << 12) | (1 << 7) | 0x33,
+        // SLLI/SRLI with reserved funct6
+        (0x02 << 25) | (1 << 12) | (1 << 7) | 0x13,
+        (0x22 << 25) | (5 << 12) | (1 << 7) | 0x13,
+        // OP-IMM-32 / OP-32 reserved encodings
+        (0x01 << 25) | (1 << 12) | (1 << 7) | 0x1B,
+        (0x04 << 25) | (5 << 12) | (1 << 7) | 0x1B,
+        (2 << 12) | (1 << 7) | 0x3B,
+        (0x01 << 25) | (2 << 12) | (1 << 7) | 0x3B,
+        // CSR funct3=4
+        (0x340 << 20) | (4 << 12) | (1 << 7) | 0x73,
+        // FENCE funct3=3/4
+        (3 << 12) | (1 << 7) | 0x0F,
+        (4 << 12) | 0x0F,
+        // AMO invalid funct3/funct5 and LR with rs2 != 0
+        (0x00 << 27) | (3 << 20) | (2 << 15) | (1 << 12) | (1 << 7) | 0x2F,
+        (0x05 << 27) | (3 << 20) | (2 << 15) | (2 << 12) | (1 << 7) | 0x2F,
+        (0x02 << 27) | (3 << 20) | (2 << 15) | (2 << 12) | (1 << 7) | 0x2F,
+    ];
+    for raw in reserved {
+        assert!(
+            matches!(decode(raw), Instruction::Unknown(_)),
+            "{raw:#010x} decoded as {:?}",
+            decode(raw)
+        );
+    }
+}

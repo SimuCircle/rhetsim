@@ -15,15 +15,40 @@ pub(crate) struct FpFmaOp {
 }
 
 impl ArchState {
-    /// FP instructions and the fflags/frm/fcsr CSRs are illegal while
-    /// `mstatus.FS` is Off.
+    /// FP instructions and the fflags/frm/fcsr CSRs are illegal when the
+    /// CPU profile/current misa lacks F or while `mstatus.FS` is Off.
     pub(crate) fn require_fp(&mut self) -> bool {
-        if self.csr.mstatus & csr::MSTATUS_FS_MASK == 0 {
+        if !self.cpu_type.has_fp()
+            || !self.csr.has_fp()
+            || self.csr.mstatus & csr::MSTATUS_FS_MASK == 0
+        {
             self.illegal_insn();
             false
         } else {
             true
         }
+    }
+
+    /// Double-precision instructions additionally require D in the profile,
+    /// current misa and an enabled FP state.
+    pub(crate) fn require_double(&mut self) -> bool {
+        if !self.cpu_type.has_double()
+            || !self.csr.has_double()
+            || self.csr.mstatus & csr::MSTATUS_FS_MASK == 0
+            || !self.cpu_type.has_fp()
+            || !self.csr.has_fp()
+        {
+            self.illegal_insn();
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Whether an OP-FP funct7 operates on binary64 values (format bit D, or
+    /// FCVT.S.D which converts a double source to single).
+    pub(crate) fn fp_op_needs_double(funct7: u8) -> bool {
+        funct7 & 1 != 0 || funct7 == 0x20
     }
     pub fn fp32(&self, r: u8) -> f32 {
         f32::from_bits(self.fregs[r as usize] as u32)

@@ -614,3 +614,49 @@ fn bitfield_extract_carry_conditional_and_signed_loads() {
     assert_eq!(cpu.reg(27), 0xFFFF_FFFF_FFFF_FF7F, "LDRSH register offset");
     assert_eq!(cpu.reg(0), 0x5A, "LDTR/STTR roundtrip");
 }
+
+fn esr_ec_iss(cpu: &ArmCpu) -> (u64, u64) {
+    let esr = cpu.sysregs.esr_el1;
+    ((esr >> 26) & 0x3F, esr & 0x3F)
+}
+
+#[test]
+fn bus_errors_raise_synchronous_external_aborts() {
+    let ldr = 0xF940_0000 | (1 << 5) | 2; // ldr x2, [x1]
+    let str_ = 0xF900_0000 | (1 << 5) | 2; // str x2, [x1]
+    for (insn, wr) in [(ldr, 0u64), (str_, 1u64)] {
+        for jit in [false, true] {
+            // DRAM is mapped at 0x1000..0x2000; X1 = 0x2000 is unmapped.
+            let mut cpu = arm_cpu_with_ram("bus-fault", 0x1000, 0x1000);
+            cpu.load_binary(&image(&[movz(1, 0x2000, 0), insn]), 0);
+            cpu.set_pc(0x1000);
+            cpu.set_jit_hot_threshold(1);
+            cpu.set_jit_enabled(jit);
+            cpu.exec(100).unwrap();
+            assert!(cpu.is_halted(), "jit={jit}");
+            let (ec, fsc) = esr_ec_iss(&cpu);
+            assert_eq!(ec, 0x25, "data abort from current EL, jit={jit}");
+            assert_eq!(fsc, 0x10, "synchronous external abort, jit={jit}");
+            assert_eq!(cpu.sysregs.far_el1, 0x2000, "jit={jit}");
+            assert_eq!((cpu.sysregs.esr_el1 >> 6) & 1, wr, "WnR, jit={jit}");
+            assert_eq!(cpu.pc(), 0x1004, "jit={jit}");
+            assert_eq!(cpu.reg(2), 0, "jit={jit}");
+        }
+    }
+}
+
+#[test]
+fn instruction_fetch_bus_error_raises_instruction_abort() {
+    for jit in [false, true] {
+        let mut cpu = arm_cpu_with_ram("fetch-fault", 0x1000, 0x1000);
+        cpu.set_pc(0x2000);
+        cpu.set_jit_hot_threshold(1);
+        cpu.set_jit_enabled(jit);
+        cpu.exec(10).unwrap();
+        assert!(cpu.is_halted(), "jit={jit}");
+        let (ec, fsc) = esr_ec_iss(&cpu);
+        assert_eq!(ec, 0x21, "instruction abort from current EL, jit={jit}");
+        assert_eq!(fsc, 0x10, "jit={jit}");
+        assert_eq!(cpu.sysregs.far_el1, 0x2000, "jit={jit}");
+    }
+}

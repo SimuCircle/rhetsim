@@ -334,11 +334,11 @@ fn signed_min_max(old: u64, src: u64, size: MemAccessSize, is_min: bool) -> u64 
     (r as u64) & access_mask(size)
 }
 
-/// 一个稳定的共享 RAM 原始视图，供 opt-in 的 MTTCG fast 路径使用。
+/// 一个稳定的共享 RAM 原始视图，供单线程 JIT fast-TLB 路径使用；MTTCG
+/// 多 hart 模式会在启用时清除该句柄并改走同步的 MemBus 路径。
 ///
-/// 持有者必须保证：缓冲区在 `DirectMemory` 存在期间不会被重新分配或释放；
-/// 同一客户机地址的访问要么是自然对齐的普通 load/store（x86-64 上不会撕裂），
-/// 要么是通过宿主原子指令完成的 AMO/LR-SC。
+/// 持有者必须保证：缓冲区在 `DirectMemory` 存在期间不会被重新分配或释放，
+/// 且不会与其它线程并发访问同一缓冲区。
 #[derive(Debug, Clone, Copy)]
 pub struct DirectMemory {
     ptr: *mut u8,

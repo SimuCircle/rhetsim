@@ -16,7 +16,7 @@ impl RiscvCpu {
         let (arch, mut ops) = self.split_for_isa();
         let pc = arch.pc;
         let pa = ops.translate(arch, pc, mmu::AccessType::Fetch, 2).ok()?;
-        let half = ops.phys_read(arch, pa, 2) as u16;
+        let half = ops.phys_read_checked(arch, pa, 2).ok()? as u16;
         if half & 0x3 != 0x3 {
             return Some(half as u32);
         }
@@ -24,9 +24,9 @@ impl RiscvCpu {
             ops.translate(arch, pc + 2, mmu::AccessType::Fetch, 2)
                 .ok()?
         } else {
-            pa + 2
+            pa.checked_add(2)?
         };
-        Some(((ops.phys_read(arch, hi_pa, 2) as u32) << 16) | half as u32)
+        Some(((ops.phys_read_checked(arch, hi_pa, 2).ok()? as u32) << 16) | half as u32)
     }
 
     pub(crate) fn step_one_interp(&mut self) {
@@ -40,10 +40,16 @@ impl RiscvCpu {
             }
         };
 
-        let half = ops.phys_read(arch, fetch_pa, 2) as u16;
+        let half = match ops.phys_read_checked(arch, fetch_pa, 2) {
+            Ok(value) => value as u16,
+            Err(_) => {
+                let _ = arch.take_trap(1, pc);
+                return;
+            }
+        };
 
         let (raw_insn, insn) = if half & 0x3 != 0x3 {
-            if !arch.cpu_type.has_compressed() {
+            if !arch.cpu_type.has_compressed() || !arch.csr.has_compressed() {
                 arch.cur_raw = half as u32;
                 let _ = arch.illegal_insn();
                 return;
@@ -65,7 +71,11 @@ impl RiscvCpu {
                     }
                 }
             } else {
-                fetch_pa + 2
+                let Some(hi_pa) = fetch_pa.checked_add(2) else {
+                    let _ = arch.take_trap(1, pc);
+                    return;
+                };
+                hi_pa
             };
             if !pmp::check(&arch.csr, mode, fetch_pa, 2, mmu::AccessType::Fetch)
                 || !pmp::check(&arch.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
@@ -73,7 +83,14 @@ impl RiscvCpu {
                 let _ = arch.take_trap(1, pc);
                 return;
             }
-            let raw = (ops.phys_read(arch, hi_pa, 2) as u32) << 16 | half as u32;
+            let hi = match ops.phys_read_checked(arch, hi_pa, 2) {
+                Ok(value) => value as u32,
+                Err(_) => {
+                    let _ = arch.take_trap(1, pc);
+                    return;
+                }
+            };
+            let raw = (hi << 16) | half as u32;
             (raw, decode(raw))
         };
 

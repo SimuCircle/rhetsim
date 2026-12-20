@@ -167,7 +167,10 @@ impl ArchState {
     /// and `mstatus.VS` is On. The kernel sets VS to Initial and retries
     /// after seeing the trap.
     pub(crate) fn require_vector(&mut self) -> bool {
-        if !self.cpu_type.has_vector() || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0 {
+        if !self.cpu_type.has_vector()
+            || !self.csr.has_extension_bit(21)
+            || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0
+        {
             self.illegal_insn();
             false
         } else {

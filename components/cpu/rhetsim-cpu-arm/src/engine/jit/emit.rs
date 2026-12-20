@@ -16,6 +16,13 @@ mod integer;
 mod memory;
 mod system;
 
+#[derive(Clone, Copy)]
+pub(super) struct EmitSite {
+    pub(super) pc: u64,
+    /// Instructions retired before this instruction in the block.
+    pub(super) count: u64,
+}
+
 pub(super) struct EmitCtx {
     pub(super) state_ptr: Value,
     pub(super) mem_ctx: Value,
@@ -127,47 +134,49 @@ fn call_fp_const(
     call_fp_helper(builder, ctx, tag, av, bv, cv, dv)
 }
 
-fn emit_fp_mem_load(
+pub(super) fn emit_fp_mem_load(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
     addr: Value,
     bytes: u64,
     reg: u8,
+    site: EmitSite,
 ) {
     let reg_val = iconst(builder, u64::from(reg));
     let zero = iconst(builder, 0);
     if bytes == 16 {
-        let lo = call_load(builder, ctx, addr, 8);
+        let lo = call_load(builder, ctx, addr, 8, site);
         let next = iconst(builder, 8);
         let hi_addr = builder.ins().iadd(addr, next);
-        let hi = call_load(builder, ctx, hi_addr, 8);
+        let hi = call_load(builder, ctx, hi_addr, 8, site);
         call_fp_helper(builder, ctx, FP_HELPER_SET_REG, reg_val, lo, hi, zero);
     } else {
-        let value = call_load(builder, ctx, addr, bytes);
+        let value = call_load(builder, ctx, addr, bytes, site);
         call_fp_helper(builder, ctx, FP_HELPER_SET_REG, reg_val, value, zero, zero);
     }
 }
 
-fn emit_fp_mem_store(
+pub(super) fn emit_fp_mem_store(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
     addr: Value,
     bytes: u64,
     reg: u8,
+    site: EmitSite,
 ) {
     let reg_val = iconst(builder, u64::from(reg));
     let zero = iconst(builder, 0);
     let one = iconst(builder, 1);
     if bytes == 16 {
         let lo = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, zero, zero, zero);
-        call_store(builder, ctx, addr, 8, lo);
+        call_store(builder, ctx, addr, 8, lo, site);
         let next = iconst(builder, 8);
         let hi_addr = builder.ins().iadd(addr, next);
         let hi = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, one, zero, zero);
-        call_store(builder, ctx, hi_addr, 8, hi);
+        call_store(builder, ctx, hi_addr, 8, hi, site);
     } else {
         let value = call_fp_helper(builder, ctx, FP_HELPER_GET_REG, reg_val, zero, zero, zero);
-        call_store(builder, ctx, addr, bytes, value);
+        call_store(builder, ctx, addr, bytes, value, site);
     }
 }
 
@@ -176,11 +185,12 @@ pub(super) fn emit_instruction(
     ctx: &EmitCtx,
     insn: Instruction,
     insn_pc: u64,
+    count: u64,
 ) -> bool {
     if let Some(terminated) = integer::emit_integer(builder, ctx, insn, insn_pc) {
         return terminated;
     }
-    if let Some(terminated) = memory::emit_memory(builder, ctx, insn, insn_pc) {
+    if let Some(terminated) = memory::emit_memory(builder, ctx, insn, insn_pc, count) {
         return terminated;
     }
     if let Some(terminated) = system::emit_system(builder, ctx, insn, insn_pc) {
@@ -192,17 +202,53 @@ pub(super) fn emit_instruction(
     false
 }
 
-fn call_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, addr: Value, size: u64) -> Value {
-    let size = iconst(builder, size);
-    let call = builder.ins().call(ctx.load_ref, &[ctx.mem_ctx, addr, size]);
-    builder.inst_results(call)[0]
+fn emit_fault_check(builder: &mut FunctionBuilder, ctx: &EmitCtx, site: EmitSite) {
+    let fault_ptr = builder.ins().iadd_imm_s(ctx.mem_ctx, 40);
+    let fault = builder.ins().load(I64, memflags(), fault_ptr, 0);
+    let zero = iconst(builder, 0);
+    let faulted = builder.ins().icmp(IntCC::NotEqual, fault, zero);
+    let fault_block = builder.create_block();
+    let cont_block = builder.create_block();
+    builder
+        .ins()
+        .brif(faulted, fault_block, &[], cont_block, &[]);
+    builder.switch_to_block(fault_block);
+    builder.seal_block(fault_block);
+    emit_exit_const(builder, ctx, site.pc, EXIT_FAULT);
+    let count = iconst(builder, site.count);
+    store_state(builder, ctx.state_ptr, STATE_INSNS, count);
+    builder.ins().jump(ctx.exit_block, &[]);
+    builder.switch_to_block(cont_block);
+    builder.seal_block(cont_block);
 }
 
-fn call_store(builder: &mut FunctionBuilder, ctx: &EmitCtx, addr: Value, size: u64, value: Value) {
+pub(super) fn call_load(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    addr: Value,
+    size: u64,
+    site: EmitSite,
+) -> Value {
+    let size = iconst(builder, size);
+    let call = builder.ins().call(ctx.load_ref, &[ctx.mem_ctx, addr, size]);
+    let raw = builder.inst_results(call)[0];
+    emit_fault_check(builder, ctx, site);
+    raw
+}
+
+pub(super) fn call_store(
+    builder: &mut FunctionBuilder,
+    ctx: &EmitCtx,
+    addr: Value,
+    size: u64,
+    value: Value,
+    site: EmitSite,
+) {
     let size = iconst(builder, size);
     let _ = builder
         .ins()
         .call(ctx.store_ref, &[ctx.mem_ctx, addr, size, value]);
+    emit_fault_check(builder, ctx, site);
 }
 
 fn address(
@@ -233,7 +279,7 @@ struct LoadEmit {
     sign_extend: bool,
 }
 
-fn emit_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, op: LoadEmit) {
+fn emit_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, op: LoadEmit, site: EmitSite) {
     let LoadEmit {
         rt,
         rn,
@@ -243,7 +289,7 @@ fn emit_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, op: LoadEmit) {
         sign_extend,
     } = op;
     let (addr, writeback) = address(builder, ctx, rn, offset, wb);
-    let mut value = call_load(builder, ctx, addr, size);
+    let mut value = call_load(builder, ctx, addr, size, site);
     if sign_extend {
         value = builder.ins().ishl_imm_s(value, 32);
         value = builder.ins().sshr_imm_s(value, 32);
@@ -263,6 +309,7 @@ fn emit_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, op: LoadEmit) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_store(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
@@ -271,10 +318,11 @@ fn emit_store(
     offset: i64,
     wb: WriteBack,
     size: u64,
+    site: EmitSite,
 ) {
     let (addr, writeback) = address(builder, ctx, rn, offset, wb);
     let value = load_gpr(builder, ctx.state_ptr, rt);
-    call_store(builder, ctx, addr, size, value);
+    call_store(builder, ctx, addr, size, value, site);
     if let Some(value) = writeback {
         store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
     }

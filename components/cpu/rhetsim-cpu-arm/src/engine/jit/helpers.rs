@@ -6,6 +6,7 @@ use crate::isa::fp::{
     dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
     fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
 };
+use crate::isa::mmu::AccessType;
 use crate::machine::ops::lse_lock;
 use crate::machine::state::ArmCpu;
 use rhetsim_tcg::runtime::HelperContext;
@@ -125,9 +126,10 @@ pub(super) extern "C" fn arm_helper_fp(
     // SAFETY: helper calls pass the live HelperContext pointer, whose cpu_ptr
     // points at the ArmCpu currently executing the translated block.
     let ctx = unsafe { &mut *(ctx_ptr as *mut HelperContext) };
+    let cpu_ptr = ctx.cpu_ptr;
     // SAFETY: same lifetime contract as helper_load/helper_store; FP/SIMD
     // state lives in the ArmCpu and is not aliased by ArmJitState.
-    let cpu = unsafe { &mut *(ctx.cpu_ptr as *mut ArmCpu) };
+    let cpu = unsafe { &mut *(cpu_ptr as *mut ArmCpu) };
     match tag {
         FP_HELPER_FP3 => {
             let op = fp_op_from_code(a & 0xFF);
@@ -312,27 +314,65 @@ pub(super) extern "C" fn arm_helper_fp(
             cpu.arch.fp_simd.v[reg][word]
         }
         FP_HELPER_ATOMIC => {
+            ctx.fault = 0;
             let size = (a & 0xFF) as u8;
             let op = atomic_op_from_code((a >> 8) & 0xFF);
             let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-            let old = cpu.mem_read(b, usize::from(size)) & size_mask(size);
+            let old = match cpu.mem_read_checked(b, usize::from(size), AccessType::Load, b) {
+                Ok(value) => value & size_mask(size),
+                Err(fault) => {
+                    cpu.jit_fault = Some(fault);
+                    ctx.fault = 1;
+                    return 0;
+                }
+            };
             let new = apply_atomic(op, old, c, size);
-            cpu.mem_write(b, usize::from(size), new);
+            if let Err(fault) =
+                cpu.mem_write_checked(b, usize::from(size), new, AccessType::Store, b)
+            {
+                cpu.jit_fault = Some(fault);
+                ctx.fault = 1;
+                return old;
+            }
             old
         }
         FP_HELPER_CAS => {
+            ctx.fault = 0;
             let size = (a & 0xFF) as u8;
             let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
-            let old = cpu.mem_read(b, usize::from(size)) & size_mask(size);
+            let old = match cpu.mem_read_checked(b, usize::from(size), AccessType::Load, b) {
+                Ok(value) => value & size_mask(size),
+                Err(fault) => {
+                    cpu.jit_fault = Some(fault);
+                    ctx.fault = 1;
+                    return 0;
+                }
+            };
             if old == (c & size_mask(size)) {
-                cpu.mem_write(b, usize::from(size), d & size_mask(size));
+                if let Err(fault) = cpu.mem_write_checked(
+                    b,
+                    usize::from(size),
+                    d & size_mask(size),
+                    AccessType::Store,
+                    b,
+                ) {
+                    cpu.jit_fault = Some(fault);
+                    ctx.fault = 1;
+                }
             }
             old
         }
         FP_HELPER_DC_ZVA => {
+            ctx.fault = 0;
             let base = a & !63;
             for offset in (0..64u64).step_by(8) {
-                cpu.mem_write(base + offset, 8, 0);
+                if let Err(fault) =
+                    cpu.mem_write_checked(base + offset, 8, 0, AccessType::Store, base + offset)
+                {
+                    cpu.jit_fault = Some(fault);
+                    ctx.fault = 1;
+                    return 0;
+                }
             }
             0
         }

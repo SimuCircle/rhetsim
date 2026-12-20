@@ -168,14 +168,21 @@ impl ArchState {
                 return None;
             }
         };
+        let raw = match mem.phys_read_checked(self, pa, size as usize) {
+            Ok(value) => value,
+            Err(_) => {
+                let _ = self.take_trap(5, va);
+                return None;
+            }
+        };
         Some(match (size, signed) {
-            (1, true) => mem.phys_read(self, pa, 1) as i8 as i64 as u64,
-            (1, false) => mem.phys_read(self, pa, 1) & 0xFF,
-            (2, true) => mem.phys_read(self, pa, 2) as i16 as i64 as u64,
-            (2, false) => mem.phys_read(self, pa, 2) & 0xFFFF,
-            (4, true) => mem.phys_read(self, pa, 4) as i32 as i64 as u64,
-            (4, false) => mem.phys_read(self, pa, 4) & 0xFFFF_FFFF,
-            _ => mem.phys_read(self, pa, 8),
+            (1, true) => raw as i8 as i64 as u64,
+            (1, false) => raw & 0xFF,
+            (2, true) => raw as i16 as i64 as u64,
+            (2, false) => raw & 0xFFFF,
+            (4, true) => raw as i32 as i64 as u64,
+            (4, false) => raw & 0xFFFF_FFFF,
+            _ => raw,
         })
     }
     pub(crate) fn thead_store_val(
@@ -192,7 +199,13 @@ impl ArchState {
                 return false;
             }
         };
-        mem.phys_write(self, pa, size as usize, val);
+        if mem
+            .phys_write_checked(self, pa, size as usize, val)
+            .is_err()
+        {
+            let _ = self.take_trap(7, va);
+            return false;
+        }
         true
     }
     /// XTheadMemIdx / XTheadMemPair memory operations.
@@ -375,10 +388,17 @@ impl ArchState {
                     return;
                 }
             };
+            let value = match mem.phys_read_checked(self, pa, size as usize) {
+                Ok(value) => value,
+                Err(_) => {
+                    let _ = self.take_trap(5, va);
+                    return;
+                }
+            };
             if size == 4 {
-                self.set_fp32_bits(rd, mem.phys_read(self, pa, 4) as u32);
+                self.set_fp32_bits(rd, value as u32);
             } else {
-                self.fregs[rd as usize] = mem.phys_read(self, pa, 8);
+                self.fregs[rd as usize] = value;
             }
             self.mark_fp_dirty();
         } else {
@@ -394,7 +414,13 @@ impl ArchState {
             } else {
                 self.fregs[rd as usize]
             };
-            mem.phys_write(self, pa, size as usize, val);
+            if mem
+                .phys_write_checked(self, pa, size as usize, val)
+                .is_err()
+            {
+                let _ = self.take_trap(7, va);
+                return;
+            }
         }
         self.pc += self.insn_size;
     }

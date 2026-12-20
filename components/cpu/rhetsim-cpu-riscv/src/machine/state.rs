@@ -46,7 +46,9 @@ pub struct RiscvCpu {
     pub(crate) bus: Arc<MemBus>,
     pub(crate) mttcg: Option<MttcgContext>,
     pub jit: Option<JitEngine>,
-    pub(crate) dram_host_ptr: Option<(*mut u8, u64, u64)>,
+    /// Single-thread JIT fast-TLB backing store (host address, guest base, size).
+    /// Disabled whenever MTTCG multi-thread execution is enabled.
+    pub(crate) dram_host_ptr: Option<(usize, u64, u64)>,
     /// Page fault raised by a JIT data-access helper, delivered on block exit.
     pub(crate) jit_fault: Option<(u64, u64)>,
     // Diagnostic counters, printed when RHETSIM_JIT_STATS is set.
@@ -76,13 +78,6 @@ impl DerefMut for RiscvCpu {
         &mut self.arch
     }
 }
-
-// SAFETY: RiscvCpu's JIT/kernel handles synchronize internally; the CPU is
-// driven by exactly one hart thread at a time (Scheduler contract).
-unsafe impl Send for RiscvCpu {}
-// SAFETY: shared CPU state is either immutable after realize or internally
-// synchronized (bus locks); see the Send justification.
-unsafe impl Sync for RiscvCpu {}
 
 impl RiscvCpu {
     pub fn with_bus(id: &str, bus: Arc<MemBus>, mem_base: u64) -> Self {
@@ -257,6 +252,12 @@ impl RiscvCpu {
             if let Some(jit) = self.jit.as_mut() {
                 jit.set_mttcg(true);
             }
+            // MTTCG runs harts on independent host threads. The single-thread
+            // raw fast-TLB path would be a data race on shared guest RAM, so
+            // drop the direct-memory handle and invalidate cached entries; all
+            // accesses then go through the synchronized MemBus.
+            self.dram_host_ptr = None;
+            self.arch.flush_fast_tlb();
         }
     }
 

@@ -191,6 +191,11 @@ pub const PRV_U: u8 = 0;
 pub const PRV_S: u8 = 1;
 pub const PRV_M: u8 = 3;
 
+/// Single-letter extension bits in `misa` (bits 25:0).
+pub const MISA_EXT_MASK: u64 = (1 << 26) - 1;
+/// RV64 MXL=2 in bits 63:62.
+pub const MISA_MXL_RV64: u64 = 2 << 62;
+
 // ── CsrFile ───────────────────────────────────────────────────
 
 pub struct CsrFile {
@@ -217,8 +222,11 @@ pub struct CsrFile {
     /// Sscofpmf event selectors and counters (only 3..31 are meaningful).
     pub mhpmevent: [u64; 32],
     pub mhpmcounter: [u64; 32],
-    /// `misa` derived from the CPU profile's implemented extensions.
+    /// `misa` derived from the CPU profile's implemented extensions, with
+    /// WARL writes restricted to extension bits this profile implements.
     pub misa: u64,
+    /// Extension bits this profile supports (bits 25:0 of the initial misa).
+    misa_supported: u64,
     /// True when the CPU profile implements the vector extension; controls
     /// `mstatus.VS` WARL and the vector instruction/CSR gate.
     pub has_vector: bool,
@@ -275,6 +283,7 @@ impl CsrFile {
             mhpmevent: [0; 32],
             mhpmcounter: [0; 32],
             misa: profile.misa(),
+            misa_supported: profile.misa() & MISA_EXT_MASK,
             has_vector: profile.implemented.contains(IsaExtensions::V),
             mvendorid: profile.mvendorid,
             marchid: profile.marchid,
@@ -363,7 +372,8 @@ impl CsrFile {
             CYCLE => Some(self.mcycle),
             TIME => Some(insn_count),
             INSTRET => Some(self.minstret),
-            _ => Some(0),
+            // Any CSR outside the implemented set traps (illegal instruction).
+            _ => None,
         }
     }
 
@@ -377,14 +387,19 @@ impl CsrFile {
             FRM => self.fcsr = (self.fcsr & !(0x7 << 5)) | ((val as u32 & 0x7) << 5),
             FCSR => self.fcsr = val as u32 & 0xFF,
             MSTATUS => {
-                let val = if self.has_vector {
-                    val
-                } else {
-                    val & !MSTATUS_VS_MASK
-                };
+                let mut val = val;
+                if !self.has_vector {
+                    val &= !MSTATUS_VS_MASK;
+                }
+                if !self.has_fp() {
+                    val &= !MSTATUS_FS_MASK;
+                }
                 self.mstatus = (self.mstatus & !MSTATUS_WRITABLE) | (val & MSTATUS_WRITABLE);
                 if !self.has_vector {
                     self.mstatus &= !MSTATUS_VS_MASK;
+                }
+                if !self.has_fp() {
+                    self.mstatus &= !MSTATUS_FS_MASK;
                 }
             }
             MEDELEG => self.medeleg = val,
@@ -424,14 +439,19 @@ impl CsrFile {
             MSECCFGH => {}
             PMPCFG1 | PMPCFG3 => {}
             SSTATUS => {
-                let val = if self.has_vector {
-                    val
-                } else {
-                    val & !MSTATUS_VS_MASK
-                };
+                let mut val = val;
+                if !self.has_vector {
+                    val &= !MSTATUS_VS_MASK;
+                }
+                if !self.has_fp() {
+                    val &= !MSTATUS_FS_MASK;
+                }
                 self.mstatus = (self.mstatus & !SSTATUS_WRITABLE) | (val & SSTATUS_WRITABLE);
                 if !self.has_vector {
                     self.mstatus &= !MSTATUS_VS_MASK;
+                }
+                if !self.has_fp() {
+                    self.mstatus &= !MSTATUS_FS_MASK;
                 }
             }
             SIE => self.mie = (self.mie & !SIE_MASK) | (val & SIE_MASK),
@@ -452,7 +472,19 @@ impl CsrFile {
                 self.stimecmp = val;
                 self.sstc_active = true;
             }
-            MISA | MVENDORID | MARCHID | MIMPID | MHARTID | SCOUNTOVF => {}
+            MISA => {
+                // WARL: MXL stays RV64; only implemented extension bits may
+                // be enabled/disabled, unknown bits are ignored.
+                self.misa = MISA_MXL_RV64 | (val & self.misa_supported);
+                self.has_vector = self.misa & (1 << 21) != 0;
+                if !self.has_vector {
+                    self.mstatus &= !MSTATUS_VS_MASK;
+                }
+                if !self.has_fp() {
+                    self.mstatus &= !MSTATUS_FS_MASK;
+                }
+            }
+            MVENDORID | MARCHID | MIMPID | MHARTID | SCOUNTOVF => {}
             _ => {}
         }
     }
@@ -462,7 +494,60 @@ impl CsrFile {
         self.has_vector
     }
 
+    /// Current `misa` extension bit.
+    pub fn has_extension_bit(&self, bit: u32) -> bool {
+        bit < 26 && self.misa & (1u64 << bit) != 0
+    }
+
+    /// Current M extension enable.
+    pub fn has_m(&self) -> bool {
+        self.has_extension_bit(12)
+    }
+
+    /// Current A extension enable.
+    pub fn has_a(&self) -> bool {
+        self.has_extension_bit(0)
+    }
+
+    /// Current C extension enable.
+    pub fn has_compressed(&self) -> bool {
+        self.has_extension_bit(2)
+    }
+
+    /// Current F extension enable.
+    pub fn has_fp(&self) -> bool {
+        self.has_extension_bit(5)
+    }
+
+    /// Current D extension enable.
+    pub fn has_double(&self) -> bool {
+        self.has_extension_bit(3)
+    }
+
+    /// Whether `csr` (CYCLE/TIME/INSTRET) is accessible at `priv_mode`,
+    /// respecting `mcounteren` and `scounteren`.
+    pub fn counter_access_allowed(&self, csr: u16, priv_mode: u8) -> bool {
+        let bit = match csr {
+            CYCLE => 1u64 << 0,
+            TIME => 1u64 << 1,
+            INSTRET => 1u64 << 2,
+            _ => return true,
+        };
+        if priv_mode >= PRV_M {
+            return true;
+        }
+        if self.mcounteren & bit == 0 {
+            return false;
+        }
+        if priv_mode == PRV_U && self.scounteren & bit == 0 {
+            return false;
+        }
+        true
+    }
+
     pub fn reset(&mut self) {
+        self.misa = MISA_MXL_RV64 | self.misa_supported;
+        self.has_vector = self.misa_supported & (1 << 21) != 0;
         self.fcsr = 0;
         self.vstart = 0;
         self.vl = 0;
