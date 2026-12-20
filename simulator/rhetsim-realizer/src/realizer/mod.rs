@@ -18,7 +18,7 @@ use rhetsim_core::bus::{
     data_bus::DataBus,
     interconnect_bus::InterconnectBus,
     irq_bus::{IrqBus, IrqRouter},
-    mem_bus::MemBus,
+    mem_bus::{MemBus, OverlapPolicy},
     power_bus::PowerBus,
     reset_bus::ResetBus,
     sync_bus::SyncBus,

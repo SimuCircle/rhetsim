@@ -1,7 +1,8 @@
 use rhetsim_core::bus::mem_bus::*;
 use rhetsim_core::checker::{CheckerMode, MemChecker};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::access_mask;
+use rhetsim_core::mem::AtomicOp;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::mem::MemTarget;
@@ -258,4 +259,262 @@ fn dynamic_mappings_route_and_unmap() {
     assert!(bus
         .read(0x2010, MemAccessSize::U32, 0, SecurityWorld::Normal)
         .is_err());
+}
+
+#[test]
+fn unaligned_accesses_still_enforce_bounds_and_permissions() {
+    let mut bus = MemBus::new("unaligned");
+    bus.map(
+        Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map rw");
+    bus.map(
+        Arc::new(TestRam::new(0x2000, 0x100)) as Arc<dyn MemTarget>,
+        0x2000,
+        MemAttrs::ro(),
+        None,
+    )
+    .expect("map ro");
+
+    // Misaligned accesses inside a valid rw mapping still work.
+    bus.write(
+        0x1001,
+        MemAccessSize::U32,
+        0x1122_3344,
+        0,
+        SecurityWorld::Normal,
+    )
+    .expect("misaligned in-bounds write");
+    assert_eq!(
+        bus.read(0x1001, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("misaligned in-bounds read"),
+        0x1122_3344
+    );
+
+    // Misaligned accesses must not skip bounds checks.
+    let error = bus
+        .read(0x10ff, MemAccessSize::U32, 0, SecurityWorld::Normal)
+        .expect_err("misaligned out-of-bounds read");
+    assert!(
+        matches!(error, OmniError::AddressNotMapped(0x10ff)),
+        "{error}"
+    );
+    let error = bus
+        .write(0x10ff, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
+        .expect_err("misaligned out-of-bounds write");
+    assert!(
+        matches!(error, OmniError::AddressNotMapped(0x10ff)),
+        "{error}"
+    );
+
+    // Misaligned accesses must not skip write permission checks.
+    let error = bus
+        .write(0x2001, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
+        .expect_err("misaligned read-only write");
+    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+}
+
+#[test]
+fn atomic_ops_require_both_read_and_write_permissions() {
+    let mut bus = MemBus::new("atomic-perms");
+    bus.map(
+        Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs {
+            readable: false,
+            writable: true,
+            ..MemAttrs::rw()
+        },
+        None,
+    )
+    .expect("map write-only");
+    bus.map(
+        Arc::new(TestRam::new(0x2000, 0x100)) as Arc<dyn MemTarget>,
+        0x2000,
+        MemAttrs::ro(),
+        None,
+    )
+    .expect("map read-only");
+    bus.map(
+        Arc::new(TestRam::new(0x3000, 0x100)) as Arc<dyn MemTarget>,
+        0x3000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map rw");
+
+    // Write-only mappings cannot be read atomically or via RMW/CAS.
+    for error in [
+        bus.atomic_load(0x1000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect_err("atomic load from write-only"),
+        bus.atomic_rmw(
+            0x1000,
+            MemAccessSize::U32,
+            AtomicOp::Add,
+            1,
+            0,
+            SecurityWorld::Normal,
+        )
+        .expect_err("atomic rmw on write-only"),
+        bus.atomic_cas(0x1000, MemAccessSize::U32, 0, 1, 0, SecurityWorld::Normal)
+            .expect_err("atomic cas on write-only"),
+    ] {
+        assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    }
+
+    // Read-only mappings support atomic load but not RMW/CAS.
+    assert_eq!(
+        bus.atomic_load(0x2000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("atomic load ro"),
+        0
+    );
+    for error in [
+        bus.atomic_rmw(
+            0x2000,
+            MemAccessSize::U32,
+            AtomicOp::Add,
+            1,
+            0,
+            SecurityWorld::Normal,
+        )
+        .expect_err("atomic rmw on ro"),
+        bus.atomic_cas(0x2000, MemAccessSize::U32, 0, 1, 0, SecurityWorld::Normal)
+            .expect_err("atomic cas on ro"),
+    ] {
+        assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    }
+
+    assert_eq!(
+        bus.atomic_rmw(
+            0x3000,
+            MemAccessSize::U32,
+            AtomicOp::Add,
+            5,
+            0,
+            SecurityWorld::Normal
+        )
+        .expect("atomic rmw rw"),
+        0
+    );
+    assert_eq!(
+        bus.read(0x3000, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("read rw"),
+        5
+    );
+}
+
+#[test]
+fn map_enforces_strict_overlap_and_shadow_allows_alias() {
+    let mut bus = MemBus::new("strict");
+    bus.map(
+        Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map first");
+    let error = bus
+        .map(
+            Arc::new(TestRam::new(0x10f0, 0x100)) as Arc<dyn MemTarget>,
+            0x10f0,
+            MemAttrs::rw(),
+            None,
+        )
+        .expect_err("overlapping strict mapping");
+    assert!(
+        matches!(error, OmniError::AddressOverlap(0x10f0, 0x11f0)),
+        "{error}"
+    );
+    bus.map(
+        Arc::new(TestRam::new(0x1100, 0x100)) as Arc<dyn MemTarget>,
+        0x1100,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("adjacent mapping");
+
+    // Shadow policy lets a later mapping take priority.
+    let mut shadow = MemBus::with_overlap_policy("shadow", OverlapPolicy::Shadow);
+    shadow
+        .map(
+            Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+            0x1000,
+            MemAttrs::rw(),
+            None,
+        )
+        .expect("shadow map first");
+    shadow
+        .map(
+            Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+            0x1040,
+            MemAttrs::rw(),
+            None,
+        )
+        .expect("shadow map overlap");
+    shadow
+        .write(0x1040, MemAccessSize::U32, 7, 0, SecurityWorld::Normal)
+        .expect("write shadowed");
+    assert_eq!(
+        shadow
+            .read(0x1040, MemAccessSize::U32, 0, SecurityWorld::Normal)
+            .expect("read shadowed"),
+        7
+    );
+}
+
+#[test]
+fn dynamic_map_overlap_check_is_atomic() {
+    let bus = Arc::new(MemBus::new("dynamic-race"));
+    let ram = Arc::new(TestRam::new(0, 0x1000)) as Arc<dyn MemTarget>;
+    let successes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let bus = Arc::clone(&bus);
+                let ram = Arc::clone(&ram);
+                scope.spawn(move || bus.map_dynamic(ram, 0x4000, MemAttrs::rw(), None).is_ok())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("join") as u32)
+            .sum::<u32>()
+    });
+    assert_eq!(successes, 1, "only one concurrent dynamic map may win");
+}
+
+#[test]
+fn u128_accesses_are_rejected_by_mem_bus() {
+    let mut bus = MemBus::new("u128");
+    bus.map(
+        Arc::new(TestRam::new(0x1000, 0x100)) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map");
+    let results: [OmniResult<()>; 5] = [
+        bus.read(0x1000, MemAccessSize::U128, 0, SecurityWorld::Normal)
+            .map(|_| ()),
+        bus.write(0x1000, MemAccessSize::U128, 0, 0, SecurityWorld::Normal),
+        bus.atomic_load(0x1000, MemAccessSize::U128, 0, SecurityWorld::Normal)
+            .map(|_| ()),
+        bus.atomic_rmw(
+            0x1000,
+            MemAccessSize::U128,
+            AtomicOp::Add,
+            1,
+            0,
+            SecurityWorld::Normal,
+        )
+        .map(|_| ()),
+        bus.atomic_cas(0x1000, MemAccessSize::U128, 0, 1, 0, SecurityWorld::Normal)
+            .map(|_| ()),
+    ];
+    for result in results {
+        let error = result.expect_err("u128 must be rejected");
+        assert!(matches!(error, OmniError::InvalidAccessSize(16)), "{error}");
+    }
 }

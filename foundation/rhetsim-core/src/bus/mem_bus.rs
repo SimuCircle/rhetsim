@@ -2,7 +2,9 @@
 
 use crate::checker::{Checker, Violation};
 use crate::error::{OmniError, OmniResult};
-use crate::mem::{AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget};
+use crate::mem::{
+    validate_access_size, AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget,
+};
 use crate::memory_model::{FenceKind, MemoryModel};
 use crate::security::{MemSecurity, SecurityWorld};
 use crate::sync::RwLockExt;
@@ -10,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// 地址映射重叠策略
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OverlapPolicy {
     /// 严格模式：重叠映射报错
     #[default]
@@ -50,8 +52,7 @@ pub struct MemBus {
     mappings: Vec<MemMapping>,
     /// Runtime-added mappings (hotplug slots and similar).
     dynamic_mappings: RwLock<Vec<MemMapping>>,
-    /// 预留的重叠策略；当前实现固定使用 Strict。
-    #[allow(dead_code)]
+    /// 地址重叠策略：Strict 拒绝重叠，Shadow 允许后注册映射遮蔽前者。
     overlap_policy: OverlapPolicy,
     checker: RwLock<Option<Arc<dyn Checker>>>,
     checker_enabled: AtomicBool,
@@ -59,17 +60,32 @@ pub struct MemBus {
 }
 
 impl MemBus {
-    /// 创建空的地址总线
+    /// 创建空的地址总线（默认 Strict overlap）
     pub fn new(id: impl Into<String>) -> Self {
+        Self::with_overlap_policy(id, OverlapPolicy::Strict)
+    }
+
+    /// 创建带指定地址重叠策略的空总线
+    pub fn with_overlap_policy(id: impl Into<String>, overlap_policy: OverlapPolicy) -> Self {
         Self {
             id: id.into(),
             mappings: Vec::new(),
             dynamic_mappings: RwLock::new(Vec::new()),
-            overlap_policy: OverlapPolicy::Strict,
+            overlap_policy,
             checker: RwLock::new(None),
             checker_enabled: AtomicBool::new(false),
             memory_model: RwLock::new(MemoryModel::default()),
         }
+    }
+
+    /// 当前地址重叠策略
+    pub fn overlap_policy(&self) -> OverlapPolicy {
+        self.overlap_policy
+    }
+
+    /// 修改地址重叠策略；仅影响之后注册的映射
+    pub fn set_overlap_policy(&mut self, overlap_policy: OverlapPolicy) {
+        self.overlap_policy = overlap_policy;
     }
 
     /// Set the memory-consistency model used by this bus.
@@ -108,6 +124,27 @@ impl MemBus {
         kind: MemAccessKind,
         initiator_id: u32,
     ) -> OmniResult<()> {
+        self.check_access_inner(addr, size, kind, false, initiator_id)
+    }
+
+    fn check_atomic_access(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        initiator_id: u32,
+    ) -> OmniResult<()> {
+        self.check_access_inner(addr, size, MemAccessKind::Write, true, initiator_id)
+    }
+
+    fn check_access_inner(
+        &self,
+        addr: u64,
+        size: MemAccessSize,
+        kind: MemAccessKind,
+        require_read: bool,
+        initiator_id: u32,
+    ) -> OmniResult<()> {
+        validate_access_size(size)?;
         // The checker records violations; its Fail mode can still abort the
         // access. Enforcement below is independent of the checker mode, so
         // Off/Warn no longer let a violating access proceed.
@@ -148,11 +185,14 @@ impl MemBus {
             }
             // Alignment is the CPU layer's contract (it splits or faults);
             // this is not an authorization rule, so it stays report-only.
-            return Ok(());
+            // Bounds and permissions are still enforced below.
         }
 
-        let end = addr.saturating_sub(mapping.base).saturating_add(width);
-        if end > mapping.size {
+        let offset = addr
+            .checked_sub(mapping.base)
+            .ok_or(OmniError::AddressNotMapped(addr))?;
+        let end = offset.checked_add(width);
+        if end.is_none_or(|end| end > mapping.size) {
             if let Some(checker) = &checker {
                 checker.report(Violation {
                     rule: "out_of_bounds",
@@ -161,7 +201,9 @@ impl MemBus {
                     kind,
                     initiator: initiator_id,
                     detail: format!(
-                        "access ends at +{end:#x}, mapping size is {:#x}",
+                        "access ends at +{}, mapping size is {:#x}",
+                        end.map(|value| format!("{value:#x}"))
+                            .unwrap_or_else(|| "overflow".to_string()),
                         mapping.size
                     ),
                 })?;
@@ -169,6 +211,21 @@ impl MemBus {
             return Err(OmniError::AddressNotMapped(addr));
         }
 
+        if require_read && !mapping.attrs.readable {
+            if let Some(checker) = &checker {
+                checker.report(Violation {
+                    rule: "unreadable",
+                    addr,
+                    size,
+                    kind,
+                    initiator: initiator_id,
+                    detail: "atomic access to an unreadable mapping".to_string(),
+                })?;
+            }
+            return Err(OmniError::PermissionDenied(format!(
+                "atomic access to unreadable mapping at {addr:#x}"
+            )));
+        }
         if kind == MemAccessKind::Write && !mapping.attrs.writable {
             if let Some(checker) = &checker {
                 checker.report(Violation {
@@ -211,6 +268,27 @@ impl MemBus {
         visible_to: Option<Vec<u32>>,
     ) -> OmniResult<()> {
         let size = target.size();
+        if size == 0 {
+            return Err(OmniError::InvalidConfig(format!(
+                "mapping at {base:#x} has zero size"
+            )));
+        }
+        let end = base
+            .checked_add(size)
+            .ok_or_else(|| OmniError::InvalidConfig(format!("mapping at {base:#x} overflows")))?;
+        if self.overlap_policy == OverlapPolicy::Strict {
+            let overlaps = |m: &MemMapping| {
+                let m_end = m.base.saturating_add(m.size);
+                base < m_end && m.base < end
+            };
+            if self.mappings.iter().any(overlaps) {
+                return Err(OmniError::AddressOverlap(base, end));
+            }
+            let dynamic = self.dynamic_mappings.read_or_recover();
+            if dynamic.iter().any(overlaps) {
+                return Err(OmniError::AddressOverlap(base, end));
+            }
+        }
         self.mappings.push(MemMapping {
             target,
             base,
@@ -248,15 +326,19 @@ impl MemBus {
         let end = base.checked_add(size).ok_or_else(|| {
             OmniError::InvalidConfig(format!("dynamic mapping at {base:#x} overflows"))
         })?;
-        let overlaps = |m: &MemMapping| base < m.base + m.size && m.base < end;
-        let dynamic = self.dynamic_mappings.read_or_recover();
+        let overlaps = |m: &MemMapping| {
+            let m_end = m.base.saturating_add(m.size);
+            base < m_end && m.base < end
+        };
+        // Check and insert under one write lock so concurrent hotplug maps
+        // cannot both pass the overlap check.
+        let mut dynamic = self.dynamic_mappings.write_or_recover();
         if self.mappings.iter().any(overlaps) || dynamic.iter().any(overlaps) {
             return Err(OmniError::InvalidConfig(format!(
                 "dynamic mapping at {base:#x}..{end:#x} overlaps an existing mapping"
             )));
         }
-        drop(dynamic);
-        self.dynamic_mappings.write_or_recover().push(MemMapping {
+        dynamic.push(MemMapping {
             target,
             base,
             size,
@@ -403,7 +485,7 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> OmniResult<u64> {
-        self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
+        self.check_atomic_access(addr, size, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.atomic_rmw(addr - m.base, size, op, src)
@@ -419,7 +501,7 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> OmniResult<u64> {
-        self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
+        self.check_atomic_access(addr, size, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
         m.target.atomic_cas(addr - m.base, size, expected, new)

@@ -237,7 +237,8 @@ fn gpgpu_vram_rejects_overflowing_ranges() {
             MemAccessSize::U128,
         ] {
             let nbytes = size as u64;
-            let expected_ok = offset.checked_add(nbytes).is_some_and(|end| end <= 0x1000);
+            let expected_ok = size != MemAccessSize::U128
+                && offset.checked_add(nbytes).is_some_and(|end| end <= 0x1000);
             assert_eq!(
                 vram.read(offset, size).is_ok(),
                 expected_ok,

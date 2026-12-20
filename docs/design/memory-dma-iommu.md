@@ -100,7 +100,14 @@ v1 functional fabric：
 
 ## 7. 地址空间规则
 
-- `MemBus` 默认 **strict overlap**；`overlap = true` 才允许别名；
+- `MemBus` 默认 **strict overlap**；`overlap = true` 才允许别名（Shadow
+  模式，后注册映射优先）；`map()` 在 Strict 下拒绝重叠并返回
+  `AddressOverlap`；
+- 动态映射的重叠检查与插入在同一写锁内完成，静态/动态重叠均拒绝；
+- 未对齐访问保持 report-only，但不跳过越界与读写权限检查；原子
+  RMW/CAS 同时要求读和写权限；
+- `U128` 访问显式拒绝（`InvalidAccessSize(16)`），内存后端不再静默截断
+  为 64 位；
 - `visible_to` 按 initiator 过滤；
 - `rfind` 最后匹配优先；
 - validator 检查重叠/可见性；
