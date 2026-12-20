@@ -7,6 +7,7 @@ use rhetsim_pci::*;
 #[derive(Default)]
 struct SinkLog {
     raises: std::sync::Mutex<Vec<u32>>,
+    pulses: std::sync::Mutex<Vec<u32>>,
 }
 
 impl IrqSink for SinkLog {
@@ -15,6 +16,10 @@ impl IrqSink for SinkLog {
         Ok(())
     }
     fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        self.pulses.lock().unwrap().push(irq_num);
         Ok(())
     }
     fn irq_count(&self) -> u32 {
@@ -36,7 +41,8 @@ fn irq_sink_msi_sender_delivers_msix_vectors() {
             vector: 3,
         })
         .expect("send");
-    assert_eq!(&*sink.raises.lock().unwrap(), &[3]);
+    assert_eq!(&*sink.pulses.lock().unwrap(), &[3]);
+    assert!(sink.raises.lock().unwrap().is_empty());
     // A pinned line wins over the vector number.
     let pinned = IrqSinkMsiSender {
         sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
@@ -49,7 +55,17 @@ fn irq_sink_msi_sender_delivers_msix_vectors() {
             vector: 3,
         })
         .expect("send");
-    assert_eq!(&*sink.raises.lock().unwrap(), &[3, 42]);
+    assert_eq!(&*sink.pulses.lock().unwrap(), &[3, 42]);
+    assert!(sink.raises.lock().unwrap().is_empty());
+
+    // Legacy INTx lines remain level-driven raise/lower operations.
+    let intx = IrqSinkMsiSender {
+        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
+        fixed_irq: None,
+    };
+    intx.set_irq_line(9, true).expect("raise");
+    intx.set_irq_line(9, false).expect("lower");
+    assert_eq!(&*sink.raises.lock().unwrap(), &[9]);
 }
 
 #[test]

@@ -339,7 +339,9 @@ impl IrqDomainState {
         };
         let _ = desc;
         if let Some(line) = &route.line {
-            line.raise()?;
+            // An MSI write is a single edge-style pulse; controllers latch it
+            // as pending and clear it on claim/complete.
+            line.pulse()?;
         }
         Ok(route.intid)
     }

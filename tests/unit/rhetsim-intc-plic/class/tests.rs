@@ -18,4 +18,8 @@ fn plic_class_metadata_and_typed_config() {
     )
     .is_ok());
     assert!((class.validate_config)(&serde_json::json!({"num_sources": 0})).is_err());
+    assert!((class.validate_config)(&serde_json::json!({"num_sources": 1024})).is_err());
+    assert!((class.validate_config)(&serde_json::json!({"num_contexts": 0})).is_err());
+    assert!((class.validate_config)(&serde_json::json!({"num_contexts": 15873})).is_err());
+    assert!((class.validate_config)(&serde_json::json!({"base": u64::MAX - 8})).is_err());
 }

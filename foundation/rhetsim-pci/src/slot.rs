@@ -91,10 +91,11 @@ pub struct IrqSinkMsiSender {
 
 impl MsiSender for IrqSinkMsiSender {
     fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
-        // The slot endpoint has no interrupt-controller remap table; raise
+        // The slot endpoint has no interrupt-controller remap table; pulse
         // the fixed line, or the MSI-X vector number when none is pinned.
+        // A fresh MSI is an edge-style pulse, not a permanently raised line.
         let irq = self.fixed_irq.unwrap_or(desc.vector);
-        self.sink.raise(irq)
+        self.sink.pulse(irq)
     }
 
     fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {

@@ -40,6 +40,7 @@ fn sides() -> [BoundarySide; 2] {
 
 struct Sink {
     raises: AtomicU32,
+    pulses: AtomicU32,
 }
 
 impl IrqSink for Sink {
@@ -48,6 +49,10 @@ impl IrqSink for Sink {
         Ok(())
     }
     fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn pulse(&self, _irq_num: u32) -> OmniResult<()> {
+        self.pulses.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
     fn irq_count(&self) -> u32 {
@@ -160,6 +165,7 @@ fn irq_domain_routes_and_resets_per_stream() {
     let state = IrqDomainState::new(8192, 32);
     let sink = Arc::new(Sink {
         raises: AtomicU32::new(0),
+        pulses: AtomicU32::new(0),
     });
     let line = IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 40);
     state
@@ -176,7 +182,8 @@ fn irq_domain_routes_and_resets_per_stream() {
         )
         .expect("program");
     assert_eq!(state.deliver(7, 3).expect("deliver"), 8195);
-    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.pulses.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 0);
     state.reset_stream(7);
     assert!(state.deliver(7, 3).is_err());
 }
