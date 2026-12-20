@@ -219,7 +219,21 @@ impl Npu {
         let mut error = None;
         for queued in 0..pending {
             let index = head % queue_size;
-            let desc_addr = queue_base + u64::from(index) * DESCRIPTOR_SIZE as u64;
+            let Some(desc_addr) = queue_base.checked_add(u64::from(index) * DESCRIPTOR_SIZE as u64)
+            else {
+                if error.is_none() {
+                    error = Some(completion::BAD_ADDRESS);
+                }
+                head = head.wrapping_add(1);
+                continue;
+            };
+            let Some(status_addr) = desc_addr.checked_add(0x3C) else {
+                if error.is_none() {
+                    error = Some(completion::BAD_ADDRESS);
+                }
+                head = head.wrapping_add(1);
+                continue;
+            };
             let mut bytes = [0u8; DESCRIPTOR_SIZE];
             match self.read_bytes(desc_addr, DESCRIPTOR_SIZE as u64) {
                 Ok(data) => bytes.copy_from_slice(&data),
@@ -240,7 +254,7 @@ impl Npu {
             } else if error.is_none() {
                 error = Some(status);
             }
-            if let Err(code) = self.write_u32(desc_addr + 0x3C, status) {
+            if let Err(code) = self.write_u32(status_addr, status) {
                 if error.is_none() {
                     error = Some(code);
                 }

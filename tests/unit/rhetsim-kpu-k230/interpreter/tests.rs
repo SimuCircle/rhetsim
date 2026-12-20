@@ -983,3 +983,216 @@ fn interrupt_stop_carries_register_value() {
         other => panic!("expected Interrupt, got {other:?}"),
     });
 }
+
+#[test]
+fn conv_and_pdp_extreme_shapes_fault_without_panicking() {
+    let bus = MemBus::new("vm-test");
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
+    let base = ConvState {
+        if_addr: 0x1000_0000,
+        if_shape: pack_shape(1, 1, 0xffff, 0xffff),
+        out_shape: pack_shape(1, 1, 1, 1),
+        out_channels: 1,
+        weights_addr: 0x2000_0000,
+        bias_addr: 0x3000_0000,
+        store_addr: 0x4000_0000,
+        kernel_h: 1,
+        kernel_w: 1,
+        stride_h: 1,
+        stride_w: 1,
+        weight_group: 1,
+        weight_groups: 1,
+        oc_per_group: 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        vm.conv_compute(base, 0),
+        Err(Fault::DimensionOverflow { .. })
+    ));
+
+    let overflow = ConvState {
+        if_shape: pack_shape(1, 1, 1, 1),
+        out_shape: pack_shape(1, 0xffff, 0xffff, 0xffff),
+        ..base
+    };
+    assert!(matches!(
+        vm.conv_compute(overflow, 0),
+        Err(Fault::DimensionOverflow { .. })
+    ));
+
+    let pdp = PdpState {
+        in_shape: pack_shape(1, 1, 0xffff, 0xffff),
+        out_shape: pack_shape(1, 1, 1, 1),
+        mode: 2,
+        kernel_h: 1,
+        kernel_w: 1,
+        ..Default::default()
+    };
+    assert!(vm.pdp_compute(pdp).is_err());
+}
+
+#[test]
+fn l2_load_w_rejects_oversized_length_and_group_overflow() {
+    let mut program = Program::new();
+    program
+        .push("LUI", &[("rd", 1), ("imm", 0x10000)])
+        .push("LUI", &[("rd", 2), ("imm", 0x1000)])
+        .push("LUI", &[("rd", 3), ("imm", 2)])
+        .push(
+            "L2_LOAD_W_CONF",
+            &[
+                ("rlen_compressed", 0),
+                ("rlen_decompressed", 1),
+                ("l2_datatype", 0),
+                ("ddr_datatype", 0),
+                ("enable_decompress", 0),
+            ],
+        )
+        .push(
+            "L2_LOAD_W",
+            &[("raddr_d", 2), ("raddr_s", 3), ("rvalid_c_num", 0)],
+        )
+        .push("END", &[("rs", 0)]);
+    with_vm(&program, 100, |_, _, result| match result {
+        Err(Fault::DimensionOverflow { mnemonic, .. }) => assert_eq!(mnemonic, "L2_LOAD_W"),
+        other => panic!("expected L2_LOAD_W DimensionOverflow, got {other:?}"),
+    });
+
+    let mut program = Program::new();
+    program
+        .push("LUI", &[("rd", 2), ("imm", 0x1000)])
+        .push("LUI", &[("rd", 3), ("imm", 2)])
+        .push("ADDI", &[("rd", 4), ("rs", 0), ("imm", 0xfff)])
+        .push("ADDI", &[("rd", 5), ("rs", 0), ("imm", 1)])
+        .push(
+            "L2_LOAD_W_CONF",
+            &[
+                ("rlen_compressed", 5),
+                ("rlen_decompressed", 5),
+                ("l2_datatype", 0),
+                ("ddr_datatype", 0),
+                ("enable_decompress", 0),
+            ],
+        )
+        .push(
+            "L2_LOAD_W",
+            &[("raddr_d", 2), ("raddr_s", 3), ("rvalid_c_num", 4)],
+        )
+        .push("END", &[("rs", 0)]);
+    with_vm(&program, 100, |_, _, result| match result {
+        Err(Fault::DimensionOverflow { mnemonic, .. }) => assert_eq!(mnemonic, "L2_LOAD_W"),
+        other => panic!("expected L2_LOAD_W DimensionOverflow, got {other:?}"),
+    });
+}
+
+#[test]
+fn mfu_rejects_oversized_destination_allocation() {
+    let mut program = Program::new();
+    program
+        .push("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)])
+        .push("LUI", &[("rd", 2), ("imm", 0x10000)])
+        .push(
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 1)],
+        )
+        .push("MFU_ACT1_CONF_DEST", &[("rlen", 2), ("rshape", 1)])
+        .push(
+            "MFU_ACT1_CONF",
+            &[("funct4", 0), ("is_by_channel", 1), ("is_16_segments", 0)],
+        )
+        .push(
+            "MFU_ACT1_COMPUTE",
+            &[
+                ("raddr_d1", 1),
+                ("raddr_s1", 0),
+                ("raddr_s2", 0),
+                ("raddr_arg", 0),
+            ],
+        )
+        .push("END", &[("rs", 0)]);
+    with_vm(&program, 100, |_, _, result| match result {
+        Err(Fault::DimensionOverflow { mnemonic, .. }) => {
+            assert_eq!(mnemonic, "MFU_ACT1_COMPUTE")
+        }
+        other => panic!("expected MFU_ACT1_COMPUTE DimensionOverflow, got {other:?}"),
+    });
+}
+
+#[test]
+fn randomized_compute_configs_do_not_panic() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+            values[(self.next() as usize) % values.len()]
+        }
+    }
+    let bus = MemBus::new("vm-test");
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
+    let mut rng = Rng(0x4b50_555f_4655_5a5a);
+    let dims = [0u32, 1, 2, 0xffff];
+    let kernels = [0u32, 1, 3, u32::MAX];
+    let small = [0u32, 1, 2, 3, 0xffff_ffff];
+    let shape = |rng: &mut Rng| {
+        pack_shape(
+            u64::from(rng.pick(&dims)),
+            u64::from(rng.pick(&dims)),
+            u64::from(rng.pick(&dims)),
+            u64::from(rng.pick(&dims)),
+        )
+    };
+    for _ in 0..96 {
+        let cfg = ConvState {
+            if_shape: shape(&mut rng),
+            out_shape: shape(&mut rng),
+            if_datatype: rng.pick(&[0, 2]),
+            if_quant: rng.pick(&[1, 2]),
+            if_c_stride: rng.pick(&small),
+            if_row_stride: rng.pick(&small),
+            kernel_h: rng.pick(&kernels),
+            kernel_w: rng.pick(&kernels),
+            stride_h: rng.pick(&kernels),
+            stride_w: rng.pick(&kernels),
+            pad_top: rng.pick(&kernels),
+            pad_left: rng.pick(&kernels),
+            out_channels: rng.pick(&small),
+            weight_group: rng.pick(&[0, 1, 2, 3, 0xffff_ffff]),
+            weight_groups: rng.pick(&[0, 1, 2, 3, 0xffff_ffff]),
+            oc_per_group: rng.pick(&[0, 1, 2, 3, 0xffff_ffff]),
+            weight_oc_stride: rng.pick(&small),
+            store_c_stride: rng.pick(&small),
+            store_row_stride: rng.pick(&small),
+            dest_target: rng.pick(&[0, 1, u32::MAX]),
+            act0_datatype: rng.pick(&[0, 2, 3, 9]),
+            act0_target: rng.pick(&[0, 1, 2]),
+            ..Default::default()
+        };
+        let _ = vm.conv_compute(cfg, rng.next() as u32 % 4);
+        let pdp = PdpState {
+            in_shape: shape(&mut rng),
+            out_shape: shape(&mut rng),
+            kernel_h: rng.pick(&kernels),
+            kernel_w: rng.pick(&kernels),
+            stride_h: rng.pick(&kernels),
+            stride_w: rng.pick(&kernels),
+            pad_top: rng.pick(&kernels),
+            pad_bottom: rng.pick(&kernels),
+            pad_left: rng.pick(&kernels),
+            pad_right: rng.pick(&kernels),
+            mode: rng.pick(&[0, 2, u32::MAX]),
+            weight_oc_stride: rng.pick(&small),
+            store_c_stride: rng.pick(&small),
+            store_row_stride: rng.pick(&small),
+            act0_datatype: rng.pick(&[0, 2, 3, 9]),
+            ..Default::default()
+        };
+        let _ = vm.pdp_compute(pdp);
+    }
+}

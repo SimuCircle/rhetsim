@@ -22,6 +22,15 @@ impl Strides {
         let batch = u64::from(self.n) * channel;
         (batch, channel, row)
     }
+
+    /// Checked cumulative strides for guest-controlled `SS_PACK_STRIDE`
+    /// configurations.
+    pub fn checked_element_strides(&self) -> Option<(u64, u64, u64)> {
+        let row = u64::from(self.h);
+        let channel = u64::from(self.c).checked_mul(row)?;
+        let batch = u64::from(self.n).checked_mul(channel)?;
+        Some((batch, channel, row))
+    }
 }
 
 /// `L2_LOAD_CONF` / `L2_STORE_CONF` state.

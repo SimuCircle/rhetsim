@@ -15,14 +15,21 @@ impl<'a> Interpreter<'a> {
         shift: i32,
         element: u32,
     ) -> Result<f32, Fault> {
+        let dim = || dimension_fault(self.pc, "MFU_ACT1_COMPUTE");
         match deq_type {
             0 => {
-                let at = base.wrapping_add(index * 2);
+                let at = index
+                    .checked_mul(2)
+                    .and_then(|offset| base.checked_add(offset))
+                    .ok_or_else(dim)?;
                 let xb = self.l2_read(at, 2)?;
                 Ok(f16_to_f32(u16::from_le_bytes([xb[0], xb[1]])))
             }
             _ => {
-                let at = base.wrapping_add(index * element);
+                let at = index
+                    .checked_mul(element)
+                    .and_then(|offset| base.checked_add(offset))
+                    .ok_or_else(dim)?;
                 let raw = self.l2_read(at, element as usize)?;
                 let value = match deq_type {
                     1 => i64::from(raw[0]),
@@ -68,16 +75,34 @@ impl<'a> Interpreter<'a> {
                 mnemonic: reason,
             });
         }
+        let pc = self.pc;
+        let dim = || dimension_fault(pc, "MFU_ACT1_COMPUTE");
         let shape = unpack_shape(cfg.dest_shape);
+        let shape_dims = [shape.n, shape.c, shape.h, shape.w];
+        if shape_dims
+            .iter()
+            .any(|value| u64::from(*value) > MAX_TENSOR_DIM)
+        {
+            return Err(dim());
+        }
         let len = if cfg.dest_len != 0 {
-            cfg.dest_len
+            u64::from(cfg.dest_len)
         } else {
-            shape.n * shape.c * shape.h * shape.w
+            u64::from(shape.n)
+                .checked_mul(u64::from(shape.c))
+                .and_then(|value| value.checked_mul(u64::from(shape.h)))
+                .and_then(|value| value.checked_mul(u64::from(shape.w)))
+                .ok_or_else(dim)?
         };
         if len == 0 {
             return Ok(());
         }
-        let plane = u64::from(shape.h) * u64::from(shape.w);
+        let plane = u64::from(shape.h)
+            .checked_mul(u64::from(shape.w))
+            .ok_or_else(dim)?;
+        if plane == 0 {
+            return Err(dim());
+        }
         let channels = if shape.c > 1 { u64::from(shape.c) } else { 1 };
         // The unit may expand its source to the destination by repeating
         // elements horizontally and rows vertically.
@@ -121,35 +146,45 @@ impl<'a> Interpreter<'a> {
         } else {
             2
         };
-        let mut out = vec![0u8; len as usize * out_element];
-        for i in 0..u64::from(len) {
+        let out_len = len.checked_mul(out_element as u64).ok_or_else(dim)?;
+        if out_len > L2_BANK_SIZE as u64 {
+            return Err(dim());
+        }
+        let out_len = usize::try_from(out_len).map_err(|_| dim())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(out_len).map_err(|_| dim())?;
+        out.resize(out_len, 0u8);
+        for i in 0..len {
+            let i_usize = usize::try_from(i).map_err(|_| dim())?;
             let channel = if shape.c > 1 {
                 (i / plane) % channels
             } else {
                 0
             };
-            let block_addr = arg.wrapping_add((channel as u32) * 14);
+            let channel_offset = channel
+                .checked_mul(14)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(dim)?;
+            let block_addr = arg.checked_add(channel_offset).ok_or_else(dim)?;
             let block = self.l2_read(block_addr, 14)?;
             let mut params = [0f32; 7];
             for (k, slot) in params.iter_mut().enumerate() {
-                *slot = f16_to_f32(u16::from_le_bytes([block[k * 2], block[k * 2 + 1]]));
+                let at = k.checked_mul(2).ok_or_else(dim)?;
+                let Some(chunk) = block.get(at..at + 2) else {
+                    return Err(dim());
+                };
+                *slot = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
             }
             // Dequantize the source element to fp16. Integer sources are
             // converted with a single fp16 rounding, scaled by 2^-shift and
             // the per-instruction scale, mirroring MFU::dequant_new.
-            let src_at = source_index(i);
-            let x = self.mfu_dequantize(
-                src,
-                src_at as u32,
-                deq_type,
-                deq_scale,
-                deq_shift,
-                src_element,
-            )?;
+            let src_at = u32::try_from(source_index(i)).map_err(|_| dim())?;
+            let x =
+                self.mfu_dequantize(src, src_at, deq_type, deq_scale, deq_shift, src_element)?;
             let x = if has_src2 {
                 let second = self.mfu_dequantize(
                     src2,
-                    src_at as u32,
+                    src_at,
                     deq2_type,
                     deq2_scale,
                     deq2_shift,
@@ -181,20 +216,28 @@ impl<'a> Interpreter<'a> {
             match cfg.quant_type {
                 1 => {
                     let rounded = if y.is_nan() { 0.0 } else { y.round_ties_even() };
-                    out[i as usize] = rounded.clamp(0.0, 255.0) as u8;
+                    *out.get_mut(i_usize).ok_or_else(dim)? = rounded.clamp(0.0, 255.0) as u8;
                 }
                 2 => {
                     let rounded = if y.is_nan() { 0.0 } else { y.round_ties_even() };
-                    out[i as usize] = rounded.clamp(-127.0, 127.0) as i8 as u8;
+                    *out.get_mut(i_usize).ok_or_else(dim)? =
+                        rounded.clamp(-127.0, 127.0) as i8 as u8;
                 }
                 0 => {
-                    out[i as usize * 2..i as usize * 2 + 2].copy_from_slice(&bits.to_le_bytes());
+                    let at = i_usize.checked_mul(2).ok_or_else(dim)?;
+                    let Some(slot) = out.get_mut(at..at + 2) else {
+                        return Err(dim());
+                    };
+                    slot.copy_from_slice(&bits.to_le_bytes());
                 }
                 _ => {
                     let rounded = if y.is_nan() { 0.0 } else { y.round_ties_even() };
                     let quantized = rounded.clamp(-32767.0, 32767.0) as i16;
-                    out[i as usize * 2..i as usize * 2 + 2]
-                        .copy_from_slice(&quantized.to_le_bytes());
+                    let at = i_usize.checked_mul(2).ok_or_else(dim)?;
+                    let Some(slot) = out.get_mut(at..at + 2) else {
+                        return Err(dim());
+                    };
+                    slot.copy_from_slice(&quantized.to_le_bytes());
                 }
             }
         }

@@ -31,6 +31,13 @@ pub const STATUS_DONE: u32 = 2;
 /// guest kernels instead of hanging the simulator thread forever.
 pub const MAX_KERNEL_STEPS: u64 = 1_000_000;
 
+/// Upper bound on total threads (grid blocks x block threads) for one launch.
+///
+/// The functional model allocates one SIMT hart per thread before executing
+/// the kernel, so reject launches above this bound instead of allocating from
+/// guest-controlled dimensions.
+pub const MAX_KERNEL_THREADS: u64 = 65_536;
+
 pub const OP_NOP: u32 = 0;
 pub const OP_VECTOR_ADD: u32 = 1;
 pub const OP_VECTOR_MUL: u32 = 2;
@@ -246,7 +253,13 @@ impl GpgpuCtrl {
                 Completion::ok(id, request, duration, stats.steps, 0)
             }
             RequestOp::Accel { opcode, args } => {
-                let len = self.exec_accel(opcode, args);
+                let len = match self.exec_accel(opcode, args) {
+                    Ok(len) => len,
+                    Err(error) => {
+                        self.status.store(STATUS_IDLE, Ordering::Release);
+                        return Err(error);
+                    }
+                };
                 let bytes = len.saturating_mul(12);
                 let duration = self
                     .timing
@@ -266,26 +279,47 @@ impl GpgpuCtrl {
         Ok(completion)
     }
 
-    fn exec_accel(&self, opcode: u32, args: [u64; 4]) -> u64 {
+    fn exec_accel(&self, opcode: u32, args: [u64; 4]) -> OmniResult<u64> {
         match opcode {
-            OP_VECTOR_ADD => self.exec_vector_op(true, args[0] as usize, args[1], args[2], args[3]),
-            OP_VECTOR_MUL => {
-                self.exec_vector_op(false, args[0] as usize, args[1], args[2], args[3])
-            }
-            _ => 0,
+            OP_VECTOR_ADD => self.exec_vector_op(true, args[0], args[1], args[2], args[3]),
+            OP_VECTOR_MUL => self.exec_vector_op(false, args[0], args[1], args[2], args[3]),
+            _ => Ok(0),
         }
     }
 
     fn exec_vector_op(
         &self,
         is_add: bool,
-        len: usize,
+        len: u64,
         src_a_off: u64,
         src_b_off: u64,
         dst_off: u64,
-    ) -> u64 {
+    ) -> OmniResult<u64> {
+        if len == 0 {
+            return Ok(0);
+        }
+        let bytes = len
+            .checked_mul(4)
+            .ok_or_else(|| OmniError::InvalidConfig("gpgpu vector length overflows".into()))?;
+        let vram_size = self.vram.size();
+        for (label, base) in [
+            ("source A", src_a_off),
+            ("source B", src_b_off),
+            ("destination", dst_off),
+        ] {
+            let end = base
+                .checked_add(bytes)
+                .ok_or(OmniError::AddressNotMapped(base))?;
+            if end > vram_size {
+                return Err(OmniError::InvalidConfig(format!(
+                    "gpgpu vector {label} range {base:#x}..{end:#x} exceeds VRAM size {vram_size:#x}"
+                )));
+            }
+        }
         for i in 0..len {
-            let off = (i as u64) * 4;
+            let off = i
+                .checked_mul(4)
+                .ok_or_else(|| OmniError::InvalidConfig("gpgpu vector offset overflow".into()))?;
             let a = self.vram.read_u32(src_a_off + off).unwrap_or(0);
             let b = self.vram.read_u32(src_b_off + off).unwrap_or(0);
             let result = if is_add {
@@ -295,7 +329,7 @@ impl GpgpuCtrl {
             };
             let _ = self.vram.write_u32(dst_off + off, result);
         }
-        len as u64
+        Ok(len)
     }
 
     fn exec_kernel(
@@ -304,6 +338,21 @@ impl GpgpuCtrl {
         grid_dim: u32,
         block_dim: u32,
     ) -> OmniResult<KernelStats> {
+        if grid_dim == 0 || block_dim == 0 {
+            return Err(OmniError::InvalidConfig(
+                "gpgpu kernel grid and block dimensions must be non-zero".into(),
+            ));
+        }
+        let total_threads = u64::from(grid_dim)
+            .checked_mul(u64::from(block_dim))
+            .ok_or_else(|| {
+                OmniError::InvalidConfig("gpgpu kernel thread count overflows".into())
+            })?;
+        if total_threads > MAX_KERNEL_THREADS {
+            return Err(OmniError::InvalidConfig(format!(
+                "gpgpu kernel launch of {grid_dim} blocks x {block_dim} threads exceeds {MAX_KERNEL_THREADS} threads"
+            )));
+        }
         let warp_size = DEFAULT_WARP_SIZE;
         let num_sms = DEFAULT_NUM_SMS;
 

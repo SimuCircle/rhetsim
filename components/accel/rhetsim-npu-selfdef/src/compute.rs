@@ -37,6 +37,9 @@ impl Npu {
         let Some(c_len) = m.checked_mul(n).and_then(|value| value.checked_mul(4)) else {
             return completion::OUT_OF_RANGE;
         };
+        if c_len > GEMM_MAX_BYTES {
+            return completion::OUT_OF_RANGE;
+        }
         if descriptor.input_len < a_len.saturating_add(b_len) || descriptor.output_len < c_len {
             return completion::OUT_OF_RANGE;
         }
@@ -58,6 +61,12 @@ impl Npu {
         let Ok(k_usize) = usize::try_from(k) else {
             return completion::OUT_OF_RANGE;
         };
+        let Some(output_elements) = m.checked_mul(n) else {
+            return completion::OUT_OF_RANGE;
+        };
+        let Ok(output_len) = usize::try_from(output_elements) else {
+            return completion::OUT_OF_RANGE;
+        };
 
         let data = match self.read_bytes(descriptor.input_addr, total_len as u64) {
             Ok(data) => data,
@@ -65,7 +74,10 @@ impl Npu {
         };
         let (a, b) = data.split_at(a_len as usize);
 
-        let mut output = Vec::with_capacity(m_usize * n_usize);
+        let mut output = Vec::new();
+        if output.try_reserve_exact(output_len).is_err() {
+            return completion::OUT_OF_RANGE;
+        }
         for i in 0..m_usize {
             for j in 0..n_usize {
                 let mut acc = 0i32;
@@ -82,7 +94,13 @@ impl Npu {
         }
 
         for (index, value) in output.iter().enumerate() {
-            if let Err(code) = self.write_u32(descriptor.output_addr + index as u64 * 4, *value) {
+            let Some(offset) = index.checked_mul(4).and_then(|off| u64::try_from(off).ok()) else {
+                return completion::BAD_ADDRESS;
+            };
+            let Some(addr) = descriptor.output_addr.checked_add(offset) else {
+                return completion::BAD_ADDRESS;
+            };
+            if let Err(code) = self.write_u32(addr, *value) {
                 return code;
             }
         }
@@ -117,10 +135,13 @@ impl Npu {
         let sum: f32 = exps.iter().sum();
         for (index, value) in exps.iter().enumerate() {
             let normalized = value / sum;
-            if let Err(code) = self.write_u32(
-                descriptor.output_addr + index as u64 * 4,
-                normalized.to_bits(),
-            ) {
+            let Some(offset) = index.checked_mul(4).and_then(|off| u64::try_from(off).ok()) else {
+                return completion::BAD_ADDRESS;
+            };
+            let Some(addr) = descriptor.output_addr.checked_add(offset) else {
+                return completion::BAD_ADDRESS;
+            };
+            if let Err(code) = self.write_u32(addr, normalized.to_bits()) {
                 return code;
             }
         }

@@ -179,8 +179,17 @@ impl VirtioBackend for VirtioIommu {
         let Some((write_addr, write_len)) = write else {
             return Ok(None);
         };
+        if write_len < 4 {
+            return Err(OmniError::InvalidConfig(
+                "virtio-iommu status descriptor shorter than 4 bytes".into(),
+            ));
+        }
+        let status_offset = u64::from(write_len - 4);
+        let status_addr = write_addr.checked_add(status_offset).ok_or_else(|| {
+            OmniError::InvalidConfig("virtio-iommu status address overflow".into())
+        })?;
         let status = self.handle_request(&request, total_len);
-        mem.write_guest(write_addr + u64::from(write_len) - 4, &[status])?;
+        mem.write_guest(status_addr, &[status])?;
         Ok(Some(write_len))
     }
 

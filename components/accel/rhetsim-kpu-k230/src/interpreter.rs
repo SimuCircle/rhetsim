@@ -98,6 +98,9 @@ pub enum Fault {
     DivideByZero { pc: u32, mnemonic: &'static str },
     /// An L2 bank address is outside the modeled bank.
     L2OutOfRange { pc: u32, addr: u32, len: usize },
+    /// Guest-controlled dimensions, addresses, or byte sizes overflowed or
+    /// exceeded the model's bounded tensor/transfer limit.
+    DimensionOverflow { pc: u32, mnemonic: &'static str },
 }
 
 impl fmt::Display for Fault {
@@ -121,6 +124,12 @@ impl fmt::Display for Fault {
                     "L2 access {addr:#010x}+{len} outside the bank at pc={pc:#010x}"
                 )
             }
+            Fault::DimensionOverflow { pc, mnemonic } => {
+                write!(
+                    f,
+                    "dimension or size overflow ({mnemonic}) at pc={pc:#010x}"
+                )
+            }
         }
     }
 }
@@ -131,6 +140,17 @@ impl std::error::Error for Fault {}
 pub const L2_BANKS: usize = 16;
 /// Capacity of one L2 bank (the vendor C-model allocates 4 MiB per bank).
 pub const L2_BANK_SIZE: usize = 4 << 20;
+/// Upper bound on a single guest-controlled tensor allocation or transfer.
+pub const MAX_TENSOR_BYTES: u64 = 64 << 20;
+/// Upper bound on an individual guest-controlled tensor dimension.
+pub const MAX_TENSOR_DIM: u64 = 1 << 16;
+/// Upper bound on inner-loop work for one guest compute instruction.
+pub const MAX_COMPUTE_OPS: u64 = 64 << 20;
+
+/// Build a dimension/size fault for guest-controlled tensor arithmetic.
+pub(super) fn dimension_fault(pc: u32, mnemonic: &'static str) -> Fault {
+    Fault::DimensionOverflow { pc, mnemonic }
+}
 
 /// Interpreted GNNE machine state.
 pub struct Interpreter<'a> {

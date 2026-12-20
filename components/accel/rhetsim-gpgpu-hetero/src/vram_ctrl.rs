@@ -45,11 +45,8 @@ impl MemTarget for GpgpuVram {
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
-        }
+        let range = checked_range(offset, size as usize, data.len())?;
+        let off = range.start;
         let val = match size {
             MemAccessSize::U8 => data[off] as u64,
             MemAccessSize::U16 => {
@@ -78,11 +75,8 @@ impl MemTarget for GpgpuVram {
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
-        }
+        let range = checked_range(offset, size as usize, data.len())?;
+        let off = range.start;
         match size {
             MemAccessSize::U8 => data[off] = val as u8,
             MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
@@ -95,21 +89,26 @@ impl MemTarget for GpgpuVram {
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
-        }
-        buf.copy_from_slice(&data[off..off + buf.len()]);
+        let range = checked_range(offset, buf.len(), data.len())?;
+        buf.copy_from_slice(&data[range]);
         Ok(())
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
-        }
-        data[off..off + buf.len()].copy_from_slice(buf);
+        let range = checked_range(offset, buf.len(), data.len())?;
+        data[range].copy_from_slice(buf);
         Ok(())
     }
+}
+
+fn checked_range(offset: u64, len: usize, total: usize) -> OmniResult<std::ops::Range<usize>> {
+    let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
+    let end = start
+        .checked_add(len)
+        .ok_or(OmniError::AddressNotMapped(offset))?;
+    if end > total {
+        return Err(OmniError::AddressNotMapped(offset));
+    }
+    Ok(start..end)
 }
