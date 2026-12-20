@@ -43,7 +43,9 @@ pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 // VIRTIO_NET_F_MRG_RXBUF is not negotiated (Linux does the same).
 pub const VIRTIO_NET_HDR_LEN: usize = 12;
 const MAX_FRAME_LEN: usize = 65535;
-const LOOPBACK_QUEUE_LEN: usize = 256;
+const MAX_TX_PACKET_LEN: usize = MAX_FRAME_LEN + VIRTIO_NET_HDR_LEN;
+/// Bound for every host-side RX frame queue (loopback, socket, TAP).
+pub const MAX_RX_QUEUE: usize = 1024;
 const SOCKET_SLEEP: Duration = Duration::from_millis(20);
 
 pub use rhetsim_virtio_api::{NullKicker, RxKicker};
@@ -116,7 +118,7 @@ pub struct LoopbackBackend {
 
 impl NetBackend for LoopbackBackend {
     fn transmit(&mut self, frame: &[u8]) {
-        if frame.len() <= MAX_FRAME_LEN && self.frames.len() < LOOPBACK_QUEUE_LEN {
+        if frame.len() <= MAX_FRAME_LEN && self.frames.len() < MAX_RX_QUEUE {
             self.frames.push_back(frame.to_vec());
         }
     }
@@ -411,8 +413,14 @@ pub fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn push_frame(frames: &FrameQueue, frame: Vec<u8>) {
+    if frame.len() > MAX_FRAME_LEN {
+        return;
+    }
     {
         let mut frames = frames.lock_or_recover();
+        if frames.len() >= MAX_RX_QUEUE {
+            return;
+        }
         frames.push_back(frame);
     }
 }
@@ -468,11 +476,26 @@ impl VirtioNet {
             if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                 continue;
             }
-            let bytes = mem.read_guest(desc.addr, desc.len as usize)?;
-            packet.extend_from_slice(&bytes);
-            if packet.len() > MAX_FRAME_LEN + VIRTIO_NET_HDR_LEN {
-                break;
+            let len = usize::try_from(desc.len).map_err(|_| {
+                OmniError::InvalidState("virtio-net TX descriptor length overflow".into())
+            })?;
+            if len > MAX_TX_PACKET_LEN {
+                return Err(OmniError::InvalidState(
+                    "virtio-net TX descriptor exceeds the maximum packet length".into(),
+                ));
             }
+            let Some(total) = packet.len().checked_add(len) else {
+                return Err(OmniError::InvalidState(
+                    "virtio-net TX packet length overflow".into(),
+                ));
+            };
+            if total > MAX_TX_PACKET_LEN {
+                return Err(OmniError::InvalidState(
+                    "virtio-net TX packet exceeds the maximum packet length".into(),
+                ));
+            }
+            let bytes = mem.read_guest(desc.addr, len)?;
+            packet.extend_from_slice(&bytes);
         }
         if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
             eprintln!(

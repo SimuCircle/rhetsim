@@ -16,6 +16,8 @@ pub const VIRTIO_IOMMU_S_OK: u8 = 0x00;
 const VIRTIO_IOMMU_S_UNSUPP: u8 = 0x02;
 const VIRTIO_IOMMU_S_INVAL: u8 = 0x04;
 pub const VIRTQ_DESC_F_WRITE: u16 = 2;
+/// Per-descriptor and per-request cap for guest-supplied virtio-iommu data.
+const MAX_REQUEST_LEN: usize = 1 << 20;
 
 fn iommu_debug() -> bool {
     std::env::var_os("RHETSIM_IOMMU_DEBUG").is_some()
@@ -90,7 +92,9 @@ impl VirtioIommu {
                 let virt_start = u64::from_le_bytes(request[8..16].try_into().unwrap());
                 let virt_end_inclusive = u64::from_le_bytes(request[16..24].try_into().unwrap());
                 let phys_start = u64::from_le_bytes(request[24..32].try_into().unwrap());
-                let virt_end = virt_end_inclusive.saturating_add(1);
+                let Some(virt_end) = virt_end_inclusive.checked_add(1) else {
+                    return VIRTIO_IOMMU_S_INVAL;
+                };
                 if iommu_debug() {
                     eprintln!(
                         "iommu: map domain {domain} virt {virt_start:#x}..{virt_end:#x} phys {phys_start:#x}"
@@ -119,7 +123,9 @@ impl VirtioIommu {
                 let domain = u32::from_le_bytes(request[4..8].try_into().unwrap());
                 let virt_start = u64::from_le_bytes(request[8..16].try_into().unwrap());
                 let virt_end_inclusive = u64::from_le_bytes(request[16..24].try_into().unwrap());
-                let virt_end = virt_end_inclusive.saturating_add(1);
+                let Some(virt_end) = virt_end_inclusive.checked_add(1) else {
+                    return VIRTIO_IOMMU_S_INVAL;
+                };
                 self.program.unmap(DomainId(domain), virt_start, virt_end);
             }
             0x05 => {
@@ -169,11 +175,26 @@ impl VirtioBackend for VirtioIommu {
         let mut request = Vec::new();
         let mut write: Option<(u64, u32)> = None;
         for desc in chain {
-            total_len = total_len.saturating_add(desc.len as usize);
+            let len = usize::try_from(desc.len).map_err(|_| {
+                OmniError::InvalidConfig("virtio-iommu descriptor length overflow".into())
+            })?;
+            if len > MAX_REQUEST_LEN {
+                return Err(OmniError::InvalidConfig(format!(
+                    "virtio-iommu descriptor length {len} exceeds the 1MiB cap"
+                )));
+            }
+            total_len = total_len.checked_add(len).ok_or_else(|| {
+                OmniError::InvalidConfig("virtio-iommu request length overflow".into())
+            })?;
+            if total_len > MAX_REQUEST_LEN {
+                return Err(OmniError::InvalidConfig(
+                    "virtio-iommu request exceeds the 1MiB cap".into(),
+                ));
+            }
             if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                 write = Some((desc.addr, desc.len));
             } else {
-                request.extend_from_slice(&mem.read_guest(desc.addr, desc.len as usize)?);
+                request.extend_from_slice(&mem.read_guest(desc.addr, len)?);
             }
         }
         let Some((write_addr, write_len)) = write else {

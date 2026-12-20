@@ -211,3 +211,41 @@ fn exposes_mac_and_one_queue_pair() {
     assert_eq!(net.config_read(0), 0x52);
     assert_eq!(net.config_read(9), 0);
 }
+
+#[test]
+fn tx_rejects_oversized_descriptor_and_total_length() {
+    let mem = TestMem::new(200_000);
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Loopback,
+        null_kicker(),
+    )
+    .unwrap();
+    let max_packet = 65535 + VIRTIO_NET_HDR_LEN;
+    let giant = (max_packet + 1) as u32;
+    let tx = [descriptor(0, giant, false)];
+    assert!(net.handle(1, &tx, &mem).is_err());
+
+    let tx = [
+        descriptor(0, 40_000, false),
+        descriptor(40_000, (max_packet - 40_000 + 1) as u32, false),
+    ];
+    assert!(net.handle(1, &tx, &mem).is_err());
+    assert_eq!(net.stats().frames_tx, 0);
+}
+
+#[test]
+fn loopback_rx_queue_is_bounded_and_drops_oversized_frames() {
+    let mut backend = NetBackendKind::Loopback.build(null_kicker()).unwrap();
+    let frame = vec![0xABu8; 64];
+    for _ in 0..(MAX_RX_QUEUE + 8) {
+        backend.transmit(&frame);
+    }
+    let mut queued = 0;
+    while backend.receive().is_some() {
+        queued += 1;
+    }
+    assert_eq!(queued, MAX_RX_QUEUE);
+    backend.transmit(&vec![0u8; 65_536]);
+    assert!(backend.receive().is_none());
+}

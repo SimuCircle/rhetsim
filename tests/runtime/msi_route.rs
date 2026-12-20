@@ -223,6 +223,13 @@ fn manifest_irq_domain_routes_virtio_msix_to_plic() {
     entry[8..12].copy_from_slice(&5u32.to_le_bytes());
     mmio_write(&mut host, 0x3000, &entry);
 
+    // Negotiate VIRTIO_F_VERSION_1 and set FEATURES_OK | DRIVER_OK.
+    mmio_write(&mut host, 0x08, &0u32.to_le_bytes());
+    mmio_write(&mut host, 0x0c, &0u32.to_le_bytes());
+    mmio_write(&mut host, 0x08, &1u32.to_le_bytes());
+    mmio_write(&mut host, 0x0c, &1u32.to_le_bytes());
+    mmio_write(&mut host, 0x14, &[0x0f]);
+
     // Configure queue 0.
     write_u16(&mut host, 0x16, 0); // queue_select
     write_u16(&mut host, 0x18, 8); // queue_size

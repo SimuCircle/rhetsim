@@ -16,7 +16,7 @@ use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
 pub use rhetsim_virtio_api::{
     BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
-    VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
+    VIRTIO_F_EVENT_IDX, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
 };
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +36,7 @@ pub const VIRTIO_MSI_NO_VECTOR: u16 = 0xffff;
 const QUEUE_SIZE: u16 = 128;
 
 struct Queue {
+    num_max: u16,
     size: u16,
     desc: u64,
     driver: u64,
@@ -48,6 +49,7 @@ struct Queue {
 impl Queue {
     fn new() -> Self {
         Self {
+            num_max: QUEUE_SIZE,
             size: QUEUE_SIZE,
             desc: 0,
             driver: 0,
@@ -265,20 +267,32 @@ impl VirtioPci {
             }
             0x10..=0x11 => set_u16(&mut self.common.msix_config, offset, 0x10, byte),
             0x14 => {
-                self.common.status = byte;
                 if byte == 0 {
+                    self.common.status = 0;
                     self.reset_device();
+                } else {
+                    let driver_features = self.common.driver_features;
+                    self.common.status = rhetsim_virtio_api::apply_status_write(
+                        self.backend.as_mut(),
+                        driver_features,
+                        byte,
+                    );
                 }
             }
             0x16..=0x17 => set_u16(&mut self.common.queue_select, offset, 0x16, byte),
             0x18..=0x19 => {
                 let index = self.common.queue_select as usize;
                 if let Some(queue) = self.queues.get_mut(index) {
-                    // The driver picks the ring size before enabling the
-                    // queue; vDPA transports may choose a larger size than
-                    // the default.
+                    // The driver picks a power-of-two ring size no larger
+                    // than the queue maximum before enabling the queue.
                     if !queue.ready {
-                        set_u16(&mut queue.size, offset, 0x18, byte);
+                        let mut candidate = queue.size;
+                        set_u16(&mut candidate, offset, 0x18, byte);
+                        if crate::virtqueue::valid_queue_size(candidate)
+                            && candidate <= queue.num_max
+                        {
+                            queue.size = candidate;
+                        }
                     }
                 }
             }
@@ -291,7 +305,9 @@ impl VirtioPci {
             0x1c => {
                 let index = self.common.queue_select as usize;
                 if let Some(queue) = self.queues.get_mut(index) {
-                    queue.ready = byte != 0;
+                    queue.ready = byte != 0
+                        && crate::virtqueue::valid_queue_size(queue.size)
+                        && queue.size <= queue.num_max;
                 }
             }
             0x20..=0x27 => {
@@ -317,6 +333,14 @@ impl VirtioPci {
     }
 
     fn process_queue(&mut self, index: u16) {
+        if self.common.status
+            & (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+            != (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+        {
+            return;
+        }
         if !self.backend.handles_queue(index) {
             return;
         }
@@ -832,6 +856,7 @@ impl Unit for VirtioPciUnit {
             // Generic hosts route MSI-X through the manifest IrqDomain when
             // configured, else pulse the manifest-declared endpoint IRQ line.
             let msi = rhetsim_virtio_api::host::generic_pci_msi_sender(&line, route);
+            let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
                     OmniError::InvalidConfig(format!(
@@ -839,6 +864,13 @@ impl Unit for VirtioPciUnit {
                         self.id, iommu_id
                     ))
                 })?;
+                let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-pci unit '{}' requires a memory bus for DMA",
+                        self.id
+                    ))
+                })?;
+                identity_mem = Some(Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world)));
                 Arc::new(DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
@@ -853,8 +885,8 @@ impl Unit for VirtioPciUnit {
                 })?;
                 Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world))
             };
-            let backend: Box<dyn VirtioBackend> = if self.iommu.is_some() {
-                Box::new(AccessPlatformBackend::new(backend))
+            let backend: Box<dyn VirtioBackend> = if let Some(identity) = identity_mem {
+                Box::new(AccessPlatformBackend::with_identity(backend, identity))
             } else {
                 backend
             };

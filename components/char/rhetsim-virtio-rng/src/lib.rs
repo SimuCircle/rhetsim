@@ -234,11 +234,7 @@ impl Unit for VirtioRngPciUnit {
             };
             let msi = generic_pci_msi_sender(&line, route);
             let backend: Box<dyn VirtioBackend> = Box::new(VirtioRng::new()?);
-            let backend: Box<dyn VirtioBackend> = if self.iommu.is_some() {
-                Box::new(rhetsim_virtio_api::AccessPlatformBackend::new(backend))
-            } else {
-                backend
-            };
+            let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
                     OmniError::InvalidConfig(format!(
@@ -246,6 +242,17 @@ impl Unit for VirtioRngPciUnit {
                         self.id, iommu_id
                     ))
                 })?;
+                let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-rng '{}' requires a memory bus for DMA",
+                        self.id
+                    ))
+                })?;
+                identity_mem = Some(Arc::new(
+                    rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
+                        bus, ctx.world,
+                    ),
+                ));
                 Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
@@ -263,6 +270,13 @@ impl Unit for VirtioRngPciUnit {
                         bus, ctx.world,
                     ),
                 )
+            };
+            let backend: Box<dyn VirtioBackend> = if let Some(identity) = identity_mem {
+                Box::new(rhetsim_virtio_api::AccessPlatformBackend::with_identity(
+                    backend, identity,
+                ))
+            } else {
+                backend
             };
             attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
             return Ok(());

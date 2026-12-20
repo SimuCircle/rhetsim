@@ -193,7 +193,7 @@ impl VirtioMmio {
                 if let Some(queue) = state.queues.get_mut(index) {
                     if !queue.ready {
                         let requested = value as u16;
-                        if requested <= queue.num_max {
+                        if virtqueue::valid_queue_size(requested) && requested <= queue.num_max {
                             queue.size = requested;
                         }
                     }
@@ -202,7 +202,9 @@ impl VirtioMmio {
             0x044 => {
                 let index = state.queue_select as usize;
                 if let Some(queue) = state.queues.get_mut(index) {
-                    queue.ready = value != 0;
+                    queue.ready = value != 0
+                        && virtqueue::valid_queue_size(queue.size)
+                        && queue.size <= queue.num_max;
                 }
             }
             0x050 => {
@@ -227,9 +229,17 @@ impl VirtioMmio {
                 if Self::debug_enabled() {
                     eprintln!("virtio-mmio: status write {value:#x}");
                 }
-                state.status = value as u8;
-                if state.status == 0 {
+                let requested = value as u8;
+                if requested == 0 {
+                    state.status = 0;
                     self.reset_device(state);
+                } else {
+                    let driver_features = state.driver_features;
+                    state.status = rhetsim_virtio_api::apply_status_write(
+                        state.backend.as_mut(),
+                        driver_features,
+                        requested,
+                    );
                 }
             }
             0x080 => Self::queue_address(state, |queue| &mut queue.desc, false, value),
@@ -259,6 +269,17 @@ impl VirtioMmio {
     }
 
     fn notify(&self, state: &mut State, index: u16) {
+        if state.status
+            & (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+            != (rhetsim_virtio_api::VIRTIO_STATUS_FEATURES_OK
+                | rhetsim_virtio_api::VIRTIO_STATUS_DRIVER_OK)
+        {
+            return;
+        }
+        if !state.backend.handles_queue(index) {
+            return;
+        }
         let (size, desc, avail, used, last) = match state.queues.get(index as usize) {
             Some(queue) if queue.ready && queue.size != 0 => (
                 queue.size,
@@ -311,6 +332,7 @@ impl VirtioMmio {
         for queue in &mut state.queues {
             queue.reset();
         }
+        state.status = 0;
         state.interrupt_status = 0;
         state.driver_features = 0;
         state.driver_feature_select = 0;

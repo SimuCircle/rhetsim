@@ -242,6 +242,11 @@ impl VirtioBackend for VirtioConsole {
                     if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                         continue;
                     }
+                    if desc.len as usize > MAX_DESC_LEN {
+                        return Err(OmniError::InvalidState(
+                            "virtio-console TX descriptor exceeds the 1MiB cap".to_string(),
+                        ));
+                    }
                     let data = mem.read_guest(desc.addr, desc.len as usize)?;
                     let _ = self.output.write_all(&data);
                 }
@@ -382,11 +387,7 @@ impl Unit for VirtioConsolePciUnit {
             let input = shared_console_input();
             input.set_kicker(Arc::new(rhetsim_virtio_api::NullKicker));
             let backend: Box<dyn VirtioBackend> = Box::new(VirtioConsole::with_shared_stdin(input));
-            let backend: Box<dyn VirtioBackend> = if self.iommu.is_some() {
-                Box::new(rhetsim_virtio_api::AccessPlatformBackend::new(backend))
-            } else {
-                backend
-            };
+            let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
                     OmniError::InvalidConfig(format!(
@@ -394,6 +395,17 @@ impl Unit for VirtioConsolePciUnit {
                         self.id, iommu_id
                     ))
                 })?;
+                let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-console '{}' requires a memory bus for DMA",
+                        self.id
+                    ))
+                })?;
+                identity_mem = Some(Arc::new(
+                    rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
+                        bus, ctx.world,
+                    ),
+                ));
                 Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
@@ -411,6 +423,13 @@ impl Unit for VirtioConsolePciUnit {
                         bus, ctx.world,
                     ),
                 )
+            };
+            let backend: Box<dyn VirtioBackend> = if let Some(identity) = identity_mem {
+                Box::new(rhetsim_virtio_api::AccessPlatformBackend::with_identity(
+                    backend, identity,
+                ))
+            } else {
+                backend
             };
             attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
             return Ok(());

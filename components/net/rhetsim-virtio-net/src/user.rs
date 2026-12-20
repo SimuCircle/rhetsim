@@ -27,8 +27,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use super::MAX_RX_QUEUE;
+
 const MAX_FRAME_LEN: usize = 65535;
-const MAX_RX_QUEUE: usize = 1024;
 const WAKE_BYTE: u8 = 1;
 
 const VNETWORK: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 0);

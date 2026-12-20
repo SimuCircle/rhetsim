@@ -576,7 +576,7 @@ fn virtqueue_rejects_invalid_sizes_and_overflowing_addresses() {
 }
 
 #[test]
-fn virtqueue_rejects_out_of_range_descriptors() {
+fn malformed_chains_complete_with_error_and_queue_continues() {
     let mem = TestMem::new(0x1000);
     let mut backend = RecordingBackend { calls: 0 };
     let rings = VirtQueueRings {
@@ -591,9 +591,13 @@ fn virtqueue_rejects_out_of_range_descriptors() {
     mem.write_u16(0x404, 4);
     assert_eq!(
         virtqueue::process_available(&mut backend, &mem, rings, 0),
-        (0, false)
+        (1, true)
     );
     assert_eq!(backend.calls, 0);
+    assert_eq!(mem.read_u16(0x502), 1);
+    let entry = mem.read_guest(0x504, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 4);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 0);
 
     // head 0 is valid, but its NEXT index 4 is outside the queue.
     write_desc_with_next(
@@ -607,12 +611,237 @@ fn virtqueue_rejects_out_of_range_descriptors() {
         },
         4,
     );
+    mem.write_u16(0x406, 0);
+    mem.write_u16(0x402, 2);
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 1),
+        (2, true)
+    );
+    assert_eq!(backend.calls, 0);
+    assert_eq!(mem.read_u16(0x502), 2);
+    let entry = mem.read_guest(0x50c, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 0);
+
+    // The queue keeps draining valid chains after malformed ones.
+    write_desc(
+        &mem,
+        0x100,
+        1,
+        &VirtioDesc {
+            addr: 0x700,
+            len: 4,
+            flags: 0,
+        },
+    );
+    mem.write_u16(0x408, 1);
+    mem.write_u16(0x402, 3);
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 2),
+        (3, true)
+    );
+    assert_eq!(backend.calls, 1);
+    assert_eq!(mem.read_u16(0x502), 3);
+    let entry = mem.read_guest(0x514, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 4);
+}
+
+struct FailingFirstBackend {
+    calls: usize,
+}
+
+impl VirtioBackend for FailingFirstBackend {
+    fn device_type(&self) -> u16 {
+        2
+    }
+    fn class_code(&self) -> u32 {
+        0
+    }
+    fn features(&self) -> u64 {
+        0
+    }
+    fn num_queues(&self) -> u16 {
+        1
+    }
+    fn config_read(&self, _offset: u64) -> u8 {
+        0
+    }
+    fn handle(
+        &mut self,
+        _queue: u16,
+        _chain: &[VirtioDesc],
+        _mem: &dyn GuestMem,
+    ) -> OmniResult<Option<u32>> {
+        self.calls += 1;
+        if self.calls == 1 {
+            Err(OmniError::InvalidState("backend rejected request".into()))
+        } else {
+            Ok(Some(4))
+        }
+    }
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn backend_errors_complete_with_error_status_and_queue_continues() {
+    let mem = TestMem::new(0x1000);
+    let mut backend = FailingFirstBackend { calls: 0 };
+    let rings = VirtQueueRings {
+        queue_index: 0,
+        size: 4,
+        desc: 0x100,
+        avail: 0x400,
+        used: 0x500,
+    };
+    write_desc(
+        &mem,
+        0x100,
+        0,
+        &VirtioDesc {
+            addr: 0x600,
+            len: 8,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    );
+    write_desc(
+        &mem,
+        0x100,
+        1,
+        &VirtioDesc {
+            addr: 0x700,
+            len: 4,
+            flags: 0,
+        },
+    );
+    mem.write_u16(0x402, 2);
     mem.write_u16(0x404, 0);
+    mem.write_u16(0x406, 1);
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 0),
+        (2, true)
+    );
+    assert_eq!(backend.calls, 2);
+    assert_eq!(mem.read_u16(0x502), 2);
+    let entry = mem.read_guest(0x504, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 1);
+    assert_eq!(mem.read_guest(0x604, 1).unwrap(), vec![1]);
+    let entry = mem.read_guest(0x50c, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 4);
+}
+
+struct FaultyMem {
+    inner: TestMem,
+    fail_write: Mutex<Option<u64>>,
+    idx_addr: u64,
+    entry_addr: u64,
+    entry_before_idx: Mutex<Option<Vec<u8>>>,
+}
+
+impl GuestMem for FaultyMem {
+    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+        self.inner.read_guest(addr, len)
+    }
+
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+        if addr == self.idx_addr {
+            *self.entry_before_idx.lock().unwrap() = self.inner.read_guest(self.entry_addr, 8).ok();
+        }
+        if *self.fail_write.lock().unwrap() == Some(addr) {
+            return Err(OmniError::InvalidState("injected guest-write fault".into()));
+        }
+        self.inner.write_guest(addr, bytes)
+    }
+}
+
+fn faulty_mem() -> FaultyMem {
+    FaultyMem {
+        inner: TestMem::new(0x1000),
+        fail_write: Mutex::new(None),
+        idx_addr: 0x502,
+        entry_addr: 0x504,
+        entry_before_idx: Mutex::new(None),
+    }
+}
+
+fn write_single_ring(mem: &FaultyMem) {
+    write_desc(
+        &mem.inner,
+        0x100,
+        0,
+        &VirtioDesc {
+            addr: 0x600,
+            len: 4,
+            flags: 0,
+        },
+    );
+    mem.inner.write_u16(0x402, 1);
+    mem.inner.write_u16(0x404, 0);
+    mem.inner.write_u16(0x502, 0);
+}
+
+#[test]
+fn used_ring_write_failures_do_not_advance_last_avail() {
+    let rings = VirtQueueRings {
+        queue_index: 0,
+        size: 4,
+        desc: 0x100,
+        avail: 0x400,
+        used: 0x500,
+    };
+    // A failed used-entry write leaves idx and last_avail unchanged.
+    let mem = faulty_mem();
+    write_single_ring(&mem);
+    let mut backend = RecordingBackend { calls: 0 };
+    *mem.fail_write.lock().unwrap() = Some(0x504);
     assert_eq!(
         virtqueue::process_available(&mut backend, &mem, rings, 0),
         (0, false)
     );
-    assert_eq!(backend.calls, 0);
+    assert_eq!(mem.inner.read_u16(0x502), 0);
+    *mem.fail_write.lock().unwrap() = None;
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 0),
+        (1, true)
+    );
+    assert_eq!(mem.inner.read_u16(0x502), 1);
+    let entry = mem.inner.read_guest(0x504, 8).expect("used entry");
+    assert_eq!(u32::from_le_bytes(entry[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(entry[4..8].try_into().unwrap()), 4);
+    let observed = mem
+        .entry_before_idx
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("used entry must be written before used.idx");
+    assert_eq!(observed, entry);
+
+    // A failed used.idx write also leaves last_avail unchanged.
+    let mem = faulty_mem();
+    write_single_ring(&mem);
+    let mut backend = RecordingBackend { calls: 0 };
+    *mem.fail_write.lock().unwrap() = Some(0x502);
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 0),
+        (0, false)
+    );
+    assert_eq!(mem.inner.read_u16(0x502), 0);
+    let observed = mem
+        .entry_before_idx
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("used entry must be written before used.idx");
+    assert_eq!(u32::from_le_bytes(observed[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(observed[4..8].try_into().unwrap()), 4);
+    *mem.fail_write.lock().unwrap() = None;
+    assert_eq!(
+        virtqueue::process_available(&mut backend, &mem, rings, 0),
+        (1, true)
+    );
+    assert_eq!(mem.inner.read_u16(0x502), 1);
 }
 
 #[test]

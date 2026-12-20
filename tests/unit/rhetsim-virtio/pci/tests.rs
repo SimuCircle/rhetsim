@@ -307,18 +307,143 @@ fn version_one_feature_select() {
     assert_eq!(dev.common_read_byte(0x05), 0);
 }
 
+fn common_u16(dev: &VirtioPci, offset: u64) -> u16 {
+    u16::from(dev.common_read_byte(offset)) | (u16::from(dev.common_read_byte(offset + 1)) << 8)
+}
+
+fn write_common_u16(dev: &mut VirtioPci, offset: u64, value: u16) {
+    dev.common_write_byte(offset, value as u8);
+    dev.common_write_byte(offset + 1, (value >> 8) as u8);
+}
+
+fn write_common_u64(dev: &mut VirtioPci, offset: u64, value: u64) {
+    for (index, byte) in value.to_le_bytes().into_iter().enumerate() {
+        dev.common_write_byte(offset + index as u64, byte);
+    }
+}
+
+fn write_driver_features(dev: &mut VirtioPci, low: u32, high: u32) {
+    dev.common_write_byte(0x08, 0); // driver_feature_select = low word
+    for (index, byte) in low.to_le_bytes().into_iter().enumerate() {
+        dev.common_write_byte(0x0c + index as u64, byte);
+    }
+    dev.common_write_byte(0x08, 1); // driver_feature_select = high word
+    for (index, byte) in high.to_le_bytes().into_iter().enumerate() {
+        dev.common_write_byte(0x0c + index as u64, byte);
+    }
+}
+
 #[test]
 fn queue_size_is_writable_before_enable() {
     let mut dev = make_device();
     dev.common_write_byte(0x16, 0); // queue_select = 0
-    dev.common_write_byte(0x18, 0x00);
-    dev.common_write_byte(0x19, 0x01); // 256 entries
-    assert_eq!(dev.common_read_byte(0x18), 0x00);
-    assert_eq!(dev.common_read_byte(0x19), 0x01);
+    assert_eq!(common_u16(&dev, 0x18), 128, "default queue maximum");
+    dev.common_write_byte(0x18, 0x40);
+    dev.common_write_byte(0x19, 0x00); // 64 entries
+    assert_eq!(common_u16(&dev, 0x18), 64);
 
     dev.common_write_byte(0x1c, 1); // queue_enable
-    dev.common_write_byte(0x19, 0); // ignored once the queue is active
-    assert_eq!(dev.common_read_byte(0x19), 0x01);
+    dev.common_write_byte(0x18, 0x20); // ignored once the queue is active
+    assert_eq!(common_u16(&dev, 0x18), 64);
+}
+
+#[test]
+fn queue_size_rejects_zero_non_power_of_two_and_oversized_values() {
+    let mut dev = make_device();
+    dev.common_write_byte(0x16, 0);
+    for (low, high) in [(0x00u8, 0x00u8), (0x03, 0x00), (0x06, 0x00), (0x00, 0x01)] {
+        dev.common_write_byte(0x18, low);
+        dev.common_write_byte(0x19, high);
+        assert_eq!(
+            common_u16(&dev, 0x18),
+            128,
+            "invalid size {:#06x} must be ignored",
+            u16::from(low) | (u16::from(high) << 8)
+        );
+    }
+    dev.common_write_byte(0x18, 0x10);
+    dev.common_write_byte(0x19, 0x00);
+    assert_eq!(common_u16(&dev, 0x18), 16);
+    dev.common_write_byte(0x1c, 1);
+    assert_eq!(dev.common_read_byte(0x1c), 1);
+}
+
+struct FeatureRecordingBackend {
+    features: u64,
+    negotiated: Arc<Mutex<Option<u64>>>,
+}
+
+impl VirtioBackend for FeatureRecordingBackend {
+    fn device_type(&self) -> u16 {
+        1
+    }
+    fn class_code(&self) -> u32 {
+        0x0200_0000
+    }
+    fn features(&self) -> u64 {
+        self.features
+    }
+    fn num_queues(&self) -> u16 {
+        1
+    }
+    fn config_read(&self, _offset: u64) -> u8 {
+        0
+    }
+    fn handle(
+        &mut self,
+        _queue: u16,
+        _chain: &[VirtioDesc],
+        _mem: &dyn GuestMem,
+    ) -> OmniResult<Option<u32>> {
+        Ok(Some(0))
+    }
+    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+        rhetsim_virtio_api::validate_negotiated_features(self.features, features)?;
+        *self.negotiated.lock().unwrap() = Some(features);
+        Ok(())
+    }
+    fn reset(&mut self) {}
+}
+
+#[test]
+fn feature_negotiation_reaches_backend_and_rejects_invalid_sets() {
+    let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
+    let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
+    let negotiated = Arc::new(Mutex::new(None));
+    let offered = VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX;
+    let backend = FeatureRecordingBackend {
+        features: offered,
+        negotiated: Arc::clone(&negotiated),
+    };
+    let mut dev = VirtioPci::new((0, 1, 0), Box::new(backend), mem, msi);
+
+    // EVENT_IDX is accepted when offered and delivered to the backend.
+    write_driver_features(&mut dev, 1 << 29, 1);
+    dev.common_write_byte(0x14, 0x0f);
+    assert_eq!(dev.common_read_byte(0x14), 0x0f);
+    assert_eq!(*negotiated.lock().unwrap(), Some(offered));
+
+    // Unsupported feature bit rejects FEATURES_OK and DRIVER_OK.
+    dev.common_write_byte(0x14, 0);
+    *negotiated.lock().unwrap() = None;
+    write_driver_features(&mut dev, (1 << 29) | (1 << 5), 1);
+    dev.common_write_byte(0x14, 0x0f);
+    assert_eq!(dev.common_read_byte(0x14), 0x03);
+    assert_eq!(*negotiated.lock().unwrap(), None);
+
+    // Missing VERSION_1 rejects FEATURES_OK.
+    dev.common_write_byte(0x14, 0);
+    write_driver_features(&mut dev, 1 << 29, 0);
+    dev.common_write_byte(0x14, 0x0f);
+    assert_eq!(dev.common_read_byte(0x14), 0x03);
+    assert_eq!(*negotiated.lock().unwrap(), None);
+
+    // DRIVER_OK cannot stand without FEATURES_OK.
+    dev.common_write_byte(0x14, 0);
+    write_driver_features(&mut dev, 1 << 29, 1);
+    dev.common_write_byte(0x14, 0x07);
+    assert_eq!(dev.common_read_byte(0x14), 0x03);
+    assert_eq!(*negotiated.lock().unwrap(), None);
 }
 
 #[test]
@@ -370,4 +495,40 @@ fn intx_asserts_until_the_isr_is_read() {
     let mut isr = [0u8; 1];
     assert!(dev.mmio_read(ISR_OFFSET, &mut isr));
     assert_eq!(&*recorder.lines.lock().unwrap(), &[(17, true), (17, false)]);
+}
+
+#[test]
+fn notify_requires_driver_ok_and_features_ok() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
+    let mut dev = VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem.clone(), msi);
+    let mut desc = Vec::new();
+    desc.extend_from_slice(&0x400u64.to_le_bytes());
+    desc.extend_from_slice(&4u32.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    mem.write_guest(0x100, &desc).unwrap();
+    mem.write_guest(0x202, &1u16.to_le_bytes()).unwrap();
+    mem.write_guest(0x204, &0u16.to_le_bytes()).unwrap();
+
+    write_common_u16(&mut dev, 0x16, 0);
+    write_common_u16(&mut dev, 0x18, 4);
+    write_common_u64(&mut dev, 0x20, 0x100);
+    write_common_u64(&mut dev, 0x28, 0x200);
+    write_common_u64(&mut dev, 0x30, 0x300);
+    dev.common_write_byte(0x1c, 1);
+    assert!(dev.mmio_write(0x1000, &0u16.to_le_bytes()));
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        0
+    );
+
+    write_driver_features(&mut dev, 0, 1);
+    dev.common_write_byte(0x14, 0x0f);
+    assert_eq!(dev.common_read_byte(0x14), 0x0f);
+    assert!(dev.mmio_write(0x1000, &0u16.to_le_bytes()));
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        1
+    );
 }

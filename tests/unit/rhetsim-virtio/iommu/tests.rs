@@ -178,3 +178,42 @@ fn viot_endpoint_ids_follow_bus_and_devfn() {
     assert_eq!(viot_endpoint((4, 0, 0), 3), 256);
     assert_eq!(viot_endpoint((3, 1, 2), 3), 10);
 }
+
+#[test]
+fn rejects_oversized_request_descriptors_and_total_length() {
+    let mem = RwMem(Mutex::new(vec![0u8; 0x200]));
+    let state = Arc::new(TranslationState::new());
+    let mut device = VirtioIommu::new(Arc::clone(&state) as Arc<dyn IommuProgram>);
+    let oversized = VirtioDesc {
+        addr: 0x100,
+        len: (1 << 20) + 1,
+        flags: 0,
+    };
+    assert!(device.handle(0, &[oversized], &mem).is_err());
+    let split = [
+        VirtioDesc {
+            addr: 0,
+            len: 600_000,
+            flags: VIRTQ_DESC_F_WRITE,
+        },
+        VirtioDesc {
+            addr: 0,
+            len: 600_000,
+            flags: VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    assert!(device.handle(0, &split, &mem).is_err());
+    let huge_status = [
+        VirtioDesc {
+            addr: 0x100,
+            len: 4,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x110,
+            len: (1 << 20) + 1,
+            flags: VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    assert!(device.handle(0, &huge_status, &mem).is_err());
+}
