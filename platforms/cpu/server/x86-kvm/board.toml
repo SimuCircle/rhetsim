@@ -29,6 +29,7 @@ kind = "rhetsim-bus-pci"
 host = "cpu0"
 ecam_base = 0xE0000000
 ecam_size = 0x01000000
+x86_lpc = true
 
 [[units]]
 id = "pm-timer0"

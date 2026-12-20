@@ -27,3 +27,23 @@ fn rejects_overlapping_windows() {
         }))
         .is_err());
 }
+
+#[test]
+fn x86_lpc_config_exposes_lpc_pmbase() {
+    let unit = PciHostUnit::new(
+        "pci0",
+        &PciHostConfig {
+            x86_lpc: true,
+            ..PciHostConfig::default()
+        },
+    );
+    // 00:1f.0 offset 0x40 is the ICH9 PMBASE register OVMF uses to find the
+    // ACPI PM timer.
+    let lpc = (0x1f << 15) + 0x40;
+    let pmbase = unit.read(lpc, MemAccessSize::U32).expect("LPC config read");
+    assert_eq!(pmbase & 0xffc0, 0x0600);
+
+    let virt = PciHostUnit::new("pci0", &PciHostConfig::default());
+    let absent = virt.read(lpc, MemAccessSize::U32).expect("LPC config read");
+    assert_eq!(absent, 0xffff_ffff);
+}

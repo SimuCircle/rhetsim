@@ -86,11 +86,21 @@ impl Default for PciHost {
 impl PciHost {
     pub fn new() -> Self {
         let mut host = Self::with_ecam_base(ECAM_BASE);
-        host.lpc = Some(HostBridge {
-            bdf: (0, 0x1f, 0),
-            config: x86_lpc_config(),
-        });
+        host.enable_x86_lpc();
         host
+    }
+
+    /// Attach the Q35-style ICH9 LPC function at `00:1f.0`.
+    ///
+    /// Firmware such as OVMF reads the LPC PMBASE/ACPI_CNTL registers while
+    /// bringing up its ACPI timer and boot manager.
+    pub fn enable_x86_lpc(&mut self) {
+        if self.lpc.is_none() {
+            self.lpc = Some(HostBridge {
+                bdf: (0, 0x1f, 0),
+                config: x86_lpc_config(),
+            });
+        }
     }
 
     /// Build a host bridge whose ECAM window starts at `ecam_base`.

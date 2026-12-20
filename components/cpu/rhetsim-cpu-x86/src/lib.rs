@@ -63,6 +63,7 @@ fn x86_companions() -> Vec<rhetsim_kit::behavior::CompanionUnit> {
                 "host": host,
                 "ecam_base": 0xE000_0000u64,
                 "ecam_size": 0x0100_0000u64,
+                "x86_lpc": true,
             }),
         },
         CompanionUnit {

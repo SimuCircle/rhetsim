@@ -47,6 +47,9 @@ pub struct PciHostConfig {
     /// descriptions.
     #[serde(default = "default_intx_irq_base")]
     pub intx_irq_base: u32,
+    /// Attach the Q35-style ICH9 LPC function at `00:1f.0` for x86 firmware.
+    #[serde(default)]
+    pub x86_lpc: bool,
 }
 
 impl Default for PciHostConfig {
@@ -58,6 +61,7 @@ impl Default for PciHostConfig {
             mmio_size: DEFAULT_MMIO_SIZE,
             host: None,
             intx_irq_base: default_intx_irq_base(),
+            x86_lpc: false,
         }
     }
 }
@@ -118,7 +122,11 @@ impl PciHostUnit {
         let mmio_end = config.mmio_base + config.mmio_size;
         let base = config.ecam_base.min(config.mmio_base);
         let size = ecam_end.max(mmio_end) - base;
-        let host = Arc::new(Mutex::new(PciHost::with_ecam_base(config.ecam_base)));
+        let mut pci_host = PciHost::with_ecam_base(config.ecam_base);
+        if config.x86_lpc {
+            pci_host.enable_x86_lpc();
+        }
+        let host = Arc::new(Mutex::new(pci_host));
         Self {
             id: UnitId::new(id),
             host,
