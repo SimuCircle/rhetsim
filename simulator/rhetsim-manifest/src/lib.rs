@@ -1,4 +1,5 @@
 mod data;
+pub(crate) mod diagnostics;
 pub mod pipeline;
 pub mod plans;
 

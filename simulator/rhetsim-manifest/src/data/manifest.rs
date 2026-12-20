@@ -7,6 +7,7 @@ use rhetsim_kit::ExecutionBinding;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub name: String,
     #[serde(default)]
@@ -22,6 +23,11 @@ pub struct Manifest {
     /// Optional machine-profile data carried through flattening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::profile::ProfileDesc>,
+    /// Optional scenario metadata table carried by flat scenario files.
+    /// Parsed by `rhetsim-control`'s `ScenarioProvider`; the manifest loader
+    /// accepts and ignores it instead of rejecting the wrapper table.
+    #[serde(default, skip_serializing)]
+    pub scenario: Option<toml::Value>,
 }
 
 /// Requested model fidelity: a user-facing preset or an explicit level.
@@ -108,14 +114,14 @@ pub struct UnitDesc {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum CountSpec {
     Fixed(u32),
     Range { from: u32, to: u32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BusDesc {
     Mem {
         id: String,
@@ -185,6 +191,7 @@ fn default_quantum() -> u64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemTargetDesc {
     pub unit: String,
     pub base: u64,
@@ -193,6 +200,7 @@ pub struct MemTargetDesc {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IrqConnectionDesc {
     /// Source unit id.
     pub from: String,
@@ -207,12 +215,14 @@ pub struct IrqConnectionDesc {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResetConnectionDesc {
     pub from: String,
     pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PowerConnectionDesc {
     pub controller: String,
     pub target: String,

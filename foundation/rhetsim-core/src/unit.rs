@@ -183,7 +183,10 @@ impl BootSide {
 /// One executable boot-sequencer step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(tag = "step", rename_all = "snake_case"))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)
+)]
 pub enum BootStep {
     /// Power on a domain and start its scope.
     PowerOn {

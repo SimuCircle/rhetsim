@@ -304,6 +304,7 @@ impl ExpandedManifest {
             buses: root.buses.clone(),
             boot: self.root_boot().cloned().unwrap_or_default(),
             profile: self.profile.clone(),
+            scenario: None,
         })
     }
 }

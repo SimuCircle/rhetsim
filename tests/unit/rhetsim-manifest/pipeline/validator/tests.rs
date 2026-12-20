@@ -23,6 +23,9 @@ fn catalog_with_dram() -> ComponentCatalog {
         .expect("dram class");
     catalog.insert(dram).expect("insert dram");
     catalog
+        .insert(rhetsim_cpu_mock::mock_cpu_class().expect("mock CPU class"))
+        .expect("insert mock CPU");
+    catalog
 }
 
 fn validate_with_catalog(toml: &str) -> ValidationReport {
@@ -39,10 +42,10 @@ fn rejects_duplicate_units_and_buses() {
         name = "dupes"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[buses]]
         kind = "data"
         id = "data0"
@@ -69,7 +72,7 @@ fn rejects_dangling_bus_references() {
         name = "dangling"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[buses]]
         kind = "mem"
         id = "sys-bus"
@@ -96,7 +99,7 @@ fn accepts_signal_suffix_references() {
         name = "signals"
         [[units]]
         id = "soc"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[units]]
         id = "gpgpu0"
         kind = "rhetsim-gpgpu-hetero"
@@ -118,7 +121,7 @@ fn rejects_overlapping_memory_targets() {
         name = "overlap"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[units]]
         id = "dram0"
         kind = "rhetsim-mem-dram"
@@ -151,7 +154,7 @@ fn allows_adjacent_memory_targets() {
         name = "adjacent"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[units]]
         id = "dram0"
         kind = "rhetsim-mem-dram"
@@ -184,7 +187,7 @@ fn overlap_bus_allows_aliases() {
         name = "aliases"
         [[units]]
         id = "cpu0"
-        kind = "mock-cpu"
+        kind = "rhetsim-cpu-mock"
         [[units]]
         id = "dram0"
         kind = "rhetsim-mem-dram"
@@ -209,6 +212,55 @@ fn overlap_bus_allows_aliases() {
         "#,
     );
     assert!(report.is_ok(), "{:?}", report.errors);
+}
+
+#[test]
+fn rejects_unknown_unit_kind_with_catalog() {
+    let report = validate_with_catalog(
+        r#"
+        name = "unknown-kind"
+        [[units]]
+        id = "mystery0"
+        kind = "missing-kind"
+        "#,
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("unknown unit kind 'missing-kind'") && e.contains("mystery0")),
+        "{:?}",
+        report.errors
+    );
+}
+
+#[test]
+fn rejects_irq_connection_without_line() {
+    let report = validate(
+        r#"
+        name = "missing-irq"
+        [[units]]
+        id = "uart0"
+        kind = "rhetsim-io-uart"
+        [[units]]
+        id = "plic0"
+        kind = "rhetsim-intc-plic"
+        [[buses]]
+        kind = "irq"
+        id = "plic-irq"
+        [[buses.connections]]
+        from = "uart0"
+        to = "plic0"
+        "#,
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("bus 'plic-irq'") && e.contains("has no `irq` line")),
+        "{:?}",
+        report.errors
+    );
 }
 
 #[test]

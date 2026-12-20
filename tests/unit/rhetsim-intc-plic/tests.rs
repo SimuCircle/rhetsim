@@ -486,3 +486,15 @@ fn local_core_view_routes_core_context_pairs() {
     );
     assert_eq!(plic.pending_irq(2), None);
 }
+
+#[test]
+fn plic_footprint_matches_documented_window_and_contexts() {
+    let plic = Plic::new("plic0", 32, 8, 0x9200_0000);
+    assert_eq!(plc_size(&plic), 0x40_0000);
+    let large = Plic::new("plic0", 32, 600, 0x0c00_0000);
+    assert_eq!(plc_size(&large), CONTEXT_BASE + 600 * CONTEXT_STRIDE);
+}
+
+fn plc_size(plic: &Plic) -> u64 {
+    plic.size()
+}

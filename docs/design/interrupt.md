@@ -139,7 +139,8 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
 - level 源（PLIC 外部线）在条件成立期间保持 assert；
 - PLIC 源 ID 1..=1023（source 0 保留），bitmap 为 `N/32 + 1` word（N 为 32
   倍数时最高源在下一 word bit0）；priority/threshold 仅保留 3 位；非法配置
-  经 `PlicConfig`/`try_new` 返回错误而非 assert；
+  经 `PlicConfig`/`try_new` 返回错误而非 assert；`MemTarget` footprint 至少
+  4 MiB，context 阈值区超过时按 `0x200000 + num_contexts * 0x1000` 扩展；
 - PLIC claim 清 pending 并记录 owner，complete 后若 level 源仍 assert 则
   由 gateway 重新挂起；claim 前 level 撤除则清 pending；`pulse`（MSI/边沿）
   锁存 pending，claim 清除后 complete 不重挂（自清除）；complete 只接受当前

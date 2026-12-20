@@ -241,7 +241,7 @@ kind = "probe"
 }
 
 #[test]
-fn realize_warns_about_unknown_unit_kinds() {
+fn realize_rejects_unknown_unit_kinds() {
     let manifest = load_from_str(
         r#"
 name = "realize-unknown"
@@ -252,17 +252,13 @@ kind = "missing-kind"
     )
     .expect("parse manifest");
 
-    let platform = Realizer::with_catalog(Arc::new(catalog()))
-        .realize(&manifest)
-        .expect("realize");
-    assert!(platform.unit_reg().executable_units().is_empty());
+    let error = match Realizer::with_catalog(Arc::new(catalog())).realize(&manifest) {
+        Ok(_) => panic!("unknown unit kind must fail"),
+        Err(error) => error.to_string(),
+    };
     assert!(
-        platform
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("missing-kind")),
-        "{:?}",
-        platform.warnings
+        error.contains("unknown unit kind 'missing-kind'") && error.contains("mystery0"),
+        "{error}"
     );
 }
 
@@ -461,48 +457,201 @@ irq = 7
 }
 
 #[test]
-fn realize_reference_machine_wires_uart_to_plic() {
+fn realize_rejects_missing_irq_sink() {
     let mut catalog = ComponentCatalog::new();
-    insert_memory(&mut catalog, "rhetsim-mem-dram", dram_factory);
+    catalog
+        .insert(rhetsim_io_uart::uart_class().expect("UART class"))
+        .expect("catalog insert");
+    let manifest = load_from_str(
+        r#"
+name = "irq-missing-sink"
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[units]]
+id = "uart1"
+kind = "rhetsim-io-uart"
+
+[[buses]]
+kind = "irq"
+id = "irq0"
+
+[[buses.connections]]
+from = "uart0"
+to = "uart1"
+port = "irq"
+irq = 10
+"#,
+    )
+    .expect("parse manifest");
+    let error = match Realizer::with_catalog(Arc::new(catalog)).realize(&manifest) {
+        Ok(_) => panic!("missing IrqSink must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("sink 'uart1' does not expose an IrqSink"),
+        "{error}"
+    );
+}
+
+#[test]
+fn realize_rejects_irq_source_without_port() {
+    let sink_state = Arc::new(SinkState::default());
+    let mut catalog = ComponentCatalog::new();
+    let state = Arc::clone(&sink_state);
     insert_unit(
         &mut catalog,
-        "rhetsim-io-uart",
-        UnitCaps::ADDRESSABLE,
+        "probe-sink",
+        UnitCaps::IRQ_SINK,
         &[FidelityLevel::Functional],
-        |ctx| Ok(Box::new(rhetsim_io_uart::Uart::new(ctx.id.as_str())) as Box<dyn Unit>),
+        move |ctx| {
+            Ok(Box::new(SinkUnit {
+                id: UnitId::new(ctx.id.as_str()),
+                state: Arc::clone(&state),
+            }) as Box<dyn Unit>)
+        },
     );
     insert_unit(
         &mut catalog,
-        "rhetsim-intc-plic",
+        "probe-plain",
         UnitCaps::ADDRESSABLE,
         &[FidelityLevel::Functional],
         |ctx| {
-            let config = ctx.config;
-            let num_sources = config
-                .get("num_sources")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(64) as usize;
-            let num_contexts = config
-                .get("num_contexts")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(2) as usize;
-            let base = config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x0c00_0000);
-            Ok(Box::new(rhetsim_intc_plic::Plic::new(
-                ctx.id.as_str(),
-                num_sources,
-                num_contexts,
-                base,
-            )) as Box<dyn Unit>)
+            Ok(Box::new(Probe {
+                id: UnitId::new(ctx.id.as_str()),
+                realized: Arc::new(AtomicBool::new(false)),
+            }) as Box<dyn Unit>)
         },
     );
+    let manifest = load_from_str(
+        r#"
+name = "irq-missing-source-port"
 
+[[units]]
+id = "src0"
+kind = "probe-plain"
+
+[[units]]
+id = "sink0"
+kind = "probe-sink"
+
+[[buses]]
+kind = "irq"
+id = "irq0"
+
+[[buses.connections]]
+from = "src0"
+to = "sink0"
+irq = 7
+"#,
+    )
+    .expect("parse manifest");
+    let error = match Realizer::with_catalog(Arc::new(catalog)).realize(&manifest) {
+        Ok(_) => panic!("missing irq source port must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("source 'src0' has no irq source port"),
+        "{error}"
+    );
+}
+
+#[test]
+fn realize_rejects_mem_bus_map_failure() {
+    let manifest = load_from_str(
+        r#"
+name = "mem-map-failure"
+
+[[units]]
+id = "cpu0"
+kind = "cpu"
+
+[[units]]
+id = "dram0"
+kind = "mem"
+[units.config]
+size = 4096
+base = 0x80000000
+
+[[units]]
+id = "dram1"
+kind = "mem"
+[units.config]
+size = 4096
+base = 0x80001000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+
+[[buses.targets]]
+unit = "dram0"
+base = 0x80000000
+size = 1
+
+[[buses.targets]]
+unit = "dram1"
+base = 0x80000001
+size = 1
+"#,
+    )
+    .expect("parse manifest");
+    let error = match Realizer::with_catalog(Arc::new(catalog())).realize(&manifest) {
+        Ok(_) => panic!("overlapping bus mapping must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("mem bus 'sys-bus': map 'dram1' at 0x80000001"),
+        "{error}"
+    );
+}
+
+#[test]
+fn realize_rejects_unregistered_mem_target() {
+    let manifest = load_from_str(
+        r#"
+name = "mem-target-missing"
+
+[[units]]
+id = "cpu0"
+kind = "cpu"
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = ["cpu0"]
+
+[[buses.targets]]
+unit = "cpu0"
+base = 0x1000
+size = 4096
+"#,
+    )
+    .expect("parse manifest");
+    let error = match Realizer::with_catalog(Arc::new(catalog())).realize(&manifest) {
+        Ok(_) => panic!("non-addressable target must fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("target 'cpu0' is not a registered memory or addressable unit"),
+        "{error}"
+    );
+}
+
+#[test]
+fn realize_reference_machine_wires_uart_to_plic() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../platforms/cpu/embedded/riscv-virt/machine.toml");
-    let manifest = rhetsim_manifest::load_from_file(&path).expect("load machine");
+    let mut manifest = rhetsim_manifest::load_from_file(&path).expect("load machine");
+    // The partial-catalog realization focused on bus wiring; without a
+    // firmware asset the full CPU class would reject the boot description
+    // before IRQ wiring runs.
+    manifest.boot = Default::default();
     let machine_dir = path.parent().expect("machine directory");
+    let catalog = rhetsim_cli::catalog().expect("component catalog");
     let platform = Realizer::with_catalog(Arc::new(catalog))
         .realize_with_dir(&manifest, machine_dir)
         .expect("realize");
@@ -664,11 +813,7 @@ kind = "rhetsim-io-uart"
 [[buses]]
 kind = "irq"
 id = "irq0"
-
-[[buses.connections]]
-from = "uart0"
-to = "uart0"
-irq = 10
+connections = []
 "#,
     )
     .expect("manifest");

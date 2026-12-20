@@ -141,6 +141,15 @@ impl Realizer {
         let boundary_set = &mut *out.boundary_set;
         let domain = plan.domain;
         let path = &plan.path;
+        for desc in &domain.units {
+            if self.class(&desc.kind).is_none() {
+                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    desc.kind,
+                    path.qualify(&desc.id)
+                )));
+            }
+        }
         let world = world_map.get(path).copied().unwrap_or_default();
         let shared_binding = shared_plan
             .provider(path)
@@ -236,9 +245,13 @@ impl Realizer {
         let mut mem_targets: HashMap<String, Arc<dyn MemTarget>> = HashMap::new();
         let mut host_memory: BTreeMap<String, Arc<dyn HostMemory>> = BTreeMap::new();
         for desc in &domain.units {
-            let Some(class) = self.class(&desc.kind) else {
-                continue;
-            };
+            let class = self.class(&desc.kind).ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    desc.kind,
+                    path.qualify(&desc.id)
+                ))
+            })?;
             let id = path.qualify(&desc.id);
             let level = fidelity.get(id.as_str()).copied().unwrap_or_default();
             let ComponentFactory::Memory(factory) = class.factory_for(level) else {
@@ -288,10 +301,12 @@ impl Realizer {
         let mut realize_order: Vec<UnitId> = Vec::new();
         for desc in &domain.units {
             let id = path.qualify(&desc.id);
-            let Some(class) = self.class(&desc.kind) else {
-                warnings.push(format!("unknown unit kind '{}' for '{}'", desc.kind, id));
-                continue;
-            };
+            let class = self.class(&desc.kind).ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    desc.kind, id
+                ))
+            })?;
             let level = fidelity.get(id.as_str()).copied().unwrap_or_default();
             let ComponentFactory::Unit(factory) = class.factory_for(level) else {
                 continue;
@@ -378,19 +393,20 @@ impl Realizer {
                     });
                     match target {
                         Some(target) => {
-                            if let Err(error) =
-                                bus.map(Arc::clone(&target), target_desc.base, MemAttrs::rw(), None)
-                            {
-                                warnings.push(format!(
-                                    "mem bus '{id}': map '{}' at 0x{:x}: {error}",
-                                    target_desc.unit, target_desc.base
-                                ));
-                            }
+                            bus.map(Arc::clone(&target), target_desc.base, MemAttrs::rw(), None)
+                                .map_err(|error| {
+                                    rhetsim_core::error::OmniError::InvalidConfig(format!(
+                                        "mem bus '{id}': map '{}' at 0x{:x}: {error}",
+                                        target_desc.unit, target_desc.base
+                                    ))
+                                })?;
                         }
-                        None => warnings.push(format!(
-                            "mem bus '{id}': target '{}' is not a registered memory or addressable unit",
-                            target_desc.unit
-                        )),
+                        None => {
+                            return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                                "mem bus '{id}': target '{}' is not a registered memory or addressable unit",
+                                target_desc.unit
+                            )));
+                        }
                     }
                 }
                 for view in boundary_views.iter().filter(|view| view.bus == *id) {
@@ -468,13 +484,16 @@ impl Realizer {
 
         // 5. 可执行单元（需要 MemBus 注入）。
         for desc in &domain.units {
-            let Some(class) = self.class(&desc.kind) else {
-                continue;
-            };
+            let id = path.qualify(&desc.id);
+            let class = self.class(&desc.kind).ok_or_else(|| {
+                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    desc.kind, id
+                ))
+            })?;
             if !class.caps.contains(UnitCaps::EXECUTABLE) {
                 continue;
             }
-            let id = path.qualify(&desc.id);
             let level = fidelity.get(id.as_str()).copied().unwrap_or_default();
             let ComponentFactory::Unit(factory) = class.factory_for(level) else {
                 continue;
@@ -508,13 +527,7 @@ impl Realizer {
         }
 
         // 6. IRQ 接线（需要单元存在后取得 sink/source）。
-        wire_irq_buses(
-            &buses_desc,
-            &unit_reg,
-            &mut buses,
-            &mut irq_router,
-            warnings,
-        );
+        wire_irq_buses(&buses_desc, &unit_reg, &mut buses, &mut irq_router)?;
         wire_boundary_irqs(&boundary_views, &unit_reg, &mut irq_router)?;
         boundary_set.bind_irq_domain_routes(path, &unit_reg)?;
 

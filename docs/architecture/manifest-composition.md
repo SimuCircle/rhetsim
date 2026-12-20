@@ -143,9 +143,23 @@ Manifest/CLI 覆盖顺序（`entry/rhetsim-cli`）：
   缺失待加载 IP 版本均在运行前失败；
 - 校验警告（如 Passive 域声明 boot 资产不可运行）保留在 `ValidationReport`
   与 CLI 输出，不静默升级为执行。
+- manifest 输入结构 fail-closed：`Manifest`、`BusDesc`（含各 bus 变体字段）、
+  `MemTargetDesc`、`IrqConnectionDesc`、`ResetConnectionDesc`、
+  `PowerConnectionDesc`、`CountSpec`、`BootDesc`/`BootStep` 以及
+  expanded/layered/profile 结构均启用 `deny_unknown_fields`，拼错字段在解析期
+  报错；flat scenario 顶层 `[scenario]` 表由 `Manifest.scenario` 接受并由
+  `ScenarioProvider` 单独解析，不进入 manifest 拓扑。
+- 语义校验错误在加载路径带源位置：`file:line: <message>`；layered 错误定位到
+  实际声明的 layer 文件，in-memory 文档使用 `<manifest>:line`。
+- Realizer fail-closed：未知 unit kind、IRQ 连接缺少 `irq` 行号、目标不暴露
+  `IrqSink` 或源没有 IRQ source port、MemBus 目标未注册或映射失败（重叠/溢出等）
+  均返回错误并中止 realize，不再退化为 warning 或静默跳过。
+- 层 `isa` / `cpu_profile` 只作兼容元数据并做一致性检查，不注入 CPU unit
+  config；CPU profile 名称只由 CPU 组件 class 的 typed config/validator 校验。
 
 ## 6. 决策索引
 
 | ID | 决策 |
 |---|---|
 | B2-MC1 | 冻结 document form → layered（machine/board/soc）→ embedded provider → scenario/CLI 覆盖的唯一优先级与 bus 合并规则；validator 回归覆盖于 `tests/manifest/topology.rs` 与 `tests/cli/test_driver.rs` |
+| FAIL-CLOSED | 输入结构 `deny_unknown_fields` 全覆盖、语义 diagnostics 带 `file:line`、Realizer 未知 kind/漏 IRQ/map 失败为硬错误；回归覆盖于 `tests/manifest/topology.rs`、`tests/manifest/realize.rs`、`tests/manifest/child_domains.rs` 与 validator unit tests |

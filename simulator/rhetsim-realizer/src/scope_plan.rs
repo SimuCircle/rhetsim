@@ -111,10 +111,13 @@ pub fn plan_scopes(
     for plan in &plans {
         let domain_scope = domain_scopes.get(&plan.path).copied().flatten();
         for unit in &plan.domain.units {
-            let Some(class) = catalog.get(&unit.kind) else {
-                continue;
-            };
             let id = plan.path.qualify(&unit.id);
+            let Some(class) = catalog.get(&unit.kind) else {
+                return Err(OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    unit.kind, id
+                )));
+            };
             let effective =
                 ExecutionBinding::resolve(plan.execution, unit.execution, class.default_execution);
             let creates_local = match unit.execution {

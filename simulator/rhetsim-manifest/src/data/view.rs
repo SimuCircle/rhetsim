@@ -123,6 +123,7 @@ impl<'a> DomainView<'a> {
             buses: self.buses().to_vec(),
             boot: self.boot().cloned().unwrap_or_default(),
             profile: self.manifest.profile.clone(),
+            scenario: None,
         }
     }
 

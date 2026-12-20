@@ -8,7 +8,8 @@
 //!     +0x000  threshold
 //!     +0x004  claim/complete
 //!
-//! Total size: 0x400000 (4 MiB)
+//! Minimum advertised size: 0x400000 (4 MiB); larger context counts grow
+//! the threshold/claim region (0x200000 + num_contexts * 0x1000).
 //!
 //! Default semantics follow the PLIC spec: priority/threshold are 3-bit,
 //! pending is a gateway latch, claim clears pending and records the claiming
@@ -37,7 +38,15 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-const PLIC_SIZE: u64 = 0x400_0000;
+const MIN_PLIC_SIZE: u64 = 0x40_0000;
+
+/// Address footprint advertised by the PLIC: the standard 4 MiB window,
+/// extended when `num_contexts` needs threshold/claim pages past it.
+fn plic_size(num_contexts: usize) -> u64 {
+    let contexts_end =
+        CONTEXT_BASE.saturating_add((num_contexts as u64).saturating_mul(CONTEXT_STRIDE));
+    contexts_end.max(MIN_PLIC_SIZE)
+}
 /// Maximum source ID per RISC-V PLIC spec: source 0 is reserved, so
 /// 32 bitmap words cover IDs 1..=1023.
 const MAX_SOURCES: usize = 1023;
@@ -359,7 +368,7 @@ impl MemTarget for Plic {
         self.base
     }
     fn size(&self) -> u64 {
-        PLIC_SIZE
+        plic_size(self.num_contexts)
     }
 
     fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
@@ -818,7 +827,7 @@ fn validate_plic_config(config: &PlicConfig) -> Result<(), String> {
             config.num_contexts
         ));
     }
-    if config.base > u64::MAX - PLIC_SIZE {
+    if config.base > u64::MAX - plic_size(config.num_contexts) {
         return Err(format!(
             "base {:#x} overlaps the end of the address space",
             config.base

@@ -377,14 +377,6 @@ impl Realizer {
                 )
             })?
             .clone();
-        for desc in &root.domain.units {
-            if self.class(&desc.kind).is_none() {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
-                    "unknown unit kind '{}' for root unit '{}'",
-                    desc.kind, desc.id
-                )));
-            }
-        }
         let mut boundary_set = BoundarySet::default();
         let mut fidelity = BTreeMap::new();
         let mut requested_fidelity = BTreeMap::new();

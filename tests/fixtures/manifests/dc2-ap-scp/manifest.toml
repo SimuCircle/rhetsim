@@ -100,7 +100,7 @@ targets = [
 kind = "irq"
 id = "scp-irq"
 connections = [
-  { from = "uart0", to = "plic0" },
+  { from = "uart0", to = "plic0", irq = 10 },
 ]
 
 [domains.boot]

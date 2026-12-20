@@ -70,7 +70,24 @@ impl Validator {
         manifest: &Manifest,
         catalog: &ComponentCatalog,
     ) -> OmniResult<ValidationReport> {
-        self.validate_impl(manifest, Some(catalog))
+        let mut report = self.validate_impl(manifest, Some(catalog))?;
+        for unit in &manifest.units {
+            if catalog.get(&unit.kind).is_none() {
+                report.errors.push(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    unit.kind, unit.id
+                ));
+            }
+        }
+        for template in &manifest.templates {
+            if catalog.get(&template.kind).is_none() {
+                report.errors.push(format!(
+                    "unknown unit kind '{}' for template '{}'",
+                    template.kind, template.id
+                ));
+            }
+        }
+        Ok(report)
     }
 
     fn validate_impl(
@@ -226,6 +243,18 @@ impl Validator {
 
             for bus in &plan.domain.buses {
                 let bus_id = bus.id().to_string();
+                if let BusDesc::Irq { connections, .. } = bus {
+                    for connection in connections {
+                        if connection.irq.is_none() {
+                            report.errors.push(format!(
+                                "domain '{}': irq bus '{bus_id}': connection {}->{} has no `irq` line",
+                                path.as_str(),
+                                connection.from,
+                                connection.to
+                            ));
+                        }
+                    }
+                }
                 visit_bus_refs(bus, |field, reference, signal| {
                     let exists = if signal {
                         reference_exists(reference, &local_units)
@@ -307,8 +336,8 @@ impl Validator {
         Ok(report)
     }
 
-    /// Catalog-dependent expanded checks: execution binding, Passive domains
-    /// and singleton policy. Unknown kinds remain warnings at realize time.
+    /// Catalog-dependent expanded checks: known kinds, typed config,
+    /// execution binding, Passive domains and singleton policy.
     pub fn validate_expanded_with_catalog(
         &self,
         manifest: &ExpandedManifest,
@@ -361,7 +390,14 @@ impl Validator {
             let path = &plan.path;
             let mut singletons: HashMap<&str, &str> = HashMap::new();
             for unit in &plan.domain.units {
+                let qualified = path.qualify(&unit.id);
                 let Some(class) = catalog.get(&unit.kind) else {
+                    report.errors.push(format!(
+                        "domain '{}': unknown unit kind '{}' for '{}'",
+                        path.as_str(),
+                        unit.kind,
+                        qualified
+                    ));
                     continue;
                 };
                 let resolved = ExecutionBinding::resolve(
@@ -369,7 +405,6 @@ impl Validator {
                     unit.execution,
                     class.default_execution,
                 );
-                let qualified = path.qualify(&unit.id);
                 if let Err(message) = class.validate_config_value(&unit.config) {
                     report.errors.push(format!(
                         "unit '{}' (kind '{}'): invalid config: {message}",

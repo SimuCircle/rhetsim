@@ -247,6 +247,12 @@ impl Validator {
                 }
                 BusDesc::Irq { id, connections } => {
                     for connection in connections {
+                        if connection.irq.is_none() {
+                            report.errors.push(format!(
+                                "bus '{id}': connection {}->{} has no `irq` line",
+                                connection.from, connection.to
+                            ));
+                        }
                         check_signal_ref(id, "from", &connection.from, ids, report);
                         check_signal_ref(id, "to", &connection.to, ids, report);
                     }

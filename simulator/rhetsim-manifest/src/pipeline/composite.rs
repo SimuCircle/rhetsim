@@ -61,7 +61,11 @@ pub fn expand_composites(
     for domain in &parent_domains {
         for unit in &domain.units {
             let Some(class) = catalog.get(&unit.kind) else {
-                continue;
+                return Err(OmniError::InvalidConfig(format!(
+                    "unknown unit kind '{}' for '{}'",
+                    unit.kind,
+                    DomainPath::new(domain.id.clone()).qualify(&unit.id)
+                )));
             };
             let Some(composite) = &class.composite else {
                 continue;
