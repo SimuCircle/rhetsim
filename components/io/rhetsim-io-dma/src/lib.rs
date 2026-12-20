@@ -116,22 +116,38 @@ impl DmaEngine {
             .read_or_recover()
             .clone()
             .ok_or(OmniError::NotSupported("dma bus not attached"))?;
-        let mut error = None;
+        let mut error = if src.checked_add(len).is_none() {
+            Some(transaction_error(&OmniError::AddressNotMapped(src)))
+        } else if dst.checked_add(len).is_none() {
+            Some(transaction_error(&OmniError::AddressNotMapped(dst)))
+        } else {
+            None
+        };
         let full_words = len / 8;
         let tail = len % 8;
 
-        for i in 0..full_words {
-            let off = i * 8;
-            match bus.read(src + off, MemAccessSize::U64, 0, self.world) {
-                Ok(val) => {
-                    if let Err(err) = bus.write(dst + off, MemAccessSize::U64, val, 0, self.world) {
+        if error.is_none() {
+            for i in 0..full_words {
+                let off = i * 8;
+                let (Some(read_addr), Some(write_addr)) =
+                    (src.checked_add(off), dst.checked_add(off))
+                else {
+                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    break;
+                };
+                match bus.read(read_addr, MemAccessSize::U64, 0, self.world) {
+                    Ok(val) => {
+                        if let Err(err) =
+                            bus.write(write_addr, MemAccessSize::U64, val, 0, self.world)
+                        {
+                            error = Some(transaction_error(&err));
+                            break;
+                        }
+                    }
+                    Err(err) => {
                         error = Some(transaction_error(&err));
                         break;
                     }
-                }
-                Err(err) => {
-                    error = Some(transaction_error(&err));
-                    break;
                 }
             }
         }
@@ -139,10 +155,20 @@ impl DmaEngine {
         if error.is_none() {
             let base_off = full_words * 8;
             for i in 0..tail {
-                match bus.read(src + base_off + i, MemAccessSize::U8, 0, self.world) {
+                let Some(off) = base_off.checked_add(i) else {
+                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    break;
+                };
+                let (Some(read_addr), Some(write_addr)) =
+                    (src.checked_add(off), dst.checked_add(off))
+                else {
+                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    break;
+                };
+                match bus.read(read_addr, MemAccessSize::U8, 0, self.world) {
                     Ok(val) => {
                         if let Err(err) =
-                            bus.write(dst + base_off + i, MemAccessSize::U8, val, 0, self.world)
+                            bus.write(write_addr, MemAccessSize::U8, val, 0, self.world)
                         {
                             error = Some(transaction_error(&err));
                             break;

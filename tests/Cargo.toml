@@ -1176,3 +1176,7 @@ path = "unit/rhetsim-cli/options/tests.rs"
 [[test]]
 name = "unit-rhetsim-dbg-debugger-tests"
 path = "unit/rhetsim-dbg/debugger/tests.rs"
+
+[[test]]
+name = "components-guest_harden"
+path = "components/guest-harden.rs"

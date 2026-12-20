@@ -264,15 +264,18 @@ impl<'a> Interpreter<'a> {
                 let l2_addr = self.gpr(self.value(insn, "raddr_d") as usize);
                 let ddr_addr = self.gpr(self.value(insn, "raddr_s") as usize);
                 let valid_c_num = self.gpr(self.value(insn, "rvalid_c_num") as usize);
-                self.conv.weight_group = valid_c_num + 1;
+                let group = valid_c_num
+                    .checked_add(1)
+                    .ok_or_else(|| dimension_fault(self.pc, "L2_LOAD_W"))?;
+                self.conv.weight_group = group;
                 if let Some(slot) = self
                     .weight_rows
                     .iter_mut()
                     .find(|(addr, _)| *addr == l2_addr)
                 {
-                    slot.1 = valid_c_num + 1;
+                    slot.1 = group;
                 } else {
-                    self.weight_rows.push((l2_addr, valid_c_num + 1));
+                    self.weight_rows.push((l2_addr, group));
                 }
                 let cfg = self.l2_load_w_conf;
                 self.l2_load_weights(l2_addr, ddr_addr, valid_c_num, cfg)?;
