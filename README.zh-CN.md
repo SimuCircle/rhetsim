@@ -197,8 +197,9 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 `visionfive2`）、`platforms/reference/server/`（`riscv-virt-advanced`）和
 `platforms/reference/hetero/`（`arm-riscv-gpgpu`）；`k230` 机器预设使用
 `embedded/c908-full/`。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
-其余目录（`em2-mcu-soc`、`dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`）保存
-schema v2 域参考 manifest 与 README。
+其余目录（`em2-mcu-soc`）保存 schema v2 域参考 manifest 与 README；
+`dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d` 三个仅声明 manifest 已移至
+`tests/fixtures/manifests/` 作为校验夹具（只校验与列出，不作为完整机器启动）。
 `rhetsim-rv64-advanced` 声明了 F/D，但参考内核配置设置 `CONFIG_FPU=n`；要运行
 浮点代码，需在内核中启用 FPU 并使用 lp64d 用户态。
 

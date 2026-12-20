@@ -23,7 +23,7 @@ fn stderr(output: &Output) -> String {
 
 fn reference(name: &str) -> PathBuf {
     support::repo_root()
-        .join("platforms/reference/server")
+        .join("tests/fixtures/manifests")
         .join(name)
         .join("manifest.toml")
 }

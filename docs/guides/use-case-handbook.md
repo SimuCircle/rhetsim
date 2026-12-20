@@ -94,10 +94,10 @@ rhetsim platforms/reference/embedded/riscv-virt/machine.toml --print-expanded
 rhetsim inspect platforms/reference/embedded/riscv-virt/machine.toml --list-domains
 
 # 域/边界/启动序列结构检查
-rhetsim inspect platforms/reference/server/dc2-ap-scp/manifest.toml --list-domains
-rhetsim inspect platforms/reference/server/dc2-ap-scp/manifest.toml --list-boundaries
-rhetsim inspect platforms/reference/server/dc2-ap-scp/manifest.toml --list-power
-rhetsim inspect platforms/reference/server/dc2-ap-scp/manifest.toml --print-boot-plan
+rhetsim inspect tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-domains
+rhetsim inspect tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-boundaries
+rhetsim inspect tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-power
+rhetsim inspect tests/fixtures/manifests/dc2-ap-scp/manifest.toml --print-boot-plan
 ```
 
 完整可启动资产（固件、内核、initrd、磁盘等）由 `rhetsim-dev-platform` 的
@@ -218,10 +218,10 @@ initial_power = "on"
 | `platforms/reference/embedded/c908-full/` | 大核/多核 C908 示例 |
 | `platforms/reference/embedded/visionfive2/` | VisionFive2 分层示例 |
 | `platforms/reference/hetero/arm-riscv-gpgpu/` | Arm + RISC-V + GPGPU 异构拓扑示例 |
-| `platforms/reference/server/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
+| `tests/fixtures/manifests/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
 | `platforms/reference/embedded/em2-mcu-soc/` | SoC + MCU 子域、FabricPort/QoS 声明、identity DMA port |
-| `platforms/reference/server/dc3-cxl/` | Host + CXL memory/device + ExternalDomain 声明与 loopback test double |
-| `platforms/reference/server/chiplet-d2d/` | 双域 chiplet d2d 声明与 loopback test double |
+| `tests/fixtures/manifests/dc3-cxl/` | Host + CXL memory/device + ExternalDomain 声明与 loopback test double |
+| `tests/fixtures/manifests/chiplet-d2d/` | 双域 chiplet d2d 声明与 loopback test double |
 
 参考 manifest 的 README 给出各自的检查命令；不是所有参考拓扑都在当前版本
 作为完整整机启动，具体能力与阶段状态以

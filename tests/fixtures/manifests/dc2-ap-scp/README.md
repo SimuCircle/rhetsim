@@ -16,8 +16,8 @@ validated and listed by `rhetsim-cli`, not booted as a full machine in A5.
 Inspect it with:
 
 ```bash
-rhetsim-cli platforms/reference/server/dc2-ap-scp/manifest.toml --print-expanded
-rhetsim-cli platforms/reference/server/dc2-ap-scp/manifest.toml --list-domains
-rhetsim-cli platforms/reference/server/dc2-ap-scp/manifest.toml --list-boundaries
-rhetsim-cli platforms/reference/server/dc2-ap-scp/manifest.toml --list-power
+rhetsim-cli tests/fixtures/manifests/dc2-ap-scp/manifest.toml --print-expanded
+rhetsim-cli tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-domains
+rhetsim-cli tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-boundaries
+rhetsim-cli tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-power
 ```

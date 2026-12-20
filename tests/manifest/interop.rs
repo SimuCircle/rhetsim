@@ -11,7 +11,7 @@ fn repo_root() -> PathBuf {
 
 fn reference(name: &str) -> ExpandedManifest {
     let path = repo_root()
-        .join("platforms/reference/server")
+        .join("tests/fixtures/manifests")
         .join(name)
         .join("manifest.toml");
     match load_document_from_file(&path)

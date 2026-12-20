@@ -207,8 +207,11 @@ Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
 (`riscv-virt-advanced`) and `platforms/reference/hetero/`
 (`arm-riscv-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
 Each layered machine directory keeps its SoC profile under `soc/`. The
-remaining reference directories (`em2-mcu-soc`, `dc2-ap-scp`, `dc3-cxl`,
-`chiplet-d2d`) hold schema-v2 domain reference manifests and READMEs.
+remaining reference directory (`em2-mcu-soc`) holds a schema-v2 domain
+reference manifest and README; the `dc2-ap-scp`, `dc3-cxl` and
+`chiplet-d2d` declaration-only manifests live under
+`tests/fixtures/manifests/` as validation fixtures (validated and listed,
+not booted as full machines).
 `rhetsim-rv64-advanced` advertises F/D, but the reference kernel config sets
 `CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland to run
 floating-point code.
