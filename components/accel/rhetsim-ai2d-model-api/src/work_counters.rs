@@ -4,7 +4,7 @@
 //! [`measure`] derives the same quantities from the decoded window with
 //! [`crate::job::plan_tile`].  The cross-model gate compares the two.
 
-use crate::job::{plan_tile, Config};
+use crate::job::{plan_tile, TileConfig};
 
 /// Work performed by one or more AI2D tile jobs.
 ///
@@ -63,7 +63,7 @@ impl Ai2dWorkCounters {
 ///
 /// The functional [`crate::job::execute`] counts the same quantities in its
 /// loops; the two must agree for every supported window.
-pub fn measure(cfg: &Config) -> Ai2dWorkCounters {
+pub fn measure(cfg: &TileConfig) -> Ai2dWorkCounters {
     let plan = plan_tile(cfg);
     let channels = cfg.channels as u64;
     let tile_w = cfg.tile_w as u64;

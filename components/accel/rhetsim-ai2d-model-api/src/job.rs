@@ -41,7 +41,7 @@ pub struct Outcome {
     pub work: Ai2dWorkCounters,
 }
 
-pub struct Config {
+pub struct TileConfig {
     pub channels: usize,
     pub src: [u32; 4],
     pub dst: [u32; 4],
@@ -66,7 +66,7 @@ pub struct Config {
     pub intr_mask: bool,
 }
 
-pub fn decode(words: &[u32; 36]) -> Result<Config, &'static str> {
+pub fn decode(words: &[u32; 36]) -> Result<TileConfig, &'static str> {
     let channel = (words[18] & 7) as usize;
     let dst_channel = ((words[18] >> 3) & 7) as usize;
     let interpolation = (words[18] >> 8) & 3;
@@ -160,7 +160,7 @@ pub fn decode(words: &[u32; 36]) -> Result<Config, &'static str> {
     // The runtime masks completion IRQs for intermediate tiles of a batch
     // and clears the mask on the batch's last tile.
     let intr_mask = (words[31] >> 30) & 1 != 0;
-    Ok(Config {
+    Ok(TileConfig {
         channels: channel,
         src,
         dst,
@@ -205,7 +205,7 @@ pub(crate) struct TilePlan {
     pub bottom_rows: usize,
 }
 
-pub(crate) fn plan_tile(cfg: &Config) -> TilePlan {
+pub(crate) fn plan_tile(cfg: &TileConfig) -> TilePlan {
     let cx0 = (f64::from(cfg.src_x) / cfg.scale_x).round() as usize;
     let cy0 = (f64::from(cfg.src_y) / cfg.scale_y).round() as usize;
     // The first tile row's dst_y is the slice origin including the top pad;
