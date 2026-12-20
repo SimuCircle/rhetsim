@@ -17,7 +17,7 @@
 //! `compute_ns + memory_ns` for serialized models.
 //!
 //! Defaults are architectural assumptions, not measurements; the report
-//! exposes them together with per-network calibration error.
+//! exposes them with a datasheet target comparison, not a calibration claim.
 
 use crate::work_counters::KpuWorkCounters;
 use rhetsim_kit::backend::timing::FidelityLevel;
@@ -227,7 +227,7 @@ impl KpuTiming {
     }
 }
 
-/// One datasheet calibration point.
+/// One datasheet target-comparison point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalibrationNetwork {
     /// Report label.
@@ -261,7 +261,7 @@ pub const CALIBRATION_NETWORKS: [CalibrationNetwork; 3] = [
     },
 ];
 
-/// Result of calibrating one network against one timing model.
+/// Result of comparing one network against one timing model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalibrationResult {
     pub network: &'static str,

@@ -45,7 +45,7 @@ fn list_units_json_reports_descriptors_and_schema() {
         .contains("not calibrated"));
     assert_eq!(
         loose["evidence"]["reference"],
-        "components/accel/rhetsim-kpu-k230-perf/src/timing.rs (KpuTiming)"
+        "components/accel/rhetsim-kpu-k230-model-api/src/timing.rs (KpuTiming)"
     );
     assert_eq!(loose["tolerances"][0]["metric"], "last_duration_ns");
     assert_eq!(

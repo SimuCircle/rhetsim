@@ -50,6 +50,13 @@ checker 复用同一套比较逻辑。
 一个 job/descriptor 时发出 `dma` 完成 trace；functional 与 perf 设备都通过
 各 factory 注入 `Trace`。
 
+KPU 另有一条生产 trace oracle：functional `Kpu` 为每个成功作业记录
+`KpuJobTrace`（程序快照、512 B tensor 表与功能步数），并在功能 boot 的
+`--kpu-perf-report` 中经共享 `analyze` 重放核对，报告
+`verification.source = "functional"` 且要求 `functional_steps == replay_steps`；
+性能设备继续使用同一模型 API 的 `replay_job`（报告 source 为
+`"performance"`），两侧共享 `MAX_PROGRAM_BYTES` 与步数预算常量。
+
 ### 2.2 Model guarantees 消费
 
 `CrossModelObservation` 记录每个 unit 的 `unit` 标识、fidelity 对应的

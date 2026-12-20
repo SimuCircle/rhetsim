@@ -23,11 +23,14 @@ pub use rhetsim_kpu_k230_model_api::isa;
 pub mod interpreter;
 
 pub use class::kpu_class;
+use rhetsim_kpu_k230_model_api::analyze::{analyze, KpuJobTrace};
+use rhetsim_kpu_k230_model_api::report::{self, ReportSource};
 pub use rhetsim_kpu_k230_model_api::{
-    KpuConfig, CTRL_CPU_INTR_CLEAR, CTRL_DEBUG_MODE, CTRL_ENABLE, KIND, KPU_METRICS,
-    L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_AI2D_PC, REG_BREAKPOINT_PC, REG_CLK_GATE,
-    REG_CTRL, REG_END_PC, REG_ICACHE_CFG, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_INTR,
-    STATUS_RESET_SHIFT, STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE, WORK_PENDING, WORK_RUNNING,
+    KpuConfig, CTRL_CPU_INTR_CLEAR, CTRL_DEBUG_MODE, CTRL_ENABLE, DEFAULT_STEP_BUDGET, KIND,
+    KPU_METRICS, L2_WINDOW_BASE, L2_WINDOW_LEN, MAX_PROGRAM_BYTES, MAX_STEP_BUDGET, MMIO_SIZE,
+    REG_AI2D_PC, REG_BREAKPOINT_PC, REG_CLK_GATE, REG_CTRL, REG_END_PC, REG_ICACHE_CFG,
+    REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_INTR, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT,
+    WORK_ERROR, WORK_IDLE, WORK_PENDING, WORK_RUNNING,
 };
 
 use crate::interpreter::{Interpreter, Stop, L2_BANKS, L2_BANK_SIZE};
@@ -44,10 +47,10 @@ use rhetsim_kit::Trace;
 use std::any::Any;
 use std::sync::{Arc, OnceLock, RwLock};
 
-/// Instruction budget used when the timeout register is zero.
-const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
-/// Hard cap on the per-job instruction budget.
-const MAX_STEP_BUDGET: u64 = 200_000_000;
+/// Upper bound on retained job traces for the production step oracle.
+const MAX_RETAINED_TRACES: usize = 4096;
+/// Upper bound on retained trace bytes (program snapshots + tensor tables).
+const MAX_RETAINED_TRACE_BYTES: usize = 64 << 20;
 
 #[derive(Debug, Clone)]
 struct KpuState {
@@ -73,6 +76,12 @@ struct KpuState {
     /// Internal L2 banks, created on the first job and preserved across
     /// jobs like the real KPU's work memory. Reset clears them.
     l2: Option<Vec<Vec<u8>>>,
+    /// Completed-job traces for the production replay oracle.
+    traces: Vec<KpuJobTrace>,
+    /// Bytes retained by `traces`.
+    trace_bytes: usize,
+    /// A trace could not be retained within the bounds above.
+    trace_overflow: bool,
 }
 
 impl Default for KpuState {
@@ -92,6 +101,9 @@ impl Default for KpuState {
             last_start_pc: 0,
             last_end_pc: 0,
             l2: None,
+            traces: Vec::new(),
+            trace_bytes: 0,
+            trace_overflow: false,
         };
         state.refresh_status();
         state
@@ -233,15 +245,67 @@ impl Kpu {
         (state.last_start_pc, state.last_end_pc)
     }
 
+    /// Job traces recorded for completed jobs (production replay oracle).
+    pub fn job_traces(&self) -> Vec<KpuJobTrace> {
+        self.state.read_or_recover().traces.clone()
+    }
+
+    /// Whether a completed job trace was dropped because the retention bounds
+    /// were exceeded.
+    pub fn trace_overflowed(&self) -> bool {
+        self.state.read_or_recover().trace_overflow
+    }
+
+    fn record_trace(state: &mut KpuState, trace: KpuJobTrace) {
+        let bytes = trace.program.len().saturating_add(trace.tensor_table.len());
+        if state.traces.len() >= MAX_RETAINED_TRACES
+            || state.trace_bytes.saturating_add(bytes) > MAX_RETAINED_TRACE_BYTES
+        {
+            state.trace_overflow = true;
+            return;
+        }
+        state.trace_bytes = state.trace_bytes.saturating_add(bytes);
+        state.traces.push(trace);
+    }
+
     /// Execute the enabled job with the interpreter and update the status
     /// handshake.  Faults and step-limit exhaustion set the error status and
     /// still raise the interrupt so the runtime never hangs.
     fn run_job(&self, state: &mut KpuState) {
         let bus = self.bus.read_or_recover().clone();
         let Some(bus) = bus else {
-            // Unit tests without a bus keep the immediate-completion mode.
-            state.complete_job();
+            Self::fail_job(state, "no DMA bus");
+            tracing::warn!(target: trace::MMIO, unit = "kpu", "kpu: no DMA bus");
             return;
+        };
+        let start = state.last_start_pc;
+        let end = state.last_end_pc;
+        if end < start {
+            Self::fail_job(state, "end PC below start PC");
+            tracing::warn!(target: trace::MMIO, unit = "kpu", "kpu: end PC below start");
+            return;
+        }
+        let len = u64::from(end - start) + 4;
+        if len > MAX_PROGRAM_BYTES {
+            Self::fail_job(state, "program snapshot too large");
+            tracing::warn!(target: trace::MMIO, unit = "kpu", "kpu: program too large");
+            return;
+        }
+        let program =
+            match bus.read_bytes(u64::from(start), len as usize, self.initiator, self.world) {
+                Ok(program) => program,
+                Err(_) => {
+                    Self::fail_job(state, "program snapshot read failed");
+                    return;
+                }
+            };
+        let table = match bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
+        {
+            Ok(table) => table,
+            Err(_) => {
+                Self::fail_job(state, "tensor table read failed");
+                return;
+            }
         };
         // The KPU's internal L2 is device memory: carry it across jobs.
         let l2 = state
@@ -251,9 +315,10 @@ impl Kpu {
         let mut interpreter = Interpreter::with_l2_storage(&bus, self.initiator, self.world, l2);
         // Mirror the CPU-visible L2 window into internal bank 0 before the
         // program reads the tensor address table.
-        if let Ok(table) = bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
-        {
-            let _ = interpreter.l2_write(0, &table);
+        if interpreter.l2_write(0, &table).is_err() {
+            state.l2 = Some(interpreter.into_l2());
+            Self::fail_job(state, "tensor table mirror failed");
+            return;
         }
         let timeout = u64::from(state.read_u32(REG_TIME_OUT));
         let budget = if timeout == 0 {
@@ -261,9 +326,15 @@ impl Kpu {
         } else {
             timeout.saturating_mul(1000).min(MAX_STEP_BUDGET)
         };
-        let start = state.last_start_pc;
-        let outcome = interpreter.run(start, state.last_end_pc, budget);
+        let outcome = interpreter.run(start, end, budget);
         state.l2 = Some(interpreter.into_l2());
+        let trace = |steps| KpuJobTrace {
+            start_pc: start,
+            end_pc: end,
+            functional_steps: steps,
+            program: program.clone(),
+            tensor_table: table.clone(),
+        };
         match outcome {
             Ok(Stop::End { steps, .. }) | Ok(Stop::Interrupt { steps, .. }) => {
                 state.steps = state.steps.saturating_add(steps);
@@ -273,11 +344,13 @@ impl Kpu {
                     steps,
                     "kpu: complete"
                 );
+                Self::record_trace(state, trace(steps));
                 state.complete_job();
             }
-            Ok(Stop::PcOutOfRange { pc, steps }) if pc > state.last_end_pc => {
+            Ok(Stop::PcOutOfRange { pc, steps }) if pc > end => {
                 // The runtime's end PC may cut the program before its END.
                 state.steps = state.steps.saturating_add(steps);
+                Self::record_trace(state, trace(steps));
                 state.complete_job();
             }
             Ok(Stop::PcOutOfRange { pc, .. }) => {
@@ -447,11 +520,43 @@ impl ProfileHook for Kpu {
     }
 
     fn supports_report(&self) -> bool {
-        false
+        true
     }
 
-    fn write_report(&self, _request: &ProfileReportRequest<'_>) -> Result<(), String> {
-        Err("the functional KPU model has no performance report".to_string())
+    fn write_report(&self, request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        let config: serde_json::Value = serde_json::from_str(request.config_json)
+            .map_err(|error| format!("invalid KPU config JSON: {error}"))?;
+        let (traces, overflow, failed_jobs, jobs) = {
+            let state = self.state.read_or_recover();
+            (
+                state.traces.clone(),
+                state.trace_overflow,
+                state.failed_jobs,
+                state.jobs,
+            )
+        };
+        if overflow {
+            return Err(
+                "KPU job trace retention overflowed; the report would be incomplete".to_string(),
+            );
+        }
+        if traces.len() as u64 != jobs {
+            return Err(format!(
+                "KPU job trace count {} does not match completed jobs {jobs}",
+                traces.len()
+            ));
+        }
+        let analysis =
+            analyze(&traces).map_err(|error| format!("KPU trace cross-check failed: {error}"))?;
+        let inputs = report::Inputs {
+            label: request.label,
+            config: &config,
+            analysis: &analysis,
+            source: ReportSource::Functional,
+            failed_jobs,
+        };
+        report::write_report(std::path::Path::new(request.dir), &inputs)
+            .map_err(|error| error.to_string())
     }
 
     fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {

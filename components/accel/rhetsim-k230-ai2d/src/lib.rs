@@ -377,11 +377,11 @@ impl MemTarget for Ai2d {
                 state.irq_raised = true;
                 let bus = self.bus.read_or_recover().clone();
                 let mut completed_jobs = None;
+                let mut words = [0u32; 36];
+                for (index, word) in words.iter_mut().enumerate() {
+                    *word = state.read_u32(index as u64 * 4);
+                }
                 if let Some(bus) = bus {
-                    let mut words = [0u32; 36];
-                    for (index, word) in words.iter_mut().enumerate() {
-                        *word = state.read_u32(index as u64 * 4);
-                    }
                     match job::execute(&words, &bus, self.initiator, self.world) {
                         Ok(outcome) => {
                             state.jobs = state.jobs.saturating_add(1);
@@ -406,14 +406,29 @@ impl MemTarget for Ai2d {
                         }
                     }
                 } else {
-                    // No DMA bus (register-only unit tests): keep the
-                    // handshake and count one completed job with no work.
-                    state.jobs = state.jobs.saturating_add(1);
-                    state.work.accumulate(&Ai2dWorkCounters {
-                        jobs: 1,
-                        ..Ai2dWorkCounters::default()
-                    });
-                    completed_jobs = Some(state.jobs);
+                    // No DMA bus (register-only unit tests): decode the window
+                    // and count the analytic work without touching guest memory,
+                    // matching the performance model's accept/reject contract.
+                    match decode(&words) {
+                        Ok(cfg) => {
+                            state.jobs = state.jobs.saturating_add(1);
+                            state.work.accumulate(&measure(&cfg));
+                            state.intr_num = INTR_OK;
+                            completed_jobs = Some(state.jobs);
+                            if cfg.cmd_id || cfg.intr_mask {
+                                state.irq_raised = false;
+                            }
+                        }
+                        Err(reason) => {
+                            state.failed_jobs = state.failed_jobs.saturating_add(1);
+                            state.intr_num = INTR_EXCEPTION;
+                            tracing::warn!(
+                                target: "rhetsim_k230_ai2d",
+                                reason,
+                                "ai2d: unsupported configuration"
+                            );
+                        }
+                    }
                 }
                 if let Some(jobs) = completed_jobs {
                     self.trace.event("dma", format!("complete job={jobs}"));

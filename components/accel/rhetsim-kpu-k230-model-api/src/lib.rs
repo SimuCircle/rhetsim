@@ -1,12 +1,17 @@
 //! Model API shared by the functional and performance K230 KPU models.
 //!
 //! The GNNE ISA table, shared configuration state, register contract,
+//! job trace, count-only replay analysis, analytical timing/report model,
 //! metric descriptors and typed component configuration are model semantics
 //! shared by every KPU implementation. Model crates depend on this API (and
 //! foundation) without depending on the functional class crate.
 
+pub mod analyze;
 pub mod isa;
+pub mod report;
 pub mod state;
+pub mod timing;
+pub mod work_counters;
 
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricUnit};
 
@@ -47,6 +52,13 @@ pub const L2_WINDOW_BASE: u64 = 0x8000_0000;
 /// Size of the tensor address table window.
 pub const L2_WINDOW_LEN: usize = 512;
 
+/// Instruction budget used when the timeout register is zero.
+pub const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
+/// Hard cap on the per-job instruction budget.
+pub const MAX_STEP_BUDGET: u64 = 200_000_000;
+/// Upper bound on a job's program snapshot (`[start_pc, end_pc]` + 4).
+pub const MAX_PROGRAM_BYTES: u64 = 4 << 20;
+
 /// `kpu_work_status` field shift in status word 0.
 pub const STATUS_WORK_SHIFT: u32 = 14;
 /// `reset_status` field shift in status word 0.
@@ -77,7 +89,7 @@ pub const KPU_METRICS: &[MetricDesc] = &[
         unit: MetricUnit::Count,
         kind: MetricKind::Counter,
         invariant: true,
-        description: "jobs rejected by replay or timeout",
+        description: "jobs rejected by fault, bad PC range, allocation limit or timeout",
     },
     MetricDesc {
         name: "kpu_steps",

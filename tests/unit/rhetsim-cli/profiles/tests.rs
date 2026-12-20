@@ -56,7 +56,7 @@ fn profile_hooks_summarize_and_write_component_reports() {
         kpu.summary(),
         "model=functional jobs=0 failed_jobs=0 kpu_steps=0 last_duration_ns=0"
     );
-    assert!(!kpu.supports_report());
+    assert!(kpu.supports_report());
 
     let ai2d = ProfileDevice::from_unit(
         build_unit("rhetsim-k230-ai2d", FidelityLevel::Functional),

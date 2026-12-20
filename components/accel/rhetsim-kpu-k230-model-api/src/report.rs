@@ -1,6 +1,7 @@
 //! Deterministic K230 KPU L1 performance report (`--k230-perf-report`).
 //!
-//! The report is generated from the independent trace replay ([`crate::analyze`]).
+//! The report is generated from the shared trace replay ([`crate::analyze`])
+//! for either the functional or the performance KPU model.
 //! The three fidelity levels are computed from the same work counters,
 //! independently of the fidelity the boot itself used, so one boot yields
 //! fast/balanced/accurate.
@@ -192,10 +193,10 @@ impl<'a> Report<'a> {
             "assumptions": [
                 first_assumption,
                 work_assumption,
-                "ai_clk is assumed 800 MHz (PLL0/PLL3 divided by 2) with 512 INT8 MACs/cycle at a calibrated utilization.",
+                "ai_clk is assumed 800 MHz (PLL0/PLL3 divided by 2) with 512 INT8 MACs/cycle at an assumed array utilization; defaults are architectural assumptions, not calibrated.",
                 "L2 traffic is operation-level tensor/parameter traffic; instruction fetch bytes are excluded from DMA time.",
                 "DDR is the CanMV-K230 LPDDR3 2133 Mbps x 32-bit part (8.532 GB/s), modeled as 8 bytes/ns with 100 ns latency.",
-                "Calibration MAC counts are multiply-adds per inference; published FLOPs convert at 2 FLOPs/MAC."
+                "Datasheet target-comparison MAC counts are multiply-adds per inference; published FLOPs convert at 2 FLOPs/MAC."
             ],
             "verification": {
                 "source": self.source.name(),
@@ -275,10 +276,10 @@ impl<'a> Report<'a> {
         for assumption in [
             first_assumption,
             work_assumption,
-            "ai_clk is assumed 800 MHz (PLL0/PLL3 divided by 2); the array width and utilization are assumptions calibrated to the datasheet FPS targets.",
+            "ai_clk is assumed 800 MHz (PLL0/PLL3 divided by 2); the array width and utilization are architectural assumptions compared against the datasheet FPS targets, not calibrated to silicon.",
             "L2 traffic is operation-level tensor/parameter traffic; instruction fetch bytes are excluded from DMA time.",
             "DDR is the CanMV-K230 LPDDR3 2133 Mbps x 32-bit part (8.532 GB/s), modeled as 8 bytes/ns with 100 ns latency.",
-            "Calibration MAC counts are multiply-adds per inference; published FLOPs convert at 2 FLOPs/MAC.",
+            "Datasheet target-comparison MAC counts are multiply-adds per inference; published FLOPs convert at 2 FLOPs/MAC.",
         ] {
             out.push_str(&format!("- {assumption}\n"));
         }
@@ -347,7 +348,7 @@ impl<'a> Report<'a> {
                 )),
             }
         }
-        out.push_str("\n## Datasheet calibration (MAC-issue only, batch 1)\n\n");
+        out.push_str("\n## Datasheet target comparison (MAC-issue only, batch 1)\n\n");
         out.push_str("| network | MACs | target fps | implied GMAC/s | balanced fps | error permille | accurate fps | error permille |\n");
         out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|\n");
         for row in &self.calibration {
@@ -363,7 +364,7 @@ impl<'a> Report<'a> {
                 row.accurate.error_permille
             ));
         }
-        out.push_str("\nFPS columns are thousandths of a frame per second. The datasheet targets are mutually inconsistent for a single sustained throughput; per-network error is reported as-is. The TRM cross-check figures are ResNet50 70 fps and MobileNetV2 560 fps.\n\n");
+        out.push_str("\nFPS columns are thousandths of a frame per second. The datasheet targets are mutually inconsistent for a single sustained throughput; per-network error is reported as-is. These rows compare analytical assumptions against published targets; they are not a silicon calibration. The TRM cross-check figures are ResNet50 70 fps and MobileNetV2 560 fps.\n\n");
         out.push_str("## DRAM\n\n");
         out.push_str("| field | value |\n|---|---|\n");
         out.push_str(&format!(
