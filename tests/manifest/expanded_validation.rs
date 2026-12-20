@@ -104,6 +104,23 @@ fn errors(manifest: &ExpandedManifest) -> String {
 }
 
 #[test]
+fn unknown_unit_kind_is_an_error_with_catalog() {
+    let manifest = expanded(vec![root(vec![unit("mystery0", "missing-kind")])]);
+    let report = Validator::new()
+        .validate_expanded_with_catalog(&manifest, &ComponentCatalog::new())
+        .expect("validator");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("unknown unit kind 'missing-kind'")
+                && error.contains("mystery0")),
+        "{:?}",
+        report.errors
+    );
+}
+
+#[test]
 fn rejects_wrong_schema_version() {
     let mut manifest = expanded(vec![root(Vec::new())]);
     manifest.schema_version = 1;

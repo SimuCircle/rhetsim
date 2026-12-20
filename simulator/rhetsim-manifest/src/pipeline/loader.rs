@@ -1,5 +1,6 @@
 //! Loader — manifest parsing, layered composition and validation.
 
+use crate::diagnostics::SourceIndex;
 use crate::expanded::ExpandedManifest;
 use crate::expander::Expander;
 use crate::layers;
@@ -230,50 +231,67 @@ fn ensure_document_valid(
 pub fn load_document_from_file(path: &Path) -> OmniResult<LoadedDocument> {
     let content = std::fs::read_to_string(path)?;
     let validator = Validator::new();
+    let mut sources = SourceIndex::new();
+    sources.push(path.display().to_string(), &content);
     match path.extension().and_then(|e| e.to_str()) {
         Some("json") => {
-            let value: serde_json::Value = serde_json::from_str(&content)
-                .map_err(|error| OmniError::InvalidConfig(error.to_string()))?;
-            let kind = classify_json(&value)?;
-            let (document, report) = expand_json_document(&content, kind)?;
+            let value: serde_json::Value = serde_json::from_str(&content).map_err(|error| {
+                sources.annotate_error(OmniError::InvalidConfig(error.to_string()))
+            })?;
+            let kind = classify_json(&value).map_err(|error| sources.annotate_error(error))?;
+            let (document, mut report) = expand_json_document(&content, kind)
+                .map_err(|error| sources.annotate_error(error))?;
+            sources.annotate_report(&mut report);
             ensure_document_valid(report, document)
         }
         Some("toml") | None => {
-            let value: toml::Value = toml::from_str(&content)
-                .map_err(|error| OmniError::InvalidConfig(error.to_string()))?;
-            let kind = classify_toml(&value)?;
+            let value: toml::Value = toml::from_str(&content).map_err(|error| {
+                sources.annotate_error(OmniError::InvalidConfig(error.to_string()))
+            })?;
+            let kind = classify_toml(&value).map_err(|error| sources.annotate_error(error))?;
             if kind == DocumentKind::Layered {
                 let resolved = layers::load_layered(path)?;
-                let report = validator.validate_layered(&resolved)?;
+                let mut report = validator.validate_layered(&resolved)?;
+                resolved.sources.annotate_report(&mut report);
                 return ensure_document_valid(report, ManifestDocument::Author(resolved.manifest));
             }
-            let (document, report) = expand_toml_document(&content, kind)?;
+            let (document, mut report) = expand_toml_document(&content, kind)
+                .map_err(|error| sources.annotate_error(error))?;
+            sources.annotate_report(&mut report);
             ensure_document_valid(report, document)
         }
         Some(ext) => Err(OmniError::InvalidConfig(format!(
-            "unsupported manifest format: .{ext}"
+            "{}: unsupported manifest format: .{ext}",
+            path.display()
         ))),
     }
 }
 
 /// Load an author or expanded manifest document from a string.
 pub fn load_document_from_str(s: &str) -> OmniResult<LoadedDocument> {
+    let mut sources = SourceIndex::new();
+    sources.push("<manifest>", s);
     match toml::from_str::<toml::Value>(s) {
         Ok(value) => {
-            let kind = classify_toml(&value)?;
+            let kind = classify_toml(&value).map_err(|error| sources.annotate_error(error))?;
             if kind == DocumentKind::Layered {
                 let validator = Validator::new();
                 let resolved = layers::load_layered_from_str(s)?;
-                let report = validator.validate_layered(&resolved)?;
+                let mut report = validator.validate_layered(&resolved)?;
+                resolved.sources.annotate_report(&mut report);
                 return ensure_document_valid(report, ManifestDocument::Author(resolved.manifest));
             }
-            let (document, report) = expand_toml_document(s, kind)?;
+            let (document, mut report) =
+                expand_toml_document(s, kind).map_err(|error| sources.annotate_error(error))?;
+            sources.annotate_report(&mut report);
             ensure_document_valid(report, document)
         }
         Err(toml_error) => match serde_json::from_str::<serde_json::Value>(s) {
             Ok(value) => {
-                let kind = classify_json(&value)?;
-                let (document, report) = expand_json_document(s, kind)?;
+                let kind = classify_json(&value).map_err(|error| sources.annotate_error(error))?;
+                let (document, mut report) =
+                    expand_json_document(s, kind).map_err(|error| sources.annotate_error(error))?;
+                sources.annotate_report(&mut report);
                 ensure_document_valid(report, document)
             }
             Err(json_error) => Err(OmniError::InvalidConfig(format!(

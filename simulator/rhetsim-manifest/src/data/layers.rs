@@ -21,6 +21,7 @@ pub use super::embedded_platforms::{
     supported_arches,
 };
 use super::embedded_platforms::{find_device, find_platform, find_platform_soc, EmbeddedPlatform};
+use crate::diagnostics::{format_parse_error, SourceIndex};
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -93,8 +94,10 @@ pub struct LayerDef {
     /// Declared SoC ISA baseline (descriptive metadata).
     #[serde(default)]
     pub isa: Option<String>,
-    /// Default CPU profile for units that do not declare their own
-    /// `cpu_type`. Individual CPUs may override it.
+    /// Optional compatibility metadata for the default CPU profile.
+    /// It must agree with the SoC-layer value when both declare it; it is
+    /// not injected into CPU unit configs and is not interpreted as a CPU
+    /// profile by the platform.
     #[serde(default)]
     pub cpu_profile: Option<String>,
     /// Board device-tree source (relative to the layer file). Optional.
@@ -118,13 +121,16 @@ pub struct ResolvedLayers {
     pub machine: MachineDef,
     /// Merged ISA declaration from the SoC and board layers.
     pub isa: Option<String>,
-    /// Default CPU profile for units without an explicit `cpu_type`; the
-    /// merged value is materialized into each CPU unit during `merge`.
+    /// Merged compatibility metadata from the SoC and board layers. It is
+    /// not materialized into CPU unit configs; CPU units resolve their
+    /// profile from their own explicit `cpu_type`/`isa`.
     pub cpu_profile: Option<String>,
     /// Directory of the machine file; `boot.dtb` is resolved against it.
     pub base_dir: PathBuf,
     /// Directory of the board layer file; `dts` is resolved against it.
     pub board_dir: PathBuf,
+    /// Source texts of the machine and layer files used for diagnostics.
+    pub(crate) sources: SourceIndex,
 }
 
 /// True when a parsed TOML document is a machine composition rather than a
@@ -148,15 +154,25 @@ pub fn load_layered_from_strs(
     soc_toml: &str,
     profile_toml: Option<&str>,
 ) -> OmniResult<Manifest> {
-    let machine = parse_machine(machine_toml, "machine layer")?;
-    let board = parse_layer(board_toml, "board layer")?;
-    let soc = parse_layer(soc_toml, "SoC layer")?;
-    let mut device_layers = Vec::new();
-    let (mut manifest, isa, cpu_profile) =
-        compose_manifest(&machine, &soc, &board, &mut device_layers)?;
-    let _ = (isa, cpu_profile);
-    manifest.profile = resolve_profile_text(&machine, profile_toml)?;
-    Ok(manifest)
+    let mut sources = SourceIndex::new();
+    sources.push("machine layer", machine_toml);
+    sources.push("board layer", board_toml);
+    sources.push("SoC layer", soc_toml);
+    if let Some(profile) = profile_toml {
+        sources.push("profile file", profile);
+    }
+    let result = (|| {
+        let machine = parse_machine(machine_toml, "machine layer")?;
+        let board = parse_layer(board_toml, "board layer")?;
+        let soc = parse_layer(soc_toml, "SoC layer")?;
+        let mut device_layers = Vec::new();
+        let (mut manifest, isa, cpu_profile) =
+            compose_manifest(&machine, &soc, &board, &mut device_layers)?;
+        let _ = (isa, cpu_profile);
+        manifest.profile = resolve_profile_text(&machine, profile_toml)?;
+        Ok(manifest)
+    })();
+    result.map_err(|error| sources.annotate_error(error))
 }
 
 /// Load a layered machine composition from an in-memory TOML document.
@@ -165,26 +181,39 @@ pub fn load_layered_from_strs(
 /// without a filesystem base; relative path references resolve against the
 /// current directory.
 pub fn load_layered_from_str(text: &str) -> OmniResult<ResolvedLayers> {
-    let machine = parse_machine(text, "machine layer")?;
-    let base_dir = Path::new(".");
-    let machine = match machine.extends.clone() {
-        Some(extends) => {
-            let base_path = resolve_path(base_dir, &extends);
-            let base = load_machine_file(&base_path, &mut Vec::new())?;
-            merge_machine(base, machine)
-        }
-        None => machine,
-    };
-    resolve_machine(&machine, base_dir)
+    let mut sources = SourceIndex::new();
+    sources.push("<machine>", text);
+    let result = (|| {
+        let machine = parse_machine(text, "<machine>")?;
+        let base_dir = Path::new(".");
+        let machine = match machine.extends.clone() {
+            Some(extends) => {
+                let base_path = resolve_path(base_dir, &extends);
+                let base = load_machine_file(&base_path, &mut Vec::new(), &mut sources)?;
+                merge_machine(base, machine)
+            }
+            None => machine,
+        };
+        resolve_machine(&machine, base_dir, &mut sources)
+    })();
+    result.map_err(|error| sources.annotate_error(error))
 }
 
 pub fn load_layered(path: &Path) -> OmniResult<ResolvedLayers> {
-    let machine = load_machine_file(path, &mut Vec::new())?;
-    let base_dir = parent_dir(path);
-    resolve_machine(&machine, &base_dir)
+    let mut sources = SourceIndex::new();
+    let result = (|| {
+        let machine = load_machine_file(path, &mut Vec::new(), &mut sources)?;
+        let base_dir = parent_dir(path);
+        resolve_machine(&machine, &base_dir, &mut sources)
+    })();
+    result.map_err(|error| sources.annotate_error(error))
 }
 
-fn load_machine_file(path: &Path, stack: &mut Vec<PathBuf>) -> OmniResult<MachineDef> {
+fn load_machine_file(
+    path: &Path,
+    stack: &mut Vec<PathBuf>,
+    sources: &mut SourceIndex,
+) -> OmniResult<MachineDef> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if stack.contains(&canonical) {
         return Err(OmniError::InvalidConfig(format!(
@@ -199,13 +228,14 @@ fn load_machine_file(path: &Path, stack: &mut Vec<PathBuf>) -> OmniResult<Machin
         )));
     }
     let text = std::fs::read_to_string(path)?;
+    sources.push(path.display().to_string(), &text);
     let machine = parse_machine(&text, &path.display().to_string())?;
     let Some(extends) = machine.extends.clone() else {
         return Ok(machine);
     };
     let base_path = resolve_path(&parent_dir(path), &extends);
     stack.push(canonical);
-    let base = load_machine_file(&base_path, stack)?;
+    let base = load_machine_file(&base_path, stack, sources)?;
     stack.pop();
     Ok(merge_machine(base, machine))
 }
@@ -261,14 +291,20 @@ fn merge_machine(base: MachineDef, overlay: MachineDef) -> MachineDef {
 }
 
 fn parse_machine(text: &str, context: &str) -> OmniResult<MachineDef> {
-    toml::from_str(text).map_err(|e| OmniError::InvalidConfig(format!("{context}: {e}")))
+    toml::from_str(text)
+        .map_err(|e| OmniError::InvalidConfig(format_parse_error(context, &e.to_string())))
 }
 
 fn parse_layer(text: &str, context: &str) -> OmniResult<LayerDef> {
-    toml::from_str(text).map_err(|e| OmniError::InvalidConfig(format!("{context}: {e}")))
+    toml::from_str(text)
+        .map_err(|e| OmniError::InvalidConfig(format_parse_error(context, &e.to_string())))
 }
 
-fn resolve_machine(machine: &MachineDef, base_dir: &Path) -> OmniResult<ResolvedLayers> {
+fn resolve_machine(
+    machine: &MachineDef,
+    base_dir: &Path,
+    sources: &mut SourceIndex,
+) -> OmniResult<ResolvedLayers> {
     let arch = match machine.arch.as_deref() {
         Some(value) => Some(normalize_arch(value).ok_or_else(|| {
             OmniError::InvalidConfig(format!(
@@ -280,18 +316,18 @@ fn resolve_machine(machine: &MachineDef, base_dir: &Path) -> OmniResult<Resolved
         None => None,
     };
 
-    let (mut board, soc, board_dir) = resolve_machine_board(machine, arch, base_dir)?;
+    let (mut board, soc, board_dir) = resolve_machine_board(machine, arch, base_dir, sources)?;
     let mut device_layers = Vec::new();
-    resolve_devices(&machine.devices, base_dir, &mut device_layers)?;
-    resolve_devices(&board.devices, base_dir, &mut device_layers)?;
-    resolve_devices(&soc.devices, base_dir, &mut device_layers)?;
+    resolve_devices(&machine.devices, base_dir, &mut device_layers, sources)?;
+    resolve_devices(&board.devices, base_dir, &mut device_layers, sources)?;
+    resolve_devices(&soc.devices, base_dir, &mut device_layers, sources)?;
     // Device refs are flattened at the machine/board boundary; keep the
     // effective layer lists free of nested declarations.
     board.devices.clear();
 
     let (mut manifest, isa, cpu_profile) =
         compose_manifest(machine, &soc, &board, &mut device_layers)?;
-    manifest.profile = load_profile(machine, base_dir)?;
+    manifest.profile = load_profile(machine, base_dir, sources)?;
 
     Ok(ResolvedLayers {
         manifest,
@@ -302,6 +338,7 @@ fn resolve_machine(machine: &MachineDef, base_dir: &Path) -> OmniResult<Resolved
         cpu_profile,
         base_dir: base_dir.to_path_buf(),
         board_dir,
+        sources: sources.clone(),
     })
 }
 
@@ -309,6 +346,7 @@ fn resolve_machine_board(
     machine: &MachineDef,
     arch: Option<&'static str>,
     base_dir: &Path,
+    sources: &mut SourceIndex,
 ) -> OmniResult<(LayerDef, LayerDef, PathBuf)> {
     let both_named = || {
         OmniError::InvalidConfig(format!(
@@ -320,16 +358,16 @@ fn resolve_machine_board(
         Some(LayerRef::Ref(name)) => {
             let candidate = resolve_path(base_dir, Path::new(name));
             if candidate.is_file() {
-                let board = load_layer(&candidate)?;
+                let board = load_layer(&candidate, sources)?;
                 let board_dir = parent_dir(&candidate);
                 let (board, soc) = match (&machine.soc, &board.soc) {
                     (Some(_), Some(_)) => return Err(both_named()),
                     (Some(soc_ref), None) => {
-                        let soc = resolve_soc_ref(soc_ref, &board_dir, arch)?;
+                        let soc = resolve_soc_ref(soc_ref, &board_dir, arch, sources)?;
                         (board, soc)
                     }
                     (None, Some(soc_ref)) => {
-                        let soc = resolve_soc_ref(soc_ref, &board_dir, arch)?;
+                        let soc = resolve_soc_ref(soc_ref, &board_dir, arch, sources)?;
                         (board, soc)
                     }
                     (None, None) => {
@@ -371,13 +409,13 @@ fn resolve_machine_board(
             match (&machine.soc, &board_def.soc) {
                 (Some(_), Some(_)) => Err(both_named()),
                 (Some(soc_ref), None) => {
-                    let soc = resolve_soc_ref(soc_ref, base_dir, arch)?;
+                    let soc = resolve_soc_ref(soc_ref, base_dir, arch, sources)?;
                     let mut board = board_def;
                     board.soc = None;
                     Ok((board, soc, base_dir.to_path_buf()))
                 }
                 (None, Some(soc_ref)) => {
-                    let soc = resolve_soc_ref(soc_ref, base_dir, arch)?;
+                    let soc = resolve_soc_ref(soc_ref, base_dir, arch, sources)?;
                     let mut board = board_def;
                     board.soc = None;
                     Ok((board, soc, base_dir.to_path_buf()))
@@ -409,7 +447,7 @@ fn resolve_machine_board(
                 default_platform_for_arch(arch).ok_or_else(|| unknown_arch_platform_error(arch))?;
             let mut board = parse_layer(platform.board, "embedded board layer")?;
             let soc = match &machine.soc {
-                Some(soc_ref) => resolve_soc_ref(soc_ref, base_dir, Some(arch))?,
+                Some(soc_ref) => resolve_soc_ref(soc_ref, base_dir, Some(arch), sources)?,
                 None => parse_layer(platform.soc, "embedded SoC layer")?,
             };
             board.soc = None;
@@ -445,13 +483,14 @@ fn resolve_soc_ref(
     soc_ref: &LayerRef,
     base_dir: &Path,
     arch: Option<&'static str>,
+    sources: &mut SourceIndex,
 ) -> OmniResult<LayerDef> {
     match soc_ref {
         LayerRef::Inline(layer) => Ok((**layer).clone()),
         LayerRef::Ref(name) => {
             let candidate = resolve_path(base_dir, Path::new(name));
             if candidate.is_file() {
-                let mut soc = load_layer(&candidate)?;
+                let mut soc = load_layer(&candidate, sources)?;
                 soc.soc = None;
                 return Ok(soc);
             }
@@ -477,16 +516,21 @@ fn resolve_soc_ref(
     }
 }
 
-fn resolve_devices(refs: &[LayerRef], base_dir: &Path, out: &mut Vec<LayerDef>) -> OmniResult<()> {
+fn resolve_devices(
+    refs: &[LayerRef],
+    base_dir: &Path,
+    out: &mut Vec<LayerDef>,
+    sources: &mut SourceIndex,
+) -> OmniResult<()> {
     for device_ref in refs {
         match device_ref {
             LayerRef::Ref(name) => {
                 let candidate = resolve_path(base_dir, Path::new(name));
                 if candidate.is_file() {
-                    let mut board = load_layer(&candidate)?;
+                    let mut board = load_layer(&candidate, sources)?;
                     let board_dir = parent_dir(&candidate);
                     let soc = match &board.soc {
-                        Some(soc_ref) => Some(resolve_soc_ref(soc_ref, &board_dir, None)?),
+                        Some(soc_ref) => Some(resolve_soc_ref(soc_ref, &board_dir, None, sources)?),
                         None => None,
                     };
                     board.soc = None;
@@ -513,7 +557,7 @@ fn resolve_devices(refs: &[LayerRef], base_dir: &Path, out: &mut Vec<LayerDef>) 
             LayerRef::Inline(layer) => {
                 let mut board = (**layer).clone();
                 let soc = match &board.soc {
-                    Some(soc_ref) => Some(resolve_soc_ref(soc_ref, base_dir, None)?),
+                    Some(soc_ref) => Some(resolve_soc_ref(soc_ref, base_dir, None, sources)?),
                     None => None,
                 };
                 board.soc = None;
@@ -536,8 +580,9 @@ fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     }
 }
 
-fn load_layer(path: &Path) -> OmniResult<LayerDef> {
+fn load_layer(path: &Path, sources: &mut SourceIndex) -> OmniResult<LayerDef> {
     let text = std::fs::read_to_string(path)?;
+    sources.push(path.display().to_string(), &text);
     parse_layer(&text, &path.display().to_string())
 }
 
@@ -590,6 +635,7 @@ fn compose_manifest(
         buses,
         boot: machine.boot.clone(),
         profile: None,
+        scenario: None,
     };
     Ok((manifest, isa, cpu_profile))
 }
@@ -626,7 +672,11 @@ fn overlay_board(base: LayerDef, overlay: LayerDef) -> LayerDef {
 }
 
 /// Resolve the machine's profile selector and optional profile file.
-fn load_profile(machine: &MachineDef, base_dir: &Path) -> OmniResult<Option<ProfileDesc>> {
+fn load_profile(
+    machine: &MachineDef,
+    base_dir: &Path,
+    sources: &mut SourceIndex,
+) -> OmniResult<Option<ProfileDesc>> {
     let Some(name) = &machine.profile else {
         if machine.profile_file.is_some() {
             return Err(OmniError::InvalidConfig(format!(
@@ -644,8 +694,13 @@ fn load_profile(machine: &MachineDef, base_dir: &Path) -> OmniResult<Option<Prof
     };
     let path = resolve_path(base_dir, path);
     let text = std::fs::read_to_string(&path)?;
-    let profile: ProfileDesc = toml::from_str(&text)
-        .map_err(|e| OmniError::InvalidConfig(format!("{}: {e}", path.display())))?;
+    sources.push(path.display().to_string(), &text);
+    let profile: ProfileDesc = toml::from_str(&text).map_err(|e| {
+        OmniError::InvalidConfig(format_parse_error(
+            &path.display().to_string(),
+            &e.to_string(),
+        ))
+    })?;
     if &profile.name != name {
         return Err(OmniError::InvalidConfig(format!(
             "{}: profile file names '{}' but machine '{}' selects '{name}'",
@@ -663,8 +718,9 @@ fn resolve_profile_text(
 ) -> OmniResult<Option<ProfileDesc>> {
     match (&machine.profile, profile_toml) {
         (Some(name), Some(text)) => {
-            let profile: ProfileDesc = toml::from_str(text)
-                .map_err(|e| OmniError::InvalidConfig(format!("profile file: {e}")))?;
+            let profile: ProfileDesc = toml::from_str(text).map_err(|e| {
+                OmniError::InvalidConfig(format_parse_error("profile file", &e.to_string()))
+            })?;
             if &profile.name != name {
                 return Err(OmniError::InvalidConfig(format!(
                     "profile file names '{}' but machine '{}' selects '{name}'",

@@ -146,3 +146,20 @@ execution = "passive"
     assert_eq!(reloaded.domains[1].id, "dpu0");
     assert_eq!(reloaded.domains[1].parent.as_deref(), Some("root"));
 }
+
+#[test]
+fn expanded_semantic_errors_include_file_and_line() {
+    let path = write_temp(
+        "expanded-duplicate",
+        "toml",
+        "schema_version = 2\nname = \"dup\"\n[[domains]]\nid = \"root\"\n[[domains.units]]\nid = \"uart0\"\nkind = \"rhetsim-io-uart\"\n[[domains.units]]\nid = \"uart0\"\nkind = \"rhetsim-io-uart\"\n",
+    );
+    let error = load_document_from_file(&path).expect_err("duplicate unit id");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("{}:9:", path.display()))
+            && message.contains("duplicate unit id 'uart0'"),
+        "{message}"
+    );
+    std::fs::remove_file(path).ok();
+}

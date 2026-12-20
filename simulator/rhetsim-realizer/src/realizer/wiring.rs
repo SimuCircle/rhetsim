@@ -75,10 +75,13 @@ pub(super) fn collect_components(
     let mut components = Vec::new();
     let mut singleton_seen: BTreeMap<String, UnitId> = BTreeMap::new();
     for unit in units {
-        let Some(class) = catalog.get(&unit.kind) else {
-            continue;
-        };
         let id = path.qualify(&unit.id);
+        let Some(class) = catalog.get(&unit.kind) else {
+            return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                "unknown unit kind '{}' for '{}'",
+                unit.kind, id
+            )));
+        };
         let binding =
             ExecutionBinding::resolve(*domain_execution, unit.execution, class.default_execution);
         if matches!(binding, ExecutionBinding::Passive) && class.caps.contains(UnitCaps::EXECUTABLE)
@@ -169,8 +172,7 @@ pub(super) fn wire_irq_buses(
     unit_reg: &UnitRegistry,
     platform_buses: &mut BusSet,
     irq_router: &mut IrqRouter,
-    warnings: &mut Vec<String>,
-) {
+) -> OmniResult<()> {
     for bus_desc in buses {
         let BusDesc::Irq { id, connections } = bus_desc else {
             continue;
@@ -178,11 +180,10 @@ pub(super) fn wire_irq_buses(
         let mut bus = IrqBus::new(id.clone());
         for connection in connections {
             let Some(irq) = connection.irq else {
-                warnings.push(format!(
+                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "irq bus '{id}': connection {}->{} has no `irq` line",
                     connection.from, connection.to
-                ));
-                continue;
+                )));
             };
             let from = UnitId::new(connection.from.clone());
             let to = UnitId::new(connection.to.clone());
@@ -191,11 +192,10 @@ pub(super) fn wire_irq_buses(
                 .get(&to)
                 .and_then(|unit| unit.lock_or_recover().as_irq_sink());
             let Some(sink) = sink else {
-                warnings.push(format!(
+                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "irq bus '{id}': sink '{}' does not expose an IrqSink",
                     connection.to
-                ));
-                continue;
+                )));
             };
 
             let port = connection.port.clone().or_else(|| {
@@ -207,11 +207,10 @@ pub(super) fn wire_irq_buses(
                 })
             });
             let Some(port) = port else {
-                warnings.push(format!(
+                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
                     "irq bus '{id}': source '{}' has no irq source port",
                     connection.from
-                ));
-                continue;
+                )));
             };
 
             let line = IrqLine::new(Arc::clone(&sink), irq);
@@ -220,6 +219,7 @@ pub(super) fn wire_irq_buses(
         }
         platform_buses.irq_buses.insert(id.clone(), bus);
     }
+    Ok(())
 }
 
 /// Register boundary side-view IRQ lines in the domain router.

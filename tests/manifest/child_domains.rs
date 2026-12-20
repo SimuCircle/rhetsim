@@ -245,23 +245,21 @@ fn realize_child_domains_returns_empty_for_single_root() {
 }
 
 #[test]
-fn realize_child_domains_collects_warnings() {
+fn realize_child_domains_rejects_unknown_unit_kind() {
     let manifest = expanded(vec![
         root(Vec::new()),
         passive("dpu0", "root", vec![unit("mystery0", "missing-kind")]),
     ]);
 
-    let children = realizer(ComponentCatalog::new())
-        .realize_child_domains(&manifest, Path::new(""))
-        .expect("child realize");
-
-    assert_eq!(children.domains.len(), 1);
+    let error =
+        match realizer(ComponentCatalog::new()).realize_child_domains(&manifest, Path::new("")) {
+            Ok(_) => panic!("unknown child unit kind must fail"),
+            Err(error) => error,
+        };
+    let message = error.to_string();
     assert!(
-        children.warnings.iter().any(|warning| warning
-            .contains("unknown unit kind 'missing-kind'")
-            && warning.contains("dpu0.mystery0")),
-        "{:?}",
-        children.warnings
+        message.contains("unknown unit kind 'missing-kind'") && message.contains("dpu0.mystery0"),
+        "{message}"
     );
 }
 

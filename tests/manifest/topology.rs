@@ -1016,6 +1016,217 @@ fn machine_extends_cycle_is_rejected() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn flat_manifest_rejects_unknown_fields() {
+    let dir = temp_dir("unknown-flat-field");
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(
+        &manifest,
+        r#"
+name = "bad-flat"
+bogus = 1
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+"#,
+    )
+    .expect("write manifest");
+    let error = load_from_file(&manifest).expect_err("unknown top-level field");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") || message.contains("bogus"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("{}:3:", manifest.display())),
+        "{message}"
+    );
+
+    std::fs::write(
+        &manifest,
+        r#"
+name = "bad-bus"
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[[buses]]
+kind = "irq"
+id = "irq0"
+[[buses.connections]]
+from = "uart0"
+to = "uart0"
+irq = 1
+bogus = 2
+"#,
+    )
+    .expect("write bus manifest");
+    let error = load_from_file(&manifest).expect_err("unknown bus field");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") || message.contains("bogus"),
+        "{message}"
+    );
+
+    std::fs::write(
+        &manifest,
+        r#"
+name = "bad-bus-field"
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[[buses]]
+kind = "irq"
+id = "irq0"
+connections = []
+bogus = 1
+"#,
+    )
+    .expect("write bus-field manifest");
+    let error = load_from_file(&manifest).expect_err("unknown bus variant field");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") || message.contains("bogus"),
+        "{message}"
+    );
+
+    std::fs::write(
+        &manifest,
+        r#"
+name = "bad-count"
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+count = { from = 1, to = 2, bogus = 3 }
+"#,
+    )
+    .expect("write count manifest");
+    let error = load_from_file(&manifest).expect_err("unknown count field");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") || message.contains("bogus") || message.contains("count"),
+        "{message}"
+    );
+
+    std::fs::write(
+        &manifest,
+        r#"
+name = "bad-target"
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+[[buses.targets]]
+unit = "uart0"
+base = 0x1000
+bogus = 1
+"#,
+    )
+    .expect("write target manifest");
+    let error = load_from_file(&manifest).expect_err("unknown target field");
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") || message.contains("bogus"),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn semantic_errors_include_file_and_line() {
+    let dir = temp_dir("semantic-line");
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(
+        &manifest,
+        r#"
+name = "dupe"
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+"#,
+    )
+    .expect("write duplicate manifest");
+    let error = load_from_file(&manifest).expect_err("duplicate unit id");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("{}:9:", manifest.display()))
+            && message.contains("duplicate unit id 'uart0'"),
+        "{message}"
+    );
+
+    std::fs::write(
+        &manifest,
+        r#"
+name = "dangling"
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+
+[[buses]]
+kind = "irq"
+id = "irq0"
+[[buses.connections]]
+from = "uart0"
+to = "missing0"
+irq = 10
+"#,
+    )
+    .expect("write dangling manifest");
+    let error = load_from_file(&manifest).expect_err("dangling reference");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("{}:13:", manifest.display()))
+            && message.contains("unknown unit 'missing0'"),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn layered_semantic_errors_include_source_file_and_line() {
+    let dir = temp_dir("layered-semantic-line");
+    std::fs::write(
+        dir.join("board.toml"),
+        "name = \"board\"\nsoc = \"soc.toml\"\ncpu_profile = \"u74\"\n",
+    )
+    .expect("board");
+    std::fs::write(
+        dir.join("soc.toml"),
+        "name = \"soc\"\ncpu_profile = \"virt\"\n",
+    )
+    .expect("soc");
+    std::fs::write(
+        dir.join("machine.toml"),
+        "name = \"machine\"\nboard = \"board.toml\"\n",
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("cpu_profile conflict");
+    let message = error.to_string();
+    assert!(
+        message.contains("board.toml:3:") && message.contains("cpu_profile"),
+        "{message}"
+    );
+
+    std::fs::write(dir.join("soc.toml"), "name = \"soc\"\nbogus = 1\n").expect("bad soc");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("unknown layer field");
+    let message = error.to_string();
+    assert!(
+        message.contains("soc.toml:2:")
+            && (message.contains("unknown field") || message.contains("bogus")),
+        "{message}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rhetsim-topology-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");

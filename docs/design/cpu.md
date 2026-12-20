@@ -346,7 +346,7 @@ harts = 1
 | CPU-CFG-RISCV | `cpu_type` 选组件 profile；层 `cpu_profile`/`isa` 仅兼容元数据 |
 | CPU-CFG-MMU | MMU/PMP/cache 由 profile/class 默认，config 不暴露 |
 | CPU-CFG-TIME | `timebase_frequency` 归 timer component |
-| CPU-CFG-INHERIT | `harts` 必填；`cpu_type` 可从 SoC 继承 |
+| CPU-CFG-INHERIT | `harts` 必填；`cpu_type` 由单元显式声明，层 `cpu_profile` 仅兼容元数据 |
 | CPU-CFG-MIGRATE | 只支持 container schema；per-CPU unit 删除 |
 | CPU-EXEC-E1 | CPU container 管理 per-hart 状态；`ExecutionBackend`/scope backend 调度 |
 | CPU-EXEC-S1 | trap 内部处理；exec 在预算/WFI/halt/fatal 返回 |
