@@ -4,7 +4,7 @@
 //! never reads an asset or builds a unit, so every policy error is reported
 //! before the boot path touches the filesystem.
 
-use crate::expanded::{DomainPlan, ExpandedManifest};
+use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use crate::manifest::{AssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
 use rhetsim_core::error::OmniResult;
@@ -463,6 +463,180 @@ pub fn shared_device_group_cpus(
         .sum()
 }
 
+#[derive(Clone, Copy)]
+enum ChildBootSubject {
+    ActiveChild,
+    SharedDevice,
+}
+
+impl ChildBootSubject {
+    fn context_label(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "active child",
+            Self::SharedDevice => "shared-device",
+        }
+    }
+
+    fn boot_prefix(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "active child",
+            Self::SharedDevice => "shared-device boot",
+        }
+    }
+
+    fn no_boot_message(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "active child has no [domains.boot] firmware",
+            Self::SharedDevice => "shared-device domain has no [domains.boot] firmware",
+        }
+    }
+
+    fn firmware_required_message(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "active child boot requires a firmware path",
+            Self::SharedDevice => "shared-device boot requires a firmware path",
+        }
+    }
+
+    fn asset_prefix(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "child",
+            Self::SharedDevice => "shared-device",
+        }
+    }
+
+    fn dram_label(self) -> &'static str {
+        match self {
+            Self::ActiveChild => "child",
+            Self::SharedDevice => "shared",
+        }
+    }
+}
+
+fn validate_child_boot_desc(
+    subject: ChildBootSubject,
+    boot: Option<&BootDesc>,
+) -> Result<&BootDesc, String> {
+    let Some(boot) = boot else {
+        return Err(subject.no_boot_message().to_string());
+    };
+    if boot.firmware.as_deref().is_none_or(str::is_empty) {
+        return Err(subject.firmware_required_message().to_string());
+    }
+    for (kind, path) in [
+        ("kernel", &boot.kernel),
+        ("initrd", &boot.initrd),
+        ("dtb", &boot.dtb),
+    ] {
+        if path.as_deref().is_some_and(str::is_empty) {
+            return Err(format!("{} {kind} path is empty", subject.boot_prefix()));
+        }
+    }
+    if boot.kernel.is_none() {
+        if boot.kernel_addr.is_some() {
+            return Err(format!(
+                "{} kernel_addr requires a kernel",
+                subject.boot_prefix()
+            ));
+        }
+        if boot.initrd.is_some() || boot.initrd_addr.is_some() {
+            return Err(format!(
+                "{} initrd requires a kernel",
+                subject.boot_prefix()
+            ));
+        }
+        if boot.append.is_some() {
+            return Err(format!(
+                "{} append requires a kernel",
+                subject.boot_prefix()
+            ));
+        }
+    } else if boot.initrd_addr.is_some() && boot.initrd.is_none() {
+        return Err(format!(
+            "{} initrd_addr requires an initrd",
+            subject.boot_prefix()
+        ));
+    }
+    Ok(boot)
+}
+
+fn child_boot_asset_addresses(
+    boot: &BootDesc,
+    dram_base: u64,
+    include_default_initrd: bool,
+) -> Vec<(&'static str, u64)> {
+    let mut assets = vec![("firmware", boot.firmware_addr.unwrap_or(dram_base))];
+    if boot.kernel.is_some() {
+        assets.push((
+            "kernel",
+            boot.kernel_addr
+                .unwrap_or(dram_base.saturating_add(DEFAULT_KERNEL_OFFSET)),
+        ));
+        assets.push((
+            "dtb",
+            boot.dtb_addr
+                .unwrap_or(dram_base.saturating_add(DEFAULT_DTB_OFFSET)),
+        ));
+    }
+    if include_default_initrd {
+        if boot.initrd.is_some() {
+            assets.push((
+                "initrd",
+                boot.initrd_addr
+                    .unwrap_or(dram_base.saturating_add(DEFAULT_INITRD_OFFSET)),
+            ));
+        }
+    } else if let Some(addr) = boot.initrd.as_ref().and(boot.initrd_addr) {
+        assets.push(("initrd", addr));
+    }
+    assets
+}
+
+fn validate_child_boot_asset_bounds(
+    subject: ChildBootSubject,
+    boot: &BootDesc,
+    dram_base: u64,
+    dram_size: u64,
+    include_default_initrd: bool,
+) -> Option<String> {
+    let dram_end = dram_base.saturating_add(dram_size);
+    for (kind, addr) in child_boot_asset_addresses(boot, dram_base, include_default_initrd) {
+        if addr < dram_base || addr >= dram_end {
+            return Some(format!(
+                "{} {kind} address 0x{addr:x} is outside {} DRAM 0x{dram_base:x}..0x{dram_end:x}",
+                subject.asset_prefix(),
+                subject.dram_label()
+            ));
+        }
+    }
+    None
+}
+
+fn check_cpu_mem_base(
+    subject: ChildBootSubject,
+    unit: &ExpandedUnit,
+    default_mem_base: u64,
+    first_mem_base: &mut Option<u64>,
+) -> Option<String> {
+    let mem_base = unit
+        .config
+        .get("mem_base")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(default_mem_base);
+    match *first_mem_base {
+        None => {
+            *first_mem_base = Some(mem_base);
+            None
+        }
+        Some(existing) if existing != mem_base => Some(format!(
+            "{} CPU '{}' mem_base 0x{mem_base:x} differs from the first CPU mem_base 0x{existing:x}",
+            subject.context_label(),
+            unit.id
+        )),
+        Some(_) => None,
+    }
+}
+
 fn active_child_reason(
     plan: &DomainPlan<'_>,
     plans: &[DomainPlan<'_>],
@@ -490,34 +664,10 @@ fn active_child_reason(
                 .to_string(),
         );
     }
-    let Some(boot) = boot else {
-        return Some("active child has no [domains.boot] firmware".to_string());
+    let boot = match validate_child_boot_desc(ChildBootSubject::ActiveChild, boot) {
+        Ok(boot) => boot,
+        Err(reason) => return Some(reason),
     };
-    if boot.firmware.as_deref().is_none_or(str::is_empty) {
-        return Some("active child boot requires a firmware path".to_string());
-    }
-    for (kind, path) in [
-        ("kernel", &boot.kernel),
-        ("initrd", &boot.initrd),
-        ("dtb", &boot.dtb),
-    ] {
-        if path.as_deref().is_some_and(str::is_empty) {
-            return Some(format!("active child {kind} path is empty"));
-        }
-    }
-    if boot.kernel.is_none() {
-        if boot.kernel_addr.is_some() {
-            return Some("active child kernel_addr requires a kernel".to_string());
-        }
-        if boot.initrd.is_some() || boot.initrd_addr.is_some() {
-            return Some("active child initrd requires a kernel".to_string());
-        }
-        if boot.append.is_some() {
-            return Some("active child append requires a kernel".to_string());
-        }
-    } else if boot.initrd_addr.is_some() && boot.initrd.is_none() {
-        return Some("active child initrd_addr requires an initrd".to_string());
-    }
 
     let units = view.units();
     let mut cpu = 0usize;
@@ -563,20 +713,13 @@ fn active_child_reason(
         .iter()
         .filter(|unit| boot_role(catalog, &unit.kind, ComponentRole::Executable))
     {
-        let mem_base = unit
-            .config
-            .get("mem_base")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(dram_base);
-        match cpu_mem_base {
-            None => cpu_mem_base = Some(mem_base),
-            Some(existing) if existing != mem_base => {
-                return Some(format!(
-                    "active child CPU '{}' mem_base 0x{mem_base:x} differs from the first CPU mem_base 0x{existing:x}",
-                    unit.id
-                ));
-            }
-            Some(_) => {}
+        if let Some(reason) = check_cpu_mem_base(
+            ChildBootSubject::ActiveChild,
+            unit,
+            dram_base,
+            &mut cpu_mem_base,
+        ) {
+            return Some(reason);
         }
     }
     let clint_unit = view
@@ -679,38 +822,19 @@ fn active_child_reason(
         }
     }
 
-    let dram_end = dram_base.saturating_add(dram_size);
     if dram_size == 0 {
-        return Some("active child DRAM size must be positive".to_string());
-    }
-    let mut assets = vec![("firmware", boot.firmware_addr.unwrap_or(dram_base))];
-    if boot.kernel.is_some() {
-        assets.push((
-            "kernel",
-            boot.kernel_addr
-                .unwrap_or(dram_base.saturating_add(DEFAULT_KERNEL_OFFSET)),
-        ));
-        assets.push((
-            "dtb",
-            boot.dtb_addr
-                .unwrap_or(dram_base.saturating_add(DEFAULT_DTB_OFFSET)),
+        return Some(format!(
+            "{} DRAM size must be positive",
+            ChildBootSubject::ActiveChild.context_label()
         ));
     }
-    if boot.initrd.is_some() {
-        assets.push((
-            "initrd",
-            boot.initrd_addr
-                .unwrap_or(dram_base.saturating_add(DEFAULT_INITRD_OFFSET)),
-        ));
-    }
-    for (kind, addr) in assets {
-        if addr < dram_base || addr >= dram_end {
-            return Some(format!(
-                "child {kind} address 0x{addr:x} is outside child DRAM 0x{dram_base:x}..0x{dram_end:x}"
-            ));
-        }
-    }
-    None
+    validate_child_boot_asset_bounds(
+        ChildBootSubject::ActiveChild,
+        boot,
+        dram_base,
+        dram_size,
+        true,
+    )
 }
 
 fn shared_active_child_reason(
@@ -746,34 +870,10 @@ fn shared_active_child_reason(
                 .to_string(),
         );
     }
-    let Some(boot) = boot else {
-        return Some("shared-device domain has no [domains.boot] firmware".to_string());
+    let boot = match validate_child_boot_desc(ChildBootSubject::SharedDevice, boot) {
+        Ok(boot) => boot,
+        Err(reason) => return Some(reason),
     };
-    if boot.firmware.as_deref().is_none_or(str::is_empty) {
-        return Some("shared-device boot requires a firmware path".to_string());
-    }
-    for (kind, path) in [
-        ("kernel", &boot.kernel),
-        ("initrd", &boot.initrd),
-        ("dtb", &boot.dtb),
-    ] {
-        if path.as_deref().is_some_and(str::is_empty) {
-            return Some(format!("shared-device boot {kind} path is empty"));
-        }
-    }
-    if boot.kernel.is_none() {
-        if boot.kernel_addr.is_some() {
-            return Some("shared-device boot kernel_addr requires a kernel".to_string());
-        }
-        if boot.initrd.is_some() || boot.initrd_addr.is_some() {
-            return Some("shared-device boot initrd requires a kernel".to_string());
-        }
-        if boot.append.is_some() {
-            return Some("shared-device boot append requires a kernel".to_string());
-        }
-    } else if boot.initrd_addr.is_some() && boot.initrd.is_none() {
-        return Some("shared-device boot initrd_addr requires an initrd".to_string());
-    }
     if boot.kernel.is_some() && boot.dtb.is_none() {
         return Some(
             "shared-device kernel boot requires an explicit [domains.boot] dtb".to_string(),
@@ -795,20 +895,13 @@ fn shared_active_child_reason(
                 unit.id
             ));
         }
-        let mem_base = unit
-            .config
-            .get("mem_base")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(DEFAULT_DRAM_BASE);
-        match cpu_mem_base {
-            None => cpu_mem_base = Some(mem_base),
-            Some(existing) if existing != mem_base => {
-                return Some(format!(
-                    "shared-device CPU '{}' mem_base 0x{mem_base:x} differs from the first CPU mem_base 0x{existing:x}",
-                    unit.id
-                ));
-            }
-            Some(_) => {}
+        if let Some(reason) = check_cpu_mem_base(
+            ChildBootSubject::SharedDevice,
+            unit,
+            DEFAULT_DRAM_BASE,
+            &mut cpu_mem_base,
+        ) {
+            return Some(reason);
         }
         cpus += 1;
     }
@@ -886,26 +979,13 @@ fn shared_active_child_reason(
         ));
     }
 
-    let dram_end = dram_base.saturating_add(dram_size);
     if dram_size == 0 {
-        return Some("shared-device DRAM size must be positive".to_string());
-    }
-    let mut assets = vec![("firmware", boot.firmware_addr.unwrap_or(dram_base))];
-    if boot.kernel.is_some() {
-        assets.push((
-            "kernel",
-            boot.kernel_addr
-                .unwrap_or(dram_base.saturating_add(DEFAULT_KERNEL_OFFSET)),
-        ));
-        assets.push((
-            "dtb",
-            boot.dtb_addr
-                .unwrap_or(dram_base.saturating_add(DEFAULT_DTB_OFFSET)),
+        return Some(format!(
+            "{} DRAM size must be positive",
+            ChildBootSubject::SharedDevice.context_label()
         ));
     }
-    if let Some(addr) = boot.initrd.as_ref().and(boot.initrd_addr) {
-        assets.push(("initrd", addr));
-    }
+    let dram_end = dram_base.saturating_add(dram_size);
     if let Some(addr) = cpu_mem_base {
         if addr < dram_base || addr >= dram_end {
             return Some(format!(
@@ -913,14 +993,13 @@ fn shared_active_child_reason(
             ));
         }
     }
-    for (kind, addr) in assets {
-        if addr < dram_base || addr >= dram_end {
-            return Some(format!(
-                "shared-device {kind} address 0x{addr:x} is outside shared DRAM 0x{dram_base:x}..0x{dram_end:x}"
-            ));
-        }
-    }
-    None
+    validate_child_boot_asset_bounds(
+        ChildBootSubject::SharedDevice,
+        boot,
+        dram_base,
+        dram_size,
+        false,
+    )
 }
 
 /// Validate the boot core requirements of the root boot domain and its
