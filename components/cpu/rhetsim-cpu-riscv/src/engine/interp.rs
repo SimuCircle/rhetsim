@@ -1,11 +1,11 @@
 //! Interpreter instruction fetch and step loop for the RISC-V CPU.
 
+use crate::cpu::state::RiscvCpu;
 use crate::decode::{decode, decode_compressed};
 use crate::isa::arch::priv_name;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu;
 use crate::isa::pmp;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::diag::trace as trace_cat;
 
 impl RiscvCpu {

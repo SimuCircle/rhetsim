@@ -1,16 +1,16 @@
 //! Machine-side implementation of the ISA memory/environment contract.
 
+use crate::cpu::memory::{
+    access_world, phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
+    read_segments_mem, translate_mem, translate_segments_mem, write_segments_mem, AccessSegments,
+};
+use crate::cpu::state::MttcgContext;
+use crate::cpu::trap::check_interrupt_state;
+use crate::cpu::wfi::time_value;
 use crate::engine::jit::JitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
-use crate::machine::memory::{
-    access_world, phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
-    read_segments_mem, translate_mem, translate_segments_mem, write_segments_mem, AccessSegments,
-};
-use crate::machine::state::MttcgContext;
-use crate::machine::trap::check_interrupt_state;
-use crate::machine::wfi::time_value;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
@@ -18,7 +18,7 @@ use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub(crate) struct MachineOps<'a> {
+pub(crate) struct CpuOps<'a> {
     pub(crate) bus: &'a MemBus,
     pub(crate) initiator: u32,
     pub(crate) mttcg: &'a mut Option<MttcgContext>,
@@ -63,7 +63,7 @@ fn amo_op(funct5: u8) -> AtomicOp {
     }
 }
 
-impl MachineOps<'_> {
+impl CpuOps<'_> {
     fn phys_atomic_load(
         &self,
         state: &ArchState,
@@ -121,7 +121,7 @@ impl MachineOps<'_> {
     }
 }
 
-impl MemoryOps for MachineOps<'_> {
+impl MemoryOps for CpuOps<'_> {
     fn translate(
         &mut self,
         state: &mut ArchState,

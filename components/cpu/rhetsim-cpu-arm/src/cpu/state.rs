@@ -1,10 +1,10 @@
 //! Hart state, construction and configuration for the AArch64 CPU.
 
+use crate::cpu::debug::DebugState;
+use crate::cpu::ops::CpuOps;
 use crate::engine::jit::ArmJitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::mmu::ArmMmu;
-use crate::machine::debug::DebugState;
-use crate::machine::ops::MachineOps;
 use crate::system::config::{DEFAULT_SPIN_TABLE_OFFSET, SPIN_TABLE_HART_STRIDE};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, IrqLineSource, TimerSource};
@@ -179,7 +179,7 @@ impl ArmCpu {
     }
 
     /// Split architectural state from the machine environment for ISA execution.
-    pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, MachineOps<'_>) {
+    pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, CpuOps<'_>) {
         let ArmCpu {
             arch,
             bus,
@@ -194,7 +194,7 @@ impl ArmCpu {
         let bus_ref: &MemBus = bus;
         (
             arch,
-            MachineOps {
+            CpuOps {
                 bus: bus_ref,
                 mmu,
                 jit,

@@ -1,6 +1,6 @@
 //! Generic interrupt and timer service wiring for the AArch64 CPU.
 
-use crate::machine::state::ArmCpu;
+use crate::cpu::state::ArmCpu;
 use rhetsim_kit::rhetsim_core::irq::{IrqController, IrqLineId, IrqProvider, TimerSource};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::RealizeCtx;

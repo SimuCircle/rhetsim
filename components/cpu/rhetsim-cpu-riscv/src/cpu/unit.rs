@@ -1,9 +1,9 @@
 //! Unit, machine-control and execution-backend contracts for the RISC-V CPU.
 
+use crate::cpu::snapshot::RISCV_SNAPSHOT_VERSION;
+use crate::cpu::state::RiscvCpu;
 use crate::engine::jit::JitEngine;
 use crate::engine::mttcg::RiscvMttcgHart;
-use crate::machine::snapshot::RISCV_SNAPSHOT_VERSION;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
 use rhetsim_kit::error::{OmniError, OmniResult};

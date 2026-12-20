@@ -1,4 +1,4 @@
-//! Hart runtime state and platform-contract implementation for the RISC-V CPU.
+//! CPU runtime state and platform-contract implementation for the RISC-V CPU.
 
 pub mod debug;
 pub mod irq;

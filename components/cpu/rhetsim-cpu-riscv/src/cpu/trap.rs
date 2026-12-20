@@ -1,9 +1,9 @@
 //! Interrupt polling and delivery for the RISC-V hart.
 
+use crate::cpu::irq::sync_irq_lines_state;
+use crate::cpu::state::RiscvCpu;
 use crate::isa::arch::ArchState;
 use crate::isa::csr;
-use crate::machine::irq::sync_irq_lines_state;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use std::sync::Arc;
 

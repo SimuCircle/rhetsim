@@ -1,13 +1,13 @@
 //! JIT runner, fetch/execute loop and execution-backend implementation.
 
+use crate::cpu::ops::fence_i_impl;
+use crate::cpu::state::RiscvCpu;
 use crate::csr::{self, CsrFile};
 use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
 use crate::isa::arch::priv_name;
 use crate::isa::fp_math;
 use crate::isa::mmu;
 use crate::isa::pmp;
-use crate::machine::ops::fence_i_impl;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::{OmniError, OmniResult};

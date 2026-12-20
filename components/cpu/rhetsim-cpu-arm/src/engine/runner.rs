@@ -1,11 +1,11 @@
 //! Interpreter loop and JIT step driver for the AArch64 CPU.
 
+use crate::cpu::state::ArmCpu;
 use crate::engine::jit::{ArmHelperContext, ArmJitState, EXIT_FAULT, EXIT_SVC};
 use crate::isa::arch::ExceptionLevel;
 use crate::isa::decode::{decode, Instruction};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::AccessType;
-use crate::machine::state::ArmCpu;
 use rhetsim_kit::error::OmniResult;
 
 impl ArmCpu {

@@ -1,6 +1,6 @@
 //! BootProtocol implementation and image loading for the RISC-V CPU.
 
-use crate::machine::state::RiscvCpu;
+use crate::cpu::state::RiscvCpu;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};

@@ -1,6 +1,6 @@
 //! Generic Timer state and PPI interrupt synchronization.
 
-use crate::machine::state::ArmCpu;
+use crate::cpu::state::ArmCpu;
 
 const CNTP_CTL_ENABLE: u64 = 1 << 0;
 const CNTP_CTL_IMASK: u64 = 1 << 1;

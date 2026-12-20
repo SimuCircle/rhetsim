@@ -1,8 +1,8 @@
 //! Versioned Unit snapshot serialization for the RISC-V CPU.
 
+use crate::cpu::state::RiscvCpu;
 use crate::isa::csr::CsrFile;
 use crate::isa::profile::RiscvCpuType;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::error::{OmniError, OmniResult};
 
 /// Format version stored in `UnitSnapshot::version`.

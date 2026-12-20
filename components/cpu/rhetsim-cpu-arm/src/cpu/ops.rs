@@ -23,7 +23,7 @@ pub(crate) fn lse_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-pub(crate) struct MachineOps<'a> {
+pub(crate) struct CpuOps<'a> {
     pub(crate) bus: &'a MemBus,
     pub(crate) mmu: &'a ArmMmu,
     pub(crate) jit: &'a mut Option<ArmJitEngine>,
@@ -55,7 +55,7 @@ fn mmu_enabled(state: &ArchState) -> bool {
     state.sysregs.sctlr_el1 & 1 != 0
 }
 
-impl MachineOps<'_> {
+impl CpuOps<'_> {
     fn translate_atomic(&self, state: &ArchState, va: u64) -> Result<u64, AccessFault> {
         if !mmu_enabled(state) {
             return Ok(va);
@@ -101,7 +101,7 @@ impl MachineOps<'_> {
     }
 }
 
-impl MemoryOps for MachineOps<'_> {
+impl MemoryOps for CpuOps<'_> {
     fn instruction_fetch(&mut self, state: &mut ArchState, va: u64) -> Result<u32, AccessFault> {
         let pa =
             self.mmu

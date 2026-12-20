@@ -1,7 +1,7 @@
 //! WFI, virtual time and interrupt wake-up state for the RISC-V hart.
 
+use crate::cpu::state::{MttcgContext, RiscvCpu};
 use crate::isa::arch::ArchState;
-use crate::machine::state::{MttcgContext, RiscvCpu};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 

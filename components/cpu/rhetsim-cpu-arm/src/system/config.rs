@@ -1,7 +1,7 @@
 //! Typed configuration for the AArch64 CPU component.
 
+use crate::cpu::state::ArmCpu;
 use crate::isa::profile::{ArmCpuProfile, ArmCpuType, ArmProfileTable};
-use crate::machine::state::ArmCpu;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use std::sync::Arc;
 

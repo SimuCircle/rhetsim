@@ -1,8 +1,8 @@
 //! RISC-V interrupt input lines and service wiring.
 
+use crate::cpu::state::RiscvCpu;
 use crate::isa::arch::ArchState;
 use crate::isa::csr;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::rhetsim_core::irq::{IrqLineId, IrqLineSource, IrqProvider, TimerSource};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit};

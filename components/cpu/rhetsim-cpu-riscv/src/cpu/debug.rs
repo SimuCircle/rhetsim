@@ -1,7 +1,7 @@
 //! Debug backend, diagnostic accessors and JIT statistics for the RISC-V CPU.
 
+use crate::cpu::state::RiscvCpu;
 use crate::isa::csr;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::backend::execution::{DebugBackend, StepResult};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use std::collections::BTreeSet;

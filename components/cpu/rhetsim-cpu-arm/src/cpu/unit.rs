@@ -1,13 +1,11 @@
 //! Unit and execution-backend contracts for the AArch64 CPU.
 
+use crate::cpu::metrics::ARM_CPU_METRICS;
+use crate::cpu::snapshot::{load_arm_snapshot_data, save_arm_snapshot_data, ARM_SNAPSHOT_VERSION};
+use crate::cpu::state::ArmCpu;
 use crate::engine::mttcg::ArmMttcgHart;
 use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
-use crate::machine::metrics::ARM_CPU_METRICS;
-use crate::machine::snapshot::{
-    load_arm_snapshot_data, save_arm_snapshot_data, ARM_SNAPSHOT_VERSION,
-};
-use crate::machine::state::ArmCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::backend::mttcg::MttcgPlatform;
 use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};

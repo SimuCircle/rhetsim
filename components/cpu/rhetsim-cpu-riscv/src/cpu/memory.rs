@@ -1,12 +1,12 @@
 //! Physical memory access, MMU translation and PMP checks for RISC-V.
 
+use crate::cpu::state::RiscvCpu;
 use crate::isa::arch::ArchState;
 use crate::isa::csr;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{self, AccessType, PageFault};
 use crate::isa::pmp;
 use crate::isa::profile::RiscvCpuType;
-use crate::machine::state::RiscvCpu;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
 use rhetsim_kit::error::OmniResult;
