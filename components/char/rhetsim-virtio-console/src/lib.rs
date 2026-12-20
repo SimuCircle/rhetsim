@@ -10,7 +10,10 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
-use rhetsim_virtio_api::host::{find_virtio_pci_host, VirtioPciAttach};
+use rhetsim_virtio_api::host::{
+    attach_generic_virtio_pci, find_generic_pci_host, find_virtio_pci_host, generic_pci_msi_sender,
+    VirtioPciAttach,
+};
 use rhetsim_virtio_api::{RxKicker, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -265,6 +268,12 @@ pub struct VirtioConsolePciConfig {
     /// Optional virtio-iommu unit id.
     #[serde(default)]
     pub iommu: Option<String>,
+    /// Optional IrqDomain boundary id for MSI/MSI-X routing.
+    #[serde(default)]
+    pub irq_domain: Option<String>,
+    /// Stream id used with `irq_domain` routes (defaults to 0).
+    #[serde(default)]
+    pub stream_id: Option<u32>,
 }
 
 fn validate_virtio_console_pci_config(config: &VirtioConsolePciConfig) -> Result<(), String> {
@@ -274,6 +283,9 @@ fn validate_virtio_console_pci_config(config: &VirtioConsolePciConfig) -> Result
     if config.iommu.as_deref().is_some_and(str::is_empty) {
         return Err("virtio-console iommu must not be empty".to_string());
     }
+    if config.irq_domain.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-console irq_domain must not be empty".to_string());
+    }
     Ok(())
 }
 
@@ -282,6 +294,8 @@ pub struct VirtioConsolePciUnit {
     id: UnitId,
     host_id: String,
     iommu: Option<String>,
+    irq_domain: Option<String>,
+    stream_id: Option<u32>,
 }
 
 impl VirtioConsolePciUnit {
@@ -290,7 +304,16 @@ impl VirtioConsolePciUnit {
             id: UnitId::new(id),
             host_id: host_id.into(),
             iommu,
+            irq_domain: None,
+            stream_id: None,
         }
+    }
+
+    /// Route MSI/MSI-X through manifest IrqDomain `irq_domain` for `stream`.
+    pub fn with_irq_route(mut self, irq_domain: Option<String>, stream_id: Option<u32>) -> Self {
+        self.irq_domain = irq_domain;
+        self.stream_id = stream_id;
+        self
     }
 }
 
@@ -308,43 +331,94 @@ impl Unit for VirtioConsolePciUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            rhetsim_kit::error::OmniError::InvalidConfig(format!(
-                "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
-                self.id, self.host_id
-            ))
-        })?;
-        host.prepare_host_io();
-        host.claim_host_stdin();
-        let line = ctx.irq_router.get_line(&self.id, "irq")?;
-        let input = shared_console_input();
-        input.set_kicker(host.rx_kicker());
-        let backend = VirtioConsole::with_shared_stdin(input);
-        let dma_port = if self.iommu.is_some() {
-            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                rhetsim_kit::error::OmniError::InvalidConfig(format!(
-                    "virtio-pci unit '{}': iommu requires a boundary DmaPort",
-                    self.id
+        if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
+            host.prepare_host_io();
+            host.claim_host_stdin();
+            let line = ctx.irq_router.get_line(&self.id, "irq")?;
+            let input = shared_console_input();
+            input.set_kicker(host.rx_kicker());
+            let backend = VirtioConsole::with_shared_stdin(input);
+            let dma_port = if self.iommu.is_some() {
+                let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': iommu requires a boundary DmaPort",
+                        self.id
+                    ))
+                })?;
+                Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    rhetsim_kit::security::SecurityWorld::Normal,
                 ))
-            })?;
-            Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
-                lookup,
-                format!("{}.dma", self.id),
-                rhetsim_kit::security::SecurityWorld::Normal,
-            ))
-        } else {
-            None
-        };
-        host.attach_virtio_pci(
-            self.id.as_str(),
-            Box::new(backend),
-            &VirtioPciAttach {
-                gsi: Some(line.irq_num),
-                iommu: self.iommu.clone(),
-                dma_port,
-            },
-        )?;
-        Ok(())
+            } else {
+                None
+            };
+            host.attach_virtio_pci(
+                self.id.as_str(),
+                Box::new(backend),
+                &VirtioPciAttach {
+                    gsi: Some(line.irq_num),
+                    iommu: self.iommu.clone(),
+                    dma_port,
+                },
+            )?;
+            return Ok(());
+        }
+        if let Some(pci_host) = find_generic_pci_host(ctx.registry, &self.host_id) {
+            let line = ctx.irq_router.get_line(&self.id, "irq")?;
+            let route = match self.irq_domain.as_deref() {
+                Some(domain) => {
+                    let stream = self.stream_id.unwrap_or(0);
+                    Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "virtio-console '{}': IrqDomain boundary '{}' is not realized",
+                            self.id, domain
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            let msi = generic_pci_msi_sender(&line, route);
+            let input = shared_console_input();
+            input.set_kicker(Arc::new(rhetsim_virtio_api::NullKicker));
+            let backend: Box<dyn VirtioBackend> = Box::new(VirtioConsole::with_shared_stdin(input));
+            let backend: Box<dyn VirtioBackend> = if self.iommu.is_some() {
+                Box::new(rhetsim_virtio_api::AccessPlatformBackend::new(backend))
+            } else {
+                backend
+            };
+            let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
+                let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-console '{}': iommu '{}' requires a boundary DmaPort",
+                        self.id, iommu_id
+                    ))
+                })?;
+                Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    rhetsim_kit::security::SecurityWorld::Normal,
+                ))
+            } else {
+                let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-console '{}' requires a memory bus for DMA",
+                        self.id
+                    ))
+                })?;
+                Arc::new(
+                    rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(
+                        bus, ctx.world,
+                    ),
+                )
+            };
+            attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
+            return Ok(());
+        }
+        Err(OmniError::InvalidConfig(format!(
+            "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
+            self.id, self.host_id
+        )))
     }
 }
 
@@ -357,11 +431,10 @@ pub fn virtio_console_pci_class() -> Result<ComponentClass, ComponentError> {
         .config::<VirtioConsolePciConfig>()
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioConsolePciConfig>()?;
-            Ok(Box::new(VirtioConsolePciUnit::new(
-                ctx.id.as_str(),
-                config.host,
-                config.iommu,
-            )))
+            Ok(Box::new(
+                VirtioConsolePciUnit::new(ctx.id.as_str(), config.host, config.iommu)
+                    .with_irq_route(config.irq_domain, config.stream_id),
+            ))
         })
         .build()
 }

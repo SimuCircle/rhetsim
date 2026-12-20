@@ -71,6 +71,7 @@ fn from_ctx_requires_a_bus() {
         hart_id: None,
         dma_ports: None,
         translation_domains: None,
+        irq_domains: None,
         irq_router: &mut router,
         registry: &registry,
         shared_providers: &[],

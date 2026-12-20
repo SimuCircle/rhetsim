@@ -83,6 +83,8 @@ pub struct RealizeCtx<'a> {
     pub dma_ports: Option<Arc<dyn crate::dma_port::DmaPortLookup>>,
     /// TranslationDomain boundary programming handles, when the platform hosts any.
     pub translation_domains: Option<Arc<dyn crate::iommu::TranslationDomainLookup>>,
+    /// IrqDomain boundary MSI routing handles, when the platform hosts any.
+    pub irq_domains: Option<Arc<dyn crate::irq::IrqDomainLookup>>,
     /// 全局中断路由器引用
     pub irq_router: &'a mut crate::bus::irq_bus::IrqRouter,
     /// 全局 Unit 注册表引用
@@ -110,6 +112,7 @@ impl<'a> RealizeCtx<'a> {
             mem_bus: self.mem_bus.clone(),
             dma_ports: self.dma_ports.clone(),
             translation_domains: self.translation_domains.clone(),
+            irq_domains: self.irq_domains.clone(),
             irq_router: self.irq_router,
             hart_id: self.hart_id,
             registry: self.registry,
@@ -134,6 +137,17 @@ impl<'a> RealizeCtx<'a> {
         self.translation_domains
             .as_ref()
             .and_then(|lookup| lookup.translation_domain(id))
+    }
+
+    /// MSI sender routed through IrqDomain boundary `id` for `stream`.
+    pub fn irq_domain_msi_sender(
+        &self,
+        id: &str,
+        stream: u32,
+    ) -> Option<Arc<dyn crate::irq::MsiSender>> {
+        self.irq_domains
+            .as_ref()
+            .and_then(|lookup| lookup.msi_sender(id, stream))
     }
 }
 

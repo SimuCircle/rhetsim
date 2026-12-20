@@ -363,6 +363,6 @@ pub(super) fn check_boundaries(
                     .push(format!("DMA port '{}' is declared more than once", port.id));
             }
         }
-        check_boundary_blocks(manifest, boundary, plans, report);
+        check_boundary_blocks(manifest, boundary, plans, catalog, report);
     }
 }

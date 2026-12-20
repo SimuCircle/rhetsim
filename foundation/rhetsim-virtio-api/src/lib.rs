@@ -11,15 +11,16 @@ pub mod net;
 pub mod transport;
 
 pub use host::{
-    find_virtio_pci_host, PcieEndpointAttach, PcieEndpointAttached, PcieEndpointBuilder,
-    PcieEndpointContext, PcieEndpointTranslation, VirtioPciAttach, VirtioPciAttached,
-    VirtioPciHost, VirtioPciHostHandle,
+    attach_generic_virtio_iommu, attach_generic_virtio_pci, find_generic_pci_host,
+    find_virtio_pci_host, generic_pci_msi_sender, PcieEndpointAttach, PcieEndpointAttached,
+    PcieEndpointBuilder, PcieEndpointContext, PcieEndpointTranslation, VirtioPciAttach,
+    VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
 };
 pub use iommu::{viot_endpoint, AccessPlatformBackend, VIRTIO_F_ACCESS_PLATFORM};
 pub use net::{net_backend, NetBackendKind, VirtioNetOps, VIRTIO_NET_PROVIDERS};
 pub use transport::{
     iommu_function, mmio_unit, pci_function, pci_unit, pci_unit_lazy, virtio_function,
-    VirtioBackendFactory, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
+    VirtioBackendFactory, VirtioPciBindings, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
 };
 
 use rhetsim_core::error::OmniResult;

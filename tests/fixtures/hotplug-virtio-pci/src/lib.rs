@@ -386,6 +386,7 @@ mod tests {
             hart_id: None,
             dma_ports: None,
             translation_domains: None,
+            irq_domains: None,
             irq_router: &mut irq,
             registry: &registry,
             shared_providers: &[],

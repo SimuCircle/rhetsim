@@ -89,12 +89,35 @@ pub struct IrqSinkMsiSender {
     pub fixed_irq: Option<u32>,
 }
 
+impl IrqSinkMsiSender {
+    /// Build an MSI sender over `sink`, optionally pinning the target line.
+    pub fn new(sink: std::sync::Arc<dyn IrqSink>, fixed_irq: Option<u32>) -> Self {
+        Self { sink, fixed_irq }
+    }
+}
+
 impl MsiSender for IrqSinkMsiSender {
     fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
-        // The slot endpoint has no interrupt-controller remap table; pulse
-        // the fixed line, or the MSI-X vector number when none is pinned.
-        // A fresh MSI is an edge-style pulse, not a permanently raised line.
-        let irq = self.fixed_irq.unwrap_or(desc.vector);
+        // Non-x86 platforms have no hardware MSI decoder: the message address
+        // must lie in the platform MSI window and the data word carries the
+        // target INTID/line. When the line is pinned (slot INTx), the data
+        // word must name that same line. Delivery is an edge-style pulse.
+        desc.validate_message()?;
+        let irq = match self.fixed_irq {
+            Some(irq) if desc.data == irq => irq,
+            Some(irq) => {
+                return Err(OmniError::InvalidConfig(format!(
+                    "MSI data {:#x} does not match pinned IRQ line {irq}",
+                    desc.data
+                )));
+            }
+            None => desc.data,
+        };
+        if irq == 0 {
+            return Err(OmniError::InvalidConfig(
+                "MSI data must name a non-zero target IRQ".to_string(),
+            ));
+        }
         self.sink.pulse(irq)
     }
 
@@ -580,15 +603,16 @@ impl PciHost {
         self.endpoint_irq_sink = Some(sink);
     }
 
-    /// MsiSender adapter for slot endpoints that routes INTx to the sink
-    /// installed by [`PciHost::set_endpoint_irq_sink`].
+    /// MsiSender adapter for slot endpoints that routes INTx and MSI/MSI-X
+    /// pulses to the sink installed by [`PciHost::set_endpoint_irq_sink`].
     pub fn endpoint_msi_sender(&self) -> Option<std::sync::Arc<dyn MsiSender>> {
         self.endpoint_msi_sender_for(None)
     }
 
-    /// MsiSender adapter for a slot endpoint, optionally fixing the PLIC IRQ
-    /// number instead of using the guest's Interrupt Line value (Linux writes
-    /// its virtual IRQ number there, not the platform source).
+    /// MsiSender adapter for a slot endpoint, optionally fixing the target
+    /// IRQ line (the guest's Interrupt Line register holds a Linux virtual
+    /// IRQ number, not the platform source). MSI data must encode the fixed
+    /// line; unpinned senders route MSI data directly as the target line.
     pub fn endpoint_msi_sender_for(
         &self,
         fixed_irq: Option<u32>,

@@ -66,32 +66,63 @@ v1 functional：
 v1 做 functional MSI/MSI-X 路径：
 
 - 设备按 MSI-X table 生成 `MsiDesc { addr, data, vector }`；
-- MSI-X table / PBA / per-vector mask 在 BAR 内功能可用；
+- MSI-X table / PBA / per-vector mask / function mask（Message Control
+  bit14）在 BAR 内功能可用；
 - 传统 MSI capability 同理；
 - MSI 写作为一次映射访问走总线/irq domain；
-- `RemapMsiSender` / `IrqDomain` 把 MSI 路由到目标控制器/`IrqLine`；
+- `RemapMsiSender` / `IrqDomain` 把显式 `(stream, vector)` 路由到目标
+  `intid` + `IrqSink`，以 `IrqSink::pulse(intid)` 投递；
 - 目标控制器按 IE1 latch pending。
+
+**MSI 消息语义（IRQ-MSG1）**：非 x86/无 ITS/IMSIC 的平台不按地址/数据做硬件
+解码；消息地址必须位于平台 MSI 窗口 `MSI_ADDR_BASE..+MSI_ADDR_WINDOW_SIZE`
+（`0xFEE0_0000` 起 1 MiB），`data` 承载目标 INTID/中断号。显式 `IrqDomain`
+路由以 manifest `(stream, vector) -> intid + irq_sink` 为准，投递时校验
+`data == intid`；`IrqSinkMsiSender` 在无 per-vector 路由时将 MSI-X 路由到
+manifest 声明的 endpoint IRQ line（`data` 必须匹配该 line；`addr` 仍须在
+MSI 窗口内），以 pulse 投递。非法地址、未映射 route、`data` 不匹配或缺失
+`irq_sink` 都返回错误，不静默丢弃。
+
+MSI-X 行为：
+
+- MSI-X 未 Enable（Message Control bit15=0）时才回落 legacy INTx；
+- MSI-X 已 Enable 但 function mask 置位、entry masked 或 address 为 0 时，
+  vector 记入 PBA（pending），不得回落 INTx；
+- 清除 function mask 或 entry mask 时重放 pending（且仅重放当前可投递的
+  条目）；BAR 表写对整次访问原子生效，只有条目从 masked 变为 unmasked 才
+  重放，不允许半写条目触发；
+- PBA 字节按 `vector/8` 索引，读返回 pending 位，写 1 清除 pending。
 
 不做：
 
 - ITS 命令队列 / LPI；
 - IMSIC doorbell MMIO / APLIC；
 - vGIC 注入；
-- 完整 MSI 地址/数据解码硬件。
+- 完整 MSI 地址/数据解码硬件（非 x86 使用上述显式窗口校验 + manifest
+  路由，不做按 `addr/data` 查目标控制器的硬件译码）。
 
 INTx fallback 保留；热插拔按 `docs/design/hotplug.md` 的 I1：先 INTx，
-MSI 后续。
+MSI 后续。生产 virtio-pci（blk/net/console/rng/iommu）可接入通用 `PciHost`：
+配置 `irq_domain` + `stream_id` 时经 `RemapMsiSender` 路由；未配置时经
+endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
+`KvmMsiSender`。
 
 ## 5. IrqDomain / remap（IR1）
 
 - 设备 MSI 写和 INTx line 都按 **manifest 声明的 mapping** 路由到目标
   控制器/`IrqLine`；
 - `IrqDomainDesc`：intid_base、vectors、routes、its/vgic 声明；
-- `RemapMsiSender` 用 `IrqRemapTable` 把 `(stream, vector)` 映射到
-  `IrqLine`；
-- 未映射/非法 route → fault + checker，不静默丢弃；
+- 每条 route 的 `irq_sink` 侧 A（host/controller）域内 unit 名；realizer
+  在侧 A 域单元 realize 后解析为 `IrqSink` 并绑定 `IrqLine::new(sink, intid)`；
+- `RemapMsiSender` 用 `IrqRemapTable` + route 表把 `(stream, vector)` 映射到
+  `intid` + `IrqLine`，以 `pulse(intid)` 投递（返回的 INTID 即投递线号，
+  不再被丢弃）；
+- route programming 的 `MsiDesc` 使用平台 MSI 窗口基址与 `data = intid`；
+  投递校验 `addr` 窗口与 `data == intid`；
+- 未映射/非法 route、缺失 `irq_sink` 绑定 → 返回明确错误（可进 checker），
+  不静默丢弃；单测/声明型 route（无 `irq_sink`）可被程序化但不投递；
 - FLR/reset 只失效该 stream/device 的 translation + IRQ route
-  （复用 `PcieFunctionRouting`）；
+  （复用 `PcieFunctionRouting`，其可选 `msi_sender()` 输出 route sender）；
 - ITS/vGIC 的 CMDQ/LPI/vGIC 注入只声明/test double。
 
 不做：
@@ -183,6 +214,8 @@ MSI 后续。
 | IRQ-CPU | CPU 输入用 class 稳定 LineId + polled level；per-hart bind |
 | IRQ-IC1 | v1 functional CLINT/PLIC/GICv3；AIA/ITS/vGIC/x86 LAPIC 声明 `◐` |
 | IRQ-MS1 | v1 functional MSI/MSI-X；ITS/IMSIC/vGIC 只声明 |
+| IRQ-MSG1 | 平台 MSI 窗口校验 + data=INTID；显式 manifest route 决定目标；禁隐式 addr/data 解码 |
+| IRQ-MSIX1 | function/entry mask hold pending（不回落 INTx）；unmask 重放；表写按访问原子生效 |
 | IRQ-IR1 | 显式 manifest 路由；(stream, vector)→IrqLine；fault/checker；FLR 只失效目标 |
 | IRQ-IE1 | CPU polled level；边沿源 latch pending；claim/complete/EOI 按控制器 |
 | IRQ-IX1 | INTx 按 slot/root port 显式声明；hotplug 固定 slot INTx |

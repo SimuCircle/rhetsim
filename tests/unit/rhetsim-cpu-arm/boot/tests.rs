@@ -43,6 +43,7 @@ fn realize(cpu: &mut ArmCpu, hart: u32) {
         mem_bus: None,
         dma_ports: None,
         translation_domains: None,
+        irq_domains: None,
         irq_router: &mut irq,
         registry: &registry,
         shared_providers: &[],
