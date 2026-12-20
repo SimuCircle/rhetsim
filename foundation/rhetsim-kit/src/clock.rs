@@ -32,6 +32,11 @@ impl Clock {
         self.now_ns.fetch_add(delta_ns, Ordering::SeqCst) + delta_ns
     }
 
+    /// Set the current time (used when attaching or resuming a scheduler).
+    pub fn set_now_ns(&self, now_ns: u64) {
+        self.now_ns.store(now_ns, Ordering::SeqCst);
+    }
+
     /// Advance to an absolute time; moving backwards is an error.
     pub fn advance_to(&self, now_ns: u64) -> OmniResult<u64> {
         let mut current = self.now_ns.load(Ordering::SeqCst);

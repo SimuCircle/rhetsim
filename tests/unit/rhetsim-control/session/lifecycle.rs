@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::helpers::*;
+use rhetsim_core::host::{ExitKind, ExitRequest};
 
 #[test]
 fn audience_is_enforced_at_submit() {
@@ -41,7 +42,7 @@ fn queue_order_and_created_admission() {
 #[test]
 fn mutating_is_admitted_when_running() {
     let mut session = session_with(|registry| registry.register(Mutate).unwrap());
-    session.run();
+    session.run().unwrap();
     session
         .submit(Audience::Dev, "mutate", Value::Null)
         .unwrap();
@@ -52,11 +53,11 @@ fn mutating_is_admitted_when_running() {
 #[test]
 fn mutating_is_aborted_after_shutdown() {
     let mut session = session_with(|registry| registry.register(Mutate).unwrap());
-    session.run();
+    session.run().unwrap();
     session
         .submit(Audience::Dev, "mutate", Value::Null)
         .unwrap();
-    session.shutdown();
+    session.shutdown().unwrap();
     let outcomes = session.drain_commands();
     assert!(matches!(
         outcomes[0].result,
@@ -68,7 +69,7 @@ fn mutating_is_aborted_after_shutdown() {
 fn lifecycle_commands_transition_and_status_queries() {
     let mut session = Session::with_builtins();
     // The CLI starts a session before accepting monitor commands.
-    session.run();
+    session.run().unwrap();
     assert_eq!(session.state(), SessionState::Running);
 
     session.submit(Audience::User, "stop", Value::Null).unwrap();
@@ -117,7 +118,7 @@ fn tick_runs_only_while_running() {
         now: 0,
         started: false,
     }));
-    session.run();
+    session.run().unwrap();
     session.tick(10).unwrap();
     assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
 
@@ -144,11 +145,173 @@ fn shutdown_drops_the_runtime() {
         now: 0,
         started: false,
     }));
-    session.run();
+    session.run().unwrap();
     session
         .submit(Audience::User, "shutdown", Value::Null)
         .unwrap();
     session.tick(10).unwrap();
     assert_eq!(session.state(), SessionState::Destroyed);
     assert_eq!(session.now_ns(), None);
+}
+
+#[test]
+fn failed_start_keeps_session_not_running_and_records_error() {
+    let state = std::sync::Arc::new(std::sync::Mutex::new(ScriptedState::default()));
+    let mut runtime = ScriptedRuntime::new();
+    runtime.state = std::sync::Arc::clone(&state);
+    runtime.start_error = Some("start failed".to_string());
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    let error = session.run().expect_err("start must fail");
+    assert_eq!(error, "start failed");
+    assert_eq!(session.state(), SessionState::Created);
+    assert!(session
+        .events()
+        .iter()
+        .any(|event| event.kind == "session.error"
+            && event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("operation=start"))));
+}
+
+#[test]
+fn stop_error_is_propagated_without_swallowing_state() {
+    let mut runtime = ScriptedRuntime::new();
+    runtime.stop_error = Some("stop failed".to_string());
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    let error = session.stop().expect_err("stop must fail");
+    assert_eq!(error, "stop failed");
+    assert_eq!(session.state(), SessionState::Running);
+}
+
+#[test]
+fn graceful_shutdown_requests_guest_poweroff_and_waits_for_exit() {
+    let mut runtime = ScriptedRuntime::new();
+    runtime.poweroff_supported = true;
+    runtime.exit_after_grace_steps = Some((
+        2,
+        ExitRequest {
+            kind: ExitKind::PowerOff,
+            code: None,
+        },
+    ));
+    let state = std::sync::Arc::clone(&runtime.state);
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    session.shutdown().unwrap();
+    assert_eq!(session.state(), SessionState::Destroyed);
+    let state = state.lock().unwrap();
+    assert_eq!(state.poweroff_requests, 1);
+    assert_eq!(state.grace_steps, 2);
+    assert_eq!(state.stopped, 1);
+    assert!(state.finished);
+    drop(state);
+    let events = session.events();
+    assert!(events.iter().any(|event| event.kind == "session.shutdown"
+        && event
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("request=poweroff"))));
+    assert!(events.iter().any(|event| event.kind == "session.guest_exit"
+        && event
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("kind=poweroff"))));
+    assert!(!events.iter().any(|event| event.kind == "session.shutdown"
+        && event
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("reason=timeout"))));
+}
+
+#[test]
+fn shutdown_timeout_forces_stop_after_deterministic_steps() {
+    let mut runtime = ScriptedRuntime::new();
+    runtime.poweroff_supported = true;
+    let state = std::sync::Arc::clone(&runtime.state);
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    session.shutdown().unwrap();
+    assert_eq!(session.state(), SessionState::Destroyed);
+    let state = state.lock().unwrap();
+    assert_eq!(state.grace_steps, SHUTDOWN_TIMEOUT_STEPS);
+    assert_eq!(state.stopped, 1);
+    drop(state);
+    assert!(session
+        .events()
+        .iter()
+        .any(|event| event.kind == "session.shutdown"
+            && event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("mode=force reason=timeout"))));
+}
+
+#[test]
+fn shutdown_without_poweroff_support_forces_stop() {
+    let runtime = ScriptedRuntime::new();
+    let state = std::sync::Arc::clone(&runtime.state);
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    session.shutdown().unwrap();
+    let state = state.lock().unwrap();
+    assert_eq!(state.grace_steps, 0);
+    assert_eq!(state.poweroff_requests, 1);
+    drop(state);
+    assert!(session
+        .events()
+        .iter()
+        .any(|event| event.kind == "session.shutdown"
+            && event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("result=unsupported mode=force"))));
+}
+
+#[test]
+fn guest_failure_exit_sets_exit_code_and_is_idempotent() {
+    let mut runtime = ScriptedRuntime::new();
+    runtime.pending_exit = Some(ExitRequest {
+        kind: ExitKind::Failure,
+        code: Some(7),
+    });
+    let state = std::sync::Arc::clone(&runtime.state);
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    let exit = session.take_exit_request().expect("guest failure");
+    assert_eq!(exit.kind, ExitKind::Failure);
+    assert_eq!(exit.code, Some(7));
+    assert_eq!(session.exit_code(), 1);
+    assert!(session
+        .events()
+        .iter()
+        .any(|event| event.kind == "session.guest_exit"
+            && event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("kind=failure code=7"))));
+    session.shutdown().unwrap();
+    let events = session.events().len();
+    session.shutdown().unwrap();
+    assert_eq!(session.events().len(), events);
+    assert_eq!(state.lock().unwrap().grace_steps, 0);
+}
+
+#[test]
+fn shutdown_finish_error_is_reported_and_still_destroys() {
+    let mut runtime = ScriptedRuntime::new();
+    runtime.finish_error = Some("finish failed".to_string());
+    let mut session = Session::with_builtins();
+    session.attach_runtime(Box::new(runtime));
+    session.run().unwrap();
+    let error = session.shutdown().expect_err("finish error must surface");
+    assert!(error.contains("finish failed"), "{error}");
+    assert_eq!(session.state(), SessionState::Destroyed);
 }

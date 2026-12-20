@@ -8,7 +8,7 @@
 use crate::metrics::UnitModelInfo;
 use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::sync_bus::SyncBus;
-use rhetsim_core::checker::{CheckerMode, MemChecker};
+use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitRequest, ShutdownSink};
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::sync::MutexExt;
@@ -69,6 +69,21 @@ impl BuiltPlatform {
             .unwrap_or(&[])
     }
 
+    /// Sample per-component metrics for this realized platform.
+    pub fn metrics_bundle(&self) -> crate::metrics::MetricsBundle {
+        crate::metrics::collect_metrics(&self.platform, &self.unit_models)
+    }
+
+    /// Snapshot the checker gate for this realized platform.
+    pub fn checker_bundle(&self) -> crate::checker::CheckerBundle {
+        let violations = self
+            .checker
+            .as_ref()
+            .map(|checker| checker.violations())
+            .unwrap_or_default();
+        crate::checker::CheckerBundle::from_violations(self.checker_mode, violations)
+    }
+
     /// Poll all domain shutdown sinks and consume the first pending request.
     pub fn take_exit_request(&self) -> Option<ExitRequest> {
         for (_, sinks) in &self.exit_sinks {
@@ -101,7 +116,7 @@ impl BuiltPlatform {
             .any(|info| info.model.is_some() && !info.deterministic);
         replayable_from_parts(
             self.scopes.iter().map(|scope| scope.mode),
-            !self.free_running.is_empty(),
+            self.has_free_running || !self.free_running.is_empty(),
             kvm_backend,
             non_deterministic_model,
         )
@@ -188,10 +203,28 @@ pub trait PlatformHooks {
     fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
         false
     }
+
+    /// Pending guest exit request captured by the hooks, if any.
+    fn exit_request(&self) -> Option<ExitRequest> {
+        None
+    }
+
+    /// Ask the guest platform to power down gracefully.
+    ///
+    /// Returns `Ok(true)` when a guest-facing powerdown request was delivered
+    /// and the caller should wait for the guest to exit, or `Ok(false)` when
+    /// the platform has no host-initiated powerdown path and must be force
+    /// stopped after the shutdown timeout.
+    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// A realized platform plus the lookup/grouping data the scheduler needs.
 pub struct BuiltPlatform {
+    /// Authoritative shared simulation clock (also injected into component
+    /// build contexts by the realizer).
+    pub clock: rhetsim_kit::Clock,
     /// Realized platform graph.
     pub platform: Platform,
     /// Container-owned hotplug slots, when the manifest declares any.
@@ -208,6 +241,9 @@ pub struct BuiltPlatform {
     pub checker_mode: CheckerMode,
     /// Resolved model metadata keyed by qualified unit id.
     pub unit_models: BTreeMap<String, UnitModelInfo>,
+    /// Whether this platform was built with free-running scopes (latched so
+    /// replayability stays conservative after they are attached/consumed).
+    pub has_free_running: bool,
     /// Free-running scope specs to attach to the scheduler, keyed by scope.
     pub free_running: Vec<(ScopeId, FreeRunningScope)>,
     /// Power lifecycle hooks for free-running scopes.
@@ -271,6 +307,8 @@ pub struct SchedulerRuntime {
     scheduler: Scheduler,
     scope_ids: Vec<ScopeId>,
     started: bool,
+    finished: bool,
+    last_exit: Option<ExitRequest>,
     hooks: Option<Box<dyn PlatformHooks>>,
 }
 /// Failure while realizing or running a platform.

@@ -59,8 +59,9 @@ pub fn build_platform(
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
     let timeline_for_scopes = timeline.clone();
+    let clock = Clock::manual();
     let mut realizer = Realizer::with_catalog(Arc::clone(&catalog))
-        .with_clock(Clock::manual())
+        .with_clock(clock.clone())
         .with_memory_override(memory_override);
     let mut trace_sinks: Vec<Arc<dyn TraceSink>> = Vec::new();
     if let Some(recorder) = &canonical {
@@ -238,7 +239,9 @@ pub fn build_platform(
     }
     let scopes: Vec<BuiltScope> = scopes.into_values().collect();
     let (hotplug, hotplug_host) = build_hotplug(&platform, &catalog, manifest_dir)?;
+    let has_free_running = !free_running.is_empty();
     Ok(BuiltPlatform {
+        clock,
         platform,
         hotplug,
         hotplug_host,
@@ -247,6 +250,7 @@ pub fn build_platform(
         checker,
         checker_mode,
         unit_models,
+        has_free_running,
         free_running,
         free_running_lifecycles,
         exit_sinks,

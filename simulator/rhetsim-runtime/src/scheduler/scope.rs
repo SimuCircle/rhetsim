@@ -78,12 +78,12 @@ impl Scheduler {
 
     /// Current simulation time in nanoseconds.
     pub fn now_ns(&self) -> u64 {
-        self.now_ns
+        self.clock.now_ns()
     }
 
     /// Set the starting simulation time.
     pub fn set_now_ns(&mut self, now_ns: u64) {
-        self.now_ns = now_ns;
+        self.clock.set_now_ns(now_ns);
     }
 
     /// First explicit SyncBus, else the first automatic bus.

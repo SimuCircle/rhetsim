@@ -10,7 +10,7 @@ use rhetsim_control::replay::ReplayEvidence;
 use rhetsim_control::ScenarioProvider;
 use rhetsim_manifest::ManifestDocument;
 use serde_json::{json, Value};
-use std::path::{Component, Path};
+use std::path::Path;
 
 fn print_json(value: &Value) -> Result<(), CliError> {
     let text = serde_json::to_string_pretty(value)
@@ -329,56 +329,14 @@ fn value_field(section: Option<&Value>, key: &str) -> String {
     }
 }
 
-fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<usize, CliError> {
-    let root = evidence_path.parent().unwrap_or_else(|| Path::new("."));
-    let artifacts = document
+fn verify_artifacts(document: &Value, _evidence_path: &Path) -> Result<usize, CliError> {
+    // ReplayEvidence::load verifies canonical artifacts, observed artifacts
+    // and bundle-relative paths; here we only count the canonical list.
+    document
         .get("artifacts")
         .and_then(Value::as_array)
-        .ok_or_else(|| runtime_error("evidence is missing artifacts list"))?;
-    for artifact in artifacts {
-        let relative = artifact
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| runtime_error("evidence artifact is missing path"))?;
-        let relative_path = Path::new(relative);
-        if relative_path.is_absolute()
-            || relative_path
-                .components()
-                .any(|component| matches!(component, Component::ParentDir))
-        {
-            return Err(runtime_error(format!(
-                "evidence artifact path '{relative}' escapes the bundle"
-            )));
-        }
-        let bytes = artifact
-            .get("bytes")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| {
-                runtime_error(format!("evidence artifact '{relative}' is missing bytes"))
-            })?;
-        let sha = artifact
-            .get("sha256")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                runtime_error(format!("evidence artifact '{relative}' is missing sha256"))
-            })?;
-        let full = root.join(relative_path);
-        let data = std::fs::read(&full)
-            .map_err(|error| runtime_error(format!("evidence artifact '{relative}': {error}")))?;
-        if data.len() as u64 != bytes {
-            return Err(runtime_error(format!(
-                "evidence artifact '{relative}' size mismatch: expected {bytes}, actual {}",
-                data.len()
-            )));
-        }
-        let actual = rhetsim_core::digest::sha256_prefixed(&data);
-        if actual != sha {
-            return Err(runtime_error(format!(
-                "evidence artifact '{relative}' sha256 mismatch: expected {sha}, actual {actual}"
-            )));
-        }
-    }
-    Ok(artifacts.len())
+        .map(|artifacts| artifacts.len())
+        .ok_or_else(|| runtime_error("evidence is missing artifacts list"))
 }
 
 /// `rhetsim evidence show <run-dir> [--json]`.

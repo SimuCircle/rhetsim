@@ -46,7 +46,8 @@ fn write_bundle(dir: &Path, seed: u64, detail: &str, complete: bool, replayable:
     let timeline_text = timeline.to_jsonl();
     let timeline_path = dir.join("timeline.jsonl");
     std::fs::write(&timeline_path, &timeline_text).unwrap();
-    let timeline_sha = sha256_prefixed(timeline_text.as_bytes());
+    let canonical_material = timeline.canonical_material();
+    let timeline_sha = sha256_prefixed(canonical_material.as_bytes());
     let mut document = json!({
         "schema_version": 1,
         "complete": complete,
@@ -75,7 +76,7 @@ fn write_bundle(dir: &Path, seed: u64, detail: &str, complete: bool, replayable:
             "exit_status": "ok",
         },
         "commands": [{"request_id": 0, "name": "shutdown", "ok": true}],
-        "artifacts": [{"path": "timeline.jsonl", "bytes": timeline_text.len(), "sha256": timeline_sha}],
+        "artifacts": [{"path": "timeline.jsonl", "bytes": canonical_material.len(), "sha256": timeline_sha}],
         "timeline": {
             "path": "timeline.jsonl",
             "digest": timeline.canonical_sha256(),
@@ -203,5 +204,32 @@ fn rejects_tampered_evidence_digest() {
     std::fs::write(&path, serde_json::to_string(&document).unwrap()).unwrap();
     let error = ReplayEvidence::load(&path).expect_err("tampered evidence");
     assert!(error.to_string().contains("canonical digest mismatch"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn command_args_roundtrip_is_percent_encoded_json() {
+    let args = json!({"message": "a b", "list": [1, true, null], "unicode": "中文"});
+    let encoded = encode_command_args(&args);
+    assert!(!encoded.chars().any(char::is_whitespace), "{encoded}");
+    assert_eq!(decode_command_args(&encoded).unwrap(), args);
+    assert_eq!(decode_command_args("null").unwrap(), Value::Null);
+    assert!(decode_command_args("%ZZ").is_err());
+}
+
+#[test]
+fn rejects_tampered_artifact_bytes() {
+    let dir = temp_dir("artifact");
+    let path = write_bundle(&dir, 7, "state=destroyed", true, true);
+    let timeline_path = dir.join("timeline.jsonl");
+    let text = std::fs::read_to_string(&timeline_path).unwrap();
+    std::fs::write(
+        &timeline_path,
+        text.replace("state=destroyed", "state=stopped"),
+    )
+    .unwrap();
+    let error = ReplayEvidence::load(&path).expect_err("tampered timeline must fail");
+    assert!(error.to_string().contains("artifact"), "{error}");
+    assert!(error.to_string().contains("mismatch"), "{error}");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -134,7 +134,6 @@ fn option_metadata_filters_by_binary() {
     for name in [
         "--report-json",
         "--report-md",
-        "--replay",
         "--dump-mem",
         "--child-stop-marker",
         "--slot-action-at",
@@ -146,6 +145,9 @@ fn option_metadata_filters_by_binary() {
         assert!(test_help.contains(name), "test help missing {name}");
         assert!(!cli_help.contains(name), "CLI help leaked {name}");
     }
+    // Replay is a shared CLI capability now, not a test-only hook.
+    assert!(test_help.contains("--replay"), "test help missing --replay");
+    assert!(cli_help.contains("--replay"), "CLI help missing --replay");
 
     let cli_rejected = run_cli(&["--report-json", "/tmp/x.json", "--batch"]);
     assert_eq!(
@@ -646,11 +648,19 @@ fn test_replay_matches_baseline_and_reports_mismatch() {
         timeline_text.push_str(&serde_json::to_string(&event.to_value()).unwrap());
         timeline_text.push('\n');
     }
-    std::fs::write(split.join("timeline.jsonl"), timeline_text).unwrap();
+    std::fs::write(split.join("timeline.jsonl"), &timeline_text).unwrap();
     let mut evidence_value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&evidence).expect("read baseline evidence"))
             .expect("parse baseline evidence");
     evidence_value["timeline"]["digest"] = serde_json::json!(timeline_digest);
+    evidence_value["artifacts"] = serde_json::json!([{
+        "path": "timeline.jsonl",
+        "bytes": timeline_text.len(),
+        "sha256": rhetsim_core::digest::sha256_prefixed(timeline_text.as_bytes()),
+    }]);
+    evidence_value["observed"] = serde_json::json!({
+        "host": {"os": "test", "arch": "test"},
+    });
     {
         let mut body = evidence_value.clone();
         let object = body.as_object_mut().unwrap();
@@ -735,22 +745,22 @@ fn test_replay_matches_baseline_and_reports_mismatch() {
         "manifest_digest"
     );
 
-    let cli_rejected = run_cli(&[
+    let cli_replayed = run_cli(&[
         "run",
         scenario.to_str().unwrap(),
         "--replay",
         evidence.to_str().unwrap(),
     ]);
     assert_eq!(
-        cli_rejected.status.code(),
-        Some(2),
+        cli_replayed.status.code(),
+        Some(0),
         "{}",
-        stderr(&cli_rejected)
+        stderr(&cli_replayed)
     );
     assert!(
-        stderr(&cli_rejected).contains("unknown option '--replay'"),
+        stdout(&cli_replayed).contains("replay: matched"),
         "{}",
-        stderr(&cli_rejected)
+        stdout(&cli_replayed)
     );
     let _ = std::fs::remove_dir_all(dir);
 }

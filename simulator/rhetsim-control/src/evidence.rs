@@ -56,6 +56,7 @@ impl Default for EvidenceMetadata {
 pub struct EvidenceCommand {
     pub request_id: u64,
     pub name: &'static str,
+    pub args: Value,
     pub ok: bool,
 }
 
@@ -292,6 +293,17 @@ pub fn evidence_json(
     input: &EvidenceInput<'_>,
     artifacts: &[ArtifactRecord],
 ) -> Result<String, String> {
+    evidence_json_with_observed(input, artifacts, &[])
+}
+
+/// Render evidence JSON including additional observed-only artifacts (for
+/// example host/guest logs under `logs/`) whose bytes and hashes are excluded
+/// from the canonical digest but still verifiable by readers.
+pub fn evidence_json_with_observed(
+    input: &EvidenceInput<'_>,
+    artifacts: &[ArtifactRecord],
+    observed_only: &[ArtifactRecord],
+) -> Result<String, String> {
     let commands: Vec<Value> = input
         .commands
         .iter()
@@ -299,6 +311,7 @@ pub fn evidence_json(
             json!({
                 "request_id": command.request_id,
                 "name": command.name,
+                "args": command.args,
                 "ok": command.ok,
             })
         })
@@ -380,7 +393,7 @@ pub fn evidence_json(
         document["slots"] = slots.clone();
     }
     let digest = canonical_sha256(&document);
-    let observed_artifacts: Vec<Value> = artifacts
+    let mut observed_artifacts: Vec<Value> = artifacts
         .iter()
         .filter_map(|artifact| {
             artifact.observed.as_ref().map(|(bytes, sha256)| {
@@ -392,6 +405,19 @@ pub fn evidence_json(
             })
         })
         .collect();
+    observed_artifacts.extend(observed_only.iter().map(|artifact| {
+        json!({
+            "path": artifact.path,
+            "bytes": artifact.bytes,
+            "sha256": artifact.sha256,
+        })
+    }));
+    observed_artifacts.sort_by(|left, right| {
+        left["path"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(right["path"].as_str().unwrap_or(""))
+    });
     let mut observed = json!({
         "host": {
             "os": std::env::consts::OS,

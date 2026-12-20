@@ -18,7 +18,7 @@ fn shutdown_writes_minimal_evidence() {
         now: 0,
         started: false,
     }));
-    session.run();
+    session.run().unwrap();
     session.tick(10).unwrap();
 
     session
@@ -81,10 +81,18 @@ fn shutdown_writes_minimal_evidence() {
     object.remove("observed");
     assert_eq!(digest, rhetsim_control::evidence::canonical_sha256(&body));
     let artifacts = evidence["artifacts"].as_array().unwrap();
-    let guest = artifacts
+    assert!(
+        !artifacts
+            .iter()
+            .any(|artifact| artifact["path"] == "logs/guest.log"),
+        "host logs are observed, not canonical artifacts"
+    );
+    let guest = evidence["observed"]["artifacts"]
+        .as_array()
+        .unwrap()
         .iter()
         .find(|artifact| artifact["path"] == "logs/guest.log")
-        .expect("guest log artifact");
+        .expect("observed guest log artifact");
     assert_eq!(guest["bytes"], json!(5));
     assert_eq!(
         guest["sha256"],
@@ -123,9 +131,9 @@ fn partial_evidence_is_written_on_abort_and_stop_does_not_finalize() {
         now: 0,
         started: false,
     }));
-    session.run();
+    session.run().unwrap();
     session.tick(10).unwrap();
-    session.stop();
+    session.stop().unwrap();
     assert!(!run_dir.evidence_path().exists(), "stop must not finalize");
 
     session.set_exit_code(1);
@@ -150,7 +158,7 @@ fn partial_evidence_is_written_on_abort_and_stop_does_not_finalize() {
         json!(false)
     );
 
-    session.shutdown();
+    session.shutdown().unwrap();
     session.set_exit_code(0);
     session.finalize_evidence().unwrap();
     let evidence: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -321,4 +329,54 @@ fn observed_metric_values_do_not_change_evidence_digest() {
         observed_artifact["sha256"],
         json!(rhetsim_core::digest::sha256_prefixed(&raw))
     );
+}
+
+#[test]
+fn canonical_artifacts_exclude_logs_and_unknown_run_dir_files() {
+    let run = |temp: &TempPath, log: &[u8], extra: &[u8]| {
+        let mut session = Session::with_builtins();
+        session.set_label("boundary manifest");
+        session.set_evidence_metadata(test_metadata());
+        let run_dir = RunDir::new(temp.path().join("session"));
+        session.set_run_dir(run_dir.clone()).unwrap();
+        session.attach_runtime(Box::new(SnapshotRuntime {
+            metrics: Some(MetricsBundle::empty()),
+            checker: Some(CheckerBundle::off()),
+            now: 0,
+        }));
+        session.run().unwrap();
+        session.tick(10).unwrap();
+        std::fs::write(run_dir.logs_dir().join("guest.log"), log).unwrap();
+        std::fs::write(run_dir.root().join("unrelated.txt"), extra).unwrap();
+        session.shutdown().unwrap();
+        session.finalize_evidence().unwrap();
+        let evidence: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap())
+                .unwrap();
+        (run_dir, evidence)
+    };
+    let temp_a = TempPath::new("boundary-a");
+    let temp_b = TempPath::new("boundary-b");
+    let (run_dir_a, evidence_a) = run(&temp_a, b"log-a", b"extra-a");
+    let (_run_dir_b, evidence_b) = run(&temp_b, b"log-b", b"extra-b");
+    assert_eq!(evidence_a["digest"], evidence_b["digest"]);
+    let artifacts = evidence_a["artifacts"].as_array().unwrap();
+    let paths: Vec<&str> = artifacts
+        .iter()
+        .filter_map(|artifact| artifact["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"timeline.jsonl"), "{paths:?}");
+    assert!(paths.contains(&"metrics.json"), "{paths:?}");
+    assert!(paths.contains(&"checker.json"), "{paths:?}");
+    assert!(paths.contains(&"report.md"), "{paths:?}");
+    assert!(!paths.contains(&"logs/guest.log"), "{paths:?}");
+    assert!(!paths.contains(&"unrelated.txt"), "{paths:?}");
+    let observed = evidence_a["observed"]["artifacts"].as_array().unwrap();
+    assert!(observed
+        .iter()
+        .any(|artifact| artifact["path"] == "logs/guest.log"));
+    assert!(!observed
+        .iter()
+        .any(|artifact| artifact["path"] == "unrelated.txt"));
+    assert!(run_dir_a.logs_dir().join("guest.log").is_file());
 }

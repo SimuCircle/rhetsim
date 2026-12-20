@@ -384,7 +384,7 @@ rhetsim/
 ├── simulator/               # Simulator product mechanisms
 │   ├── rhetsim-manifest/    # declarative platform description, expander, validator
 │   ├── rhetsim-realizer/    # Realizer/Platform, boot preparation, DTB/power runtime
-│   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
+│   ├── rhetsim-runtime/     # scheduler, SimClock, BootSequencer
 │   ├── rhetsim-hotplug/     # hotplug controller, slots and lifecycle
 │   ├── rhetsim-dtb/         # generic DTB container (DtbWriter/DtbOverlay)
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session

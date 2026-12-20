@@ -14,7 +14,7 @@ use rhetsim_hotplug::{
 };
 use rhetsim_kit::ExecutionScopeState;
 use rhetsim_realizer::Platform;
-use rhetsim_runtime::Scheduler;
+use rhetsim_runtime::{Scheduler, SimClock};
 use std::sync::Arc;
 
 /// Register the platform's authoritative execution scope handles on a
@@ -30,7 +30,10 @@ impl SchedulerRuntime {
     /// Set up the scheduler for `built`, starting from `sim_now`.
     pub fn new(mut built: BuiltPlatform, options: &RunOptions, sim_now: u64) -> Self {
         apply_free_running_budget(&mut built, options);
-        let mut scheduler = Scheduler::new(options.quantum_ns);
+        let mut scheduler = Scheduler::with_clock(
+            options.quantum_ns,
+            SimClock::from_clock(built.clock.clone()),
+        );
         if let Some(timeline) = &options.timeline {
             scheduler.attach_timeline(Arc::clone(timeline));
         }
@@ -63,6 +66,8 @@ impl SchedulerRuntime {
             scheduler,
             scope_ids,
             started: false,
+            finished: false,
+            last_exit: None,
             hooks,
         }
     }
@@ -196,12 +201,53 @@ impl SessionRuntime for SchedulerRuntime {
             }
         }
         matches!(
-            self.built.take_exit_request(),
+            self.take_exit_request(),
             Some(ExitRequest {
                 kind: ExitKind::Reset,
                 ..
             })
         )
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        if self.finished {
+            return Ok(());
+        }
+        self.finished = true;
+        if let Some(hooks) = self.hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut self.built,
+                scheduler: &mut self.scheduler,
+            };
+            hooks.finish(&mut ctx)?;
+        }
+        Ok(())
+    }
+
+    fn take_exit_request(&mut self) -> Option<ExitRequest> {
+        if self.last_exit.is_some() {
+            return self.last_exit;
+        }
+        let from_hooks = self.hooks.as_ref().and_then(|hooks| hooks.exit_request());
+        let request = from_hooks.or_else(|| self.built.take_exit_request());
+        if request.is_some() {
+            self.last_exit = request;
+        }
+        request
+    }
+
+    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+        if self.take_exit_request().is_some() {
+            return Ok(true);
+        }
+        if let Some(hooks) = self.hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut self.built,
+                scheduler: &mut self.scheduler,
+            };
+            return hooks.request_guest_poweroff(&mut ctx);
+        }
+        Ok(false)
     }
 
     fn metrics_snapshot(&self) -> Option<MetricsBundle> {

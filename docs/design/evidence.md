@@ -45,9 +45,17 @@ A6 的目标：把“验证与证据、可观测与调试”变成默认能力�
 
 - canonical digest 只覆盖确定性字段；
 - observed/host 数据标记为非 canonical；
+- **canonical artifact 边界固定**：只有 `timeline.jsonl`、`metrics.json`、
+  `checker.json`（按需）和生成的 `report.md` 进入 `artifacts` / canonical
+  digest；`logs/` 下文件只作为 `observed.artifacts` 记录原始 bytes/SHA-256，
+  不进入 canonical digest；run dir 中其它任意文件不进入 bundle；
+- 完整运行（含 batch/CI 与 monitor/session）都写 evidence bundle；batch
+  默认 `./rhetsim-runs/<name>-<pid>/`，`--run-dir` 可覆盖；运行失败时写
+  partial bundle（`complete=false`、`replayable=false`）；
 - 现有 `report/pipeline` 是基础，扩展成 bundle，不另起一套；
 - `shutdown` 落盘；支持 on-demand/partial；
-- monitor `evidence` 读 bundle。
+- monitor `evidence` 读 bundle；`ReplayEvidence::load` 校验 bundle 相对路径
+  与 canonical/observed artifact 的 bytes/SHA-256。
 
 ## 3. Timeline（TL1）
 
@@ -154,13 +162,22 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
   处理），只有显式声明 `ModelGuarantees::deterministic` 的模型才进入
   canonical 证据；
 - 首个 canonical event 分歧输出 diff，而不只是 hash mismatch；
+- 主 CLI 提供 `--replay <evidence.json>`（`rhetsim run <source> --replay
+  ...`），与 `rhetsim-test` 共用同一 replay driver；可 replay 的 deterministic
+  batch evidence 通过同一 batch 执行路径重跑，free-running/KVM/非确定性
+  evidence 仍标记 `replayable=false` 并以 exit 3 skip；
+- `control.command` timeline detail 与 evidence `commands` 记录命令参数
+  （canonical JSON 百分号编码），replay 重新提交记录的 JSON 参数而不是
+  `Null`；
 - 事件驱动 replay / snapshot replay 留以后。
 
 ## 8. Evidence 生命周期（EL1）
 
 - 运行期间 canonical timeline 和 logs **append-only** 写入 run dir。
-- shutdown 时生成 `evidence.json` + `report.md` + `metrics.json` +
-  `checker.json`，用 temp + fsync + rename **原子落盘**。
+- session/monitor 路径在 shutdown 时先 finish boot hooks 与 boot verdict，
+  再生成 `evidence.json` + `report.md` + `metrics.json` + `checker.json`，
+  用 temp + fsync + rename **原子落盘**；batch 路径在 `execute` 完成后同样
+  经 Session evidence 写出完整 bundle。
 - 崩溃/abort：
   - 保留 partial timeline/logs；
   - `evidence.json` 标记 `complete = false`；

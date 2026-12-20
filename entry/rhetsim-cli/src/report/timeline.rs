@@ -7,7 +7,7 @@
 //! the same digest.
 
 use rhetsim_core::sync::MutexExt;
-use rhetsim_core::time::{ClockDomain, Timeline, TimelineHandle};
+use rhetsim_core::time::{Timeline, TimelineHandle};
 use std::path::PathBuf;
 use tracing::{info, warn};
 
@@ -25,22 +25,6 @@ pub(crate) fn from_args(parsed: &crate::cli::args::ParsedArgs) -> Option<Timelin
         handle,
         path: PathBuf::from(path),
     })
-}
-
-/// Record one canonical simulated-time event when a timeline is attached.
-pub(crate) fn record(
-    output: Option<&TimelineOutput>,
-    time_ns: u64,
-    domain: ClockDomain,
-    kind: &str,
-    detail: impl Into<String>,
-) {
-    if let Some(output) = output {
-        {
-            let mut timeline = output.handle.lock_or_recover();
-            timeline.record(time_ns, domain, kind, detail.into());
-        }
-    }
 }
 
 /// Write the JSONL timeline and log its summary.

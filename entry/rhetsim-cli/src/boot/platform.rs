@@ -298,7 +298,7 @@ impl RunPreparation {
     /// Finalize a completed boot run: verdict, dumps and exit timeline events.
     pub(crate) fn finish(
         &self,
-        timeline_output: Option<&crate::report::timeline::TimelineOutput>,
+        timeline: Option<&rhetsim_core::time::TimelineHandle>,
     ) -> Result<(), crate::cli::CliError> {
         let Some(prep) = &self.boot else {
             return Ok(());
@@ -317,20 +317,22 @@ impl RunPreparation {
             }
             dump_guest_memory_bin(dram.as_ref(), shared.dump_base, &prep.mem_bin_dumps);
         }
-        crate::report::timeline::record(
-            timeline_output,
-            shared.exit_time_ns,
-            rhetsim_core::time::ClockDomain::Sim,
-            "boot.exit",
-            format!(
-                "steps={} idle_ticks={} poweroff={} failure={} reset_exhausted={}",
-                shared.steps_total,
-                shared.idle_ticks_total,
-                shared.poweroff,
-                shared.guest_failure,
-                shared.reset_exhausted
-            ),
-        );
+        if let Some(handle) = timeline {
+            let mut timeline = handle.lock_or_recover();
+            timeline.record(
+                shared.exit_time_ns,
+                rhetsim_core::time::ClockDomain::Sim,
+                "boot.exit",
+                format!(
+                    "steps={} idle_ticks={} poweroff={} failure={} reset_exhausted={}",
+                    shared.steps_total,
+                    shared.idle_ticks_total,
+                    shared.poweroff,
+                    shared.guest_failure,
+                    shared.reset_exhausted
+                ),
+            );
+        }
         if prep.interactive {
             info!(
                 target: "boot",

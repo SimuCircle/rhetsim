@@ -47,6 +47,7 @@ fn cli_help_all_hides_test_driver_options_and_topic() {
     let all_text = stdout(&all);
     for needle in [
         "Manifest inspection:",
+        "--replay <evidence.json>",
         "--print-expanded",
         "--print-boot-plan",
         "--list-domains",
@@ -65,7 +66,6 @@ fn cli_help_all_hides_test_driver_options_and_topic() {
         "--no-init-early-stop",
         "--report-json",
         "--report-md",
-        "--replay <evidence.json>",
     ] {
         assert!(!all_text.contains(hidden), "CLI help-all leaked {hidden:?}");
     }

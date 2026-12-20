@@ -99,10 +99,32 @@ pub fn evidence_metadata(
     document: &ManifestDocument,
     built: &BuiltPlatform,
     checker_mode: CheckerMode,
-    source: Option<&'static str>,
+    source: Option<&str>,
     seed: u64,
     run_time_ns: Option<u64>,
     quantum_ns: Option<u64>,
+) -> EvidenceMetadata {
+    evidence_metadata_with_replayable(
+        document,
+        checker_mode,
+        source,
+        seed,
+        run_time_ns,
+        quantum_ns,
+        built.is_replayable(),
+    )
+}
+
+/// Build evidence metadata with an explicit replayability flag (used for
+/// aborted batch runs where no realized platform is available).
+pub fn evidence_metadata_with_replayable(
+    document: &ManifestDocument,
+    checker_mode: CheckerMode,
+    source: Option<&str>,
+    seed: u64,
+    run_time_ns: Option<u64>,
+    quantum_ns: Option<u64>,
+    replayable: bool,
 ) -> EvidenceMetadata {
     let mut metadata = EvidenceMetadata {
         manifest_digest: manifest_digest(document),
@@ -112,7 +134,7 @@ pub fn evidence_metadata(
         checker_mode: Some(checker_mode_name(checker_mode).to_string()),
         run_time_ns,
         quantum_ns,
-        replayable: built.is_replayable(),
+        replayable,
         component_pins: std::collections::BTreeMap::new(),
         env: std::collections::BTreeMap::new(),
     };

@@ -23,6 +23,7 @@ mod overrides;
 pub mod profiles;
 mod qmp_monitor;
 pub mod quick;
+pub mod replay;
 pub mod report;
 mod run_document;
 mod subcommands;

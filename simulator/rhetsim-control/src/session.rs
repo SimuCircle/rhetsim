@@ -13,6 +13,7 @@ use crate::evidence::{
 };
 use crate::metrics::MetricsBundle;
 use crate::run_dir::RunDir;
+use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, EventId, Timeline, TimelineHandle};
 use rhetsim_hotplug::{HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit};
@@ -28,6 +29,10 @@ use commands::audience_name;
 
 /// Most recent commands retained for evidence.
 const RECENT_COMMANDS: usize = 64;
+/// Deterministic shutdown grace budget in runtime step quanta.
+pub const SHUTDOWN_TIMEOUT_STEPS: u64 = 100;
+/// Default step budget used when shutdown runs before any session tick.
+const DEFAULT_STEP_BUDGET_NS: u64 = 1_000_000;
 
 /// Session lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +169,19 @@ pub trait SessionRuntime {
     fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
         None
     }
+    /// Finalize platform hooks before the runtime is released.
+    fn finish(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Pending guest exit request (poweroff/failure/reset), if any.
+    fn take_exit_request(&mut self) -> Option<ExitRequest> {
+        None
+    }
+    /// Request a graceful guest poweroff; returns whether a request was
+    /// delivered to the guest (false means the caller must force stop).
+    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -176,6 +194,7 @@ struct SlotEvidenceState {
 struct AppliedCommand {
     request_id: RequestId,
     name: &'static str,
+    args: Value,
     ok: bool,
 }
 
@@ -207,6 +226,9 @@ pub struct Session {
     evidence_complete: bool,
     evidence_error: Option<String>,
     last_sim_ns: Option<u64>,
+    last_budget_ns: u64,
+    exit_seen: bool,
+    auto_finalize_evidence: bool,
     console_available: bool,
     metrics: Option<MetricsBundle>,
     checker: Option<CheckerBundle>,
@@ -251,6 +273,9 @@ impl Session {
             evidence_complete: false,
             evidence_error: None,
             last_sim_ns: None,
+            last_budget_ns: DEFAULT_STEP_BUDGET_NS,
+            exit_seen: false,
+            auto_finalize_evidence: true,
             console_available: false,
             metrics: None,
             checker: None,
@@ -343,6 +368,59 @@ impl Session {
     /// Record the process/run exit code written into evidence.
     pub fn set_exit_code(&mut self, code: i32) {
         self.exit_code = code;
+    }
+
+    /// Process exit code recorded in evidence.
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+
+    /// Enable or disable automatic evidence finalization from
+    /// [`Self::drain_commands`] when a command destroys the session.
+    ///
+    /// Frontends that must run entry-owned boot finalization before writing
+    /// evidence disable this and call [`Self::finalize_evidence`] themselves.
+    pub fn set_auto_finalize_evidence(&mut self, enabled: bool) {
+        self.auto_finalize_evidence = enabled;
+    }
+
+    /// Set metrics/checker snapshots collected outside the attached runtime.
+    pub fn set_evidence_snapshots(
+        &mut self,
+        metrics: Option<MetricsBundle>,
+        checker: Option<CheckerBundle>,
+    ) {
+        self.metrics = metrics;
+        self.checker = checker;
+    }
+
+    /// Set the progress fields used by evidence for detached batch runs.
+    pub fn set_evidence_progress(&mut self, steps: u64, simulated_ns: Option<u64>) {
+        self.step = steps;
+        self.last_sim_ns = simulated_ns;
+    }
+
+    /// Pending guest exit request, latching it once for lifecycle handling.
+    pub fn take_exit_request(&mut self) -> Option<ExitRequest> {
+        let request = self
+            .runtime
+            .as_mut()
+            .and_then(|runtime| runtime.take_exit_request())?;
+        if !self.exit_seen {
+            self.exit_seen = true;
+            let (kind, code) = match request.kind {
+                ExitKind::PowerOff => ("poweroff", 0),
+                ExitKind::Failure => ("failure", request.code.unwrap_or(0)),
+                ExitKind::Reset => ("reset", request.code.unwrap_or(0)),
+            };
+            if request.kind == ExitKind::Failure && self.exit_code == 0 {
+                self.exit_code = 1;
+            }
+            let detail = format!("kind={kind} code={code}");
+            self.record_with_active("session.guest_exit", detail.clone());
+            self.push_event("session.guest_exit", Audience::User, None, Some(detail));
+        }
+        Some(request)
     }
 
     /// Attach and create the session's run directory.
@@ -654,6 +732,9 @@ impl Session {
     /// One Session tick: apply queued commands at the step boundary, then run
     /// one runtime budget if the session is still running.
     pub fn tick(&mut self, budget_ns: u64) -> Result<Vec<CommandOutcome>, String> {
+        if budget_ns > 0 {
+            self.last_budget_ns = budget_ns;
+        }
         self.step += 1;
         self.set_timeline_step();
         let outcomes = self.drain_commands();
@@ -674,7 +755,7 @@ impl Session {
         while let Some(pending) = self.queue.pop_front() {
             outcomes.push(self.apply(pending));
         }
-        if self.state == SessionState::Destroyed {
+        if self.state == SessionState::Destroyed && self.auto_finalize_evidence {
             if let Err(error) = self.finalize_evidence() {
                 tracing::warn!(target: "control", "{error}");
             }
@@ -692,11 +773,20 @@ impl Session {
         &self.events
     }
 
+    fn record_session_error(&mut self, operation: &str, error: &str) {
+        let detail = format!("operation={operation} error={error}");
+        self.record_with_active("session.error", detail.clone());
+        self.push_event("session.error", Audience::User, None, Some(detail));
+    }
+
     /// Stop a running session (idempotent).
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Result<(), String> {
         if self.state == SessionState::Running {
             if let Some(runtime) = &mut self.runtime {
-                let _ = runtime.stop();
+                if let Err(error) = runtime.stop() {
+                    self.record_session_error("stop", &error);
+                    return Err(error);
+                }
             }
             self.state = SessionState::Stopped;
             self.record_with_active("session.state", "state=stopped".to_string());
@@ -707,10 +797,11 @@ impl Session {
                 Some("state=stopped".to_string()),
             );
         }
+        Ok(())
     }
 
     /// Resume a created/stopped session.
-    pub fn run(&mut self) {
+    pub fn run(&mut self) -> Result<(), String> {
         if matches!(self.state, SessionState::Created | SessionState::Stopped) {
             let kind = if self.state == SessionState::Created {
                 "session.started"
@@ -718,7 +809,10 @@ impl Session {
                 "session.resumed"
             };
             if let Some(runtime) = &mut self.runtime {
-                let _ = runtime.start();
+                if let Err(error) = runtime.start() {
+                    self.record_session_error("start", &error);
+                    return Err(error);
+                }
             }
             self.state = SessionState::Running;
             self.record_with_active("session.state", "state=running".to_string());
@@ -729,47 +823,142 @@ impl Session {
                 Some("state=running".to_string()),
             );
         }
+        Ok(())
     }
 
-    /// Shut the session down, capturing final metrics/checker snapshots.
-    pub fn shutdown(&mut self) {
-        if self.state != SessionState::Destroyed {
-            self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
-            if let Some(runtime) = &mut self.runtime {
-                let _ = runtime.stop();
-            }
-            self.capture_runtime_state();
-            if self.checker_failed() && self.exit_code == 0 {
-                self.exit_code = 1;
-            }
-            self.runtime = None;
+    fn enter_shutting_down(&mut self) {
+        if self.state != SessionState::ShuttingDown {
             self.state = SessionState::ShuttingDown;
-            self.state = SessionState::Destroyed;
-            let exit_code = self.exit_code;
-            self.record_with_active(
-                "session.state",
-                format!("state=destroyed exit_code={exit_code}"),
-            );
+            self.record_with_active("session.state", "state=shutting_down".to_string());
             self.push_event(
-                "session.destroyed",
+                "session.state",
                 Audience::User,
                 None,
-                Some(format!("state=destroyed exit_code={exit_code}")),
+                Some("state=shutting_down".to_string()),
             );
+        }
+    }
+
+    /// Shut the session down gracefully, capturing final metrics/checker
+    /// snapshots. Idempotent once destroyed.
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.shutdown_impl(true)
+    }
+
+    /// Shut the session down without waiting for guest poweroff.
+    pub fn shutdown_force(&mut self) -> Result<(), String> {
+        self.shutdown_impl(false)
+    }
+
+    fn record_shutdown_event(&mut self, detail: impl Into<String>) {
+        let detail = detail.into();
+        self.record_with_active("session.shutdown", detail.clone());
+        self.push_event("session.shutdown", Audience::User, None, Some(detail));
+    }
+
+    fn shutdown_impl(&mut self, graceful: bool) -> Result<(), String> {
+        if self.state == SessionState::Destroyed {
+            return Ok(());
+        }
+        let was_running = self.state == SessionState::Running;
+        self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
+        let mut errors = Vec::new();
+        let pending_exit = self.take_exit_request();
+        if was_running && pending_exit.is_none() && graceful {
+            self.enter_shutting_down();
+            let request = self
+                .runtime
+                .as_mut()
+                .map(|runtime| runtime.request_guest_poweroff());
+            match request {
+                Some(Ok(true)) => {
+                    self.record_shutdown_event(format!(
+                        "request=poweroff timeout_steps={SHUTDOWN_TIMEOUT_STEPS}"
+                    ));
+                    let mut exited = false;
+                    for _ in 0..SHUTDOWN_TIMEOUT_STEPS {
+                        if self.take_exit_request().is_some() {
+                            exited = true;
+                            break;
+                        }
+                        let budget = self.last_budget_ns.max(1);
+                        let step = self.runtime.as_mut().map(|runtime| runtime.step(budget));
+                        match step {
+                            Some(Ok(_)) => {
+                                self.last_sim_ns = self.now_ns().or(self.last_sim_ns);
+                                self.drain_hotplug_completions();
+                            }
+                            Some(Err(error)) => {
+                                errors.push(error);
+                                break;
+                            }
+                            None => break,
+                        }
+                        if self.take_exit_request().is_some() {
+                            exited = true;
+                            break;
+                        }
+                    }
+                    if !exited {
+                        self.record_shutdown_event("mode=force reason=timeout");
+                    }
+                }
+                Some(Ok(false)) => {
+                    self.record_shutdown_event("request=poweroff result=unsupported mode=force");
+                }
+                Some(Err(error)) => {
+                    errors.push(error);
+                    self.record_shutdown_event("mode=force reason=poweroff-request-error");
+                }
+                None => {}
+            }
+        }
+        self.enter_shutting_down();
+        if let Some(runtime) = self.runtime.as_mut() {
+            if let Err(error) = runtime.finish() {
+                errors.push(format!("finish: {error}"));
+            }
+            if let Err(error) = runtime.stop() {
+                errors.push(format!("stop: {error}"));
+            }
+        }
+        self.capture_runtime_state();
+        if self.checker_failed() && self.exit_code == 0 {
+            self.exit_code = 1;
+        }
+        self.runtime = None;
+        self.state = SessionState::Destroyed;
+        let exit_code = self.exit_code;
+        self.record_with_active(
+            "session.state",
+            format!("state=destroyed exit_code={exit_code}"),
+        );
+        self.push_event(
+            "session.destroyed",
+            Audience::User,
+            None,
+            Some(format!("state=destroyed exit_code={exit_code}")),
+        );
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
         }
     }
 
     fn apply(&mut self, pending: PendingCommand) -> CommandOutcome {
         let correlation_id = format!("cmd-{}", pending.id.0);
+        let encoded_args = crate::replay::encode_command_args(&pending.args);
         let command_event = self.record_timeline_event_inner(
             "control.command",
             Some(&correlation_id),
             None,
             format!(
-                "request_id={} name={} audience={}",
+                "request_id={} name={} audience={} args={}",
                 pending.id.0,
                 pending.name,
-                audience_name(pending.channel)
+                audience_name(pending.channel),
+                encoded_args
             ),
         );
         self.active_correlation = Some(ActiveCorrelation {
@@ -800,6 +989,7 @@ impl Session {
         self.command_log.push_back(AppliedCommand {
             request_id: pending.id,
             name: pending.name,
+            args: pending.args,
             ok,
         });
         while self.command_log.len() > RECENT_COMMANDS {

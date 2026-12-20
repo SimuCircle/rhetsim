@@ -16,7 +16,7 @@ fn timeline_bundle_records_lifecycle_and_control_correlation() {
         checker: Some(CheckerBundle::off()),
         now: 0,
     }));
-    session.run();
+    session.run().unwrap();
     session.tick(10).unwrap();
     session.submit(Audience::User, "stop", Value::Null).unwrap();
     session.tick(10).unwrap();
@@ -121,7 +121,7 @@ fn observed_timeline_events_are_excluded_from_evidence_digest() {
             checker: Some(CheckerBundle::off()),
             now: 0,
         }));
-        session.run();
+        session.run().unwrap();
         session.tick(10).unwrap();
         {
             let handle = session.timeline_handle();
@@ -134,7 +134,7 @@ fn observed_timeline_events_are_excluded_from_evidence_digest() {
                 detail,
             );
         }
-        session.shutdown();
+        session.shutdown().unwrap();
         session.finalize_evidence().unwrap();
         let evidence: Value =
             serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap())
@@ -199,7 +199,7 @@ fn timeline_command_is_dev_only_and_reports_events() {
         );
     }
     session.attach_timeline(handle.clone());
-    session.run();
+    session.run().unwrap();
     assert!(matches!(
         session.submit(Audience::User, "timeline", Value::Null),
         Err(CommandError::AudienceDenied {
@@ -234,4 +234,56 @@ fn timeline_command_is_dev_only_and_reports_events() {
     assert!(events
         .iter()
         .any(|event| { event["observed"] == json!(true) && event["domain"] == json!("host") }));
+}
+
+#[test]
+fn command_args_are_recorded_in_timeline_and_evidence() {
+    let temp = TempPath::new("timeline-args");
+    let mut session = session_with(|registry| registry.register(EchoArgs).unwrap());
+    session.set_label("args manifest");
+    session.set_evidence_metadata(test_metadata());
+    let run_dir = RunDir::new(temp.path().join("session"));
+    session.set_run_dir(run_dir.clone()).unwrap();
+    session.attach_runtime(Box::new(SnapshotRuntime {
+        metrics: Some(MetricsBundle::empty()),
+        checker: Some(CheckerBundle::off()),
+        now: 0,
+    }));
+    session.run().unwrap();
+    let args = json!({"message": "hello world", "items": [1, 2]});
+    session
+        .submit(Audience::User, "echo", args.clone())
+        .unwrap();
+    session.tick(10).unwrap();
+    session.shutdown().unwrap();
+    session.finalize_evidence().unwrap();
+
+    let (_header, events) = read_timeline(&run_dir);
+    let command = events
+        .iter()
+        .find(|event| {
+            event["kind"] == json!("control.command")
+                && event["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("name=echo"))
+        })
+        .expect("echo control.command event");
+    let detail = command["detail"].as_str().unwrap();
+    let encoded = detail
+        .split_whitespace()
+        .find_map(|token| token.strip_prefix("args="))
+        .expect("args token");
+    assert_eq!(
+        rhetsim_control::replay::decode_command_args(encoded).unwrap(),
+        args
+    );
+
+    let evidence: Value =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap()).unwrap();
+    assert_eq!(evidence["commands"][0]["name"], json!("echo"));
+    assert_eq!(evidence["commands"][0]["args"], args);
+    let loaded =
+        rhetsim_control::ReplayEvidence::load(&run_dir.evidence_path()).expect("load evidence");
+    assert_eq!(loaded.commands[0].name, "echo");
+    assert_eq!(loaded.commands[0].args, args);
 }

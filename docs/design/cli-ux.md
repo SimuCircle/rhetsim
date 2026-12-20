@@ -44,7 +44,9 @@ rhetsim run ./manifest.toml
 - 默认按终端选择：TTY 交互式（guest 控制台 + 用户 monitor）；管道/CI
   自动 batch；显式覆盖用 `--batch` / `--monitor stdio`。
 - 少量常用覆盖项：`--fidelity`、`--checker`、`--timeline`、`--monitor`、
-  `--dev-monitor`、`--run-dir`；`--dry-run` 只解析/校验并打印 boot plan。
+  `--dev-monitor`、`--run-dir`（batch 与 monitor 均可指定）；`--replay
+  <evidence.json>` 在主 CLI 重放并比对 evidence；`--dry-run` 只解析/校验并
+  打印 boot plan。
 - 统一二进制名为 `rhetsim`；不提供 `rhetsim-cli` 兼容二进制（`entry/rhetsim-cli` 仅为 crate 路径名）。
 
 ### 2.2 兼容路径：无子命令的 QEMU 风格 quick mode

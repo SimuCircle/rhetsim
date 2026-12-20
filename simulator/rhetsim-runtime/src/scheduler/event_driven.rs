@@ -103,7 +103,7 @@ impl Scheduler {
         if let Some(timeline) = &self.timeline {
             {
                 let mut timeline = timeline.lock_or_recover();
-                timeline.record(self.now_ns, ClockDomain::Sim, kind, detail);
+                timeline.record(self.now_ns(), ClockDomain::Sim, kind, detail);
             }
         }
     }
@@ -113,7 +113,7 @@ impl Scheduler {
         if let Some(timeline) = &self.timeline {
             {
                 let mut timeline = timeline.lock_or_recover();
-                timeline.record_observed(self.now_ns, ClockDomain::Sim, kind, detail);
+                timeline.record_observed(self.now_ns(), ClockDomain::Sim, kind, detail);
             }
         }
     }
@@ -189,9 +189,9 @@ impl Scheduler {
             });
         }
         self.state = SchedulerState::Running;
-        let start = self.now_ns.max(self.max_clocked_bus_time());
+        let start = self.now_ns().max(self.max_clocked_bus_time());
         self.advance_clocked_buses(start)?;
-        self.now_ns = start;
+        self.clock.set_now_ns(start);
         let deadline = start.saturating_add(total_ns);
 
         // Clone the handle so per-step recording does not borrow all of `self`
@@ -208,11 +208,11 @@ impl Scheduler {
 
         let mut events = 0u64;
         let mut idle = 0u32;
-        while self.now_ns < deadline {
+        while self.now_ns() < deadline {
             if stop() {
                 break;
             }
-            let now = self.now_ns;
+            let now = self.now_ns();
             let target = match self.next_clocked_event() {
                 Some(event) if event > now => event.min(deadline),
                 Some(_) => now,
@@ -222,7 +222,7 @@ impl Scheduler {
             if target > now {
                 Self::step_untimed_units(&self.units, &self.scopes, quantum_ns, target - now)?;
                 self.advance_clocked_buses(target)?;
-                self.now_ns = target;
+                self.clock.set_now_ns(target);
                 record(
                     target,
                     "scheduler.advance",
@@ -245,7 +245,7 @@ impl Scheduler {
         }
 
         self.advance_clocked_buses(deadline)?;
-        self.now_ns = deadline;
+        self.clock.set_now_ns(deadline);
         self.state = SchedulerState::Idle;
         Ok(SchedulerStats {
             total_ns_elapsed: deadline - start,

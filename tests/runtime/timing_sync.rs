@@ -9,7 +9,7 @@ use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::time::{ClockDomain, Timeline};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_runtime::Scheduler;
+use rhetsim_runtime::{Scheduler, SimClock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -309,4 +309,27 @@ fn scheduler_quantum_advances_unified_time() {
             .count(),
         10
     );
+}
+
+#[test]
+fn scheduler_shares_the_authoritative_sim_clock_with_component_handles() {
+    let clock = SimClock::new();
+    let component_clock = clock.clock();
+    let calls = Arc::new(AtomicU64::new(0));
+    let consumed = Arc::new(AtomicU64::new(0));
+    let mut scheduler = Scheduler::with_clock(10, clock.clone());
+    scheduler.add_unit_in_scope(
+        0,
+        unit(CountingUnit {
+            id: UnitId::new("cpu0"),
+            calls,
+            consumed,
+        }),
+    );
+    scheduler.run(20, 10).expect("quantum run");
+    assert_eq!(scheduler.now_ns(), 20);
+    assert_eq!(scheduler.clock().now_ns(), 20);
+    assert_eq!(component_clock.now_ns(), 20);
+    scheduler.set_now_ns(5);
+    assert_eq!(component_clock.now_ns(), 5);
 }

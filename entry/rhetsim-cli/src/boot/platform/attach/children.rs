@@ -281,6 +281,7 @@ pub(super) fn attach_children(
             units,
         )?;
         built.free_running.push((child_scope, child_spec));
+        built.has_free_running = true;
 
         // Power lifecycle: cold boots re-prepare the boot context from disk
         // (reboot asset reload); power-off discards device/memory/hart state.

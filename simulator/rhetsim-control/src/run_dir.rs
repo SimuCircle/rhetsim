@@ -129,7 +129,7 @@ impl RunDir {
     /// Write the deterministic report and evidence bundle atomically.
     pub(crate) fn write_evidence_bundle(&self, input: &EvidenceInput<'_>) -> io::Result<PathBuf> {
         self.ensure()?;
-        let mut artifacts = self.collect_artifacts()?;
+        let (mut artifacts, observed) = self.collect_artifacts()?;
         let report = evidence::report_markdown(input, &artifacts);
         let report_path = self.report_path();
         write_atomic(&report_path, report.as_bytes())?;
@@ -140,7 +140,8 @@ impl RunDir {
             observed: None,
         });
         artifacts.sort_by(|left, right| left.path.cmp(&right.path));
-        let document = evidence::evidence_json(input, &artifacts).map_err(io::Error::other)?;
+        let document = evidence::evidence_json_with_observed(input, &artifacts, &observed)
+            .map_err(io::Error::other)?;
         let evidence_path = self.evidence_path();
         write_atomic(&evidence_path, document.as_bytes())?;
         Ok(evidence_path)
@@ -165,24 +166,22 @@ impl RunDir {
         Ok(Some((path, value)))
     }
 
-    fn collect_artifacts(&self) -> io::Result<Vec<ArtifactRecord>> {
-        let mut files = Vec::new();
-        collect_files(&self.root, &self.root, &mut files)?;
-        files.sort();
-        let mut artifacts = Vec::with_capacity(files.len());
-        for path in files {
-            let relative = path
-                .strip_prefix(&self.root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+    fn collect_artifacts(&self) -> io::Result<(Vec<ArtifactRecord>, Vec<ArtifactRecord>)> {
+        // Canonical digest covers only the fixed bundle artifact allowlist;
+        // arbitrary files under the run directory cannot enter it.
+        let mut artifacts = Vec::new();
+        for relative in ["timeline.jsonl", "metrics.json", "checker.json"] {
+            let path = self.root.join(relative);
+            if !path.is_file() {
+                continue;
+            }
             let bytes = fs::read(&path)?;
             if relative == "timeline.jsonl" {
                 if let Some((canonical_bytes, canonical_sha256)) =
                     canonical_timeline_artifact(&bytes)
                 {
                     artifacts.push(ArtifactRecord {
-                        path: relative,
+                        path: relative.to_string(),
                         bytes: canonical_bytes,
                         sha256: canonical_sha256,
                         observed: Some((bytes.len() as u64, sha256_prefixed(&bytes))),
@@ -197,7 +196,7 @@ impl RunDir {
                             crate::metrics::canonical_artifact_bytes(&value)
                         {
                             artifacts.push(ArtifactRecord {
-                                path: relative,
+                                path: relative.to_string(),
                                 bytes: canonical_bytes,
                                 sha256: canonical_sha256,
                                 observed: Some((bytes.len() as u64, sha256_prefixed(&bytes))),
@@ -208,17 +207,46 @@ impl RunDir {
                 }
             }
             artifacts.push(ArtifactRecord {
-                path: relative,
+                path: relative.to_string(),
                 bytes: bytes.len() as u64,
                 sha256: sha256_prefixed(&bytes),
                 observed: None,
             });
         }
-        Ok(artifacts)
+        artifacts.sort_by(|left, right| left.path.cmp(&right.path));
+
+        // Host/guest logs are observed artifacts: verifiable but excluded
+        // from the canonical evidence digest.
+        let mut observed = Vec::new();
+        let logs = self.logs_dir();
+        if logs.is_dir() {
+            let mut files = Vec::new();
+            collect_files(&logs, &logs, &mut files)?;
+            files.sort();
+            for path in files {
+                let relative = path
+                    .strip_prefix(&self.root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if relative.ends_with(".tmp") {
+                    continue;
+                }
+                let bytes = fs::read(&path)?;
+                observed.push(ArtifactRecord {
+                    path: relative,
+                    bytes: bytes.len() as u64,
+                    sha256: sha256_prefixed(&bytes),
+                    observed: None,
+                });
+            }
+        }
+        observed.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok((artifacts, observed))
     }
 }
 
-fn canonical_timeline_artifact(bytes: &[u8]) -> Option<(u64, String)> {
+pub(crate) fn canonical_timeline_artifact(bytes: &[u8]) -> Option<(u64, String)> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
     let header: Value = serde_json::from_str(lines.next()?).ok()?;
