@@ -63,7 +63,7 @@ members = [
     "components/io/rhetsim-io-mailbox",
     "components/misc/rhetsim-misc-sifive-test",
     "components/accel/rhetsim-gpgpu-hetero",
-    "components/accel/rhetsim-accel-npu",
+    "components/accel/rhetsim-npu-selfdef",
     "components/accel/rhetsim-kpu-k230",
     "components/accel/rhetsim-k230-ai2d",
     "components/accel/rhetsim-dpu-sapphire",
@@ -92,7 +92,7 @@ rhetsim-ip       = { path = "simulator/rhetsim-ip" }
 rhetsim-hotplug  = { path = "simulator/rhetsim-hotplug" }
 rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
 rhetsim-mem-dram = { path = "components/memory/rhetsim-mem-dram" }
-rhetsim-accel-npu = { path = "components/accel/rhetsim-accel-npu" }
+rhetsim-npu-selfdef = { path = "components/accel/rhetsim-npu-selfdef" }
 rhetsim-misc-composite-npu = { path = "components/misc/rhetsim-misc-composite-npu" }
 rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
 rhetsim-dtb      = { path = "simulator/rhetsim-dtb" }

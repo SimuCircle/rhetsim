@@ -387,7 +387,10 @@ fn print_expanded_expands_composites() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("id = \"accel0\""), "{stdout}");
     assert!(stdout.contains("parent = \"root\""), "{stdout}");
-    assert!(stdout.contains("kind = \"rhetsim-accel-npu\""), "{stdout}");
+    assert!(
+        stdout.contains("kind = \"rhetsim-npu-selfdef\""),
+        "{stdout}"
+    );
     assert!(stdout.contains("kind = \"rhetsim-mem-sram\""), "{stdout}");
     assert!(stdout.contains("accel0.pf"), "{stdout}");
     assert!(stdout.contains("accel0.mbox"), "{stdout}");

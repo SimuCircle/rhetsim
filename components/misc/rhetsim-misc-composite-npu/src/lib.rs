@@ -46,7 +46,7 @@ pub fn composite_desc() -> CompositeClassDesc {
             "units": [
                 {
                     "id": "npu0",
-                    "kind": "rhetsim-accel-npu",
+                    "kind": "rhetsim-npu-selfdef",
                     "config": { "base": 0x1000_1000u64 }
                 },
                 {

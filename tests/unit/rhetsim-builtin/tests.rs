@@ -183,7 +183,7 @@ fn plic_class_is_registered() {
 #[test]
 fn npu_class_is_registered() {
     let catalog = builtin_catalog().expect("built-in catalog");
-    let npu = catalog.get("rhetsim-accel-npu").expect("NPU class");
+    let npu = catalog.get("rhetsim-npu-selfdef").expect("NPU class");
     assert!(npu.caps.contains(rhetsim_kit::unit::UnitCaps::IRQ_SOURCE));
 }
 

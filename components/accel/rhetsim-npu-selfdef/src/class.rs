@@ -78,7 +78,7 @@ impl NpuConfig {
 
 fn npu_evidence(method: &str) -> ModelEvidence {
     ModelEvidence::analytical(method)
-        .reference("components/accel/rhetsim-accel-npu/src/timing.rs (NpuTiming)")
+        .reference("components/accel/rhetsim-npu-selfdef/src/timing.rs (NpuTiming)")
         .confidence(ConfidenceLevel::Low, None)
 }
 
@@ -90,7 +90,7 @@ pub fn npu_class() -> Result<ComponentClass, ComponentError> {
         FidelityLevel::Loose,
         FidelityLevel::Approximate,
     ];
-    ComponentClass::builder("rhetsim-accel-npu", ComponentCategory::Accelerator)
+    ComponentClass::builder("rhetsim-npu-selfdef", ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .roles(&[
@@ -140,7 +140,7 @@ pub fn npu_class() -> Result<ComponentClass, ComponentError> {
             };
             npu.set_dma_port(config.dma_port.clone());
             npu.set_clock(ctx.clock());
-            npu.set_trace(ctx.trace("rhetsim-accel-npu"));
+            npu.set_trace(ctx.trace("rhetsim-npu-selfdef"));
             Ok(Box::new(npu))
         })
         .build()

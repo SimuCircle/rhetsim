@@ -112,7 +112,7 @@ impl Npu {
             state: RwLock::new(NpuState::default()),
             irq: IrqOutput::default(),
             clock: Clock::manual(),
-            trace: Mutex::new(Trace::new("rhetsim-accel-npu")),
+            trace: Mutex::new(Trace::new("rhetsim-npu-selfdef")),
             timing,
         }
     }
@@ -358,7 +358,7 @@ impl Unit for Npu {
     }
 
     fn kind(&self) -> &'static str {
-        "rhetsim-accel-npu"
+        "rhetsim-npu-selfdef"
     }
 
     fn caps(&self) -> UnitCaps {

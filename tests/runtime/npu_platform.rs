@@ -1,11 +1,6 @@
 //! Realizer integration: the NPU is mapped into the MemBus and receives its
 //! DMA bus through RealizeCtx.
 
-use rhetsim_accel_npu::desc::{dtype, opcode, Descriptor};
-use rhetsim_accel_npu::{
-    Npu, IRQ_DONE, REG_CONTROL, REG_DOORBELL, REG_IRQ_ENABLE, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
-    REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
-};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
@@ -15,6 +10,11 @@ use rhetsim_core::unit::{Unit, UnitCaps};
 use rhetsim_kit::class::{BuiltMemory, ComponentCategory};
 use rhetsim_kit::{ComponentBuildCtx, ComponentCatalog, ComponentClass};
 use rhetsim_manifest::load_from_str;
+use rhetsim_npu_selfdef::desc::{dtype, opcode, Descriptor};
+use rhetsim_npu_selfdef::{
+    Npu, IRQ_DONE, REG_CONTROL, REG_DOORBELL, REG_IRQ_ENABLE, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
+    REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
+};
 use rhetsim_realizer::Realizer;
 use std::sync::Arc;
 
@@ -75,7 +75,7 @@ fn realized_npu_is_addressable_and_dma_capable() {
         .build()
         .expect("dram class");
     catalog.insert(dram_class).expect("insert dram class");
-    let npu_class = ComponentClass::builder("rhetsim-accel-npu", ComponentCategory::Misc)
+    let npu_class = ComponentClass::builder("rhetsim-npu-selfdef", ComponentCategory::Misc)
         .version("0.1.0")
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .fidelities(&[FidelityLevel::Functional])
@@ -97,7 +97,7 @@ base = 0
 
 [[units]]
 id = "npu0"
-kind = "rhetsim-accel-npu"
+kind = "rhetsim-npu-selfdef"
 [units.config]
 base = 0x10001000
 

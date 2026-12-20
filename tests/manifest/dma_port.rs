@@ -147,7 +147,7 @@ fn manifest() -> ExpandedManifest {
                 Some("root"),
                 vec![unit(
                     "npu0",
-                    "rhetsim-accel-npu",
+                    "rhetsim-npu-selfdef",
                     serde_json::json!({
                         "base": 0x1000_1000u64,
                         "dma_port": "dev0.dma0",
@@ -205,7 +205,7 @@ fn catalog() -> ComponentCatalog {
         .insert(rhetsim_mem_dram::dram_class().expect("dram class"))
         .expect("insert dram");
     catalog
-        .insert(rhetsim_accel_npu::npu_class().expect("npu class"))
+        .insert(rhetsim_npu_selfdef::npu_class().expect("npu class"))
         .expect("insert npu");
     catalog
 }

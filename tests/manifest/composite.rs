@@ -57,7 +57,7 @@ fn catalog() -> ComponentCatalog {
     let mut catalog = ComponentCatalog::new();
     for class in [
         rhetsim_misc_composite_npu::composite_npu_class().expect("composite class"),
-        rhetsim_accel_npu::npu_class().expect("npu class"),
+        rhetsim_npu_selfdef::npu_class().expect("npu class"),
         rhetsim_mem_sram::sram_class().expect("sram class"),
     ] {
         catalog.insert(class).expect("insert class");

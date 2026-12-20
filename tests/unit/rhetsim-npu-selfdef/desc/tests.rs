@@ -1,4 +1,4 @@
-use rhetsim_accel_npu::desc::*;
+use rhetsim_npu_selfdef::desc::*;
 
 #[test]
 fn descriptor_round_trip() {

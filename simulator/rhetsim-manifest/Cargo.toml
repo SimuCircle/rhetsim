@@ -18,6 +18,6 @@ rhetsim-cpu-mock = { path = "../../tests/fixtures/mock_cpu" }
 rhetsim-mem-dram = { path = "../../components/memory/rhetsim-mem-dram" }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-io-uart = { path = "../../components/io/rhetsim-io-uart" }
-rhetsim-accel-npu = { path = "../../components/accel/rhetsim-accel-npu" }
+rhetsim-npu-selfdef = { path = "../../components/accel/rhetsim-npu-selfdef" }
 rhetsim-mem-sram = { workspace = true }
 rhetsim-misc-composite-npu = { workspace = true }

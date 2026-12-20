@@ -13,7 +13,7 @@ rhetsim-mem-dram = { workspace = true }
 rhetsim-mem-sram = { workspace = true }
 rhetsim-misc-composite-npu = { workspace = true }
 rhetsim-misc-hotplug-endpoint = { path = "../../components/misc/rhetsim-misc-hotplug-endpoint" }
-rhetsim-accel-npu = { workspace = true }
+rhetsim-npu-selfdef = { workspace = true }
 rhetsim-dpu-sapphire = { path = "../../components/accel/rhetsim-dpu-sapphire" }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
 rhetsim-kpu-k230 = { path = "../../components/accel/rhetsim-kpu-k230" }

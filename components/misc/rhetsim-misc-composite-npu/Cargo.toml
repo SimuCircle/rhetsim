@@ -10,4 +10,4 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 rhetsim-mem-sram = { workspace = true }
-rhetsim-accel-npu = { workspace = true }
+rhetsim-npu-selfdef = { workspace = true }

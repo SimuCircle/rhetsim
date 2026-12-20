@@ -1,12 +1,12 @@
-use rhetsim_accel_npu::*;
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::class::ComponentCategory;
 use rhetsim_kit::unit::UnitCaps;
+use rhetsim_npu_selfdef::*;
 
 #[test]
 fn npu_class_metadata_and_typed_config() {
     let class = npu_class().expect("NPU class");
-    assert_eq!(class.kind, "rhetsim-accel-npu");
+    assert_eq!(class.kind, "rhetsim-npu-selfdef");
     assert_eq!(class.category, ComponentCategory::Accelerator);
     assert!(class.caps.contains(UnitCaps::ADDRESSABLE));
     assert_eq!(class.default_fidelity(), FidelityLevel::Functional);

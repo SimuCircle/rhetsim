@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-accel-npu"
+name = "rhetsim-npu-selfdef"
 version = "0.1.0"
 edition = "2021"
 

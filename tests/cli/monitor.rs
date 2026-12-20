@@ -416,7 +416,7 @@ size = 1048576
 
 [[units]]
 id = "npu0"
-kind = "rhetsim-accel-npu"
+kind = "rhetsim-npu-selfdef"
 
 [units.config]
 base = 268435456
@@ -458,7 +458,7 @@ base = 268435456
     assert_eq!(units.len(), 1, "{result}");
     let npu = &units[0];
     assert_eq!(npu["id"], "npu0");
-    assert_eq!(npu["kind"], "rhetsim-accel-npu");
+    assert_eq!(npu["kind"], "rhetsim-npu-selfdef");
     assert_eq!(npu["domain"], "root");
     assert_eq!(npu["deterministic"], true);
     assert_eq!(npu["canonical"], true);
@@ -730,7 +730,7 @@ size = 1048576
 
 [[units]]
 id = "npu0"
-kind = "rhetsim-accel-npu"
+kind = "rhetsim-npu-selfdef"
 
 [units.config]
 base = 268435456

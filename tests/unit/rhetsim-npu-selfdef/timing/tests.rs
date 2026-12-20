@@ -1,5 +1,5 @@
-use rhetsim_accel_npu::timing::*;
 use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_npu_selfdef::timing::*;
 
 #[test]
 fn gemm_accounts_for_macs_bytes_and_time() {

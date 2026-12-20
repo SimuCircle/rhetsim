@@ -9,17 +9,17 @@
 //! `RHETSIM_NPU_BENCH_DIR` to choose the directory; otherwise the report goes
 //! to `$CARGO_TARGET_TMPDIR/npu-benchmark` (or the system temp dir).
 
-use rhetsim_accel_npu::desc::{dtype, opcode, Descriptor};
-use rhetsim_accel_npu::timing::NpuTiming;
-use rhetsim_accel_npu::{
-    Npu, NpuMetrics, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
-    REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
-};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_mem_dram::Dram;
+use rhetsim_npu_selfdef::desc::{dtype, opcode, Descriptor};
+use rhetsim_npu_selfdef::timing::NpuTiming;
+use rhetsim_npu_selfdef::{
+    Npu, NpuMetrics, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO,
+    REG_QUEUE_HEAD, REG_QUEUE_SIZE, REG_QUEUE_TAIL,
+};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -456,7 +456,7 @@ fn build_markdown(rows: &[Row]) -> String {
     let mut out = String::new();
     out.push_str("# RhetSim NPU N4 benchmark\n\n");
     out.push_str(
-        "Deterministic benchmark of the `rhetsim-accel-npu` analytical timing \
+        "Deterministic benchmark of the `rhetsim-npu-selfdef` analytical timing \
          model. The same fixed workload runs under L0 (fast), L2 (balanced) and \
          L3 (accurate); all models must produce identical results, and the \
          modeled latency is decomposed into compute, memory, overhead and \

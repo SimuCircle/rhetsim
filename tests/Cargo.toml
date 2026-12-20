@@ -32,7 +32,7 @@ rhetsim-io-dma = { path = "../components/io/rhetsim-io-dma" }
 rhetsim-intc-clint = { path = "../components/intc/rhetsim-intc-clint" }
 rhetsim-intc-plic = { path = "../components/intc/rhetsim-intc-plic" }
 rhetsim-intc-gicv3 = { path = "../components/intc/rhetsim-intc-gicv3" }
-rhetsim-accel-npu = { path = "../components/accel/rhetsim-accel-npu" }
+rhetsim-npu-selfdef = { path = "../components/accel/rhetsim-npu-selfdef" }
 rhetsim-kpu-k230 = { path = "../components/accel/rhetsim-kpu-k230" }
 rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
 rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
@@ -810,16 +810,16 @@ name = "unit-rhetsim-kpu-k230-interpreter-tests"
 path = "unit/rhetsim-kpu-k230/interpreter/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-npu-desc-tests"
-path = "unit/rhetsim-accel-npu/desc/tests.rs"
+name = "unit-rhetsim-npu-selfdef-desc-tests"
+path = "unit/rhetsim-npu-selfdef/desc/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-npu-class-tests"
-path = "unit/rhetsim-accel-npu/class/tests.rs"
+name = "unit-rhetsim-npu-selfdef-class-tests"
+path = "unit/rhetsim-npu-selfdef/class/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-npu-timing-tests"
-path = "unit/rhetsim-accel-npu/timing/tests.rs"
+name = "unit-rhetsim-npu-selfdef-timing-tests"
+path = "unit/rhetsim-npu-selfdef/timing/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-ai2d-model-api-job-tests"

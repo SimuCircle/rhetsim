@@ -46,7 +46,7 @@ checker 复用同一套比较逻辑。
 - 比较采用精确序列相等：`compare_canonical_events` 报告首个分歧索引与
   长度差异，不做模糊匹配。
 
-`rhetsim-kpu-k230`、`rhetsim-k230-ai2d`、`rhetsim-accel-npu` 在成功完成
+`rhetsim-kpu-k230`、`rhetsim-k230-ai2d`、`rhetsim-npu-selfdef` 在成功完成
 一个 job/descriptor 时发出 `dma` 完成 trace；functional 与 perf 设备都通过
 各 factory 注入 `Trace`。
 

@@ -30,7 +30,7 @@ base = 0x08000000
 
 [[domains.units]]
 id = "npu0"
-kind = "rhetsim-accel-npu"
+kind = "rhetsim-npu-selfdef"
 [domains.units.config]
 base = 0x10001000
 

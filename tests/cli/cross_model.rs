@@ -290,7 +290,7 @@ base = 0x80400C00
 
 [[units]]
 id = "npu0"
-kind = "rhetsim-accel-npu"
+kind = "rhetsim-npu-selfdef"
 
 [units.config]
 base = 0x80402000

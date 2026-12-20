@@ -1,8 +1,14 @@
 //! NPU functional tests: queue, INT8 GEMM, softmax, errors and queue wrap.
 
-use rhetsim_accel_npu::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION};
-use rhetsim_accel_npu::timing::NpuTiming;
-use rhetsim_accel_npu::{
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
+use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_mem_dram::Dram;
+use rhetsim_npu_selfdef::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION};
+use rhetsim_npu_selfdef::timing::NpuTiming;
+use rhetsim_npu_selfdef::{
     Npu, NpuMetrics, IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, REG_CAPS, REG_CONTROL,
     REG_DESCRIPTOR_COUNT_HI, REG_DESCRIPTOR_COUNT_LO, REG_DOORBELL, REG_ERROR, REG_IRQ_ENABLE,
     REG_IRQ_STATUS, REG_LAST_BYTES_HI, REG_LAST_BYTES_LO, REG_LAST_COMPUTE_HI, REG_LAST_COMPUTE_LO,
@@ -11,12 +17,6 @@ use rhetsim_accel_npu::{
     REG_QUEUE_SIZE, REG_QUEUE_TAIL, REG_STATUS, REG_TOTAL_DURATION_HI, REG_TOTAL_DURATION_LO,
     REG_VERSION, STATUS_ERROR, STATUS_IDLE,
 };
-use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
-use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
-use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
-use rhetsim_kit::security::SecurityWorld;
-use rhetsim_mem_dram::Dram;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 

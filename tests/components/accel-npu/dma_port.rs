@@ -1,10 +1,5 @@
 //! A5.2 — NPU DMA through a boundary-owned port.
 
-use rhetsim_accel_npu::desc::{dtype, opcode, Descriptor};
-use rhetsim_accel_npu::{
-    Npu, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO, REG_QUEUE_SIZE,
-    REG_QUEUE_TAIL, REG_STATUS, STATUS_IDLE,
-};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::bus::irq_bus::IrqRouter;
 use rhetsim_kit::bus::mem_bus::MemBus;
@@ -15,6 +10,11 @@ use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitId};
 use rhetsim_kit::{BoundarySideId, DmaRequester, DomainPath};
 use rhetsim_mem_dram::Dram;
+use rhetsim_npu_selfdef::desc::{dtype, opcode, Descriptor};
+use rhetsim_npu_selfdef::{
+    Npu, REG_CONTROL, REG_DOORBELL, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO, REG_QUEUE_SIZE,
+    REG_QUEUE_TAIL, REG_STATUS, STATUS_IDLE,
+};
 use rhetsim_realizer::{DmaPort, DmaPortRegistry, TranslationState};
 use std::sync::Arc;
 
