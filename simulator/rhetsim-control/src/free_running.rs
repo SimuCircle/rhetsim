@@ -792,7 +792,7 @@ pub(crate) fn build_domain_scopes(
         let num_harts = executable_ids.len();
         let platform_impl = group.platform(num_harts, console, true);
         let ns_per_tick = 1_000_000_000 / FREE_RUNNING_TIMEBASE_HZ;
-        let qos_clock = crate::qos_poll::FabricQosClock::new(
+        let qos_clock = crate::qos_timing::FabricQosClock::new(
             qos_by_domain.remove(&plan.path).unwrap_or_default(),
             timeline.clone(),
         )

@@ -1020,7 +1020,7 @@ fn drain_platform_qos(platform: &Platform, timeline: Option<&TimelineHandle>) {
         .iter()
         .filter_map(|boundary| boundary.timed_qos())
         .collect();
-    crate::qos_poll::drain_qos_completions(&adapters, timeline);
+    crate::qos_timing::drain_qos_completions(&adapters, timeline);
 }
 
 /// Realize and run a document, including scheduler setup and guest reboots.

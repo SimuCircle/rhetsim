@@ -13,7 +13,7 @@ pub mod machine_provider;
 pub mod manifest_overrides;
 pub mod metrics;
 pub mod platform_boot;
-pub mod qos_poll;
+pub mod qos_timing;
 pub mod replay;
 pub mod request;
 pub mod run_dir;
@@ -52,7 +52,7 @@ pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
 };
-pub use qos_poll::{
+pub use qos_timing::{
     drain_qos_completions, record_qos_completion, FabricQosClock, SerializedTimingPoller,
 };
 pub use replay::{
