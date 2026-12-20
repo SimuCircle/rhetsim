@@ -1,9 +1,16 @@
 //! Console, serial input and raw-terminal setup for the unified boot path.
 
+use crate::cli;
 use crate::cli::args::ParsedArgs;
-use crate::*;
+use rhetsim_core::host::ConsoleIo;
 use rhetsim_core::sync::MutexExt;
+use std::io::{Read as IoRead, Write as IoWrite};
+use std::os::fd::FromRawFd;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tracing::{error, info, warn};
 
 /// Shared host-side UART sink slot (file, stdout or child log).
 pub(crate) type SharedSink = Arc<Mutex<Option<Box<dyn IoWrite + Send>>>>;
@@ -259,4 +266,193 @@ pub(crate) fn prepare_console(
         aux_uart_slot,
         _aux_input_thread: aux_input_thread,
     })
+}
+
+/// One `--child-uart-input-at` chunk resolved to an active child index.
+#[derive(Debug)]
+pub struct ChildUartInputSpec {
+    pub child: usize,
+    pub at_ticks: u64,
+    pub path: std::path::PathBuf,
+}
+
+/// Resolve a child domain name to its active-child index.
+fn child_index(children: &[rhetsim_kit::DomainPath], domain: &str) -> Option<usize> {
+    children.iter().position(|path| path.as_str() == domain)
+}
+
+/// Parse repeatable `--child-uart-input-at DOMAIN:MS:PATH` chunks. Input files
+/// are read by the caller so parse errors stay separate from read errors.
+pub fn parse_child_uart_inputs(
+    parsed: &ParsedArgs,
+    timebase_hz: u64,
+    children: &[rhetsim_kit::DomainPath],
+) -> Result<Vec<ChildUartInputSpec>, String> {
+    let mut specs = Vec::new();
+    for spec in parsed.str_all("--child-uart-input-at") {
+        let mut parts = spec.splitn(3, ':');
+        let (Some(domain), Some(millis), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(format!(
+                "invalid --child-uart-input-at '{spec}' (want DOMAIN:MS:PATH)"
+            ));
+        };
+        let child = child_index(children, domain).ok_or_else(|| {
+            format!("--child-uart-input-at: '{domain}' is not an active child domain")
+        })?;
+        let millis: u64 = millis.trim().parse().map_err(|_| {
+            format!("invalid child input delay '{millis}' in --child-uart-input-at")
+        })?;
+        specs.push(ChildUartInputSpec {
+            child,
+            at_ticks: millis.saturating_mul(timebase_hz / 1000),
+            path: std::path::PathBuf::from(path),
+        });
+    }
+    Ok(specs)
+}
+
+/// Parse repeatable `--child-stop-marker DOMAIN:MARKER` options. A marker must
+/// match a complete child UART output line.
+pub fn parse_child_stop_markers(
+    parsed: &ParsedArgs,
+    children: &[rhetsim_kit::DomainPath],
+) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    let mut markers = Vec::new();
+    for spec in parsed.str_all("--child-stop-marker") {
+        let Some((domain, marker)) = spec.split_once(':') else {
+            return Err(format!(
+                "invalid --child-stop-marker '{spec}' (want DOMAIN:MARKER)"
+            ));
+        };
+        if marker.is_empty() {
+            return Err(format!("--child-stop-marker '{spec}' has an empty marker"));
+        }
+        let child = child_index(children, domain).ok_or_else(|| {
+            format!("--child-stop-marker: '{domain}' is not an active child domain")
+        })?;
+        markers.push((child, marker.as_bytes().to_vec()));
+    }
+    Ok(markers)
+}
+
+/// Parse repeatable `--uart-input-at MS:PATH` chunks; `MS` is guest time in
+/// milliseconds.
+fn parse_timed_uart_inputs(
+    parsed: &ParsedArgs,
+    flag: &str,
+    timebase_hz: u64,
+) -> Result<Vec<(u64, Vec<u8>)>, cli::CliError> {
+    parsed
+        .str_all(flag)
+        .into_iter()
+        .map(|spec| {
+            let Some((delay, path)) = spec.split_once(':') else {
+                return Err(cli::CliError::usage(format!(
+                    "invalid {flag} '{spec}' (want MS:PATH)"
+                )));
+            };
+            let millis: u64 = delay
+                .trim()
+                .parse()
+                .map_err(|_| cli::CliError::usage(format!("invalid delay '{delay}' in {flag}")))?;
+            let data = std::fs::read(path).map_err(|e| {
+                cli::CliError::runtime(format!("Failed to read UART input '{path}': {e}"))
+            })?;
+            Ok((millis.saturating_mul(timebase_hz / 1000), data))
+        })
+        .collect()
+}
+
+/// Require `path` to be an existing FIFO; print a clear error otherwise.
+fn require_fifo(path: &str, flag: &str) -> Result<(), cli::CliError> {
+    use std::os::unix::fs::FileTypeExt;
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        Ok(_) => Err(cli::CliError::usage(format!(
+            "{flag} '{path}' is not a FIFO (create it with mkfifo)"
+        ))),
+        Err(error) => Err(cli::CliError::usage(format!("{flag} '{path}': {error}"))),
+    }
+}
+
+/// Push host bytes from an auxiliary-UART FIFO into the current boot's UART.
+/// The FIFO is opened non-blocking so startup does not wait for a writer.
+fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) {
+    let Ok(c_path) = std::ffi::CString::new(path) else {
+        error!(target: "console", "aux UART FIFO path contains a NUL byte");
+        return;
+    };
+    // SAFETY: `c_path` is a NUL-terminated C string that stays alive for the
+    // call; the flags follow the libc `open` contract.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        error!(
+            target: "console",
+            "Failed to open aux UART FIFO '{path}': {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    // SAFETY: `fd` is a fresh descriptor returned by `open` above; ownership
+    // transfers exclusively to `File`.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut buf = [0u8; 256];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(n) => {
+                let uart = slot.lock_or_recover().clone();
+                if let Some(uart) = uart {
+                    uart.push_input(&buf[..n]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                warn!(target: "console", "aux UART FIFO '{path}' read failed: {error}");
+                break;
+            }
+        }
+    }
+}
+
+pub(crate) struct RawTermGuard {
+    orig: libc::termios,
+}
+
+impl RawTermGuard {
+    fn enter() -> Self {
+        // SAFETY: `orig` is a writable termios buffer and stdin is a valid
+        // descriptor; tcgetattr/tcsetattr operate on the calling terminal.
+        unsafe {
+            let mut orig: libc::termios = std::mem::zeroed();
+            libc::tcgetattr(libc::STDIN_FILENO, &mut orig);
+            let mut raw = orig;
+            libc::cfmakeraw(&mut raw);
+            // Keep output newline translation: cfmakeraw() clears OPOST, which
+            // would make every simulator log and guest "\n" continue at the
+            // previous column instead of returning to the left margin.
+            raw.c_oflag |= libc::OPOST | libc::ONLCR;
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
+            Self { orig }
+        }
+    }
+}
+
+impl Drop for RawTermGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.orig` was filled by `tcgetattr` and remains a valid
+        // termios record for stdin.
+        unsafe {
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
+        }
+    }
 }

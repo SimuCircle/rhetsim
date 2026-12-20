@@ -4,9 +4,10 @@
 //! test-only `--slot-action-at` schedules and formats slot completion logs for
 //! the boot platform hooks.
 
+use crate::cli;
 use crate::cli::args::ParsedArgs;
-use crate::*;
 use rhetsim_hotplug::{SlotAction, SlotCompletion, SlotOutcome, SlotSpec};
+use tracing::info;
 
 /// One deterministic scheduled slot action on the boot path.
 #[derive(Debug, Clone)]
