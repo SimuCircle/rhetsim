@@ -227,7 +227,7 @@ fn arm_gicv3_generic_timer_ppi_interrupt() {
         .unwrap();
     }
 
-    let handler_code = vec![
+    let handler_code = [
         mrs(10, 0xC660), // ICC_IAR1_EL1
         movz(11, 0x100, 0),
         movk(11, 0x4000, 16),
