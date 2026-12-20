@@ -4,6 +4,7 @@ use rhetsim_tcg::runtime::HelperContext;
 
 pub const EXIT_BLOCK_END: u64 = 1;
 pub const EXIT_SVC: u64 = 2;
+pub const EXIT_FAULT: u64 = 3;
 
 /// Compatibility alias for the shared helper context.
 pub type ArmHelperContext = HelperContext;
@@ -35,6 +36,7 @@ pub(super) const STATE_SPSR: i32 = STATE_ELR + 8;
 pub(super) const STATE_ERET_FLAG: i32 = STATE_SPSR + 8;
 pub(super) const STATE_EXIT_REASON: i32 = STATE_ERET_FLAG + 8;
 pub(super) const STATE_EXIT_PC: i32 = STATE_EXIT_REASON + 8;
+pub(super) const STATE_INSNS: i32 = STATE_EXIT_PC + 8;
 
 rhetsim_tcg::assert_state_offsets! {
     ArmJitState;
@@ -48,4 +50,5 @@ rhetsim_tcg::assert_state_offsets! {
     eret_applied => STATE_ERET_FLAG as usize,
     exit_reason => STATE_EXIT_REASON as usize,
     exit_pc => STATE_EXIT_PC as usize,
+    insn_count => STATE_INSNS as usize,
 }

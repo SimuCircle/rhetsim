@@ -30,6 +30,8 @@ pub struct ArmCpu {
     /// When set, the hart polls this mailbox address before executing.
     pub(crate) spin_table_wait: Option<u64>,
     pub(crate) jit: Option<ArmJitEngine>,
+    /// Guest access fault raised by a JIT memory helper, delivered on block exit.
+    pub(crate) jit_fault: Option<crate::isa::mmu::AccessFault>,
     pub(crate) debug: DebugState,
     pub(crate) tlb_invalidations: u64,
     pub(crate) exceptions: u64,
@@ -79,6 +81,7 @@ impl ArmCpu {
             spin_table_base: mem_base.wrapping_add(DEFAULT_SPIN_TABLE_OFFSET),
             spin_table_wait: None,
             jit: default_jit(),
+            jit_fault: None,
             debug: DebugState::default(),
             tlb_invalidations: 0,
             exceptions: 0,

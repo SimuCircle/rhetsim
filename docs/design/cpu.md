@@ -161,7 +161,9 @@ harts = 1
   interrupt 在 CPU 内部处理）由 CPU 组件实现，执行后端不拥有调度策略以外的
   ISA 语义。
 - MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
-  per-hart 锁；deterministic scope 按 quantum 顺序执行。
+  per-hart 锁；deterministic scope 按 quantum 顺序执行。MTTCG 启用时清除
+  单线程 JIT fast-TLB 的 direct-memory 句柄并走 MemBus 同步路径，避免多 hart
+  并发裸指针访问共享 RAM；`RiscvCpu` 不再依赖 `unsafe impl Send/Sync`。
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
   语义由 `ExecutionBackend`、`MttcgHart`、CPU 组件内的 `CpuProfile` 与
   组件内部实现承载。
@@ -173,6 +175,12 @@ harts = 1
 ### 4.2 执行结果与故障语义
 
 - 正常 trap/interrupt 在 CPU 内部处理，不打断当前执行批次。
+- 保留/非法指令编码在 decode 阶段拒绝为 `Unknown`，解释器与 JIT 走同一
+  illegal-instruction trap 路径；未实现 CSR、未授权 `mcounteren`/
+  `scounteren` 计数 CSR 访问同样 trap。`misa` 为 WARL：MXL 固定为 RV64，
+  写只接受 profile 已实现的扩展位，并可动态影响 C/F/D/M/A/V 执行门控与
+  `mstatus.FS/VS`。FP、XThead、Zicbom/Zicboz（CBO）与 RVV 指令按 CPU
+  profile / 当前 `misa` 门控，非支持 profile 上 trap。
 - 执行后端在预算耗尽、WFI、halt 或 fatal fault 时返回；per-hart 状态
   （Running/WFI/Halted 等）由 CPU 组件内部维护。
 - `PoweredOff` 归 domain power，不是 hart 执行状态。
@@ -192,7 +200,11 @@ harts = 1
   barrier。
 - 架构级内存错误（页故障、访问故障、PMP deny、target fault）由 CPU
   转成 guest trap；只有 simulator fatal 作为执行错误/故障上报（含
-  pc/cause/detail 语义）。
+  pc/cause/detail 语义）。MemBus/外设总线错误不再被吞成 0 或丢弃：RISC-V
+  在取指/load/store/AMO/CBO/向量/Thead、页表遍历与 JIT helper 中转为
+  instruction/load/store access fault（cause 1/5/7，tval 为虚拟地址）；
+  AArch64 转为同步外部 abort（EC 0x21/0x25、FSC 0x10；页表遍历 0x14+level），
+  JIT 与解释器一致。
 - **v1 cache functional/transparent**：不做 coherence；cache 是以后
   timing model 的一部分，不影响架构正确性。
 

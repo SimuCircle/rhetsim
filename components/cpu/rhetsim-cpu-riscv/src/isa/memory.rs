@@ -2,6 +2,7 @@
 
 use crate::isa::arch::ArchState;
 use crate::isa::mmu::{AccessType, PageFault};
+use rhetsim_kit::error::OmniResult;
 
 /// Physical and virtual memory operations plus the machine-level side-effect
 /// hooks required by architectural instructions.
@@ -22,6 +23,23 @@ pub trait MemoryOps {
     /// Unchecked physical write used for device accesses.
     fn phys_write(&mut self, state: &ArchState, addr: u64, size: usize, value: u64);
 
+    /// Fallible physical read; bus errors must propagate to guest faults.
+    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> OmniResult<u64> {
+        Ok(self.phys_read(state, addr, size))
+    }
+
+    /// Fallible physical write; bus errors must propagate to guest faults.
+    fn phys_write_checked(
+        &mut self,
+        state: &ArchState,
+        addr: u64,
+        size: usize,
+        value: u64,
+    ) -> OmniResult<()> {
+        self.phys_write(state, addr, size, value);
+        Ok(())
+    }
+
     /// Guest load with translation and PMP checks.
     fn load(&mut self, state: &mut ArchState, va: u64, size: usize) -> Result<u64, PageFault>;
 
@@ -36,6 +54,20 @@ pub trait MemoryOps {
 
     /// Execute an LR/SC/AMO operation against `pa`, updating `state`.
     fn amo(&mut self, state: &mut ArchState, funct5: u8, funct3: u8, rd: u8, src: u64, pa: u64);
+
+    /// Fallible variant of [`MemoryOps::amo`] used by instruction execution.
+    fn amo_checked(
+        &mut self,
+        state: &mut ArchState,
+        funct5: u8,
+        funct3: u8,
+        rd: u8,
+        src: u64,
+        pa: u64,
+    ) -> OmniResult<()> {
+        self.amo(state, funct5, funct3, rd, src, pa);
+        Ok(())
+    }
 
     /// Virtual time observed by the `time` CSR.
     fn time(&self, state: &ArchState) -> u64 {
@@ -54,6 +86,10 @@ pub trait MemoryOps {
 
     /// Record a write to `satp` for diagnostics.
     fn note_satp_write(&mut self) {}
+
+    /// Notify the backend that `misa` changed so cached translations and
+    /// profile/extension gates can be updated.
+    fn note_misa_write(&mut self, _state: &mut ArchState, _misa: u64) {}
 
     /// Poll interrupt lines and deliver a pending interrupt, if any.
     fn check_interrupt(&mut self, _state: &mut ArchState) {}

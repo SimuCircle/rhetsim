@@ -94,6 +94,28 @@ pub(crate) fn translate_sv39_perms(
     pte_attr_mask: u64,
     phys_read_u64: &dyn Fn(u64) -> u64,
 ) -> Result<(u64, u8), PageFault> {
+    translate_sv39_perms_checked(
+        va,
+        satp,
+        access,
+        priv_mode,
+        mstatus,
+        pte_attr_mask,
+        &|addr| Ok(phys_read_u64(addr)),
+    )
+}
+
+/// Fallible page-table walk; a bus error while reading a PTE propagates as a
+/// guest access fault instead of being treated as a zero PTE.
+pub(crate) fn translate_sv39_perms_checked(
+    va: u64,
+    satp: u64,
+    access: AccessType,
+    priv_mode: u8,
+    mstatus: u64,
+    pte_attr_mask: u64,
+    phys_read_u64: &dyn Fn(u64) -> Result<u64, PageFault>,
+) -> Result<(u64, u8), PageFault> {
     let mode = (satp >> 60) & 0xF;
     if mode == 0 || priv_mode == 3 {
         return Ok((va, PERM_R | PERM_W | PERM_X));
@@ -107,7 +129,7 @@ pub(crate) fn translate_sv39_perms(
 
     for level in (0..LEVELS).rev() {
         let pte_addr = a + vpn[level] * PTESIZE;
-        let pte = phys_read_u64(pte_addr) & !pte_attr_mask;
+        let pte = phys_read_u64(pte_addr)? & !pte_attr_mask;
 
         if pte & PTE_V == 0 || (pte & PTE_R == 0 && pte & PTE_W != 0) {
             return Err(PageFault::new(access, va));

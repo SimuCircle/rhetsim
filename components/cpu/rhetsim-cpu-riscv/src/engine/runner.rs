@@ -49,10 +49,10 @@ impl RiscvCpu {
         tlb: &mut [FastTlbEntry; FAST_TLB_SIZE],
         va: u64,
         pa: u64,
-        dram: Option<(*mut u8, u64, u64)>,
+        dram: Option<(usize, u64, u64)>,
     ) {
         if let Some((host_ptr, base, dram_size)) = dram {
-            if pa >= base && pa < base + dram_size {
+            if pa >= base && pa < base.saturating_add(dram_size) {
                 let va_page = va >> 12;
                 let idx = (va_page as usize) & (FAST_TLB_SIZE - 1);
                 let addend = (host_ptr as u64)
@@ -87,7 +87,17 @@ impl RiscvCpu {
                 return 0;
             }
         };
-        let value = cpu.read_segments(&segments);
+        let value = match cpu.read_segments(&segments) {
+            Ok(value) => value,
+            Err(_) => {
+                cpu.jit_fault = Some((5, va));
+                // SAFETY: `fault_out` is the host-owned fault slot.
+                unsafe {
+                    *fault_out = 1;
+                }
+                return 0;
+            }
+        };
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
                 let dram = cpu.dram_host_ptr;
@@ -113,7 +123,14 @@ impl RiscvCpu {
                 return 1;
             }
         };
-        cpu.write_segments(&segments, val);
+        if cpu.write_segments(&segments, val).is_err() {
+            cpu.jit_fault = Some((7, va));
+            // SAFETY: `fault_out` is the host-owned fault slot.
+            unsafe {
+                *fault_out = 1;
+            }
+            return 1;
+        }
         if segments.len() == 1 {
             if let Some(pa) = segments.first_pa() {
                 let dram = cpu.dram_host_ptr;
@@ -141,7 +158,14 @@ impl RiscvCpu {
                     return 1;
                 }
             };
-            cpu.phys_write(pa, 8, 0);
+            if cpu.phys_write_checked(pa, 8, 0).is_err() {
+                cpu.jit_fault = Some((7, va));
+                // SAFETY: `fault_out` is the host-owned fault slot.
+                unsafe {
+                    *fault_out = 1;
+                }
+                return 1;
+            }
         }
         0
     }
@@ -193,7 +217,10 @@ impl RiscvCpu {
                 Ok(pa) => pa,
                 Err(fault) => return Err((fault.cause, fault.tval)),
             };
-            let lo = cpu.phys_read(pa, 2) as u16;
+            let lo = match cpu.phys_read_checked(pa, 2) {
+                Ok(value) => value as u16,
+                Err(_) => return Err((1, pc)),
+            };
             if lo & 0x3 != 0x3 {
                 Ok(lo as u64)
             } else {
@@ -206,7 +233,7 @@ impl RiscvCpu {
                         Err(fault) => return Err((fault.cause, fault.tval)),
                     }
                 } else {
-                    pa + 2
+                    pa.checked_add(2).ok_or((1, pc))?
                 };
                 let mode = cpu.effective_priv(mmu::AccessType::Fetch);
                 if !pmp::check(&cpu.csr, mode, pa, 2, mmu::AccessType::Fetch)
@@ -214,7 +241,10 @@ impl RiscvCpu {
                 {
                     return Err((1, pc));
                 }
-                let hi = cpu.phys_read(hi_pa, 2) as u16;
+                let hi = match cpu.phys_read_checked(hi_pa, 2) {
+                    Ok(value) => value as u16,
+                    Err(_) => return Err((1, pc)),
+                };
                 Ok(((hi as u64) << 16) | lo as u64)
             }
         };

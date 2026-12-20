@@ -179,6 +179,7 @@ impl Unit for ArmCpu {
         self.arch.reset(self.mem_base);
         self.timer_ppi_asserted = [false; 2];
         self.spin_table_wait = None;
+        self.jit_fault = None;
         self.mmu.flush_all();
         self.tlb_invalidations = 0;
         self.exceptions = 0;

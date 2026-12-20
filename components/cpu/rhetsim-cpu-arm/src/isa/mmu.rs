@@ -60,6 +60,11 @@ impl AccessFault {
     pub fn alignment(access: AccessType, va: u64) -> Self {
         Self::new(access, va, 0x21, 0)
     }
+
+    /// External abort raised by the memory bus.
+    pub fn external(access: AccessType, va: u64) -> Self {
+        Self::new(access, va, 0x10, 0)
+    }
 }
 
 /// Page-table walk configuration snapshot from EL1 system registers.
@@ -353,7 +358,7 @@ impl ArmMmu {
             let desc = self
                 .bus
                 .read(desc_addr, MemAccessSize::U64, 0, SecurityWorld::Normal)
-                .unwrap_or(0);
+                .map_err(|_| AccessFault::new(access, va, 0x14 + level, level))?;
 
             if desc & DESC_VALID == 0 {
                 return Err(AccessFault::translation(access, va, level));

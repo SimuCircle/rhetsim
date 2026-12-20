@@ -33,7 +33,7 @@ pub(crate) struct MachineOps<'a> {
     pub(crate) tlb_invalidations: &'a mut u64,
 }
 
-fn access_size(size: usize) -> MemAccessSize {
+pub(crate) fn access_size(size: usize) -> MemAccessSize {
     match size {
         1 => MemAccessSize::U8,
         2 => MemAccessSize::U16,
@@ -43,7 +43,7 @@ fn access_size(size: usize) -> MemAccessSize {
     }
 }
 
-fn value_mask(size: usize) -> u64 {
+pub(crate) fn value_mask(size: usize) -> u64 {
     if size >= 8 {
         u64::MAX
     } else {
@@ -64,17 +64,30 @@ impl MachineOps<'_> {
             .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)
     }
 
-    fn read_phys(&self, addr: u64, size: usize) -> u64 {
+    fn read_phys(
+        &self,
+        addr: u64,
+        size: usize,
+        access: AccessType,
+        va: u64,
+    ) -> Result<u64, AccessFault> {
         self.bus
             .read(addr, access_size(size), 0, SecurityWorld::Normal)
-            .unwrap_or(0)
-            & value_mask(size)
+            .map(|value| value & value_mask(size))
+            .map_err(|_| AccessFault::external(access, va))
     }
 
-    fn write_phys(&self, addr: u64, size: usize, value: u64) {
-        let _ = self
-            .bus
-            .write(addr, access_size(size), value, 0, SecurityWorld::Normal);
+    fn write_phys(
+        &self,
+        addr: u64,
+        size: usize,
+        value: u64,
+        access: AccessType,
+        va: u64,
+    ) -> Result<(), AccessFault> {
+        self.bus
+            .write(addr, access_size(size), value, 0, SecurityWorld::Normal)
+            .map_err(|_| AccessFault::external(access, va))
     }
 
     fn clear_overlapping_reservation(state: &mut ArchState, addr: u64, size: usize) {
@@ -93,7 +106,8 @@ impl MemoryOps for MachineOps<'_> {
         let pa =
             self.mmu
                 .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Fetch)?;
-        Ok(self.read_phys(pa, 4) as u32)
+        self.read_phys(pa, 4, AccessType::Fetch, va)
+            .map(|value| value as u32)
     }
 
     fn load(
@@ -104,14 +118,14 @@ impl MemoryOps for MachineOps<'_> {
         _access: AccessType,
     ) -> Result<u64, AccessFault> {
         if !mmu_enabled(state) {
-            return Ok(self.read_phys(va, size));
+            return self.read_phys(va, size, AccessType::Load, va);
         }
         let page_offset = (va & 0xFFF) as usize;
         if page_offset + size <= 0x1000 {
             let pa =
                 self.mmu
                     .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Load)?;
-            return Ok(self.read_phys(pa, size));
+            return self.read_phys(pa, size, AccessType::Load, va);
         }
         let mut value = 0u64;
         for i in 0..size {
@@ -123,7 +137,7 @@ impl MemoryOps for MachineOps<'_> {
                     fault.va = byte_va;
                     fault
                 })?;
-            value |= (self.read_phys(pa, 1) & 0xFF) << (i * 8);
+            value |= (self.read_phys(pa, 1, AccessType::Load, byte_va)? & 0xFF) << (i * 8);
         }
         Ok(value)
     }
@@ -137,16 +151,14 @@ impl MemoryOps for MachineOps<'_> {
     ) -> Result<(), AccessFault> {
         Self::clear_overlapping_reservation(state, va, size);
         if !mmu_enabled(state) {
-            self.write_phys(va, size, value);
-            return Ok(());
+            return self.write_phys(va, size, value, AccessType::Store, va);
         }
         let page_offset = (va & 0xFFF) as usize;
         if page_offset + size <= 0x1000 {
             let pa =
                 self.mmu
                     .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)?;
-            self.write_phys(pa, size, value);
-            return Ok(());
+            return self.write_phys(pa, size, value, AccessType::Store, va);
         }
         for i in 0..size {
             let byte_va = va.wrapping_add(i as u64);
@@ -157,7 +169,7 @@ impl MemoryOps for MachineOps<'_> {
                     fault.va = byte_va;
                     fault
                 })?;
-            self.write_phys(pa, 1, (value >> (i * 8)) & 0xFF);
+            self.write_phys(pa, 1, (value >> (i * 8)) & 0xFF, AccessType::Store, byte_va)?;
         }
         Ok(())
     }
@@ -293,7 +305,7 @@ impl MemoryOps for MachineOps<'_> {
             SecurityWorld::Normal,
         ) {
             Ok(old) => Ok((old & mask) == expected),
-            Err(_) => Ok(false),
+            Err(_) => Err(AccessFault::external(AccessType::Store, va)),
         }
     }
 
@@ -312,7 +324,7 @@ impl MemoryOps for MachineOps<'_> {
             let old = self
                 .bus
                 .atomic_load(pa, access, 0, SecurityWorld::Normal)
-                .unwrap_or(0)
+                .map_err(|_| AccessFault::external(AccessType::Load, va))?
                 & mask;
             let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8) & mask;
             match self
@@ -321,7 +333,9 @@ impl MemoryOps for MachineOps<'_> {
             {
                 Ok(observed) if (observed & mask) == old => return Ok(old),
                 Ok(_) => continue,
-                Err(_) => return Ok(old),
+                Err(_) => {
+                    return Err(AccessFault::external(AccessType::Store, va));
+                }
             }
         }
     }
@@ -346,7 +360,7 @@ impl MemoryOps for MachineOps<'_> {
                 0,
                 SecurityWorld::Normal,
             )
-            .unwrap_or(0);
+            .map_err(|_| AccessFault::external(AccessType::Store, va))?;
         Ok(old & mask)
     }
 

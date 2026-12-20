@@ -4,6 +4,7 @@ use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::InstBuilder;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
+use crate::isa::csr::MISA_EXT_MASK;
 use crate::isa::decode::{decode, decode_compressed, Instruction};
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_tcg::engine::TcgEngine;
@@ -22,6 +23,11 @@ use super::HelperContext;
 /// RISC-V frontend: decode, lower to Cranelift IR, and run compiled blocks.
 pub struct RiscvFrontend {
     compressed: bool,
+    /// Current `misa` extension bits, updated after guest MISA writes.
+    extensions: u64,
+    has_xthead_sync: bool,
+    has_zicbom: bool,
+    has_zicboz: bool,
     /// MTTCG mode: guest FENCE becomes a block exit so the interpreter emits
     /// a host store/load barrier.
     smp: bool,
@@ -31,11 +37,77 @@ pub struct RiscvFrontend {
 
 impl RiscvFrontend {
     pub fn new(cpu_type: RiscvCpuType) -> Self {
+        let profile = cpu_type.profile();
         Self {
             compressed: cpu_type.has_compressed(),
+            extensions: profile.misa() & MISA_EXT_MASK,
+            has_xthead_sync: cpu_type.has_xthead_sync(),
+            has_zicbom: cpu_type.has_zicbom(),
+            has_zicboz: cpu_type.has_zicboz(),
             smp: false,
             fb_ctx: FunctionBuilderContext::new(),
             tb_counter: 0,
+        }
+    }
+
+    /// Update the extension view after a guest MISA write.
+    pub fn set_misa_extensions(&mut self, misa: u64) {
+        let extensions = misa & MISA_EXT_MASK;
+        self.extensions = extensions;
+        self.compressed = extensions & (1 << 2) != 0;
+    }
+
+    fn has_ext(&self, bit: u32) -> bool {
+        self.extensions & (1u64 << bit) != 0
+    }
+
+    fn has_fp(&self) -> bool {
+        self.has_ext(5)
+    }
+
+    fn has_double(&self) -> bool {
+        self.has_ext(3)
+    }
+
+    fn instruction_supported(&self, insn: &Instruction) -> bool {
+        match insn {
+            Instruction::Op { funct7, .. } | Instruction::Op32 { funct7, .. }
+                if *funct7 == 0x01 =>
+            {
+                self.has_ext(12)
+            }
+            Instruction::Amo { .. } => self.has_ext(0),
+            Instruction::FpLoad { width, .. } | Instruction::FpStore { width, .. } => {
+                if *width == 8 {
+                    self.has_double()
+                } else {
+                    self.has_fp()
+                }
+            }
+            Instruction::FpOp { funct7, .. } => {
+                if funct7 & 1 != 0 || *funct7 == 0x20 {
+                    self.has_double()
+                } else {
+                    self.has_fp()
+                }
+            }
+            Instruction::FpFma { funct7, .. } => {
+                if funct7 & 1 != 0 {
+                    self.has_double()
+                } else {
+                    self.has_fp()
+                }
+            }
+            Instruction::Cbo { op, .. } => match *op {
+                0..=2 => self.has_zicbom,
+                4 => self.has_zicboz,
+                // Reserved op: let the JIT emitter take the same trap path as
+                // the interpreter instead of forcing a fallback.
+                _ => true,
+            },
+            Instruction::TheadSync => self.has_xthead_sync,
+            Instruction::Thead { .. } => false,
+            _ => true,
         }
     }
 
@@ -73,9 +145,7 @@ impl RiscvFrontend {
                 (decode(raw as u32), 4u64)
             };
 
-            // T-Head vendor instructions other than the sync barrier and all
-            // vector instructions execute in the interpreter.
-            if matches!(insn, Instruction::Thead { .. } | Instruction::Vector { .. }) {
+            if matches!(insn, Instruction::Vector { .. }) || !self.instruction_supported(&insn) {
                 return None;
             }
 
@@ -288,6 +358,12 @@ impl JitEngine {
             return;
         }
         self.engine.frontend_mut().set_mttcg(enabled);
+        self.engine.invalidate_all();
+    }
+
+    /// Update the frontend extension view after a guest MISA write.
+    pub fn set_misa_extensions(&mut self, misa: u64) {
+        self.engine.frontend_mut().set_misa_extensions(misa);
         self.engine.invalidate_all();
     }
 

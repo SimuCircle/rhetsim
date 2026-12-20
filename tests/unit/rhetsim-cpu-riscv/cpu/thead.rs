@@ -42,7 +42,7 @@ fn th_pair(funct3: u32, hi5: u32, rd1: u32, rs: u32, rd2: u32, sh2: u32) -> u32 
 }
 
 fn run_thead(insns: &[u32], setup: impl FnOnce(&mut RiscvCpu)) -> RiscvCpu {
-    let mut cpu = cpu_with_ram("thead", 8192, 0);
+    let mut cpu = cpu_with_ram_type("thead", 8192, 0, RiscvCpuType::C908);
     setup(&mut cpu);
     for (i, insn) in insns.iter().enumerate() {
         cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)

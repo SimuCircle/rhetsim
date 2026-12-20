@@ -7,7 +7,9 @@ pub(super) fn emit_memory(
     ctx: &EmitCtx,
     insn: Instruction,
     insn_pc: u64,
+    count: u64,
 ) -> Option<bool> {
+    let site = EmitSite { pc: insn_pc, count };
     match insn {
         Instruction::LdrImm {
             sf,
@@ -27,6 +29,7 @@ pub(super) fn emit_memory(
                     size: if sf { 8 } else { 4 },
                     sign_extend: false,
                 },
+                site,
             );
         }
         Instruction::StrImm {
@@ -36,7 +39,16 @@ pub(super) fn emit_memory(
             offset,
             wb,
         } => {
-            emit_store(builder, ctx, rt, rn, offset, wb, if sf { 8 } else { 4 });
+            emit_store(
+                builder,
+                ctx,
+                rt,
+                rn,
+                offset,
+                wb,
+                if sf { 8 } else { 4 },
+                site,
+            );
         }
         Instruction::LdrbImm { rt, rn, offset, wb } => {
             emit_load(
@@ -50,10 +62,11 @@ pub(super) fn emit_memory(
                     size: 1,
                     sign_extend: false,
                 },
+                site,
             );
         }
         Instruction::StrbImm { rt, rn, offset, wb } => {
-            emit_store(builder, ctx, rt, rn, offset, wb, 1);
+            emit_store(builder, ctx, rt, rn, offset, wb, 1, site);
         }
         Instruction::LdrhImm { rt, rn, offset, wb } => {
             emit_load(
@@ -67,10 +80,11 @@ pub(super) fn emit_memory(
                     size: 2,
                     sign_extend: false,
                 },
+                site,
             );
         }
         Instruction::StrhImm { rt, rn, offset, wb } => {
-            emit_store(builder, ctx, rt, rn, offset, wb, 2);
+            emit_store(builder, ctx, rt, rn, offset, wb, 2, site);
         }
         Instruction::LdrswImm { rt, rn, offset, wb } => {
             emit_load(
@@ -84,11 +98,12 @@ pub(super) fn emit_memory(
                     size: 4,
                     sign_extend: true,
                 },
+                site,
             );
         }
         Instruction::LdrLit { sf, rt, offset } => {
             let addr = iconst(builder, insn_pc.wrapping_add(offset as u64));
-            let value = call_load(builder, ctx, addr, if sf { 8 } else { 4 });
+            let value = call_load(builder, ctx, addr, if sf { 8 } else { 4 }, site);
             let value = trunc(builder, value, sf);
             store_gpr(builder, ctx.state_ptr, rt, value);
         }
@@ -102,9 +117,9 @@ pub(super) fn emit_memory(
         } => {
             let size = if sf { 8 } else { 4 };
             let (addr, writeback) = address(builder, ctx, rn, offset, wb);
-            let first = call_load(builder, ctx, addr, size);
+            let first = call_load(builder, ctx, addr, size, site);
             let second_addr = builder.ins().iadd_imm_s(addr, size as i64);
-            let second = call_load(builder, ctx, second_addr, size);
+            let second = call_load(builder, ctx, second_addr, size, site);
             let first = trunc(builder, first, sf);
             let second = trunc(builder, second, sf);
             store_gpr(builder, ctx.state_ptr, rt, first);
@@ -124,10 +139,10 @@ pub(super) fn emit_memory(
             let size = if sf { 8 } else { 4 };
             let (addr, writeback) = address(builder, ctx, rn, offset, wb);
             let first = load_gpr(builder, ctx.state_ptr, rt);
-            call_store(builder, ctx, addr, size, first);
+            call_store(builder, ctx, addr, size, first, site);
             let second_addr = builder.ins().iadd_imm_s(addr, size as i64);
             let second = load_gpr(builder, ctx.state_ptr, rt2);
-            call_store(builder, ctx, second_addr, size, second);
+            call_store(builder, ctx, second_addr, size, second, site);
             if let Some(value) = writeback {
                 store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
             }
@@ -140,7 +155,7 @@ pub(super) fn emit_memory(
             wb,
         } => {
             let (addr, update) = address(builder, ctx, rn, offset, wb);
-            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt);
+            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt, site);
             if let Some(value) = update {
                 store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
             }
@@ -153,7 +168,7 @@ pub(super) fn emit_memory(
             wb,
         } => {
             let (addr, update) = address(builder, ctx, rn, offset, wb);
-            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt);
+            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt, site);
             if let Some(value) = update {
                 store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
             }
@@ -167,10 +182,10 @@ pub(super) fn emit_memory(
             wb,
         } => {
             let (addr, update) = address(builder, ctx, rn, offset, wb);
-            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt);
+            emit_fp_mem_load(builder, ctx, addr, u64::from(bytes), rt, site);
             let step = iconst(builder, u64::from(bytes));
             let second = builder.ins().iadd(addr, step);
-            emit_fp_mem_load(builder, ctx, second, u64::from(bytes), rt2);
+            emit_fp_mem_load(builder, ctx, second, u64::from(bytes), rt2, site);
             if let Some(value) = update {
                 store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
             }
@@ -184,10 +199,10 @@ pub(super) fn emit_memory(
             wb,
         } => {
             let (addr, update) = address(builder, ctx, rn, offset, wb);
-            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt);
+            emit_fp_mem_store(builder, ctx, addr, u64::from(bytes), rt, site);
             let step = iconst(builder, u64::from(bytes));
             let second = builder.ins().iadd(addr, step);
-            emit_fp_mem_store(builder, ctx, second, u64::from(bytes), rt2);
+            emit_fp_mem_store(builder, ctx, second, u64::from(bytes), rt2, site);
             if let Some(value) = update {
                 store_gpr_or_sp(builder, ctx.state_ptr, rn, value);
             }
@@ -202,7 +217,7 @@ pub(super) fn emit_memory(
         } => {
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
             let bytes = if q { 16u64 } else { 8u64 };
-            emit_fp_mem_load(builder, ctx, addr, bytes, rt);
+            emit_fp_mem_load(builder, ctx, addr, bytes, rt, site);
             if post {
                 let offset = if post_rm == 31 {
                     iconst(builder, bytes)
@@ -223,7 +238,7 @@ pub(super) fn emit_memory(
         } => {
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
             let bytes = if q { 16u64 } else { 8u64 };
-            emit_fp_mem_store(builder, ctx, addr, bytes, rt);
+            emit_fp_mem_store(builder, ctx, addr, bytes, rt, site);
             if post {
                 let offset = if post_rm == 31 {
                     iconst(builder, bytes)
@@ -249,6 +264,7 @@ pub(super) fn emit_memory(
             let zero = iconst(builder, 0);
             let packed = iconst(builder, packed);
             let old = call_fp_helper(builder, ctx, FP_HELPER_ATOMIC, packed, addr, operand, zero);
+            emit_fault_check(builder, ctx, site);
             store_gpr(builder, ctx.state_ptr, rt, old);
         }
         Instruction::Cas {
@@ -264,18 +280,20 @@ pub(super) fn emit_memory(
             let new = load_gpr(builder, ctx.state_ptr, rt);
             let size_val = iconst(builder, u64::from(size));
             let old = call_fp_helper(builder, ctx, FP_HELPER_CAS, size_val, addr, expected, new);
+            emit_fault_check(builder, ctx, site);
             store_gpr(builder, ctx.state_ptr, rs, old);
         }
         Instruction::Ldapr { size, rt, rn } => {
             let addr = load_gpr_or_sp(builder, ctx.state_ptr, rn);
-            let value = call_load(builder, ctx, addr, u64::from(size));
+            let value = call_load(builder, ctx, addr, u64::from(size), site);
             store_gpr(builder, ctx.state_ptr, rt, value);
         }
         Instruction::CacheOp { op1, crm, op2, rt } => {
             if op1 == 3 && crm == 4 && op2 == 1 {
                 let addr = load_gpr(builder, ctx.state_ptr, rt);
                 let zero = iconst(builder, 0);
-                call_fp_helper(builder, ctx, FP_HELPER_DC_ZVA, addr, zero, zero, zero);
+                let _ = call_fp_helper(builder, ctx, FP_HELPER_DC_ZVA, addr, zero, zero, zero);
+                emit_fault_check(builder, ctx, site);
             }
             // Other DC maintenance operations are no-ops for the coherent model.
         }

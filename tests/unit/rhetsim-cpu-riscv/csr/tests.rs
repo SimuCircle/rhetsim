@@ -265,3 +265,55 @@ fn test_vector_vxsat_vxrm_aliases() {
     assert_eq!(csr.read(VXRM, 0), Some(3));
     assert_eq!(csr.read(VXSAT, 0), Some(0));
 }
+
+#[test]
+fn unmapped_csrs_are_not_implemented() {
+    let csr = CsrFile::new(0);
+    assert_eq!(csr.read(0x7C0, 0), None);
+    assert_eq!(csr.read(0x800, 0), None);
+    assert_eq!(csr.read(0xDB0, 0), None); // mtopi
+}
+
+#[test]
+fn misa_is_warl_with_fixed_mxl() {
+    let mut csr = CsrFile::new_with_type(0, RiscvCpuType::C908);
+    let initial = csr.read(MISA, 0).unwrap();
+    assert_eq!(initial >> 62, 2);
+    assert_eq!(initial & (1 << 21), 0); // c908 has no V
+
+    // Unknown extension bits and MXL writes are ignored.
+    csr.write(MISA, u64::MAX);
+    let after_all = csr.read(MISA, 0).unwrap();
+    assert_eq!(after_all >> 62, 2);
+    assert_eq!(after_all, initial);
+
+    // Clearing an implemented extension bit takes effect.
+    csr.write(MISA, initial & !(1 << 2));
+    let after_clear = csr.read(MISA, 0).unwrap();
+    assert_eq!(after_clear & (1 << 2), 0);
+    assert!(!csr.has_compressed());
+    assert_eq!(after_clear >> 62, 2);
+
+    // A vector bit cannot be enabled on a non-V profile.
+    csr.write(MISA, after_all | (1 << 21));
+    assert_eq!(csr.read(MISA, 0).unwrap() & (1 << 21), 0);
+
+    // Clearing F clears mstatus.FS.
+    csr.write(MSTATUS, MSTATUS_FS_DIRTY);
+    csr.write(MISA, initial & !(1 << 5));
+    assert_eq!(csr.read(MSTATUS, 0).unwrap() & MSTATUS_FS_MASK, 0);
+}
+
+#[test]
+fn counter_enable_checks_mcounteren_and_scounteren() {
+    let mut csr = CsrFile::new(0);
+    assert!(!csr.counter_access_allowed(CYCLE, PRV_S));
+    assert!(!csr.counter_access_allowed(TIME, PRV_S));
+    csr.write(MCOUNTEREN, 0b001);
+    assert!(csr.counter_access_allowed(CYCLE, PRV_S));
+    assert!(!csr.counter_access_allowed(TIME, PRV_S));
+    assert!(!csr.counter_access_allowed(CYCLE, PRV_U));
+    csr.write(SCOUNTEREN, 0b001);
+    assert!(csr.counter_access_allowed(CYCLE, PRV_U));
+    assert!(csr.counter_access_allowed(CYCLE, PRV_M));
+}

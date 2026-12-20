@@ -15,7 +15,7 @@ use std::ops::{Deref, DerefMut};
 
 use super::emit::{emit_exit_const, emit_instruction, EmitCtx};
 use super::helpers::{arm_helper_fp, arm_helper_sdiv, arm_helper_udiv};
-use super::state::{ArmHelperContext, ArmJitState, EXIT_BLOCK_END};
+use super::state::{ArmHelperContext, ArmJitState, EXIT_BLOCK_END, EXIT_FAULT};
 use super::support::{is_block_end, is_supported};
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -81,7 +81,9 @@ impl TcgFrontend for ArmFrontend {
             execute_block(block, state, context);
         }
         state.pc = state.exit_pc;
-        state.insn_count = block.insn_count;
+        if state.exit_reason != EXIT_FAULT {
+            state.insn_count = block.insn_count;
+        }
     }
 }
 
@@ -142,8 +144,8 @@ impl ArmFrontend {
                 exit_block,
             };
 
-            for &(insn, insn_pc) in &insns {
-                if emit_instruction(&mut builder, &ctx, insn, insn_pc) {
+            for (idx, &(insn, insn_pc)) in insns.iter().enumerate() {
+                if emit_instruction(&mut builder, &ctx, insn, insn_pc, (idx + 1) as u64) {
                     terminated = true;
                     break;
                 }

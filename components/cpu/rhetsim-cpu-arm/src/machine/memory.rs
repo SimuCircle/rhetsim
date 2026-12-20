@@ -1,21 +1,41 @@
 //! Bus-backed physical memory access and image loading for the AArch64 CPU.
 
+use crate::isa::mmu::{AccessFault, AccessType};
+use crate::machine::ops::{access_size, value_mask};
 use crate::machine::state::ArmCpu;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
 
-fn access_size(size: usize) -> MemAccessSize {
-    match size {
-        1 => MemAccessSize::U8,
-        2 => MemAccessSize::U16,
-        4 => MemAccessSize::U32,
-        8 => MemAccessSize::U64,
-        _ => MemAccessSize::U8,
-    }
-}
-
 impl ArmCpu {
+    /// Checked physical bus read used by JIT helpers and fetches.
+    pub(crate) fn mem_read_checked(
+        &self,
+        addr: u64,
+        size: usize,
+        access: AccessType,
+        va: u64,
+    ) -> Result<u64, AccessFault> {
+        self.bus
+            .read(addr, access_size(size), 0, SecurityWorld::Normal)
+            .map(|value| value & value_mask(size))
+            .map_err(|_| AccessFault::external(access, va))
+    }
+
+    /// Checked physical bus write used by JIT helpers.
+    pub(crate) fn mem_write_checked(
+        &mut self,
+        addr: u64,
+        size: usize,
+        value: u64,
+        access: AccessType,
+        va: u64,
+    ) -> Result<(), AccessFault> {
+        self.bus
+            .write(addr, access_size(size), value, 0, SecurityWorld::Normal)
+            .map_err(|_| AccessFault::external(access, va))
+    }
+
     /// Load `data` at `offset` bytes from `mem_base` through the memory bus.
     pub fn load_binary(&mut self, data: &[u8], offset: u64) {
         let Some(addr) = self.mem_base.checked_add(offset) else {

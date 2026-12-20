@@ -9,6 +9,7 @@ use crate::isa::profile::RiscvCpuType;
 use crate::machine::state::RiscvCpu;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
+use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
 
@@ -76,6 +77,57 @@ fn access_size(size: usize) -> MemAccessSize {
     }
 }
 
+pub(crate) fn phys_read_mem_checked(
+    bus: &MemBus,
+    initiator: u32,
+    state: &ArchState,
+    addr: u64,
+    size: usize,
+) -> OmniResult<u64> {
+    bus.read(
+        addr,
+        access_size(size),
+        initiator,
+        access_world(state.priv_mode),
+    )
+    .inspect_err(|error| {
+        tracing::trace!(
+            target: trace_cat::MMIO,
+            addr = format_args!("0x{addr:X}"),
+            size,
+            error = %error,
+            "failed physical read"
+        );
+    })
+}
+
+pub(crate) fn phys_write_mem_checked(
+    bus: &MemBus,
+    initiator: u32,
+    state: &ArchState,
+    addr: u64,
+    size: usize,
+    val: u64,
+) -> OmniResult<()> {
+    bus.write(
+        addr,
+        access_size(size),
+        val,
+        initiator,
+        access_world(state.priv_mode),
+    )
+    .inspect_err(|error| {
+        tracing::trace!(
+            target: trace_cat::MMIO,
+            addr = format_args!("0x{addr:X}"),
+            size,
+            val = format_args!("0x{val:X}"),
+            error = %error,
+            "failed physical write"
+        );
+    })
+}
+
 pub(crate) fn phys_read_mem(
     bus: &MemBus,
     initiator: u32,
@@ -83,23 +135,7 @@ pub(crate) fn phys_read_mem(
     addr: u64,
     size: usize,
 ) -> u64 {
-    match bus.read(
-        addr,
-        access_size(size),
-        initiator,
-        access_world(state.priv_mode),
-    ) {
-        Ok(value) => value,
-        Err(_) => {
-            tracing::trace!(
-                target: trace_cat::MMIO,
-                addr = format_args!("0x{addr:X}"),
-                size,
-                "unmapped read"
-            );
-            0
-        }
-    }
+    phys_read_mem_checked(bus, initiator, state, addr, size).unwrap_or(0)
 }
 
 pub(crate) fn phys_write_mem(
@@ -110,24 +146,7 @@ pub(crate) fn phys_write_mem(
     size: usize,
     val: u64,
 ) {
-    if bus
-        .write(
-            addr,
-            access_size(size),
-            val,
-            initiator,
-            access_world(state.priv_mode),
-        )
-        .is_err()
-    {
-        tracing::trace!(
-            target: trace_cat::MMIO,
-            addr = format_args!("0x{addr:X}"),
-            size,
-            val = format_args!("0x{val:X}"),
-            "unmapped write"
-        );
-    }
+    let _ = phys_write_mem_checked(bus, initiator, state, addr, size, val);
 }
 
 fn translate_walk_mem(
@@ -138,14 +157,17 @@ fn translate_walk_mem(
     access: AccessType,
     priv_mode: u8,
 ) -> Result<(u64, u8), PageFault> {
-    mmu::translate_sv39_perms(
+    mmu::translate_sv39_perms_checked(
         va,
         state.csr.satp,
         access,
         priv_mode,
         state.csr.mstatus,
         pte_attr_mask(state),
-        &|addr| phys_read_mem(bus, initiator, state, addr, 8),
+        &|addr| {
+            phys_read_mem_checked(bus, initiator, state, addr, 8)
+                .map_err(|_| PageFault::access_fault(access, va))
+        },
     )
 }
 
@@ -212,7 +234,7 @@ fn read_physical_segment_mem(
     state: &ArchState,
     mut pa: u64,
     mut len: u64,
-) -> u64 {
+) -> OmniResult<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
     while len > 0 {
@@ -230,7 +252,7 @@ fn read_physical_segment_mem(
         } else {
             (1u64 << (chunk * 8)) - 1
         };
-        let part = phys_read_mem(bus, initiator, state, pa, chunk as usize) & mask;
+        let part = phys_read_mem_checked(bus, initiator, state, pa, chunk as usize)? & mask;
         value |= part.wrapping_shl(shift);
         pa = pa.wrapping_add(chunk);
         len -= chunk;
@@ -239,7 +261,7 @@ fn read_physical_segment_mem(
         }
         shift += (chunk * 8) as u32;
     }
-    value
+    Ok(value)
 }
 
 fn write_physical_segment_mem(
@@ -249,7 +271,7 @@ fn write_physical_segment_mem(
     mut pa: u64,
     mut len: u64,
     mut value: u64,
-) {
+) -> OmniResult<()> {
     while len > 0 {
         let chunk = if len >= 8 {
             8
@@ -260,7 +282,7 @@ fn write_physical_segment_mem(
         } else {
             1
         };
-        phys_write_mem(bus, initiator, state, pa, chunk as usize, value);
+        phys_write_mem_checked(bus, initiator, state, pa, chunk as usize, value)?;
         pa = pa.wrapping_add(chunk);
         len -= chunk;
         if len == 0 {
@@ -268,6 +290,7 @@ fn write_physical_segment_mem(
         }
         value >>= (chunk * 8) as u32;
     }
+    Ok(())
 }
 
 pub(crate) fn read_segments_mem(
@@ -275,15 +298,15 @@ pub(crate) fn read_segments_mem(
     initiator: u32,
     state: &ArchState,
     segments: &AccessSegments,
-) -> u64 {
+) -> OmniResult<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
     for segment in segments.iter() {
-        let part = read_physical_segment_mem(bus, initiator, state, segment.pa, segment.len);
+        let part = read_physical_segment_mem(bus, initiator, state, segment.pa, segment.len)?;
         value |= part.wrapping_shl(shift);
         shift += (segment.len * 8) as u32;
     }
-    value
+    Ok(value)
 }
 
 pub(crate) fn write_segments_mem(
@@ -292,7 +315,7 @@ pub(crate) fn write_segments_mem(
     state: &ArchState,
     segments: &AccessSegments,
     value: u64,
-) {
+) -> OmniResult<()> {
     let mut shift = 0u32;
     for segment in segments.iter() {
         let part = if shift >= 64 {
@@ -300,9 +323,10 @@ pub(crate) fn write_segments_mem(
         } else {
             value.wrapping_shr(shift)
         };
-        write_physical_segment_mem(bus, initiator, state, segment.pa, segment.len, part);
+        write_physical_segment_mem(bus, initiator, state, segment.pa, segment.len, part)?;
         shift += (segment.len * 8) as u32;
     }
+    Ok(())
 }
 
 impl RiscvCpu {
@@ -314,6 +338,19 @@ impl RiscvCpu {
 
     pub fn phys_write(&mut self, addr: u64, size: usize, val: u64) {
         phys_write_mem(&self.bus, self.initiator, &self.arch, addr, size, val);
+    }
+
+    pub(crate) fn phys_read_checked(&self, addr: u64, size: usize) -> OmniResult<u64> {
+        phys_read_mem_checked(&self.bus, self.initiator, &self.arch, addr, size)
+    }
+
+    pub(crate) fn phys_write_checked(
+        &mut self,
+        addr: u64,
+        size: usize,
+        val: u64,
+    ) -> OmniResult<()> {
+        phys_write_mem_checked(&self.bus, self.initiator, &self.arch, addr, size, val)
     }
 
     /// Translate a virtual address and enforce PMP on the resulting
@@ -341,11 +378,15 @@ impl RiscvCpu {
         ops.translate_segments(arch, va, access, size)
     }
 
-    pub(crate) fn read_segments(&self, segments: &AccessSegments) -> u64 {
+    pub(crate) fn read_segments(&self, segments: &AccessSegments) -> OmniResult<u64> {
         read_segments_mem(&self.bus, self.initiator, &self.arch, segments)
     }
 
-    pub(crate) fn write_segments(&mut self, segments: &AccessSegments, value: u64) {
-        write_segments_mem(&self.bus, self.initiator, &self.arch, segments, value);
+    pub(crate) fn write_segments(
+        &mut self,
+        segments: &AccessSegments,
+        value: u64,
+    ) -> OmniResult<()> {
+        write_segments_mem(&self.bus, self.initiator, &self.arch, segments, value)
     }
 }

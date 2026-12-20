@@ -19,6 +19,7 @@ impl MachineCoreControl for RiscvCpu {
                 if self.mttcg.is_some() {
                     jit.set_mttcg(true);
                 }
+                jit.set_misa_extensions(self.csr.misa);
                 self.jit = Some(jit);
             }
         } else {
@@ -33,7 +34,9 @@ impl MachineCoreControl for RiscvCpu {
     }
 
     fn set_direct_memory(&mut self, ptr: *mut u8, base: u64, size: u64) {
-        self.dram_host_ptr = Some((ptr, base, size));
+        if self.mttcg.is_none() {
+            self.dram_host_ptr = Some((ptr as usize, base, size));
+        }
     }
 
     fn configure_boot_handoff(
@@ -91,8 +94,9 @@ impl Unit for RiscvCpu {
         self.slow_stores = 0;
         self.sfence_count = 0;
         self.satp_writes = 0;
+        let misa = self.csr.misa;
         if let Some(jit) = self.jit.as_mut() {
-            jit.invalidate_all();
+            jit.set_misa_extensions(misa);
         }
         Ok(())
     }

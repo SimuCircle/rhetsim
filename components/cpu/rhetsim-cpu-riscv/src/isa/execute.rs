@@ -1,6 +1,7 @@
 //! Main instruction dispatch and M/A extension helpers.
 
 use super::*;
+use crate::isa::profile::IsaExtensions;
 
 impl ArchState {
     pub(crate) fn execute_vector(&mut self, mem: &mut dyn MemoryOps, raw: u32) {
@@ -134,7 +135,12 @@ impl ArchState {
                 rs1,
                 offset,
             } => {
-                if self.require_fp() {
+                let ok = if width == 8 {
+                    self.require_double()
+                } else {
+                    self.require_fp()
+                };
+                if ok {
                     self.execute_fp_load(mem, width, rd, rs1, offset);
                 }
             }
@@ -144,7 +150,12 @@ impl ArchState {
                 rs2,
                 offset,
             } => {
-                if self.require_fp() {
+                let ok = if width == 8 {
+                    self.require_double()
+                } else {
+                    self.require_fp()
+                };
+                if ok {
                     self.execute_fp_store(mem, width, rs1, rs2, offset);
                 }
             }
@@ -155,7 +166,12 @@ impl ArchState {
                 rs1,
                 rs2,
             } => {
-                if self.require_fp() {
+                let ok = if Self::fp_op_needs_double(funct7) {
+                    self.require_double()
+                } else {
+                    self.require_fp()
+                };
+                if ok {
                     self.execute_fp_op(funct7, funct3, rd, rs1, rs2);
                 }
             }
@@ -168,7 +184,12 @@ impl ArchState {
                 rs2,
                 rs3,
             } => {
-                if self.require_fp() {
+                let ok = if Self::fp_op_needs_double(funct7) {
+                    self.require_double()
+                } else {
+                    self.require_fp()
+                };
+                if ok {
                     self.execute_fp_fma(super::fp_exec::FpFmaOp {
                         opcode,
                         funct7,
@@ -197,9 +218,19 @@ impl ArchState {
             } => self.execute_bitmanip_imm(opcode, funct3, rd, rs1, funct12),
             Instruction::Cbo { op, rs1 } => self.execute_cbo(mem, op, rs1),
             Instruction::TheadSync => {
-                self.pc += self.insn_size;
+                if self.cpu_type.has_xthead_sync() {
+                    self.pc += self.insn_size;
+                } else {
+                    let _ = self.illegal_insn();
+                }
             }
-            Instruction::Thead { raw } => self.execute_thead(mem, raw),
+            Instruction::Thead { raw } => {
+                if self.cpu_type.has_xthead() {
+                    self.execute_thead(mem, raw);
+                } else {
+                    let _ = self.illegal_insn();
+                }
+            }
             Instruction::OpImm {
                 funct3,
                 rd,
@@ -239,6 +270,10 @@ impl ArchState {
                 let a = self.regs[rs1 as usize];
                 let b = self.regs[rs2 as usize];
                 let val = if funct7 == 0x01 {
+                    if !self.csr.has_m() {
+                        let _ = self.illegal_insn();
+                        return;
+                    }
                     self.exec_m(funct3, a, b)
                 } else {
                     match (funct3, funct7) {
@@ -292,6 +327,10 @@ impl ArchState {
                 let a = self.regs[rs1 as usize] as u32;
                 let b = self.regs[rs2 as usize] as u32;
                 let val = if funct7 == 0x01 {
+                    if !self.csr.has_m() {
+                        let _ = self.illegal_insn();
+                        return;
+                    }
                     self.exec_m32(funct3, a, b)
                 } else {
                     match (funct3, funct7) {
@@ -321,8 +360,14 @@ impl ArchState {
                 // extension, or while mstatus.VS is Off; the RT-Smart handler
                 // enables VS and retries the access.
                 if csr::is_vector_csr(csr)
-                    && (!self.csr.vector_present() || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0)
+                    && (!self.cpu_type.has_vector()
+                        || !self.csr.vector_present()
+                        || self.csr.mstatus & csr::MSTATUS_VS_MASK == 0)
                 {
+                    let _ = self.illegal_insn();
+                    return;
+                }
+                if !self.csr.counter_access_allowed(csr, self.priv_mode) {
                     let _ = self.illegal_insn();
                     return;
                 }
@@ -402,6 +447,12 @@ impl ArchState {
                     self.suppress_instret = true;
                 }
                 match csr {
+                    csr::MISA => {
+                        self.tlb.flush();
+                        self.flush_fast_tlb();
+                        mem.invalidate_code();
+                        mem.note_misa_write(self, self.csr.misa);
+                    }
                     csr::SATP => {
                         mem.note_satp_write();
                         self.tlb.flush();
@@ -493,6 +544,16 @@ impl ArchState {
                 rs1,
                 rs2,
             } => {
+                if !self.csr.has_a()
+                    || !self
+                        .cpu_type
+                        .profile()
+                        .implemented
+                        .contains(IsaExtensions::A)
+                {
+                    let _ = self.illegal_insn();
+                    return;
+                }
                 let va = self.regs[rs1 as usize];
                 let access = if funct5 == 0x02 {
                     mmu::AccessType::Load
@@ -508,7 +569,11 @@ impl ArchState {
                     }
                 };
                 let src = self.regs[rs2 as usize];
-                mem.amo(self, funct5, funct3, rd, src, pa);
+                if mem.amo_checked(self, funct5, funct3, rd, src, pa).is_err() {
+                    let cause = if funct5 == 0x02 { 5 } else { 7 };
+                    let _ = self.take_trap(cause, va);
+                    return;
+                }
                 self.pc += self.insn_size;
             }
             Instruction::Ecall => {
@@ -623,6 +688,15 @@ impl ArchState {
         }
     }
     pub(crate) fn execute_cbo(&mut self, mem: &mut dyn MemoryOps, op: u8, rs1: u8) {
+        let supported = match op {
+            0..=2 => self.cpu_type.has_zicbom(),
+            4 => self.cpu_type.has_zicboz(),
+            _ => false,
+        };
+        if !supported {
+            let _ = self.illegal_insn();
+            return;
+        }
         match op {
             0..=2 => {}
             4 => {
@@ -636,7 +710,10 @@ impl ArchState {
                             return;
                         }
                     };
-                    mem.phys_write(self, pa, 8, 0);
+                    if mem.phys_write_checked(self, pa, 8, 0).is_err() {
+                        let _ = self.take_trap(7, va);
+                        return;
+                    }
                 }
             }
             _ => {

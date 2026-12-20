@@ -209,8 +209,9 @@ impl RiscvCpu {
         self.arch.tlb.flush();
         self.arch.flush_fast_tlb();
         self.jit_fault = None;
+        let misa = self.csr.misa;
         if let Some(jit) = self.jit.as_mut() {
-            jit.invalidate_all();
+            jit.set_misa_extensions(misa);
         }
         Ok(())
     }

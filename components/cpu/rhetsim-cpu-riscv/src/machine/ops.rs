@@ -5,13 +5,14 @@ use crate::isa::arch::ArchState;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
 use crate::machine::memory::{
-    access_world, phys_read_mem, phys_write_mem, read_segments_mem, translate_mem,
-    translate_segments_mem, write_segments_mem, AccessSegments,
+    access_world, phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
+    read_segments_mem, translate_mem, translate_segments_mem, write_segments_mem, AccessSegments,
 };
 use crate::machine::state::MttcgContext;
 use crate::machine::trap::check_interrupt_state;
 use crate::machine::wfi::time_value;
 use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use std::sync::atomic::Ordering;
@@ -62,10 +63,14 @@ fn amo_op(funct5: u8) -> AtomicOp {
 }
 
 impl MachineOps<'_> {
-    fn phys_atomic_load(&self, state: &ArchState, addr: u64, size: MemAccessSize) -> u64 {
+    fn phys_atomic_load(
+        &self,
+        state: &ArchState,
+        addr: u64,
+        size: MemAccessSize,
+    ) -> OmniResult<u64> {
         self.bus
             .atomic_load(addr, size, self.initiator, access_world(state.priv_mode))
-            .unwrap_or(0)
     }
 
     fn phys_atomic_rmw(
@@ -75,17 +80,15 @@ impl MachineOps<'_> {
         size: MemAccessSize,
         op: AtomicOp,
         src: u64,
-    ) -> u64 {
-        self.bus
-            .atomic_rmw(
-                addr,
-                size,
-                op,
-                src,
-                self.initiator,
-                access_world(state.priv_mode),
-            )
-            .unwrap_or(0)
+    ) -> OmniResult<u64> {
+        self.bus.atomic_rmw(
+            addr,
+            size,
+            op,
+            src,
+            self.initiator,
+            access_world(state.priv_mode),
+        )
     }
 
     fn phys_atomic_cas(
@@ -95,17 +98,15 @@ impl MachineOps<'_> {
         size: MemAccessSize,
         expected: u64,
         new: u64,
-    ) -> u64 {
-        self.bus
-            .atomic_cas(
-                addr,
-                size,
-                expected,
-                new,
-                self.initiator,
-                access_world(state.priv_mode),
-            )
-            .unwrap_or(0)
+    ) -> OmniResult<u64> {
+        self.bus.atomic_cas(
+            addr,
+            size,
+            expected,
+            new,
+            self.initiator,
+            access_world(state.priv_mode),
+        )
     }
 
     pub(crate) fn translate_segments(
@@ -138,14 +139,24 @@ impl MemoryOps for MachineOps<'_> {
         phys_write_mem(self.bus, self.initiator, state, addr, size, value);
     }
 
+    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> OmniResult<u64> {
+        phys_read_mem_checked(self.bus, self.initiator, state, addr, size)
+    }
+
+    fn phys_write_checked(
+        &mut self,
+        state: &ArchState,
+        addr: u64,
+        size: usize,
+        value: u64,
+    ) -> OmniResult<()> {
+        phys_write_mem_checked(self.bus, self.initiator, state, addr, size, value)
+    }
+
     fn load(&mut self, state: &mut ArchState, va: u64, size: usize) -> Result<u64, PageFault> {
         let segments = self.translate_segments(state, va, AccessType::Load, size as u64)?;
-        Ok(read_segments_mem(
-            self.bus,
-            self.initiator,
-            state,
-            &segments,
-        ))
+        read_segments_mem(self.bus, self.initiator, state, &segments)
+            .map_err(|_| PageFault::access_fault(AccessType::Load, va))
     }
 
     fn store(
@@ -156,11 +167,23 @@ impl MemoryOps for MachineOps<'_> {
         value: u64,
     ) -> Result<(), PageFault> {
         let segments = self.translate_segments(state, va, AccessType::Store, size as u64)?;
-        write_segments_mem(self.bus, self.initiator, state, &segments, value);
-        Ok(())
+        write_segments_mem(self.bus, self.initiator, state, &segments, value)
+            .map_err(|_| PageFault::access_fault(AccessType::Store, va))
     }
 
     fn amo(&mut self, state: &mut ArchState, funct5: u8, funct3: u8, rd: u8, src2: u64, pa: u64) {
+        let _ = self.amo_checked(state, funct5, funct3, rd, src2, pa);
+    }
+
+    fn amo_checked(
+        &mut self,
+        state: &mut ArchState,
+        funct5: u8,
+        funct3: u8,
+        rd: u8,
+        src2: u64,
+        pa: u64,
+    ) -> OmniResult<()> {
         let is_word = funct3 == 2;
 
         if let Some(monitor) = self.mttcg.as_ref().map(|ctx| Arc::clone(&ctx.monitor)) {
@@ -173,7 +196,7 @@ impl MemoryOps for MachineOps<'_> {
             match funct5 {
                 0x02 => {
                     // LR: load and register a reservation.
-                    let raw = self.phys_atomic_load(state, pa, size);
+                    let raw = self.phys_atomic_load(state, pa, size)?;
                     let val = if is_word {
                         raw as i32 as i64 as u64
                     } else {
@@ -188,7 +211,7 @@ impl MemoryOps for MachineOps<'_> {
                     let mut reservation = monitor.lock();
                     let success = match reservation.check_reservation(hart, pa, size as u8) {
                         Some(expected) => {
-                            let old = self.phys_atomic_cas(state, pa, size, expected, src2);
+                            let old = self.phys_atomic_cas(state, pa, size, expected, src2)?;
                             if old == expected {
                                 reservation.sc_done();
                                 true
@@ -205,7 +228,7 @@ impl MemoryOps for MachineOps<'_> {
                 _ => {
                     let op = amo_op(funct5);
                     let mut reservation = monitor.lock();
-                    let raw_old = self.phys_atomic_rmw(state, pa, size, op, src2);
+                    let raw_old = self.phys_atomic_rmw(state, pa, size, op, src2)?;
                     reservation.amo_done();
                     drop(reservation);
                     let old = if is_word {
@@ -217,14 +240,14 @@ impl MemoryOps for MachineOps<'_> {
                 }
             }
             state.reservation = None;
-            return;
+            return Ok(());
         }
 
         match funct5 {
             0x02 => {
                 // LR
                 let size = if is_word { 4 } else { 8 };
-                let raw = phys_read_mem(self.bus, self.initiator, state, pa, size);
+                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, size)?;
                 let val = if is_word {
                     raw as i32 as i64 as u64
                 } else {
@@ -237,7 +260,10 @@ impl MemoryOps for MachineOps<'_> {
                 // SC
                 if state.reservation == Some(pa) {
                     let size = if is_word { 4 } else { 8 };
-                    phys_write_mem(self.bus, self.initiator, state, pa, size, src2);
+                    let result =
+                        phys_write_mem_checked(self.bus, self.initiator, state, pa, size, src2);
+                    state.reservation = None;
+                    result?;
                     state.set_rd(rd, 0);
                 } else {
                     state.set_rd(rd, 1);
@@ -246,7 +272,7 @@ impl MemoryOps for MachineOps<'_> {
             }
             _ => {
                 let size = if is_word { 4 } else { 8 };
-                let raw = phys_read_mem(self.bus, self.initiator, state, pa, size);
+                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, size)?;
                 let (old, new_val) = if is_word {
                     let old = raw as i32 as i64 as u64;
                     let s2 = src2 as i32;
@@ -280,10 +306,11 @@ impl MemoryOps for MachineOps<'_> {
                     };
                     (old, nv)
                 };
-                phys_write_mem(self.bus, self.initiator, state, pa, size, new_val);
+                phys_write_mem_checked(self.bus, self.initiator, state, pa, size, new_val)?;
                 state.set_rd(rd, old);
             }
         }
+        Ok(())
     }
 
     fn time(&self, state: &ArchState) -> u64 {
@@ -306,6 +333,12 @@ impl MemoryOps for MachineOps<'_> {
 
     fn note_satp_write(&mut self) {
         *self.satp_writes += 1;
+    }
+
+    fn note_misa_write(&mut self, _state: &mut ArchState, misa: u64) {
+        if let Some(jit) = self.jit.as_mut() {
+            jit.set_misa_extensions(misa);
+        }
     }
 
     fn check_interrupt(&mut self, state: &mut ArchState) {
