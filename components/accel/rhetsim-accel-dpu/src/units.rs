@@ -14,8 +14,11 @@ use crate::regs::{
     INNER_DOORBELL_LEGACY_ACK, INNER_DOORBELL_QUEUE_ACK, INNER_DOORBELL_RING_MSI,
     PLIC_LEGACY_SOURCE, PLIC_QUEUE_SOURCE,
 };
+use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
-use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError};
+use rhetsim_kit::class::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
+};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::registry::DomainPath;
@@ -355,11 +358,18 @@ impl MemTarget for DpuHostWindowUnit {
 
 fn register_bridge_unit(
     kind: &str,
+    caps: UnitCaps,
+    roles: &[ComponentRole],
     build: fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>>,
 ) -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(kind, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_auxiliary())
+        .caps(caps)
+        .roles(roles)
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
+            .guarantees(ModelGuarantees::FUNCTIONAL)])
         .config::<crate::component::DpuSocConfig>()
         .unit_factory(build)
         .build()
@@ -367,7 +377,8 @@ fn register_bridge_unit(
 
 /// Component class for the child-domain bridge anchor (`rhetsim-accel-dpu-soc`).
 pub fn dpu_soc_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(super::DPU_SOC_KIND, |ctx| {
+    // Adapter-owned bridge anchor: no generic platform selection role.
+    register_bridge_unit(super::DPU_SOC_KIND, UnitCaps::empty(), &[], |ctx| {
         let bridge = bridge_for(ctx)?;
         Ok(Box::new(DpuSocUnit {
             id: ctx.id.clone(),
@@ -381,7 +392,8 @@ pub fn dpu_soc_class() -> Result<ComponentClass, ComponentError> {
 
 /// Component class for the M5-D virtio service unit.
 pub fn dpu_service_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(SERVICE_KIND, |ctx| {
+    // Adapter-owned service unit: exposes a shared handle, no MMIO role.
+    register_bridge_unit(SERVICE_KIND, UnitCaps::empty(), &[], |ctx| {
         Ok(Box::new(DpuServiceUnit {
             id: ctx.id.clone(),
             bridge: bridge_for(ctx)?,
@@ -391,23 +403,33 @@ pub fn dpu_service_class() -> Result<ComponentClass, ComponentError> {
 
 /// Component class for the inner doorbell page.
 pub fn dpu_doorbell_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(DOORBELL_KIND, |ctx| {
-        Ok(Box::new(DpuDoorbellUnit {
-            id: ctx.id.clone(),
-            bridge: bridge_for(ctx)?,
-        }))
-    })
+    register_bridge_unit(
+        DOORBELL_KIND,
+        UnitCaps::ADDRESSABLE,
+        &[ComponentRole::MmioDevice],
+        |ctx| {
+            Ok(Box::new(DpuDoorbellUnit {
+                id: ctx.id.clone(),
+                bridge: bridge_for(ctx)?,
+            }))
+        },
+    )
 }
 
 /// Component class for the outer guest RAM aperture.
 pub fn dpu_hostwin_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(HOSTWIN_KIND, |ctx| {
-        let bridge = bridge_for(ctx)?;
-        let size = bridge.guest().map(|(_, size)| size).unwrap_or(0);
-        Ok(Box::new(DpuHostWindowUnit {
-            id: ctx.id.clone(),
-            bridge,
-            size,
-        }))
-    })
+    register_bridge_unit(
+        HOSTWIN_KIND,
+        UnitCaps::ADDRESSABLE,
+        &[ComponentRole::MmioDevice],
+        |ctx| {
+            let bridge = bridge_for(ctx)?;
+            let size = bridge.guest().map(|(_, size)| size).unwrap_or(0);
+            Ok(Box::new(DpuHostWindowUnit {
+                id: ctx.id.clone(),
+                bridge,
+                size,
+            }))
+        },
+    )
 }

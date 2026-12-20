@@ -240,6 +240,8 @@ fn uart_input_loop(uart: Arc<dyn ConsoleIo>, path: PathBuf, stop: Arc<AtomicBool
     let Ok(c_path) = CString::new(path_bytes) else {
         return;
     };
+    // SAFETY: `c_path` is a NUL-terminated C string valid for the call; the
+    // non-blocking read-only flags match the libc `open` contract.
     let fd = unsafe {
         libc::open(
             c_path.as_ptr(),
@@ -249,6 +251,8 @@ fn uart_input_loop(uart: Arc<dyn ConsoleIo>, path: PathBuf, stop: Arc<AtomicBool
     if fd < 0 {
         return;
     }
+    // SAFETY: `fd` is a fresh descriptor returned by `open` and checked
+    // non-negative above; ownership transfers to `File`.
     let mut file = unsafe { File::from_raw_fd(fd) };
     let mut buf = [0u8; 256];
     while !stop.load(Ordering::Relaxed) {

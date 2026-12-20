@@ -34,6 +34,9 @@ pub struct Outcome {
     /// `cmd_id` from the register window: the KPU driver path suppresses the
     /// CPU interrupt and polls the status instead.
     pub cmd_id: bool,
+    /// `intr_mask` from the register window: intermediate batch tiles complete
+    /// without raising the CPU interrupt.
+    pub intr_mask: bool,
     /// Work counted by the execution loops.
     pub work: Ai2dWork,
 }
@@ -346,6 +349,7 @@ pub fn execute(
     }
     Ok(Outcome {
         cmd_id: cfg.cmd_id,
+        intr_mask: cfg.intr_mask,
         work,
     })
 }

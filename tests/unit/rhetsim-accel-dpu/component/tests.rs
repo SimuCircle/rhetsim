@@ -55,6 +55,38 @@ fn class_declares_factory_child_domain_and_pci_function_port() {
     let soc = dpu_soc_class().expect("DPU child class");
     assert_eq!(soc.kind, SOC_KIND);
     assert!(soc.composite.is_none());
+
+    // Child-domain classes declare runtime caps, generic roles and a
+    // functional model like every other catalog class.
+    let soc = dpu_soc_class().expect("DPU soc class");
+    let service = dpu_service_class().expect("DPU service class");
+    let doorbell = dpu_doorbell_class().expect("DPU doorbell class");
+    let hostwin = dpu_hostwin_class().expect("DPU hostwin class");
+    for class in [&soc, &service, &doorbell, &hostwin] {
+        assert!(class.behavior.auxiliary, "{}", class.kind);
+        assert_eq!(class.models.len(), 1, "{}", class.kind);
+        assert_eq!(class.models[0].name, "functional", "{}", class.kind);
+        assert_eq!(
+            class.models[0].level(),
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+            "{}",
+            class.kind
+        );
+    }
+    assert_eq!(soc.caps, UnitCaps::empty());
+    assert!(soc.roles.is_empty());
+    assert_eq!(service.caps, UnitCaps::empty());
+    assert!(service.roles.is_empty());
+    assert_eq!(doorbell.caps, UnitCaps::ADDRESSABLE);
+    assert_eq!(
+        doorbell.roles,
+        vec![rhetsim_kit::class::ComponentRole::MmioDevice]
+    );
+    assert_eq!(hostwin.caps, UnitCaps::ADDRESSABLE);
+    assert_eq!(
+        hostwin.roles,
+        vec![rhetsim_kit::class::ComponentRole::MmioDevice]
+    );
 }
 
 #[test]

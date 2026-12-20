@@ -807,8 +807,7 @@ impl RiscvFrontend {
                         *rd,
                         *rs1,
                         *offset,
-                        insn_pc,
-                        idx + 1,
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::FpStore {
@@ -823,8 +822,7 @@ impl RiscvFrontend {
                         *rs1,
                         *rs2,
                         *offset,
-                        insn_pc,
-                        idx + 1,
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::FpOp {
@@ -836,13 +834,14 @@ impl RiscvFrontend {
                     } => emit_fp_op(
                         &mut builder,
                         &emit,
-                        *funct7,
-                        *funct3,
-                        *rd,
-                        *rs1,
-                        *rs2,
-                        insn_pc,
-                        idx + 1,
+                        EmitFpOp {
+                            funct7: *funct7,
+                            funct3: *funct3,
+                            rd: *rd,
+                            rs1: *rs1,
+                            rs2: *rs2,
+                        },
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::FpFma {
@@ -856,15 +855,16 @@ impl RiscvFrontend {
                     } => emit_fp_fma(
                         &mut builder,
                         &emit,
-                        *opcode,
-                        *funct7,
-                        *rm,
-                        *rd,
-                        *rs1,
-                        *rs2,
-                        *rs3,
-                        insn_pc,
-                        idx + 1,
+                        EmitFpFma {
+                            opcode: *opcode,
+                            funct7: *funct7,
+                            rm: *rm,
+                            rd: *rd,
+                            rs1: *rs1,
+                            rs2: *rs2,
+                            rs3: *rs3,
+                        },
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::Bitmanip {
@@ -877,14 +877,15 @@ impl RiscvFrontend {
                     } => emit_bitmanip(
                         &mut builder,
                         &emit,
-                        *opcode,
-                        *funct7,
-                        *funct3,
-                        *rd,
-                        *rs1,
-                        *rs2,
-                        insn_pc,
-                        idx + 1,
+                        EmitBitmanip {
+                            opcode: *opcode,
+                            funct7: *funct7,
+                            funct3: *funct3,
+                            rd: *rd,
+                            rs1: *rs1,
+                            rs2: *rs2,
+                        },
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::BitmanipImm {
@@ -896,13 +897,14 @@ impl RiscvFrontend {
                     } => emit_bitmanip_imm(
                         &mut builder,
                         &emit,
-                        *opcode,
-                        *funct3,
-                        *rd,
-                        *rs1,
-                        *funct12,
-                        insn_pc,
-                        idx + 1,
+                        EmitBitmanipImm {
+                            opcode: *opcode,
+                            funct3: *funct3,
+                            rd: *rd,
+                            rs1: *rs1,
+                            funct12: *funct12,
+                        },
+                        EmitPoint::new(insn_pc, idx + 1),
                     ),
 
                     Instruction::Cbo { op, rs1 } => {

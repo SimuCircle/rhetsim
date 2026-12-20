@@ -65,7 +65,7 @@ fn test_gpgpu_vector_add() {
     gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
 
     let consumed = gpu.exec(1000).unwrap();
-    assert_eq!(consumed, 4);
+    assert_eq!(consumed, 0, "functional completion has no modeled time");
 
     // Verify status
     let status = gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap();
@@ -127,7 +127,7 @@ fn test_gpgpu_kernel_dispatch() {
     gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap(); // doorbell
 
     let consumed = gpu.exec(1000).unwrap();
-    assert!(consumed > 0);
+    assert_eq!(consumed, 0, "functional completion has no modeled time");
 
     let status = gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap();
     assert_eq!(status, cmd_proc::STATUS_DONE as u64);
@@ -162,8 +162,11 @@ fn test_submit_kernel_completion_matches_async() {
         .expect("sync kernel");
     assert!(sync.is_ok());
     assert!(sync.work_units > 0);
-    assert_eq!(sync.duration_ns, sync.work_units);
-    assert_eq!(sync.time_ns, sync.work_units);
+    assert_eq!(
+        sync.duration_ns, 0,
+        "functional model has no modeled latency"
+    );
+    assert_eq!(sync.time_ns, 0);
 
     for gtid in 0u32..8 {
         assert_eq!(
@@ -200,7 +203,8 @@ fn metrics_report_completed_kernel_work() {
     let sample = |name| rhetsim_kit::metrics::sample(&samples, name);
     assert_eq!(sample("kernels"), Some(1));
     assert_eq!(sample("steps"), Some(completion.work_units));
-    assert_eq!(sample("last_duration_ns"), Some(completion.duration_ns));
+    assert_eq!(sample("last_duration_ns"), Some(0));
+    assert_eq!(completion.duration_ns, 0);
 }
 
 #[test]
@@ -314,7 +318,7 @@ fn test_gpgpu_vector_mul() {
     gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
 
     let consumed = gpu.exec(1000).unwrap();
-    assert_eq!(consumed, 3);
+    assert_eq!(consumed, 0);
 
     let expected: [u32; 3] = [14, 33, 65];
     for (i, &exp) in expected.iter().enumerate() {
@@ -332,7 +336,7 @@ fn reset_clears_control_state_counters_and_vram() {
         .unwrap();
     gpu.ctrl().write(0x0C, MemAccessSize::U32, 1).unwrap();
     gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
-    assert_eq!(gpu.exec(100).unwrap(), 1);
+    assert_eq!(gpu.exec(100).unwrap(), 0);
     assert_eq!(
         gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
         cmd_proc::STATUS_DONE as u64

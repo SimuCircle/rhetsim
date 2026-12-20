@@ -54,6 +54,8 @@ mod host {
 /// no selected riscv-tests case depends on it.
 pub fn begin(rm: u8, frm: u8) {
     #[cfg(target_os = "linux")]
+    // SAFETY: libc fenv functions take plain integer constants and mutate
+    // only the calling thread's floating-point environment.
     unsafe {
         let mode = match effective_rm(rm, frm) {
             1 => host::FE_TOWARDZERO,
@@ -74,6 +76,8 @@ pub fn begin(rm: u8, frm: u8) {
 /// round-to-nearest.
 pub fn end() -> u32 {
     #[cfg(target_os = "linux")]
+    // SAFETY: libc fenv query/update calls operate on the calling thread's
+    // floating-point environment with valid flag constants.
     unsafe {
         let host_flags = host::fetestexcept(host::FE_ALL);
         host::feclearexcept(host::FE_ALL);
@@ -105,6 +109,8 @@ pub fn end() -> u32 {
 /// Restore round-to-nearest and clear pending exceptions without reporting.
 pub fn reset_host() {
     #[cfg(target_os = "linux")]
+    // SAFETY: libc fenv reset calls operate on the calling thread's
+    // floating-point environment with valid constants.
     unsafe {
         host::feclearexcept(host::FE_ALL);
         host::fesetround(host::FE_TONEAREST);

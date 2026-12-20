@@ -485,7 +485,6 @@ fn scheduler_tuning() -> rhetsim_runtime::mttcg::MttcgTuning {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scheduler_free_running_scope(
     platform: Arc<SchedPlatform>,
     hart: SchedHart,

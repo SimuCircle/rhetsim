@@ -338,6 +338,8 @@ pub struct DirectMemory {
 // SAFETY: the handle only contains a pointer to a buffer whose stability and
 // lifetime are guaranteed by the owner (see the type-level contract above).
 unsafe impl Send for DirectMemory {}
+// SAFETY: the same owner-guaranteed stable buffer contract makes shared
+// access safe; callers synchronize guest accesses by the documented rules.
 unsafe impl Sync for DirectMemory {}
 
 impl DirectMemory {

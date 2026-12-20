@@ -169,7 +169,15 @@ impl ArchState {
                 rs3,
             } => {
                 if self.require_fp() {
-                    self.execute_fp_fma(opcode, funct7, rm, rd, rs1, rs2, rs3);
+                    self.execute_fp_fma(super::fp_exec::FpFmaOp {
+                        opcode,
+                        funct7,
+                        rm,
+                        rd,
+                        rs1,
+                        rs2,
+                        rs3,
+                    });
                 }
             }
             Instruction::Bitmanip {

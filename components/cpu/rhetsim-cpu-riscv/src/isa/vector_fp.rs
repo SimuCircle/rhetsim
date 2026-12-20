@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Decoded vector floating-point operands and vector configuration.
+#[derive(Clone, Copy)]
+pub(crate) struct VectorFpOp {
+    pub(crate) raw: u32,
+    pub(crate) funct3: u8,
+    pub(crate) vd: u8,
+    pub(crate) vs2: u8,
+    pub(crate) rs1: u8,
+    pub(crate) sew: u64,
+    pub(crate) lmul_num: u64,
+    pub(crate) lmul_den: u64,
+}
+
 impl ArchState {
     /// True when the vector floating-point encoding is implemented.
     ///
@@ -170,18 +183,17 @@ impl ArchState {
     /// and stay reserved. Arithmetic runs under the dynamic `frm` with one
     /// host rounding-mode/fenv bracket per instruction, and inactive lanes
     /// are not executed, so they cannot raise flags.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn vector_fp(
-        &mut self,
-        raw: u32,
-        funct3: u8,
-        vd: u8,
-        vs2: u8,
-        rs1: u8,
-        sew: u64,
-        lmul_num: u64,
-        lmul_den: u64,
-    ) -> bool {
+    pub(crate) fn vector_fp(&mut self, op: VectorFpOp) -> bool {
+        let VectorFpOp {
+            raw,
+            funct3,
+            vd,
+            vs2,
+            rs1,
+            sew,
+            lmul_num,
+            lmul_den,
+        } = op;
         let funct6 = (raw >> 26) & 0x3F;
         let vm = (raw >> 25) & 1;
         if !Self::fp_alu_encoding_supported(funct3, funct6, vm, rs1, vs2) {
@@ -196,10 +208,10 @@ impl ArchState {
             return false;
         }
         if funct6 == 0x12 {
-            return self.vector_fp_convert(rs1, vd, vs2, vm, sew, lmul_num, lmul_den);
+            return self.vector_fp_convert(op);
         }
         if (0x30..=0x3F).contains(&funct6) {
-            return self.vector_fp_widen(funct6, funct3, vd, vs2, rs1, vm, sew, lmul_num, lmul_den);
+            return self.vector_fp_widen(op);
         }
         let double = sew == 8;
         let vl = self.csr.vl;
@@ -763,17 +775,18 @@ impl ArchState {
     /// in vs1. Integer results saturate with invalid on NaN/out-of-range and
     /// raise inexact only for in-range values; float results use canonical
     /// NaNs and the dynamic rounding mode unless the form says `.rtz`/`.rod`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn vector_fp_convert(
-        &mut self,
-        selector: u8,
-        vd: u8,
-        vs2: u8,
-        vm: u32,
-        sew: u64,
-        lmul_num: u64,
-        lmul_den: u64,
-    ) -> bool {
+    pub(crate) fn vector_fp_convert(&mut self, op: VectorFpOp) -> bool {
+        let VectorFpOp {
+            raw,
+            vd,
+            vs2,
+            rs1: selector,
+            sew,
+            lmul_num,
+            lmul_den,
+            ..
+        } = op;
+        let vm = (raw >> 25) & 1;
         // vfcvt converts within SEW. vfwcvt reads SEW and writes 2*SEW;
         // vfncvt reads 2*SEW and writes SEW. With ELEN=64 and no FP16
         // vector support only SEW=32 is legal for the last two groups.
@@ -852,19 +865,19 @@ impl ArchState {
     /// Widening FP add/sub/mul/macc and the wide reductions. Sources are
     /// f32 (SEW=32), destinations and accumulators are f64. With ELEN=64 a
     /// wider source would need EEW=128, so SEW=64 stays reserved.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn vector_fp_widen(
-        &mut self,
-        funct6: u32,
-        funct3: u8,
-        vd: u8,
-        vs2: u8,
-        rs1: u8,
-        vm: u32,
-        sew: u64,
-        lmul_num: u64,
-        lmul_den: u64,
-    ) -> bool {
+    pub(crate) fn vector_fp_widen(&mut self, op: VectorFpOp) -> bool {
+        let VectorFpOp {
+            raw,
+            funct3,
+            vd,
+            vs2,
+            rs1,
+            sew,
+            lmul_num,
+            lmul_den,
+        } = op;
+        let funct6 = (raw >> 26) & 0x3F;
+        let vm = (raw >> 25) & 1;
         if sew != 4 || lmul_num * 2 > lmul_den * 8 {
             self.illegal_insn();
             return false;

@@ -106,7 +106,6 @@ fn push_unique_violations(target: &mut Vec<Violation>, source: Vec<Violation>) {
 }
 
 /// Run the multi-pass cross-model comparison for one document.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     document: &ManifestDocument,
     manifest_dir: &Path,

@@ -388,9 +388,10 @@ impl MemTarget for Ai2d {
                             state.work.accumulate(&outcome.work);
                             state.intr_num = INTR_OK;
                             completed_jobs = Some(state.jobs);
-                            if outcome.cmd_id {
-                                // The KPU driver polls the status instead of
-                                // taking the CPU interrupt.
+                            if outcome.cmd_id || outcome.intr_mask {
+                                // cmd_id polls the status instead of taking the
+                                // CPU interrupt; intr_mask suppresses intermediate
+                                // batch-tile completion IRQs.
                                 state.irq_raised = false;
                             }
                         }

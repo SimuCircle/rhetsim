@@ -145,7 +145,10 @@ fn gpgpu_kernel_transactions_match_the_exec_path() {
     let sync = engine.submit(launch).expect("sync kernel");
     assert!(sync.is_ok());
     assert!(sync.work_units > 0);
-    assert_eq!(sync.duration_ns, sync.work_units);
+    assert_eq!(
+        sync.duration_ns, 0,
+        "functional model has no modeled latency"
+    );
 
     let async_id = engine.submit_async(launch).expect("async kernel");
     let async_kernel = engine.poll_completion().expect("kernel completion");

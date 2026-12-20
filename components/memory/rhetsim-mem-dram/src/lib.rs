@@ -66,11 +66,15 @@ fn raw_ptr(dm: &DirectMemory, base: u64, offset: u64, nbytes: usize) -> Option<*
     if off.checked_add(nbytes)? > dm.size() as usize {
         return None;
     }
+    // SAFETY: `offset_of` verified `pa` is inside the buffer and the bounds
+    // check above keeps `off + nbytes` within the same stable allocation.
     Some(unsafe { dm.ptr().add(off) })
 }
 
 fn raw_decode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
     let ptr = raw_ptr(dm, base, offset, size as usize)?;
+    // SAFETY: `raw_ptr` checked the stable allocation bounds; accesses use
+    // unaligned loads so any in-bounds guest address is valid.
     let val = unsafe {
         match size {
             MemAccessSize::U8 => ptr.read() as u64,
@@ -88,6 +92,8 @@ fn raw_encode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize, va
     let Some(ptr) = raw_ptr(dm, base, offset, size as usize) else {
         return false;
     };
+    // SAFETY: `raw_ptr` checked the stable allocation bounds; unaligned
+    // stores are valid for the selected width.
     unsafe {
         match size {
             MemAccessSize::U8 => ptr.write(val as u8),
@@ -115,6 +121,8 @@ fn raw_atomic_ptr<T>(
 }
 
 fn raw_atomic_load(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
+    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
+    // alignment before constructing the `Atomic*` reference.
     let val = unsafe {
         match size {
             MemAccessSize::U8 => {
@@ -147,6 +155,8 @@ fn raw_atomic_cas(
     expected: u64,
     new: u64,
 ) -> Option<u64> {
+    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
+    // alignment before constructing the `Atomic*` reference.
     let old = unsafe {
         match size {
             MemAccessSize::U8 => {
@@ -447,8 +457,11 @@ impl MemTarget for Dram {
             let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
                 return Err(OmniError::AddressNotMapped(self.base + offset));
             };
+            // SAFETY: `raw_ptr` validated the stable source range and the
+            // destination slice is a valid writable buffer; `copy` also
+            // tolerates aliasing if a caller passes guest-backed storage.
             unsafe {
-                std::ptr::copy_nonoverlapping(ptr, buf.as_mut_ptr(), buf.len());
+                std::ptr::copy(ptr, buf.as_mut_ptr(), buf.len());
             }
             return Ok(());
         }
@@ -466,8 +479,10 @@ impl MemTarget for Dram {
             let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
                 return Err(OmniError::AddressNotMapped(self.base + offset));
             };
+            // SAFETY: `raw_ptr` validated the stable destination range and
+            // the source slice is readable for `buf.len()` bytes.
             unsafe {
-                std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, buf.len());
+                std::ptr::copy(buf.as_ptr(), ptr, buf.len());
             }
             return Ok(());
         }

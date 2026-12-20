@@ -3,9 +3,9 @@
 use rhetsim_accel_npu::desc::{completion, dtype, opcode, Descriptor, ABI_VERSION};
 use rhetsim_accel_npu::timing::NpuTiming;
 use rhetsim_accel_npu::{
-    Npu, NpuMetrics, IRQ_DONE, IRQ_ERROR, REG_CAPS, REG_CONTROL, REG_DESCRIPTOR_COUNT_HI,
-    REG_DESCRIPTOR_COUNT_LO, REG_DOORBELL, REG_ERROR, REG_IRQ_ENABLE, REG_IRQ_STATUS,
-    REG_LAST_BYTES_HI, REG_LAST_BYTES_LO, REG_LAST_COMPUTE_HI, REG_LAST_COMPUTE_LO,
+    Npu, NpuMetrics, IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, REG_CAPS, REG_CONTROL,
+    REG_DESCRIPTOR_COUNT_HI, REG_DESCRIPTOR_COUNT_LO, REG_DOORBELL, REG_ERROR, REG_IRQ_ENABLE,
+    REG_IRQ_STATUS, REG_LAST_BYTES_HI, REG_LAST_BYTES_LO, REG_LAST_COMPUTE_HI, REG_LAST_COMPUTE_LO,
     REG_LAST_DURATION_HI, REG_LAST_DURATION_LO, REG_LAST_MACS_HI, REG_LAST_MACS_LO,
     REG_LAST_MEMORY_HI, REG_LAST_MEMORY_LO, REG_QUEUE_BASE_HI, REG_QUEUE_BASE_LO, REG_QUEUE_HEAD,
     REG_QUEUE_SIZE, REG_QUEUE_TAIL, REG_STATUS, REG_TOTAL_DURATION_HI, REG_TOTAL_DURATION_LO,
@@ -29,6 +29,7 @@ const DESC_SIZE: u64 = 64;
 
 struct Sink {
     raises: AtomicU32,
+    lowers: AtomicU32,
 }
 
 impl IrqSink for Sink {
@@ -38,6 +39,7 @@ impl IrqSink for Sink {
     }
 
     fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        self.lowers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -61,6 +63,7 @@ fn test_bus() -> Arc<MemBus> {
 fn attach_sink(mut npu: Npu) -> (Npu, Arc<Sink>) {
     let sink = Arc::new(Sink {
         raises: AtomicU32::new(0),
+        lowers: AtomicU32::new(0),
     });
     npu.attach_irq(IrqLine::new(Arc::clone(&sink) as Arc<dyn IrqSink>, 7));
     (npu, sink)
@@ -607,4 +610,122 @@ fn queue_backpressure_is_accounted() {
         npu.metrics().total_duration_ns,
         u64::from(count) * base.duration_ns + 2 * timing.dma_latency_ns
     );
+}
+
+#[test]
+fn irq_line_tracks_enabled_pending_bits() {
+    let (bus, npu, sink) = platform();
+    write_descriptor(
+        &bus,
+        0,
+        &Descriptor {
+            opcode: opcode::NOP,
+            ..Descriptor::default()
+        },
+    );
+    configure(&npu, 1);
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        IRQ_DONE
+    );
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 0);
+
+    // Masking the pending source drops the level without clearing status.
+    npu.write(REG_IRQ_ENABLE, MemAccessSize::U32, 0)
+        .expect("mask");
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        IRQ_DONE
+    );
+
+    // Enabling an unrelated source must not assert the line.
+    npu.write(REG_IRQ_ENABLE, MemAccessSize::U32, u64::from(IRQ_ERROR))
+        .expect("enable error");
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+
+    // Enabling a pending source asserts immediately.
+    npu.write(REG_IRQ_ENABLE, MemAccessSize::U32, u64::from(IRQ_DONE))
+        .expect("enable done");
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 2);
+
+    // W1C clears the pending bit and lowers the line.
+    npu.write(REG_IRQ_STATUS, MemAccessSize::U32, u64::from(IRQ_DONE))
+        .expect("w1c");
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        0
+    );
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn w1c_clears_only_selected_bits_and_recomputes_the_line() {
+    let (bus, npu, sink) = platform();
+    write_descriptor(
+        &bus,
+        0,
+        &Descriptor {
+            opcode: 0xFFFF,
+            ..Descriptor::default()
+        },
+    );
+    configure(&npu, 1);
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        IRQ_ERROR | IRQ_DONE
+    );
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+
+    // Clearing ERROR leaves enabled DONE pending, so the level stays high.
+    npu.write(REG_IRQ_STATUS, MemAccessSize::U32, u64::from(IRQ_ERROR))
+        .expect("clear error");
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        IRQ_DONE
+    );
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 0);
+
+    // Clearing the last enabled pending bit lowers the line.
+    npu.write(REG_IRQ_STATUS, MemAccessSize::U32, u64::from(IRQ_DONE))
+        .expect("clear done");
+    assert_eq!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32,
+        0
+    );
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn masked_queue_empty_irq_waits_for_enable() {
+    let (_bus, npu, sink) = platform();
+    npu.write(REG_CONTROL, MemAccessSize::U32, 1)
+        .expect("enable");
+    npu.write(REG_IRQ_ENABLE, MemAccessSize::U32, 0)
+        .expect("mask");
+    npu.write(REG_DOORBELL, MemAccessSize::U32, 1)
+        .expect("doorbell");
+    assert_ne!(
+        npu.read(REG_IRQ_STATUS, MemAccessSize::U32).unwrap() as u32 & IRQ_QUEUE_EMPTY,
+        0
+    );
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 0);
+
+    npu.write(
+        REG_IRQ_ENABLE,
+        MemAccessSize::U32,
+        u64::from(IRQ_QUEUE_EMPTY),
+    )
+    .expect("unmask");
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+
+    npu.write(
+        REG_IRQ_STATUS,
+        MemAccessSize::U32,
+        u64::from(IRQ_QUEUE_EMPTY),
+    )
+    .expect("w1c");
+    assert_eq!(sink.lowers.load(Ordering::SeqCst), 1);
 }

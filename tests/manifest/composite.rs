@@ -2,7 +2,11 @@
 
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
-use rhetsim_kit::{ComponentCatalog, ExecutionBinding};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    BoundaryKind as KitBoundaryKind, ComponentCatalog, ComponentCategory, ComponentClass,
+    CompositeClassDesc, CompositePortDesc, ExecutionBinding, ModelDesc, ModelGuarantees,
+};
 use rhetsim_manifest::{
     expand_composites, BoundaryKind, BoundaryOwner, BusDesc, DomainDesc, ExpandedManifest,
     ExpandedUnit, EXPANDED_SCHEMA_VERSION,
@@ -214,4 +218,80 @@ fn realize_expanded_expands_composites_implicitly() {
         .iter()
         .any(|boundary| boundary.id().as_str() == "accel0.mbox"));
     assert_eq!(platform.expanded.domains.len(), 2);
+}
+
+struct WindowOwner {
+    id: UnitId,
+}
+
+impl Unit for WindowOwner {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "test-window-composite"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::COMPOSITE
+    }
+}
+
+fn window_composite_class() -> ComponentClass {
+    ComponentClass::builder("test-window-composite", ComponentCategory::Misc)
+        .caps(UnitCaps::COMPOSITE)
+        .models(&[ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )
+        .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .composite(CompositeClassDesc {
+            child_domain: serde_json::json!({
+                "units": [{
+                    "id": "view0",
+                    "kind": "rhetsim-mem-sram",
+                    "config": { "base": 0u64, "size": 4096u64 }
+                }]
+            }),
+            child_domain_factory: None,
+            ports: vec![CompositePortDesc {
+                suffix: "pf".to_string(),
+                kind: KitBoundaryKind::PcieFunction,
+                declarative: false,
+                window_base: 0x2000_0000,
+                window_size: 0x2000,
+                child_view: Some("view0".to_string()),
+            }],
+        })
+        .unit_factory(|ctx| Ok(Box::new(WindowOwner { id: ctx.id.clone() })))
+        .build()
+        .expect("window composite class")
+}
+
+#[test]
+fn composite_port_window_propagates_to_both_sides() {
+    let mut catalog = catalog();
+    catalog
+        .insert(window_composite_class())
+        .expect("insert window composite class");
+    let mut manifest = manifest();
+    manifest.domains[0].units[0].kind = "test-window-composite".to_string();
+    let expanded = expand_composites(&manifest, &catalog).expect("expand window composite");
+    let boundary = expanded
+        .boundaries
+        .iter()
+        .find(|boundary| boundary.kind == BoundaryKind::PcieFunction)
+        .expect("pcie boundary");
+    assert_eq!(boundary.sides.len(), 2);
+    for side in &boundary.sides {
+        assert_eq!(side.window_base, 0x2000_0000);
+        assert_eq!(side.window_size, 0x2000);
+    }
+    let child = expanded
+        .domains
+        .iter()
+        .find(|domain| domain.id == "accel0")
+        .expect("child domain");
+    assert_eq!(child.units[0].id, "view0");
 }

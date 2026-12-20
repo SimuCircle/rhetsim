@@ -84,6 +84,8 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 
 fn write_error(err: *mut RhErrorV1, code: i32, message: &str) {
     if !err.is_null() {
+        // SAFETY: all SDK guards document that a non-null `err` points to a
+        // live host-owned `RhErrorV1` buffer.
         unsafe {
             (*err).set(code, message);
         }
@@ -91,6 +93,8 @@ fn write_error(err: *mut RhErrorV1, code: i32, message: &str) {
 }
 
 fn error_from_buffer(err: &RhErrorV1, fallback: &str, code: i32) -> PluginError {
+    // SAFETY: the host initializes the error buffer and its message pointer
+    // before invoking the plugin callback.
     let message = unsafe { err.message() }
         .filter(|message| !message.is_empty())
         .unwrap_or_else(|| fallback.to_string());
@@ -156,6 +160,8 @@ pub unsafe fn guard_value(
     }
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(value)) => {
+            // SAFETY: `value_out` was checked non-null above and is documented
+            // to point to host-owned writable storage.
             unsafe {
                 *value_out = value;
             }
@@ -191,6 +197,8 @@ pub unsafe fn unit_mut<'a, T>(unit: *mut c_void) -> PluginResult<&'a mut T> {
     if unit.is_null() {
         return Err(PluginError::invalid_arg("null unit handle"));
     }
+    // SAFETY: the caller guarantees `unit` is a live pointer created by the
+    // same plugin for `T`, and callback serialization prevents aliasing.
     Ok(unsafe { &mut *(unit as *mut T) })
 }
 
@@ -205,6 +213,8 @@ pub unsafe fn guard_unit_status<T>(
     err: *mut RhErrorV1,
     f: impl FnOnce(&mut T) -> PluginResult<()>,
 ) -> i32 {
+    // SAFETY: the caller supplies a valid `err` pointer and unit handle for
+    // the duration of the callback.
     unsafe {
         guard_status(err, || {
             let state = unit_mut::<T>(unit)?;
@@ -224,6 +234,8 @@ pub unsafe fn guard_unit_value<T>(
     value_out: *mut u64,
     f: impl FnOnce(&mut T) -> PluginResult<u64>,
 ) -> i32 {
+    // SAFETY: the caller supplies a valid `err`/`value_out` pair and unit
+    // handle for the duration of the callback.
     unsafe {
         guard_value(err, value_out, || {
             let state = unit_mut::<T>(unit)?;
@@ -241,7 +253,10 @@ pub struct HostUnit {
 // Host callbacks are host-owned and thread-safe for the unit lifetime
 // (CK-TS1); plugin code may call them from any thread allowed by its
 // concurrency declaration.
+// SAFETY: the host API table and callbacks remain valid and synchronized for
+// the unit lifetime.
 unsafe impl Send for HostUnit {}
+// SAFETY: shared access only calls the host's synchronized callbacks.
 unsafe impl Sync for HostUnit {}
 
 impl HostUnit {
@@ -255,6 +270,8 @@ impl HostUnit {
         if api.is_null() {
             return Err(PluginError::invalid_arg("null host unit API"));
         }
+        // SAFETY: the caller guarantees `api` points to a live host-owned
+        // `RhHostUnitV1` for the unit lifetime.
         let api_ref = unsafe { &*api };
         if (api_ref.struct_size as usize) < std::mem::size_of::<RhHostUnitV1>() {
             return Err(PluginError::new(
@@ -278,18 +295,24 @@ impl HostUnit {
     }
 
     fn raw(&self) -> &RhHostUnitV1 {
+        // SAFETY: `from_raw` validated `self.api` and the host keeps it alive
+        // for the unit lifetime.
         unsafe { &*self.api }
     }
 
     /// Current deterministic clock in nanoseconds.
     pub fn now_ns(&self) -> u64 {
         let api = self.raw();
+        // SAFETY: the host table supplies a valid callback and matching
+        // userdata for the unit lifetime.
         unsafe { (api.now_ns)(api.userdata) }
     }
 
     /// Emit a trace event.
     pub fn trace(&self, category: &str, message: &str) {
         let api = self.raw();
+        // SAFETY: the host table supplies a valid callback; the temporary
+        // `RhStr` views live until the call returns.
         unsafe {
             (api.trace_emit)(
                 api.userdata,
@@ -304,6 +327,8 @@ impl HostUnit {
         let api = self.raw();
         let mut bytes = [0u8; 512];
         let mut error = RhErrorV1::with_buffer(&mut bytes);
+        // SAFETY: the host callback writes at most `buf.len()` bytes into the
+        // valid mutable slice, with `error` bounded to its local buffer.
         let status =
             unsafe { (api.dma_read)(api.userdata, addr, buf.as_mut_ptr(), buf.len(), &mut error) };
         let code = if error.code != 0 { error.code } else { status };
@@ -319,6 +344,8 @@ impl HostUnit {
         let api = self.raw();
         let mut bytes = [0u8; 512];
         let mut error = RhErrorV1::with_buffer(&mut bytes);
+        // SAFETY: `data` is a readable slice for the call and `error` is a
+        // local writable buffer owned until the callback returns.
         let status =
             unsafe { (api.dma_write)(api.userdata, addr, data.as_ptr(), data.len(), &mut error) };
         let code = if error.code != 0 { error.code } else { status };
@@ -334,6 +361,8 @@ impl HostUnit {
         let api = self.raw();
         let mut bytes = [0u8; 512];
         let mut error = RhErrorV1::with_buffer(&mut bytes);
+        // SAFETY: the host table callback and local error buffer satisfy the
+        // ABI contract.
         let status = unsafe { (api.irq_set)(api.userdata, line, u32::from(level), &mut error) };
         let code = if error.code != 0 { error.code } else { status };
         if code == RH_OK {
@@ -362,6 +391,8 @@ pub unsafe fn plugin_entry(
         write_error(err, RH_ERR_VERSION, "null host API");
         return std::ptr::null();
     }
+    // SAFETY: the caller guarantees `host` points to a live host API table
+    // supplied to the exported entry function.
     let host_ref = unsafe { &*host };
     if (host_ref.struct_size as usize) < std::mem::size_of::<RhHostApiV1>() {
         write_error(err, RH_ERR_VERSION, "host API structure is too small");
@@ -404,6 +435,8 @@ macro_rules! export_plugin_entry {
             host: *const $crate::RhHostApiV1,
             err: *mut $crate::RhErrorV1,
         ) -> *const $crate::RhPluginV1 {
+            // SAFETY: `host`/`err` are the ABI pointers supplied by the host
+            // to the exported entry point; `plugin_entry` validates them.
             unsafe { $crate::plugin_entry(host, err, $entry) }
         }
     };

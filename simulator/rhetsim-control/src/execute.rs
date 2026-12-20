@@ -257,7 +257,6 @@ impl TraceSink for TimelineTraceSink {
 }
 
 /// Realize a manifest document into a runtime platform.
-#[allow(clippy::too_many_arguments)]
 pub fn build_platform(
     document: &ManifestDocument,
     manifest_dir: &Path,

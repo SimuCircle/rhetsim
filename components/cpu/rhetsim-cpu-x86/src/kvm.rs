@@ -300,7 +300,6 @@ impl KvmCpu {
     }
 
     /// Create a machine-core CPU whose devices are realized as separate units.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_machine(
         id: &str,
         memory_size: usize,

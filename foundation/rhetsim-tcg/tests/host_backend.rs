@@ -46,6 +46,10 @@ fn fixed_block<B: TcgHostBackend>(backend: &B) -> TcgBlock {
     }
 }
 
+/// # Safety
+///
+/// `state` and `context` must point to the exact ABI buffers the compiled
+/// block expects, and the block must have been validated for the host.
 unsafe fn execute(state: *mut u64, context: *mut u8, block: &CompiledBlock) {
     type BlockFn = unsafe extern "C" fn(*mut u64, *mut u8);
     let code: BlockFn = std::mem::transmute(block.code);
@@ -73,6 +77,8 @@ fn native_backend_contract() {
     assert!(!compiled.code.is_null());
     let mut state = [INPUT, 0u64];
     let mut context = 0u8;
+    // SAFETY: `state`/`context` are the test's ABI buffers and `compiled` was
+    // produced by the matching backend for this architecture.
     unsafe { execute(state.as_mut_ptr(), &mut context, &compiled) };
     assert_eq!(state[1], EXPECTED);
 }
@@ -88,6 +94,8 @@ fn x86_64_backend_contract() {
     {
         let mut state = [INPUT, 0u64];
         let mut context = 0u8;
+        // SAFETY: `state`/`context` are the test's ABI buffers and `compiled` was
+        // produced by the matching backend for this architecture.
         unsafe { execute(state.as_mut_ptr(), &mut context, &compiled) };
         assert_eq!(state[1], EXPECTED);
     }
@@ -104,6 +112,8 @@ fn aarch64_backend_contract() {
     {
         let mut state = [INPUT, 0u64];
         let mut context = 0u8;
+        // SAFETY: `state`/`context` are the test's ABI buffers and `compiled` was
+        // produced by the matching backend for this architecture.
         unsafe { execute(state.as_mut_ptr(), &mut context, &compiled) };
         assert_eq!(state[1], EXPECTED);
     }
@@ -163,6 +173,8 @@ fn native_backend_contract_with_helper() {
     let compiled = backend.compile(block).expect("helper IR block compiles");
     let mut state = [INPUT, 0u64];
     let mut context = 0u8;
+    // SAFETY: `state`/`context` are the test's ABI buffers and `compiled` was
+    // produced by the matching backend for this architecture.
     unsafe { execute(state.as_mut_ptr(), &mut context, &compiled) };
     assert_eq!(state[1], INPUT * 2);
 }

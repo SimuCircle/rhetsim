@@ -371,23 +371,23 @@ impl Npu {
             return;
         }
         if pending == 0 {
-            let raise = {
+            let asserted = {
                 let mut state = self.state.write_or_recover();
                 state.irq_status |= IRQ_QUEUE_EMPTY;
                 state.irq_status & state.irq_enable != 0
             };
-            if raise {
-                let _ = self.irq.raise();
-            }
+            let _ = self.irq.set(asserted);
             return;
         }
 
-        {
+        let asserted = {
             let mut state = self.state.write_or_recover();
             state.status = STATUS_BUSY;
             state.error = 0;
             state.irq_status = 0;
-        }
+            state.irq_status & state.irq_enable != 0
+        };
+        let _ = self.irq.set(asserted);
 
         let mut error = None;
         for queued in 0..pending {
@@ -421,7 +421,7 @@ impl Npu {
             head = head.wrapping_add(1);
         }
 
-        let raise = {
+        let asserted = {
             let mut state = self.state.write_or_recover();
             state.queue_head = head;
             if let Some(code) = error {
@@ -434,22 +434,18 @@ impl Npu {
             state.irq_status |= IRQ_DONE;
             state.irq_status & state.irq_enable != 0
         };
-        if raise {
-            let _ = self.irq.raise();
-        }
+        let _ = self.irq.set(asserted);
     }
 
     fn finish_with_error(&self, code: u32) {
-        let raise = {
+        let asserted = {
             let mut state = self.state.write_or_recover();
             state.error = code;
             state.status = STATUS_ERROR;
             state.irq_status |= IRQ_ERROR;
             state.irq_status & state.irq_enable != 0
         };
-        if raise {
-            let _ = self.irq.raise();
-        }
+        let _ = self.irq.set(asserted);
     }
 
     fn execute(&self, descriptor: &Descriptor) -> u32 {
@@ -805,9 +801,8 @@ impl MemTarget for Npu {
 
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
         let mut trigger = false;
-        let mut irq_action = 0i8;
         let mut reset = false;
-        {
+        let asserted = {
             let mut state = self.state.write_or_recover();
             let value = val as u32;
             match offset {
@@ -841,7 +836,6 @@ impl MemTarget for Npu {
                 }
                 REG_IRQ_STATUS => {
                     state.irq_status &= !value;
-                    irq_action = if state.irq_status == 0 { -1 } else { 1 };
                 }
                 REG_IRQ_ENABLE => {
                     state.irq_enable = value;
@@ -851,18 +845,16 @@ impl MemTarget for Npu {
                 }
                 _ => {}
             }
-        }
+            state.irq_status & state.irq_enable != 0
+        };
 
         if reset {
-            let _ = self.irq.lower();
-        }
-        if trigger {
+            let _ = self.irq.set(false);
+        } else if trigger {
             self.trace_event("mmio", "doorbell");
             self.process_queue();
-        } else if irq_action > 0 {
-            let _ = self.irq.raise();
-        } else if irq_action < 0 {
-            let _ = self.irq.lower();
+        } else {
+            let _ = self.irq.set(asserted);
         }
         Ok(())
     }

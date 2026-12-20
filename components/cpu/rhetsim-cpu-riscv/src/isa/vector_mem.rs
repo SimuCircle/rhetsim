@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Decoded vector load/store encoding fields checked before execution.
+#[derive(Clone, Copy)]
+pub(crate) struct VectorLsEncoding {
+    pub(crate) funct3: u8,
+    pub(crate) mop: u32,
+    pub(crate) sumop: u32,
+    pub(crate) vm: u32,
+    pub(crate) nf: u32,
+    pub(crate) mew: u32,
+    pub(crate) store: bool,
+    pub(crate) vd: u8,
+}
+
 impl ArchState {
     /// Vector memory access: load into or store from element `idx` of the
     /// register group based at `vreg`, using `width` bytes.
@@ -30,17 +43,17 @@ impl ArchState {
     /// unknown unit-stride `sumop` values are rejected here and must trap.
     /// Indexed forms (mop 1/3) now include segments; their encoded width is
     /// the index EEW, not the data width (see `vector_load_store`).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn ls_encoding_supported(
-        funct3: u8,
-        mop: u32,
-        sumop: u32,
-        vm: u32,
-        nf: u32,
-        mew: u32,
-        store: bool,
-        vd: u8,
-    ) -> bool {
+    pub(crate) fn ls_encoding_supported(enc: VectorLsEncoding) -> bool {
+        let VectorLsEncoding {
+            funct3,
+            mop,
+            sumop,
+            vm,
+            nf,
+            mew,
+            store,
+            vd,
+        } = enc;
         if mew != 0 || !matches!(funct3, 0 | 5 | 6 | 7) {
             return false;
         }
@@ -93,7 +106,16 @@ impl ArchState {
         let vm = (raw >> 25) & 1;
         let sumop = (raw >> 20) & 0x1F;
         let nf = (raw >> 29) & 7;
-        if !Self::ls_encoding_supported(funct3, mop, sumop, vm, nf, mew, store, vd) {
+        if !Self::ls_encoding_supported(VectorLsEncoding {
+            funct3,
+            mop,
+            sumop,
+            vm,
+            nf,
+            mew,
+            store,
+            vd,
+        }) {
             self.illegal_insn();
             return false;
         }

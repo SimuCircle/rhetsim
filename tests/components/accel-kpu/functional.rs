@@ -2,14 +2,16 @@
 
 use rhetsim_accel_kpu::isa;
 use rhetsim_accel_kpu::{
-    Kpu, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_INTR, STATUS_WORK_SHIFT,
-    WORK_ERROR, WORK_IDLE,
+    Kpu, KPU_METRICS, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_INTR,
+    STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE,
 };
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
+use rhetsim_kit::metrics::sample as sample_metric;
+use rhetsim_kit::unit::Unit;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -215,4 +217,46 @@ fn l2_window_feeds_the_tensor_address_table() {
     let status = status(&kpu);
     assert_eq!((status >> STATUS_WORK_SHIFT) & 3, WORK_IDLE);
     assert_ne!(status & STATUS_INTR, 0);
+}
+
+#[test]
+fn functional_metrics_match_the_contract_and_track_failures() {
+    let mut program = isa::encode("ADDI", &[("rd", 1), ("rs", 0), ("imm", 42)]).unwrap();
+    program.extend(isa::encode("END", &[("rs", 0)]).unwrap());
+    let (kpu, _sink, _bus) = kpu_bus(&program, None);
+    let source = Unit::metrics_source(&kpu).expect("metrics source");
+    let descs = source.metric_descs();
+    assert_eq!(descs.len(), KPU_METRICS.len());
+    for (desc, expected) in descs.iter().zip(KPU_METRICS) {
+        assert_eq!(desc.name, expected.name);
+        assert_eq!(desc.unit, expected.unit);
+        assert_eq!(desc.kind, expected.kind);
+        assert_eq!(desc.invariant, expected.invariant);
+    }
+
+    enable(&kpu);
+    let samples = source.sample_metrics();
+    assert_eq!(samples.len(), KPU_METRICS.len());
+    assert_eq!(sample_metric(&samples, "jobs"), Some(1));
+    assert_eq!(sample_metric(&samples, "failed_jobs"), Some(0));
+    assert_eq!(sample_metric(&samples, "kpu_steps"), Some(2));
+    assert_eq!(sample_metric(&samples, "instructions"), Some(2));
+    assert_eq!(sample_metric(&samples, "last_duration_ns"), Some(0));
+
+    let faulted = [0x7f, 0x00, 0x00, 0x00];
+    let (kpu, _sink, _bus) = kpu_bus(&faulted, None);
+    enable(&kpu);
+    assert_eq!(kpu.jobs(), 0);
+    assert_eq!(kpu.failed_jobs(), 1);
+    assert_eq!(kpu.kpu_steps(), 0);
+    let profile = Unit::profile_hook(&kpu).expect("profile hook");
+    assert!(
+        profile.summary().contains("failed_jobs=1"),
+        "{}",
+        profile.summary()
+    );
+    let samples = Unit::metrics_source(&kpu)
+        .expect("metrics")
+        .sample_metrics();
+    assert_eq!(sample_metric(&samples, "failed_jobs"), Some(1));
 }

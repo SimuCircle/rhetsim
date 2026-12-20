@@ -193,6 +193,15 @@ impl DwI2c {
         }
     }
 
+    /// Whether a register read has side effects (RX pop or read-to-clear).
+    /// Write merging must use a non-destructive old value for these.
+    fn read_has_side_effects(offset: u64) -> bool {
+        matches!(
+            offset,
+            IC_DATA_CMD | IC_CLR_INTR | IC_CLR_TX_ABRT | IC_CLR_STOP_DET | IC_CLR_START_DET
+        )
+    }
+
     fn write_register(inner: &mut Inner, offset: u64, value: u32) {
         match offset {
             IC_ENABLE => {
@@ -364,8 +373,15 @@ impl MemTarget for DwI2c {
         } else {
             ((1u64 << width) - 1) as u32
         };
-        let old = Self::read_register(&mut inner, register);
-        let merged = (old & !(mask << shift)) | (((value as u32) & mask) << shift);
+        let write_mask = mask << shift;
+        // Full-word writes need no merge; side-effecting registers (notably
+        // IC_DATA_CMD popping the RX FIFO on read) must never be read here.
+        let old = if write_mask == u32::MAX || Self::read_has_side_effects(register) {
+            0
+        } else {
+            Self::read_register(&mut inner, register)
+        };
+        let merged = (old & !write_mask) | (((value as u32) & mask) << shift);
         tracing::trace!(target: trace::MMIO, unit = "i2c", offset, value = merged, "i2c write");
         Self::write_register(&mut inner, register, merged);
         Ok(())

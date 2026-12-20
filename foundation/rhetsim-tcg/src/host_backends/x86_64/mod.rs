@@ -45,5 +45,10 @@ impl TcgHostBackend for CraneliftJitBackend {
 
 // The JIT module is only used behind the CPU's single-threaded execution
 // pointer; the component marks the containing engine Send/Sync explicitly.
+// SAFETY: all mutable compilation state is accessed through the owning
+// engine under its synchronization; moving the handle between threads or
+// sharing it follows the engine's Send/Sync contract.
 unsafe impl Send for CraneliftJitBackend {}
+// SAFETY: see the Send impl above; compilation calls are serialized by the
+// owning engine.
 unsafe impl Sync for CraneliftJitBackend {}

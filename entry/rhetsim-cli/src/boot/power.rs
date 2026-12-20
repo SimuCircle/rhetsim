@@ -43,7 +43,6 @@ fn complete(built: &mut BuiltPlatform, boundary_id: &str, completion: BoundaryPo
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_request(
     request: BoundaryPowerRequest,
     built: &mut BuiltPlatform,

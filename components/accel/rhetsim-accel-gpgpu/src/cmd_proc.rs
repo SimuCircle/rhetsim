@@ -232,11 +232,13 @@ impl GpgpuCtrl {
                         return Err(error);
                     }
                 };
+                // Functional completions carry no modeled time: work_units
+                // carries the SIMT steps and modeled duration comes only from
+                // the analytical timing configuration.
                 let duration = self
                     .timing
                     .map(|timing| timing.model_ns(stats.steps, stats.bytes, 0))
-                    // L0 placeholder: one SIMT step costs one simulated ns.
-                    .unwrap_or(stats.steps);
+                    .unwrap_or(0);
                 self.kernels.fetch_add(1, Ordering::AcqRel);
                 self.steps.fetch_add(stats.steps, Ordering::AcqRel);
                 self.bytes.fetch_add(stats.bytes, Ordering::AcqRel);
@@ -249,7 +251,7 @@ impl GpgpuCtrl {
                 let duration = self
                     .timing
                     .map(|timing| timing.model_ns(len, bytes, 0))
-                    .unwrap_or(len);
+                    .unwrap_or(0);
                 self.steps.fetch_add(len, Ordering::AcqRel);
                 self.bytes.fetch_add(bytes, Ordering::AcqRel);
                 self.last_duration_ns.store(duration, Ordering::Release);

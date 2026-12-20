@@ -229,6 +229,17 @@ pub struct RiscvSocDevice {
     pub local_mtime: Arc<AtomicU64>,
 }
 
+struct BuildContext {
+    bdf: (u8, u8, u8),
+    msi: Arc<dyn MsiSender>,
+    options: RiscvSocOptions,
+    os_mode: bool,
+    inner_mem: Arc<DpuMemory>,
+    virtio_sram: Arc<DpuMemory>,
+    bridge: Option<Arc<DpuBridge>>,
+    timeline: Option<TimelineHandle>,
+}
+
 impl RiscvSocDevice {
     /// Create a standalone device for tests (no child-domain bridge).
     pub fn new(bdf: (u8, u8, u8), msi: Arc<dyn MsiSender>) -> rhetsim_kit::error::OmniResult<Self> {
@@ -269,19 +280,18 @@ impl RiscvSocDevice {
                 ),
             );
         }
-        Self::build(
+        Self::build(BuildContext {
             bdf,
             msi,
             options,
             os_mode,
             inner_mem,
             virtio_sram,
-            None,
-            None,
-        )
+            bridge: None,
+            timeline: None,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_platform(
         bdf: (u8, u8, u8),
         msi: Arc<dyn MsiSender>,
@@ -298,16 +308,16 @@ impl RiscvSocDevice {
         let os_mode = bridge.os_mode;
         let inner_mem = Arc::clone(&bridge.inner_mem);
         let virtio_sram = Arc::clone(&bridge.virtio_sram);
-        let mut device = Self::build(
+        let mut device = Self::build(BuildContext {
             bdf,
             msi,
             options,
             os_mode,
             inner_mem,
             virtio_sram,
-            Some(Arc::clone(&bridge)),
+            bridge: Some(Arc::clone(&bridge)),
             timeline,
-        )?;
+        })?;
         bridge.set_guest(guest_mem, context.guest_size);
         if let Some(timeline) = device.timeline.take() {
             device.timeline = Some(timeline);
@@ -315,17 +325,17 @@ impl RiscvSocDevice {
         Ok(device)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        bdf: (u8, u8, u8),
-        msi: Arc<dyn MsiSender>,
-        options: RiscvSocOptions,
-        os_mode: bool,
-        inner_mem: Arc<DpuMemory>,
-        virtio_sram: Arc<DpuMemory>,
-        bridge: Option<Arc<DpuBridge>>,
-        timeline: Option<TimelineHandle>,
-    ) -> rhetsim_kit::error::OmniResult<Self> {
+    fn build(args: BuildContext) -> rhetsim_kit::error::OmniResult<Self> {
+        let BuildContext {
+            bdf,
+            msi,
+            options,
+            os_mode,
+            inner_mem,
+            virtio_sram,
+            bridge,
+            timeline,
+        } = args;
         let mut config = PciConfig::new_64(VENDOR_ID, DEVICE_ID, 1, CLASS_CODE, BAR_SIZE);
         {
             let data = config.data_mut();

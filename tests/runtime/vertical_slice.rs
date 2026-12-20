@@ -74,6 +74,7 @@ fn gpgpu_functional_and_timed_models_agree_on_results() {
     assert_eq!(functional_sum, 28, "0+1+...+7");
     assert_eq!(functional_sum, timed_sum);
     assert_eq!(functional_sum, accurate_sum);
+    assert_eq!(functional_ns, 0, "functional model has no modeled latency");
     assert!(timed_ns >= timing.memory.latency_ns);
     assert!(accurate_ns > timed_ns);
     assert_ne!(functional_ns, timed_ns);

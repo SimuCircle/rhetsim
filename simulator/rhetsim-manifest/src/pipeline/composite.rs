@@ -189,12 +189,19 @@ fn port_boundary(
             }));
         }
     };
+    // Declarative channel ports have no side views or windows; concrete
+    // ports map the port's window into both domains.
+    let (window_base, window_size) = if port.declarative {
+        (0, 0)
+    } else {
+        (port.window_base, port.window_size)
+    };
     let side = |domain: &str, view: Option<String>| BoundarySideDesc {
         domain: domain.to_string(),
         view,
         bus: None,
-        window_base: 0,
-        window_size: 0,
+        window_base,
+        window_size,
         irq: None,
         irq_sink: None,
     };

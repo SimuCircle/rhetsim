@@ -19,7 +19,7 @@ fn movk(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xF280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
 }
 
-fn logical_reg(
+struct LogicalReg {
     sf: bool,
     opc: u32,
     shift: u32,
@@ -28,7 +28,19 @@ fn logical_reg(
     imm6: u32,
     rn: u32,
     rd: u32,
-) -> u32 {
+}
+
+fn logical_reg(op: LogicalReg) -> u32 {
+    let LogicalReg {
+        sf,
+        opc,
+        shift,
+        n,
+        rm,
+        imm6,
+        rn,
+        rd,
+    } = op;
     u32::from(sf) << 31
         | (opc & 3) << 29
         | 0b01010 << 24
@@ -223,12 +235,39 @@ fn w_shifts_mask_operands_and_sign_extend_asr() {
         movz(5, 0x8000, 16),
         movk(5, 1, 32), // X5 = 0x1_8000_0000 (W5 = 0x8000_0000)
         movz(6, 1, 0),
-        0x1AC6_24A7,                               // LSRV W7, W5, W6
-        0x1AC6_28A8,                               // ASRV W8, W5, W6
-        0x1AC6_20A9,                               // LSLV W9, W5, W6
-        logical_reg(false, 1, 1, 0, 5, 1, 31, 10), // ORR W10, WZR, W5, LSR #1
-        logical_reg(false, 1, 2, 0, 5, 1, 31, 11), // ORR W11, WZR, W5, ASR #1
-        logical_reg(false, 1, 0, 0, 5, 1, 31, 12), // ORR W12, WZR, W5, LSL #1
+        0x1AC6_24A7, // LSRV W7, W5, W6
+        0x1AC6_28A8, // ASRV W8, W5, W6
+        0x1AC6_20A9, // LSLV W9, W5, W6
+        logical_reg(LogicalReg {
+            sf: false,
+            opc: 1,
+            shift: 1,
+            n: 0,
+            rm: 5,
+            imm6: 1,
+            rn: 31,
+            rd: 10,
+        }), // ORR W10, WZR, W5, LSR #1
+        logical_reg(LogicalReg {
+            sf: false,
+            opc: 1,
+            shift: 2,
+            n: 0,
+            rm: 5,
+            imm6: 1,
+            rn: 31,
+            rd: 11,
+        }), // ORR W11, WZR, W5, ASR #1
+        logical_reg(LogicalReg {
+            sf: false,
+            opc: 1,
+            shift: 0,
+            n: 0,
+            rm: 5,
+            imm6: 1,
+            rn: 31,
+            rd: 12,
+        }), // ORR W12, WZR, W5, LSL #1
         svc(0),
     ];
     let (interp, jit) = run_pair(&insns);

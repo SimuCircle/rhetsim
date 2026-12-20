@@ -300,16 +300,7 @@ pub(crate) fn vec_movi(q: bool, imm8: u8, cmode: u8, op: bool) -> Option<(u128, 
     Some((result, false))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn vec_bin(
-    _f: &FpSimdState,
-    op: VecOp,
-    size: u8,
-    q: bool,
-    accum: u128,
-    a: u128,
-    b: u128,
-) -> u128 {
+pub(crate) fn vec_bin(op: VecOp, size: u8, q: bool, accum: u128, a: u128, b: u128) -> u128 {
     let width_bits: u32 = if q { 128 } else { 64 };
     let total_bits = width_bits;
     match op {

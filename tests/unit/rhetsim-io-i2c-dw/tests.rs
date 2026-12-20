@@ -81,3 +81,19 @@ fn plain_registers_read_back_last_write() {
     write(&i2c, 0x1C, 0x1234);
     assert_eq!(read(&i2c, 0x1C), 0x1234);
 }
+
+#[test]
+fn data_cmd_write_does_not_drain_the_rx_fifo() {
+    let i2c = controller(0x36);
+    write(&i2c, IC_ENABLE, 1);
+    write(&i2c, IC_TAR, 0x36);
+    write(&i2c, IC_DATA_CMD, 0x30);
+    write(&i2c, IC_DATA_CMD, 0x0A);
+    write(&i2c, IC_DATA_CMD, DATA_CMD_READ);
+    write(&i2c, IC_DATA_CMD, DATA_CMD_READ);
+    // Issuing a TX write while RX data is queued must not read-merge-write
+    // through read_register(IC_DATA_CMD), which pops the RX FIFO.
+    write(&i2c, IC_DATA_CMD, 0x00);
+    assert_eq!(read(&i2c, IC_DATA_CMD), 0x56);
+    assert_eq!(read(&i2c, IC_DATA_CMD), 0x47);
+}

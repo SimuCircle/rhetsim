@@ -459,7 +459,6 @@ fn notify_run_summary(summary: &RunSummary, runtime_error: Option<&str>) {
 }
 
 /// Run a document through the shared frontend.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_document(
     document: &ManifestDocument,
     manifest_dir: &Path,
@@ -951,6 +950,8 @@ fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) 
         error!(target: "console", "aux UART FIFO path contains a NUL byte");
         return;
     };
+    // SAFETY: `c_path` is a NUL-terminated C string that stays alive for the
+    // call; the flags follow the libc `open` contract.
     let fd = unsafe {
         libc::open(
             c_path.as_ptr(),
@@ -965,6 +966,8 @@ fn aux_uart_fifo_loop(path: &str, slot: Arc<Mutex<Option<Arc<dyn ConsoleIo>>>>) 
         );
         return;
     }
+    // SAFETY: `fd` is a fresh descriptor returned by `open` above; ownership
+    // transfers exclusively to `File`.
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let mut buf = [0u8; 256];
     loop {
@@ -1325,6 +1328,8 @@ struct RawTermGuard {
 
 impl RawTermGuard {
     fn enter() -> Self {
+        // SAFETY: `orig` is a writable termios buffer and stdin is a valid
+        // descriptor; tcgetattr/tcsetattr operate on the calling terminal.
         unsafe {
             let mut orig: libc::termios = std::mem::zeroed();
             libc::tcgetattr(libc::STDIN_FILENO, &mut orig);
@@ -1342,6 +1347,8 @@ impl RawTermGuard {
 
 impl Drop for RawTermGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.orig` was filled by `tcgetattr` and remains a valid
+        // termios record for stdin.
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
         }

@@ -37,7 +37,6 @@ pub(crate) struct ConsoleState {
     pub(crate) _aux_input_thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_console(
     parsed: &ParsedArgs,
     interactive_console: bool,

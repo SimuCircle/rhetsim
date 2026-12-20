@@ -325,7 +325,7 @@ extern "C" fn arm_helper_fp(ctx_ptr: u64, tag: u64, a: u64, b: u64, c: u64, d: u
             let accum = vec_bits(&cpu.arch.fp_simd, rd);
             let av = vec_bits(&cpu.arch.fp_simd, rn);
             let bv = vec_bits(&cpu.arch.fp_simd, rm);
-            let result = vec_bin(&cpu.arch.fp_simd, op, size, q, accum, av, bv);
+            let result = vec_bin(op, size, q, accum, av, bv);
             set_vec_bits(&mut cpu.arch.fp_simd, rd, result);
             0
         }
@@ -676,7 +676,6 @@ fn emit_exit_value(builder: &mut FunctionBuilder, ctx: &EmitCtx, exit_pc: Value,
     store_state(builder, ctx.state_ptr, STATE_EXIT_REASON, reason);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn call_fp_helper(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
@@ -1051,12 +1050,14 @@ fn emit_instruction(
             emit_load(
                 builder,
                 ctx,
-                rt,
-                rn,
-                offset,
-                wb,
-                if sf { 8 } else { 4 },
-                false,
+                LoadEmit {
+                    rt,
+                    rn,
+                    offset,
+                    wb,
+                    size: if sf { 8 } else { 4 },
+                    sign_extend: false,
+                },
             );
         }
         Instruction::StrImm {
@@ -1069,19 +1070,52 @@ fn emit_instruction(
             emit_store(builder, ctx, rt, rn, offset, wb, if sf { 8 } else { 4 });
         }
         Instruction::LdrbImm { rt, rn, offset, wb } => {
-            emit_load(builder, ctx, rt, rn, offset, wb, 1, false);
+            emit_load(
+                builder,
+                ctx,
+                LoadEmit {
+                    rt,
+                    rn,
+                    offset,
+                    wb,
+                    size: 1,
+                    sign_extend: false,
+                },
+            );
         }
         Instruction::StrbImm { rt, rn, offset, wb } => {
             emit_store(builder, ctx, rt, rn, offset, wb, 1);
         }
         Instruction::LdrhImm { rt, rn, offset, wb } => {
-            emit_load(builder, ctx, rt, rn, offset, wb, 2, false);
+            emit_load(
+                builder,
+                ctx,
+                LoadEmit {
+                    rt,
+                    rn,
+                    offset,
+                    wb,
+                    size: 2,
+                    sign_extend: false,
+                },
+            );
         }
         Instruction::StrhImm { rt, rn, offset, wb } => {
             emit_store(builder, ctx, rt, rn, offset, wb, 2);
         }
         Instruction::LdrswImm { rt, rn, offset, wb } => {
-            emit_load(builder, ctx, rt, rn, offset, wb, 4, true);
+            emit_load(
+                builder,
+                ctx,
+                LoadEmit {
+                    rt,
+                    rn,
+                    offset,
+                    wb,
+                    size: 4,
+                    sign_extend: true,
+                },
+            );
         }
         Instruction::LdrLit { sf, rt, offset } => {
             let addr = iconst(builder, insn_pc.wrapping_add(offset as u64));
@@ -1748,17 +1782,25 @@ fn address(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // codegen helper; grouping would obscure call sites
-fn emit_load(
-    builder: &mut FunctionBuilder,
-    ctx: &EmitCtx,
+#[derive(Clone, Copy)]
+struct LoadEmit {
     rt: u8,
     rn: u8,
     offset: i64,
     wb: WriteBack,
     size: u64,
     sign_extend: bool,
-) {
+}
+
+fn emit_load(builder: &mut FunctionBuilder, ctx: &EmitCtx, op: LoadEmit) {
+    let LoadEmit {
+        rt,
+        rn,
+        offset,
+        wb,
+        size,
+        sign_extend,
+    } = op;
     let (addr, writeback) = address(builder, ctx, rn, offset, wb);
     let mut value = call_load(builder, ctx, addr, size);
     if sign_extend {

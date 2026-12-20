@@ -87,7 +87,11 @@ pub struct PluginLibrary {
 // The plugin table/ops are immutable after load and host callbacks are
 // thread-safe (CK-TS1); the dlopen handle itself is only used for dlclose on
 // the last Arc drop.
+// SAFETY: the library handle is immutable shared state and dlclose runs only
+// on the final Arc drop.
 unsafe impl Send for PluginLibrary {}
+// SAFETY: shared access only reads immutable metadata and calls thread-safe
+// plugin entry points.
 unsafe impl Sync for PluginLibrary {}
 
 impl PluginLibrary {
@@ -125,6 +129,8 @@ impl PluginLibrary {
     #[cfg(unix)]
     fn symbol(&self, name: &str) -> Option<*mut c_void> {
         let c_name = CString::new(name).ok()?;
+        // SAFETY: `self.handle` came from `dlopen` and is live while `self`
+        // exists; `c_name` is a NUL-terminated string valid for the call.
         unsafe {
             // Clear any stale loader error before dlsym.
             let _ = libc::dlerror();
@@ -164,6 +170,8 @@ unsafe fn dlerror_string() -> String {
 impl Drop for PluginLibrary {
     fn drop(&mut self) {
         if !self.handle.is_null() {
+            // SAFETY: `handle` was returned by `dlopen` and this is the final
+            // owner; it is not used after `dlclose`.
             unsafe {
                 libc::dlclose(self.handle);
             }
@@ -329,6 +337,8 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     // smaller v1 descriptors (before the appended `profiles` field) remain
     // readable without touching memory past their declared struct_size.
     let classes_ptr = plugin.classes as *const u8;
+    // SAFETY: `plugin.classes` is non-null and points to plugin-owned readable
+    // memory; the first field is the descriptor structure size.
     let stride = unsafe { std::ptr::read_unaligned(plugin.classes as *const u32) } as usize;
     validate_headers(path, &display, stride, RH_CLASS_DESC_V1_BASE_SIZE)?;
     let mut classes = Vec::with_capacity(class_count);
@@ -340,6 +350,7 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
         // SAFETY: within the plugin-owned class table; `stride` was accepted
         // for the first entry and each entry is validated to match it.
         let entry_ptr = unsafe { classes_ptr.add(offset) };
+        // SAFETY: `entry_ptr` addresses the plugin-owned class descriptor.
         let desc_size = unsafe { std::ptr::read_unaligned(entry_ptr as *const u32) } as usize;
         if desc_size != stride {
             return Err(invalid(
@@ -920,12 +931,15 @@ unsafe fn env_from_raw<'a>(userdata: *mut c_void) -> Option<&'a HostEnv> {
     if userdata.is_null() {
         None
     } else {
+        // SAFETY: the caller guarantees `userdata` is the live host-owned
+        // `HostEnv` pointer passed to the plugin.
         Some(unsafe { &*(userdata as *const HostEnv) })
     }
 }
 
 fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
     if !error.is_null() {
+        // SAFETY: the host ABI passes a null or live host-owned error buffer.
         unsafe {
             (*error).set(code, message);
         }
@@ -934,16 +948,20 @@ fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
 }
 
 unsafe extern "C" fn host_now_ns(userdata: *mut c_void) -> u64 {
+    // SAFETY: `userdata` is the host environment pointer passed at create.
     unsafe { env_from_raw(userdata) }
         .map(|env| env.clock.now_ns())
         .unwrap_or(0)
 }
 
 unsafe extern "C" fn host_trace_emit(userdata: *mut c_void, category: RhStr, message: RhStr) {
+    // SAFETY: `userdata` is the host environment pointer passed at create.
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return;
     };
+    // SAFETY: the host provides valid `RhStr` views for this callback.
     let category = unsafe { category.to_string_lossy() };
+    // SAFETY: same valid host-provided string view as `category`.
     let message = unsafe { message.to_string_lossy() };
     if let Some(sink) = &env.trace_sink {
         sink.emit(rhetsim_kit::TraceEvent {
@@ -969,6 +987,7 @@ unsafe extern "C" fn host_dma_read(
     len: usize,
     error: *mut RhErrorV1,
 ) -> i32 {
+    // SAFETY: `userdata` is the host environment pointer passed at create.
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
@@ -985,6 +1004,8 @@ unsafe extern "C" fn host_dma_read(
     match bus.read_bytes(addr, len, 0, env.world) {
         Ok(bytes) => {
             if len > 0 {
+                // SAFETY: `buf` is non-null and writable for `len` bytes per
+                // the host callback contract; `bytes` owns its allocation.
                 unsafe {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, len);
                 }
@@ -1002,6 +1023,7 @@ unsafe extern "C" fn host_dma_write(
     len: usize,
     error: *mut RhErrorV1,
 ) -> i32 {
+    // SAFETY: `userdata` is the host environment pointer passed at create.
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
@@ -1018,6 +1040,8 @@ unsafe extern "C" fn host_dma_write(
     let bytes = if len == 0 {
         &[][..]
     } else {
+        // SAFETY: `data` is non-null and readable for `len` bytes per the
+        // host callback contract.
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     match bus.write_bytes(addr, bytes, 0, env.world) {
@@ -1032,6 +1056,7 @@ unsafe extern "C" fn host_irq_set(
     level: u32,
     error: *mut RhErrorV1,
 ) -> i32 {
+    // SAFETY: `userdata` is the host environment pointer passed at create.
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
@@ -1076,12 +1101,17 @@ struct PluginUnit {
 
 // The ABI requires plugins to declare THREAD_SAFE or HOST_LOCKED; the host
 // serializes MMIO through the Unit mutex and host callbacks are synchronized.
+// SAFETY: plugin handles are created and used under the Unit mutex; the
+// concurrency declaration guarantees plugin-side synchronization.
 unsafe impl Send for PluginUnit {}
+// SAFETY: see the Send impl above; host callbacks are synchronized.
 unsafe impl Sync for PluginUnit {}
 
 impl Drop for PluginUnit {
     fn drop(&mut self) {
         if !self.handle.is_null() {
+            // SAFETY: `handle` was returned by the plugin's `create` callback
+            // and is destroyed exactly once here.
             unsafe {
                 (self.ops.destroy)(self.handle);
             }
@@ -1117,6 +1147,8 @@ fn create_plugin_unit(
     let id_text = ctx.id.as_str().to_string();
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
+    // SAFETY: the ABI table and `env` stay alive for the call; `id_text` and
+    // `config_json` are valid for the duration and `error` is a local buffer.
     let handle = unsafe {
         (ops.create)(
             RhStr::from_str(&id_text),
@@ -1216,11 +1248,11 @@ impl Unit for PluginUnit {
         }
         if let Some(realize) = self.ops.realize {
             let handle = self.handle;
-            call_plugin_status(
-                &format!("unit '{}' realize", self.id),
-                None,
-                |error| unsafe { realize(handle, error) },
-            )?;
+            call_plugin_status(&format!("unit '{}' realize", self.id), None, |error| {
+                // SAFETY: `handle` is the live plugin unit handle and `error`
+                // is a local host error buffer.
+                unsafe { realize(handle, error) }
+            })?;
         }
         Ok(())
     }
@@ -1228,8 +1260,10 @@ impl Unit for PluginUnit {
     fn reset(&mut self) -> OmniResult<()> {
         if let Some(reset) = self.ops.reset {
             let handle = self.handle;
-            call_plugin_status(&format!("unit '{}' reset", self.id), None, |error| unsafe {
-                reset(handle, error)
+            call_plugin_status(&format!("unit '{}' reset", self.id), None, |error| {
+                // SAFETY: `handle` is the live plugin unit handle and `error`
+                // is a local host error buffer.
+                unsafe { reset(handle, error) }
             })?;
         }
         Ok(())
@@ -1257,6 +1291,7 @@ impl MemTarget for PluginUnit {
 
     fn size(&self) -> u64 {
         match self.ops.mmio_size {
+            // SAFETY: `self.handle` is the live plugin unit handle.
             Some(size) => unsafe { size(self.handle) },
             None => 0,
         }
@@ -1272,7 +1307,11 @@ impl MemTarget for PluginUnit {
         call_plugin_status(
             &format!("unit '{}' MMIO read 0x{offset:x}", self.id),
             Some(offset),
-            |error| unsafe { read(handle, offset, width, &mut value, error) },
+            |error| {
+                // SAFETY: `handle` is live and `value`/`error` are local
+                // writable buffers.
+                unsafe { read(handle, offset, width, &mut value, error) }
+            },
         )?;
         Ok(value)
     }
@@ -1286,7 +1325,11 @@ impl MemTarget for PluginUnit {
         call_plugin_status(
             &format!("unit '{}' MMIO write 0x{offset:x}", self.id),
             Some(offset),
-            |error| unsafe { write(handle, offset, width, value, error) },
+            |error| {
+                // SAFETY: `handle` is live and `error` is a local writable
+                // buffer.
+                unsafe { write(handle, offset, width, value, error) }
+            },
         )
     }
 }

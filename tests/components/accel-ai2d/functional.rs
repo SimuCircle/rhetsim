@@ -192,3 +192,23 @@ fn exception_trigger_counts_a_failed_job_not_a_success() {
         u64::from(INTR_EXCEPTION)
     );
 }
+
+#[test]
+fn masked_intermediate_tile_suppresses_the_completion_irq() {
+    let (ai2d, sink) = attach(Ai2d::with_bus("ai2d0", 0x8040_0C00, bus()));
+    let mut masked = valid_words();
+    masked[31] |= 1 << 30;
+    write_words(&ai2d, &masked);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 0);
+    assert_eq!(ai2d.jobs(), 1);
+    assert_eq!(ai2d.failed_jobs(), 0);
+    assert_eq!(
+        ai2d.read(REG_INTR_NUM, MemAccessSize::U16).expect("intr"),
+        u64::from(INTR_OK)
+    );
+
+    // The batch's last unmasked tile raises the completion interrupt.
+    write_words(&ai2d, &valid_words());
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    assert_eq!(ai2d.jobs(), 2);
+}

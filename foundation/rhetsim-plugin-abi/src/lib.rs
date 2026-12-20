@@ -183,9 +183,11 @@ pub struct RhStr {
     pub len: usize,
 }
 
-// String views in static plugin metadata are immutable for the plugin
-// lifetime; the host copies them during load/calls.
+// SAFETY: string views in static plugin metadata are immutable for the
+// plugin lifetime; the host copies them during load/calls.
 unsafe impl Send for RhStr {}
+// SAFETY: shared access only reads immutable bytes during the documented
+// borrow lifetime.
 unsafe impl Sync for RhStr {}
 
 impl RhStr {
@@ -225,6 +227,8 @@ impl RhStr {
         if self.len == 0 || self.data.is_null() {
             return Ok(String::new());
         }
+        // SAFETY: the caller guarantees `data` is valid for `len` readable
+        // bytes for the duration of this call.
         let bytes = std::slice::from_raw_parts(self.data as *const u8, self.len);
         std::str::from_utf8(bytes).map(str::to_owned)
     }
@@ -238,6 +242,8 @@ impl RhStr {
         if self.len == 0 || self.data.is_null() {
             return String::new();
         }
+        // SAFETY: the caller guarantees `data` is valid for `len` readable
+        // bytes for the duration of this call.
         let bytes = std::slice::from_raw_parts(self.data as *const u8, self.len);
         String::from_utf8_lossy(bytes).into_owned()
     }
@@ -297,6 +303,9 @@ impl RhErrorV1 {
         }
         let bytes = message.as_bytes();
         let copy = bytes.len().min(self.message_capacity);
+        // SAFETY: `message` is non-null and points to `message_capacity`
+        // writable bytes per the host buffer contract; `copy` is bounded by
+        // the capacity and the source is a valid Rust slice.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.message as *mut u8, copy);
         }
@@ -314,6 +323,8 @@ impl RhErrorV1 {
             return None;
         }
         let len = self.message_length.min(self.message_capacity);
+        // SAFETY: the caller guarantees `message` points to
+        // `message_capacity` readable bytes; `len` is clamped to it.
         let bytes = std::slice::from_raw_parts(self.message as *const u8, len);
         Some(String::from_utf8_lossy(bytes).into_owned())
     }
@@ -498,11 +509,17 @@ pub struct RhPluginV1 {
 // Operation/class/plugin tables are immutable static data exposed by the
 // plugin for the lifetime of the loaded library; function pointers are
 // thread-safe. Mark them Send/Sync so Rust plugins can store them in statics.
+// SAFETY: the tables are immutable for the loaded library's lifetime.
 unsafe impl Send for RhUnitOpsV1 {}
+// SAFETY: shared access only reads immutable function pointers.
 unsafe impl Sync for RhUnitOpsV1 {}
+// SAFETY: class descriptors are immutable static plugin metadata.
 unsafe impl Send for RhClassDescV1 {}
+// SAFETY: shared access only reads immutable descriptor fields.
 unsafe impl Sync for RhClassDescV1 {}
+// SAFETY: plugin metadata is immutable for the plugin's static lifetime.
 unsafe impl Send for RhPluginV1 {}
+// SAFETY: shared access only reads immutable plugin metadata.
 unsafe impl Sync for RhPluginV1 {}
 
 /// Dynamic plugin entry function exported as `rh_plugin_entry_v1`.

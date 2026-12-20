@@ -148,6 +148,62 @@ pub(crate) struct EmitCtx {
     pub(crate) fcvt_fmt_ref: FuncRef,
 }
 
+/// Translation-point coordinates carried by instruction emitters.
+#[derive(Clone, Copy)]
+pub(crate) struct EmitPoint {
+    pub(crate) insn_pc: u64,
+    pub(crate) count: usize,
+}
+
+impl EmitPoint {
+    pub(crate) fn new(insn_pc: u64, count: usize) -> Self {
+        Self { insn_pc, count }
+    }
+}
+
+/// Decoded FP ALU fields passed to [`emit_fp_op`].
+#[derive(Clone, Copy)]
+pub(crate) struct EmitFpOp {
+    pub(crate) funct7: u8,
+    pub(crate) funct3: u8,
+    pub(crate) rd: u8,
+    pub(crate) rs1: u8,
+    pub(crate) rs2: u8,
+}
+
+/// Decoded FP fused multiply-add fields passed to [`emit_fp_fma`].
+#[derive(Clone, Copy)]
+pub(crate) struct EmitFpFma {
+    pub(crate) opcode: u8,
+    pub(crate) funct7: u8,
+    pub(crate) rm: u8,
+    pub(crate) rd: u8,
+    pub(crate) rs1: u8,
+    pub(crate) rs2: u8,
+    pub(crate) rs3: u8,
+}
+
+/// Decoded register bitmanip fields passed to [`emit_bitmanip`].
+#[derive(Clone, Copy)]
+pub(crate) struct EmitBitmanip {
+    pub(crate) opcode: u8,
+    pub(crate) funct7: u8,
+    pub(crate) funct3: u8,
+    pub(crate) rd: u8,
+    pub(crate) rs1: u8,
+    pub(crate) rs2: u8,
+}
+
+/// Decoded immediate bitmanip fields passed to [`emit_bitmanip_imm`].
+#[derive(Clone, Copy)]
+pub(crate) struct EmitBitmanipImm {
+    pub(crate) opcode: u8,
+    pub(crate) funct3: u8,
+    pub(crate) rd: u8,
+    pub(crate) rs1: u8,
+    pub(crate) funct12: u16,
+}
+
 pub(crate) fn store_rd(builder: &mut FunctionBuilder, state_ptr: Value, rd: u8, val: Value) {
     if rd != 0 {
         builder
@@ -445,7 +501,6 @@ pub(crate) fn emit_guest_store(
     builder.seal_block(cont_block);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_fp_load(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
@@ -453,9 +508,9 @@ pub(crate) fn emit_fp_load(
     rd: u8,
     rs1: u8,
     offset: i64,
-    insn_pc: u64,
-    count: usize,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
     emit_fp_guard(builder, ctx, insn_pc, count);
     let base = load_reg(builder, ctx.state_ptr, rs1);
     let off = builder.ins().iconst(I64, offset);
@@ -470,7 +525,6 @@ pub(crate) fn emit_fp_load(
     mark_fp_dirty(builder, ctx);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_fp_store(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
@@ -478,9 +532,9 @@ pub(crate) fn emit_fp_store(
     rs1: u8,
     rs2: u8,
     offset: i64,
-    insn_pc: u64,
-    count: usize,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
     emit_fp_guard(builder, ctx, insn_pc, count);
     let base = load_reg(builder, ctx.state_ptr, rs1);
     let off = builder.ins().iconst(I64, offset);
@@ -683,18 +737,20 @@ pub(crate) fn emit_fcvt_fmt(
     builder.inst_results(call)[0]
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_fp_op(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
-    funct7: u8,
-    funct3: u8,
-    rd: u8,
-    rs1: u8,
-    rs2: u8,
-    insn_pc: u64,
-    count: usize,
+    op: EmitFpOp,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
+    let EmitFpOp {
+        funct7,
+        funct3,
+        rd,
+        rs1,
+        rs2,
+    } = op;
     emit_fp_guard(builder, ctx, insn_pc, count);
     let is_double = funct7 & 1 != 0;
     let a_bits = load_fp_bits(builder, ctx, rs1);
@@ -961,20 +1017,22 @@ pub(crate) fn emit_fp_op(
     mark_fp_dirty(builder, ctx);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_fp_fma(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
-    opcode: u8,
-    funct7: u8,
-    rm: u8,
-    rd: u8,
-    rs1: u8,
-    rs2: u8,
-    rs3: u8,
-    insn_pc: u64,
-    count: usize,
+    op: EmitFpFma,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
+    let EmitFpFma {
+        opcode,
+        funct7,
+        rm,
+        rd,
+        rs1,
+        rs2,
+        rs3,
+    } = op;
     emit_fp_guard(builder, ctx, insn_pc, count);
     let is_double = funct7 & 1 != 0;
     let a_bits = load_fp_bits(builder, ctx, rs1);
@@ -1062,19 +1120,21 @@ pub(crate) fn orc_b(builder: &mut FunctionBuilder, a: Value) -> Value {
     builder.ins().imul(ones, mult)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_bitmanip(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
-    opcode: u8,
-    funct7: u8,
-    funct3: u8,
-    rd: u8,
-    rs1: u8,
-    rs2: u8,
-    insn_pc: u64,
-    count: usize,
+    op: EmitBitmanip,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
+    let EmitBitmanip {
+        opcode,
+        funct7,
+        funct3,
+        rd,
+        rs1,
+        rs2,
+    } = op;
     let a = load_reg(builder, ctx.state_ptr, rs1);
     let b = load_reg(builder, ctx.state_ptr, rs2);
     let shift_mask = builder.ins().iconst(I64, 0x3F);
@@ -1183,18 +1243,20 @@ pub(crate) fn emit_bitmanip(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_bitmanip_imm(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
-    opcode: u8,
-    funct3: u8,
-    rd: u8,
-    rs1: u8,
-    funct12: u16,
-    insn_pc: u64,
-    count: usize,
+    op: EmitBitmanipImm,
+    site: EmitPoint,
 ) {
+    let EmitPoint { insn_pc, count } = site;
+    let EmitBitmanipImm {
+        opcode,
+        funct3,
+        rd,
+        rs1,
+        funct12,
+    } = op;
     let a = load_reg(builder, ctx.state_ptr, rs1);
     let f = funct12;
     let one = builder.ins().iconst(I64, 1);

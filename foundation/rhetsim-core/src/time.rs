@@ -250,6 +250,17 @@ pub struct Timeline {
     last_time_ns: u64,
 }
 
+struct EventFields<'a> {
+    time_ns: u64,
+    domain_time_ns: u64,
+    domain: ClockDomain,
+    kind: &'a str,
+    cause: Option<EventId>,
+    correlation_id: Option<String>,
+    detail: String,
+    observed: bool,
+}
+
 impl Default for Timeline {
     fn default() -> Self {
         Self::new(0)
@@ -317,16 +328,16 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> EventId {
-        self.push(
+        self.push(EventFields {
             time_ns,
-            time_ns,
+            domain_time_ns: time_ns,
             domain,
             kind,
-            None,
-            None,
-            detail.into(),
-            false,
-        )
+            cause: None,
+            correlation_id: None,
+            detail: detail.into(),
+            observed: false,
+        })
     }
 
     /// Record a canonical event carrying a correlation id.
@@ -338,16 +349,16 @@ impl Timeline {
         correlation_id: impl Into<String>,
         detail: impl Into<String>,
     ) -> EventId {
-        self.push(
+        self.push(EventFields {
             time_ns,
-            time_ns,
+            domain_time_ns: time_ns,
             domain,
             kind,
-            None,
-            Some(correlation_id.into()),
-            detail.into(),
-            false,
-        )
+            cause: None,
+            correlation_id: Some(correlation_id.into()),
+            detail: detail.into(),
+            observed: false,
+        })
     }
 
     /// Record a canonical event caused by `cause`.
@@ -363,13 +374,16 @@ impl Timeline {
     ) -> OmniResult<EventId> {
         self.push_caused(
             cause,
-            time_ns,
-            time_ns,
-            domain,
-            kind,
-            None,
-            detail.into(),
-            false,
+            EventFields {
+                time_ns,
+                domain_time_ns: time_ns,
+                domain,
+                kind,
+                cause: None,
+                correlation_id: None,
+                detail: detail.into(),
+                observed: false,
+            },
         )
     }
 
@@ -385,13 +399,16 @@ impl Timeline {
     ) -> OmniResult<EventId> {
         self.push_caused(
             cause,
-            time_ns,
-            time_ns,
-            domain,
-            kind,
-            Some(correlation_id.into()),
-            detail.into(),
-            false,
+            EventFields {
+                time_ns,
+                domain_time_ns: time_ns,
+                domain,
+                kind,
+                cause: None,
+                correlation_id: Some(correlation_id.into()),
+                detail: detail.into(),
+                observed: false,
+            },
         )
     }
 
@@ -403,16 +420,16 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> EventId {
-        self.push(
+        self.push(EventFields {
             time_ns,
-            time_ns,
+            domain_time_ns: time_ns,
             domain,
             kind,
-            None,
-            None,
-            detail.into(),
-            true,
-        )
+            cause: None,
+            correlation_id: None,
+            detail: detail.into(),
+            observed: true,
+        })
     }
 
     /// Record a canonical cross-domain sample at `domain_time_ns`.
@@ -426,7 +443,16 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> OmniResult<EventId> {
-        self.push_sample(time_ns, domain, domain_time_ns, kind, detail.into(), false)
+        self.push_sample(EventFields {
+            time_ns,
+            domain_time_ns,
+            domain,
+            kind,
+            cause: None,
+            correlation_id: None,
+            detail: detail.into(),
+            observed: false,
+        })
     }
 
     /// Record an observed cross-domain sample (excluded from the digest).
@@ -438,7 +464,16 @@ impl Timeline {
         kind: &str,
         detail: impl Into<String>,
     ) -> OmniResult<EventId> {
-        self.push_sample(time_ns, domain, domain_time_ns, kind, detail.into(), true)
+        self.push_sample(EventFields {
+            time_ns,
+            domain_time_ns,
+            domain,
+            kind,
+            cause: None,
+            correlation_id: None,
+            detail: detail.into(),
+            observed: true,
+        })
     }
 
     /// Worst-case (true) if the recorded global times never move backwards.
@@ -559,18 +594,17 @@ impl Timeline {
         Arc::new(Mutex::new(Self::new(seed)))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push(
-        &mut self,
-        time_ns: u64,
-        domain_time_ns: u64,
-        domain: ClockDomain,
-        kind: &str,
-        cause: Option<EventId>,
-        correlation_id: Option<String>,
-        detail: String,
-        observed: bool,
-    ) -> EventId {
+    fn push(&mut self, fields: EventFields<'_>) -> EventId {
+        let EventFields {
+            time_ns,
+            domain_time_ns,
+            domain,
+            kind,
+            cause,
+            correlation_id,
+            detail,
+            observed,
+        } = fields;
         let id = self.next_id;
         self.next_id += 1;
         let step = self.step;
@@ -594,18 +628,8 @@ impl Timeline {
         id
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_caused(
-        &mut self,
-        cause: EventId,
-        time_ns: u64,
-        domain_time_ns: u64,
-        domain: ClockDomain,
-        kind: &str,
-        correlation_id: Option<String>,
-        detail: String,
-        observed: bool,
-    ) -> OmniResult<EventId> {
+    fn push_caused(&mut self, cause: EventId, fields: EventFields<'_>) -> OmniResult<EventId> {
+        let time_ns = fields.time_ns;
         let Some(cause_event) = self.events.get(cause.saturating_sub(1) as usize) else {
             return Err(OmniError::Internal(format!(
                 "timeline cause {cause} does not exist"
@@ -623,28 +647,15 @@ impl Timeline {
                 cause_event.time_ns
             )));
         }
-        Ok(self.push(
-            time_ns,
-            domain_time_ns,
-            domain,
-            kind,
-            Some(cause),
-            correlation_id,
-            detail,
-            observed,
-        ))
+        Ok(self.push(EventFields {
+            cause: Some(cause),
+            ..fields
+        }))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn push_sample(
-        &mut self,
-        time_ns: u64,
-        domain: ClockDomain,
-        domain_time_ns: u64,
-        kind: &str,
-        detail: String,
-        observed: bool,
-    ) -> OmniResult<EventId> {
+    fn push_sample(&mut self, fields: EventFields<'_>) -> OmniResult<EventId> {
+        let domain = fields.domain;
+        let domain_time_ns = fields.domain_time_ns;
         if let Some(last) = self.last_domain_time.get(domain.name()) {
             if domain_time_ns < *last {
                 return Err(OmniError::Internal(format!(
@@ -655,16 +666,7 @@ impl Timeline {
                 )));
             }
         }
-        Ok(self.push(
-            time_ns,
-            domain_time_ns,
-            domain,
-            kind,
-            None,
-            None,
-            detail,
-            observed,
-        ))
+        Ok(self.push(fields))
     }
 }
 

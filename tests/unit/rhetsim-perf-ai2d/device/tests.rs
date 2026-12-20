@@ -257,6 +257,36 @@ fn exception_trigger_raises_an_irq_and_counts_a_failed_job() {
 }
 
 #[test]
+fn rejected_trigger_preserves_in_flight_and_queued_tiles() {
+    let (perf, sink, _clock) = build(None);
+    write_words(&perf, &valid_words());
+    let first_deadline = perf.next_event_tick().expect("first deadline");
+    write_words(&perf, &valid_words());
+    assert_eq!(perf.next_event_tick(), Some(first_deadline));
+
+    // Corrupt the channel count so the next trigger is rejected while one
+    // tile is active and a second is queued.
+    perf.write(18 * 4, MemAccessSize::U32, 0)
+        .expect("corrupt channel");
+    trigger_empty(&perf);
+    assert_eq!(perf.jobs(), 0);
+    assert_eq!(perf.failed_jobs(), 1);
+    assert_eq!(intr_num(&perf), INTR_EXCEPTION);
+    assert_eq!(perf.next_event_tick(), Some(first_deadline));
+
+    assert!(perf.poll(first_deadline));
+    assert_eq!(perf.jobs(), 1);
+    assert_eq!(perf.work().output_pixels, 8);
+    let second_deadline = perf.next_event_tick().expect("second deadline");
+    assert!(second_deadline > first_deadline);
+    assert!(perf.poll(second_deadline));
+    assert_eq!(perf.jobs(), 2);
+    assert_eq!(perf.failed_jobs(), 1);
+    assert_eq!(perf.work().output_pixels, 16);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 3);
+}
+
+#[test]
 fn cmd_id_suppresses_the_completion_irq() {
     let (perf, sink, _clock) = build(None);
     let mut words = valid_words();

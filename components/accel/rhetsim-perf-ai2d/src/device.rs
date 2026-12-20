@@ -415,9 +415,9 @@ impl Ai2dPerf {
         state.intr_num = INTR_EXCEPTION;
         state.irq_raised = true;
         state.failed_jobs = state.failed_jobs.saturating_add(1);
-        state.active = None;
-        state.pending.clear();
-        state.deadline_tick = None;
+        // A rejected trigger is a failed job of its own: leave already queued
+        // valid tiles in flight, matching the functional model's synchronous
+        // completion of earlier triggers.
         state.refresh_intr();
         warn!(target: "ai2d.perf", reason, "ai2d perf: job rejected");
     }

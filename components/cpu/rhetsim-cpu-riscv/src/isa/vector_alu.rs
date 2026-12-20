@@ -88,7 +88,16 @@ impl ArchState {
         let vm = (raw >> 25) & 1;
         // OPFVV/OPFVF have their own decoder, encoding gate and SEW rules.
         if matches!(funct3, 1 | 5) {
-            return self.vector_fp(raw, funct3, vd, vs2, rs1, sew, lmul_num, lmul_den);
+            return self.vector_fp(super::vector_fp::VectorFpOp {
+                raw,
+                funct3,
+                vd,
+                vs2,
+                rs1,
+                sew,
+                lmul_num,
+                lmul_den,
+            });
         }
         if !Self::alu_encoding_supported(funct3, funct6, vm, rs1) {
             self.illegal_insn();

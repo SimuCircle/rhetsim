@@ -187,7 +187,7 @@ fn cpu_offloads_vector_add_to_gpgpu() {
     let mut scheduler = Scheduler::new(100);
     scheduler.add_unit_in_scope(0, gpu_arc.clone());
     let stats = scheduler.run(100, 100).expect("scheduler run");
-    assert_eq!(stats.total_ns_elapsed, 4); // 4 elements processed
+    assert_eq!(stats.total_ns_elapsed, 0); // functional GPGPU models no latency
 
     // 5. Verify result vector in VRAM: [1+10, 2+20, 3+30, 4+40] = [11, 22, 33, 44]
     let result_base = GPU_VRAM_BASE + 0x2000;
@@ -272,8 +272,8 @@ fn cpu_and_gpgpu_on_same_scheduler() {
     // Run enough quanta for both CPU and GPGPU to complete
     let stats = scheduler.run(500, 100).expect("scheduler run");
 
-    // CPU halts at 36 instructions, GPGPU processes 4 elements
-    assert_eq!(stats.total_ns_elapsed, 36 + 4);
+    // CPU halts at 36 instructions; the functional GPGPU adds no modeled time.
+    assert_eq!(stats.total_ns_elapsed, 36);
 
     // Verify result via bus
     let expected: [u32; 4] = [11, 22, 33, 44];

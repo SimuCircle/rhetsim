@@ -1949,7 +1949,7 @@ impl ArchState {
                 let accum = vec_bits(&self.fp_simd, rd);
                 let a = vec_bits(&self.fp_simd, rn);
                 let b = vec_bits(&self.fp_simd, rm);
-                let result = vec_bin(&self.fp_simd, op, size, q, accum, a, b);
+                let result = vec_bin(op, size, q, accum, a, b);
                 set_vec_bits(&mut self.fp_simd, rd, result);
                 self.pc += 4;
             }

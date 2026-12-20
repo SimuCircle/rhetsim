@@ -242,7 +242,6 @@ fn view_unit_config(view: &DomainView<'_>, id: &UnitId) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hart_irq_providers(domain: &rhetsim_realizer::DomainRuntime) -> Vec<Arc<dyn IrqProvider>> {
     domain
         .units

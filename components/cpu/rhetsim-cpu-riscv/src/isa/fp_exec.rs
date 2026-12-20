@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// Decoded fused multiply-add operands for [`ArchState::execute_fp_fma`].
+#[derive(Clone, Copy)]
+pub(crate) struct FpFmaOp {
+    pub(crate) opcode: u8,
+    pub(crate) funct7: u8,
+    pub(crate) rm: u8,
+    pub(crate) rd: u8,
+    pub(crate) rs1: u8,
+    pub(crate) rs2: u8,
+    pub(crate) rs3: u8,
+}
+
 impl ArchState {
     /// FP instructions and the fflags/frm/fcsr CSRs are illegal while
     /// `mstatus.FS` is Off.
@@ -354,17 +366,16 @@ impl ArchState {
         self.mark_fp_dirty();
         self.pc += self.insn_size;
     }
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn execute_fp_fma(
-        &mut self,
-        opcode: u8,
-        funct7: u8,
-        rm: u8,
-        rd: u8,
-        rs1: u8,
-        rs2: u8,
-        rs3: u8,
-    ) {
+    pub(crate) fn execute_fp_fma(&mut self, op: FpFmaOp) {
+        let FpFmaOp {
+            opcode,
+            funct7,
+            rm,
+            rd,
+            rs1,
+            rs2,
+            rs3,
+        } = op;
         let is_double = funct7 & 1 != 0;
         let frm = self.frm();
         fp::begin(rm, frm);

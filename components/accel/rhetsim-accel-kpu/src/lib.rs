@@ -35,7 +35,7 @@ use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::security::SecurityWorld;
@@ -63,6 +63,8 @@ struct KpuState {
     intr_status: bool,
     intr_num: u32,
     jobs: u64,
+    /// Enable attempts rejected by a fault, bad PC range or step limit.
+    failed_jobs: u64,
     /// Sum of the executed instruction counts of successfully completed jobs
     /// (the functional oracle for cross-model step checks).
     steps: u64,
@@ -85,6 +87,7 @@ impl Default for KpuState {
             intr_status: false,
             intr_num: 0,
             jobs: 0,
+            failed_jobs: 0,
             steps: 0,
             last_start_pc: 0,
             last_end_pc: 0,
@@ -214,6 +217,11 @@ impl Kpu {
         self.state.read_or_recover().jobs
     }
 
+    /// Enable attempts rejected by a fault, bad PC range or step limit.
+    pub fn failed_jobs(&self) -> u64 {
+        self.state.read_or_recover().failed_jobs
+    }
+
     /// Sum of the executed instruction counts of successfully completed jobs.
     pub fn kpu_steps(&self) -> u64 {
         self.state.read_or_recover().steps
@@ -298,6 +306,7 @@ impl Kpu {
         state.exception = 1;
         state.intr_status = true;
         state.intr_num = 0;
+        state.failed_jobs = state.failed_jobs.saturating_add(1);
         state.refresh_status();
         tracing::warn!(target: trace::MMIO, unit = "kpu", reason, "kpu: error");
     }
@@ -430,8 +439,9 @@ impl ProfileHook for Kpu {
 
     fn summary(&self) -> String {
         format!(
-            "model=functional jobs={} failed_jobs=0 kpu_steps={} last_duration_ns=0",
+            "model=functional jobs={} failed_jobs={} kpu_steps={} last_duration_ns=0",
             Kpu::jobs(self),
+            self.failed_jobs(),
             self.kpu_steps()
         )
     }
@@ -449,59 +459,97 @@ impl ProfileHook for Kpu {
     }
 }
 
-/// Metrics exposed by the functional KPU model.
-pub const FUNCTIONAL_KPU_METRICS: &[MetricDesc] = &[
-    MetricDesc {
-        name: "jobs",
-        unit: MetricUnit::Count,
-        kind: MetricKind::Counter,
-        invariant: true,
-        description: "completed jobs",
-    },
-    MetricDesc {
-        name: "failed_jobs",
-        unit: MetricUnit::Count,
-        kind: MetricKind::Counter,
-        invariant: true,
-        description: "rejected jobs",
-    },
-    MetricDesc {
-        name: "kpu_steps",
-        unit: MetricUnit::Count,
-        kind: MetricKind::Counter,
-        invariant: true,
-        description: "executed instructions",
-    },
-    MetricDesc {
-        name: "last_duration_ns",
-        unit: MetricUnit::Nanoseconds,
-        kind: MetricKind::Gauge,
-        invariant: false,
-        description: "no modeled duration in the functional model",
-    },
-];
-
 impl MetricsSource for Kpu {
     fn metric_descs(&self) -> &[MetricDesc] {
-        FUNCTIONAL_KPU_METRICS
+        KPU_METRICS
     }
 
     fn sample_metrics(&self) -> Vec<MetricSample> {
+        let state = self.state.read_or_recover();
+        // The functional interpreter executes instructions but does not derive
+        // the replay work breakdown; expose the full shared metric contract with
+        // the executed step count for `instructions` and zero for unmodeled
+        // work-class counters.
+        let steps = state.steps;
         vec![
             MetricSample {
                 name: "jobs",
-                value: self.jobs(),
+                value: state.jobs,
             },
             MetricSample {
                 name: "failed_jobs",
-                value: 0,
+                value: state.failed_jobs,
             },
             MetricSample {
                 name: "kpu_steps",
-                value: self.kpu_steps(),
+                value: steps,
             },
             MetricSample {
                 name: "last_duration_ns",
+                value: 0,
+            },
+            MetricSample {
+                name: "instructions",
+                value: steps,
+            },
+            MetricSample {
+                name: "scalar_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "control_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "l2_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "conv_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "mfu_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "pdp_steps",
+                value: 0,
+            },
+            MetricSample {
+                name: "macs",
+                value: 0,
+            },
+            MetricSample {
+                name: "mfu_elements",
+                value: 0,
+            },
+            MetricSample {
+                name: "pdp_elements",
+                value: 0,
+            },
+            MetricSample {
+                name: "act0_elements",
+                value: 0,
+            },
+            MetricSample {
+                name: "l2_read_bytes",
+                value: 0,
+            },
+            MetricSample {
+                name: "l2_write_bytes",
+                value: 0,
+            },
+            MetricSample {
+                name: "ddr_read_bytes",
+                value: 0,
+            },
+            MetricSample {
+                name: "ddr_write_bytes",
+                value: 0,
+            },
+            MetricSample {
+                name: "fetch_bytes",
                 value: 0,
             },
         ]
