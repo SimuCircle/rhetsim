@@ -52,12 +52,11 @@ reference/
 │   └── chiplet-d2d/           # chiplet d2d reference manifest + README
 │       ├── manifest.toml
 │       └── README.md
-└── hetero/                    # heterogeneous class
-    └── arm-riscv-gpgpu/       # layered machine
-        ├── machine.toml
-        ├── board.toml
-        └── soc/
-            └── arm-riscv-gpgpu.toml
+└── hetero/                    # heterogeneous class (arm-riscv-gpgpu machine dir)
+    ├── machine.toml
+    ├── board.toml
+    └── soc/
+        └── arm-riscv-gpgpu.toml
 ```
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
@@ -70,6 +69,9 @@ directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
   address windows. It names the SoC it contains with `soc = "soc/<profile>.toml"`.
 - `soc/<profile>.toml` is the chip: CPUs, interrupt controllers and the chip
   address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
+
+Unlike the `embedded/` and `server/` class directories, `hetero/` is itself the
+`arm-riscv-gpgpu` machine directory.
 
 Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced`, `arm-riscv-gpgpu` and `x86-kvm`; SoC names include `riscv-virt`,

@@ -220,7 +220,8 @@ dtb = "soc/riscv-virt.dtb"
 `board.toml` 通过 `soc = "soc/riscv-virt.toml"` 指定它包含的 SoC；加载器把
 machine、board、SoC 三层合并成同一个扁平 manifest，并校验重复 ID、悬空总线
 引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。分层参考机器位于
-`platforms/reference/{embedded,server,hetero}/<machine>/`，每个分层机器有自己的
+`platforms/reference/{embedded,server}/<machine>/` 与
+`platforms/reference/hetero/`（即 `arm-riscv-gpgpu` 机器目录），每个分层机器有自己的
 board 和 `soc/` 目录。可用 `rhetsim <machine.toml> --flatten` 生成扁平
 manifest；schema v2 域参考 manifest 见
 [`platforms/README.md`](./platforms/README.md)。

@@ -232,8 +232,9 @@ dtb = "soc/riscv-virt.dtb"
 loader merges machine, board and SoC into the same flat manifest and validates
 duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
 profile and the DTB `riscv,isa` string. Layered reference machines live in
-`platforms/reference/{embedded,server,hetero}/<machine>/`; each has its own
-board and `soc/` directory. Generate a flat manifest from a machine with
+`platforms/reference/{embedded,server}/<machine>/` and
+`platforms/reference/hetero/` (the `arm-riscv-gpgpu` machine directory); each
+has its own board and `soc/` directory. Generate a flat manifest from a machine with
 `rhetsim <machine.toml> --flatten`. Schema-v2 domain reference manifests
 are listed in [`platforms/README.md`](./platforms/README.md).
 

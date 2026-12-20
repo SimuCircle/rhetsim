@@ -20,7 +20,7 @@ fn machine(name: &str) -> PathBuf {
         "c908-full" => "embedded/c908-full/machine.toml",
         "visionfive2" => "embedded/visionfive2/machine.toml",
         "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
-        "arm-riscv-gpgpu" => "hetero/arm-riscv-gpgpu/machine.toml",
+        "arm-riscv-gpgpu" => "hetero/machine.toml",
         "canmv-k230" => "embedded/canmv-k230/machine.toml",
         "x86-kvm" => "server/x86-kvm/machine.toml",
         other => panic!("unknown reference machine: {other}"),
@@ -120,7 +120,7 @@ fn name_dir(name: &str) -> &'static str {
         "canmv-k230" => "embedded/canmv-k230",
         "visionfive2" => "embedded/visionfive2",
         "riscv-virt-advanced" => "server/riscv-virt-advanced",
-        "arm-riscv-gpgpu" => "hetero/arm-riscv-gpgpu",
+        "arm-riscv-gpgpu" => "hetero",
         other => panic!("unknown reference machine: {other}"),
     }
 }
