@@ -241,10 +241,11 @@ fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<Sy
     view.units()
         .iter()
         .map(|unit| {
-            let roles = catalog
-                .get(&unit.kind)
-                .map(|class| class.roles.clone())
-                .unwrap_or_default();
+            let class = catalog.get(&unit.kind);
+            let roles = class.map(|class| class.roles.clone()).unwrap_or_default();
+            let interrupt_spec = class
+                .and_then(|class| class.behavior.system_description.as_ref())
+                .and_then(|description| description.interrupt_spec);
             let is_hart = roles.contains(&ComponentRole::Executable)
                 && roles.contains(&ComponentRole::BootProtocol);
             let hart = if is_hart {
@@ -293,6 +294,7 @@ fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<Sy
                 window: memory_window,
                 irq,
                 irq_parent,
+                interrupt_spec,
                 hart_index: hart,
             }
         })

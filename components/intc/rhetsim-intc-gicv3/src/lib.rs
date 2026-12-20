@@ -19,6 +19,7 @@ pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
         .behavior(
             ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
                 formats: system_desc::behavior_formats(),
+                interrupt_spec: Some(rhetsim_kit::system_desc::InterruptSpecEncoding::ArmGicV3),
             }),
         )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)

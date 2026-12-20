@@ -82,6 +82,31 @@ fn memory_layout_builds_rsdp_rsdt_xsdt_and_patches_fadt() {
     assert!(region(rsdt_addr).is_some());
 }
 
+fn loader_commands(loader: &[u8]) -> Vec<&[u8]> {
+    loader
+        .as_chunks::<LOADER_ENTRY_SIZE>()
+        .0
+        .iter()
+        .map(|chunk| chunk.as_slice())
+        .collect()
+}
+
+fn loader_command(entry: &[u8]) -> u32 {
+    u32::from_le_bytes(entry[0..4].try_into().unwrap())
+}
+
+fn loader_u32(entry: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(entry[offset..offset + 4].try_into().unwrap())
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn read_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
 #[test]
 fn firmware_layout_contains_xsdt_and_loader() {
     let mut set = AcpiTableSet::new();
@@ -92,16 +117,98 @@ fn firmware_layout_contains_xsdt_and_loader() {
         .expect("dsdt");
     let firmware = set.firmware_layout().expect("firmware");
     assert_eq!(&firmware.tables[0..4], b"XSDT");
-    let len = u32::from_le_bytes(firmware.tables[4..8].try_into().unwrap()) as usize;
+    let len = read_u32(&firmware.tables, 4) as usize;
     assert_eq!(len, 36 + 8 * 2);
-    // 1 allocate + 2 XSDT pointers + 1 X_DSDT pointer + 2 checksums.
-    assert_eq!(firmware.loader.len(), 6 * LOADER_ENTRY_SIZE);
-    let pointers = (0..6)
-        .filter(|index| {
-            let start = index * LOADER_ENTRY_SIZE;
-            u32::from_le_bytes(firmware.loader[start..start + 4].try_into().unwrap())
-                == LOADER_ADD_POINTER
-        })
-        .count();
-    assert_eq!(pointers, 3);
+
+    let commands = loader_commands(&firmware.loader);
+    // 1 allocate + 2 XSDT pointers + 1 X_DSDT pointer + 1 XSDT checksum +
+    // 2 table checksums.
+    assert_eq!(commands.len(), 7);
+    let pointers: Vec<_> = commands
+        .iter()
+        .filter(|entry| loader_command(entry) == LOADER_ADD_POINTER)
+        .collect();
+    assert_eq!(pointers.len(), 3);
+    assert!(pointers
+        .iter()
+        .any(|entry| { loader_u32(entry, 116) == 36 + 8 && entry[120] == 8 }));
+    let checksums: Vec<_> = commands
+        .iter()
+        .filter(|entry| loader_command(entry) == LOADER_ADD_CHECKSUM)
+        .collect();
+    assert_eq!(checksums.len(), 3);
+    assert!(checksums.iter().any(|entry| {
+        loader_u32(entry, 60) == 9
+            && loader_u32(entry, 64) == 0
+            && loader_u32(entry, 68) == len as u32
+    }));
+}
+
+#[test]
+fn firmware_layout_includes_facs_and_patches_fadt_pointers() {
+    let mut set = AcpiTableSet::new();
+    let mut fadt = table_header(&FADT_SIGNATURE, 5, 268);
+    finish_table(&mut fadt);
+    let dsdt = table(&DSDT_SIGNATURE, b"dsdt");
+    let mut facs = vec![0u8; 64];
+    facs[0..4].copy_from_slice(b"FACS");
+    facs[4..8].copy_from_slice(&64u32.to_le_bytes());
+    facs[9] = 0x5a; // hardware_signature byte, not a table checksum
+    facs[40] = 0xab;
+    set.add_acpi_table(*b"FACP", fadt).expect("fadt");
+    set.add_acpi_table(*b"DSDT", dsdt).expect("dsdt");
+    set.add_acpi_table(*b"FACS", facs).expect("facs");
+
+    let firmware = set.firmware_layout().expect("firmware");
+    let xsdt_len = read_u32(&firmware.tables, 4) as usize;
+    assert_eq!(xsdt_len, 36 + 8 * 2, "FACS is not an XSDT entry");
+    let fadt_offset = read_u64(&firmware.tables, 36) as usize;
+    let dsdt_offset = read_u64(&firmware.tables, 44) as usize;
+    assert_eq!(&firmware.tables[fadt_offset..fadt_offset + 4], b"FACP");
+    let facs_offset = firmware
+        .tables
+        .windows(4)
+        .position(|window| window == b"FACS")
+        .expect("FACS bytes in blob");
+    assert_eq!(firmware.tables[facs_offset + 9], 0x5a);
+    assert_eq!(firmware.tables[facs_offset + 40], 0xab);
+    assert_eq!(
+        read_u64(&firmware.tables, fadt_offset + 0x84) as usize,
+        facs_offset
+    );
+    assert_eq!(
+        read_u64(&firmware.tables, fadt_offset + 0x8c) as usize,
+        dsdt_offset
+    );
+    assert_eq!(read_u32(&firmware.tables, fadt_offset + 0x24), 0);
+    assert_eq!(read_u32(&firmware.tables, fadt_offset + 0x28), 0);
+
+    let commands = loader_commands(&firmware.loader);
+    // 1 allocate + 2 XSDT + FADT X_FIRMWARE_CTRL/X_DSDT + XSDT checksum +
+    // FADT/DSDT checksums.
+    assert_eq!(commands.len(), 8);
+    let pointers: Vec<_> = commands
+        .iter()
+        .filter(|entry| loader_command(entry) == LOADER_ADD_POINTER)
+        .collect();
+    assert_eq!(pointers.len(), 4);
+    assert!(pointers
+        .iter()
+        .any(|entry| loader_u32(entry, 116) as usize == fadt_offset + 0x84));
+    assert!(pointers
+        .iter()
+        .any(|entry| loader_u32(entry, 116) as usize == fadt_offset + 0x8c));
+    let checksums: Vec<_> = commands
+        .iter()
+        .filter(|entry| loader_command(entry) == LOADER_ADD_CHECKSUM)
+        .collect();
+    assert_eq!(checksums.len(), 3);
+    assert!(checksums.iter().any(|entry| {
+        loader_u32(entry, 60) == 9
+            && loader_u32(entry, 64) == 0
+            && loader_u32(entry, 68) == xsdt_len as u32
+    }));
+    assert!(!checksums
+        .iter()
+        .any(|entry| loader_u32(entry, 60) as usize == facs_offset + 9));
 }

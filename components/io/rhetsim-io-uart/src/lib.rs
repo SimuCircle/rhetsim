@@ -562,6 +562,7 @@ pub fn uart_class() -> Result<ComponentClass, ComponentError> {
         .behavior(
             ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
                 formats: system_desc::behavior_formats(),
+                interrupt_spec: None,
             }),
         )
         .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)

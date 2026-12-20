@@ -19,7 +19,7 @@ use rhetsim_kit::system_desc::{
 };
 use rhetsim_pci::{ECAM_BASE, ECAM_BUSES};
 
-pub use rhetsim_acpi::{checksum, LOADER_ADD_POINTER, LOADER_ENTRY_SIZE};
+pub use rhetsim_acpi::{checksum, LOADER_ADD_CHECKSUM, LOADER_ADD_POINTER, LOADER_ENTRY_SIZE};
 
 /// Default RSDP location (inside the reserved 0xa0000-0xfffff window).
 pub const RSDP_ADDR: u64 = 0x000e_0000;

@@ -8,8 +8,6 @@ use rhetsim_kit::system_desc::{
 };
 
 const PCI_INTX_LINES_PER_PORT: u32 = 4;
-const PCI_ROOT_PORT_FIRST_DEV: u32 = 4;
-const PCI_ROOT_PORT_STRIDE: u32 = 4;
 
 /// Behavior metadata formats for the PCI host class.
 pub fn behavior_formats() -> Vec<SystemDescFormat> {
@@ -63,6 +61,9 @@ impl SystemDescriber for PciHostDescriber {
         out.set_property(&path, "device_type", PropValue::string("pci"))?;
         out.set_property(&path, "#address-cells", PropValue::cells(&[3]))?;
         out.set_property(&path, "#size-cells", PropValue::cells(&[2]))?;
+        // PCI legacy INTx uses one cell (the INTA..INTD pin number); the
+        // parent controller's own #interrupt-cells determines the length of
+        // each entry's parent specifier in interrupt-map.
         out.set_property(&path, "#interrupt-cells", PropValue::cells(&[1]))?;
         out.set_property(
             &path,
@@ -74,37 +75,66 @@ impl SystemDescriber for PciHostDescriber {
         )?;
         let last_bus = (self.config.ecam_size / 0x10_0000).saturating_sub(1) as u32;
         out.set_property(&path, "bus-range", PropValue::cells(&[0, last_bus]))?;
+        let mut ranges = Vec::with_capacity(14);
+        let mmio_end = self
+            .config
+            .mmio_base
+            .checked_add(self.config.mmio_size)
+            .ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "PCI host '{}': MMIO window overflows u64",
+                    self.unit_id
+                ))
+            })?;
+        let mmio_flags = if mmio_end > 0x1_0000_0000u64 {
+            0x0300_0000 // 64-bit non-prefetchable memory
+        } else {
+            0x0200_0000 // 32-bit non-prefetchable memory
+        };
         let mmio_hi = (self.config.mmio_base >> 32) as u32;
         let mmio_lo = self.config.mmio_base as u32;
-        out.set_property(
-            &path,
-            "ranges",
-            PropValue::cells(&[
-                0x0200_0000,
-                mmio_hi,
-                mmio_lo,
-                mmio_hi,
-                mmio_lo,
-                (self.config.mmio_size >> 32) as u32,
-                self.config.mmio_size as u32,
-            ]),
-        )?;
+        ranges.extend_from_slice(&[
+            mmio_flags,
+            mmio_hi,
+            mmio_lo,
+            mmio_hi,
+            mmio_lo,
+            (self.config.mmio_size >> 32) as u32,
+            self.config.mmio_size as u32,
+        ]);
+        if let (Some(base), Some(size)) = (self.config.mmio64_base, self.config.mmio64_size) {
+            let base_hi = (base >> 32) as u32;
+            let base_lo = base as u32;
+            ranges.extend_from_slice(&[
+                0x4300_0000, // 64-bit prefetchable memory
+                base_hi,
+                base_lo,
+                base_hi,
+                base_lo,
+                (size >> 32) as u32,
+                size as u32,
+            ]);
+        }
+        out.set_property(&path, "ranges", PropValue::cells(&ranges))?;
         out.set_property(
             &path,
             "interrupt-map-mask",
-            PropValue::cells(&[0xffff, 0, 0, 7]),
+            PropValue::cells(&[0xf800, 0, 0, 7]),
         )?;
+        let parent_spec = ctx.interrupt_spec_for(&parent.id);
         let mut map = Vec::new();
-        for port in 0..crate::MAX_ROOT_PORTS as u32 {
-            let devfn = (PCI_ROOT_PORT_FIRST_DEV + port * PCI_ROOT_PORT_STRIDE) << 11;
-            let irq_base = self.config.intx_irq_base + port * PCI_INTX_LINES_PER_PORT;
+        for (port_index, dev) in crate::ROOT_PORT_DEVICES.iter().enumerate() {
+            let devfn = u32::from(*dev) << 11;
+            let irq_base = self.config.intx_irq_base + port_index as u32 * PCI_INTX_LINES_PER_PORT;
             for pin in 1..=4u32 {
                 map.push(CellValue::Cell(devfn));
                 map.push(CellValue::Cell(0));
                 map.push(CellValue::Cell(0));
                 map.push(CellValue::Cell(pin));
                 map.push(CellValue::Phandle(PhandleRef::unit(parent.id.clone())));
-                map.push(CellValue::Cell(irq_base + pin - 1));
+                for cell in parent_spec.encode(irq_base + pin - 1) {
+                    map.push(CellValue::Cell(cell));
+                }
             }
         }
         out.set_property(&path, "interrupt-map", PropValue::cell_refs(map))?;

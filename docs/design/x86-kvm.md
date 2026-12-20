@@ -148,6 +148,20 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
   既有组件测试保留 `install_standalone_devices` 便利 helper，但不经过
   platform/manifest 路径。
 
+#### ACPI 表与 fw_cfg loader
+
+`rhetsim-acpi` 同时提供两种布局：memory layout 直接发布 RSDP/RSDT/XSDT
+与 FADT/DSDT/FACS 绝对地址；fw_cfg layout 生成 `etc/acpi/tables` blob 与
+`etc/table-loader` 命令流，由 OVMF 在运行时分配地址并重定位指针：
+
+- XSDT 条目、FADT `X_DSDT`（0x8c）与 `X_FIRMWARE_CTRL`（0x84）以相对偏移
+  写入 blob，由 `ADD_POINTER`（8 字节）在分配后定位；高区布局下 32 位
+  `FIRMWARE_CTRL`/`DSDT` 字段保持 0，由 ACPI 2.0+ 的 X_ 字段承载地址；
+- FACS 不是 XSDT 条目（无标准表头校验和字节），但作为独立数据块保留在
+  blob 中并由 FADT 指针引用；
+- XSDT 与普通 ACPI 表的 checksum 槽先清零，loader 在指针重定位后通过
+  `ADD_CHECKSUM` 填充（XSDT checksum 覆盖整个 XSDT block）；FACS 不参与。
+
 ### 4.3 外设与 DMA
 
 - virtio-pci、inner SoC/DPU、加速器等是**独立组件**；
@@ -302,6 +316,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 | X86-PAUSE-A | `ExecutionScope` 单一权威管理 scope 生命周期；deterministic CPU pause no-op 契约；flat payload bounded host slice（deadline checker/SIGUSR1），VcpuFd 与 max_exits 跨 slice 持久 |
 | X86-INNER-A | inner SoC/DPU = composite PCIe endpoint ComponentClass + child domain/pcie_function boundary；参数变组件 config；DC-1 无 CLI fold |
 | X86-IRQ-A | manifest IRQ 路由 → GSI；machine core 配置 KVM routing；ACPI 同映射 |
+| X86-ACPI-A | memory/fw_cfg 两套 ACPI 布局统一 FADT/FACS 指针规则；fw_cfg blob 包含 FACS，XSDT/FADT 指针经 ADD_POINTER 重定位，XSDT/表 checksum 由 ADD_CHECKSUM 在重定位后填充 |
 
 沿用（不在本文重复）：CPU-BACKEND-X1/K1/H1、CPU-CFG-BOUNDARY、
 IRQ-IC1/IR1/IX1、A6-TL1/RP1、HP-U2/PW1/UP1。

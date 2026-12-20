@@ -174,6 +174,7 @@ pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
             rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
                 rhetsim_kit::system_desc::SystemDescriptionBehavior {
                     formats: system_desc::behavior_formats(),
+                    interrupt_spec: None,
                 },
             ),
         )

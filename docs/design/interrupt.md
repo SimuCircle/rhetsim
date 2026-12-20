@@ -153,7 +153,14 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
 ## 7. INTx 路由（IX1）
 
 - manifest/IRQ bus 声明 slot/root port 的 INTx line → 控制器 line；
-- DTB `interrupt-map` 对 guest 描述同一映射；
+- DTB `interrupt-map` 对 guest 描述同一映射；PCI host 自身
+  `#interrupt-cells = <1>` 表示 INTx pin，`interrupt-map` 的父中断
+  specifier 由主中断控制器 class 声明的 `SystemDescriptionBehavior
+  .interrupt_spec` 决定（PLIC `Linear` 1 cell；GICv3 `ArmGicV3` 3 cells，
+  SPI/PPI/SGI 编号与 level-high flag），`interrupt-map-mask` 使用
+  `<0xf800 0 0 7>` 匹配 root-port device bits 与 pin；PCI DT `ranges`
+  发出 32/64-bit memory window，并支持配置 64-bit prefetchable 窗口
+  （`mmio64_base`/`mmio64_size`，flag `0x43000000`）；
 - PCIe config 的 Interrupt Pin/Line 和 swizzle 功能可用；
 - 热插拔按 `docs/design/hotplug.md` 的 R1 使用 **slot 固定的 INTx line**；
 - 设备 absent 时不 assert；
@@ -220,4 +227,5 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
 | IRQ-IR1 | 显式 manifest 路由；(stream, vector)→IrqLine；fault/checker；FLR 只失效目标 |
 | IRQ-IE1 | CPU polled level；边沿源 latch pending；claim/complete/EOI 按控制器 |
 | IRQ-IX1 | INTx 按 slot/root port 显式声明；hotplug 固定 slot INTx |
+| IRQ-IX2 | PCI DT 父中断 specifier 按控制器声明的 encoding 泛化（PLIC 1 cell / GICv3 3 cells）；mask 0xf800/7；`ranges` 支持 64 位窗口 |
 | IRQ-EVID | IRQ 事件 canonical；remap/checker 进 evidence（A6） |

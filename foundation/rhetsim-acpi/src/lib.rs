@@ -25,7 +25,8 @@ const LOADER_FILE_NAME_SIZE: usize = 56;
 const LOADER_ALLOCATE: u32 = 1;
 /// AddPointer loader command id.
 pub const LOADER_ADD_POINTER: u32 = 2;
-const LOADER_ADD_CHECKSUM: u32 = 3;
+/// AddChecksum loader command id.
+pub const LOADER_ADD_CHECKSUM: u32 = 3;
 const LOADER_ALLOC_HIGH: u8 = 1;
 
 /// ACPI table checksum: byte value that makes the table sum to zero.
@@ -172,12 +173,16 @@ impl AcpiTableSet {
             .position(|table| table.signature == FADT_SIGNATURE)
         {
             let fadt = &mut tables[fadt_index].data;
-            if fadt.len() >= 0x90 {
+            if fadt.len() >= 0x2c {
                 let facs32 = facs_addr.map(|addr| addr as u32).unwrap_or(0);
                 let dsdt32 = dsdt_addr.map(|addr| addr as u32).unwrap_or(0);
                 put_u32(fadt, 0x24, facs32);
                 put_u32(fadt, 0x28, dsdt32);
+            }
+            if fadt.len() >= 0x8c {
                 put_u64(fadt, 0x84, facs_addr.unwrap_or(0));
+            }
+            if fadt.len() >= 0x94 {
                 put_u64(fadt, 0x8c, dsdt_addr.unwrap_or(0));
             }
         }
@@ -234,13 +239,14 @@ impl AcpiTableSet {
     /// Build the QEMU fw_cfg `etc/acpi/tables` blob and `etc/table-loader`
     /// script for firmware boots.
     pub fn firmware_layout(&self) -> OmniResult<FirmwareAcpi> {
-        let tables: Vec<AcpiTable> = self
-            .tables
+        let tables: Vec<AcpiTable> = self.tables.clone();
+        let xsdt_indices: Vec<usize> = tables
             .iter()
-            .filter(|table| Self::is_xsdt_table(table))
-            .cloned()
+            .enumerate()
+            .filter(|(_, table)| Self::is_xsdt_table(table))
+            .map(|(index, _)| index)
             .collect();
-        let entry_count = tables.len();
+        let entry_count = xsdt_indices.len();
         let align4 = |value: usize| (value + 3) & !3;
         let xsdt_len = HEADER_LEN + 8 * entry_count;
         let mut cursor = align4(xsdt_len);
@@ -252,33 +258,51 @@ impl AcpiTableSet {
         }
         let tables_len = cursor;
 
+        // FACS has its own layout (no standard ACPI header checksum byte at
+        // offset 9); every other table starts with a zeroed checksum slot
+        // that the loader fills after relative pointers are relocated.
         let mut table_data: Vec<Vec<u8>> = tables
             .iter()
             .map(|table| {
                 let mut data = table.data.clone();
-                if data.len() > 9 {
+                if table.signature != FACS_SIGNATURE && data.len() > 9 {
                     data[9] = 0;
                 }
                 data
             })
             .collect();
-        let dsdt_offset = tables
+        let table_offset = |signature: [u8; 4]| -> Option<u64> {
+            tables
+                .iter()
+                .position(|table| table.signature == signature)
+                .map(|index| offsets[index] as u64)
+        };
+        let dsdt_offset = table_offset(DSDT_SIGNATURE);
+        let facs_offset = table_offset(FACS_SIGNATURE);
+        let fadt_index = tables
             .iter()
-            .position(|table| table.signature == DSDT_SIGNATURE)
-            .map(|index| offsets[index] as u64);
-        if let Some(fadt_index) = tables
-            .iter()
-            .position(|table| table.signature == FADT_SIGNATURE)
-        {
-            let fadt = &mut table_data[fadt_index];
-            if fadt.len() >= 0x90 {
+            .position(|table| table.signature == FADT_SIGNATURE);
+        if let Some(index) = fadt_index {
+            let fadt = &mut table_data[index];
+            // In the fw_cfg high allocation the table base is not known until
+            // the loader runs, so 64-bit fields carry relative offsets that
+            // ADD_POINTER relocates; 32-bit legacy fields stay zero and the
+            // OS uses the X_ fields (ACPI 2.0+).
+            if fadt.len() >= 0x2c {
+                put_u32(fadt, 0x24, 0);
+                put_u32(fadt, 0x28, 0);
+            }
+            if fadt.len() >= 0x8c {
+                put_u64(fadt, 0x84, facs_offset.unwrap_or(0));
+            }
+            if fadt.len() >= 0x94 {
                 put_u64(fadt, 0x8c, dsdt_offset.unwrap_or(0));
             }
         }
 
         let mut xsdt = table_header(b"XSDT", 1, xsdt_len);
-        for (slot, offset) in offsets.iter().enumerate() {
-            put_u64(&mut xsdt, HEADER_LEN + slot * 8, *offset as u64);
+        for (slot, index) in xsdt_indices.iter().enumerate() {
+            put_u64(&mut xsdt, HEADER_LEN + slot * 8, offsets[*index] as u64);
         }
         xsdt[9] = 0;
 
@@ -300,18 +324,32 @@ impl AcpiTableSet {
                 8,
             ));
         }
-        if let Some(fadt_index) = tables
-            .iter()
-            .position(|table| table.signature == FADT_SIGNATURE)
-        {
-            loader.extend_from_slice(&loader_add_pointer(
-                file,
-                file,
-                (offsets[fadt_index] + 0x8c) as u32,
-                8,
-            ));
+        if let Some(index) = fadt_index {
+            let fadt_len = table_data[index].len();
+            if fadt_len >= 0x8c && facs_offset.is_some() {
+                loader.extend_from_slice(&loader_add_pointer(
+                    file,
+                    file,
+                    (offsets[index] + 0x84) as u32,
+                    8,
+                ));
+            }
+            if fadt_len >= 0x94 && dsdt_offset.is_some() {
+                loader.extend_from_slice(&loader_add_pointer(
+                    file,
+                    file,
+                    (offsets[index] + 0x8c) as u32,
+                    8,
+                ));
+            }
         }
+        // The XSDT checksum must run after the XSDT entry pointers have been
+        // relocated by the loader, so it cannot be prefilled in the blob.
+        loader.extend_from_slice(&loader_add_checksum(file, 9, 0, xsdt_len as u32));
         for (index, table) in tables.iter().enumerate() {
+            if table.signature == FACS_SIGNATURE {
+                continue;
+            }
             loader.extend_from_slice(&loader_add_checksum(
                 file,
                 (offsets[index] + 9) as u32,

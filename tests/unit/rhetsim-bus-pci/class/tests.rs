@@ -47,3 +47,28 @@ fn x86_lpc_config_exposes_lpc_pmbase() {
     let absent = virt.read(lpc, MemAccessSize::U32).expect("LPC config read");
     assert_eq!(absent, 0xffff_ffff);
 }
+
+#[test]
+fn validates_64bit_prefetchable_window() {
+    let class = pci_host_class().expect("PCI host class");
+    let validate = |config: serde_json::Value| class.validate_config_value(&config);
+    assert!(validate(serde_json::json!({
+        "mmio64_base": 0x1_0000_0000u64,
+    }))
+    .is_err());
+    assert!(validate(serde_json::json!({
+        "mmio64_base": 0x1_0000_0000u64,
+        "mmio64_size": 0,
+    }))
+    .is_err());
+    assert!(validate(serde_json::json!({
+        "mmio64_base": 0x4000_1000u64,
+        "mmio64_size": 0x1000u64,
+    }))
+    .is_err());
+    assert!(validate(serde_json::json!({
+        "mmio64_base": 0x1_0000_0000u64,
+        "mmio64_size": 0x1000u64,
+    }))
+    .is_ok());
+}

@@ -23,6 +23,7 @@ fn riscv_boot_behavior() -> ComponentBehavior {
     ComponentBehavior::new()
         .with_system_description(SystemDescriptionBehavior {
             formats: description::behavior_formats(),
+            interrupt_spec: None,
         })
         .with_boot(BootBehavior {
             description: Some(SystemDescriptionRequirement {

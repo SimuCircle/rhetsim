@@ -351,6 +351,7 @@ pub fn virtual_cpu_class() -> Result<ComponentClass, ComponentError> {
     let behavior = ComponentBehavior::new()
         .with_system_description(SystemDescriptionBehavior {
             formats: behavior_formats(),
+            interrupt_spec: None,
         })
         .with_boot(BootBehavior {
             description: Some(SystemDescriptionRequirement {
