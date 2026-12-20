@@ -83,29 +83,47 @@ fn all_reference_machines_still_load() {
 
 #[test]
 fn device_project_board_and_soc_load() {
-    let root = repo_root().join("platforms/device/gpgpu/hetero");
-    let board = std::fs::read_to_string(root.join("board.toml")).expect("board layer");
-    let soc = std::fs::read_to_string(root.join("soc/hetero.toml")).expect("SoC layer");
-    let machine = "name = \"x86-kvm-gpgpu\"\nboard = \"board.toml\"\n";
-    let manifest = rhetsim_manifest::load_layered_from_strs(machine, &board, &soc, None)
-        .expect("GPGPU project layers");
-    assert_eq!(manifest.name, "x86-kvm-gpgpu");
-    assert_eq!(
-        manifest
-            .units
-            .iter()
-            .filter(|unit| unit.kind == "rhetsim-accel-gpgpu")
-            .count(),
-        1
-    );
-    assert_eq!(
-        manifest
-            .units
-            .iter()
-            .filter(|unit| unit.kind == "rhetsim-cpu-x86")
-            .count(),
-        1
-    );
+    for (project, soc_name, machine_name, device_kind) in [
+        (
+            "gpgpu/hetero",
+            "hetero",
+            "x86-kvm-gpgpu",
+            "rhetsim-accel-gpgpu",
+        ),
+        (
+            "dpu/sapphire",
+            "sapphire",
+            "x86-kvm-dpu",
+            "rhetsim-accel-dpu",
+        ),
+    ] {
+        let root = repo_root().join("platforms/device").join(project);
+        let board = std::fs::read_to_string(root.join("board.toml")).expect("board layer");
+        let soc =
+            std::fs::read_to_string(root.join(format!("soc/{soc_name}.toml"))).expect("SoC layer");
+        let machine = format!("name = \"{machine_name}\"\nboard = \"board.toml\"\n");
+        let manifest = rhetsim_manifest::load_layered_from_strs(&machine, &board, &soc, None)
+            .unwrap_or_else(|error| panic!("{project}: {error}"));
+        assert_eq!(manifest.name, machine_name);
+        assert_eq!(
+            manifest
+                .units
+                .iter()
+                .filter(|unit| unit.kind == device_kind)
+                .count(),
+            1,
+            "{project}"
+        );
+        assert_eq!(
+            manifest
+                .units
+                .iter()
+                .filter(|unit| unit.kind == "rhetsim-cpu-x86")
+                .count(),
+            1,
+            "{project}"
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,4 @@
+# Board layer for the Sapphire DPU project: the SoC layer declares the x86
+# KVM machine core and the DPU endpoint.
+name = "sapphire-board"
+soc = "soc/sapphire.toml"

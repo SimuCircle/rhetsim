@@ -52,7 +52,10 @@ platforms/
     │       └── soc/
     │           └── hetero.toml
     └── dpu/
-        └── sapphire/          # Sapphire DPU project (planned)
+        └── sapphire/          # Sapphire DPU project board + SoC
+            ├── board.toml
+            └── soc/
+                └── sapphire.toml
 ```
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
@@ -68,14 +71,17 @@ directories under `cpu/` (`riscv-virt`, `canmv-k230`, `c908-full`,
 
 Device projects under `device/` declare only the **board and SoC** layers
 (for example `device/gpgpu/hetero/board.toml` and `soc/hetero.toml`, SoC name
-`hetero`); they do not carry a machine layer. A host machine combination such
+`hetero`; `device/dpu/sapphire/board.toml` and `soc/sapphire.toml`, SoC name
+`sapphire`); they do not carry a machine layer. A host machine combination such
 as `x86-kvm-gpgpu` lives outside this repository (in a dev-platform instance)
 and references the project's board. The `hetero` SoC declares the x86 KVM
-machine core plus the `rhetsim-accel-gpgpu` unit.
+machine core plus the `rhetsim-accel-gpgpu` unit; the `sapphire` SoC declares
+the x86 KVM machine core plus the `rhetsim-accel-dpu` endpoint.
 
 Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,
-`c908-full`, `k230`, `u74`, `riscv-virt-advanced`, `x86-kvm` and `hetero`.
+`c908-full`, `k230`, `u74`, `riscv-virt-advanced`, `x86-kvm`, `hetero` and
+`sapphire`.
 `x86-kvm` is the host-driven KVM machine preset: its `[boot]` description
 declares route, memory, boot assets and boot options, while
 `soc/x86-kvm.toml` declares the `rhetsim-cpu-x86` machine core
