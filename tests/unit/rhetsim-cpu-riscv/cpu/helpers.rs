@@ -36,6 +36,29 @@ pub(crate) fn vector_alu_word_rd(
     (funct6 << 26) | (vm << 25) | (vs2 << 20) | (vs1 << 15) | (funct3 << 12) | (vd << 7) | 0x57
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct VectorMemEncoding {
+    opcode: u32,
+    funct3: u32,
+    mop: u32,
+    vm: u32,
+    field: u32,
+    nf: u32,
+}
+
+impl VectorMemEncoding {
+    pub(crate) fn new(opcode: u32, funct3: u32, mop: u32, vm: u32, field: u32, nf: u32) -> Self {
+        Self {
+            opcode,
+            funct3,
+            mop,
+            vm,
+            field,
+            nf,
+        }
+    }
+}
+
 pub(crate) fn vector_mem_word(
     opcode: u32,
     funct3: u32,
@@ -45,20 +68,22 @@ pub(crate) fn vector_mem_word(
     nf: u32,
     rs1: u32,
 ) -> u32 {
-    vector_mem_word_vd(opcode, funct3, mop, vm, field, nf, rs1, 8)
+    vector_mem_word_vd(
+        VectorMemEncoding::new(opcode, funct3, mop, vm, field, nf),
+        rs1,
+        8,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn vector_mem_word_vd(
-    opcode: u32,
-    funct3: u32,
-    mop: u32,
-    vm: u32,
-    field: u32,
-    nf: u32,
-    rs1: u32,
-    vd: u32,
-) -> u32 {
+pub(crate) fn vector_mem_word_vd(encoding: VectorMemEncoding, rs1: u32, vd: u32) -> u32 {
+    let VectorMemEncoding {
+        opcode,
+        funct3,
+        mop,
+        vm,
+        field,
+        nf,
+    } = encoding;
     (nf << 29)
         | (mop << 26)
         | (vm << 25)

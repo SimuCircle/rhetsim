@@ -111,8 +111,7 @@ fn build_udp(
     segment
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_tcp(
+struct TcpSegment<'a> {
     src: Ipv4Addr,
     dst: Ipv4Addr,
     source_port: u16,
@@ -121,8 +120,21 @@ fn build_tcp(
     ack: u32,
     flags: u8,
     window: u16,
-    payload: &[u8],
-) -> Vec<u8> {
+    payload: &'a [u8],
+}
+
+fn build_tcp(tcp: TcpSegment<'_>) -> Vec<u8> {
+    let TcpSegment {
+        src,
+        dst,
+        source_port,
+        destination_port,
+        seq,
+        ack,
+        flags,
+        window,
+        payload,
+    } = tcp;
     let mut segment = vec![0u8; 20 + payload.len()];
     segment[0..2].copy_from_slice(&source_port.to_be_bytes());
     segment[2..4].copy_from_slice(&destination_port.to_be_bytes());
@@ -217,17 +229,17 @@ fn guest_tcp(
     flags: u8,
     payload: &[u8],
 ) -> Vec<u8> {
-    let segment = build_tcp(
-        GUEST_IP,
-        GATEWAY_IP,
+    let segment = build_tcp(TcpSegment {
+        src: GUEST_IP,
+        dst: GATEWAY_IP,
         source_port,
         destination_port,
         seq,
         ack,
         flags,
-        65535,
+        window: 65535,
         payload,
-    );
+    });
     let packet = build_ipv4(GUEST_IP, GATEWAY_IP, PROTO_TCP, &segment);
     ethernet(GATEWAY_MAC, GUEST_MAC, 0x0800, &packet)
 }

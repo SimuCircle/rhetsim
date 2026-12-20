@@ -247,17 +247,24 @@ pub(crate) fn queue_offset(queue: usize, field: u64) -> u64 {
     WINDOW_OFFSET + JOB_QUEUE_OFFSET + queue as u64 * JOB_QUEUE_STRIDE + field
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn write_queue_job(
-    device: &mut RiscvSocDevice,
-    queue: usize,
+pub(crate) struct QueueJob {
     slot: u32,
     op: u32,
     src: u64,
     dst: u64,
     len: u64,
     cookie: u64,
-) {
+}
+
+pub(crate) fn write_queue_job(device: &mut RiscvSocDevice, queue: usize, job: QueueJob) {
+    let QueueJob {
+        slot,
+        op,
+        src,
+        dst,
+        len,
+        cookie,
+    } = job;
     let base = queue_offset(
         queue,
         JOB_QUEUE_DESC_OFFSET + u64::from(slot & 15) * JOB_DESC_BYTES,
@@ -323,7 +330,18 @@ pub(crate) fn submit_inner(
 ) -> (u64, u64, u64, u32, u32) {
     let tail = read_u32(device, queue_offset(queue, JOB_QUEUE_TAIL_OFFSET));
     let cmp = read_u32(device, queue_offset(queue, JOB_QUEUE_CMP_TAIL_OFFSET));
-    write_queue_job(device, queue, tail, op, src, dst, len, cookie);
+    write_queue_job(
+        device,
+        queue,
+        QueueJob {
+            slot: tail,
+            op,
+            src,
+            dst,
+            len,
+            cookie,
+        },
+    );
     publish_queue(device, queue, tail + 1);
     wait_queue_completion(device, queue, cmp + 1);
     read_completion(device, queue, cmp)

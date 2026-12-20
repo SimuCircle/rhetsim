@@ -31,7 +31,7 @@ fn test_vector_whole_register_alignment_and_vstart() {
     assert_eq!(cpu.vreg_read_byte(8, 4), 0xA4);
 
     // An unaligned vd for a two-register group traps.
-    let raw = vector_mem_word_vd(0x07, 6, 0, 1, 0x08, 1, 1, 9);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 6, 0, 1, 0x08, 1), 1, 9);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
@@ -41,7 +41,11 @@ fn test_vector_whole_register_alignment_and_vstart() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // vd=24 with NREG=8 ends exactly at v31.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 0, 1, 0x08, 7, 1, 24)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 0, 1, 0x08, 7),
+        1,
+        24,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.regs[1] = 0x8000_0200;
@@ -53,7 +57,11 @@ fn test_vector_whole_register_alignment_and_vstart() {
 #[test]
 fn test_vector_mixed_width_load_store() {
     // e8 vtype + vle32.v v4: data EMUL=4, vd must be 4-aligned.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 6, 0, 1, 0, 0, 1, 4)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 6, 0, 1, 0, 0),
+        1,
+        4,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0; // e8, m1
     cpu.csr_mut().vl = 4;
@@ -67,7 +75,7 @@ fn test_vector_mixed_width_load_store() {
     }
 
     // vd=5 is unaligned for EMUL=4.
-    let raw = vector_mem_word_vd(0x07, 6, 0, 1, 0, 0, 1, 5);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 6, 0, 1, 0, 0), 1, 5);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
@@ -78,7 +86,11 @@ fn test_vector_mixed_width_load_store() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // e8/m1 + vlseg2e32.v v8: EMUL=4, fields at v8 and v12.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 6, 0, 1, 0, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 6, 0, 1, 0, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.csr_mut().vl = 2;
@@ -95,7 +107,7 @@ fn test_vector_mixed_width_load_store() {
     }
 
     // e8/m2 + vlseg2e32: EMUL=8, fields=2 -> span 16 > 8.
-    let raw = vector_mem_word_vd(0x07, 6, 0, 1, 0, 1, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 6, 0, 1, 0, 1), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x01; // e8, m2
@@ -106,7 +118,7 @@ fn test_vector_mixed_width_load_store() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // e8/m8 + vle64: EMUL=64 exceeds the 8-register cap.
-    let raw = vector_mem_word_vd(0x07, 7, 0, 1, 0, 0, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 7, 0, 1, 0, 0), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x03; // e8, m8
@@ -117,7 +129,7 @@ fn test_vector_mixed_width_load_store() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // e64/mf2 + vle8: EMUL=1/16 is below the architectural minimum.
-    let raw = vector_mem_word_vd(0x07, 0, 0, 1, 0, 0, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 0, 1, 0, 0), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x1F; // e64, mf2
@@ -150,7 +162,11 @@ fn test_vector_fractional_lmul_segment_fields() {
 #[test]
 fn test_vector_indexed_width_and_emul() {
     // e16 data with 8-bit indices.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 3, 0, 1, 11)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 3, 0),
+        1,
+        11,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x08; // e16, m1
     cpu.csr_mut().vl = 4;
@@ -165,7 +181,11 @@ fn test_vector_indexed_width_and_emul() {
     }
 
     // e8 data with 32-bit indices: index EMUL=4, vs2 must be aligned.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 6, 1, 1, 4, 0, 1, 11)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 6, 1, 1, 4, 0),
+        1,
+        11,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0; // e8, m1
     cpu.csr_mut().vl = 4;
@@ -180,7 +200,11 @@ fn test_vector_indexed_width_and_emul() {
     }
 
     // e64 data with 32-bit indices.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 6, 1, 1, 4, 0, 1, 11)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 6, 1, 1, 4, 0),
+        1,
+        11,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x18; // e64, m1
     cpu.csr_mut().vl = 2;
@@ -194,7 +218,7 @@ fn test_vector_indexed_width_and_emul() {
     assert_eq!(cpu.vreg_read_elem(11, 1, 8), 0x99AA_BBCC_DDEE_FF00);
 
     // Index EMUL > 8: e8/m2 + vluxei64.
-    let raw = vector_mem_word_vd(0x07, 7, 1, 1, 4, 0, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 7, 1, 1, 4, 0), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x01; // e8, m2
@@ -205,7 +229,7 @@ fn test_vector_indexed_width_and_emul() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // Index EMUL < 1/8: e64/mf2 + vluxei8.
-    let raw = vector_mem_word_vd(0x07, 0, 1, 1, 8, 0, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 1, 1, 8, 0), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x1F; // e64, mf2
@@ -216,7 +240,7 @@ fn test_vector_indexed_width_and_emul() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // Misaligned index group: e8/m1 + vluxei32 requires vs2 % 4 == 0.
-    let raw = vector_mem_word_vd(0x07, 6, 1, 1, 3, 0, 1, 11);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 6, 1, 1, 3, 0), 1, 11);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
@@ -227,7 +251,7 @@ fn test_vector_indexed_width_and_emul() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // Misaligned data group: e8/m2 + vluxei8 with vd=9.
-    let raw = vector_mem_word_vd(0x07, 0, 1, 1, 4, 0, 1, 9);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 1, 1, 4, 0), 1, 9);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x01; // e8, m2
@@ -238,7 +262,7 @@ fn test_vector_indexed_width_and_emul() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // Single-field overlap when the index EEW is narrower than SEW.
-    let raw = vector_mem_word_vd(0x07, 0, 1, 1, 11, 0, 1, 11);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 1, 1, 11, 0), 1, 11);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x08; // e16
@@ -252,7 +276,11 @@ fn test_vector_indexed_width_and_emul() {
 #[test]
 fn test_vector_indexed_segments() {
     // vluxseg2ei8.v v8, (x1), v3: 8-bit indices, two 8-bit data fields.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 3, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 3, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0; // e8, m1
     cpu.csr_mut().vl = 2;
@@ -269,7 +297,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.vreg_read_elem(9, 1, 1), 0x22);
 
     // vsuxseg2ei8.v v8, (x1), v3.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x27, 0, 1, 1, 3, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x27, 0, 1, 1, 3, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.csr_mut().vl = 2;
@@ -287,7 +319,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.phys_read(0x8000_0205, 1), 0x66);
 
     // e16 data with 8-bit indices: data width comes from vtype SEW.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 3, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 3, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x08; // e16, m1
     cpu.csr_mut().vl = 2;
@@ -304,7 +340,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.vreg_read_elem(9, 1, 2), 0x4444);
 
     // e8/m2: field step is LMUL, so fields live at v8 and v10.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 4, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 4, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x01; // e8, m2
     cpu.csr_mut().vl = 2;
@@ -321,7 +361,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.vreg_read_elem(10, 1, 1), 0x22);
 
     // e32/mf2: fractional data group but one whole register per field.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 4, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 4, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x17; // e32, mf2
     cpu.csr_mut().vl = 2;
@@ -338,7 +382,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.vreg_read_elem(9, 1, 4), 0xA3);
 
     // Masked load: only lane 0 is active.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 0, 3, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 0, 3, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.csr_mut().vl = 2;
@@ -359,7 +407,11 @@ fn test_vector_indexed_segments() {
     assert_eq!(cpu.vreg_read_elem(9, 1, 1), 0xEE);
 
     // vstart restarts at element 1.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 1, 1, 3, 1, 1, 8)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x07, 0, 1, 1, 3, 1),
+        1,
+        8,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.csr_mut().vl = 2;
@@ -380,7 +432,7 @@ fn test_vector_indexed_segments() {
 #[test]
 fn test_vector_indexed_segment_checks() {
     // Multi-field load with destination/index overlap: vd=vs2=v8, m2.
-    let raw = vector_mem_word_vd(0x07, 0, 1, 1, 8, 1, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 1, 1, 8, 1), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x01; // e8, m2
@@ -391,7 +443,7 @@ fn test_vector_indexed_segment_checks() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // e8/m4 with three fields needs 12 registers, over the cap of 8.
-    let raw = vector_mem_word_vd(0x07, 0, 1, 1, 4, 2, 1, 8);
+    let raw = vector_mem_word_vd(VectorMemEncoding::new(0x07, 0, 1, 1, 4, 2), 1, 8);
     let mut cpu = vector_cpu(&[raw]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0x02; // e8, m4
@@ -402,7 +454,11 @@ fn test_vector_indexed_segment_checks() {
     assert_eq!(cpu.csr().mtval, u64::from(raw));
 
     // A masked indexed store may use v0 as its data source.
-    let mut cpu = vector_cpu(&[vector_mem_word_vd(0x27, 0, 1, 0, 4, 1, 1, 0)]);
+    let mut cpu = vector_cpu(&[vector_mem_word_vd(
+        VectorMemEncoding::new(0x27, 0, 1, 0, 4, 1),
+        1,
+        0,
+    )]);
     enable_vector(&mut cpu);
     cpu.csr_mut().vtype = 0;
     cpu.csr_mut().vl = 1;
@@ -825,7 +881,11 @@ fn test_vector_vta_vma_policy() {
         assert_eq!(cpu.csr().vtype & 0xC0, policy);
 
         // Masked vle8.v: only active lanes load.
-        let mut cpu = vector_cpu(&[vector_mem_word_vd(0x07, 0, 0, 0, 0, 0, 1, 8)]);
+        let mut cpu = vector_cpu(&[vector_mem_word_vd(
+            VectorMemEncoding::new(0x07, 0, 0, 0, 0, 0),
+            1,
+            8,
+        )]);
         enable_vector(&mut cpu);
         cpu.csr_mut().vtype = policy;
         cpu.csr_mut().vl = 8;
