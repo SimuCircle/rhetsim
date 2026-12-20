@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 fn reference(machine: &str, name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../platforms/reference")
+        .join("../platforms/cpu")
         .join(machine)
         .join("soc")
         .join(name)

@@ -52,4 +52,4 @@ aggregating deterministic JSON/Markdown reports and exit codes
 - Platform wrappers still map `./run.sh test <suite>` to `scripts/tests/<suite>.sh`;
   `./run.sh test sim` runs `rhetsim-test test` in the instance worktree.
 - Test code may use the `CARGO_MANIFEST_DIR` of the `tests` package; resolve
-  repository-relative paths from there (`../platforms/reference`, ...).
+  repository-relative paths from there (`../platforms/cpu`, ...).

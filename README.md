@@ -202,10 +202,12 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 | `thead-c908-full` | C908 + Smepmp + XThead vendor extensions | T-Head C908 full |
 | `thead-c908-v` | C908 full + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap |
 
-Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
-`canmv-k230`, `visionfive2`), `platforms/reference/server/`
-(`riscv-virt-advanced`, `x86-kvm`) and `platforms/reference/gpgpu/`
-(`x86-kvm-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
+Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
+`canmv-k230`, `visionfive2`) and `platforms/cpu/server/`
+(`riscv-virt-advanced`, `x86-kvm`); the `k230` machine preset lives in
+`embedded/c908-full/`. Device project board/SoC layers live under
+`platforms/device/` (GPGPU `hetero`); host machine combinations such as
+`x86-kvm-gpgpu` live in dev-platform instances.
 Each layered machine directory keeps its SoC profile under `soc/`. The
 `dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only
 manifests live under `tests/fixtures/manifests/` as validation fixtures
@@ -220,7 +222,7 @@ Flat manifests keep working, and a machine directory can instead compose a
 board (which contains its SoC) with a boot description:
 
 ```toml
-# platforms/reference/embedded/riscv-virt/machine.toml
+# platforms/cpu/embedded/riscv-virt/machine.toml
 name = "riscv-virt"
 board = "board.toml"
 
@@ -232,9 +234,10 @@ dtb = "soc/riscv-virt.dtb"
 loader merges machine, board and SoC into the same flat manifest and validates
 duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
 profile and the DTB `riscv,isa` string. Layered reference machines live in
-`platforms/reference/{embedded,server}/<machine>/` and
-`platforms/reference/gpgpu/x86-kvm-gpgpu/`; each has its own board and `soc/`
-directory. Generate a flat manifest from a machine with
+`platforms/cpu/{embedded,server}/<machine>/`; each has its own board and
+`soc/` directory. Device projects under `platforms/device/<project>/` declare
+board and `soc/` layers without a machine layer. Generate a flat manifest from
+a machine with
 `rhetsim <machine.toml> --flatten`. Schema-v2 domain reference manifests
 are listed in [`platforms/README.md`](./platforms/README.md).
 
@@ -404,7 +407,7 @@ rhetsim/
 │   ├── rhetsim-cli/         # CLI entry (rhetsim)
 │   └── rhetsim-builtin/     # built-in component registry
 ├── tests/                   # Unit/integration tests and fixtures (rhetsim-tests)
-├── platforms/               # Reference machines (embedded/server/gpgpu)
+├── platforms/               # Reference platforms (cpu/device)
 ├── templates/               # component and plugin author templates
 ├── tools/                   # Test front-end, KPU VM runner and debug surface (rhetsim-test, rhetsim-kpu-vm-run, rhetsim-dbg)
 └── docs/                    # Technical documentation

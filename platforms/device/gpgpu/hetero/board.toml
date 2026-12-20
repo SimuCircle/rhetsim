@@ -1,0 +1,4 @@
+# Board layer for the GPGPU project: the SoC layer declares the x86 KVM
+# machine core and GPGPU.
+name = "hetero-board"
+soc = "soc/hetero.toml"

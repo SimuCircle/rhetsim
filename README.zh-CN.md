@@ -193,10 +193,11 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 | `thead-c908-full` | C908 + Smepmp + XThead 厂商扩展 | 玄铁 C908 完整档 |
 | `thead-c908-v` | C908 完整档 + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap |
 
-参考机器位于 `platforms/reference/embedded/`（`riscv-virt`、`canmv-k230`、
-`visionfive2`）、`platforms/reference/server/`（`riscv-virt-advanced`、`x86-kvm`）和
-`platforms/reference/gpgpu/`（`x86-kvm-gpgpu`）；`k230` 机器预设使用
-`embedded/c908-full/`。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
+参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
+`visionfive2`）和 `platforms/cpu/server/`（`riscv-virt-advanced`、`x86-kvm`）；
+`k230` 机器预设使用 `embedded/c908-full/`。设备项目的 board/SoC 层位于
+`platforms/device/`（GPGPU 的 `hetero`）；`x86-kvm-gpgpu` 这类主机 machine
+组合放在 dev-platform 实例中。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明
 manifest 已移至 `tests/fixtures/manifests/` 作为校验夹具（只校验与列出，
 不作为完整机器启动）。
@@ -209,7 +210,7 @@ manifest 已移至 `tests/fixtures/manifests/` 作为校验夹具（只校验与
 启动描述：
 
 ```toml
-# platforms/reference/embedded/riscv-virt/machine.toml
+# platforms/cpu/embedded/riscv-virt/machine.toml
 name = "riscv-virt"
 board = "board.toml"
 
@@ -220,9 +221,9 @@ dtb = "soc/riscv-virt.dtb"
 `board.toml` 通过 `soc = "soc/riscv-virt.toml"` 指定它包含的 SoC；加载器把
 machine、board、SoC 三层合并成同一个扁平 manifest，并校验重复 ID、悬空总线
 引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。分层参考机器位于
-`platforms/reference/{embedded,server}/<machine>/` 与
-`platforms/reference/gpgpu/x86-kvm-gpgpu/`，每个分层机器有自己的
-board 和 `soc/` 目录。可用 `rhetsim <machine.toml> --flatten` 生成扁平
+`platforms/cpu/{embedded,server}/<machine>/`，每个分层机器有自己的
+board 和 `soc/` 目录；`platforms/device/<project>/` 下的设备项目只声明
+board 和 `soc/` 层，不含 machine 层。可用 `rhetsim <machine.toml> --flatten` 生成扁平
 manifest；schema v2 域参考 manifest 见
 [`platforms/README.md`](./platforms/README.md)。
 
@@ -387,7 +388,7 @@ rhetsim/
 │   ├── rhetsim-cli/         # CLI 入口（rhetsim）
 │   └── rhetsim-builtin/     # 内置组件注册表
 ├── tests/                   # 单元/集成测试与 fixtures（rhetsim-tests）
-├── platforms/               # 参考机器（embedded/server/gpgpu）
+├── platforms/               # 参考平台（cpu/device）
 ├── templates/               # 组件与插件作者模板
 ├── tools/                   # 测试前端、KPU VM runner 与调试接口（rhetsim-test、rhetsim-kpu-vm-run、rhetsim-dbg）
 └── docs/                    # 技术文档

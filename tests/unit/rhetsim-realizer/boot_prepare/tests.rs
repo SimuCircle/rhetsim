@@ -263,7 +263,7 @@ fn boundary_dtb_without_irq_omits_interrupts() {
 
 fn reference(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../platforms/reference")
+        .join("../platforms/cpu")
         .join(path)
 }
 

@@ -471,7 +471,7 @@ fn quick_topology_matches_reference_machines() {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../platforms/reference");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../platforms/cpu");
     let cases = [
         ("virt", "embedded/riscv-virt/machine.toml", None),
         ("advanced", "server/riscv-virt-advanced/machine.toml", None),

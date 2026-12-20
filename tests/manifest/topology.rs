@@ -11,7 +11,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn reference(name: &str) -> PathBuf {
-    repo_root().join("platforms/reference").join(name)
+    repo_root().join("platforms/cpu").join(name)
 }
 
 fn machine(name: &str) -> PathBuf {
@@ -20,7 +20,6 @@ fn machine(name: &str) -> PathBuf {
         "c908-full" => "embedded/c908-full/machine.toml",
         "visionfive2" => "embedded/visionfive2/machine.toml",
         "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
-        "x86-kvm-gpgpu" => "gpgpu/x86-kvm-gpgpu/machine.toml",
         "canmv-k230" => "embedded/canmv-k230/machine.toml",
         "x86-kvm" => "server/x86-kvm/machine.toml",
         other => panic!("unknown reference machine: {other}"),
@@ -70,7 +69,7 @@ fn bus_set(manifest: &Manifest) -> BTreeSet<String> {
 
 #[test]
 fn all_reference_machines_still_load() {
-    let mut paths = machine_files(&repo_root().join("platforms/reference"));
+    let mut paths = machine_files(&repo_root().join("platforms/cpu"));
     paths.extend(flat_manifest_files(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("manifest/fixtures"),
     ));
@@ -83,6 +82,33 @@ fn all_reference_machines_still_load() {
 }
 
 #[test]
+fn device_project_board_and_soc_load() {
+    let root = repo_root().join("platforms/device/gpgpu/hetero");
+    let board = std::fs::read_to_string(root.join("board.toml")).expect("board layer");
+    let soc = std::fs::read_to_string(root.join("soc/hetero.toml")).expect("SoC layer");
+    let machine = "name = \"x86-kvm-gpgpu\"\nboard = \"board.toml\"\n";
+    let manifest = rhetsim_manifest::load_layered_from_strs(machine, &board, &soc, None)
+        .expect("GPGPU project layers");
+    assert_eq!(manifest.name, "x86-kvm-gpgpu");
+    assert_eq!(
+        manifest
+            .units
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-accel-gpgpu")
+            .count(),
+        1
+    );
+    assert_eq!(
+        manifest
+            .units
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-cpu-x86")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn machine_dtbs_exist_under_their_soc_directory() {
     for name in [
         "riscv-virt",
@@ -90,7 +116,6 @@ fn machine_dtbs_exist_under_their_soc_directory() {
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
-        "x86-kvm-gpgpu",
     ] {
         let path = machine(name);
         let manifest =
@@ -120,7 +145,6 @@ fn name_dir(name: &str) -> &'static str {
         "canmv-k230" => "embedded/canmv-k230",
         "visionfive2" => "embedded/visionfive2",
         "riscv-virt-advanced" => "server/riscv-virt-advanced",
-        "x86-kvm-gpgpu" => "gpgpu/x86-kvm-gpgpu",
         other => panic!("unknown reference machine: {other}"),
     }
 }
@@ -165,7 +189,6 @@ fn flattened_manifests_reload() {
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
-        "x86-kvm-gpgpu",
         "x86-kvm",
     ] {
         let manifest = load_from_file(&machine(name)).unwrap_or_else(|e| panic!("{name}: {e}"));

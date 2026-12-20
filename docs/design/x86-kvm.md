@@ -25,7 +25,7 @@ KVM 仍是 host-driven、observed、不可 replay 的执行后端。
 ## 2. 启动资产（X86-BOOT-A）
 
 > 现状（Phase 3 后）：`x86-kvm` quick provider 嵌入
-> `platforms/reference/server/x86-kvm` 的 machine/board/SoC 配置；domain `[boot]`
+> `platforms/cpu/server/x86-kvm` 的 machine/board/SoC 配置；domain `[boot]`
 > 承载 firmware/kernel/initrd/append/mode/load/entry/stack/memory/acpi/
 > console/max_exits，`rhetsim-cpu-x86` unit config 只保留 `harts`/`cpu`。
 > virtio-blk/net/console/rng/iommu 是独立 virtio-pci ComponentClass 单元，

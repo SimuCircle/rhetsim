@@ -40,12 +40,12 @@ const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &["virt"],
     default_cpu: "rhetsim-rv64imac",
     description: "RISC-V virt board (OpenSBI + Linux)",
-    machine: include_str!("../../../platforms/reference/embedded/riscv-virt/machine.toml"),
-    board: include_str!("../../../platforms/reference/embedded/riscv-virt/board.toml"),
-    soc: include_str!("../../../platforms/reference/embedded/riscv-virt/soc/riscv-virt.toml"),
+    machine: include_str!("../../../platforms/cpu/embedded/riscv-virt/machine.toml"),
+    board: include_str!("../../../platforms/cpu/embedded/riscv-virt/board.toml"),
+    soc: include_str!("../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.toml"),
     profile: None,
 
-    dtb: include_bytes!("../../../platforms/reference/embedded/riscv-virt/soc/riscv-virt.dtb"),
+    dtb: include_bytes!("../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.dtb"),
 };
 
 const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
@@ -53,15 +53,15 @@ const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &["advanced"],
     default_cpu: "rhetsim-rv64-advanced",
     description: "RISC-V virt board with the advanced CPU profile",
-    machine: include_str!("../../../platforms/reference/server/riscv-virt-advanced/machine.toml"),
-    board: include_str!("../../../platforms/reference/server/riscv-virt-advanced/board.toml"),
+    machine: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/machine.toml"),
+    board: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/board.toml"),
     soc: include_str!(
-        "../../../platforms/reference/server/riscv-virt-advanced/soc/riscv-virt-advanced.toml"
+        "../../../platforms/cpu/server/riscv-virt-advanced/soc/riscv-virt-advanced.toml"
     ),
     profile: None,
 
     dtb: include_bytes!(
-        "../../../platforms/reference/server/riscv-virt-advanced/soc/riscv-virt-advanced.dtb"
+        "../../../platforms/cpu/server/riscv-virt-advanced/soc/riscv-virt-advanced.dtb"
     ),
 };
 
@@ -70,14 +70,14 @@ const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &[],
     default_cpu: "thead-c908-full",
     description: "CanMV-K230 embedded board (T-Head C908)",
-    machine: include_str!("../../../platforms/reference/embedded/canmv-k230/machine.toml"),
-    board: include_str!("../../../platforms/reference/embedded/canmv-k230/board.toml"),
-    soc: include_str!("../../../platforms/reference/embedded/canmv-k230/soc/k230.toml"),
+    machine: include_str!("../../../platforms/cpu/embedded/canmv-k230/machine.toml"),
+    board: include_str!("../../../platforms/cpu/embedded/canmv-k230/board.toml"),
+    soc: include_str!("../../../platforms/cpu/embedded/canmv-k230/soc/k230.toml"),
     profile: Some(include_str!(
-        "../../../platforms/reference/embedded/canmv-k230/profile.toml"
+        "../../../platforms/cpu/embedded/canmv-k230/profile.toml"
     )),
 
-    dtb: include_bytes!("../../../platforms/reference/embedded/canmv-k230/soc/k230.dtb"),
+    dtb: include_bytes!("../../../platforms/cpu/embedded/canmv-k230/soc/k230.dtb"),
 };
 
 const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
@@ -85,20 +85,20 @@ const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
     aliases: &[],
     default_cpu: "sifive-u74",
     description: "VisionFive 2 board (SiFive U74)",
-    machine: include_str!("../../../platforms/reference/embedded/visionfive2/machine.toml"),
-    board: include_str!("../../../platforms/reference/embedded/visionfive2/board.toml"),
-    soc: include_str!("../../../platforms/reference/embedded/visionfive2/soc/u74.toml"),
+    machine: include_str!("../../../platforms/cpu/embedded/visionfive2/machine.toml"),
+    board: include_str!("../../../platforms/cpu/embedded/visionfive2/board.toml"),
+    soc: include_str!("../../../platforms/cpu/embedded/visionfive2/soc/u74.toml"),
     profile: None,
 
-    dtb: include_bytes!("../../../platforms/reference/embedded/visionfive2/soc/u74.dtb"),
+    dtb: include_bytes!("../../../platforms/cpu/embedded/visionfive2/soc/u74.dtb"),
 };
 
 const RISCV_PROVIDERS: &[RiscvQuickProvider] =
     &[RISCV_VIRT, RISCV_VIRT_ADVANCED, CANMV_K230, VISIONFIVE2];
 
-const X86_MACHINE: &str = include_str!("../../../platforms/reference/server/x86-kvm/machine.toml");
-const X86_BOARD: &str = include_str!("../../../platforms/reference/server/x86-kvm/board.toml");
-const X86_SOC: &str = include_str!("../../../platforms/reference/server/x86-kvm/soc/x86-kvm.toml");
+const X86_MACHINE: &str = include_str!("../../../platforms/cpu/server/x86-kvm/machine.toml");
+const X86_BOARD: &str = include_str!("../../../platforms/cpu/server/x86-kvm/board.toml");
+const X86_SOC: &str = include_str!("../../../platforms/cpu/server/x86-kvm/soc/x86-kvm.toml");
 
 impl MachineProvider for RiscvQuickProvider {
     fn name(&self) -> &'static str {

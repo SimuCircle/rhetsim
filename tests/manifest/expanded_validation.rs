@@ -487,7 +487,7 @@ fn all_reference_machines_expand_and_validate() {
 
 fn walk_machines(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
-    let reference = root.join("platforms/reference");
+    let reference = root.join("platforms/cpu");
     for entry in std::fs::read_dir(&reference).expect("reference dir") {
         let entry = entry.expect("dir entry");
         if !entry.file_type().expect("file type").is_dir() {

@@ -45,7 +45,7 @@ fn quick_source_resolves_through_provider() {
 fn file_source_resolves_document_and_asset_dir() {
     let registry = rhetsim_control::builtin_presets::default_registry();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../platforms/reference/embedded/riscv-virt/machine.toml");
+        .join("../platforms/cpu/embedded/riscv-virt/machine.toml");
     let resolved = ManifestSource::File(path.clone())
         .resolve(&registry)
         .unwrap();

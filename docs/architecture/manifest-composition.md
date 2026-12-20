@@ -72,7 +72,7 @@
 ## 3. Quick provider 的 embedded 层
 
 内置 `MachineProvider`（`riscv-virt`、`canmv-k230`、`x86-kvm` 等）把
-`platforms/reference/.../{machine,board,soc}.toml` 通过 `include_str!` 编译
+`platforms/cpu/.../{machine,board,soc}.toml` 通过 `include_str!` 编译
 进二进制，并由 `load_layered_from_strs` 走与文件 layered 完全相同的合并
 规则。优先级：
 
@@ -81,7 +81,7 @@
    machine unit 合成）：按 `Overrides` 调整该预设；
 3. **不支持/未声明的 quick 选项** 由 provider 报错，不在 CLI 层分支。
 
-embedded 文件与 `platforms/reference/` 是源码级同构；quick 模式不会读取
+embedded 文件与 `platforms/cpu/` 是源码级同构；quick 模式不会读取
 另一套运行期 machine 拓扑。
 
 ## 4. Scenario 包装与 CLI 覆盖

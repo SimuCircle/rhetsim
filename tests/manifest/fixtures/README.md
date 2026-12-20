@@ -1,7 +1,7 @@
 # Test fixtures
 
 These files are minimal, self-contained manifests used by the crate tests. They are not reference platforms: the canonical, bootable platform
-descriptions live under `platforms/reference/` (machine directories with
+descriptions live under `platforms/cpu/` (machine directories with
 `machine.toml`, `board.toml` and `soc/`).
 
 Fixtures intentionally stay small so a test can assert every unit and bus.

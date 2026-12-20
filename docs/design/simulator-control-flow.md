@@ -89,7 +89,7 @@ pub trait MachineProvider: Send + Sync {
 `MachineRegistry` 维护 canonical name 与别名，重复注册报错；`--list-machines`
 从注册表生成发现信息。每个 Provider 可以：
 
-- 引用 `platforms/reference/<machine>` 的声明式 machine；
+- 引用 `platforms/cpu/<machine>` 的声明式 machine；
 - 或是一个很小的 preset（例如 quick mode 的最小 units），但 preset 也只
   产出 `Manifest`，不做执行；
 - scenario provider 走同一套 `ScenarioProvider` + Request 路径。

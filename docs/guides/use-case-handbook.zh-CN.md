@@ -86,12 +86,12 @@ rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
 
 ### 3.2 检查参考 manifest
 
-仓库内 `platforms/reference/` 提供分层机器和 v2 域 manifest 的结构示例：
+仓库内 `platforms/cpu/` 提供分层参考机器，`platforms/device/` 提供设备项目 board/SoC，`tests/fixtures/manifests/` 提供 v2 域 manifest 的结构示例：
 
 ```bash
 # 分层 machine/board/soc
-rhetsim platforms/reference/embedded/riscv-virt/machine.toml --print-expanded
-rhetsim inspect platforms/reference/embedded/riscv-virt/machine.toml --list-domains
+rhetsim platforms/cpu/embedded/riscv-virt/machine.toml --print-expanded
+rhetsim inspect platforms/cpu/embedded/riscv-virt/machine.toml --list-domains
 
 # 域/边界/启动序列结构检查
 rhetsim inspect tests/fixtures/manifests/dc2-ap-scp/manifest.toml --list-domains
@@ -212,12 +212,12 @@ initial_power = "on"
 
 | 位置 | 用途 |
 |---|---|
-| `platforms/reference/embedded/riscv-virt/` | 分层 machine/board/soc 的 RISC-V virt 示例 |
-| `platforms/reference/server/riscv-virt-advanced/` | 进阶 RISC-V 配置 |
-| `platforms/reference/embedded/canmv-k230/` | K230 SoC/manifest 与 profile 示例 |
-| `platforms/reference/embedded/c908-full/` | 大核/多核 C908 示例 |
-| `platforms/reference/embedded/visionfive2/` | VisionFive2 分层示例 |
-| `platforms/reference/gpgpu/x86-kvm-gpgpu/` | x86 KVM 主机 + GPGPU 示例 |
+| `platforms/cpu/embedded/riscv-virt/` | 分层 machine/board/soc 的 RISC-V virt 示例 |
+| `platforms/cpu/server/riscv-virt-advanced/` | 进阶 RISC-V 配置 |
+| `platforms/cpu/embedded/canmv-k230/` | K230 SoC/manifest 与 profile 示例 |
+| `platforms/cpu/embedded/c908-full/` | 大核/多核 C908 示例 |
+| `platforms/cpu/embedded/visionfive2/` | VisionFive2 分层示例 |
+| `platforms/device/gpgpu/hetero/` | GPGPU 项目 board/SoC（machine 在 dev-platform） |
 | `tests/fixtures/manifests/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
 | `tests/fixtures/manifests/em2-mcu-soc/` | SoC + MCU 子域、FabricPort/QoS 声明、identity DMA port |
 | `tests/fixtures/manifests/dc3-cxl/` | Host + CXL memory/device + ExternalDomain 声明与 loopback test double |

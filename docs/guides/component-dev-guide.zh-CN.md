@@ -352,7 +352,7 @@ targets = [{ unit = "timer0", base = 0x1000, size = 0x100 }]
 ```
 
 多域、boundary、boot sequence 等用法见
-[`use-case-handbook.zh-CN.md`](./use-case-handbook.zh-CN.md) 和 `platforms/reference/`
+[`use-case-handbook.zh-CN.md`](./use-case-handbook.zh-CN.md) 和 `platforms/cpu/`
 下的参考 manifest。
 
 ## 9. 检查清单

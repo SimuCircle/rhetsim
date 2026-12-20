@@ -132,7 +132,7 @@ fn list_boundaries_reports_pcie_function() {
 
 #[test]
 fn list_domains_expands_author_machine() {
-    let machine = repo_root().join("platforms/reference/embedded/riscv-virt/machine.toml");
+    let machine = repo_root().join("platforms/cpu/embedded/riscv-virt/machine.toml");
     let output = run(&[machine.to_str().expect("machine"), "--list-domains"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(

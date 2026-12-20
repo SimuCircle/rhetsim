@@ -293,7 +293,7 @@ port = "irq"
 irq = 17
 ```
 
-参考 machine（`platforms/reference/server/x86-kvm` 的 machine/board/SoC 分层）
+参考 machine（`platforms/cpu/server/x86-kvm` 的 machine/board/SoC 分层）
 或 `x86-kvm` quick provider 生成同构的形态。其他单元 kind 还有
 `rhetsim-io-virtio-console-pci`、`rhetsim-io-virtio-rng-pci` 和
 `rhetsim-io-virtio-iommu-pci`；iommu 单元由其他设备的 `iommu` 配置引用。

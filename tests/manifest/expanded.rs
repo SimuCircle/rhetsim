@@ -255,7 +255,7 @@ irq = 3
 
 #[test]
 fn all_reference_machines_expand() {
-    let paths = machine_files(&repo_root().join("platforms/reference"));
+    let paths = machine_files(&repo_root().join("platforms/cpu"));
     assert!(!paths.is_empty());
     for path in paths {
         let manifest =
