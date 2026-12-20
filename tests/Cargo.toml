@@ -782,8 +782,8 @@ name = "unit-rhetsim-accel-ai2d-tests"
 path = "unit/rhetsim-accel-ai2d/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-dpu-component-tests"
-path = "unit/rhetsim-accel-dpu/component/tests.rs"
+name = "unit-rhetsim-accel-dpu-class-tests"
+path = "unit/rhetsim-accel-dpu/class/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-accel-dpu-tests"

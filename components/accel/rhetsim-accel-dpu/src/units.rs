@@ -370,7 +370,7 @@ fn register_bridge_unit(
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
             .guarantees(ModelGuarantees::FUNCTIONAL)])
-        .config::<crate::component::DpuSocConfig>()
+        .config::<crate::class::DpuSocConfig>()
         .unit_factory(build)
         .build()
 }

@@ -6,31 +6,22 @@
 //! instance's `DpuConfig`. The root endpoint attaches its PCIe functions to
 //! the host root complex and reaches child resources through [`DpuBridge`].
 
-use crate::blk::SramVirtioBlk;
 use crate::bridge::DpuBridge;
+use crate::endpoint::{DpuEndpointUnit, PreparedDpu};
 use crate::regs::*;
 use crate::units::{DOORBELL_KIND, HOSTWIN_KIND, SERVICE_KIND};
-use crate::{RiscvSocDevice, RiscvSocOptions, VfNetConfig};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, CompositeClassDesc,
     CompositeExpandCtx, CompositePortDesc, ModelDesc,
 };
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::function_reset::FunctionResetSink;
-use rhetsim_kit::iommu::IommuAccess;
-use rhetsim_kit::mem::GuestMem;
-use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{Unit, UnitCaps};
 use rhetsim_kit::BoundaryKind;
 use rhetsim_kit::ComponentBuildCtx;
 use rhetsim_kit::ComponentConfig;
-use rhetsim_pci::PciFunction;
-use rhetsim_virtio_api::host::{find_virtio_pci_host, PcieEndpointAttach, PcieEndpointContext};
-use rhetsim_virtio_api::iommu::AccessPlatformBackend;
-use rhetsim_virtio_api::{virtio_function, VirtioBackend, VirtioDesc, VirtioPciFunction};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub use crate::units::{
     dpu_doorbell_class, dpu_hostwin_class, dpu_service_class, dpu_soc_class, DpuDoorbellUnit,
@@ -267,77 +258,6 @@ pub fn composite_desc() -> CompositeClassDesc {
     }
 }
 
-/// Prepared endpoint inputs resolved once at component construction.
-struct PreparedDpu {
-    virtio_inner: bool,
-    virtio_blk: bool,
-    vf_net: Option<rhetsim_virtio_api::NetBackendKind>,
-    flr_sink: Arc<dyn FunctionResetSink>,
-    timeline: Option<rhetsim_kit::time::TimelineHandle>,
-    bridge: Arc<DpuBridge>,
-}
-
-/// Composite PCIe endpoint owner unit.
-pub struct DpuEndpointUnit {
-    id: UnitId,
-    host_id: String,
-    iommu: Option<String>,
-    prepared: Mutex<Option<PreparedDpu>>,
-}
-
-impl Unit for DpuEndpointUnit {
-    fn id(&self) -> &UnitId {
-        &self.id
-    }
-
-    fn kind(&self) -> &'static str {
-        KIND
-    }
-
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::COMPOSITE
-    }
-
-    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
-        let prepared = self.prepared.lock_or_recover().take().ok_or_else(|| {
-            OmniError::InvalidState(format!("PCIe endpoint '{}' was already realized", self.id))
-        })?;
-        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
-                "PCIe endpoint '{}': host unit '{}' does not expose a PCIe host interface",
-                self.id, self.host_id
-            ))
-        })?;
-        host.prepare_host_io();
-        let dma_port = if self.iommu.is_some() {
-            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
-                    "PCIe endpoint '{}': iommu requires a boundary DmaPort",
-                    self.id
-                ))
-            })?;
-            Some(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
-                lookup,
-                format!("{}.dma", self.id),
-                rhetsim_kit::security::SecurityWorld::Normal,
-            ))
-        } else {
-            None
-        };
-        let builder: rhetsim_virtio_api::host::PcieEndpointBuilder =
-            Box::new(move |context| build_endpoint_functions(context, prepared));
-        host.attach_pcie_endpoint(
-            self.id.as_str(),
-            &PcieEndpointAttach {
-                iommu: self.iommu.clone(),
-                dma_port,
-            },
-            builder,
-        )?;
-        Ok(())
-    }
-}
-
 fn resolve(manifest_dir: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     if path.is_absolute() {
@@ -402,177 +322,20 @@ fn build_dpu_unit(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let bridge = Arc::new(DpuBridge::new(inner_os, inner_uart_log, inner_uart_input));
     ctx.services
         .replace_typed(DpuBridge::service_key(&child_id), Arc::clone(&bridge))?;
-    let prepared = PreparedDpu {
+    let prepared = PreparedDpu::new(
         virtio_inner,
         virtio_blk,
         vf_net,
         flr_sink,
-        timeline: ctx.timeline.clone(),
+        ctx.timeline.clone(),
         bridge,
-    };
-    Ok(Box::new(DpuEndpointUnit {
-        id: ctx.id.clone(),
-        host_id: config.host,
-        iommu: config.iommu,
-        prepared: Mutex::new(Some(prepared)),
-    }))
-}
-
-fn build_endpoint_functions(
-    context: &PcieEndpointContext,
-    prepared: PreparedDpu,
-) -> OmniResult<Vec<Box<dyn PciFunction>>> {
-    let bdf = context.bdf;
-    let bridge = Arc::clone(&prepared.bridge);
-    let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
-    bridge.set_guest(Arc::clone(&guest_mem), context.guest_size);
-    let vf_net = prepared
-        .vf_net
-        .map(|kind| VfNetConfig::new(kind, Arc::clone(&context.rx_kicker)));
-    let mut soc = RiscvSocDevice::new_platform(
-        bdf,
-        Arc::clone(&context.msi),
-        context,
-        RiscvSocOptions {
-            guest_mem: Some(Arc::clone(&guest_mem)),
-            guest_size: context.guest_size,
-            firmware: None,
-            inner_os: None,
-            inner_uart_log: None,
-            inner_uart_input: None,
-            inner_virtio: prepared.virtio_inner,
-            sriov_vfs: 1,
-            vf_net,
-            flr_sink: Some(prepared.flr_sink),
-        },
-        bridge,
-        prepared.timeline,
-    )?;
-    let sram = soc.virtio_sram();
-    let service = if prepared.virtio_inner {
-        soc.virtio_service()
-    } else {
-        None
-    };
-    if prepared.virtio_blk {
-        soc.set_multifunction();
-    }
-    let mut functions: Vec<Box<dyn PciFunction>> = vec![Box::new(soc)];
-    if prepared.virtio_blk {
-        let fallback = SramVirtioBlk::new(Arc::clone(&sram));
-        let translation = context.translation.as_ref().map(|translation| {
-            (
-                Arc::clone(&translation.program),
-                translation.endpoint_id((bdf.0, 0, 1)),
-            )
-        });
-        let backend: Box<dyn VirtioBackend> = if prepared.virtio_inner {
-            let service = service.ok_or_else(|| {
-                OmniError::InvalidConfig("inner virtio service was not created".into())
-            })?;
-            Box::new(InnerVirtioBlk::new(service, fallback, translation))
-        } else {
-            Box::new(fallback)
-        };
-        let backend: Box<dyn VirtioBackend> = if context.translation.is_some() {
-            Box::new(AccessPlatformBackend::new(backend))
-        } else {
-            backend
-        };
-        let mem: Arc<dyn GuestMem> = context.endpoint_memory((bdf.0, 0, 1))?;
-        let mut function: Box<dyn VirtioPciFunction> =
-            virtio_function((bdf.0, 0, 1), backend, mem, Arc::clone(&context.msi))?;
-        function.set_multifunction();
-        function.set_interrupt_line(u8::try_from(context.interrupt_line).map_err(|_| {
-            OmniError::InvalidConfig(format!(
-                "PCIe endpoint interrupt line {} exceeds 255",
-                context.interrupt_line
-            ))
-        })?);
-        functions.push(function);
-    }
-    Ok(functions)
-}
-
-struct InnerVirtioBlk {
-    service: Arc<crate::VirtioService>,
-    fallback: SramVirtioBlk,
-    translation: Option<(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
-}
-
-impl InnerVirtioBlk {
-    fn new(
-        service: Arc<crate::VirtioService>,
-        fallback: SramVirtioBlk,
-        translation: Option<(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
-    ) -> Self {
-        Self {
-            service,
-            fallback,
-            translation,
-        }
-    }
-}
-
-impl VirtioBackend for InnerVirtioBlk {
-    fn device_type(&self) -> u16 {
-        self.fallback.device_type()
-    }
-
-    fn class_code(&self) -> u32 {
-        self.fallback.class_code()
-    }
-
-    fn features(&self) -> u64 {
-        self.fallback.features()
-    }
-
-    fn num_queues(&self) -> u16 {
-        self.fallback.num_queues()
-    }
-
-    fn config_read(&self, offset: u64) -> u8 {
-        self.fallback.config_read(offset)
-    }
-
-    fn handle(
-        &mut self,
-        queue: u16,
-        chain: &[VirtioDesc],
-        mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
-        if !self.service.ready() {
-            return self.fallback.handle(queue, chain, mem);
-        }
-        let descs: Vec<crate::VirtioChainDesc> = chain
-            .iter()
-            .map(|desc| {
-                let addr = match &self.translation {
-                    Some((program, endpoint)) => program.translate(
-                        *endpoint,
-                        desc.addr,
-                        u64::from(desc.len),
-                        IommuAccess::Read,
-                    )?,
-                    None => desc.addr,
-                };
-                Ok(crate::VirtioChainDesc {
-                    addr,
-                    len: desc.len,
-                    flags: u32::from(desc.flags),
-                })
-            })
-            .collect::<OmniResult<Vec<_>>>()?;
-        self.service.submit(queue, &descs).map(Some)
-    }
-
-    fn reset(&mut self) {
-        self.fallback.reset();
-    }
-
-    fn stats(&self) -> Option<rhetsim_virtio_api::BackendStats> {
-        self.fallback.stats()
-    }
+    );
+    Ok(Box::new(DpuEndpointUnit::new(
+        ctx.id.clone(),
+        config.host,
+        config.iommu,
+        prepared,
+    )))
 }
 
 rhetsim_kit::register_component!(dpu_class, DPU_CLASS_REGISTRATION);

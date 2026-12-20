@@ -1,5 +1,5 @@
 use rhetsim_accel_dpu::blk::SramVirtioBlk;
-use rhetsim_accel_dpu::component::*;
+use rhetsim_accel_dpu::class::*;
 use rhetsim_accel_dpu::regs::VIRTIO_SRAM_BASE;
 use rhetsim_accel_dpu::DpuMemory;
 use rhetsim_kit::class::CompositeExpandCtx;
