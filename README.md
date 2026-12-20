@@ -204,8 +204,8 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 
 Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
 `canmv-k230`, `visionfive2`), `platforms/reference/server/`
-(`riscv-virt-advanced`, `x86-kvm`) and `platforms/reference/hetero/`
-(`arm-riscv-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
+(`riscv-virt-advanced`, `x86-kvm`) and `platforms/reference/gpgpu/`
+(`x86-kvm-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
 Each layered machine directory keeps its SoC profile under `soc/`. The
 `dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only
 manifests live under `tests/fixtures/manifests/` as validation fixtures
@@ -233,8 +233,8 @@ loader merges machine, board and SoC into the same flat manifest and validates
 duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
 profile and the DTB `riscv,isa` string. Layered reference machines live in
 `platforms/reference/{embedded,server}/<machine>/` and
-`platforms/reference/hetero/` (the `arm-riscv-gpgpu` machine directory); each
-has its own board and `soc/` directory. Generate a flat manifest from a machine with
+`platforms/reference/gpgpu/x86-kvm-gpgpu/`; each has its own board and `soc/`
+directory. Generate a flat manifest from a machine with
 `rhetsim <machine.toml> --flatten`. Schema-v2 domain reference manifests
 are listed in [`platforms/README.md`](./platforms/README.md).
 
@@ -404,7 +404,7 @@ rhetsim/
 │   ├── rhetsim-cli/         # CLI entry (rhetsim)
 │   └── rhetsim-builtin/     # built-in component registry
 ├── tests/                   # Unit/integration tests and fixtures (rhetsim-tests)
-├── platforms/               # Reference machines (embedded/server/hetero)
+├── platforms/               # Reference machines (embedded/server/gpgpu)
 ├── templates/               # component and plugin author templates
 ├── tools/                   # Test front-end, KPU VM runner and debug surface (rhetsim-test, rhetsim-kpu-vm-run, rhetsim-dbg)
 └── docs/                    # Technical documentation

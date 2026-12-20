@@ -52,16 +52,17 @@ reference/
 │   └── chiplet-d2d/           # chiplet d2d reference manifest + README
 │       ├── manifest.toml
 │       └── README.md
-└── hetero/                    # heterogeneous class (arm-riscv-gpgpu machine dir)
-    ├── machine.toml
-    ├── board.toml
-    └── soc/
-        └── arm-riscv-gpgpu.toml
+└── gpgpu/                     # GPGPU project
+    └── x86-kvm-gpgpu/         # layered machine (x86 KVM host + GPGPU)
+        ├── machine.toml
+        ├── board.toml
+        └── soc/
+            └── hetero.toml
 ```
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
 directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
-`riscv-virt-advanced`, `arm-riscv-gpgpu`, `x86-kvm`):
+`riscv-virt-advanced`, `x86-kvm`, `x86-kvm-gpgpu`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
   description (firmware, kernel, initrd, DTB, bootargs).
@@ -70,13 +71,14 @@ directories (`riscv-virt`, `canmv-k230`, `c908-full`, `visionfive2`,
 - `soc/<profile>.toml` is the chip: CPUs, interrupt controllers and the chip
   address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
 
-Unlike the `embedded/` and `server/` class directories, `hetero/` is itself the
-`arm-riscv-gpgpu` machine directory.
+The `gpgpu/` project directory holds the `x86-kvm-gpgpu` machine, which builds
+on the x86 KVM host machine core and adds the `rhetsim-accel-gpgpu` unit to
+the `hetero` SoC.
 
 Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
-`riscv-virt-advanced`, `arm-riscv-gpgpu` and `x86-kvm`; SoC names include `riscv-virt`,
+`riscv-virt-advanced`, `x86-kvm` and `x86-kvm-gpgpu`; SoC names include `riscv-virt`,
 `c908-full`, `k230`,
-`u74`, `riscv-virt-advanced`, `arm-riscv-gpgpu` and `x86-kvm`. `x86-kvm` is the
+`u74`, `riscv-virt-advanced`, `x86-kvm` and `hetero`. `x86-kvm` is the
 host-driven KVM machine preset: its `[boot]` description declares route,
 memory, boot assets and boot options, while `soc/x86-kvm.toml` declares the
 `rhetsim-cpu-x86` machine core (`backend = "kvm"`). x86 virtio peripherals

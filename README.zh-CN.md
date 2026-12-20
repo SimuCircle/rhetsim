@@ -195,7 +195,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 
 参考机器位于 `platforms/reference/embedded/`（`riscv-virt`、`canmv-k230`、
 `visionfive2`）、`platforms/reference/server/`（`riscv-virt-advanced`、`x86-kvm`）和
-`platforms/reference/hetero/`（`arm-riscv-gpgpu`）；`k230` 机器预设使用
+`platforms/reference/gpgpu/`（`x86-kvm-gpgpu`）；`k230` 机器预设使用
 `embedded/c908-full/`。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明
 manifest 已移至 `tests/fixtures/manifests/` 作为校验夹具（只校验与列出，
@@ -221,7 +221,7 @@ dtb = "soc/riscv-virt.dtb"
 machine、board、SoC 三层合并成同一个扁平 manifest，并校验重复 ID、悬空总线
 引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。分层参考机器位于
 `platforms/reference/{embedded,server}/<machine>/` 与
-`platforms/reference/hetero/`（即 `arm-riscv-gpgpu` 机器目录），每个分层机器有自己的
+`platforms/reference/gpgpu/x86-kvm-gpgpu/`，每个分层机器有自己的
 board 和 `soc/` 目录。可用 `rhetsim <machine.toml> --flatten` 生成扁平
 manifest；schema v2 域参考 manifest 见
 [`platforms/README.md`](./platforms/README.md)。
@@ -387,7 +387,7 @@ rhetsim/
 │   ├── rhetsim-cli/         # CLI 入口（rhetsim）
 │   └── rhetsim-builtin/     # 内置组件注册表
 ├── tests/                   # 单元/集成测试与 fixtures（rhetsim-tests）
-├── platforms/               # 参考机器（embedded/server/hetero）
+├── platforms/               # 参考机器（embedded/server/gpgpu）
 ├── templates/               # 组件与插件作者模板
 ├── tools/                   # 测试前端、KPU VM runner 与调试接口（rhetsim-test、rhetsim-kpu-vm-run、rhetsim-dbg）
 └── docs/                    # 技术文档

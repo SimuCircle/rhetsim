@@ -20,7 +20,7 @@ fn machine(name: &str) -> PathBuf {
         "c908-full" => "embedded/c908-full/machine.toml",
         "visionfive2" => "embedded/visionfive2/machine.toml",
         "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
-        "arm-riscv-gpgpu" => "hetero/machine.toml",
+        "x86-kvm-gpgpu" => "gpgpu/x86-kvm-gpgpu/machine.toml",
         "canmv-k230" => "embedded/canmv-k230/machine.toml",
         "x86-kvm" => "server/x86-kvm/machine.toml",
         other => panic!("unknown reference machine: {other}"),
@@ -90,7 +90,7 @@ fn machine_dtbs_exist_under_their_soc_directory() {
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
-        "arm-riscv-gpgpu",
+        "x86-kvm-gpgpu",
     ] {
         let path = machine(name);
         let manifest =
@@ -120,7 +120,7 @@ fn name_dir(name: &str) -> &'static str {
         "canmv-k230" => "embedded/canmv-k230",
         "visionfive2" => "embedded/visionfive2",
         "riscv-virt-advanced" => "server/riscv-virt-advanced",
-        "arm-riscv-gpgpu" => "hetero",
+        "x86-kvm-gpgpu" => "gpgpu/x86-kvm-gpgpu",
         other => panic!("unknown reference machine: {other}"),
     }
 }
@@ -165,7 +165,7 @@ fn flattened_manifests_reload() {
         "canmv-k230",
         "visionfive2",
         "riscv-virt-advanced",
-        "arm-riscv-gpgpu",
+        "x86-kvm-gpgpu",
         "x86-kvm",
     ] {
         let manifest = load_from_file(&machine(name)).unwrap_or_else(|e| panic!("{name}: {e}"));

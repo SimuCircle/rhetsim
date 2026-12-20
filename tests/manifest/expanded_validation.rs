@@ -493,11 +493,6 @@ fn walk_machines(root: &std::path::Path) -> Vec<std::path::PathBuf> {
         if !entry.file_type().expect("file type").is_dir() {
             continue;
         }
-        // A class directory can itself be a machine directory (e.g. hetero/).
-        let direct = entry.path().join("machine.toml");
-        if direct.is_file() {
-            found.push(direct);
-        }
         for family in std::fs::read_dir(entry.path()).expect("family dir") {
             let family = family.expect("dir entry");
             if !family.file_type().expect("file type").is_dir() {
