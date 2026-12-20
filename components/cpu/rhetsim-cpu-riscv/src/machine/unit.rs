@@ -89,6 +89,9 @@ impl Unit for RiscvCpu {
 
     fn reset(&mut self) -> OmniResult<()> {
         self.arch.reset(self.mem_base);
+        self.stip_line_owned = false;
+        self.ssip_line_owned = false;
+        self.seip_line_owned = false;
         self.jit_fault = None;
         self.slow_loads = 0;
         self.slow_stores = 0;

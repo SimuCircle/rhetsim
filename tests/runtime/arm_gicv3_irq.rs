@@ -127,8 +127,9 @@ fn arm_gicv3_spi_interrupt() {
     cpu.exec(15).unwrap();
     assert!(!cpu.is_halted(), "CPU should be polling, not halted");
 
-    // Phase 2: raise SPI 32 externally
-    gic.raise(32).unwrap();
+    // Phase 2: send a single SPI 32 pulse (the handler does not deassert a
+    // level line, so keep this one-shot flow edge-latched).
+    gic.pulse(32).unwrap();
     assert!(gic.pending_irq(0).is_some(), "SPI 32 should be pending");
 
     // Phase 3: handler fires, sets flag, ERET, main sees flag and halts

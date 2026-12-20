@@ -46,12 +46,12 @@ pub fn gicv3_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0800_0000);
-            Ok(Box::new(Gicv3::new(
+            Ok(Box::new(Gicv3::try_new(
                 ctx.id.as_str(),
                 num_cpus,
                 num_spis,
                 base,
-            )))
+            )?))
         })
         .build()
 }

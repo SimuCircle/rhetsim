@@ -11,7 +11,7 @@
 //! Total size: 0x10000 + num_cpus * 0x20000
 
 use crate::gicc::Gicc;
-use crate::gicd::Gicd;
+use crate::gicd::{Gicd, MAX_SPIS};
 use crate::gicr::Gicr;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
@@ -65,8 +65,38 @@ impl Clone for Gicv3 {
 }
 
 impl Gicv3 {
+    /// Fallible constructor used by the component factory and config
+    /// validation; invalid CPU/SPI counts and base overflow return
+    /// `InvalidConfig`.
+    pub fn try_new(id: &str, num_cpus: usize, num_spis: usize, base: u64) -> OmniResult<Self> {
+        if num_cpus == 0 || num_cpus > 256 {
+            return Err(OmniError::InvalidConfig(format!(
+                "GICv3 num_cpus {num_cpus} is outside 1..=256"
+            )));
+        }
+        if num_spis > MAX_SPIS {
+            return Err(OmniError::InvalidConfig(format!(
+                "GICv3 num_irqs {num_spis} is outside 0..={MAX_SPIS}"
+            )));
+        }
+        let size = Self::total_size_for(num_cpus);
+        if base > u64::MAX - size {
+            return Err(OmniError::InvalidConfig(format!(
+                "GICv3 base {base:#x} overflows the address space"
+            )));
+        }
+        Ok(Self::build(id, num_cpus, num_spis, base))
+    }
+
+    /// Compatibility constructor: invalid counts are clamped instead of
+    /// asserting; validated construction goes through [`Gicv3::try_new`].
     pub fn new(id: &str, num_cpus: usize, num_spis: usize, base: u64) -> Self {
-        assert!(num_cpus > 0 && num_cpus <= 256);
+        let num_cpus = num_cpus.clamp(1, 256);
+        let num_spis = num_spis.min(MAX_SPIS);
+        Self::build(id, num_cpus, num_spis, base)
+    }
+
+    fn build(id: &str, num_cpus: usize, num_spis: usize, base: u64) -> Self {
         let gicrs: Vec<Gicr> = (0..num_cpus).map(|i| Gicr::new(i as u8)).collect();
         let giccs: Vec<Gicc> = (0..num_cpus).map(|i| Gicc::new(i as u8)).collect();
         Self {
@@ -81,8 +111,41 @@ impl Gicv3 {
         }
     }
 
+    fn total_size_for(num_cpus: usize) -> u64 {
+        GICD_SIZE + num_cpus as u64 * GICR_FRAME_SIZE
+    }
+
     fn total_size(&self) -> u64 {
-        GICD_SIZE + self.num_cpus as u64 * GICR_FRAME_SIZE
+        Self::total_size_for(self.num_cpus)
+    }
+
+    /// Highest-priority pending interrupt across GICR (SGI/PPI) and GICD
+    /// (SPI) for `cpu`. Lower priority value wins; ties go to the lower
+    /// INTID. Returns `(intid, priority, is_spi)`.
+    fn select_pending(&self, cpu: usize) -> Option<(u32, u8, bool)> {
+        if cpu >= self.num_cpus {
+            return None;
+        }
+        let redist = self.gicrs[cpu]
+            .highest_pending()
+            .map(|(intid, prio)| (intid as u32, prio, false));
+        let spi = {
+            let gicd = self.gicd.read_or_recover();
+            gicd.highest_pending_spi(cpu as u8)
+                .map(|(intid, prio)| (intid as u32, prio, true))
+        };
+        match (redist, spi) {
+            (Some(r), Some(s)) => {
+                if (r.1, r.0) <= (s.1, s.0) {
+                    Some(r)
+                } else {
+                    Some(s)
+                }
+            }
+            (Some(r), None) => Some(r),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
+        }
     }
 
     /// Check if CPU `cpu` has a pending interrupt that should be signaled.
@@ -96,21 +159,8 @@ impl Gicv3 {
             return None;
         }
         let pmr = giccs[cpu].pmr();
-
-        // Check redistributor (SGI/PPI) first
-        if let Some((intid, prio)) = self.gicrs[cpu].highest_pending() {
-            if prio < pmr {
-                return Some(intid as u32);
-            }
-        }
-        // Then check distributor (SPI)
-        let gicd = self.gicd.read_or_recover();
-        if let Some((intid, prio)) = gicd.highest_pending_spi(cpu as u8) {
-            if prio < pmr {
-                return Some(intid as u32);
-            }
-        }
-        None
+        let (intid, prio, _) = self.select_pending(cpu)?;
+        (prio < pmr).then_some(intid)
     }
 
     /// Acknowledge interrupt (ICC_IAR1 read): returns INTID, marks active, clears pending.
@@ -125,35 +175,38 @@ impl Gicv3 {
         let pmr = giccs[cpu].pmr();
         drop(giccs);
 
-        // SGI/PPI
-        if let Some((intid, prio)) = self.gicrs[cpu].highest_pending() {
-            if prio < pmr {
-                self.gicrs[cpu].set_pending(intid, false);
-                self.gicrs[cpu].set_active(intid, true);
-                return intid as u32;
-            }
+        let Some((intid, prio, is_spi)) = self.select_pending(cpu) else {
+            return 1023;
+        };
+        if prio >= pmr {
+            return 1023;
         }
-        // SPI
-        let gicd = self.gicd.read_or_recover();
-        if let Some((intid, prio)) = gicd.highest_pending_spi(cpu as u8) {
-            if prio < pmr {
-                gicd.set_spi_pending(intid, false);
-                gicd.set_spi_active(intid, true);
-                return intid as u32;
-            }
+        let intid = intid as usize;
+        if is_spi {
+            let gicd = self.gicd.read_or_recover();
+            gicd.set_spi_pending(intid, false);
+            gicd.set_spi_active(intid, true);
+        } else {
+            self.gicrs[cpu].set_pending(intid, false);
+            self.gicrs[cpu].set_active(intid, true);
         }
-        1023 // spurious
+        intid as u32
     }
 
-    /// End of interrupt (ICC_EOIR1 write): deactivates the interrupt.
+    /// End of interrupt (ICC_EOIR1 write): deactivates the interrupt. A
+    /// level-sensitive SPI that is still asserted is re-pended by the gateway.
     pub fn eoi(&self, cpu: usize, intid: u32) {
         let intid = intid as usize;
         if intid < 32 {
             if cpu < self.num_cpus {
                 self.gicrs[cpu].set_active(intid, false);
             }
-        } else if intid < 1020 {
-            self.gicd.read_or_recover().set_spi_active(intid, false);
+        } else if intid >= 32 && intid < 32 + self.num_spis {
+            let gicd = self.gicd.read_or_recover();
+            gicd.set_spi_active(intid, false);
+            if gicd.is_spi_level(intid) {
+                gicd.set_spi_pending(intid, true);
+            }
         }
     }
 
@@ -419,6 +472,25 @@ impl MemTarget for Gicv3 {
                 }
                 return Ok(value);
             }
+            if (0x6000..0x8000).contains(&offset) {
+                let aligned = offset & !7;
+                let shift = ((offset - aligned) * 8) as u32;
+                let full = gicd.read_reg(aligned);
+                let value = match bytes {
+                    1 => (full >> shift) & 0xFF,
+                    2 => (full >> shift) & 0xFFFF,
+                    4 => (full >> shift) & 0xFFFF_FFFF,
+                    8 => {
+                        if shift == 0 {
+                            full
+                        } else {
+                            full >> shift
+                        }
+                    }
+                    _ => full,
+                };
+                return Ok(value);
+            }
             return Ok(gicd.read_reg(offset));
         }
         let gicr_offset = offset - GICD_SIZE;
@@ -480,6 +552,28 @@ impl MemTarget for Gicv3 {
                 }
                 return Ok(());
             }
+            if (0x6000..0x8000).contains(&offset) {
+                let aligned = offset & !7;
+                let shift = ((offset - aligned) * 8) as u32;
+                let mut gicd = self.gicd.write_or_recover();
+                let old = gicd.read_reg(aligned);
+                let mask: u64 = match bytes {
+                    1 => 0xFF,
+                    2 => 0xFFFF,
+                    4 => 0xFFFF_FFFF,
+                    _ => u64::MAX,
+                };
+                let new = if shift == 0 {
+                    (old & !mask) | (val & mask)
+                } else if shift < 64 {
+                    let mask = mask.checked_shl(shift).unwrap_or(0);
+                    (old & !mask) | (val.checked_shl(shift).unwrap_or(0) & mask)
+                } else {
+                    old
+                };
+                gicd.write_reg(aligned, new);
+                return Ok(());
+            }
             self.gicd.write_or_recover().write_reg(offset, val);
             return Ok(());
         }
@@ -527,6 +621,10 @@ impl IrqSink for Gicv3 {
         self.sink_handle().lower(irq_num)
     }
 
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        self.sink_handle().pulse(irq_num)
+    }
+
     fn irq_count(&self) -> u32 {
         self.num_spis as u32
     }
@@ -538,8 +636,8 @@ struct GicSink {
     num_spis: usize,
 }
 
-impl IrqSink for GicSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+impl GicSink {
+    fn validate_intid(&self, irq_num: u32) -> OmniResult<usize> {
         let intid = irq_num as usize;
         if intid < 32 {
             return Err(OmniError::IrqNotFound(format!(
@@ -553,19 +651,31 @@ impl IrqSink for GicSink {
                 intid
             )));
         }
-        self.gicd.read_or_recover().set_spi_pending(intid, true);
+        Ok(intid)
+    }
+}
+
+impl IrqSink for GicSink {
+    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+        let intid = self.validate_intid(irq_num)?;
+        let gicd = self.gicd.read_or_recover();
+        gicd.set_spi_level(intid, true);
+        gicd.set_spi_pending(intid, true);
         Ok(())
     }
 
     fn lower(&self, irq_num: u32) -> OmniResult<()> {
-        let intid = irq_num as usize;
-        if intid < 32 || intid >= 32 + self.num_spis {
-            return Err(OmniError::IrqNotFound(format!(
-                "INTID {} out of range",
-                intid
-            )));
-        }
-        self.gicd.read_or_recover().set_spi_pending(intid, false);
+        let intid = self.validate_intid(irq_num)?;
+        let gicd = self.gicd.read_or_recover();
+        gicd.set_spi_level(intid, false);
+        gicd.set_spi_pending(intid, false);
+        Ok(())
+    }
+
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        let intid = self.validate_intid(irq_num)?;
+        // Edge/MSI pulse latches pending without asserting a level.
+        self.gicd.read_or_recover().set_spi_pending(intid, true);
         Ok(())
     }
 

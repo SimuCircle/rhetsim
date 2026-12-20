@@ -1143,3 +1143,45 @@ fn fp_csr_write_marks_fs_dirty_and_updates_sd() {
         );
     }
 }
+
+#[test]
+fn seip_software_injection_survives_platform_line_sync() {
+    use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SwitchLine(AtomicBool);
+    impl IrqLineSource for SwitchLine {
+        fn is_asserted(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    let mut cpu = cpu_with_ram("seip-owner", 0x1000, 0x8000_0000);
+    cpu.set_jit_enabled(false);
+    let line = Arc::new(SwitchLine(AtomicBool::new(false)));
+    cpu.set_irq_line(RiscvIrqLine::SExt, line.clone());
+    let nops = [0x0000_0013u32; 4];
+    for (i, insn) in nops.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .unwrap();
+    }
+    cpu.set_pc(0x8000_0000);
+
+    // Software-injected MIP_SEIP survives a deasserted PLIC supervisor line.
+    cpu.csr_mut().write(csr::MIP, csr::MIP_SEIP);
+    cpu.exec(1).unwrap();
+    assert_ne!(cpu.csr().mip & csr::MIP_SEIP, 0);
+
+    // An asserted line owns and clears the bit when it later deasserts.
+    line.0.store(true, Ordering::Relaxed);
+    cpu.exec(1).unwrap();
+    assert_ne!(cpu.csr().mip & csr::MIP_SEIP, 0);
+    line.0.store(false, Ordering::Relaxed);
+    cpu.exec(1).unwrap();
+    assert_eq!(cpu.csr().mip & csr::MIP_SEIP, 0);
+
+    // Re-enabling the line sets it again.
+    line.0.store(true, Ordering::Relaxed);
+    cpu.exec(1).unwrap();
+    assert_ne!(cpu.csr().mip & csr::MIP_SEIP, 0);
+}

@@ -204,3 +204,48 @@ fn test_concurrent_partial_mtime_writes() {
         assert_eq!((val >> (i * 8)) & 0xFF, 0x10 + i);
     }
 }
+
+#[test]
+fn msip_and_ssip_respect_byte_lanes_and_width() {
+    let clint = Clint::new("clint0", 2, 0x200_0000);
+
+    // A non-bit byte lane must not set MSIP bit 0.
+    clint.write(MSIP_BASE + 1, MemAccessSize::U8, 1).unwrap();
+    assert!(!clint.sw_pending(0));
+    clint.write(MSIP_BASE, MemAccessSize::U8, 1).unwrap();
+    assert!(clint.sw_pending(0));
+    assert_eq!(clint.read(MSIP_BASE, MemAccessSize::U8).unwrap(), 1);
+    assert_eq!(clint.read(MSIP_BASE + 1, MemAccessSize::U8).unwrap(), 0);
+    clint.write(MSIP_BASE + 1, MemAccessSize::U8, 0xFF).unwrap();
+    assert!(clint.sw_pending(0));
+    clint.write(MSIP_BASE, MemAccessSize::U32, 0).unwrap();
+    assert!(!clint.sw_pending(0));
+    clint.write(MSIP_BASE, MemAccessSize::U16, 1).unwrap();
+    assert!(clint.sw_pending(0));
+
+    // Hart 1 is isolated and the supervisor software window shares the rules.
+    clint.write(MSIP_BASE + 4, MemAccessSize::U8, 1).unwrap();
+    assert!(clint.sw_pending(1));
+    assert!(clint.sw_pending(0));
+    clint.write(SSIP_BASE + 2, MemAccessSize::U8, 1).unwrap();
+    assert!(!clint.ssoft_pending(0));
+    clint.write(SSIP_BASE, MemAccessSize::U8, 1).unwrap();
+    assert!(clint.ssoft_pending(0));
+    clint.write(SSIP_BASE + 1, MemAccessSize::U8, 0xFF).unwrap();
+    assert!(clint.ssoft_pending(0));
+    clint.write(SSIP_BASE, MemAccessSize::U8, 0).unwrap();
+    assert!(!clint.ssoft_pending(0));
+}
+
+#[test]
+fn clint_validates_configuration_without_assertions() {
+    assert!(Clint::try_new("clint0", 0, 0x200_0000).is_err());
+    assert!(Clint::try_new("clint0", 4096, 0x200_0000).is_err());
+    assert!(Clint::try_new("clint0", 1, u64::MAX - 8).is_err());
+    assert!(Clint::try_new("clint0", 1, 0x200_0000).is_ok());
+
+    let clint = Clint::new("clint0", 0, 0);
+    assert_eq!(clint.num_harts(), 1);
+    let clint = Clint::new("clint0", usize::MAX, 0);
+    assert_eq!(clint.num_harts(), 4095);
+}

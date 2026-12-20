@@ -1,7 +1,7 @@
 //! GICv3 Distributor (GICD)
 //!
 //! Memory map (per ARM GICv3 spec, subset):
-//!   0x0000  GICD_CTLR        — control (enable groups)
+//!   0x0000  GICD_CTLR        — control (group enables, ARE, E1NWF)
 //!   0x0004  GICD_TYPER       — type (IT lines, CPUs)
 //!   0x0080  GICD_IGROUPR     — interrupt group (32 bits per word, SPI starting at 32)
 //!   0x0100  GICD_ISENABLER   — set-enable (32 bits per word)
@@ -16,37 +16,61 @@
 //! This distributor handles SPIs (Shared Peripheral Interrupts, INTID 32..1020).
 //! SGIs (0..15) and PPIs (16..31) are managed by the Redistributor.
 
+use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
-const MAX_SPIS: usize = 988; // INTIDs 32..1019
-                             // Reserved for future INTID range validation.
-#[allow(dead_code)]
-const MAX_INTIDS: usize = 1020;
+/// Maximum number of SPIs (INTIDs 32..1019, matching the 1020 INTID model).
+pub const MAX_SPIS: usize = 988;
+/// Highest INTID modeled by the distributor.
+pub const MAX_INTIDS: usize = 32 + MAX_SPIS;
+/// Writable GICD_CTLR bits: EnableGrp0/1NS/1S, ARE_S/NS, DS, E1NWF.
+/// Bit 3 is reserved and reads as zero.
+const CTLR_WRITABLE: u32 = 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x40 | 0x80;
+const CTLR_GROUP_MASK: u32 = 0x7;
 
 pub struct Gicd {
-    enabled: bool,
+    control: u32,
     num_spis: usize,
     enable: RwLock<Vec<u32>>,  // set-enable bits, indexed by word (INTID/32)
     pending: RwLock<Vec<u32>>, // pending bits
     active: RwLock<Vec<u32>>,  // active bits
+    spi_level: RwLock<Vec<bool>>, // level-triggered SPI line state
     priority: RwLock<Vec<u8>>, // per-INTID priority
-    target_cpu: RwLock<Vec<u8>>, // affinity target CPU for each SPI
+    target_affinity: RwLock<Vec<u32>>, // IROUTER affinity field per SPI
+    routing_mode: RwLock<Vec<bool>>, // IROUTER.IRM per SPI
 }
 
 impl Gicd {
+    /// Fallible constructor for the factory/config path.
+    pub fn try_new(num_spis: usize) -> OmniResult<Self> {
+        if num_spis > MAX_SPIS {
+            return Err(OmniError::InvalidConfig(format!(
+                "GICv3 num_spis {num_spis} is outside 0..={MAX_SPIS}"
+            )));
+        }
+        Ok(Self::build(num_spis))
+    }
+
+    /// Compatibility constructor: invalid counts are clamped instead of
+    /// asserting; validated construction goes through [`Gicd::try_new`].
     pub fn new(num_spis: usize) -> Self {
-        assert!(num_spis <= MAX_SPIS);
+        Self::build(num_spis.min(MAX_SPIS))
+    }
+
+    fn build(num_spis: usize) -> Self {
         let total = 32 + num_spis; // SGI/PPI (0..31) + SPIs
         let words = total.div_ceil(32);
         Self {
-            enabled: false,
+            control: 0,
             num_spis,
             enable: RwLock::new(vec![0u32; words]),
             pending: RwLock::new(vec![0u32; words]),
             active: RwLock::new(vec![0u32; words]),
+            spi_level: RwLock::new(vec![false; num_spis]),
             priority: RwLock::new(vec![0xFFu8; total]),
-            target_cpu: RwLock::new(vec![0u8; num_spis]),
+            target_affinity: RwLock::new(vec![0u32; num_spis]),
+            routing_mode: RwLock::new(vec![false; num_spis]),
         }
     }
 
@@ -54,11 +78,23 @@ impl Gicd {
         32 + self.num_spis
     }
     pub fn is_enabled(&self) -> bool {
-        self.enabled
+        self.control & CTLR_GROUP_MASK != 0
     }
 
     pub fn set_enabled(&mut self, en: bool) {
-        self.enabled = en;
+        if en {
+            self.control |= 1;
+        } else {
+            self.control &= !CTLR_GROUP_MASK;
+        }
+    }
+
+    pub fn control(&self) -> u32 {
+        self.control
+    }
+
+    pub fn set_control(&mut self, val: u32) {
+        self.control = val & CTLR_WRITABLE;
     }
 
     pub fn set_spi_enable(&self, intid: usize, en: bool) {
@@ -121,6 +157,30 @@ impl Gicd {
         }
     }
 
+    pub fn is_spi_active(&self, intid: usize) -> bool {
+        if intid < 32 || intid >= self.num_intids() {
+            return false;
+        }
+        let word = intid / 32;
+        let bit = intid % 32;
+        (self.active.read_or_recover()[word] >> bit) & 1 != 0
+    }
+
+    /// Track the physical line level of a level-sensitive SPI so EOI can
+    /// re-pend it while the source is still asserted.
+    pub fn set_spi_level(&self, intid: usize, asserted: bool) {
+        if intid >= 32 && intid < self.num_intids() {
+            self.spi_level.write_or_recover()[intid - 32] = asserted;
+        }
+    }
+
+    pub fn is_spi_level(&self, intid: usize) -> bool {
+        if intid < 32 || intid >= self.num_intids() {
+            return false;
+        }
+        self.spi_level.read_or_recover()[intid - 32]
+    }
+
     pub fn set_spi_priority(&self, intid: usize, prio: u8) {
         if intid >= self.num_intids() {
             return;
@@ -136,30 +196,46 @@ impl Gicd {
     }
 
     pub fn set_spi_target(&self, intid: usize, cpu: u8) {
-        if intid < 32 || intid >= self.num_intids() {
-            return;
-        }
-        self.target_cpu.write_or_recover()[intid - 32] = cpu;
+        self.set_spi_route(intid, u32::from(cpu), false);
     }
 
     pub fn spi_target(&self, intid: usize) -> u8 {
+        self.spi_route(intid).0 as u8
+    }
+
+    /// Program GICD_IROUTER affinity (bits[63:32]) and IRM (bit 31).
+    pub fn set_spi_route(&self, intid: usize, affinity: u32, irm: bool) {
         if intid < 32 || intid >= self.num_intids() {
-            return 0;
+            return;
         }
-        self.target_cpu.read_or_recover()[intid - 32]
+        let idx = intid - 32;
+        self.target_affinity.write_or_recover()[idx] = affinity;
+        self.routing_mode.write_or_recover()[idx] = irm;
+    }
+
+    pub fn spi_route(&self, intid: usize) -> (u32, bool) {
+        if intid < 32 || intid >= self.num_intids() {
+            return (0, false);
+        }
+        let idx = intid - 32;
+        (
+            self.target_affinity.read_or_recover()[idx],
+            self.routing_mode.read_or_recover()[idx],
+        )
     }
 
     /// Find the highest-priority pending+enabled SPI targeted at `cpu`.
     /// Returns (intid, priority) or None.
     pub fn highest_pending_spi(&self, cpu: u8) -> Option<(usize, u8)> {
-        if !self.enabled {
+        if !self.is_enabled() {
             return None;
         }
         let enable = self.enable.read_or_recover();
         let pending = self.pending.read_or_recover();
         let active = self.active.read_or_recover();
         let prio = self.priority.read_or_recover();
-        let target = self.target_cpu.read_or_recover();
+        let target = self.target_affinity.read_or_recover();
+        let irm = self.routing_mode.read_or_recover();
 
         let mut best: Option<(usize, u8)> = None;
         for intid in 32..self.num_intids() {
@@ -175,7 +251,8 @@ impl Gicd {
             if active[w] & mask != 0 {
                 continue;
             }
-            if target[intid - 32] != cpu {
+            let idx = intid - 32;
+            if !irm[idx] && target[idx] != u32::from(cpu) {
                 continue;
             }
             let p = prio[intid];
@@ -188,13 +265,7 @@ impl Gicd {
 
     pub fn read_reg(&self, offset: u64) -> u64 {
         match offset {
-            0x0000 => {
-                if self.enabled {
-                    1
-                } else {
-                    0
-                }
-            }
+            0x0000 => u64::from(self.control),
             0x0004 => {
                 let it_lines = (self.num_intids().div_ceil(32) - 1) as u64;
                 // 32 + num_spis INTIDs need 7 identifier bits for 64 SPIs.
@@ -228,13 +299,22 @@ impl Gicd {
                     0xFF
                 }
             }
+            o if (0x6000..0x8000).contains(&o) => {
+                let intid = ((o - 0x6000) / 8) as usize;
+                if intid >= 32 && intid < self.num_intids() {
+                    let (affinity, irm) = self.spi_route(intid);
+                    (u64::from(affinity) << 32) | if irm { 1u64 << 31 } else { 0 }
+                } else {
+                    0
+                }
+            }
             _ => 0,
         }
     }
 
     pub fn write_reg(&mut self, offset: u64, val: u64) {
         match offset {
-            0x0000 => self.enabled = val & 1 != 0,
+            0x0000 => self.set_control(val as u32),
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
                 let mut v = self.enable.write_or_recover();
@@ -273,7 +353,9 @@ impl Gicd {
             o if (0x6000..0x8000).contains(&o) => {
                 let intid = ((o - 0x6000) / 8) as usize;
                 if intid >= 32 && intid < self.num_intids() {
-                    self.target_cpu.write_or_recover()[intid - 32] = (val & 0xFF) as u8;
+                    let idx = intid - 32;
+                    self.target_affinity.write_or_recover()[idx] = (val >> 32) as u32;
+                    self.routing_mode.write_or_recover()[idx] = val & (1 << 31) != 0;
                 }
             }
             _ => {}
@@ -281,11 +363,13 @@ impl Gicd {
     }
 
     pub fn reset(&mut self) {
-        self.enabled = false;
+        self.control = 0;
         self.enable.write_or_recover().fill(0);
         self.pending.write_or_recover().fill(0);
         self.active.write_or_recover().fill(0);
+        self.spi_level.write_or_recover().fill(false);
         self.priority.write_or_recover().fill(0xFF);
-        self.target_cpu.write_or_recover().fill(0);
+        self.target_affinity.write_or_recover().fill(0);
+        self.routing_mode.write_or_recover().fill(false);
     }
 }

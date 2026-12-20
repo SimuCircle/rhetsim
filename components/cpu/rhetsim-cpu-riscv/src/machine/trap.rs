@@ -14,8 +14,16 @@ pub(crate) fn check_interrupt_state(
     irq_lines: &[Option<Arc<dyn IrqLineSource>>],
     stip_line_owned: &mut bool,
     ssip_line_owned: &mut bool,
+    seip_line_owned: &mut bool,
 ) -> bool {
-    sync_irq_lines_state(state, irq_lines, stip_line_owned, ssip_line_owned, time);
+    sync_irq_lines_state(
+        state,
+        irq_lines,
+        stip_line_owned,
+        ssip_line_owned,
+        seip_line_owned,
+        time,
+    );
     if let Some(cause) = state.csr.pending_interrupt(state.priv_mode) {
         state.take_trap(csr::MCAUSE_INTERRUPT | cause, 0);
         true
@@ -33,6 +41,7 @@ impl RiscvCpu {
             &self.irq_lines,
             &mut self.stip_line_owned,
             &mut self.ssip_line_owned,
+            &mut self.seip_line_owned,
         )
     }
 }

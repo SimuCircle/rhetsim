@@ -27,6 +27,7 @@ pub(crate) struct MachineOps<'a> {
     pub(crate) irq_lines: &'a [Option<Arc<dyn IrqLineSource>>],
     pub(crate) stip_line_owned: &'a mut bool,
     pub(crate) ssip_line_owned: &'a mut bool,
+    pub(crate) seip_line_owned: &'a mut bool,
     pub(crate) satp_writes: &'a mut u64,
 }
 
@@ -349,6 +350,7 @@ impl MemoryOps for MachineOps<'_> {
             self.irq_lines,
             self.stip_line_owned,
             self.ssip_line_owned,
+            self.seip_line_owned,
         );
     }
 }

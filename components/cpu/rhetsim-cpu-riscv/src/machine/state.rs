@@ -57,11 +57,13 @@ pub struct RiscvCpu {
     pub(crate) sfence_count: u64,
     pub(crate) satp_writes: u64,
     pub(crate) irq_lines: [Option<Arc<dyn IrqLineSource>>; IRQ_LINE_COUNT],
-    /// `mip.STIP`/`mip.SSIP` were raised by the platform supervisor lines and
-    /// must be cleared when the line deasserts (M-mode software latches the
-    /// same bits for SBI timer injection and must keep working).
+    /// `mip.STIP`/`mip.SSIP`/`mip.SEIP` were raised by the platform supervisor
+    /// lines and must be cleared when the line deasserts (M-mode software
+    /// latches the same bits for SBI timer/external injection and must keep
+    /// working).
     pub(crate) stip_line_owned: bool,
     pub(crate) ssip_line_owned: bool,
+    pub(crate) seip_line_owned: bool,
     pub(crate) debug: DebugState,
 }
 
@@ -110,6 +112,7 @@ impl RiscvCpu {
             irq_lines: std::array::from_fn(|_| None),
             stip_line_owned: false,
             ssip_line_owned: false,
+            seip_line_owned: false,
             debug: DebugState::default(),
         }
     }
@@ -282,6 +285,7 @@ impl RiscvCpu {
             irq_lines,
             stip_line_owned,
             ssip_line_owned,
+            seip_line_owned,
             satp_writes,
             ..
         } = self;
@@ -296,6 +300,7 @@ impl RiscvCpu {
                 irq_lines,
                 stip_line_owned,
                 ssip_line_owned,
+                seip_line_owned,
                 satp_writes,
             },
         )
