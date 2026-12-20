@@ -320,7 +320,7 @@ irq = 17
 ```
 
 The same shape comes from the reference machine
-(`platforms/reference/x86/x86-kvm` machine/board/SoC layers) or the
+(`platforms/reference/server/x86-kvm` machine/board/SoC layers) or the
 `x86-kvm` quick provider. Additional unit kinds are
 `rhetsim-io-virtio-console-pci`, `rhetsim-io-virtio-rng-pci` and
 `rhetsim-io-virtio-iommu-pci`; the iommu unit is named by the other

@@ -96,9 +96,9 @@ const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
 const RISCV_PROVIDERS: &[RiscvQuickProvider] =
     &[RISCV_VIRT, RISCV_VIRT_ADVANCED, CANMV_K230, VISIONFIVE2];
 
-const X86_MACHINE: &str = include_str!("../../../platforms/reference/x86/x86-kvm/machine.toml");
-const X86_BOARD: &str = include_str!("../../../platforms/reference/x86/x86-kvm/board.toml");
-const X86_SOC: &str = include_str!("../../../platforms/reference/x86/x86-kvm/soc/x86-kvm.toml");
+const X86_MACHINE: &str = include_str!("../../../platforms/reference/server/x86-kvm/machine.toml");
+const X86_BOARD: &str = include_str!("../../../platforms/reference/server/x86-kvm/board.toml");
+const X86_SOC: &str = include_str!("../../../platforms/reference/server/x86-kvm/soc/x86-kvm.toml");
 
 impl MachineProvider for RiscvQuickProvider {
     fn name(&self) -> &'static str {

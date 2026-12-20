@@ -32,18 +32,17 @@ reference/
 │   │   ├── board.toml
 │   │   └── soc/
 │   │       └── u74.{toml,dts,dtb}
-├── x86/                       # x86 KVM host platforms
-│   └── x86-kvm/               # layered machine (host-driven machine core)
-│       ├── machine.toml
-│       ├── board.toml
-│       └── soc/
-│           └── x86-kvm.toml
 ├── server/                    # server-class platforms
 │   ├── riscv-virt-advanced/   # layered machine
 │   │   ├── machine.toml
 │   │   ├── board.toml
 │   │   └── soc/
 │   │       └── riscv-virt-advanced.{toml,dts,dtb}
+│   ├── x86-kvm/               # layered machine (host-driven machine core)
+│   │   ├── machine.toml
+│   │   ├── board.toml
+│   │   └── soc/
+│   │       └── x86-kvm.toml
 │   ├── dc2-ap-scp/            # schema-v2 domain reference manifest + README
 │   │   ├── manifest.toml
 │   │   └── README.md

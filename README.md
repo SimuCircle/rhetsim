@@ -204,7 +204,7 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 
 Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
 `canmv-k230`, `visionfive2`), `platforms/reference/server/`
-(`riscv-virt-advanced`) and `platforms/reference/hetero/`
+(`riscv-virt-advanced`, `x86-kvm`) and `platforms/reference/hetero/`
 (`arm-riscv-gpgpu`); the `k230` machine preset lives in `embedded/c908-full/`.
 Each layered machine directory keeps its SoC profile under `soc/`. The
 `dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only

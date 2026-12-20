@@ -89,7 +89,11 @@ fn references_validate_and_list_interop_boundaries() {
     let path = em2.to_str().unwrap();
     let valid = run_cli(&["validate", path]);
     assert_eq!(valid.status.code(), Some(0), "{}", stderr(&valid));
-    assert!(stdout(&valid).contains("valid: em2-mcu-soc"), "{}", stdout(&valid));
+    assert!(
+        stdout(&valid).contains("valid: em2-mcu-soc"),
+        "{}",
+        stdout(&valid)
+    );
     let listed = run_cli(&["inspect", path, "--list-boundaries"]);
     assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
     let text = stdout(&listed);

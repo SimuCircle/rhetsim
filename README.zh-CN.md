@@ -194,7 +194,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 | `thead-c908-v` | C908 完整档 + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap |
 
 参考机器位于 `platforms/reference/embedded/`（`riscv-virt`、`canmv-k230`、
-`visionfive2`）、`platforms/reference/server/`（`riscv-virt-advanced`）和
+`visionfive2`）、`platforms/reference/server/`（`riscv-virt-advanced`、`x86-kvm`）和
 `platforms/reference/hetero/`（`arm-riscv-gpgpu`）；`k230` 机器预设使用
 `embedded/c908-full/`。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明

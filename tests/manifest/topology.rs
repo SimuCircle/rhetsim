@@ -22,7 +22,7 @@ fn machine(name: &str) -> PathBuf {
         "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
         "arm-riscv-gpgpu" => "hetero/arm-riscv-gpgpu/machine.toml",
         "canmv-k230" => "embedded/canmv-k230/machine.toml",
-        "x86-kvm" => "x86/x86-kvm/machine.toml",
+        "x86-kvm" => "server/x86-kvm/machine.toml",
         other => panic!("unknown reference machine: {other}"),
     };
     reference(path)
