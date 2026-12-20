@@ -11,7 +11,8 @@
 
 ## 1. 范围与目标
 
-- **ISA 轴**：riscv、arm、aarch64、x86；aarch64 独立 crate。
+- **ISA 轴**：riscv、arm/aarch64、x86；ARM 与 AArch64 profile family 共用
+  `rhetsim-cpu-arm`（当前不单建 `rhetsim-cpu-aarch64`）。
 - **CPU 显式、hart 自动**：manifest 里一个 CPU unit 就是一个 container；
   hart 数量由 `harts` 声明，hart ID 自动分配。
 - **TCG 与 KVM 并存**：公共契约在 core/runtime，per-arch 实现；
@@ -23,12 +24,10 @@
 ### 2.1 ISA 与 crate
 
 - 四个 ISA family：`riscv`、`arm`、`aarch64`、`x86`。
-- 当前 CPU class：`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`、
-  `rhetsim-cpu-x86`；`rhetsim-cpu-aarch64` 为预留的独立 class
-  （AArch64 profile 预留模块在 `components/cpu/rhetsim-cpu-arm/src/profile.rs`）。
+- 当前 CPU class：`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`、`rhetsim-cpu-x86`。
 - ISA 前端与 CPU profile 表都随 CPU 组件（RISC-V 的 decode/fp/jit 与
-  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`；ARM 的
-  `components/cpu/rhetsim-cpu-arm/src/profile.rs`）；`rhetsim-tcg` 放公共
+  `components/cpu/rhetsim-cpu-riscv/src/isa/profile.rs`；ARM/AArch64 的
+  `components/cpu/rhetsim-cpu-arm/src/isa/profile.rs`）；`rhetsim-tcg` 放公共
   IR/优化/codegen 与 host backend（x86_64/aarch64）。平台通过
   `rhetsim-kit` 的 `ProfileDescriptor` 展示 class 注册的 profile 元数据，
   不持有 per-arch profile 表或 `CpuArch` 映射。
@@ -94,10 +93,10 @@ harts = 4
 # cpu_type = "thead-c908"    # 可选；缺省为组件默认 profile
 ```
 
-ARM / aarch64：
+ARM / AArch64：
 
 ```toml
-kind = "rhetsim-cpu-aarch64"
+kind = "rhetsim-cpu-arm"
 [units.config]
 harts = 4
 # cpu = "cortex-a72"
@@ -274,7 +273,7 @@ harts = 1
 
 | 轴 | 模块 | 稳定接口 |
 |---|---|---|
-| CPU type | CPU 组件内的 profile 表（`components/cpu/*/src/profile.rs`）+ 扩展实现 | `CpuProfile`、`ProfileDescriptor`、`Unit` |
+| CPU type | CPU 组件内的 profile 表（`components/cpu/*/src/isa/profile.rs`）+ 扩展实现 | `CpuProfile`、`ProfileDescriptor`、`Unit` |
 | guest ISA | 新 CPU 组件（decode → Cranelift IR）+ profile 模块 + 该 ISA 的 boot/DTB 模块 | `TcgFrontend`、`ExecutionBackend`、`MttcgHart` |
 | 宿主 ISA | `rhetsim-tcg` 的 `TcgHostBackend` 实现 | `TcgHostBackend`、Cranelift IR |
 
@@ -288,8 +287,8 @@ harts = 1
   target triple/call conv；CPU 组件只依赖 trait，不直接 import
   `host_backends::x86_64`。
 - **profile 契约（CPU-MOD-P）**：profile 表归 CPU 组件所有（RISC-V 在
-  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`，ARM/AArch64 预留模块在
-  `components/cpu/rhetsim-cpu-arm/src/profile.rs`）；class 通过
+  `components/cpu/rhetsim-cpu-riscv/src/isa/profile.rs`，ARM/AArch64 在
+  `components/cpu/rhetsim-cpu-arm/src/isa/profile.rs`）；class 通过
   `ProfileDescriptor` 暴露 name/aliases/summary 元数据，供 CLI/插件发现；
   manifest/validator/DTB/boot 不依赖 profile crate 或 `CpuArch` 映射。
 - **CPU CK 化（CPU-MOD-C）**：RISC-V/ARM 通过 `ComponentClass`（或等价 CPU

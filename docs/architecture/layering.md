@@ -36,9 +36,11 @@ rhetsim/
 - **simulator**：模拟器产品机制；设备组件**不可依赖**。
 - **components**：IP / 设备模型。
 - **entry**：入口/组合根，负责 argv、Request、链接具体组件。
-- **tests**：集成测试与 fixtures；L0 unit 内联在各自 crate 的 `src`。
-- **tools**：测试/CI 前端（`rhetsim-test`）与保留的交互调试接口
-  （`rhetsim-dbg`，目前只有帮助输出与 `DebugSession` 基础能力）。
+- **tests**：单元/集成测试与 fixtures，统一放在根 `tests/` 包
+  `rhetsim-tests`；生产 crate 不含测试模块。
+- **tools**：测试/CI 前端（`rhetsim-test`）、KPU VM 运行工具
+  （`rhetsim-kpu-vm-run`）与保留的交互调试接口（`rhetsim-dbg`，目前只有
+  帮助输出与 `DebugSession` 基础能力）。
 - **platforms**：声明式 TOML 数据，不是 Rust crate。
 
 ## 2. 依赖规则
@@ -64,11 +66,12 @@ tests/       -> 所有层
   `scripts/check-layer-deps.sh` 与 `scripts/check-component-deps.sh` 一起
   构成依赖方向门禁。
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
-  `rhetsim-kit` façade + allowlist foundation（架构基础
-  `rhetsim-tcg`/`rhetsim-fdt`/`rhetsim-acpi`/`rhetsim-riscv-isa`/
-  `rhetsim-arm-intc-api` 与契约 `rhetsim-pci`/`rhetsim-virtio-api`）+
-  模型 API crate（`*-model-api`）+ 共享支持库 `rhetsim-disk-image`；禁止直接
-  依赖 `rhetsim-core`、`linkme` 或兄弟组件。模型 crate（`rhetsim-perf-*`）
+  `rhetsim-kit` façade + allowlist foundation（`rhetsim-tcg`/`rhetsim-fdt`/
+  `rhetsim-acpi`/`rhetsim-pci`/`rhetsim-virtio-api`，以及仅允许
+  `rhetsim-cpu-riscv` 与 `rhetsim-accel-gpgpu` 使用的架构专属
+  `rhetsim-riscv-isa`）+ 模型 API crate（`*-model-api`）+ 共享支持库
+  `rhetsim-disk-image`；禁止直接依赖 `rhetsim-core`、`linkme` 或兄弟组件。
+  模型 crate（`rhetsim-perf-*`）
   保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
   class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
   `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
@@ -91,8 +94,7 @@ foundation/
 ├── rhetsim-acpi/                 # 通用 ACPI 表容器/布局辅助
 ├── rhetsim-pci/                  # PCI/PCIe 契约与通用 root complex 机制
 ├── rhetsim-virtio-api/           # virtio backend/host/IOMMU 契约
-├── rhetsim-riscv-isa/            # RISC-V 指令解码基础
-├── rhetsim-arm-intc-api/         # AArch64 CPU 与 GIC 的契约
+├── rhetsim-riscv-isa/            # RISC-V 指令解码基础（架构专用）
 ├── rhetsim-plugin-abi/           # C ABI v1 头文件与描述符/回调类型
 ├── rhetsim-plugin-host/          # dlopen 插件 loader 与 host 适配
 └── rhetsim-plugin/               # Rust 插件作者 SDK（ABI 封装）
@@ -101,9 +103,9 @@ foundation/
 - `rhetsim-tcg` 只留公共 IR/优化/codegen；per-arch frontend（RISC-V/ARM/
   AArch64）在各自 CPU 组件。
 - CPU profile 表归 CPU 组件所有：RISC-V 在
-  `components/cpu/rhetsim-cpu-riscv/src/profile.rs`，ARM/AArch64 预留模块在
-  `components/cpu/rhetsim-cpu-arm/src/profile.rs`。平台不提供通用
-  `rhetsim-cpu-profile` crate 或 `CpuArch` 枚举；发现面统一用
+  `components/cpu/rhetsim-cpu-riscv/src/isa/profile.rs`，ARM/AArch64 在
+  `components/cpu/rhetsim-cpu-arm/src/isa/profile.rs`。平台不建通用
+  `rhetsim-cpu-profile` crate，也不使用 `CpuArch` 枚举；发现面统一用
   `rhetsim-kit` 的 `ProfileDescriptor`（class 声明、CLI/插件 ABI 透传）。
 - `rhetsim-core::slot` 只承载 manifest 与 hotplug controller 共用的纯值
   slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`）；
@@ -128,8 +130,8 @@ foundation/
   分发，不持有具体设备模型。guest RAM/firmware flash 是域内存/启动资源，
   不是 Unit。
 - `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
-  `rhetsim-accel-gpgpu` 共用；`rhetsim-arm-intc-api` 定义 AArch64 CPU 使用的
-  `ArmGic` trait，`rhetsim-intc-gicv3` 实现它。
+  `rhetsim-accel-gpgpu` 共用；GICv3 模型在
+  `components/intc/rhetsim-intc-gicv3`。
 - `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
   报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
   `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
@@ -329,7 +331,7 @@ entry/
 
 | 等级 | 内容 | 位置 |
 |---|---|---|
-| L0 unit | 单 crate 逻辑 | 各 crate `src` 内联 `#[cfg(test)]` |
+| L0 unit | 单 crate 逻辑 | 根 `tests/unit/`（`<package>/<module>/tests.rs`） |
 | 集成测试 | manifest/runtime/fdt/cli/components/ip/plugin | 根 `tests/` 包 `rhetsim-tests` |
 | L3 system | 启动/closeout/bench | Rust 驱动在 `tests/`；脚本在 dev-platform `scripts/tests/` |
 
@@ -339,12 +341,16 @@ entry/
 tests/
 ├── Cargo.toml            # rhetsim-tests（autotests = false，显式 [[test]]）
 ├── README.md
+├── unit/                 # crate 单元测试（<package>/<module>/tests.rs）
 ├── support/              # repo_root/cli_bin 等共享 helper
 ├── fixtures/             # 横切 fixture（不是测试等级）
+│   ├── cross_model/         # 跨模型 conformance fixture
 │   ├── hotplug-fixture-cli/ # 注册 hotplug fixture class 的 CLI harness
 │   ├── hotplug-virtio-pci/  # slot-owned virtio-pci 测试 fixture
 │   ├── mock_cpu/
-│   └── plugin-timer/
+│   ├── plugin-high-fidelity/
+│   ├── plugin-timer/
+│   └── virtual_cpu/
 ├── manifest/             # manifest/expander/validator/realizer/domain/boundary
 ├── runtime/              # platform/scheduler/boot/CPU/设备 runtime
 ├── fdt/                  # 设备树测试
@@ -354,8 +360,9 @@ tests/
 └── plugin/               # ABI/loader/static-dynamic parity 测试
 ```
 
-- target 命名：路径相对 `tests/`，把 `/` 换成 `-`（如
-  `manifest-profile`、`cli-x86_kvm`、`plugin-abi`）。
+- target 命名：单元 target 为 `unit-<package>-<module>-tests`（如
+  `unit-rhetsim-core-time-tests`）；集成 target 为相对 `tests/` 的路径把
+  `/` 换成 `-`（如 `manifest-profile`、`cli-x86_kvm`、`plugin-abi`）。
 - 命令：
   - 全部集成测试：`cargo test -p rhetsim-tests`
   - 单个 target：`cargo test -p rhetsim-tests --test manifest-profile`
@@ -367,7 +374,8 @@ tests/
 
 - CPU 组件 profile 表是否支持外部 TOML override（future，由组件决定）；
 - QMP 兼容子集扩展（slot/`device_add`/`device_del`）；
-- `rhetsim-cpu-aarch64` 独立组件的时间点；
+- 是否将 AArch64 从 `rhetsim-cpu-arm` 拆为独立 class（当前 ARM/AArch64
+  profile family 共用 `rhetsim-cpu-arm`）；
 - timing / CPI / cache coherence 模型的落点。
 
 ## 9. 决策索引
@@ -376,7 +384,7 @@ tests/
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
 | LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
-| LAYER-FOUNDATION | core、kit、kit-macros、fdt、acpi、tcg、pci、virtio-api、riscv-isa、arm-intc-api、plugin-abi/host/plugin |
+| LAYER-FOUNDATION | core、kit、kit-macros、fdt、acpi、tcg、pci、virtio-api、riscv-isa、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |

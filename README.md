@@ -367,21 +367,26 @@ archived under `docs/archive/legacy/`.
 rhetsim/
 ├── foundation/              # Stable contracts and reusable mechanisms
 │   ├── rhetsim-core/        # traits and abstractions, zero business deps
-│   ├── rhetsim-kit/   # component model, boundaries, scope, power
+│   ├── rhetsim-kit/         # component model, boundaries, scope, power
 │   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
 │   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
 │   ├── rhetsim-acpi/        # generic ACPI table container
+│   ├── rhetsim-pci/         # PCI/PCIe contracts and root-complex support
+│   ├── rhetsim-virtio-api/  # virtio backend/host/IOMMU contracts
+│   ├── rhetsim-riscv-isa/   # shared RV64 instruction decoder (architecture-exclusive)
 │   ├── rhetsim-plugin-abi/  # plugin C ABI v1 headers/types
 │   ├── rhetsim-plugin-host/ # dlopen plugin loader and host adapter
 │   └── rhetsim-plugin/      # Rust plugin author SDK
 ├── simulator/               # Simulator product mechanisms
 │   ├── rhetsim-manifest/    # declarative platform description, expander, validator
+│   ├── rhetsim-realizer/    # Realizer/Platform, boot preparation, DTB/power runtime
 │   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
 │   ├── rhetsim-hotplug/     # hotplug controller, slots and lifecycle
+│   ├── rhetsim-dtb/         # DTB builder from platform manifests
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # local IP packages, library and conformance gate
-│   ├── rhetsim-dtb/         # DTB builder from platform manifests
+│   ├── rhetsim-component-conformance/ # component conformance harness
 │   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in entry/rhetsim-cli)
 ├── components/              # Hardware component library
 │   ├── cpu/                 # ARM, RISC-V, x86 KVM
@@ -391,15 +396,15 @@ rhetsim/
 │   ├── io/                  # UART, DMA, Mailbox, I2C, media helpers
 │   ├── virtio/              # virtio transport
 │   ├── char/ net/ storage/  # virtio-console/rng, virtio-net/blk, disk images
-│   ├── cache/ misc/         # cache model, composite/hotplug fixtures
+│   ├── misc/                # composite accelerators, hotplug endpoint, K230/SiFive helpers
 │   └── accel/               # AI2D, DPU, GPGPU, KPU, NPU and perf models
 ├── entry/                   # Product entry points
 │   ├── rhetsim-cli/         # CLI entry (rhetsim)
 │   └── rhetsim-builtin/     # built-in component registry
-├── tests/                   # Integration tests and fixtures (rhetsim-tests)
+├── tests/                   # Unit/integration tests and fixtures (rhetsim-tests)
 ├── platforms/               # Reference machines (embedded/server/hetero)
 ├── templates/               # component and plugin author templates
-├── tools/                   # Test front-end and reserved debug surface (rhetsim-dbg, rhetsim-test)
+├── tools/                   # Test front-end, KPU VM runner and debug surface (rhetsim-test, rhetsim-kpu-vm-run, rhetsim-dbg)
 └── docs/                    # Technical documentation
 ```
 

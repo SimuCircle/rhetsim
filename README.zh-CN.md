@@ -350,21 +350,26 @@ pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
 rhetsim/
 ├── foundation/              # 稳定契约与可复用机制
 │   ├── rhetsim-core/        # trait 与抽象，零业务依赖
-│   ├── rhetsim-kit/   # 组件模型、boundary、scope、power
+│   ├── rhetsim-kit/         # 组件模型、boundary、scope、power
 │   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
 │   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
 │   ├── rhetsim-acpi/        # 通用 ACPI 表容器
+│   ├── rhetsim-pci/         # PCI/PCIe 契约与 root-complex 支持
+│   ├── rhetsim-virtio-api/  # virtio backend/host/IOMMU 契约
+│   ├── rhetsim-riscv-isa/   # 共享 RV64 指令解码器（架构专用）
 │   ├── rhetsim-plugin-abi/  # 插件 C ABI v1 头文件/类型
 │   ├── rhetsim-plugin-host/ # dlopen 插件 loader 与 host 适配
 │   └── rhetsim-plugin/      # Rust 插件作者 SDK
 ├── simulator/               # 模拟器产品机制
 │   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
+│   ├── rhetsim-realizer/    # Realizer/Platform、boot 准备、DTB/电源运行时
 │   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
 │   ├── rhetsim-hotplug/     # 热插拔控制器、slot 与生命周期
+│   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
-│   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
+│   ├── rhetsim-component-conformance/ # 组件 conformance harness
 │   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 entry/rhetsim-cli）
 ├── components/              # 硬件组件库
 │   ├── cpu/                 # ARM、RISC-V、x86 KVM
@@ -374,15 +379,15 @@ rhetsim/
 │   ├── io/                  # UART、DMA、Mailbox、I2C、媒体辅助
 │   ├── virtio/              # virtio 传输层
 │   ├── char/ net/ storage/  # virtio-console/rng、virtio-net/blk、磁盘镜像
-│   ├── cache/ misc/         # 缓存模型、composite/hotplug fixtures
+│   ├── misc/                # composite 加速器、hotplug endpoint、K230/SiFive 辅助
 │   └── accel/               # AI2D、DPU、GPGPU、KPU、NPU 与性能模型
 ├── entry/                   # 产品入口
 │   ├── rhetsim-cli/         # CLI 入口（rhetsim）
 │   └── rhetsim-builtin/     # 内置组件注册表
-├── tests/                   # 集成测试与 fixtures（rhetsim-tests）
+├── tests/                   # 单元/集成测试与 fixtures（rhetsim-tests）
 ├── platforms/               # 参考机器（embedded/server/hetero）
 ├── templates/               # 组件与插件作者模板
-├── tools/                   # 测试前端与保留的调试接口（rhetsim-dbg、rhetsim-test）
+├── tools/                   # 测试前端、KPU VM runner 与调试接口（rhetsim-test、rhetsim-kpu-vm-run、rhetsim-dbg）
 └── docs/                    # 技术文档
 ```
 
