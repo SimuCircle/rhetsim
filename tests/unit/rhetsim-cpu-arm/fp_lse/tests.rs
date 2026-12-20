@@ -1,11 +1,11 @@
 //! D2-4: scalar FP, minimal NEON, LSE atomics and cache maintenance.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_arm::cpu::ArmCpu;
+use support::cpu::arm_cpu_with_ram;
 
 fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd

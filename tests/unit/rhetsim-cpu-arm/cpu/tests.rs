@@ -1,9 +1,9 @@
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_arm::cpu::*;
+use support::cpu::arm_cpu_with_ram;
 
 fn cpu_with(insns: &[u32]) -> ArmCpu {
     let mut cpu = arm_cpu_with_ram("test", 65536, 0);

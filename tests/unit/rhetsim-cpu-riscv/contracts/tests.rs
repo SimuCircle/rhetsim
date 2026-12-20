@@ -1,9 +1,8 @@
 //! Component contract tests: DebugBackend, Unit snapshots and MetricsSource.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::{cpu_with_ram, cpu_with_ram_type};
 use rhetsim_cpu_riscv::csr;
 use rhetsim_cpu_riscv::{
     riscv_cpu_class, RiscvCpu, RiscvCpuType, DEBUG_REG_CSR_BASE, DEBUG_REG_F0, DEBUG_REG_PC,
@@ -14,6 +13,7 @@ use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::metrics::sample;
 use rhetsim_kit::unit::{Unit, UnitCaps};
+use support::cpu::{cpu_with_ram, cpu_with_ram_type};
 
 const BASE: u64 = 0x8000_0000;
 

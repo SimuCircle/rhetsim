@@ -12,21 +12,17 @@
 //! instruction at a time and compares that state before every commit, stopping
 //! at the first instruction of the `write_tohost` pass/fail loop.
 
-#[path = "../../support/cpu.rs"]
-mod cpu_support;
 #[path = "../../support/mod.rs"]
 mod support;
 
-mod common;
-
-use common::{is_riscv_ptest, parse_image, Image, MEM_BASE, MEM_SIZE};
-use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{MCAUSE_INTERRUPT, PRV_S};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use support::cpu::cpu_with_ram_type;
+use support::riscv_tests::{is_riscv_ptest, parse_image, Image, MEM_BASE, MEM_SIZE};
 
 const MAX_COMMITS: usize = 400_000;
 const SPIKE_TIMEOUT_SECS: u64 = 60;

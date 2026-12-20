@@ -1,4 +1,8 @@
 //! Shared helpers for the workspace integration tests.
+#![allow(dead_code)]
+
+pub mod cpu;
+pub mod riscv_tests;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +22,6 @@ pub fn repo_root() -> PathBuf {
 /// so it builds the binary itself. This also avoids running a stale binary
 /// from a shared `CARGO_TARGET_DIR`. Set `RHETSIM_CLI_BIN` to take ownership
 /// of the binary and skip the build.
-#[allow(dead_code)]
 pub fn cli_bin() -> PathBuf {
     if let Ok(path) = std::env::var("RHETSIM_CLI_BIN") {
         return PathBuf::from(path);
@@ -43,7 +46,6 @@ pub fn cli_bin() -> PathBuf {
 }
 
 /// Path to the `rhetsim-test` binary, building it on demand when needed.
-#[allow(dead_code)]
 pub fn test_bin() -> PathBuf {
     if let Ok(path) = std::env::var("RHETSIM_TEST_BIN") {
         return PathBuf::from(path);
@@ -68,7 +70,6 @@ pub fn test_bin() -> PathBuf {
 }
 
 /// Build a workspace package's binary target and return its path.
-#[allow(dead_code)]
 pub fn build_workspace_bin(package: &str, bin_stem: &str) -> PathBuf {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -93,13 +94,11 @@ pub fn build_workspace_bin(package: &str, bin_stem: &str) -> PathBuf {
 }
 
 /// CLI fixture frontend with the hotplug virtio-pci class registered.
-#[allow(dead_code)]
 pub fn hotplug_fixture_cli_bin() -> PathBuf {
     build_workspace_bin("rhetsim-hotplug-fixture-cli", "rhetsim-hotplug-fixture-cli")
 }
 
 /// CLI fixture frontend with the multi-fidelity cross-model class registered.
-#[allow(dead_code)]
 pub fn cross_model_fixture_cli_bin() -> PathBuf {
     build_workspace_bin(
         "rhetsim-fixture-cross-model",
@@ -108,13 +107,11 @@ pub fn cross_model_fixture_cli_bin() -> PathBuf {
 }
 
 /// Path to the unified `rhetsim` binary (alias of `cli_bin`).
-#[allow(dead_code)]
 pub fn rhetsim_bin() -> PathBuf {
     cli_bin()
 }
 
 /// Build a workspace library package and return the produced `.so` path.
-#[allow(dead_code)]
 pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -163,7 +160,6 @@ pub fn skip(label: &str, reason: &str) {
 
 /// Parse a boolean environment flag (`1`/`true`/`yes`/`on` enable;
 /// empty/`0`/`false`/`no`/`off` disable).
-#[allow(dead_code)]
 pub fn parse_env_flag(value: &str) -> bool {
     !matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -172,7 +168,6 @@ pub fn parse_env_flag(value: &str) -> bool {
 }
 
 /// Read a boolean environment flag using [`parse_env_flag`].
-#[allow(dead_code)]
 pub fn env_flag_enabled(name: &str) -> bool {
     match std::env::var(name) {
         Ok(value) => parse_env_flag(&value),
@@ -182,7 +177,6 @@ pub fn env_flag_enabled(name: &str) -> bool {
 
 /// Record a missing ARM64 asset skip, or fail the test when assets are
 /// mandatory (`RHETSIM_REQUIRE_ARM64=1`).
-#[allow(dead_code)]
 pub fn skip_missing_arm64_asset(test: &str, reason: &str) {
     if env_flag_enabled("RHETSIM_REQUIRE_ARM64") {
         panic!("{test}: {reason} (RHETSIM_REQUIRE_ARM64 is set)");
@@ -196,7 +190,6 @@ pub fn skip_missing_arm64_asset(test: &str, reason: &str) {
 /// runner (`RHETSIM_REQUIRE_KVM=1`) the same condition fails the test so a
 /// missing or inaccessible device can never turn a mandatory KVM gate into a
 /// silent pass.
-#[allow(dead_code)]
 pub fn require_kvm(test: &str) -> bool {
     if rhetsim_cpu_x86::KvmCpu::available() {
         return true;

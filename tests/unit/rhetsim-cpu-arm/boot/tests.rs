@@ -1,9 +1,8 @@
 //! AArch64 BootProtocol tests: image formats, startup state and spin-table.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::ExecutionBackend;
 use rhetsim_core::boot::{AssetKind, BootContext, BootDesc, LoadedBootAsset};
 use rhetsim_core::bus::irq_bus::IrqRouter;
@@ -14,6 +13,7 @@ use rhetsim_cpu_arm::ArmCpu;
 use rhetsim_kit::boot::BootProtocol;
 use rhetsim_kit::unit::Unit;
 use std::path::PathBuf;
+use support::cpu::arm_cpu_with_ram;
 
 const MEM_BASE: u64 = 0x8000_0000;
 const MEM_SIZE: usize = 0x1_0000;

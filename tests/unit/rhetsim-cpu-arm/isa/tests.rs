@@ -1,15 +1,15 @@
 //! AArch64 ISA baseline: interpreter/JIT parity and new system features.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::irq::TimerSource;
 use rhetsim_cpu_arm::cpu::ArmCpu;
 use rhetsim_cpu_arm::sysreg::DEFAULT_CNTFRQ;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use support::cpu::arm_cpu_with_ram;
 
 fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd

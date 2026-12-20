@@ -1,9 +1,8 @@
 //! Component contract tests: DebugBackend, Unit snapshots and MetricsSource.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_cpu_arm::isa::sysreg::{SYSREG_CPACR_EL1, SYSREG_SCTLR_EL1};
 use rhetsim_cpu_arm::{
     arm_cpu_class, ArmCpu, ARM_SNAPSHOT_VERSION, DEBUG_REG_F0, DEBUG_REG_PC, DEBUG_REG_SYSREG_BASE,
@@ -13,6 +12,7 @@ use rhetsim_kit::backend::execution::{DebugBackend, ExecutionBackend, StepResult
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::metrics::sample;
 use rhetsim_kit::unit::{Unit, UnitCaps};
+use support::cpu::arm_cpu_with_ram;
 
 const BASE: u64 = 0x8000_0000;
 

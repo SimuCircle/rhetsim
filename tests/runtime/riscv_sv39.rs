@@ -7,12 +7,12 @@
 //!   4. S-mode trap handler: sets marker, advances sepc, SRET
 //!   5. S-mode: clear stvec, ECALL → delegated but stvec=0 → halt
 
-#[path = "../support/cpu.rs"]
-mod cpu_support;
+#[path = "../support/mod.rs"]
+mod support;
 
-use cpu_support::cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_riscv::cpu::RiscvCpu;
+use support::cpu::cpu_with_ram;
 
 const PTE_V: u64 = 1 << 0;
 const PTE_R: u64 = 1 << 1;

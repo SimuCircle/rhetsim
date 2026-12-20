@@ -1,10 +1,10 @@
 // Instruction encodings are written with explicit zero fields for clarity.
 #![allow(clippy::identity_op)]
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::{cpu_with_ram, cpu_with_ram_type};
 use rhetsim_cpu_riscv::csr;
+use support::cpu::{cpu_with_ram, cpu_with_ram_type};
 
 use rhetsim_cpu_riscv::cpu::*;
 use rhetsim_cpu_riscv::fp_math;

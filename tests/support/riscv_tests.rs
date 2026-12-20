@@ -1,5 +1,4 @@
 //! Shared helpers for the `riscv-tests` integration tests.
-#![allow(dead_code)]
 
 use object::{Object, ObjectSegment, ObjectSymbol};
 use std::path::Path;

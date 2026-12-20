@@ -1,12 +1,12 @@
 //! Bare-metal AArch64 boot test: run a self-checking image through the
 //! interpreter and the TCG frontend and compare the final machine state.
 
-#[path = "../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_cpu_arm::cpu::ArmCpu;
+use support::cpu::arm_cpu_with_ram;
 
 const MEM_BASE: u64 = 0;
 const MEM_SIZE: usize = 64 * 1024;

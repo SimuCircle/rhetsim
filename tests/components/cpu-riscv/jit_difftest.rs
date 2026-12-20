@@ -7,14 +7,14 @@
 //! normalisation is still a compliance gap); CSRs, integer registers and the
 //! translation state are compared exactly.
 
-#[path = "../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../support/mod.rs"]
+mod support;
 
-use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{CsrFile, MSTATUS_FS_DIRTY};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
+use support::cpu::cpu_with_ram_type;
 
 const MEM_SIZE: usize = 64 * 1024;
 const MEM_BASE: u64 = 0;

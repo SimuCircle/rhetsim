@@ -1,9 +1,8 @@
 //! AArch64 EL0/EL1 exception vector, ESR/FAR and ERET tests.
 
-#[path = "../../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../../support/mod.rs"]
+mod support;
 
-use cpu_support::arm_cpu_with_ram;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::irq::{IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider};
 use rhetsim_cpu_arm::cpu::ArmCpu;
@@ -11,6 +10,7 @@ use rhetsim_cpu_arm::isa::arch::ExceptionLevel;
 use rhetsim_cpu_arm::sysreg::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use support::cpu::arm_cpu_with_ram;
 
 fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd

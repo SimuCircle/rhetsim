@@ -1,9 +1,8 @@
 //! F1.4 — scope-gated scheduler tests.
 
-#[path = "../support/cpu.rs"]
-mod cpu_support;
+#[path = "../support/mod.rs"]
+mod support;
 
-use cpu_support::{arm_cpu_with_ram, cpu_with_ram};
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -15,6 +14,7 @@ use rhetsim_kit::{
 use rhetsim_runtime::scheduler::{Scheduler, ScopeRunState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use support::cpu::{arm_cpu_with_ram, cpu_with_ram};
 
 struct CountingUnit {
     id: UnitId,

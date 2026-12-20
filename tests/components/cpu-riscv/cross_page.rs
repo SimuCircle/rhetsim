@@ -1,13 +1,13 @@
 //! Cross-page load/store translations for interpreter, JIT and FP paths.
 
-#[path = "../../support/cpu.rs"]
-mod cpu_support;
+#[path = "../../support/mod.rs"]
+mod support;
 
-use cpu_support::cpu_with_ram_type;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
 use rhetsim_cpu_riscv::csr::{MSTATUS_FS_DIRTY, MSTATUS_MPRV};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
+use support::cpu::cpu_with_ram_type;
 
 const PTE_V: u64 = 1 << 0;
 const PTE_R: u64 = 1 << 1;

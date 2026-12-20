@@ -814,8 +814,8 @@ name = "unit-rhetsim-accel-npu-desc-tests"
 path = "unit/rhetsim-accel-npu/desc/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-npu-class_tests"
-path = "unit/rhetsim-accel-npu/class_tests.rs"
+name = "unit-rhetsim-accel-npu-class-tests"
+path = "unit/rhetsim-accel-npu/class/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-accel-npu-timing-tests"
@@ -986,8 +986,8 @@ name = "unit-rhetsim-intc-gicv3-gicv3-tests"
 path = "unit/rhetsim-intc-gicv3/gicv3/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-intc-plic-class_tests"
-path = "unit/rhetsim-intc-plic/class_tests.rs"
+name = "unit-rhetsim-intc-plic-class-tests"
+path = "unit/rhetsim-intc-plic/class/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-intc-plic-tests"
@@ -1042,16 +1042,16 @@ name = "unit-rhetsim-io-uart-tests"
 path = "unit/rhetsim-io-uart/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-io-uart-class_tests"
-path = "unit/rhetsim-io-uart/class_tests.rs"
+name = "unit-rhetsim-io-uart-class-tests"
+path = "unit/rhetsim-io-uart/class/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-mem-dram-tests"
 path = "unit/rhetsim-mem-dram/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-mem-dram-class_tests"
-path = "unit/rhetsim-mem-dram/class_tests.rs"
+name = "unit-rhetsim-mem-dram-class-tests"
+path = "unit/rhetsim-mem-dram/class/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-mem-gddr-tests"
@@ -1162,16 +1162,16 @@ name = "unit-rhetsim-cli-cli-tests"
 path = "unit/rhetsim-cli/cli/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-cli-boot_plan_tests"
-path = "unit/rhetsim-cli/boot_plan_tests.rs"
+name = "unit-rhetsim-cli-boot_plan-tests"
+path = "unit/rhetsim-cli/boot_plan/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-cli-built_platform_tests"
-path = "unit/rhetsim-cli/built_platform_tests.rs"
+name = "unit-rhetsim-cli-built_platform-tests"
+path = "unit/rhetsim-cli/built_platform/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-cli-options_tests"
-path = "unit/rhetsim-cli/options_tests.rs"
+name = "unit-rhetsim-cli-options-tests"
+path = "unit/rhetsim-cli/options/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-dbg-debugger-tests"
