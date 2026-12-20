@@ -1,6 +1,6 @@
 //! MemTarget / MemSpace / AddressTranslator — 内存子系统接口
 
-use crate::error::OmniResult;
+use crate::error::{OmniError, OmniResult};
 use crate::security::MemSecurity;
 use std::sync::Arc;
 
@@ -266,6 +266,17 @@ pub trait MemTarget: Send + Sync {
     /// 直接内存指针（RAM 优化：返回指针，避免拷贝；只有 RAM 类实现）
     fn as_raw_ptr(&self) -> Option<*mut u8> {
         None
+    }
+}
+
+/// Reject access widths the 64-bit `MemTarget` interface cannot represent.
+///
+/// A 128-bit access cannot round-trip through the `u64` read/write API, so
+/// callers must reject it explicitly instead of silently truncating it.
+pub fn validate_access_size(size: MemAccessSize) -> OmniResult<()> {
+    match size {
+        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+        _ => Ok(()),
     }
 }
 

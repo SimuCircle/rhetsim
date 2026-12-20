@@ -355,8 +355,19 @@ impl Realizer {
         let mut buses = BusSet::new();
         let mut shared_bus_copied = false;
         for bus_desc in &buses_desc {
-            if let BusDesc::Mem { id, targets, .. } = bus_desc {
-                let mut bus = MemBus::new(id.clone());
+            if let BusDesc::Mem {
+                id,
+                overlap,
+                targets,
+                ..
+            } = bus_desc
+            {
+                let policy = if *overlap {
+                    OverlapPolicy::Shadow
+                } else {
+                    OverlapPolicy::Strict
+                };
+                let mut bus = MemBus::with_overlap_policy(id.clone(), policy);
                 for target_desc in targets {
                     let target = mem_targets.get(&target_desc.unit).cloned().or_else(|| {
                         let unit = unit_reg.get(&UnitId::new(target_desc.unit.clone()))?;

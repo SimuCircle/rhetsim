@@ -71,7 +71,9 @@ per-arch 映射：
 - **越权硬拒绝与 checker 模式无关**：只读写入、不可读读取、越界为规则
   硬错（`PermissionDenied`/`AddressNotMapped`），Off/Warn 模式下 checker
   仅记录、不放行；`misaligned` 保持 report-only（对齐拆分是 CPU 层契约，
-  非授权规则）。
+  非授权规则），但仍继续执行越界与读写权限检查，不提前放行；原子
+  RMW/CAS 同时要求读与写权限；`U128` 访问在 64 位 `MemTarget` 接口上
+  显式返回 `InvalidAccessSize(16)`。
 - 拒绝的两种表现：
   - **CPU 发起者**（hart）：映射为架构 fault（RISC-V access fault /
     ARM abort），guest 可处理；

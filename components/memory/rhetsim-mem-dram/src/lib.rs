@@ -11,7 +11,8 @@ use rhetsim_kit::class::{
 };
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{
-    access_mask, apply_atomic_op, AtomicOp, DirectMemory, MemAccessSize, MemTarget, MemoryTiming,
+    access_mask, apply_atomic_op, validate_access_size, AtomicOp, DirectMemory, MemAccessSize,
+    MemTarget, MemoryTiming,
 };
 use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
@@ -36,11 +37,7 @@ fn decode(data: &[u8], off: usize, size: MemAccessSize) -> u64 {
             buf.copy_from_slice(&data[off..off + 8]);
             u64::from_le_bytes(buf)
         }
-        MemAccessSize::U128 => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&data[off..off + 8]);
-            u64::from_le_bytes(buf)
-        }
+        MemAccessSize::U128 => unreachable!("128-bit access rejected before decode"),
     }
 }
 
@@ -50,7 +47,7 @@ fn encode(data: &mut [u8], off: usize, size: MemAccessSize, val: u64) {
         MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
         MemAccessSize::U32 => data[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
         MemAccessSize::U64 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
-        MemAccessSize::U128 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
+        MemAccessSize::U128 => unreachable!("128-bit access rejected before encode"),
     }
 }
 
@@ -80,9 +77,8 @@ fn raw_decode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) ->
             MemAccessSize::U8 => ptr.read() as u64,
             MemAccessSize::U16 => u16::from_le((ptr as *const u16).read_unaligned()) as u64,
             MemAccessSize::U32 => u32::from_le((ptr as *const u32).read_unaligned()) as u64,
-            MemAccessSize::U64 | MemAccessSize::U128 => {
-                u64::from_le((ptr as *const u64).read_unaligned())
-            }
+            MemAccessSize::U64 => u64::from_le((ptr as *const u64).read_unaligned()),
+            MemAccessSize::U128 => unreachable!("128-bit access rejected before raw decode"),
         }
     };
     Some(val)
@@ -99,9 +95,8 @@ fn raw_encode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize, va
             MemAccessSize::U8 => ptr.write(val as u8),
             MemAccessSize::U16 => (ptr as *mut u16).write_unaligned((val as u16).to_le()),
             MemAccessSize::U32 => (ptr as *mut u32).write_unaligned((val as u32).to_le()),
-            MemAccessSize::U64 | MemAccessSize::U128 => {
-                (ptr as *mut u64).write_unaligned(val.to_le())
-            }
+            MemAccessSize::U64 => (ptr as *mut u64).write_unaligned(val.to_le()),
+            MemAccessSize::U128 => unreachable!("128-bit access rejected before raw encode"),
         }
     }
     true
@@ -141,7 +136,7 @@ fn raw_atomic_load(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSiz
                 let ptr = raw_atomic_ptr::<AtomicU64>(dm, base, offset, size)?;
                 (*ptr).load(Ordering::Relaxed)
             }
-            MemAccessSize::U128 => return raw_decode(dm, base, offset, size),
+            MemAccessSize::U128 => return None,
         }
     };
     Some(val)
@@ -198,7 +193,7 @@ fn raw_atomic_cas(
                     .compare_exchange(expected, new, Ordering::SeqCst, Ordering::SeqCst)
                     .unwrap_or_else(|old| old)
             }
-            MemAccessSize::U128 => return raw_decode(dm, base, offset, size),
+            MemAccessSize::U128 => return None,
         }
     };
     Some(old)
@@ -213,7 +208,7 @@ fn raw_atomic_rmw(
     src: u64,
 ) -> Option<u64> {
     if size == MemAccessSize::U128 {
-        return raw_decode(dm, base, offset, size);
+        return None;
     }
     loop {
         let old = raw_atomic_load(dm, base, offset, size)?;
@@ -367,6 +362,7 @@ impl MemTarget for Dram {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        validate_access_size(size)?;
         if let Some(dm) = self.raw.get() {
             return raw_decode(dm, self.base, offset, size)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
@@ -381,6 +377,7 @@ impl MemTarget for Dram {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        validate_access_size(size)?;
         if let Some(dm) = self.raw.get() {
             return if raw_encode(dm, self.base, offset, size, val) {
                 Ok(())
@@ -399,6 +396,7 @@ impl MemTarget for Dram {
     }
 
     fn atomic_load(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        validate_access_size(size)?;
         if let Some(dm) = self.raw.get() {
             return raw_atomic_load(dm, self.base, offset, size)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
@@ -413,6 +411,7 @@ impl MemTarget for Dram {
         op: AtomicOp,
         src: u64,
     ) -> OmniResult<u64> {
+        validate_access_size(size)?;
         if let Some(dm) = self.raw.get() {
             return raw_atomic_rmw(dm, self.base, offset, size, op, src)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
@@ -435,6 +434,7 @@ impl MemTarget for Dram {
         expected: u64,
         new: u64,
     ) -> OmniResult<u64> {
+        validate_access_size(size)?;
         if let Some(dm) = self.raw.get() {
             return raw_atomic_cas(dm, self.base, offset, size, expected, new)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));

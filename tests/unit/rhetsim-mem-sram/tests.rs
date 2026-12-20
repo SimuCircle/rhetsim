@@ -18,3 +18,20 @@ fn test_sram_bulk() {
     sram.read_bulk(0, &mut dst).unwrap();
     assert_eq!(&dst, src);
 }
+
+#[test]
+fn test_sram_rejects_u128_access() {
+    let sram = Sram::new("test-sram", 64);
+    let read = sram.read(0, MemAccessSize::U128).expect_err("read u128");
+    let write = sram
+        .write(0, MemAccessSize::U128, 0)
+        .expect_err("write u128");
+    assert!(
+        matches!(read, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        "{read}"
+    );
+    assert!(
+        matches!(write, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        "{write}"
+    );
+}

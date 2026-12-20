@@ -79,3 +79,20 @@ fn test_gddr_kind() {
     let gddr = Gddr::new("g0", 1024);
     assert_eq!(gddr.kind(), "gddr");
 }
+
+#[test]
+fn test_gddr_rejects_u128_access() {
+    let gddr = Gddr::new("test-gddr", 64);
+    let read = gddr.read(0, MemAccessSize::U128).expect_err("read u128");
+    let write = gddr
+        .write(0, MemAccessSize::U128, 0)
+        .expect_err("write u128");
+    assert!(
+        matches!(read, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        "{read}"
+    );
+    assert!(
+        matches!(write, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        "{write}"
+    );
+}

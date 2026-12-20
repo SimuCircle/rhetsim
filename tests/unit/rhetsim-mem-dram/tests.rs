@@ -247,3 +247,24 @@ fn test_mttcg_raw_access_and_atomics() {
     dram.read_bulk(0, &mut buf).unwrap();
     assert_eq!(&buf, b"hello");
 }
+
+#[test]
+fn test_dram_rejects_u128_access() {
+    let dram = Dram::new("test-dram", 64);
+    for error in [
+        dram.read(0, MemAccessSize::U128).expect_err("read u128"),
+        dram.write(0, MemAccessSize::U128, 0)
+            .expect_err("write u128"),
+        dram.atomic_load(0, MemAccessSize::U128)
+            .expect_err("atomic load u128"),
+        dram.atomic_rmw(0, MemAccessSize::U128, AtomicOp::Add, 1)
+            .expect_err("atomic rmw u128"),
+        dram.atomic_cas(0, MemAccessSize::U128, 0, 1)
+            .expect_err("atomic cas u128"),
+    ] {
+        assert!(
+            matches!(error, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+            "{error}"
+        );
+    }
+}

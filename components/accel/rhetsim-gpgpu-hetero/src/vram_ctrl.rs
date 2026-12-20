@@ -1,7 +1,7 @@
 //! GpgpuVram — VRAM backing store, RwLock<Vec<u8>> backed MemTarget.
 
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::mem::{validate_access_size, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
@@ -44,6 +44,7 @@ impl MemTarget for GpgpuVram {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        validate_access_size(size)?;
         let data = self.data.read_or_recover();
         let range = checked_range(offset, size as usize, data.len())?;
         let off = range.start;
@@ -64,16 +65,13 @@ impl MemTarget for GpgpuVram {
                 buf.copy_from_slice(&data[off..off + 8]);
                 u64::from_le_bytes(buf)
             }
-            MemAccessSize::U128 => {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(&data[off..off + 8]);
-                u64::from_le_bytes(buf)
-            }
+            MemAccessSize::U128 => unreachable!("128-bit access rejected before read"),
         };
         Ok(val)
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let range = checked_range(offset, size as usize, data.len())?;
         let off = range.start;
@@ -82,7 +80,7 @@ impl MemTarget for GpgpuVram {
             MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
             MemAccessSize::U32 => data[off..off + 4].copy_from_slice(&(val as u32).to_le_bytes()),
             MemAccessSize::U64 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
-            MemAccessSize::U128 => data[off..off + 8].copy_from_slice(&val.to_le_bytes()),
+            MemAccessSize::U128 => unreachable!("128-bit access rejected before write"),
         }
         Ok(())
     }
