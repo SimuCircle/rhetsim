@@ -9,6 +9,13 @@
 //!     +0x004  claim/complete
 //!
 //! Total size: 0x400000 (4 MiB)
+//!
+//! Default semantics follow the PLIC spec: priority/threshold are 3-bit,
+//! pending is a gateway latch, claim clears pending and records the claiming
+//! context until complete, completion re-pends a level source that is still
+//! asserted, and edge/MSI pulses latch until claim without re-pending after
+//! complete. The K230 vendor quirks (`auto_complete_claims`, `local_core_view`)
+//! are opt-in `PlicConfig` fields and are off in the default PLIC.
 
 pub mod system_desc;
 
@@ -31,10 +38,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 const PLIC_SIZE: u64 = 0x400_0000;
-const MAX_SOURCES: usize = 1024;
+/// Maximum source ID per RISC-V PLIC spec: source 0 is reserved, so
+/// 32 bitmap words cover IDs 1..=1023.
+const MAX_SOURCES: usize = 1023;
 const MAX_CONTEXTS: usize = 15872; // spec max
-                                   // Reserved for priority-register range checks.
-#[allow(dead_code)]
+const MAX_PRIORITY: u32 = 0x7; // 3-bit priority/threshold field
 const PRIORITY_BASE: u64 = 0x0;
 pub const PENDING_BASE: u64 = 0x1000;
 pub const ENABLE_BASE: u64 = 0x2000;
@@ -42,15 +50,87 @@ pub const ENABLE_STRIDE: u64 = 0x80;
 pub const CONTEXT_BASE: u64 = 0x20_0000;
 pub const CONTEXT_STRIDE: u64 = 0x1000;
 
+/// Source ID 0 is reserved, so source IDs 1..=num_sources occupy
+/// `num_sources / 32 + 1` bitmap words. A source ID that is a multiple of 32
+/// lives in bit 0 of its word; when `num_sources % 32 == 0` that is one more
+/// word than `div_ceil(num_sources, 32)`.
+fn bitmap_words(num_sources: usize) -> usize {
+    num_sources / 32 + 1
+}
+
+/// Valid source bits for one bitmap word (source 0 and IDs beyond
+/// `num_sources` are reserved/read-only zero).
+fn valid_word_mask(num_sources: usize, word: usize) -> u32 {
+    let mut mask = u32::MAX;
+    if word == 0 {
+        mask &= !1;
+    }
+    let base = word * 32;
+    if base > num_sources {
+        return 0;
+    }
+    let remaining = num_sources - base + 1;
+    if remaining < 32 {
+        mask &= (1u32 << remaining) - 1;
+    }
+    mask
+}
+
 struct PlicState {
     priority: Vec<u32>,
     pending: Vec<u32>,
+    /// Current source line level for level-triggered withdrawals/re-pends.
+    level: Vec<bool>,
     enable: Vec<Vec<u32>>,
     threshold: Vec<u32>,
-    claimed: Vec<Vec<u32>>,
-    /// Per-source claim owner (0 = none, otherwise context + 1). Only used
-    /// when `smp_claim` is enabled, so the sequential model is unchanged.
+    /// Active claim owner per source (0 = unclaimed, otherwise context + 1).
     owner: Vec<u32>,
+}
+
+impl PlicState {
+    fn set_pending(&mut self, irq: usize) {
+        let word = irq / 32;
+        let bit = irq % 32;
+        if word < self.pending.len() {
+            self.pending[word] |= 1 << bit;
+        }
+    }
+
+    fn clear_pending(&mut self, irq: usize) {
+        let word = irq / 32;
+        let bit = irq % 32;
+        if word < self.pending.len() {
+            self.pending[word] &= !(1 << bit);
+        }
+    }
+
+    /// Highest-priority pending, enabled, unclaimed source whose priority is
+    /// strictly above the context threshold. Ties go to the lowest source ID.
+    fn highest_pending(&self, context: usize, num_sources: usize) -> Option<u32> {
+        let threshold = self.threshold[context] & MAX_PRIORITY;
+        let mut best_irq = None;
+        let mut best_prio = 0u32;
+        for word in 0..self.pending.len() {
+            let mut candidates = self.pending[word] & self.enable[context][word];
+            while candidates != 0 {
+                let bit = candidates.trailing_zeros();
+                candidates &= candidates - 1;
+                let irq = (word * 32 + bit as usize) as u32;
+                if irq == 0 || irq as usize > num_sources {
+                    continue;
+                }
+                if self.owner[irq as usize] != 0 {
+                    continue;
+                }
+                let prio = self.priority[irq as usize] & MAX_PRIORITY;
+                if prio > threshold && prio > best_prio {
+                    best_prio = prio;
+                    best_irq = Some(irq);
+                }
+            }
+        }
+        best_irq
+    }
 }
 
 pub struct Plic {
@@ -59,26 +139,52 @@ pub struct Plic {
     num_sources: usize,
     num_contexts: usize,
     state: Arc<RwLock<PlicState>>,
-    smp_claim: AtomicBool,
     /// K230-style claim: a claim read returns the pending source without
     /// gating further interrupts until a completion write. The vendor
     /// RT-Smart PLIC handler claims in a loop and never writes completion.
+    /// Explicit platform config only; off by default (pure PLIC semantics).
     auto_complete_claims: AtomicBool,
     /// K230-style local-core view: each core accesses the local M/S contexts
-    /// 0/1; the SoC routes them to that core's context pair.
+    /// 0/1; the SoC routes them to that core's context pair. Explicit
+    /// platform config only; off by default.
     local_core_view: AtomicBool,
     wake_hook: Arc<Mutex<Option<WakeHook>>>,
     trace: Arc<Mutex<Trace>>,
 }
 
 impl Plic {
+    /// Fallible constructor used by the component factory and config
+    /// validation; invalid source/context counts return `InvalidConfig`.
+    pub fn try_new(
+        id: &str,
+        num_sources: usize,
+        num_contexts: usize,
+        base: u64,
+    ) -> OmniResult<Self> {
+        if num_sources == 0 || num_sources > MAX_SOURCES {
+            return Err(OmniError::InvalidConfig(format!(
+                "PLIC num_sources {num_sources} is outside 1..={MAX_SOURCES}"
+            )));
+        }
+        if num_contexts == 0 || num_contexts > MAX_CONTEXTS {
+            return Err(OmniError::InvalidConfig(format!(
+                "PLIC num_contexts {num_contexts} is outside 1..={MAX_CONTEXTS}"
+            )));
+        }
+        Ok(Self::build(id, num_sources, num_contexts, base))
+    }
+
+    /// Compatibility constructor for direct callers. Invalid counts are
+    /// clamped rather than asserted; validated construction goes through
+    /// [`Plic::try_new`] and `PlicConfig`.
     pub fn new(id: &str, num_sources: usize, num_contexts: usize, base: u64) -> Self {
-        assert!(num_sources > 0 && num_sources <= MAX_SOURCES);
-        assert!(num_contexts > 0 && num_contexts <= MAX_CONTEXTS);
-        // Source IDs are 1..=num_sources and bit 0 is reserved, so the
-        // pending/enable/claimed bitmaps need one extra bit for the last
-        // source when num_sources is a multiple of 32.
-        let words = (num_sources + 32) / 32;
+        let num_sources = num_sources.clamp(1, MAX_SOURCES);
+        let num_contexts = num_contexts.clamp(1, MAX_CONTEXTS);
+        Self::build(id, num_sources, num_contexts, base)
+    }
+
+    fn build(id: &str, num_sources: usize, num_contexts: usize, base: u64) -> Self {
+        let words = bitmap_words(num_sources);
         Self {
             id: UnitId::new(id),
             base,
@@ -87,12 +193,11 @@ impl Plic {
             state: Arc::new(RwLock::new(PlicState {
                 priority: vec![0u32; num_sources + 1],
                 pending: vec![0u32; words],
+                level: vec![false; num_sources + 1],
                 enable: vec![vec![0u32; words]; num_contexts],
                 threshold: vec![0u32; num_contexts],
-                claimed: vec![vec![0u32; words]; num_contexts],
                 owner: vec![0u32; num_sources + 1],
             })),
-            smp_claim: AtomicBool::new(false),
             auto_complete_claims: AtomicBool::new(false),
             local_core_view: AtomicBool::new(false),
             wake_hook: Arc::new(Mutex::new(None)),
@@ -100,11 +205,10 @@ impl Plic {
         }
     }
 
-    /// Enable MTTCG claim ownership: a source may be claimed by only one
-    /// context until it is completed. Off by default.
-    pub fn set_smp_claim(&self, enabled: bool) {
-        self.smp_claim.store(enabled, Ordering::Relaxed);
-    }
+    /// Retained for the `IrqProvider` contract. PLIC claims are always
+    /// exclusive until completion (claim clears pending and records the
+    /// owning context), so there is no separate sequential/MTTCG mode.
+    pub fn set_smp_claim(&self, _enabled: bool) {}
 
     /// Model a PLIC that auto-completes a claim: the claim read returns the
     /// pending source but does not block the next claim of the same source
@@ -163,11 +267,9 @@ impl Plic {
         let mut state = self.state.write_or_recover();
         state.priority.fill(0);
         state.pending.fill(0);
+        state.level.fill(false);
         state.threshold.fill(0);
         for v in &mut state.enable {
-            v.fill(0);
-        }
-        for v in &mut state.claimed {
             v.fill(0);
         }
         state.owner.fill(0);
@@ -191,98 +293,37 @@ impl Plic {
     }
 
     pub fn pending_irq(&self, context: usize) -> Option<u32> {
-        let state = self.state.read_or_recover();
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed)
-            && !self.auto_complete_claims.load(Ordering::Relaxed);
-        let threshold = state.threshold[context];
-        let words = self.num_sources.div_ceil(32);
-        let mut best_irq: Option<u32> = None;
-        let mut best_prio = 0u32;
-
-        for w in 0..words {
-            let candidates =
-                state.pending[w] & state.enable[context][w] & !state.claimed[context][w];
-            if candidates == 0 {
-                continue;
-            }
-            for bit in 0..32 {
-                if candidates & (1 << bit) == 0 {
-                    continue;
-                }
-                let irq = (w * 32 + bit) as u32;
-                if irq == 0 || irq as usize > self.num_sources {
-                    continue;
-                }
-                if smp {
-                    let owner = state.owner[irq as usize];
-                    if owner != 0 && owner != context as u32 + 1 {
-                        continue;
-                    }
-                }
-                let prio = state.priority[irq as usize];
-                if prio > threshold && prio > best_prio {
-                    best_prio = prio;
-                    best_irq = Some(irq);
-                }
-            }
-        }
-        best_irq
+        let state = self.state.read_or_recover();
+        state.highest_pending(context, self.num_sources)
     }
 
-    /// Claim under one write lock so two contexts cannot claim the same source
-    /// when `smp_claim` is enabled.
+    /// Claim under one write lock: return and clear the highest-priority
+    /// pending+enabled source and record this context as its owner until a
+    /// completion write. The K230 quirk (`auto_complete_claims`) returns the
+    /// source without clearing it or requiring completion.
     fn claim(&self, context: usize) -> Option<u32> {
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed)
-            && !self.auto_complete_claims.load(Ordering::Relaxed);
+        let auto_complete = self.auto_complete_claims.load(Ordering::Relaxed);
         let mut state = self.state.write_or_recover();
-        let threshold = state.threshold[context];
-        let words = self.num_sources.div_ceil(32);
-        let mut best_irq: Option<u32> = None;
-        let mut best_prio = 0u32;
-        for w in 0..words {
-            let candidates =
-                state.pending[w] & state.enable[context][w] & !state.claimed[context][w];
-            if candidates == 0 {
-                continue;
+        let irq = state.highest_pending(context, self.num_sources)?;
+        let idx = irq as usize;
+        if auto_complete {
+            // K230 quirk: a still-asserted level source stays pending for
+            // repeated claims without completion. Edge/pulse sources have no
+            // line level and must still self-clear on claim.
+            if !state.level[idx] {
+                state.clear_pending(idx);
             }
-            for bit in 0..32 {
-                if candidates & (1 << bit) == 0 {
-                    continue;
-                }
-                let irq = (w * 32 + bit) as u32;
-                if irq == 0 || irq as usize > self.num_sources {
-                    continue;
-                }
-                if smp {
-                    let owner = state.owner[irq as usize];
-                    if owner != 0 && owner != context as u32 + 1 {
-                        continue;
-                    }
-                }
-                let prio = state.priority[irq as usize];
-                if prio > threshold && prio > best_prio {
-                    best_prio = prio;
-                    best_irq = Some(irq);
-                }
-            }
+        } else {
+            state.clear_pending(idx);
+            state.owner[idx] = context as u32 + 1;
         }
-        if let Some(irq) = best_irq {
-            if !self.auto_complete_claims.load(Ordering::Relaxed) {
-                let w = irq as usize / 32;
-                let b = irq as usize % 32;
-                state.claimed[context][w] |= 1 << b;
-            }
-            if smp {
-                state.owner[irq as usize] = context as u32 + 1;
-            }
-        }
-        best_irq
+        Some(irq)
     }
 }
 
@@ -339,19 +380,19 @@ impl MemTarget for Plic {
         let state = self.state.read_or_recover();
 
         // Priority registers
-        if offset < PENDING_BASE {
+        if (PRIORITY_BASE..PENDING_BASE).contains(&offset) {
             let idx = (offset / 4) as usize;
             if idx > 0 && idx <= self.num_sources {
-                return Ok(state.priority[idx] as u64);
+                return Ok((state.priority[idx] & MAX_PRIORITY) as u64);
             }
             return Ok(0);
         }
 
-        // Pending registers
+        // Pending registers (read-only gateway latches)
         if (PENDING_BASE..ENABLE_BASE).contains(&offset) {
             let word = ((offset - PENDING_BASE) / 4) as usize;
             if word < state.pending.len() {
-                return Ok(state.pending[word] as u64);
+                return Ok((state.pending[word] & valid_word_mask(self.num_sources, word)) as u64);
             }
             return Ok(0);
         }
@@ -362,7 +403,9 @@ impl MemTarget for Plic {
             let ctx = (rel / ENABLE_STRIDE) as usize;
             let word = ((rel % ENABLE_STRIDE) / 4) as usize;
             if ctx < self.num_contexts && word < state.enable[ctx].len() {
-                return Ok(state.enable[ctx][word] as u64);
+                return Ok(
+                    (state.enable[ctx][word] & valid_word_mask(self.num_sources, word)) as u64,
+                );
             }
             return Ok(0);
         }
@@ -374,10 +417,8 @@ impl MemTarget for Plic {
             let reg = rel % CONTEXT_STRIDE;
             if ctx < self.num_contexts {
                 match reg {
-                    0 => return Ok(state.threshold[ctx] as u64),
+                    0 => return Ok((state.threshold[ctx] & MAX_PRIORITY) as u64),
                     4 => {
-                        // Claim under one write lock: return the
-                        // highest-priority pending+enabled IRQ.
                         drop(state);
                         if let Some(irq) = self.claim(ctx) {
                             self.trace_event("plic", format!("claim context={ctx} irq={irq}"));
@@ -394,21 +435,25 @@ impl MemTarget for Plic {
     }
 
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let auto_complete = self.auto_complete_claims.load(Ordering::Relaxed);
         let changed = {
             let mut state = self.state.write_or_recover();
 
             // Priority
-            if offset < PENDING_BASE {
+            if (PRIORITY_BASE..PENDING_BASE).contains(&offset) {
                 let idx = (offset / 4) as usize;
                 if idx > 0 && idx <= self.num_sources {
-                    state.priority[idx] = val as u32;
-                    self.trace_event("plic", format!("priority source={idx} value={val}"));
+                    state.priority[idx] = val as u32 & MAX_PRIORITY;
+                    self.trace_event(
+                        "plic",
+                        format!("priority source={idx} value={}", state.priority[idx]),
+                    );
                     true
                 } else {
                     false
                 }
             } else if (PENDING_BASE..ENABLE_BASE).contains(&offset) {
-                // Pending: read-only (set via IrqSink::raise)
+                // Pending: read-only (set via gateway/IrqSink, cleared by claim)
                 false
             } else if (ENABLE_BASE..CONTEXT_BASE).contains(&offset) {
                 // Enable
@@ -416,10 +461,11 @@ impl MemTarget for Plic {
                 let ctx = (rel / ENABLE_STRIDE) as usize;
                 let word = ((rel % ENABLE_STRIDE) / 4) as usize;
                 if ctx < self.num_contexts && word < state.enable[ctx].len() {
-                    state.enable[ctx][word] = val as u32;
+                    let masked = val as u32 & valid_word_mask(self.num_sources, word);
+                    state.enable[ctx][word] = masked;
                     self.trace_event(
                         "plic",
-                        format!("enable context={ctx} word={word} value=0x{val:08X}"),
+                        format!("enable context={ctx} word={word} value=0x{masked:08X}"),
                     );
                     true
                 } else {
@@ -435,25 +481,27 @@ impl MemTarget for Plic {
                 } else {
                     match reg {
                         0 => {
-                            state.threshold[ctx] = val as u32;
+                            state.threshold[ctx] = val as u32 & MAX_PRIORITY;
                             self.trace_event(
                                 "plic",
-                                format!("threshold context={ctx} value={val}"),
+                                format!("threshold context={ctx} value={}", state.threshold[ctx]),
                             );
                             true
                         }
                         4 => {
-                            // Complete: deactivate the source. Keep the pending
-                            // bit as the level state: if the source is still
-                            // asserted (e.g. UART RX FIFO not empty), the next
-                            // pending_irq() must deliver it again.
+                            // Complete the source claimed by this context. A
+                            // level-sensitive source that is still asserted is
+                            // re-pended by the gateway after completion.
                             let irq = val as u32;
-                            if (irq as usize) <= self.num_sources {
-                                let w = irq as usize / 32;
-                                let b = irq as usize % 32;
-                                state.claimed[ctx][w] &= !(1 << b);
-                                if state.owner[irq as usize] == ctx as u32 + 1 {
-                                    state.owner[irq as usize] = 0;
+                            if irq != 0
+                                && (irq as usize) <= self.num_sources
+                                && !auto_complete
+                                && state.owner[irq as usize] == ctx as u32 + 1
+                            {
+                                let idx = irq as usize;
+                                state.owner[idx] = 0;
+                                if state.level[idx] {
+                                    state.set_pending(idx);
                                 }
                                 self.trace_event(
                                     "plic",
@@ -499,6 +547,10 @@ impl IrqSink for Plic {
         self.sink_handle().lower(irq_num)
     }
 
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        self.sink_handle().pulse(irq_num)
+    }
+
     fn irq_count(&self) -> u32 {
         self.num_sources as u32
     }
@@ -531,19 +583,27 @@ impl PlicSink {
     }
 }
 
-impl IrqSink for PlicSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+impl PlicSink {
+    fn validate_source(&self, irq_num: u32) -> OmniResult<usize> {
         if irq_num == 0 || irq_num as usize > self.num_sources {
             return Err(OmniError::IrqNotFound(format!(
                 "source {} out of range",
                 irq_num
             )));
         }
+        Ok(irq_num as usize)
+    }
+}
+
+impl IrqSink for PlicSink {
+    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+        let idx = self.validate_source(irq_num)?;
         {
             let mut state = self.state.write_or_recover();
-            let w = irq_num as usize / 32;
-            let b = irq_num as usize % 32;
-            state.pending[w] |= 1 << b;
+            state.level[idx] = true;
+            if state.owner[idx] == 0 {
+                state.set_pending(idx);
+            }
         }
         self.trace_event("plic", format!("raise source={irq_num}"));
         self.notify_wake();
@@ -551,19 +611,28 @@ impl IrqSink for PlicSink {
     }
 
     fn lower(&self, irq_num: u32) -> OmniResult<()> {
-        if irq_num == 0 || irq_num as usize > self.num_sources {
-            return Err(OmniError::IrqNotFound(format!(
-                "source {} out of range",
-                irq_num
-            )));
-        }
+        let idx = self.validate_source(irq_num)?;
         {
             let mut state = self.state.write_or_recover();
-            let w = irq_num as usize / 32;
-            let b = irq_num as usize % 32;
-            state.pending[w] &= !(1 << b);
+            state.level[idx] = false;
+            if state.owner[idx] == 0 {
+                state.clear_pending(idx);
+            }
         }
         self.trace_event("plic", format!("lower source={irq_num}"));
+        self.notify_wake();
+        Ok(())
+    }
+
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        let idx = self.validate_source(irq_num)?;
+        {
+            let mut state = self.state.write_or_recover();
+            // Edge/MSI pulse: latch pending independently of the line level;
+            // claim clears it and completion does not re-pend it.
+            state.set_pending(idx);
+        }
+        self.trace_event("plic", format!("pulse source={irq_num}"));
         self.notify_wake();
         Ok(())
     }
@@ -715,10 +784,11 @@ pub struct PlicConfig {
     /// MMIO base address.
     #[serde(default = "default_base")]
     pub base: u64,
-    /// K230-style claim without completion writes.
+    /// K230-style claim without completion writes (platform quirk; default
+    /// false gives pure PLIC claim/complete semantics).
     #[serde(default)]
     pub auto_complete_claims: bool,
-    /// K230 per-core local M/S context view.
+    /// K230 per-core local M/S context view (platform quirk; default false).
     #[serde(default)]
     pub local_core_view: bool,
 }
@@ -746,6 +816,12 @@ fn validate_plic_config(config: &PlicConfig) -> Result<(), String> {
         return Err(format!(
             "num_contexts {} is outside 1..={MAX_CONTEXTS}",
             config.num_contexts
+        ));
+    }
+    if config.base > u64::MAX - PLIC_SIZE {
+        return Err(format!(
+            "base {:#x} overlaps the end of the address space",
+            config.base
         ));
     }
     Ok(())
@@ -823,12 +899,12 @@ pub fn plic_class() -> Result<ComponentClass, ComponentError> {
         .registers(plic_register_map())
         .unit_factory(|ctx| {
             let config = ctx.config::<PlicConfig>()?;
-            let plic = Arc::new(Plic::new(
+            let plic = Arc::new(Plic::try_new(
                 ctx.id.as_str(),
                 config.num_sources,
                 config.num_contexts,
                 config.base,
-            ));
+            )?);
             plic.set_auto_complete_claims(config.auto_complete_claims);
             plic.set_local_core_view(config.local_core_view);
             plic.set_trace(ctx.trace("rhetsim-intc-plic"));

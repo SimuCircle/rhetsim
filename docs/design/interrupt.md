@@ -38,7 +38,9 @@ v1 的目标是 **functional 正确性 + 可校验路由**，不是完整 ITS/IM
 v1 functional：
 
 - **CLINT**：msip / mtimecmp、timer/software、per-hart、wake hook；
-- **PLIC**：sources/contexts、claim/complete、SMP/local view、wake hook；
+- **PLIC**：sources/contexts、claim/complete、gateway、wake hook；默认纯 PLIC
+  规范语义，K230 的 `auto_complete_claims`/`local_core_view` 只在实例配置
+  中显式声明（默认 false）。
 - **GICv3**：distributor/redistributor/CPU interface 的现有功能范围。
 
 只声明 / test double：
@@ -94,8 +96,15 @@ MSI 后续。
 - 边沿源（MSI、SGI/IPI）由 irq domain/controller **latch 为 pending**，
   直到 guest claim/EOI；
 - level 源（PLIC 外部线）在条件成立期间保持 assert；
-- claim/complete（PLIC）和 IAR/EOI（GIC）按控制器语义清 pending；
-- MSI 写是一次 pulse，controller latch 后对 CPU 表现为 level；
+- PLIC 源 ID 1..=1023（source 0 保留），bitmap 为 `N/32 + 1` word（N 为 32
+  倍数时最高源在下一 word bit0）；priority/threshold 仅保留 3 位；非法配置
+  经 `PlicConfig`/`try_new` 返回错误而非 assert；
+- PLIC claim 清 pending 并记录 owner，complete 后若 level 源仍 assert 则
+  由 gateway 重新挂起；claim 前 level 撤除则清 pending；`pulse`（MSI/边沿）
+  锁存 pending，claim 清除后 complete 不重挂（自清除）；complete 只接受当前
+  上下文拥有的源，irq 0/越界忽略；
+- MSI 写是一次 pulse（`IrqSinkMsiSender::send_msi` 与 IRQ domain delivery
+  均走 `IrqSink::pulse`），controller latch 后对 CPU 表现为 level；
 - WFI 在 pending enabled interrupt 上唤醒；
 - 优先级/抢占留以后。
 
