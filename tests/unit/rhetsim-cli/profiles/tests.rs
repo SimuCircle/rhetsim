@@ -45,7 +45,7 @@ fn build_unit(kind: &str, fidelity: FidelityLevel) -> Arc<Mutex<Box<dyn Unit>>> 
 #[test]
 fn profile_hooks_summarize_and_write_component_reports() {
     let kpu = ProfileDevice::from_unit(
-        build_unit("rhetsim-accel-kpu", FidelityLevel::Functional),
+        build_unit("rhetsim-kpu-k230", FidelityLevel::Functional),
         &json!({}),
     )
     .expect("functional KPU hook");
@@ -73,7 +73,7 @@ fn profile_hooks_summarize_and_write_component_reports() {
     assert!(!ai2d.supports_report());
 
     let perf_kpu = ProfileDevice::from_unit(
-        build_unit("rhetsim-accel-kpu", FidelityLevel::Loose),
+        build_unit("rhetsim-kpu-k230", FidelityLevel::Loose),
         &json!({}),
     )
     .expect("performance KPU hook");

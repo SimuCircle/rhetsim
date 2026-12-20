@@ -76,7 +76,7 @@ Device projects under `device/` declare only the **board and SoC** layers
 as `x86-kvm-gpgpu` lives outside this repository (in a dev-platform instance)
 and references the project's board. The `hetero` SoC declares the x86 KVM
 machine core plus the `rhetsim-gpgpu-hetero` unit; the `sapphire` SoC declares
-the x86 KVM machine core plus the `rhetsim-accel-dpu` endpoint.
+the x86 KVM machine core plus the `rhetsim-dpu-sapphire` endpoint.
 
 Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,

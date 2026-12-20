@@ -1,18 +1,18 @@
 //! CK conformance suite for the K230 KPU model family.
 
-use rhetsim_accel_kpu::{
-    isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_IDLE,
-};
 use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::prelude::MemAccessSize;
+use rhetsim_kpu_k230::{
+    isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_IDLE,
+};
 
 fn kpu_class() -> rhetsim_kit::ComponentClass {
     // Force the independent model-provider crate into the test link set.
-    let _ = rhetsim_perf_kpu::kpu_model_provider();
+    let _ = rhetsim_kpu_k230_perf::kpu_model_provider();
     rhetsim_kit::ComponentCatalog::builtin()
         .expect("built-in catalog")
-        .get("rhetsim-accel-kpu")
+        .get("rhetsim-kpu-k230")
         .map(|class| (**class).clone())
         .expect("KPU class")
 }

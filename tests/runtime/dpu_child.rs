@@ -183,11 +183,11 @@ fn catalog(host: Arc<TestPciHost>) -> ComponentCatalog {
     let mut catalog = ComponentCatalog::new();
     let classes = vec![
         test_host_class(host),
-        rhetsim_accel_dpu::dpu_class().unwrap(),
-        rhetsim_accel_dpu::dpu_soc_class().unwrap(),
-        rhetsim_accel_dpu::dpu_service_class().unwrap(),
-        rhetsim_accel_dpu::dpu_doorbell_class().unwrap(),
-        rhetsim_accel_dpu::dpu_hostwin_class().unwrap(),
+        rhetsim_dpu_sapphire::dpu_class().unwrap(),
+        rhetsim_dpu_sapphire::dpu_soc_class().unwrap(),
+        rhetsim_dpu_sapphire::dpu_service_class().unwrap(),
+        rhetsim_dpu_sapphire::dpu_doorbell_class().unwrap(),
+        rhetsim_dpu_sapphire::dpu_hostwin_class().unwrap(),
         rhetsim_cpu_riscv::riscv_cpu_class().unwrap(),
         rhetsim_mem_dram::dram_class().unwrap(),
         rhetsim_mem_sram::sram_class().unwrap(),
@@ -216,7 +216,7 @@ kind = "test-pci-host"
 
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 [units.config]
 host = "host0"
 firmware = "{}"
@@ -339,7 +339,7 @@ kind = "test-pci-host"
 
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 [units.config]
 host = "host0"
 firmware = "{}"
@@ -464,7 +464,7 @@ kind = "test-pci-host"
 
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 [units.config]
 host = "host0"
 inner_os = "{}"
@@ -533,7 +533,7 @@ kind = "test-pci-host"
 
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 [units.config]
 host = "host0"
 inner_os = "{}"

@@ -106,12 +106,12 @@ fn expands_a_composite_into_a_child_domain_and_owned_ports() {
 fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
     let mut catalog = ComponentCatalog::new();
     for class in [
-        rhetsim_accel_dpu::dpu_class().expect("DPU class"),
-        rhetsim_accel_dpu::dpu_soc_class().expect("DPU child class"),
+        rhetsim_dpu_sapphire::dpu_class().expect("DPU class"),
+        rhetsim_dpu_sapphire::dpu_soc_class().expect("DPU child class"),
     ] {
         catalog.insert(class).expect("insert class");
     }
-    let mut dpu_unit = unit("dpu", "rhetsim-accel-dpu");
+    let mut dpu_unit = unit("dpu", "rhetsim-dpu-sapphire");
     dpu_unit.config = serde_json::json!({"host": "cpu0"});
     let manifest = ExpandedManifest {
         slots: Vec::new(),
@@ -152,9 +152,12 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
         .iter()
         .map(|unit| (unit.id.as_str(), unit.kind.as_str()))
         .collect();
-    assert!(ids.contains(&("soc0", "rhetsim-accel-dpu-soc")), "{ids:?}");
     assert!(
-        ids.contains(&("service0", "rhetsim-accel-dpu-service")),
+        ids.contains(&("soc0", "rhetsim-dpu-sapphire-soc")),
+        "{ids:?}"
+    );
+    assert!(
+        ids.contains(&("service0", "rhetsim-dpu-sapphire-service")),
         "{ids:?}"
     );
     for hart in 0..4 {

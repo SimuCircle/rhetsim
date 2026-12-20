@@ -33,11 +33,11 @@ rhetsim-intc-clint = { path = "../components/intc/rhetsim-intc-clint" }
 rhetsim-intc-plic = { path = "../components/intc/rhetsim-intc-plic" }
 rhetsim-intc-gicv3 = { path = "../components/intc/rhetsim-intc-gicv3" }
 rhetsim-accel-npu = { path = "../components/accel/rhetsim-accel-npu" }
-rhetsim-accel-kpu = { path = "../components/accel/rhetsim-accel-kpu" }
+rhetsim-kpu-k230 = { path = "../components/accel/rhetsim-kpu-k230" }
 rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
 rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
-rhetsim-accel-dpu = { path = "../components/accel/rhetsim-accel-dpu" }
-rhetsim-perf-kpu = { path = "../components/accel/rhetsim-perf-kpu" }
+rhetsim-dpu-sapphire = { path = "../components/accel/rhetsim-dpu-sapphire" }
+rhetsim-kpu-k230-perf = { path = "../components/accel/rhetsim-kpu-k230-perf" }
 rhetsim-ai2d-k230-perf = { path = "../components/accel/rhetsim-ai2d-k230-perf" }
 rhetsim-virtio-api = { workspace = true }
 rhetsim-virtio = { path = "../components/virtio/rhetsim-virtio" }
@@ -782,16 +782,16 @@ name = "unit-rhetsim-k230-ai2d-tests"
 path = "unit/rhetsim-k230-ai2d/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-dpu-class-tests"
-path = "unit/rhetsim-accel-dpu/class/tests.rs"
+name = "unit-rhetsim-dpu-sapphire-class-tests"
+path = "unit/rhetsim-dpu-sapphire/class/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-dpu-tests"
-path = "unit/rhetsim-accel-dpu/tests.rs"
+name = "unit-rhetsim-dpu-sapphire-tests"
+path = "unit/rhetsim-dpu-sapphire/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-dpu-virtio_service-tests"
-path = "unit/rhetsim-accel-dpu/virtio_service/tests.rs"
+name = "unit-rhetsim-dpu-sapphire-virtio_service-tests"
+path = "unit/rhetsim-dpu-sapphire/virtio_service/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-gpgpu-hetero-tests"
@@ -802,12 +802,12 @@ name = "unit-rhetsim-gpgpu-hetero-sm-tests"
 path = "unit/rhetsim-gpgpu-hetero/sm/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-kpu-tests"
-path = "unit/rhetsim-accel-kpu/tests.rs"
+name = "unit-rhetsim-kpu-k230-tests"
+path = "unit/rhetsim-kpu-k230/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-kpu-interpreter-tests"
-path = "unit/rhetsim-accel-kpu/interpreter/tests.rs"
+name = "unit-rhetsim-kpu-k230-interpreter-tests"
+path = "unit/rhetsim-kpu-k230/interpreter/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-accel-npu-desc-tests"
@@ -850,20 +850,20 @@ name = "unit-rhetsim-ai2d-k230-perf-prepare-tests"
 path = "unit/rhetsim-ai2d-k230-perf/prepare/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-kpu-analyze-tests"
-path = "unit/rhetsim-perf-kpu/analyze/tests.rs"
+name = "unit-rhetsim-kpu-k230-perf-analyze-tests"
+path = "unit/rhetsim-kpu-k230-perf/analyze/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-kpu-device-tests"
-path = "unit/rhetsim-perf-kpu/device/tests.rs"
+name = "unit-rhetsim-kpu-k230-perf-device-tests"
+path = "unit/rhetsim-kpu-k230-perf/device/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-kpu-report-tests"
-path = "unit/rhetsim-perf-kpu/report/tests.rs"
+name = "unit-rhetsim-kpu-k230-perf-report-tests"
+path = "unit/rhetsim-kpu-k230-perf/report/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-perf-kpu-timing-tests"
-path = "unit/rhetsim-perf-kpu/timing/tests.rs"
+name = "unit-rhetsim-kpu-k230-perf-timing-tests"
+path = "unit/rhetsim-kpu-k230-perf/timing/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-bus-pci-class-tests"

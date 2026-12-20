@@ -321,7 +321,7 @@ fn x86_manifest_maps_dpu_endpoint_unit() {
     let dpu = manifest
         .units
         .iter()
-        .find(|unit| unit.kind == "rhetsim-accel-dpu")
+        .find(|unit| unit.kind == "rhetsim-dpu-sapphire")
         .expect("DPU endpoint unit");
     assert_eq!(dpu.id, "dpu");
     assert_eq!(dpu.config["host"], "cpu0");

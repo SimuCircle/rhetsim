@@ -19,8 +19,8 @@
 
 use rhetsim_ai2d_k230_perf::timing::{Ai2dTiming, Ai2dTimingBreakdown};
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_perf_kpu::timing::{KpuTiming, KpuTimingBreakdown};
-use rhetsim_perf_kpu::KpuInstructionCounts;
+use rhetsim_kpu_k230_perf::timing::{KpuTiming, KpuTimingBreakdown};
+use rhetsim_kpu_k230_perf::KpuInstructionCounts;
 use std::path::Path;
 
 /// Report inputs captured at the end of a dual-performance boot.
@@ -30,7 +30,7 @@ pub struct Inputs<'a> {
     pub frames: u64,
     pub kpu_config: &'a serde_json::Value,
     pub ai2d_config: &'a serde_json::Value,
-    pub kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
+    pub kpu: &'a rhetsim_kpu_k230_perf::PerfSnapshot,
     pub ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
 }
 
@@ -145,11 +145,11 @@ fn divide_ai2d_work(
 }
 
 fn divide_kpu_work(
-    work: &rhetsim_perf_kpu::KpuWorkCounters,
+    work: &rhetsim_kpu_k230_perf::KpuWorkCounters,
     frames: u64,
-) -> Result<rhetsim_perf_kpu::KpuWorkCounters, String> {
+) -> Result<rhetsim_kpu_k230_perf::KpuWorkCounters, String> {
     let classes = &work.instruction_classes;
-    Ok(rhetsim_perf_kpu::KpuWorkCounters {
+    Ok(rhetsim_kpu_k230_perf::KpuWorkCounters {
         jobs: divide_exact(work.jobs, frames, "kpu.jobs")?,
         instructions: divide_exact(work.instructions, frames, "kpu.instructions")?,
         instruction_classes: KpuInstructionCounts {
@@ -176,9 +176,9 @@ struct Report<'a> {
     label: &'a str,
     frames: u64,
     ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
-    kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
+    kpu: &'a rhetsim_kpu_k230_perf::PerfSnapshot,
     ai2d_pf_work: rhetsim_ai2d_k230_perf::Ai2dWorkCounters,
-    kpu_pf_work: rhetsim_perf_kpu::KpuWorkCounters,
+    kpu_pf_work: rhetsim_kpu_k230_perf::KpuWorkCounters,
     ai2d_balanced: Ai2dTiming,
     ai2d_accurate: Ai2dTiming,
     kpu_balanced: KpuTiming,

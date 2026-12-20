@@ -82,7 +82,7 @@ size = 1048576
 
 [[units]]
 id = "kpu0"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 
 [units.config]
 base = 1073741824
@@ -276,7 +276,7 @@ fn cross_model_isolates_unit_metrics_and_model_families() {
 
 [[units]]
 id = "kpu0"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 
 [units.config]
 base = 0x80400000
@@ -348,14 +348,14 @@ fn cross_model_supports_multiple_instances_of_one_kind() {
 
 [[units]]
 id = "kpu0"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 
 [units.config]
 base = 0x80400000
 
 [[units]]
 id = "kpu1"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 
 [units.config]
 base = 0x80401000
@@ -599,7 +599,7 @@ fn cross_model_rejects_inspect_dry_run_and_fidelity_overrides() {
     }
     for (flag, value) in [
         ("--fidelity", "loose"),
-        ("--fidelity-for", "rhetsim-accel-kpu=loose"),
+        ("--fidelity-for", "rhetsim-kpu-k230=loose"),
         ("--kpu-model", "functional"),
         ("--ai2d-model", "functional"),
     ] {
@@ -642,7 +642,7 @@ fn cross_model_quick_mode_rejects_unsupported_options() {
     );
     for (flag, value) in [
         ("--fidelity", "accurate"),
-        ("--fidelity-for", "rhetsim-accel-kpu=loose"),
+        ("--fidelity-for", "rhetsim-kpu-k230=loose"),
         ("--kpu-model", "functional"),
         ("--ai2d-model", "functional"),
     ] {

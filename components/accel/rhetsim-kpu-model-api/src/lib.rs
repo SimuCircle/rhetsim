@@ -11,7 +11,7 @@ pub mod state;
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricUnit};
 
 /// Canonical manifest kind of the KPU component class.
-pub const KIND: &str = "rhetsim-accel-kpu";
+pub const KIND: &str = "rhetsim-kpu-k230";
 
 /// MMIO window: KPU configuration + FFT window.
 pub const MMIO_SIZE: u64 = 0xC00;

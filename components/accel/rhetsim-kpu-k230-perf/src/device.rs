@@ -1,0 +1,857 @@
+//! Pure-performance K230 KPU device.
+//!
+//! The device implements the same MMIO/IRQ contract as the functional KPU
+//! but never executes the functional conv/PDP/MFU math and never writes
+//! guest memory. On the CTRL enable rising edge it snapshots the patched
+//! GNNE program and the 512-byte tensor table from DDR, runs the independent
+//! count-only replay, derives the modeled duration from [`KpuTiming`], and
+//! arms a CLINT-tick deadline. The boot loop polls the device; at the
+//! deadline the device reports completion, increments the job counter and
+//! raises the level IRQ. The guest therefore sees modeled latency and waits
+//! for the interrupt exactly as with the functional model.
+//!
+//! Pure performance means output tensors are not written; golden tests use
+//! the functional device. The media/probe workloads never inspect KPU
+//! outputs, so they run unchanged against this device.
+
+use crate::analyze::{replay_job, AnalyzeError};
+use crate::timing::KpuTiming;
+use crate::work_counters::{KpuInstructionCounts, KpuWorkCounters};
+use rhetsim_kit::backend::timing::{TimingKind, TimingModel};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::bus::timing_coordinator::SharedTimingModel;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
+use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::Clock;
+use rhetsim_kit::Trace;
+use rhetsim_kpu_model_api::KPU_METRICS;
+use rhetsim_kpu_model_api::{
+    CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
+    REG_END_PC, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT,
+    WORK_ERROR, WORK_IDLE, WORK_RUNNING,
+};
+use std::any::Any;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use tracing::warn;
+
+/// Time source for the performance device.
+enum DeviceClock {
+    /// Shared CLINT tick counter (legacy boot path).
+    Ticks(Arc<AtomicU64>),
+    /// Nanosecond clock advanced by the platform timing coordinator.
+    Ns(Clock),
+}
+
+impl DeviceClock {
+    fn now_ns(&self, ns_per_tick: u64) -> u64 {
+        match self {
+            Self::Ticks(counter) => counter.load(Ordering::Relaxed).saturating_mul(ns_per_tick),
+            Self::Ns(clock) => clock.now_ns(),
+        }
+    }
+
+    fn advance_to(&self, now_ns: u64) -> OmniResult<()> {
+        if let Self::Ns(clock) = self {
+            if now_ns > clock.now_ns() {
+                clock.advance_to(now_ns)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Instruction budget used when the timeout register is zero.
+const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
+/// Hard cap on the per-job replay budget.
+const MAX_STEP_BUDGET: u64 = 200_000_000;
+/// Upper bound on a snapshot program image.
+const MAX_PROGRAM: u64 = 4 << 20;
+
+/// Immutable snapshot of the device's accumulated work and job accounting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PerfSnapshot {
+    pub work: KpuWorkCounters,
+    pub jobs: u64,
+    pub failed_jobs: u64,
+    pub replay_steps: u64,
+    pub last_duration_ns: u64,
+    pub pending: bool,
+}
+
+impl PerfSnapshot {
+    /// Rebuild a snapshot from the unified metric contract.
+    ///
+    /// `pending` is not a metric; callers sample the device directly when they
+    /// need it (the report path only runs after the boot drains the queues).
+    pub fn from_metric_samples(samples: &[MetricSample]) -> Option<Self> {
+        let get = |name: &str| sample_metric(samples, name).unwrap_or(0);
+        Some(Self {
+            work: KpuWorkCounters {
+                jobs: sample_metric(samples, "jobs")?,
+                instructions: get("instructions"),
+                instruction_classes: KpuInstructionCounts {
+                    scalar: get("scalar_steps"),
+                    control: get("control_steps"),
+                    l2: get("l2_steps"),
+                    conv: get("conv_steps"),
+                    mfu: get("mfu_steps"),
+                    pdp: get("pdp_steps"),
+                },
+                macs: get("macs"),
+                mfu_elements: get("mfu_elements"),
+                pdp_elements: get("pdp_elements"),
+                act0_elements: get("act0_elements"),
+                l2_read_bytes: get("l2_read_bytes"),
+                l2_write_bytes: get("l2_write_bytes"),
+                ddr_read_bytes: get("ddr_read_bytes"),
+                ddr_write_bytes: get("ddr_write_bytes"),
+                fetch_bytes: get("fetch_bytes"),
+            },
+            jobs: sample_metric(samples, "jobs")?,
+            failed_jobs: get("failed_jobs"),
+            replay_steps: get("kpu_steps"),
+            last_duration_ns: get("last_duration_ns"),
+            pending: false,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PerfState {
+    regs: Vec<u8>,
+    ctrl: u32,
+    enabled: bool,
+    work_status: u64,
+    exception: u64,
+    reset_status: u64,
+    intr_status: bool,
+    intr_num: u32,
+    jobs: u64,
+    failed_jobs: u64,
+    /// Accumulated work of completed jobs (`work.jobs == jobs`).
+    work: KpuWorkCounters,
+    /// Accumulated replay instruction count of completed jobs.
+    replay_steps: u64,
+    pending_work: Option<KpuWorkCounters>,
+    pending_steps: u64,
+    deadline_tick: Option<u64>,
+    last_duration_ns: u64,
+}
+
+impl Default for PerfState {
+    fn default() -> Self {
+        let mut state = Self {
+            regs: vec![0u8; MMIO_SIZE as usize],
+            ctrl: 0,
+            enabled: false,
+            work_status: WORK_IDLE,
+            exception: 0,
+            reset_status: 0,
+            intr_status: false,
+            intr_num: 0,
+            jobs: 0,
+            failed_jobs: 0,
+            work: KpuWorkCounters::default(),
+            replay_steps: 0,
+            pending_work: None,
+            pending_steps: 0,
+            deadline_tick: None,
+            last_duration_ns: 0,
+        };
+        state.refresh_status();
+        state
+    }
+}
+
+impl PerfState {
+    fn read_u32(&self, offset: u64) -> u32 {
+        read_u32(&self.regs, offset)
+    }
+
+    fn refresh_status(&mut self) {
+        let low = (self.work_status << STATUS_WORK_SHIFT)
+            | (self.exception << 22)
+            | (self.reset_status << STATUS_RESET_SHIFT)
+            | (u64::from(self.intr_status) << 31)
+            | (u64::from(self.intr_num) << 32);
+        write_u64(&mut self.regs, REG_STATUS, low);
+        write_u64(&mut self.regs, REG_STATUS + 8, 0);
+    }
+}
+
+fn read_u32(regs: &[u8], offset: u64) -> u32 {
+    let start = offset as usize;
+    let mut value = 0u32;
+    for i in 0..4 {
+        if let Some(byte) = regs.get(start + i) {
+            value |= u32::from(*byte) << (i * 8);
+        }
+    }
+    value
+}
+
+fn write_u64(regs: &mut [u8], offset: u64, value: u64) {
+    let start = offset as usize;
+    for i in 0..8 {
+        if let Some(byte) = regs.get_mut(start + i) {
+            *byte = (value >> (i * 8)) as u8;
+        }
+    }
+}
+
+fn overlaps(start: usize, end: usize, reg: u64, len: u64) -> bool {
+    let reg_start = reg as usize;
+    let reg_end = reg_start + len as usize;
+    start < reg_end && reg_start < end
+}
+
+/// Pure-performance K230 KPU.
+pub struct KpuPerf {
+    id: UnitId,
+    base: u64,
+    bus: RwLock<Option<Arc<MemBus>>>,
+    initiator: u32,
+    world: SecurityWorld,
+    state: RwLock<PerfState>,
+    irq_line: Option<IrqLine>,
+    /// Platform time source.
+    clock: DeviceClock,
+    /// Nanoseconds per CLINT tick.
+    ns_per_tick: u64,
+    timing: KpuTiming,
+    timing_kind: TimingKind,
+    trace: Trace,
+    /// Completion events raised since the last `take_events`.
+    events: AtomicU32,
+}
+
+impl KpuPerf {
+    /// Create a device with an external CLINT-tick clock.
+    /// Create a device with an external CLINT-tick clock.
+    pub fn new(
+        id: &str,
+        base: u64,
+        timing: KpuTiming,
+        clock: Arc<AtomicU64>,
+        ns_per_tick: u64,
+    ) -> Self {
+        Self::with_parts(
+            id,
+            base,
+            timing,
+            DeviceClock::Ticks(clock),
+            ns_per_tick,
+            None,
+            TimingKind::Loose,
+        )
+    }
+
+    /// Create a device driven by a platform nanosecond clock.
+    pub fn with_clock(
+        id: &str,
+        base: u64,
+        timing: KpuTiming,
+        clock: Clock,
+        ns_per_tick: u64,
+        timing_kind: TimingKind,
+    ) -> Self {
+        Self::with_parts(
+            id,
+            base,
+            timing,
+            DeviceClock::Ns(clock),
+            ns_per_tick,
+            None,
+            timing_kind,
+        )
+    }
+
+    /// Create a device with a pre-attached DMA bus (tests).
+    pub fn with_bus(
+        id: &str,
+        base: u64,
+        timing: KpuTiming,
+        clock: Arc<AtomicU64>,
+        ns_per_tick: u64,
+        bus: Arc<MemBus>,
+    ) -> Self {
+        Self::with_parts(
+            id,
+            base,
+            timing,
+            DeviceClock::Ticks(clock),
+            ns_per_tick,
+            Some(bus),
+            TimingKind::Loose,
+        )
+    }
+
+    fn with_parts(
+        id: &str,
+        base: u64,
+        timing: KpuTiming,
+        clock: DeviceClock,
+        ns_per_tick: u64,
+        bus: Option<Arc<MemBus>>,
+        timing_kind: TimingKind,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            base,
+            bus: RwLock::new(bus),
+            initiator: 2,
+            world: SecurityWorld::Normal,
+            state: RwLock::new(PerfState::default()),
+            irq_line: None,
+            clock,
+            ns_per_tick: ns_per_tick.max(1),
+            timing,
+            timing_kind,
+            trace: Trace::new("rhetsim-kpu-k230"),
+            events: AtomicU32::new(0),
+        }
+    }
+
+    /// Model name for logs and reports.
+    pub fn model(&self) -> &'static str {
+        "performance"
+    }
+
+    pub fn initiator(&self) -> u32 {
+        self.initiator
+    }
+
+    pub fn set_initiator(&mut self, initiator: u32) {
+        self.initiator = initiator;
+    }
+
+    pub fn set_bus(&self, bus: Arc<MemBus>) {
+        *self.bus.write_or_recover() = Some(bus);
+    }
+
+    pub fn attach_irq(&mut self, line: IrqLine) {
+        self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
+    }
+
+    /// Replace the CLINT clock (used when the boot path builds the CLINT).
+    pub fn set_clock(&mut self, clock: Arc<AtomicU64>, ns_per_tick: u64) {
+        self.clock = DeviceClock::Ticks(clock);
+        self.ns_per_tick = ns_per_tick.max(1);
+    }
+
+    /// Completed jobs (incremented at modeled completion, not at enable).
+    pub fn jobs(&self) -> u64 {
+        self.state.read_or_recover().jobs
+    }
+
+    /// Enable attempts that could not be replayed.
+    pub fn failed_jobs(&self) -> u64 {
+        self.state.read_or_recover().failed_jobs
+    }
+
+    /// Accumulated replay instruction count of completed jobs.
+    pub fn replay_steps(&self) -> u64 {
+        self.state.read_or_recover().replay_steps
+    }
+
+    /// Accumulated work of completed jobs.
+    pub fn work(&self) -> KpuWorkCounters {
+        self.state.read_or_recover().work
+    }
+
+    pub fn snapshot(&self) -> PerfSnapshot {
+        let state = self.state.read_or_recover();
+        PerfSnapshot {
+            work: state.work,
+            jobs: state.jobs,
+            failed_jobs: state.failed_jobs,
+            replay_steps: state.replay_steps,
+            last_duration_ns: state.last_duration_ns,
+            pending: state.deadline_tick.is_some(),
+        }
+    }
+
+    /// Absolute tick of the pending modeled deadline.
+    pub fn next_event_tick(&self) -> Option<u64> {
+        self.state.read_or_recover().deadline_tick
+    }
+
+    /// Complete the pending job when `now_tick` reaches its deadline.
+    ///
+    /// Returns `true` when the completion interrupt was raised (the caller
+    /// should wake parked harts). Safe to call at any time; a completed or
+    /// cancelled job is not completed twice.
+    pub fn poll(&self, now_tick: u64) -> bool {
+        let completed_jobs = {
+            let mut state = self.state.write_or_recover();
+            let Some(deadline) = state.deadline_tick else {
+                return false;
+            };
+            if now_tick < deadline {
+                return false;
+            }
+            let work = state.pending_work.take().unwrap_or_default();
+            let steps = state.pending_steps;
+            state.pending_steps = 0;
+            state.deadline_tick = None;
+            state.work.accumulate(&work);
+            state.work.jobs = state.work.jobs.saturating_add(1);
+            state.replay_steps = state.replay_steps.saturating_add(steps);
+            state.jobs = state.jobs.saturating_add(1);
+            state.work_status = WORK_IDLE;
+            state.exception = 0;
+            state.reset_status = 0;
+            state.intr_status = true;
+            state.intr_num = 0;
+            state.refresh_status();
+            state.jobs
+        };
+        self.trace
+            .event("dma", format!("complete job={completed_jobs}"));
+        self.events.fetch_add(1, Ordering::Relaxed);
+        if let Some(line) = &self.irq_line {
+            let _ = line.raise();
+        }
+        true
+    }
+
+    fn fail_job(&self, state: &mut PerfState, reason: &str) {
+        state.work_status = WORK_ERROR;
+        state.exception = 1;
+        state.reset_status = 0;
+        state.intr_status = true;
+        state.intr_num = 0;
+        state.failed_jobs = state.failed_jobs.saturating_add(1);
+        state.pending_work = None;
+        state.pending_steps = 0;
+        state.deadline_tick = None;
+        state.refresh_status();
+        warn!(target: "kpu.perf", reason, "kpu perf: job rejected");
+    }
+
+    fn start_job(&self, state: &mut PerfState) {
+        let start = state.read_u32(REG_START_PC);
+        let end = state.read_u32(REG_END_PC);
+        let timeout = u64::from(state.read_u32(REG_TIME_OUT));
+        let step_limit = if timeout == 0 {
+            DEFAULT_STEP_BUDGET
+        } else {
+            timeout.saturating_mul(1000).min(MAX_STEP_BUDGET)
+        };
+        let bus = self.bus.read_or_recover().clone();
+        let Some(bus) = bus else {
+            self.fail_job(state, "no DMA bus");
+            return;
+        };
+        if end < start {
+            self.fail_job(state, "end PC below start PC");
+            return;
+        }
+        let len = u64::from(end - start) + 4;
+        if len > MAX_PROGRAM {
+            self.fail_job(state, "program snapshot too large");
+            return;
+        }
+        let program =
+            match bus.read_bytes(u64::from(start), len as usize, self.initiator, self.world) {
+                Ok(program) => program,
+                Err(_) => {
+                    self.fail_job(state, "program snapshot read failed");
+                    return;
+                }
+            };
+        let table = match bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
+        {
+            Ok(table) => table,
+            Err(_) => {
+                self.fail_job(state, "tensor table read failed");
+                return;
+            }
+        };
+        let replay = match replay_job(0, &program, &table, start, end, step_limit) {
+            Ok(replay) => replay,
+            Err(AnalyzeError::StepLimit { .. }) => {
+                self.fail_job(state, "replay step budget exhausted");
+                return;
+            }
+            Err(_) => {
+                self.fail_job(state, "replay failed");
+                return;
+            }
+        };
+        let mut one = replay.work;
+        one.jobs = 1;
+        let duration_ns = self.timing.account(&one).duration_ns;
+        let ticks = duration_ns.div_ceil(self.ns_per_tick).max(1);
+        let now = self.clock.now_ns(self.ns_per_tick) / self.ns_per_tick;
+        state.pending_work = Some(replay.work);
+        state.pending_steps = replay.steps;
+        state.deadline_tick = Some(now.saturating_add(ticks));
+        state.last_duration_ns = duration_ns;
+        state.work_status = WORK_RUNNING;
+        state.exception = 0;
+        state.reset_status = 0;
+        state.refresh_status();
+    }
+
+    fn handle_ctrl_write(&self, state: &mut PerfState, end: usize) {
+        let value = state.read_u32(REG_CTRL);
+        // A 32-bit store at 0x128 carries the value with an implicit all-ones
+        // mask; 0x12C carries the write mask; a 64-bit store carries both.
+        let mask = if end <= REG_CTRL as usize + 4 {
+            0xFFFF_FFFF
+        } else {
+            state.read_u32(REG_CTRL + 4)
+        };
+        state.ctrl = (state.ctrl & !mask) | (value & mask);
+
+        let now_enabled = state.ctrl & CTRL_ENABLE != 0;
+        if now_enabled && !state.enabled {
+            state.enabled = true;
+            self.start_job(state);
+        } else if !now_enabled && state.enabled {
+            state.enabled = false;
+            // Disabling a running job cancels it without accounting.
+            state.deadline_tick = None;
+            state.pending_work = None;
+            state.pending_steps = 0;
+            state.work_status = WORK_IDLE;
+            state.reset_status = 0;
+            state.refresh_status();
+        }
+
+        if state.ctrl & CTRL_CPU_INTR_CLEAR != 0 {
+            state.intr_status = false;
+            state.intr_num = 0;
+            state.ctrl &= !CTRL_CPU_INTR_CLEAR;
+            state.refresh_status();
+        }
+        write_u64(
+            &mut state.regs,
+            REG_CTRL,
+            u64::from(state.ctrl) | (u64::from(mask) << 32),
+        );
+    }
+}
+
+impl Unit for KpuPerf {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-kpu-k230"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+        DESCS.get_or_init(|| {
+            vec![IrqSourceDesc {
+                name: "irq".to_string(),
+                kind: IrqKind::LevelSensitive,
+            }]
+        })
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
+        }
+        self.world = ctx.world;
+        if self.irq_line.is_none() {
+            if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
+                self.irq_line = Some(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        *self.state.write_or_recover() = PerfState::default();
+        self.events.store(0, Ordering::Relaxed);
+        if let Some(line) = &self.irq_line {
+            let _ = line.lower();
+        }
+        Ok(())
+    }
+
+    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
+        Some(self)
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for KpuPerf {
+    fn profile_key(&self) -> &'static str {
+        "kpu"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "KPU"
+    }
+
+    fn model_name(&self) -> &'static str {
+        self.model()
+    }
+
+    fn jobs(&self) -> u64 {
+        KpuPerf::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        let snapshot = self.snapshot();
+        format!(
+            "model={} jobs={} failed_jobs={} kpu_steps={} last_duration_ns={}",
+            self.model(),
+            snapshot.jobs,
+            snapshot.failed_jobs,
+            snapshot.replay_steps,
+            snapshot.last_duration_ns
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        true
+    }
+
+    fn write_report(&self, request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        let config: serde_json::Value = serde_json::from_str(request.config_json)
+            .map_err(|error| format!("invalid KPU config JSON: {error}"))?;
+        let snapshot = self.snapshot();
+        let analysis = crate::analyze::Analysis {
+            work: snapshot.work,
+            functional_steps: 0,
+            replay_steps: snapshot.replay_steps,
+            jobs: snapshot.jobs as usize,
+        };
+        let inputs = crate::report::Inputs {
+            label: request.label,
+            config: &config,
+            analysis: &analysis,
+            source: crate::report::ReportSource::Performance,
+            failed_jobs: snapshot.failed_jobs,
+        };
+        crate::report::write_report(request.dir, &inputs).map_err(|error| error.to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        Some(Box::new(self.snapshot()))
+    }
+}
+
+impl MetricsSource for KpuPerf {
+    fn metric_descs(&self) -> &[MetricDesc] {
+        KPU_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        let state = self.state.read_or_recover();
+        let work = state.work;
+        vec![
+            MetricSample {
+                name: "jobs",
+                value: state.jobs,
+            },
+            MetricSample {
+                name: "failed_jobs",
+                value: state.failed_jobs,
+            },
+            MetricSample {
+                name: "kpu_steps",
+                value: state.replay_steps,
+            },
+            MetricSample {
+                name: "last_duration_ns",
+                value: state.last_duration_ns,
+            },
+            MetricSample {
+                name: "instructions",
+                value: work.instructions,
+            },
+            MetricSample {
+                name: "scalar_steps",
+                value: work.instruction_classes.scalar,
+            },
+            MetricSample {
+                name: "control_steps",
+                value: work.instruction_classes.control,
+            },
+            MetricSample {
+                name: "l2_steps",
+                value: work.instruction_classes.l2,
+            },
+            MetricSample {
+                name: "conv_steps",
+                value: work.instruction_classes.conv,
+            },
+            MetricSample {
+                name: "mfu_steps",
+                value: work.instruction_classes.mfu,
+            },
+            MetricSample {
+                name: "pdp_steps",
+                value: work.instruction_classes.pdp,
+            },
+            MetricSample {
+                name: "macs",
+                value: work.macs,
+            },
+            MetricSample {
+                name: "mfu_elements",
+                value: work.mfu_elements,
+            },
+            MetricSample {
+                name: "pdp_elements",
+                value: work.pdp_elements,
+            },
+            MetricSample {
+                name: "act0_elements",
+                value: work.act0_elements,
+            },
+            MetricSample {
+                name: "l2_read_bytes",
+                value: work.l2_read_bytes,
+            },
+            MetricSample {
+                name: "l2_write_bytes",
+                value: work.l2_write_bytes,
+            },
+            MetricSample {
+                name: "ddr_read_bytes",
+                value: work.ddr_read_bytes,
+            },
+            MetricSample {
+                name: "ddr_write_bytes",
+                value: work.ddr_write_bytes,
+            },
+            MetricSample {
+                name: "fetch_bytes",
+                value: work.fetch_bytes,
+            },
+        ]
+    }
+}
+
+impl SharedTimingModel for KpuPerf {
+    fn next_event_ns(&self) -> Option<u64> {
+        self.next_event_tick()
+            .map(|tick| tick.saturating_mul(self.ns_per_tick))
+    }
+
+    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+        self.clock.advance_to(now_ns)?;
+        let now_tick = now_ns / self.ns_per_tick.max(1);
+        self.poll(now_tick);
+        Ok(())
+    }
+
+    fn timing_kind(&self) -> TimingKind {
+        self.timing_kind
+    }
+
+    fn take_events(&self) -> u32 {
+        self.events.swap(0, Ordering::Relaxed)
+    }
+}
+
+impl TimingModel for KpuPerf {
+    fn next_event_ns(&self) -> Option<u64> {
+        SharedTimingModel::next_event_ns(self)
+    }
+
+    fn advance(&mut self, now_ns: u64) -> OmniResult<()> {
+        SharedTimingModel::advance_ns(self, now_ns)
+    }
+
+    fn timing_kind(&self) -> TimingKind {
+        SharedTimingModel::timing_kind(self)
+    }
+
+    fn take_events(&mut self) -> u32 {
+        SharedTimingModel::take_events(self)
+    }
+}
+
+impl MemTarget for KpuPerf {
+    fn target_id(&self) -> u32 {
+        0
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        MMIO_SIZE
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let state = self.state.read_or_recover();
+        let count = (size as usize).min(8);
+        let mut value = 0u64;
+        for i in 0..count {
+            if let Some(byte) = state.regs.get(offset as usize + i) {
+                value |= u64::from(*byte) << (i * 8);
+            }
+        }
+        Ok(value)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let n = (size as usize).min(8);
+        let start = offset as usize;
+        let end = start + n;
+        let raise;
+        let lower;
+        {
+            let mut state = self.state.write_or_recover();
+            for i in 0..n {
+                if let Some(byte) = state.regs.get_mut(start + i) {
+                    *byte = (val >> (i * 8)) as u8;
+                }
+            }
+            if overlaps(start, end, REG_CTRL, 8) {
+                self.handle_ctrl_write(&mut state, end);
+            }
+            raise = state.intr_status;
+            lower = !raise;
+            // Status fields are synthesized; restore them after any write.
+            state.refresh_status();
+        }
+        if let Some(line) = &self.irq_line {
+            if raise {
+                let _ = line.raise();
+            } else if lower {
+                let _ = line.lower();
+            }
+        }
+        Ok(())
+    }
+}

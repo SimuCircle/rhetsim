@@ -523,29 +523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-accel-dpu"
-version = "0.1.0"
-dependencies = [
- "libc",
- "rhetsim-kit",
- "rhetsim-pci",
- "rhetsim-virtio",
- "rhetsim-virtio-api",
- "rhetsim-virtio-net",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rhetsim-accel-kpu"
-version = "0.1.0"
-dependencies = [
- "rhetsim-kit",
- "rhetsim-kpu-model-api",
- "tracing",
-]
-
-[[package]]
 name = "rhetsim-accel-npu"
 version = "0.1.0"
 dependencies = [
@@ -585,8 +562,6 @@ dependencies = [
 name = "rhetsim-builtin"
 version = "0.1.0"
 dependencies = [
- "rhetsim-accel-dpu",
- "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
  "rhetsim-ai2d-k230-perf",
  "rhetsim-bus-pci",
@@ -594,6 +569,7 @@ dependencies = [
  "rhetsim-cpu-arm",
  "rhetsim-cpu-riscv",
  "rhetsim-cpu-x86",
+ "rhetsim-dpu-sapphire",
  "rhetsim-gpgpu-hetero",
  "rhetsim-intc-clint",
  "rhetsim-intc-gicv3",
@@ -607,6 +583,8 @@ dependencies = [
  "rhetsim-io-uart",
  "rhetsim-k230-ai2d",
  "rhetsim-kit",
+ "rhetsim-kpu-k230",
+ "rhetsim-kpu-k230-perf",
  "rhetsim-mem-dram",
  "rhetsim-mem-gddr",
  "rhetsim-mem-sram",
@@ -614,7 +592,6 @@ dependencies = [
  "rhetsim-misc-hotplug-endpoint",
  "rhetsim-misc-k230",
  "rhetsim-misc-sifive-test",
- "rhetsim-perf-kpu",
  "rhetsim-virtio",
  "rhetsim-virtio-blk",
  "rhetsim-virtio-console",
@@ -768,6 +745,20 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "rhetsim-core",
+]
+
+[[package]]
+name = "rhetsim-dpu-sapphire"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rhetsim-kit",
+ "rhetsim-pci",
+ "rhetsim-virtio",
+ "rhetsim-virtio-api",
+ "rhetsim-virtio-net",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -958,6 +949,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-kpu-k230"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-kpu-model-api",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kpu-k230-perf"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-kpu-model-api",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "rhetsim-kpu-model-api"
 version = "0.1.0"
 dependencies = [
@@ -969,8 +980,8 @@ dependencies = [
 name = "rhetsim-kpu-vm-run"
 version = "0.1.0"
 dependencies = [
- "rhetsim-accel-kpu",
  "rhetsim-kit",
+ "rhetsim-kpu-k230",
 ]
 
 [[package]]
@@ -1071,17 +1082,6 @@ name = "rhetsim-pci"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
-]
-
-[[package]]
-name = "rhetsim-perf-kpu"
-version = "0.1.0"
-dependencies = [
- "rhetsim-kit",
- "rhetsim-kpu-model-api",
- "serde",
- "serde_json",
- "tracing",
 ]
 
 [[package]]
@@ -1187,8 +1187,6 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "object",
- "rhetsim-accel-dpu",
- "rhetsim-accel-kpu",
  "rhetsim-accel-npu",
  "rhetsim-acpi",
  "rhetsim-ai2d-k230-perf",
@@ -1205,6 +1203,7 @@ dependencies = [
  "rhetsim-cpu-x86",
  "rhetsim-dbg",
  "rhetsim-disk-image",
+ "rhetsim-dpu-sapphire",
  "rhetsim-dtb",
  "rhetsim-fdt",
  "rhetsim-fixture-cross-model",
@@ -1224,6 +1223,8 @@ dependencies = [
  "rhetsim-ip",
  "rhetsim-k230-ai2d",
  "rhetsim-kit",
+ "rhetsim-kpu-k230",
+ "rhetsim-kpu-k230-perf",
  "rhetsim-kpu-model-api",
  "rhetsim-manifest",
  "rhetsim-mem-dram",
@@ -1234,7 +1235,6 @@ dependencies = [
  "rhetsim-misc-k230",
  "rhetsim-misc-sifive-test",
  "rhetsim-pci",
- "rhetsim-perf-kpu",
  "rhetsim-plugin",
  "rhetsim-plugin-abi",
  "rhetsim-plugin-host",

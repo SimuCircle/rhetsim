@@ -9,13 +9,13 @@
 //!                    [--l2-image ADDR:PATH] [--dump-l2 ADDR:LEN:PATH]
 //!                    [--dump-ddr ADDR:LEN:PATH]
 
-use rhetsim_accel_kpu::interpreter::Interpreter;
-use rhetsim_accel_kpu::isa::{self, FieldKind};
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::rhetsim_core::sync::RwLockExt;
+use rhetsim_kpu_k230::interpreter::Interpreter;
+use rhetsim_kpu_k230::isa::{self, FieldKind};
 use std::env;
 use std::fs;
 use std::process::ExitCode;

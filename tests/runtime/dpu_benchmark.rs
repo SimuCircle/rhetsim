@@ -14,15 +14,15 @@
 //! Set `RHETSIM_DPU_BENCH_DIR` to choose the report directory; otherwise it
 //! goes to `$CARGO_TARGET_TMPDIR/dpu-benchmark` (or the system temp dir).
 
-use rhetsim_accel_dpu::{
-    RiscvSocDevice, RiscvSocOptions, VfNetConfig, DMA_INNER_BASE, DMA_OP_COPY_H2D,
-};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::checker::Violation;
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::IommuPerms;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
+use rhetsim_dpu_sapphire::{
+    RiscvSocDevice, RiscvSocOptions, VfNetConfig, DMA_INNER_BASE, DMA_OP_COPY_H2D,
+};
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio as _;
 use rhetsim_virtio_net as _;

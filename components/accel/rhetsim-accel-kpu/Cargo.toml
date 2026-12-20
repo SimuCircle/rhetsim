@@ -1,9 +1,0 @@
-[package]
-name = "rhetsim-accel-kpu"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-rhetsim-kit = { workspace = true }
-rhetsim-kpu-model-api = { workspace = true }
-tracing = { workspace = true }

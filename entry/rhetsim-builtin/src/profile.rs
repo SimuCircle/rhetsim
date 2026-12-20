@@ -33,7 +33,7 @@ impl ProfileComposer for PipelineComposer {
         for stage in request.stages {
             match stage.key {
                 "kpu" => {
-                    kpu = downcast::<rhetsim_perf_kpu::PerfSnapshot>(stage.snapshot.as_ref());
+                    kpu = downcast::<rhetsim_kpu_k230_perf::PerfSnapshot>(stage.snapshot.as_ref());
                     kpu_config = stage.config_json.clone();
                 }
                 "ai2d" => {

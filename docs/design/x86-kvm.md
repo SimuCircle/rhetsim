@@ -32,7 +32,7 @@ KVM 仍是 host-driven、observed、不可 replay 的执行后端。
 > 经通用 `VirtioPciHost` 接口和显式 IRQ manifest 路由挂到 machine core；
 > x86 machine core 的内建设备（COM1、CMOS/RTC、PM timer、SMI、S5、reset、
 > fw_cfg、KVM service、PCI host）同样是显式 ComponentClass 单元，无
-> `builtin_devices` 旁路；`rhetsim-accel-dpu` 是 composite PCIe endpoint
+> `builtin_devices` 旁路；`rhetsim-dpu-sapphire` 是 composite PCIe endpoint
 > ComponentClass 单元，展开生成 endpoint 子域和 `<id>.pf`
 > `pcie_function` boundary，CLI 不再有 DC-1 fold adapter；旧
 > boot/设备/`riscv_soc_*` 字段由 validator 拒绝。
@@ -50,7 +50,7 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 - `rhetsim-cpu-x86` unit config 只保留 CPU 属性：`harts`、`cpu`
   （host / 忽略）。
 - `memory_size` 不在 CPU config；归 domain/SoC memory 声明。
-- inner OS / endpoint 参数不属于 boot 资产，归 `rhetsim-accel-dpu`
+- inner OS / endpoint 参数不属于 boot 资产，归 `rhetsim-dpu-sapphire`
   endpoint 组件 config（见 §5）。
 - validator：
   - 每个 x86 域只允许一个 boot 权威（domain boot / 顶层 boot 二选一，
@@ -68,7 +68,7 @@ flat payload / bzImage / firmware 的启动资产**不是 CPU 属性**：
 - quick 参数 → `Overrides` → provider 在参考 machine 配置上应用 overrides
   （启动/memory 是 domain boot；virtio 外设是 provider 生成的独立
   virtio-pci 单元 + 显式 IRQ 路由；`--riscv-soc*` 生成
-  `rhetsim-accel-dpu` endpoint 单元，`iommu` 绑定到 provider 生成的
+  `rhetsim-dpu-sapphire` endpoint 单元，`iommu` 绑定到 provider 生成的
   virtio-iommu 单元）；
 - 设备组件 / endpoint 由 provider 默认或 manifest 声明；
 - `quick::try_run` 已无 x86 特判，`x86.rs` 的直接 `KvmCpu::new_*` 执行
@@ -175,7 +175,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 ## 5. inner RISC-V SoC / DPU（X86-INNER-A）
 
 - inner SoC / DPU 是 x86 域里的一个 **composite PCIe endpoint 组件**：
-  - `rhetsim-accel-dpu` ComponentClass 声明在 host/root domain；config 包含
+  - `rhetsim-dpu-sapphire` ComponentClass 声明在 host/root domain；config 包含
     `host`、`firmware`、`inner_os`、`inner_uart_*`、`virtio_blk`、
     `virtio_inner`、`vdpa`、`iommu`、`vf_net`；
   - composite factory 根据 `DpuConfig` 生成 child domain（`execution = local
@@ -183,7 +183,7 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
     `soc0`）。子域包含真实 units：`cpu0..3`（`rhetsim-cpu-riscv`）、
     `dram0`、`clint0`、`plic0`、`uart0`、`virtio_sram0`、`service0`、
     `doorbell0` 以及需要 inner virtio 时的 `hostwin0`；`soc0`
-    （`rhetsim-accel-dpu-soc`）作为 bridge/anchor；
+    （`rhetsim-dpu-sapphire-soc`）作为 bridge/anchor；
   - child domain 的 FreeRunning scope 由统一 Scheduler 驱动（通用
     `Unit::into_mttcg_hart` + `MttcgPlatform` 契约）；`DpuRunGate` 已退休，
     Off 通过 scope lifecycle 丢弃子域状态，On 冷启动并重新加载 boot 资产；
@@ -192,10 +192,10 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
     DMA/virtio functions）及可选 multifunction virtio-blk 函数，经
     `SharedServices` 桥接子域 DRAM/SRAM、PLIC、CLINT 时间源和 UART；
     MSI/MSI-X/FLR 走 host 提供的能力；
-  - `rhetsim-accel-dpu` 不依赖 inner-SoC 组件 crate，仅使用 foundation
+  - `rhetsim-dpu-sapphire` 不依赖 inner-SoC 组件 crate，仅使用 foundation
     契约（`rhetsim-pci`、`rhetsim-virtio-api` 等）。
 - `riscv_soc_*` 已从 `rhetsim-cpu-x86` config 移除并由 validator 拒绝；
-  inner OS/vDPA/IOMMU 参数只存在于 `rhetsim-accel-dpu` config。
+  inner OS/vDPA/IOMMU 参数只存在于 `rhetsim-dpu-sapphire` config。
 - DC-1 由 manifest 组合 x86 machine core + DPU endpoint；CLI 的
   `dc1.rs` 折叠 adapter 已删除，quick/manifest 共用 composite 展开与通用
   Realizer。

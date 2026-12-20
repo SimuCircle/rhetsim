@@ -781,7 +781,7 @@ pub fn build_x86_manifest(overrides: &Overrides, bzimage: bool) -> Result<Manife
         }
         manifest.units.push(unit(
             "dpu",
-            "rhetsim-accel-dpu",
+            "rhetsim-dpu-sapphire",
             x86_pci_config(&host_id, None, &entries),
         ));
     }

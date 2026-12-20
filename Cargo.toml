@@ -26,7 +26,7 @@ members = [
     "simulator/rhetsim-hotplug",
     "components/accel/rhetsim-ai2d-model-api",
     "components/accel/rhetsim-kpu-model-api",
-    "components/accel/rhetsim-perf-kpu",
+    "components/accel/rhetsim-kpu-k230-perf",
     "components/accel/rhetsim-ai2d-k230-perf",
     "components/cpu/rhetsim-cpu-arm",
     "components/cpu/rhetsim-cpu-riscv",
@@ -64,9 +64,9 @@ members = [
     "components/misc/rhetsim-misc-sifive-test",
     "components/accel/rhetsim-gpgpu-hetero",
     "components/accel/rhetsim-accel-npu",
-    "components/accel/rhetsim-accel-kpu",
+    "components/accel/rhetsim-kpu-k230",
     "components/accel/rhetsim-k230-ai2d",
-    "components/accel/rhetsim-accel-dpu",
+    "components/accel/rhetsim-dpu-sapphire",
     "entry/rhetsim-cli",
     "tests",
     "tools/rhetsim-dbg",
@@ -100,7 +100,7 @@ rhetsim-runtime  = { path = "simulator/rhetsim-runtime" }
 rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
 rhetsim-ai2d-model-api = { path = "components/accel/rhetsim-ai2d-model-api" }
 rhetsim-kpu-model-api = { path = "components/accel/rhetsim-kpu-model-api" }
-rhetsim-perf-kpu = { path = "components/accel/rhetsim-perf-kpu" }
+rhetsim-kpu-k230-perf = { path = "components/accel/rhetsim-kpu-k230-perf" }
 rhetsim-ai2d-k230-perf = { path = "components/accel/rhetsim-ai2d-k230-perf" }
 serde            = { version = "1", features = ["derive"] }
 serde_json       = "1.0.157"

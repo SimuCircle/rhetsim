@@ -403,14 +403,14 @@ function from `virtio-pci`, load `vdpa.ko`/`vp_vdpa.ko`/`virtio_vdpa.ko`, bind
 `virtio_vdpa` + `virtio_blk` create `/dev/vdb`. The outer rootfs must provide
 those modules and the `vdpa` tool.
 
-Manifest mode declares the endpoint as a composite `rhetsim-accel-dpu` unit;
+Manifest mode declares the endpoint as a composite `rhetsim-dpu-sapphire` unit;
 expansion adds the endpoint child domain and its `<id>.pf` `pcie_function`
 boundary. `iommu` names a `rhetsim-io-virtio-iommu-pci` unit:
 
 ```toml
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 
 [units.config]
 host = "cpu0"

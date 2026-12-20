@@ -66,7 +66,7 @@ base = 0x80200000
 # the delayed-completion performance model (no functional outputs).
 [[units]]
 id       = "kpu0"
-kind     = "rhetsim-accel-kpu"
+kind     = "rhetsim-kpu-k230"
 fidelity = "functional"
 [units.config]
 base         = 0x80400000

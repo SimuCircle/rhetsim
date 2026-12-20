@@ -780,7 +780,7 @@ lines = [
     "    console/rng/iommu: host; non-disk devices may name iommu = \"<iommu unit id>\"",
     "    IRQ routes: [[buses]] kind = \"irq\" connections from device to cpu0",
     "      port = \"irq\", irq = 16 + <PCIe root-port index> (declaration order)",
-    "  PCIe endpoint unit: kind = \"rhetsim-accel-dpu\" (composite; expands child domain + <id>.pf boundary)",
+    "  PCIe endpoint unit: kind = \"rhetsim-dpu-sapphire\" (composite; expands child domain + <id>.pf boundary)",
     "    config: host, firmware, inner_os, inner_uart_log, inner_uart_input,",
     "            virtio_blk, virtio_inner, vdpa, iommu = \"<iommu unit id>\", vf_net",
     "    vdpa implies inner+blk and requires iommu; virtio_inner requires inner_os; iommu needs a block backend",

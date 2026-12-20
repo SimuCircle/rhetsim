@@ -366,14 +366,14 @@ function，加载 `vdpa.ko`/`vp_vdpa.ko`/`virtio_vdpa.ko`，绑定 `vp-vdpa`，�
 `vdpa dev add name blk0 mgmtdev pci/<bdf>`，最后由 `virtio_vdpa` +
 `virtio_blk` 创建 `/dev/vdb`。外层 rootfs 需提供这些模块和 `vdpa` 工具。
 
-manifest 模式把 endpoint 声明为 composite `rhetsim-accel-dpu` 单元；展开会
+manifest 模式把 endpoint 声明为 composite `rhetsim-dpu-sapphire` 单元；展开会
 生成 endpoint 子域以及 `<id>.pf` `pcie_function` boundary。`iommu` 指向一个
 `rhetsim-io-virtio-iommu-pci` 单元：
 
 ```toml
 [[units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 
 [units.config]
 host = "cpu0"

@@ -1,0 +1,16 @@
+[package]
+name = "rhetsim-dpu-sapphire"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-pci = { workspace = true }
+rhetsim-virtio-api = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+rhetsim-virtio = { path = "../../virtio/rhetsim-virtio" }
+rhetsim-virtio-net = { path = "../../net/rhetsim-virtio-net" }

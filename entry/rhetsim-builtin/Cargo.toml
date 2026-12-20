@@ -14,11 +14,11 @@ rhetsim-mem-sram = { workspace = true }
 rhetsim-misc-composite-npu = { workspace = true }
 rhetsim-misc-hotplug-endpoint = { path = "../../components/misc/rhetsim-misc-hotplug-endpoint" }
 rhetsim-accel-npu = { workspace = true }
-rhetsim-accel-dpu = { path = "../../components/accel/rhetsim-accel-dpu" }
+rhetsim-dpu-sapphire = { path = "../../components/accel/rhetsim-dpu-sapphire" }
 rhetsim-intc-plic = { path = "../../components/intc/rhetsim-intc-plic" }
-rhetsim-accel-kpu = { path = "../../components/accel/rhetsim-accel-kpu" }
+rhetsim-kpu-k230 = { path = "../../components/accel/rhetsim-kpu-k230" }
 rhetsim-k230-ai2d = { path = "../../components/accel/rhetsim-k230-ai2d" }
-rhetsim-perf-kpu = { workspace = true }
+rhetsim-kpu-k230-perf = { workspace = true }
 rhetsim-ai2d-k230-perf = { workspace = true }
 rhetsim-gpgpu-hetero = { path = "../../components/accel/rhetsim-gpgpu-hetero" }
 rhetsim-cpu-arm = { path = "../../components/cpu/rhetsim-cpu-arm" }

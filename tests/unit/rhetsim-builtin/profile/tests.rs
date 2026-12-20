@@ -3,8 +3,8 @@ use rhetsim_builtin::profile::*;
 use rhetsim_builtin::rhetsim_kit::ProfileComposer;
 use rhetsim_core::profile::CompositeReportRequest;
 use rhetsim_core::profile::CompositeStage;
-use rhetsim_perf_kpu::KpuInstructionCounts;
-use rhetsim_perf_kpu::KpuWorkCounters;
+use rhetsim_kpu_k230_perf::KpuInstructionCounts;
+use rhetsim_kpu_k230_perf::KpuWorkCounters;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -17,8 +17,8 @@ fn temp_dir() -> std::path::PathBuf {
     ))
 }
 
-fn kpu_snapshot() -> rhetsim_perf_kpu::PerfSnapshot {
-    rhetsim_perf_kpu::PerfSnapshot {
+fn kpu_snapshot() -> rhetsim_kpu_k230_perf::PerfSnapshot {
+    rhetsim_kpu_k230_perf::PerfSnapshot {
         work: KpuWorkCounters {
             jobs: 31,
             instructions: 43_547,

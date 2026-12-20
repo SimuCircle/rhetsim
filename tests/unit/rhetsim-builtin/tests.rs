@@ -4,17 +4,17 @@ use rhetsim_builtin::*;
 fn dpu_endpoint_classes_are_registered() {
     let catalog = builtin_catalog().expect("built-in catalog");
     let dpu = catalog
-        .get("rhetsim-accel-dpu")
+        .get("rhetsim-dpu-sapphire")
         .expect("DPU endpoint class");
     assert!(dpu.composite.is_some());
     let soc = catalog
-        .get("rhetsim-accel-dpu-soc")
+        .get("rhetsim-dpu-sapphire-soc")
         .expect("DPU child-domain class");
     assert!(soc.composite.is_none());
     for kind in [
-        "rhetsim-accel-dpu-service",
-        "rhetsim-accel-dpu-doorbell",
-        "rhetsim-accel-dpu-hostwin",
+        "rhetsim-dpu-sapphire-service",
+        "rhetsim-dpu-sapphire-doorbell",
+        "rhetsim-dpu-sapphire-hostwin",
     ] {
         assert!(
             catalog.get(kind).is_some(),
@@ -203,7 +203,7 @@ fn assert_model_family(kind: &str) {
 
 #[test]
 fn kpu_model_family_is_registered() {
-    assert_model_family("rhetsim-accel-kpu");
+    assert_model_family("rhetsim-kpu-k230");
 }
 
 #[test]

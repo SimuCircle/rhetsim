@@ -8,5 +8,5 @@ name = "kpu-vm-run"
 path = "src/main.rs"
 
 [dependencies]
-rhetsim-accel-kpu = { path = "../../components/accel/rhetsim-accel-kpu" }
+rhetsim-kpu-k230 = { path = "../../components/accel/rhetsim-kpu-k230" }
 rhetsim-kit = { workspace = true }

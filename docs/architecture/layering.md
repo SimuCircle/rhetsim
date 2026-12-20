@@ -75,7 +75,7 @@ tests/       -> 所有层
   保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
   class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
   `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
-- 复合组件 `rhetsim-accel-dpu` 通过 Rust composite factory 生成真实
+- 复合组件 `rhetsim-dpu-sapphire` 通过 Rust composite factory 生成真实
   child-domain units（cpu0..3、DRAM、CLINT、PLIC、UART、virtio SRAM、
   service/bridge 等），endpoint 经 `SharedServices` 与子域桥接；不再直接
   依赖 inner-SoC 兄弟组件，门禁无过渡例外。
@@ -287,8 +287,8 @@ components/
 - `rhetsim-cpu-mock`、`rhetsim-misc-hotplug-virtio-pci` 不在 components；
   在 `tests/fixtures/mock_cpu`、`tests/fixtures/hotplug-virtio-pci`，后者只
   由 `cli-hotplug` fixture CLI harness 显式注册。
-- `rhetsim-k230-ai2d`/`rhetsim-accel-kpu` 是 IP class crate，注册类与功能
-  模型；共享模型语义在 `*-model-api`；`rhetsim-ai2d-k230-perf`/`rhetsim-perf-kpu`
+- `rhetsim-k230-ai2d`/`rhetsim-kpu-k230` 是 IP class crate，注册类与功能
+  模型；共享模型语义在 `*-model-api`；`rhetsim-ai2d-k230-perf`/`rhetsim-kpu-k230-perf`
   是独立模型 crate，经 model-provider 契约注入性能模型。
 - `rhetsim-disk-image` 是共享支持库（block transport 共用镜像格式），不是 IP
   class crate。

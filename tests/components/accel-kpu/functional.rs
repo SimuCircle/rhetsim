@@ -1,10 +1,5 @@
 //! KPU register handshake and interrupt tests.
 
-use rhetsim_accel_kpu::isa;
-use rhetsim_accel_kpu::{
-    Kpu, KPU_METRICS, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_INTR,
-    STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE,
-};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::irq::{IrqLine, IrqSink};
@@ -12,6 +7,11 @@ use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::metrics::sample as sample_metric;
 use rhetsim_kit::unit::Unit;
+use rhetsim_kpu_k230::isa;
+use rhetsim_kpu_k230::{
+    Kpu, KPU_METRICS, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_INTR,
+    STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 

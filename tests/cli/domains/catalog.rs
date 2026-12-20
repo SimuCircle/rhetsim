@@ -28,7 +28,7 @@ fn list_units_json_reports_descriptors_and_schema() {
     }));
     let kpu = descriptors
         .iter()
-        .find(|descriptor| descriptor["kind"] == "rhetsim-accel-kpu")
+        .find(|descriptor| descriptor["kind"] == "rhetsim-kpu-k230")
         .expect("KPU descriptor");
     let models = kpu["models"].as_array().expect("KPU models");
     assert_eq!(models.len(), 4);
@@ -45,7 +45,7 @@ fn list_units_json_reports_descriptors_and_schema() {
         .contains("not calibrated"));
     assert_eq!(
         loose["evidence"]["reference"],
-        "components/accel/rhetsim-perf-kpu/src/timing.rs (KpuTiming)"
+        "components/accel/rhetsim-kpu-k230-perf/src/timing.rs (KpuTiming)"
     );
     assert_eq!(loose["tolerances"][0]["metric"], "last_duration_ns");
     assert_eq!(
@@ -130,7 +130,7 @@ fn legacy_kpu_model_key_is_not_normalized() {
 name = "legacy-kpu"
 [[units]]
 id = "kpu0"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 [units.config]
 model = "performance"
 "#,
@@ -157,7 +157,7 @@ fn fidelity_for_overrides_a_unit_kind() {
 name = "fidelity-for"
 [[units]]
 id = "kpu0"
-kind = "rhetsim-accel-kpu"
+kind = "rhetsim-kpu-k230"
 fidelity = "functional"
 [[units]]
 id = "ai2d0"
@@ -169,7 +169,7 @@ fidelity = "functional"
         path.to_str().expect("path"),
         "--print-expanded",
         "--fidelity-for",
-        "rhetsim-accel-kpu=approximate",
+        "rhetsim-kpu-k230=approximate",
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");

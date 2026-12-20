@@ -1,7 +1,7 @@
 use rhetsim_ai2d_k230_perf::Ai2dWorkCounters;
 use rhetsim_builtin::pipeline::*;
-use rhetsim_perf_kpu::KpuInstructionCounts;
-use rhetsim_perf_kpu::KpuWorkCounters;
+use rhetsim_kpu_k230_perf::KpuInstructionCounts;
+use rhetsim_kpu_k230_perf::KpuWorkCounters;
 
 fn ai2d_work_n(frames: u64) -> Ai2dWorkCounters {
     let f = frames;
@@ -45,11 +45,11 @@ fn kpu_work_n(frames: u64) -> KpuWorkCounters {
 fn snapshots(
     frames: u64,
 ) -> (
-    rhetsim_perf_kpu::PerfSnapshot,
+    rhetsim_kpu_k230_perf::PerfSnapshot,
     rhetsim_ai2d_k230_perf::PerfSnapshot,
 ) {
     (
-        rhetsim_perf_kpu::PerfSnapshot {
+        rhetsim_kpu_k230_perf::PerfSnapshot {
             work: kpu_work_n(frames),
             jobs: 31 * frames,
             failed_jobs: 0,
@@ -68,7 +68,7 @@ fn snapshots(
 }
 
 fn inputs<'a>(
-    kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
+    kpu: &'a rhetsim_kpu_k230_perf::PerfSnapshot,
     ai2d: &'a rhetsim_ai2d_k230_perf::PerfSnapshot,
     config: &'a serde_json::Value,
     frames: u64,

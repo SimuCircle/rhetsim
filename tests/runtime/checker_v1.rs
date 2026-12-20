@@ -8,7 +8,6 @@
 //! The same report feeds the P1 evidence gate together with the N4 NPU and D4
 //! DPU benchmark reports.
 
-use rhetsim_accel_dpu::{RiscvSocDevice, RiscvSocOptions, DMA_INNER_BASE, DMA_OP_COPY_H2D};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation, ViolationSummary};
@@ -17,6 +16,7 @@ use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms};
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
+use rhetsim_dpu_sapphire::{RiscvSocDevice, RiscvSocOptions, DMA_INNER_BASE, DMA_OP_COPY_H2D};
 use rhetsim_pci::PciFunction;
 use std::fmt::Write as _;
 use std::path::PathBuf;

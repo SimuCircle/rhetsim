@@ -264,7 +264,7 @@ harts = 1
 
 [[domains.units]]
 id = "dpu"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 [domains.units.config]
 host = "cpu0"
 inner_os = "../inner-os/m5d"

@@ -95,7 +95,7 @@ pub fn validate_config_value(value: &serde_json::Value) -> Result<(), String> {
             if object.contains_key(*key) {
                 if key.starts_with("riscv_soc") {
                     return Err(format!(
-                        "config.{key} is not allowed; declare the RISC-V endpoint as a separate rhetsim-accel-dpu unit"
+                        "config.{key} is not allowed; declare the RISC-V endpoint as a separate rhetsim-dpu-sapphire unit"
                     ));
                 }
                 return Err(format!(

@@ -82,7 +82,7 @@ host = "cpu0"
 
 [[units]]
 id = "dpu0"
-kind = "rhetsim-accel-dpu"
+kind = "rhetsim-dpu-sapphire"
 
 [units.config]
 host = "cpu0"

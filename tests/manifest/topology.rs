@@ -94,7 +94,7 @@ fn device_project_board_and_soc_load() {
             "dpu/sapphire",
             "sapphire",
             "x86-kvm-dpu",
-            "rhetsim-accel-dpu",
+            "rhetsim-dpu-sapphire",
         ),
     ] {
         let root = repo_root().join("platforms/device").join(project);
