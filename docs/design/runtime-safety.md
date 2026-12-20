@@ -89,7 +89,7 @@ let value = exclusive.get_mut_or_recover();
 
 | 原文件 | 拆分后 |
 |---|---|
-| `components/cpu/rhetsim-cpu-riscv/src/cpu.rs` | `isa/`、`machine/`、`engine/`、`system/` 子模块 |
+| `components/cpu/rhetsim-cpu-riscv/src/lib.rs` | `cpu/`、`isa/`、`engine/`、`system/` 子模块 |
 | `simulator/rhetsim-manifest/src/pipeline/validator.rs` | `pipeline/validator/{boot,boundaries,units}.rs`（入口保留 `validator.rs`） |
 | `components/cpu/rhetsim-cpu-x86/src/kvm.rs` | `kvm/{memory,regs,services,smp}.rs` |
 | `simulator/rhetsim-control/src/session.rs` | `session/{commands,evidence}.rs`；测试在 `tests/unit/rhetsim-control/session/tests.rs` |

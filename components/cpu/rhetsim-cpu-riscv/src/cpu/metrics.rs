@@ -1,6 +1,6 @@
 //! Metrics contract for the RISC-V CPU component.
 
-use crate::machine::state::RiscvCpu;
+use crate::cpu::state::RiscvCpu;
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 
 /// Stable metric declarations exposed by the RISC-V CPU.

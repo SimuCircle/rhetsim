@@ -1,13 +1,13 @@
 //! Hart state, construction and configuration for the RISC-V CPU.
 
+use crate::cpu::debug::DebugState;
+use crate::cpu::irq::IRQ_LINE_COUNT;
+use crate::cpu::memory::access_world;
+use crate::cpu::ops::CpuOps;
+use crate::cpu::smp::AtomicMonitor;
 use crate::engine::jit::JitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::profile::RiscvCpuType;
-use crate::machine::debug::DebugState;
-use crate::machine::irq::IRQ_LINE_COUNT;
-use crate::machine::memory::access_world;
-use crate::machine::ops::MachineOps;
-use crate::machine::smp::AtomicMonitor;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::MemAccessSize;
@@ -274,7 +274,7 @@ impl RiscvCpu {
 
     /// Split the hart into architectural state and the machine environment
     /// used by ISA execution.
-    pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, MachineOps<'_>) {
+    pub(crate) fn split_for_isa(&mut self) -> (&mut ArchState, CpuOps<'_>) {
         let RiscvCpu {
             arch,
             initiator,
@@ -291,7 +291,7 @@ impl RiscvCpu {
         } = self;
         (
             arch,
-            MachineOps {
+            CpuOps {
                 bus,
                 initiator: *initiator,
                 mttcg,

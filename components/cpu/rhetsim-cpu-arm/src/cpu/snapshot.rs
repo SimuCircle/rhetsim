@@ -1,9 +1,9 @@
 //! Versioned Unit snapshot serialization for the AArch64 CPU.
 
+use crate::cpu::state::ArmCpu;
+use crate::cpu::unit::{set_sysreg_list, sysreg_list};
 use crate::isa::arch::{ArchState, ExceptionLevel};
 use crate::isa::sysreg::SysRegFile;
-use crate::machine::state::ArmCpu;
-use crate::machine::unit::{set_sysreg_list, sysreg_list};
 use rhetsim_kit::error::{OmniError, OmniResult};
 
 /// Format version stored in `UnitSnapshot::version`.

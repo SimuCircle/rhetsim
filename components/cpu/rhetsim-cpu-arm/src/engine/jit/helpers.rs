@@ -1,5 +1,7 @@
 //! Runtime helpers called from JIT-generated code.
 
+use crate::cpu::ops::lse_lock;
+use crate::cpu::state::ArmCpu;
 use crate::isa::atomic::{apply_atomic, size_mask};
 use crate::isa::decode::{AtomicOp, FpOp, FpRound, VecOp};
 use crate::isa::fp::{
@@ -7,8 +9,6 @@ use crate::isa::fp::{
     fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
 };
 use crate::isa::mmu::AccessType;
-use crate::machine::ops::lse_lock;
-use crate::machine::state::ArmCpu;
 use rhetsim_tcg::runtime::HelperContext;
 
 pub(super) extern "C" fn arm_helper_sdiv(a: u64, b: u64) -> u64 {

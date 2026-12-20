@@ -1,7 +1,7 @@
 //! BootProtocol implementation and image materialization for the AArch64 CPU.
 
+use crate::cpu::state::ArmCpu;
 use crate::isa::arch::{ExceptionLevel, PState};
-use crate::machine::state::ArmCpu;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};

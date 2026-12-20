@@ -1,6 +1,6 @@
 //! Free-running MTTCG adapter for the AArch64 CPU component.
 
-use crate::machine::state::ArmCpu;
+use crate::cpu::state::ArmCpu;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_kit::boot::{BootContext, BootProtocol};

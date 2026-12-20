@@ -1,12 +1,12 @@
 //! DebugBackend implementation and diagnostic register access for the
 //! AArch64 CPU.
 
+use crate::cpu::state::ArmCpu;
 use crate::isa::arch::ExceptionLevel;
 use crate::isa::sysreg::{
     self, SysRegFile, SYSREG_CURRENTEL, SYSREG_DAIF, SYSREG_FPCR, SYSREG_FPSR, SYSREG_NZCV,
     SYSREG_SPSEL,
 };
-use crate::machine::state::ArmCpu;
 use rhetsim_kit::backend::execution::{DebugBackend, StepResult};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use std::collections::BTreeSet;

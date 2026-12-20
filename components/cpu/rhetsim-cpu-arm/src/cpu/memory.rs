@@ -1,8 +1,8 @@
 //! Bus-backed physical memory access and image loading for the AArch64 CPU.
 
+use crate::cpu::ops::{access_size, value_mask};
+use crate::cpu::state::ArmCpu;
 use crate::isa::mmu::{AccessFault, AccessType};
-use crate::machine::ops::{access_size, value_mask};
-use crate::machine::state::ArmCpu;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
