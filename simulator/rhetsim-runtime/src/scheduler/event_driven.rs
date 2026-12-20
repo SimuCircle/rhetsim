@@ -172,11 +172,15 @@ impl Scheduler {
         Ok(())
     }
 
-    pub(super) fn run_event_driven(
+    pub(super) fn run_event_driven<F>(
         &mut self,
         total_ns: u64,
         quantum_ns: u64,
-    ) -> OmniResult<SchedulerStats> {
+        stop: &mut F,
+    ) -> OmniResult<SchedulerStats>
+    where
+        F: FnMut() -> bool,
+    {
         if self.state == SchedulerState::Terminated {
             return Ok(SchedulerStats {
                 total_ns_elapsed: 0,
@@ -205,6 +209,9 @@ impl Scheduler {
         let mut events = 0u64;
         let mut idle = 0u32;
         while self.now_ns < deadline {
+            if stop() {
+                break;
+            }
             let now = self.now_ns;
             let target = match self.next_clocked_event() {
                 Some(event) if event > now => event.min(deadline),

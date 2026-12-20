@@ -154,6 +154,7 @@ where
             built.exec_units.len()
         );
 
+        let mut pending_exit: Option<ExitRequest> = None;
         if scheduler.has_free_running() {
             let mut slices = 0u64;
             let started_ns = scheduler.now_ns();
@@ -186,6 +187,12 @@ where
                         return Err(ExecuteError::Run(error));
                     }
                 }
+                if pending_exit.is_none() {
+                    pending_exit = built.take_exit_request();
+                }
+                if pending_exit.is_some() {
+                    break;
+                }
             }
             info!(target: "sched", "Simulation complete:");
             info!(target: "sched", "  Slices executed: {slices}");
@@ -195,7 +202,13 @@ where
                 .timeline
                 .as_ref()
                 .map(|_| HostTimeBridge::new(scheduler.now_ns()));
-            match scheduler.run_default(options.run_time_ns) {
+            let result = scheduler.run_until(options.run_time_ns, options.quantum_ns, || {
+                if pending_exit.is_none() {
+                    pending_exit = built.take_exit_request();
+                }
+                pending_exit.is_some()
+            });
+            match result {
                 Ok(stats) => {
                     info!(target: "sched", "Simulation complete:");
                     info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
@@ -236,7 +249,7 @@ where
         for id in &scope_ids {
             let _ = scheduler.stop_scope_preserving_state(*id);
         }
-        let exit_request = built.take_exit_request();
+        let exit_request = pending_exit.or_else(|| built.take_exit_request());
         if let Some(ExitRequest {
             kind: ExitKind::Failure,
             code,

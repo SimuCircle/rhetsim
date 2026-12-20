@@ -170,6 +170,20 @@ impl Scheduler {
 
     /// Run the simulation for `total_ns`.
     pub fn run(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+        self.run_until(total_ns, quantum_ns, || false)
+    }
+
+    /// Run the simulation for `total_ns`, stopping early when `stop` returns
+    /// true.
+    pub fn run_until<F>(
+        &mut self,
+        total_ns: u64,
+        quantum_ns: u64,
+        mut stop: F,
+    ) -> OmniResult<SchedulerStats>
+    where
+        F: FnMut() -> bool,
+    {
         let quantum_ns = quantum_ns.max(1);
         if !self.any_scope_running() {
             self.record_observed(
@@ -210,9 +224,9 @@ impl Scheduler {
 
         let result = if timed {
             self.ensure_auto_buses(quantum_ns)
-                .and_then(|()| self.run_event_driven(total_ns, quantum_ns))
+                .and_then(|()| self.run_event_driven(total_ns, quantum_ns, &mut stop))
         } else {
-            self.run_quantum_loop(total_ns, quantum_ns)
+            self.run_quantum_loop(total_ns, quantum_ns, &mut stop)
         };
 
         match &result {
@@ -250,7 +264,15 @@ impl Scheduler {
         self.state = SchedulerState::Terminated;
     }
 
-    fn run_quantum_loop(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+    fn run_quantum_loop<F>(
+        &mut self,
+        total_ns: u64,
+        quantum_ns: u64,
+        stop: &mut F,
+    ) -> OmniResult<SchedulerStats>
+    where
+        F: FnMut() -> bool,
+    {
         let quantum_ns = quantum_ns.max(1);
         let mut aggregate = SchedulerStats {
             units_count: self.units.len(),
@@ -259,7 +281,7 @@ impl Scheduler {
         let mut remaining = total_ns;
 
         while remaining > 0 {
-            if self.state == SchedulerState::Terminated {
+            if self.state == SchedulerState::Terminated || stop() {
                 break;
             }
             let budget = remaining.min(quantum_ns);
