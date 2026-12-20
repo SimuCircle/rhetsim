@@ -108,7 +108,8 @@ let value = exclusive.get_mut_or_recover();
   - 生产源码锁 poisoning 策略。
 - 该脚本接入 `scripts/tests/sim.sh`、`a6-closeout.sh` 与
   `.github/workflows/build.yml` 的 `source-gates` job。
-- KVM 测试在普通主机无 `/dev/kvm` 时仍可跳过；KVM runner 必须设置
-  `RHETSIM_REQUIRE_KVM=1`（x86-smoke workflow 已设置），此时
-  `/dev/kvm` 缺失/不可访问会直接使测试与 `x86-smoke.sh` 失败；
-  `x86-smoke.yml` 同时必跑 `cli-x86_kvm`/`cli-monitor`/x86 组件集成测试。
+- KVM 测试在普通主机无 `/dev/kvm` 时仍可跳过；需要强制 KVM 校验时设置
+  `RHETSIM_REQUIRE_KVM=1`，此时 `/dev/kvm` 缺失/不可访问会直接使测试与
+  `x86-smoke.sh` 失败。GitHub 托管 runner 不提供 `/dev/kvm`，x86 KVM smoke
+  及 `cli-x86_kvm`/`cli-monitor`/x86 组件集成测试只在具备 `/dev/kvm` 的
+  本地主机按需运行，不接入 GitHub Actions。
