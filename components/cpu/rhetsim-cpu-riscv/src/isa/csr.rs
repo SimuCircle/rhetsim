@@ -118,6 +118,23 @@ pub const MSTATUS_UXL_64: u64 = 2 << 32;
 pub const MSTATUS_SXL_MASK: u64 = 3 << 34;
 pub const MSTATUS_SXL_64: u64 = 2 << 34;
 
+/// Derived read-only summary bit: set when FS, VS or XS is Dirty.
+const MSTATUS_SD: u64 = 1 << 63;
+
+/// Exceptions that can be delegated through `medeleg` on this hart.
+const MEDELEG_BASE: u64 = (1 << 1) // instruction access fault
+    | (1 << 2) // illegal instruction
+    | (1 << 3) // breakpoint
+    | (1 << 4) // load address misaligned
+    | (1 << 5) // load access fault
+    | (1 << 6) // store/AMO address misaligned
+    | (1 << 7) // store/AMO access fault
+    | (1 << 8) // environment call from U-mode
+    | (1 << 9) // environment call from S-mode
+    | (1 << 12) // instruction page fault
+    | (1 << 13) // load page fault
+    | (1 << 15); // store/AMO page fault
+
 const MSTATUS_WRITABLE: u64 = MSTATUS_SIE
     | MSTATUS_MIE
     | MSTATUS_SPIE
@@ -306,6 +323,32 @@ impl CsrFile {
         }
     }
 
+    /// mstatus as read by the guest, including the derived SD bit.
+    fn mstatus_value(&self) -> u64 {
+        let dirty = self.mstatus & MSTATUS_FS_MASK == MSTATUS_FS_DIRTY
+            || self.mstatus & MSTATUS_VS_MASK == MSTATUS_VS_DIRTY
+            || self.mstatus & (3 << 15) == 3 << 15;
+        if dirty {
+            self.mstatus | MSTATUS_SD
+        } else {
+            self.mstatus & !MSTATUS_SD
+        }
+    }
+
+    /// EPC reads mask bit 1 when IALIGN=32 (C extension disabled).
+    fn epc_read(&self, epc: u64) -> u64 {
+        if self.has_compressed() {
+            epc & !1
+        } else {
+            epc & !3
+        }
+    }
+
+    fn medeleg_mask(&self) -> u64 {
+        let misaligned_fetch = if self.has_compressed() { 0 } else { 1 };
+        MEDELEG_BASE | misaligned_fetch
+    }
+
     pub fn read(&self, addr: u16, insn_count: u64) -> Option<u64> {
         match addr {
             VSTART => Some(self.vstart),
@@ -318,7 +361,7 @@ impl CsrFile {
             FFLAGS => Some((self.fcsr & 0x1F) as u64),
             FRM => Some(((self.fcsr >> 5) & 0x7) as u64),
             FCSR => Some((self.fcsr & 0xFF) as u64),
-            MSTATUS => Some(self.mstatus),
+            MSTATUS => Some(self.mstatus_value()),
             MISA => Some(self.misa),
             MEDELEG => Some(self.medeleg),
             MIDELEG => Some(self.mideleg),
@@ -326,7 +369,7 @@ impl CsrFile {
             MTVEC => Some(self.mtvec),
             MCOUNTEREN => Some(self.mcounteren),
             MSCRATCH => Some(self.mscratch),
-            MEPC => Some(self.mepc),
+            MEPC => Some(self.epc_read(self.mepc)),
             MCAUSE => Some(self.mcause),
             MTVAL => Some(self.mtval),
             MIP => Some(self.mip),
@@ -355,12 +398,12 @@ impl CsrFile {
             a @ 0x3B0..=0x3BF => Some(self.pmpaddr[(a - PMPADDR0) as usize] & pmp::PMPADDR_MASK),
             MSECCFG => Some(self.mseccfg),
             MSECCFGH => Some(self.mseccfg >> 32),
-            SSTATUS => Some(self.mstatus & SSTATUS_MASK),
+            SSTATUS => Some(self.mstatus_value() & SSTATUS_MASK),
             SIE => Some(self.mie & SIE_MASK),
             STVEC => Some(self.stvec),
             SCOUNTEREN => Some(self.scounteren),
             SSCRATCH => Some(self.sscratch),
-            SEPC => Some(self.sepc),
+            SEPC => Some(self.epc_read(self.sepc)),
             SCAUSE => Some(self.scause),
             STVAL => Some(self.stval),
             SIP => Some(self.mip & SIE_MASK),
@@ -402,10 +445,10 @@ impl CsrFile {
                     self.mstatus &= !MSTATUS_FS_MASK;
                 }
             }
-            MEDELEG => self.medeleg = val,
+            MEDELEG => self.medeleg = val & self.medeleg_mask(),
             MIDELEG => self.mideleg = val,
             MIE => self.mie = val & MIE_ALL,
-            MTVEC => self.mtvec = val,
+            MTVEC => self.mtvec = val & !0x2,
             MCOUNTEREN => self.mcounteren = val & 0x7,
             MSCRATCH => self.mscratch = val,
             MEPC => self.mepc = val & !1,
@@ -455,7 +498,7 @@ impl CsrFile {
                 }
             }
             SIE => self.mie = (self.mie & !SIE_MASK) | (val & SIE_MASK),
-            STVEC => self.stvec = val,
+            STVEC => self.stvec = val & !0x2,
             SCOUNTEREN => self.scounteren = val & 0x7,
             SSCRATCH => self.sscratch = val,
             SEPC => self.sepc = val & !1,
@@ -717,7 +760,7 @@ impl CsrFile {
         self.mstatus = (self.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP_MASK))
             | (if mpie != 0 { MSTATUS_MIE } else { 0 })
             | MSTATUS_MPIE;
-        (self.mepc, mpp)
+        (self.epc_read(self.mepc), mpp)
     }
 
     pub fn sret(&mut self) -> (u64, u8) {
@@ -730,7 +773,7 @@ impl CsrFile {
         self.mstatus = (self.mstatus & !(MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP))
             | (if spie != 0 { MSTATUS_SIE } else { 0 })
             | MSTATUS_SPIE;
-        (self.sepc, spp)
+        (self.epc_read(self.sepc), spp)
     }
 
     pub fn state_size() -> usize {

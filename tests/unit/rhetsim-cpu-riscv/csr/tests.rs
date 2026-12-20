@@ -317,3 +317,52 @@ fn counter_enable_checks_mcounteren_and_scounteren() {
     assert!(csr.counter_access_allowed(CYCLE, PRV_U));
     assert!(csr.counter_access_allowed(CYCLE, PRV_M));
 }
+
+#[test]
+fn mstatus_sd_is_derived_from_dirty_state() {
+    let mut csr = CsrFile::new(0);
+    csr.write(MSTATUS, MSTATUS_FS_INITIAL);
+    assert_eq!(csr.read(MSTATUS, 0).unwrap() & (1 << 63), 0);
+    assert_eq!(csr.read(SSTATUS, 0).unwrap() & (1 << 63), 0);
+
+    csr.write(MSTATUS, MSTATUS_FS_DIRTY);
+    assert_ne!(csr.read(MSTATUS, 0).unwrap() & (1 << 63), 0);
+    assert_ne!(csr.read(SSTATUS, 0).unwrap() & (1 << 63), 0);
+
+    // SD is read-only; clearing FS clears it and a direct SD write is ignored.
+    csr.write(MSTATUS, MSTATUS_FS_INITIAL);
+    assert_eq!(csr.read(MSTATUS, 0).unwrap() & (1 << 63), 0);
+    csr.write(MSTATUS, 1 << 63);
+    assert_eq!(csr.read(MSTATUS, 0).unwrap() & (1 << 63), 0);
+}
+
+#[test]
+fn epc_tvec_and_medeleg_have_warl_masks() {
+    let mut csr = CsrFile::new(0);
+    // tvec keeps only the valid mode bit (bit 0); bit 1 is read-only zero.
+    csr.write(MTVEC, 0x1003);
+    assert_eq!(csr.read(MTVEC, 0), Some(0x1001));
+    csr.write(STVEC, 0x2002);
+    assert_eq!(csr.read(STVEC, 0), Some(0x2000));
+
+    // With C enabled IALIGN=16, so misaligned-fetch (bit 0) is not delegatable.
+    csr.write(MEDELEG, 0xFFFF_FFFF);
+    let deleg = csr.read(MEDELEG, 0).unwrap();
+    assert_eq!(deleg & 1, 0);
+    assert_ne!(deleg & (1 << 9), 0);
+    assert_eq!(deleg & (1 << 14), 0);
+
+    // EPC bit 1 is visible while C is enabled, and masked when C is cleared.
+    csr.write(MEPC, 0x1002);
+    assert_eq!(csr.read(MEPC, 0), Some(0x1002));
+    let misa = csr.read(MISA, 0).unwrap();
+    csr.write(MISA, misa & !(1 << 2));
+    assert_eq!(csr.read(MEPC, 0), Some(0x1000));
+    csr.write(SEPC, 0x2002);
+    assert_eq!(csr.read(SEPC, 0), Some(0x2000));
+
+    // IALIGN=32 allows delegating instruction-address-misaligned exceptions.
+    let deleg = csr.read(MEDELEG, 0).unwrap();
+    csr.write(MEDELEG, deleg | 1);
+    assert_eq!(csr.read(MEDELEG, 0).unwrap() & 1, 1);
+}

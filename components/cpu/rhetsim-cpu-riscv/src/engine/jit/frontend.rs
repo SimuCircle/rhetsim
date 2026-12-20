@@ -105,6 +105,14 @@ impl RiscvFrontend {
                 // the interpreter instead of forcing a fallback.
                 _ => true,
             },
+            // IALIGN=32 control-flow targets must raise the misaligned-fetch
+            // exception before linking or writing the PC; let the interpreter
+            // own those blocks while C is disabled.
+            Instruction::Jal { .. } | Instruction::Jalr { .. } | Instruction::Branch { .. }
+                if !self.compressed =>
+            {
+                false
+            }
             Instruction::TheadSync => self.has_xthead_sync,
             Instruction::Thead { .. } => false,
             _ => true,

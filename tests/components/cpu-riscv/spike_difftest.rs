@@ -1,23 +1,29 @@
 //! Instruction-level difftest against Spike.
-
 //!
 //! Set `RHETSIM_SPIKE` to a Spike binary and `RHETSIM_ISA_TESTS` to the
 //! directory containing the prebuilt `rv64*-p-*` ELF files (the same layout
 //! `./run.sh test isa` produces). The test is a no-op when either variable is
 //! absent, matching the other integration tests.
 //!
-//! Spike runs each test with `--log-commits`; its commit log records the
-//! privilege level, PC, raw instruction and every architectural write of each
-//! retired instruction. The test replays the same ELF in the interpreter one
-//! instruction at a time and compares that state before every commit, stopping
-//! at the first instruction of the `write_tohost` pass/fail loop.
+//! Spike runs each test with its execution log and `--log-commits`; the log
+//! records every retired instruction's architectural writes, memory accesses,
+//! and every trap's cause, EPC and `tval`. The test replays the same ELF in the
+//! interpreter one instruction at a time and compares state at every step,
+//! stopping at the first instruction of the `write_tohost` pass/fail loop. Each
+//! applicable test also runs under the JIT and must match the interpreter's
+//! final architectural state and test memory.
+//!
+//! The Spike ISA is the `virt` CPU profile's `dts_isa` string: no flags are
+//! enabled just to accommodate an implementation choice. Tests that require an
+//! extension not declared by the profile are excluded explicitly below.
 
 #[path = "../../support/mod.rs"]
 mod support;
 
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
-use rhetsim_cpu_riscv::csr::{MCAUSE_INTERRUPT, PRV_S};
+use rhetsim_cpu_riscv::csr::{MCAUSE_INTERRUPT, PRV_M, PRV_S};
+use rhetsim_cpu_riscv::mmu::{translate_sv39, AccessType};
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,39 +32,34 @@ use support::riscv_tests::{is_riscv_ptest, parse_image, Image, MEM_BASE, MEM_SIZ
 
 const MAX_COMMITS: usize = 400_000;
 const SPIKE_TIMEOUT_SECS: u64 = 60;
-// `smrnmi` matters: riscv-tests' reset vector writes `mnstatus`, and without
-// the extension Spike takes an illegal-instruction trap that skips the write
-// (its temporary mtvec points at the following instruction), while our CPU
-// accepts the write. Enabling it keeps both traces aligned. `zicclsm` makes
-// Spike execute misaligned data accesses in hardware like RhetSim does.
-const DEFAULT_ISA: &str = "rv64gc_zba_zbb_zbc_zbs_svnapot_smrnmi_zicclsm";
+const MAX_JIT_STEPS: u64 = 4_000_000;
+const JIT_SLICE: u64 = 20_000;
 
-/// Frozen baseline for the pinned Spike and riscv-tests refs. Update this
-/// together with the pin and rhetsim-dev-platform:docs/memory/spike-difftest.md.
-const BASELINE_TESTS: usize = 171;
-const BASELINE_RAN: usize = 167;
-const BASELINE_SKIPPED: usize = 4;
+/// Tests that are outside the declared `virt` profile and need an extension or
+/// EEI choice that Spike models differently. Each exclusion is keyed to the
+/// extension it needs rather than being a blanket "known failure".
+struct ProfileExclusion {
+    test: &'static str,
+    extension: &'static str,
+    reason: &'static str,
+}
 
-/// Tests that are known not to be directly comparable with Spike. Each entry
-/// needs a reason; the list is intentionally short and the test reports
-/// skipped entries.
-const SPIKE_SKIP: &[(&str, &str)] = &[
-    (
-        "rv64mi-p-breakpoint",
-        "Spike has no Sdtrig: its tcontrol write traps, ours is accepted",
-    ),
-    (
-        "rv64mi-p-illegal",
-        "illegal-instruction mtval: Spike stores the insn word, RhetSim stores 0",
-    ),
-    (
-        "rv64mi-p-ma_fetch",
-        "Spike honours writes that clear C in misa; RhetSim's misa is read-only",
-    ),
-    (
-        "rv64mi-p-zicntr",
-        "Spike reports the test as failed: its time CSR does not advance by default",
-    ),
+const PROFILE_EXCLUSIONS: &[ProfileExclusion] = &[
+    ProfileExclusion {
+        test: "rv64mi-p-breakpoint",
+        extension: "Sdtrig",
+        reason: "requires debug triggers (tcontrol/tselect/tdata), not implemented or declared by the virt profile",
+    },
+    ProfileExclusion {
+        test: "rv64mi-p-ma_addr",
+        extension: "Zicclsm",
+        reason: "misaligned load/store trapping is an EEI choice: Spike traps without Zicclsm while RhetSim executes them, and the virt profile does not declare Zicclsm",
+    },
+    ProfileExclusion {
+        test: "rv64ui-p-ma_data",
+        extension: "Zicclsm",
+        reason: "requires hardware misaligned load/store support (Zicclsm), not declared by the virt profile",
+    },
 ];
 
 #[derive(Debug)]
@@ -69,6 +70,28 @@ struct Commit {
     x_writes: Vec<(usize, u64)>,
     f_writes: Vec<(usize, u64)>,
     csr_writes: Vec<(u16, u64)>,
+    mem: Vec<MemAccess>,
+}
+
+#[derive(Debug)]
+struct MemAccess {
+    addr: u64,
+    /// `None` for a load log; `Some((value, bytes))` for a store log.
+    store: Option<(u64, u8)>,
+}
+
+#[derive(Debug, Clone)]
+struct TrapEvent {
+    interrupt: bool,
+    cause: u64,
+    epc: u64,
+    tval: Option<u64>,
+}
+
+#[derive(Debug)]
+enum Event {
+    Commit(Commit),
+    Trap(TrapEvent),
 }
 
 fn hex(token: &str) -> Result<u64, String> {
@@ -78,6 +101,27 @@ fn hex(token: &str) -> Result<u64, String> {
     u64::from_str_radix(digits, 16).map_err(|e| format!("bad hex {token:?}: {e}"))
 }
 
+fn parse_store_value(token: &str) -> Result<(u64, u8), String> {
+    let digits = token
+        .strip_prefix("0x")
+        .ok_or_else(|| format!("expected hex store value, got {token:?}"))?;
+    let bytes = match digits.len() {
+        2 => 1,
+        4 => 2,
+        8 => 4,
+        16 => 8,
+        _ => {
+            return Err(format!(
+                "store value {token:?} has unexpected width ({} hex digits)",
+                digits.len()
+            ))
+        }
+    };
+    let value =
+        u64::from_str_radix(digits, 16).map_err(|e| format!("bad store value {token:?}: {e}"))?;
+    Ok((value, bytes))
+}
+
 fn parse_commit(line: &str) -> Result<Option<Commit>, String> {
     let Some(rest) = line.strip_prefix("core") else {
         return Ok(None);
@@ -85,11 +129,14 @@ fn parse_commit(line: &str) -> Result<Option<Commit>, String> {
     let mut parts = rest.split_whitespace();
     // "0:" "3" "0xpc" "(0xinsn)" then the written state.
     let _hart = parts.next().ok_or("missing hart")?;
-    let priv_mode: u8 = parts
-        .next()
-        .ok_or("missing privilege")?
+    let priv_token = parts.next().ok_or("missing privilege")?;
+    if priv_token.starts_with("0x") {
+        // Verbose disassembly line; not a commit record.
+        return Ok(None);
+    }
+    let priv_mode: u8 = priv_token
         .parse()
-        .map_err(|e| format!("bad privilege: {e}"))?;
+        .map_err(|e| format!("bad privilege {priv_token:?}: {e}"))?;
     let pc = hex(parts.next().ok_or("missing pc")?)?;
     let insn_token = parts.next().ok_or("missing instruction")?;
     let insn_digits = insn_token
@@ -106,15 +153,20 @@ fn parse_commit(line: &str) -> Result<Option<Commit>, String> {
         x_writes: Vec::new(),
         f_writes: Vec::new(),
         csr_writes: Vec::new(),
+        mem: Vec::new(),
     };
 
     while let Some(token) = parts.next() {
         if token == "mem" {
-            // Loads log the address; stores log the address and the value.
-            let _addr = parts.next().ok_or("mem without address")?;
-            if parts.clone().next().is_some_and(|t| t.starts_with("0x")) {
-                let _value = parts.next();
-            }
+            let addr_token = parts.next().ok_or("mem without address")?;
+            let addr = hex(addr_token)?;
+            let store = if parts.clone().next().is_some_and(|t| t.starts_with("0x")) {
+                let value_token = parts.next().ok_or("store mem without value")?;
+                Some(parse_store_value(value_token)?)
+            } else {
+                None
+            };
+            commit.mem.push(MemAccess { addr, store });
             continue;
         }
         if let Some(idx) = token.strip_prefix('x') {
@@ -144,16 +196,113 @@ fn parse_commit(line: &str) -> Result<Option<Commit>, String> {
     Ok(Some(commit))
 }
 
+fn trap_cause(name: &str) -> Result<u64, String> {
+    match name.trim_end_matches(',') {
+        "trap_instruction_address_misaligned" => Ok(0),
+        "trap_instruction_access_fault" => Ok(1),
+        "trap_illegal_instruction" => Ok(2),
+        "trap_breakpoint" => Ok(3),
+        "trap_load_address_misaligned" => Ok(4),
+        "trap_load_access_fault" => Ok(5),
+        "trap_store_address_misaligned" => Ok(6),
+        "trap_store_access_fault" => Ok(7),
+        "trap_user_ecall" => Ok(8),
+        "trap_supervisor_ecall" => Ok(9),
+        "trap_virtual_supervisor_ecall" => Ok(10),
+        "trap_machine_ecall" => Ok(11),
+        "trap_instruction_page_fault" => Ok(12),
+        "trap_load_page_fault" => Ok(13),
+        "trap_store_page_fault" => Ok(15),
+        "trap_double_trap" => Ok(16),
+        "trap_software_check" => Ok(18),
+        "trap_instruction_guest_page_fault" => Ok(20),
+        "trap_load_guest_page_fault" => Ok(21),
+        "trap_virtual_instruction" => Ok(22),
+        "trap_store_guest_page_fault" => Ok(23),
+        other => Err(format!("unknown Spike trap {other:?}")),
+    }
+}
+
+fn parse_events(log: &str) -> Result<Vec<Event>, String> {
+    let mut events = Vec::new();
+    let mut pending_tval: Option<usize> = None;
+    for line in log.lines() {
+        let Some(rest) = line.strip_prefix("core") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let Some(_hart) = parts.next() else {
+            continue;
+        };
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        if kind != "tval" {
+            pending_tval = None;
+        }
+        match kind {
+            "exception" => {
+                let name = parts.next().ok_or("exception without kind")?;
+                let (interrupt, cause) = if name == "interrupt" {
+                    let number = parts.next().ok_or("interrupt without number")?;
+                    let digits = number
+                        .trim_end_matches(',')
+                        .strip_prefix('#')
+                        .ok_or_else(|| format!("bad interrupt number {number:?}"))?;
+                    let cause: u64 = digits
+                        .parse()
+                        .map_err(|e| format!("bad interrupt number {number:?}: {e}"))?;
+                    (true, cause)
+                } else {
+                    (false, trap_cause(name)?)
+                };
+                let epc_keyword = parts.next().ok_or("exception without epc keyword")?;
+                if epc_keyword != "epc" {
+                    return Err(format!("expected 'epc' in {line:?}"));
+                }
+                let epc = hex(parts.next().ok_or("exception without epc")?)?;
+                events.push(Event::Trap(TrapEvent {
+                    interrupt,
+                    cause,
+                    epc,
+                    tval: None,
+                }));
+                pending_tval = Some(events.len() - 1);
+            }
+            "tval" => {
+                let value = hex(parts.next().ok_or("tval without value")?)?;
+                let index = pending_tval
+                    .take()
+                    .ok_or_else(|| format!("tval without a trap in {line:?}"))?;
+                if let Some(Event::Trap(trap)) = events.get_mut(index) {
+                    trap.tval = Some(value);
+                }
+            }
+            ">>>>" | "Executed" => {}
+            token if token.starts_with("0x") => {
+                // Verbose disassembly line.
+            }
+            _ => {
+                if let Some(commit) = parse_commit(line)? {
+                    events.push(Event::Commit(commit));
+                }
+            }
+        }
+    }
+    Ok(events)
+}
+
 fn spike_trace(
     spike: &Path,
     isa: &str,
     elf: &Path,
     timeout_secs: u64,
-) -> Result<Vec<Commit>, String> {
+) -> Result<Vec<Event>, String> {
     let output = Command::new("timeout")
         .arg(timeout_secs.to_string())
         .arg(spike)
         .arg(format!("--isa={isa}"))
+        .arg("-l")
         .arg("--log-commits")
         .arg(elf)
         .output()
@@ -170,16 +319,11 @@ fn spike_trace(
     }
 
     let log = String::from_utf8_lossy(&output.stderr);
-    let mut commits = Vec::new();
-    for line in log.lines() {
-        if let Some(commit) = parse_commit(line)? {
-            commits.push(commit);
-        }
-    }
-    if commits.is_empty() {
+    let events = parse_events(&log)?;
+    if !events.iter().any(|event| matches!(event, Event::Commit(_))) {
         return Err("spike produced no commit records".to_string());
     }
-    Ok(commits)
+    Ok(events)
 }
 
 fn fp_bits_equal(a: u64, b: u64) -> bool {
@@ -196,20 +340,31 @@ fn fp_bits_equal(a: u64, b: u64) -> bool {
 }
 
 fn csr_value(cpu: &RiscvCpu, addr: u16) -> Option<u64> {
-    let fcsr = cpu.csr().fcsr;
-    match addr {
-        0x001 => Some((fcsr & 0x1f) as u64),
-        0x002 => Some(((fcsr >> 5) & 0x7) as u64),
-        0x003 => Some(fcsr as u64),
-        _ => None,
-    }
+    cpu.csr().read(addr, cpu.time())
 }
 
-/// Spike only logs retired instructions, so an instruction that traps is absent
-/// from its commit log. Detect a trap in our CPU by the trap CSRs it updates.
-fn trap_signature(cpu: &RiscvCpu) -> (u64, u64, u64, u64) {
+#[derive(Debug, Clone, Copy)]
+struct TrapCsrs {
+    priv_mode: u8,
+    mcause: u64,
+    mepc: u64,
+    mtval: u64,
+    scause: u64,
+    sepc: u64,
+    stval: u64,
+}
+
+fn trap_csrs(cpu: &RiscvCpu) -> TrapCsrs {
     let csr = cpu.csr();
-    (csr.mcause, csr.mepc, csr.scause, csr.sepc)
+    TrapCsrs {
+        priv_mode: cpu.priv_mode(),
+        mcause: csr.mcause,
+        mepc: csr.mepc,
+        mtval: csr.mtval,
+        scause: csr.scause,
+        sepc: csr.sepc,
+        stval: csr.stval,
+    }
 }
 
 /// Address the CPU will trap to for the highest-priority pending interrupt.
@@ -245,6 +400,45 @@ fn check_insn(cpu: &RiscvCpu, commit: &Commit, index: usize, name: &str) -> Resu
     Ok(())
 }
 
+fn check_trap(cpu: &RiscvCpu, trap: &TrapEvent, index: usize, name: &str) -> Result<(), String> {
+    let expected_cause = if trap.interrupt {
+        MCAUSE_INTERRUPT | trap.cause
+    } else {
+        trap.cause
+    };
+    let state = trap_csrs(cpu);
+    let (cause, epc, tval, target) = match state.priv_mode {
+        PRV_M => (state.mcause, state.mepc, state.mtval, "M"),
+        PRV_S => (state.scause, state.sepc, state.stval, "S"),
+        other => {
+            return Err(format!(
+                "{name}: trap {index} at pc {:#x}: unexpected target privilege {other}",
+                trap.epc
+            ))
+        }
+    };
+    if cause != expected_cause {
+        return Err(format!(
+            "{name}: trap {index} at pc {:#x}: {target}cause {cause:#x} != spike {expected_cause:#x} ({trap:?})",
+            trap.epc
+        ));
+    }
+    if epc != trap.epc {
+        return Err(format!(
+            "{name}: trap {index}: {target}epc {epc:#x} != spike {:#x}",
+            trap.epc
+        ));
+    }
+    let expected_tval = trap.tval.unwrap_or(0);
+    if tval != expected_tval {
+        return Err(format!(
+            "{name}: trap {index} at pc {:#x}: {target}tval {tval:#x} != spike {expected_tval:#x}",
+            trap.epc
+        ));
+    }
+    Ok(())
+}
+
 fn check_writes(cpu: &RiscvCpu, commit: &Commit, index: usize, name: &str) -> Result<(), String> {
     // mvendorid/marchid/mimpid are implementation-defined: Spike and RhetSim
     // report different IDs by design, so skip the destination of reads of them.
@@ -275,23 +469,133 @@ fn check_writes(cpu: &RiscvCpu, commit: &Commit, index: usize, name: &str) -> Re
         }
     }
     for &(addr, expected) in &commit.csr_writes {
-        if let Some(actual) = csr_value(cpu, addr) {
-            if actual != expected {
-                return Err(format!(
-                    "{name}: commit {index} at pc {:#x} ({:#010x}): csr {:#x} {:#x} != spike {:#x}",
-                    commit.pc, commit.insn, addr, actual, expected
-                ));
+        let Some(actual) = csr_value(cpu, addr) else {
+            // Spike's H-mode-enabled build logs the mvip (0x309) alias when
+            // guest code writes mip; the virt profile does not implement H.
+            if addr == 0x309 {
+                continue;
             }
+            return Err(format!(
+                "{name}: commit {index} at pc {:#x} ({:#010x}): spike wrote CSR {addr:#x} but RhetSim does not implement it",
+                commit.pc, commit.insn
+            ));
+        };
+        // mip/sip include externally pending interrupt bits (MTIP from the
+        // platform timer, etc.); compare only the software-writable bits.
+        let mask = if addr == 0x344 {
+            (1 << 1) | (1 << 3) | (1 << 5) | (1 << 9) | (1 << 13)
+        } else {
+            u64::MAX
+        };
+        if actual & mask != expected & mask {
+            return Err(format!(
+                "{name}: commit {index} at pc {:#x} ({:#010x}): csr {addr:#x} {actual:#x} != spike {expected:#x}",
+                commit.pc, commit.insn
+            ));
         }
     }
     Ok(())
 }
 
-fn replay(image: &Image, trace: &[Commit], name: &str) -> Result<(), String> {
-    let write_tohost = image
-        .write_tohost
-        .ok_or_else(|| format!("{name}: ELF has no write_tohost symbol"))?;
+fn effective_priv_mode(cpu: &RiscvCpu) -> u8 {
+    let mstatus = cpu.csr().mstatus;
+    if cpu.priv_mode() == PRV_M && mstatus & (1 << 17) != 0 {
+        ((mstatus >> 11) & 0x3) as u8
+    } else {
+        cpu.priv_mode()
+    }
+}
 
+fn translate_virtual(cpu: &RiscvCpu, va: u64, access: AccessType) -> Result<u64, String> {
+    let mstatus = cpu.csr().mstatus;
+    translate_sv39(
+        va,
+        cpu.csr().satp,
+        access,
+        effective_priv_mode(cpu),
+        mstatus,
+        0,
+        &|addr| cpu.read_phys(addr, 8),
+    )
+    .map_err(|fault| {
+        format!(
+            "translate {va:#x} failed with cause {} tval {:#x}",
+            fault.cause, fault.tval
+        )
+    })
+}
+
+type PreparedMem = Vec<Option<(u64, u8, u64)>>;
+
+/// Translate the memory addresses Spike logged for a commit using the state
+/// before the instruction executes. Store entries become `(pa, bytes, value)`;
+/// load entries are validated for translation only (their value is checked by
+/// the destination register write).
+fn prepare_memory(
+    cpu: &RiscvCpu,
+    commit: &Commit,
+    index: usize,
+    name: &str,
+) -> Result<PreparedMem, String> {
+    let mut prepared = Vec::with_capacity(commit.mem.len());
+    for access in &commit.mem {
+        match access.store {
+            Some((expected, bytes)) => {
+                let pa = translate_virtual(cpu, access.addr, AccessType::Store).map_err(|e| {
+                    format!(
+                        "{name}: commit {index} at pc {:#x}: store mem {:#x}: {e}",
+                        commit.pc, access.addr
+                    )
+                })?;
+                prepared.push(Some((pa, bytes, expected)));
+            }
+            None => {
+                translate_virtual(cpu, access.addr, AccessType::Load).map_err(|e| {
+                    format!(
+                        "{name}: commit {index} at pc {:#x}: load mem {:#x}: {e}",
+                        commit.pc, access.addr
+                    )
+                })?;
+                prepared.push(None);
+            }
+        }
+    }
+    Ok(prepared)
+}
+
+fn verify_memory(
+    cpu: &RiscvCpu,
+    commit: &Commit,
+    prepared: &PreparedMem,
+    index: usize,
+    name: &str,
+) -> Result<(), String> {
+    for (access, prepared) in commit.mem.iter().zip(prepared) {
+        let Some((pa, bytes, expected)) = prepared else {
+            continue;
+        };
+        let mask = if *bytes == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (*bytes as u32 * 8)) - 1
+        };
+        let actual = cpu.read_phys(*pa, *bytes as usize) & mask;
+        if actual != expected & mask {
+            return Err(format!(
+                "{name}: commit {index} at pc {:#x} ({:#010x}): store {expected:#x} ({bytes}B) at va {:#x} (pa {pa:#x}), memory is {actual:#x}",
+                commit.pc, commit.insn, access.addr
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn run_interpreter(
+    image: &Image,
+    trace: &[Event],
+    name: &str,
+    write_tohost: u64,
+) -> Result<RiscvCpu, String> {
     let mut cpu = cpu_with_ram_type("spike-difftest", MEM_SIZE, MEM_BASE, RiscvCpuType::Virt);
     cpu.set_jit_enabled(false);
     for (offset, bytes) in &image.segments {
@@ -301,104 +605,297 @@ fn replay(image: &Image, trace: &[Commit], name: &str) -> Result<(), String> {
     cpu.set_reg(10, 0); // a0 = hartid
     cpu.set_reg(11, 0); // a1 = DTB
 
-    let mut hidden_steps = 0usize;
-    let mut last_trapped: Option<(u64, u32)> = None;
-    for (index, commit) in trace.iter().enumerate() {
-        // An interrupt is taken before the instruction Spike logs as the first
-        // handler instruction. `exec(1)` performs the pending-interrupt check
-        // and then retires that handler instruction in the same call.
-        if let Some(target) = pending_interrupt_target(&cpu) {
-            if target != commit.pc {
-                return Err(format!(
-                    "{name}: commit {index}: pending interrupt vectors to {target:#x}, \
-                     spike commits {:#x}",
-                    commit.pc
-                ));
+    let mut pending_interrupt: Option<TrapEvent> = None;
+    let mut commit_index = 0usize;
+    for event in trace {
+        match event {
+            Event::Trap(trap) if trap.interrupt => {
+                if pending_interrupt.is_some() {
+                    return Err(format!(
+                        "{name}: commit {commit_index}: consecutive interrupts before commit"
+                    ));
+                }
+                let pending = cpu.csr().pending_interrupt(cpu.priv_mode());
+                if pending != Some(trap.cause) {
+                    return Err(format!(
+                        "{name}: commit {commit_index}: spike interrupt #{} but RhetSim pending interrupt is {:?}",
+                        trap.cause, pending
+                    ));
+                }
+                pending_interrupt = Some(trap.clone());
             }
-            check_insn(&cpu, commit, index, name)?;
-            cpu.exec(1)
-                .map_err(|e| format!("{name}: commit {index}: {e:?}"))?;
-            if cpu.priv_mode() != commit.priv_mode {
-                return Err(format!(
-                    "{name}: commit {index} at pc {:#x}: priv {} != spike {}",
-                    commit.pc,
-                    cpu.priv_mode(),
-                    commit.priv_mode
-                ));
+            Event::Trap(trap) => {
+                if pending_interrupt.is_some() {
+                    return Err(format!(
+                        "{name}: commit {commit_index}: synchronous trap while interrupt pending"
+                    ));
+                }
+                if cpu.pc() != trap.epc {
+                    return Err(format!(
+                        "{name}: commit {commit_index}: spike trapped at {:#x}, RhetSim pc is {:#x}",
+                        trap.epc,
+                        cpu.pc()
+                    ));
+                }
+                cpu.exec(1).map_err(|e| {
+                    format!(
+                        "{name}: commit {commit_index} trap at {:#x}: {e:?}",
+                        trap.epc
+                    )
+                })?;
+                check_trap(&cpu, trap, commit_index, name)?;
             }
-            check_writes(&cpu, commit, index, name)?;
-            last_trapped = None;
-            continue;
+            Event::Commit(commit) => {
+                if let Some(interrupt) = pending_interrupt.take() {
+                    let target = pending_interrupt_target(&cpu).ok_or_else(|| {
+                        format!(
+                            "{name}: commit {commit_index}: spike interrupt #{} but RhetSim has none pending",
+                            interrupt.cause
+                        )
+                    })?;
+                    if target != commit.pc {
+                        return Err(format!(
+                            "{name}: commit {commit_index}: pending interrupt vectors to {target:#x}, spike commits {:#x}",
+                            commit.pc
+                        ));
+                    }
+                    check_insn(&cpu, commit, commit_index, name)?;
+                    cpu.exec(1)
+                        .map_err(|e| format!("{name}: commit {commit_index}: {e:?}"))?;
+                    check_trap(&cpu, &interrupt, commit_index, name)?;
+                    if cpu.priv_mode() != commit.priv_mode {
+                        return Err(format!(
+                            "{name}: commit {commit_index} at pc {:#x}: priv {} != spike {}",
+                            commit.pc,
+                            cpu.priv_mode(),
+                            commit.priv_mode
+                        ));
+                    }
+                    check_writes(&cpu, commit, commit_index, name)?;
+                    let prepared = prepare_memory(&cpu, commit, commit_index, name)?;
+                    verify_memory(&cpu, commit, &prepared, commit_index, name)?;
+                    commit_index += 1;
+                    continue;
+                } else {
+                    if cpu.pc() != commit.pc {
+                        let state = trap_csrs(&cpu);
+                        return Err(format!(
+                            "{name}: commit {commit_index}: RhetSim pc {:#x} != spike {:#x} (priv={} mcause={:#x} mepc={:#x} mtval={:#x})",
+                            cpu.pc(), commit.pc, cpu.priv_mode(), state.mcause, state.mepc, state.mtval
+                        ));
+                    }
+                    if cpu.priv_mode() != commit.priv_mode {
+                        return Err(format!(
+                            "{name}: commit {commit_index} at pc {:#x}: priv {} != spike {}",
+                            commit.pc,
+                            cpu.priv_mode(),
+                            commit.priv_mode
+                        ));
+                    }
+                    check_insn(&cpu, commit, commit_index, name)?;
+                    let prepared = prepare_memory(&cpu, commit, commit_index, name)?;
+                    cpu.exec(1)
+                        .map_err(|e| format!("{name}: commit {commit_index}: {e:?}"))?;
+                    check_writes(&cpu, commit, commit_index, name)?;
+                    verify_memory(&cpu, commit, &prepared, commit_index, name)?;
+                    commit_index += 1;
+                    continue;
+                }
+            }
         }
-
-        // A trapping instruction is not retired by Spike and has no commit of
-        // its own; consume those before executing the next committed
-        // instruction. Every step we take here must be a trap.
-        let mut consumed = 0;
-        while cpu.pc() != commit.pc {
-            if let Some((pc, insn)) = last_trapped {
-                return Err(format!(
-                    "{name}: commit {index}: our CPU trapped on {insn:#010x} at {pc:#x} \
-                     (now at {:#x}), but Spike retired it and continued at {:#x}",
-                    cpu.pc(),
-                    commit.pc
-                ));
-            }
-            if consumed == 16 {
-                return Err(format!(
-                    "{name}: commit {index}: our CPU is at {:#x} after 16 untraced \
-                     instructions, spike expects {:#x}",
-                    cpu.pc(),
-                    commit.pc
-                ));
-            }
-            consumed += 1;
-            hidden_steps += 1;
-            let pc = cpu.pc();
-            let insn = cpu.read_phys(pc, 4) as u32;
-            let size = if insn & 0x3 == 0x3 { 4 } else { 2 };
-            let before = trap_signature(&cpu);
-            cpu.exec(1)
-                .map_err(|e| format!("{name}: commit {index}: {e:?}"))?;
-            // A trap redirects the PC away from the fall-through address. The
-            // trap-CSR comparison alone misses a second trap with identical
-            // cause and EPC, and a handler that happens to be the next
-            // instruction would look like a fall-through.
-            if trap_signature(&cpu) == before && cpu.pc() == pc.wrapping_add(size) {
-                return Err(format!(
-                    "{name}: commit {index}: Spike did not retire {insn:#010x} at {pc:#x}, \
-                     but our CPU executed it without trapping (now at {:#x})",
-                    cpu.pc()
-                ));
-            }
-        }
-
-        if cpu.priv_mode() != commit.priv_mode {
-            return Err(format!(
-                "{name}: commit {index} at pc {:#x}: priv {} != spike {}",
-                commit.pc,
-                cpu.priv_mode(),
-                commit.priv_mode
-            ));
-        }
-        check_insn(&cpu, commit, index, name)?;
-
-        let before = trap_signature(&cpu);
-        cpu.exec(1)
-            .map_err(|e| format!("{name}: commit {index}: {e:?}"))?;
-        last_trapped = (trap_signature(&cpu) != before).then_some((commit.pc, commit.insn));
-        check_writes(&cpu, commit, index, name)?;
     }
 
     if cpu.pc() != write_tohost {
         return Err(format!(
-            "{name}: replay ended at {:#x}, expected write_tohost {:#x} ({} untraced steps)",
-            cpu.pc(),
-            write_tohost,
-            hidden_steps
+            "{name}: replay ended at {:#x}, expected write_tohost {write_tohost:#x}",
+            cpu.pc()
         ));
     }
-    Ok(())
+    Ok(cpu)
+}
+
+struct Outcome {
+    tohost: u64,
+    gprs: [u64; 32],
+    fregs: [u64; 32],
+    fcsr: u32,
+    csrs: Vec<(u16, u64)>,
+    memory: Vec<(u64, Vec<u8>)>,
+}
+
+fn is_counter_csr(addr: u16) -> bool {
+    matches!(addr, 0xB00..=0xB1F | 0xC00..=0xC1F)
+}
+
+fn read_memory_bytes(cpu: &RiscvCpu, addr: u64, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut offset = 0usize;
+    while offset < len {
+        let chunk = (len - offset).min(8);
+        let value = cpu.read_phys(addr + offset as u64, chunk);
+        let bytes = value.to_le_bytes();
+        out.extend_from_slice(&bytes[..chunk]);
+        offset += chunk;
+    }
+    out
+}
+
+fn capture_outcome(cpu: &RiscvCpu, image: &Image) -> Outcome {
+    let mut gprs = [0u64; 32];
+    let mut fregs = [0u64; 32];
+    for (i, reg) in gprs.iter_mut().enumerate() {
+        *reg = cpu.reg(i);
+    }
+    for (i, reg) in fregs.iter_mut().enumerate() {
+        *reg = cpu.freg(i);
+    }
+    let mut csrs = Vec::new();
+    for addr in 0..0x1000u16 {
+        if is_counter_csr(addr) {
+            continue;
+        }
+        if let Some(value) = cpu.csr().read(addr, 0) {
+            csrs.push((addr, value));
+        }
+    }
+    let mut regions: Vec<(u64, usize)> = image
+        .segments
+        .iter()
+        .map(|(offset, bytes)| (MEM_BASE + offset, bytes.len()))
+        .collect();
+    if let Some((begin, end)) = image.signature {
+        regions.push((begin, (end - begin) as usize));
+    }
+    regions.push((image.tohost, 16));
+    regions.sort_unstable();
+    regions.dedup();
+    let memory = regions
+        .into_iter()
+        .map(|(addr, len)| (addr, read_memory_bytes(cpu, addr, len)))
+        .collect();
+    Outcome {
+        tohost: cpu.read_phys(image.tohost, 8),
+        gprs,
+        fregs,
+        fcsr: cpu.csr().fcsr,
+        csrs,
+        memory,
+    }
+}
+
+fn check_outcome_parity(name: &str, jit: &Outcome, interp: &Outcome) -> Option<String> {
+    if jit.tohost != interp.tohost {
+        return Some(format!(
+            "{name}: JIT tohost {:#x} != interpreter {:#x}",
+            jit.tohost, interp.tohost
+        ));
+    }
+    if jit.tohost != 1 {
+        return Some(format!(
+            "{name}: test did not pass (JIT tohost={:#x}, interpreter tohost={:#x})",
+            jit.tohost, interp.tohost
+        ));
+    }
+    for i in 0..32 {
+        // x30 (t5) is the write_tohost loop's scratch register; the JIT may
+        // stop one iteration later than the single-stepped interpreter.
+        if i == 30 {
+            continue;
+        }
+        if jit.gprs[i] != interp.gprs[i] {
+            return Some(format!(
+                "{name}: JIT x{i} {:#x} != interpreter {:#x}",
+                jit.gprs[i], interp.gprs[i]
+            ));
+        }
+    }
+    for i in 0..32 {
+        if !fp_bits_equal(jit.fregs[i], interp.fregs[i]) {
+            return Some(format!(
+                "{name}: JIT f{i} {:#x} != interpreter {:#x}",
+                jit.fregs[i], interp.fregs[i]
+            ));
+        }
+    }
+    if jit.fcsr != interp.fcsr {
+        return Some(format!(
+            "{name}: JIT fcsr {:#x} != interpreter {:#x}",
+            jit.fcsr, interp.fcsr
+        ));
+    }
+    if jit.csrs.len() != interp.csrs.len() {
+        return Some(format!(
+            "{name}: JIT CSR set size {} != interpreter {}",
+            jit.csrs.len(),
+            interp.csrs.len()
+        ));
+    }
+    for ((a_addr, a_val), (b_addr, b_val)) in jit.csrs.iter().zip(&interp.csrs) {
+        if a_addr != b_addr || a_val != b_val {
+            return Some(format!(
+                "{name}: JIT CSR {a_addr:#x}={a_val:#x} != interpreter CSR {b_addr:#x}={b_val:#x}"
+            ));
+        }
+    }
+    if jit.memory.len() != interp.memory.len() {
+        return Some(format!("{name}: JIT memory region count != interpreter"));
+    }
+    for ((addr, a), (b_addr, b)) in jit.memory.iter().zip(&interp.memory) {
+        if addr != b_addr || a != b {
+            return Some(format!(
+                "{name}: JIT memory differs from interpreter at region {addr:#x} (interp {b_addr:#x})"
+            ));
+        }
+    }
+    None
+}
+
+fn run_to_tohost(image: &Image, trace: &[Event], name: &str) -> Result<Outcome, String> {
+    let write_tohost = image
+        .write_tohost
+        .ok_or_else(|| format!("{name}: ELF has no write_tohost symbol"))?;
+    let mut interp_cpu = run_interpreter(image, trace, name, write_tohost)?;
+    for _ in 0..16 {
+        if interp_cpu.read_phys(image.tohost, 8) != 0 || interp_cpu.is_halted() {
+            break;
+        }
+        interp_cpu
+            .exec(1)
+            .map_err(|e| format!("{name}: interpreter completion: {e:?}"))?;
+    }
+    let interp = capture_outcome(&interp_cpu, image);
+
+    let mut jit_cpu =
+        cpu_with_ram_type("spike-difftest-jit", MEM_SIZE, MEM_BASE, RiscvCpuType::Virt);
+    jit_cpu.set_jit_enabled(true);
+    jit_cpu.set_jit_hot_threshold(1);
+    for (offset, bytes) in &image.segments {
+        jit_cpu.load_binary(bytes, *offset).expect("load binary");
+    }
+    jit_cpu.set_pc(image.entry);
+    jit_cpu.set_reg(10, 0);
+    jit_cpu.set_reg(11, 0);
+    let mut steps = 0u64;
+    while steps < MAX_JIT_STEPS {
+        jit_cpu
+            .exec(JIT_SLICE)
+            .map_err(|e| format!("{name}: JIT exec: {e:?}"))?;
+        steps += JIT_SLICE;
+        if jit_cpu.read_phys(image.tohost, 8) != 0 || jit_cpu.is_halted() {
+            break;
+        }
+    }
+    let stats = jit_cpu
+        .jit_stats()
+        .ok_or_else(|| format!("{name}: JIT stats unavailable"))?;
+    if stats.0 == 0 {
+        return Err(format!("{name}: JIT compiled no blocks (stats={stats:?})"));
+    }
+    let jit = capture_outcome(&jit_cpu, image);
+    if let Some(message) = check_outcome_parity(name, &jit, &interp) {
+        return Err(message);
+    }
+    Ok(jit)
 }
 
 fn check_test(spike: &Path, isa: &str, path: &Path) -> Result<usize, String> {
@@ -411,33 +908,37 @@ fn check_test(spike: &Path, isa: &str, path: &Path) -> Result<usize, String> {
         .write_tohost
         .ok_or_else(|| format!("{name}: ELF has no write_tohost symbol"))?;
 
-    let commits =
+    let events =
         spike_trace(spike, isa, path, SPIKE_TIMEOUT_SECS).map_err(|e| format!("{name}: {e}"))?;
-    if commits.len() > MAX_COMMITS {
+    if events.len() > MAX_COMMITS {
         return Err(format!(
-            "{name}: spike log has {} commits (limit {MAX_COMMITS})",
-            commits.len()
+            "{name}: spike log has {} events (limit {MAX_COMMITS})",
+            events.len()
         ));
     }
 
     // Spike boots from its ROM at 0x1000 and jumps to the ELF entry; skip the
     // ROM prefix and stop before the `write_tohost` loop.
-    let start = commits
+    let start = events
         .iter()
-        .position(|c| c.pc == image.entry)
+        .position(|event| matches!(event, Event::Commit(c) if c.pc == image.entry))
         .ok_or_else(|| format!("{name}: spike never reached entry {:#x}", image.entry))?;
-    let stop = commits[start..]
+    let stop = events[start..]
         .iter()
-        .position(|c| c.pc == write_tohost)
+        .position(|event| matches!(event, Event::Commit(c) if c.pc == write_tohost))
         .map(|i| start + i)
         .ok_or_else(|| format!("{name}: spike never reached write_tohost {write_tohost:#x}"))?;
 
-    let trace = &commits[start..stop];
-    if trace.is_empty() {
+    let trace = &events[start..stop];
+    let commits = trace
+        .iter()
+        .filter(|event| matches!(event, Event::Commit(_)))
+        .count();
+    if commits == 0 {
         return Err(format!("{name}: empty trace"));
     }
-    replay(&image, trace, &name)?;
-    Ok(trace.len())
+    run_to_tohost(&image, trace, &name)?;
+    Ok(commits)
 }
 
 #[test]
@@ -470,7 +971,10 @@ fn riscv_tests_match_spike() {
         );
         return;
     }
-    let isa = std::env::var("RHETSIM_SPIKE_ISA").unwrap_or_else(|_| DEFAULT_ISA.to_string());
+    // Default to the exact ISA string of the CPU profile under test. No extra
+    // Spike flags are added to paper over implementation differences.
+    let isa = std::env::var("RHETSIM_SPIKE_ISA")
+        .unwrap_or_else(|_| RiscvCpuType::Virt.profile().dts_isa.to_string());
 
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("read ISA test directory")
@@ -487,7 +991,7 @@ fn riscv_tests_match_spike() {
     );
 
     let mut failures = Vec::new();
-    let mut skipped = Vec::new();
+    let mut excluded = Vec::new();
     let mut ran = 0usize;
     let mut commits = 0usize;
     for path in &entries {
@@ -495,8 +999,11 @@ fn riscv_tests_match_spike() {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        if let Some((_, reason)) = SPIKE_SKIP.iter().find(|(skip, _)| *skip == name) {
-            skipped.push(format!("{name} ({reason})"));
+        if let Some(exclusion) = PROFILE_EXCLUSIONS.iter().find(|e| e.test == name) {
+            excluded.push(format!(
+                "{name} (needs {}: {})",
+                exclusion.extension, exclusion.reason
+            ));
             continue;
         }
         match check_test(&spike, &isa, path) {
@@ -509,12 +1016,13 @@ fn riscv_tests_match_spike() {
     }
 
     eprintln!(
-        "spike difftest: {ran}/{} tests, {commits} instructions{}",
+        "spike difftest: {ran}/{} tests, {commits} retired instructions, {} profile exclusions and JIT parity checked (isa: {isa}){}",
         entries.len(),
-        if skipped.is_empty() {
+        excluded.len(),
+        if excluded.is_empty() {
             String::new()
         } else {
-            format!(", skipped: {}", skipped.join(", "))
+            format!("; excluded: {}", excluded.join(", "))
         }
     );
     if !failures.is_empty() {
@@ -525,24 +1033,16 @@ fn riscv_tests_match_spike() {
             failures.join("\n")
         );
     }
-
-    assert_eq!(
-        entries.len(),
-        BASELINE_TESTS,
-        "pinned riscv-tests set changed; update the E1 baseline and skip list"
-    );
-    assert_eq!(
-        skipped.len(),
-        BASELINE_SKIPPED,
-        "Spike skip list changed; update the E1 baseline and its reasons"
-    );
-    assert_eq!(
-        ran, BASELINE_RAN,
-        "Spike difftest baseline changed; update the E1 baseline"
-    );
-    eprintln!(
-        "spike difftest baseline: ran={ran} skipped={} total={}",
-        skipped.len(),
-        entries.len()
-    );
+    for exclusion in PROFILE_EXCLUSIONS {
+        if !entries
+            .iter()
+            .any(|path| path.file_name().is_some_and(|n| n == exclusion.test))
+        {
+            panic!(
+                "profile exclusion {} is stale: test not found in {}",
+                exclusion.test,
+                dir.display()
+            );
+        }
+    }
 }

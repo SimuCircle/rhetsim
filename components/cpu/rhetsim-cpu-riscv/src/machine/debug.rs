@@ -167,6 +167,15 @@ impl DebugBackend for RiscvCpu {
         let before_count = self.arch.insn_count;
 
         self.arch.wfi_pulse = false;
+        if self.arch.irq_check_pending {
+            self.arch.irq_check_pending = false;
+            self.check_interrupt();
+            if self.arch.halted {
+                return Ok(StepResult::Exception(
+                    (self.arch.csr.mcause & 0x7FFF_FFFF) as u32,
+                ));
+            }
+        }
         self.step_one_interp();
         let ran = self.arch.insn_count.saturating_sub(before_count);
         let minstret_ran = if self.arch.suppress_instret {
