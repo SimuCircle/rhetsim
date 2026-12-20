@@ -52,10 +52,22 @@ let value = exclusive.get_mut_or_recover();
   `ops.destroy` 非空、`classes` 指针非空、`class_count` 不超过
   `MAX_PLUGIN_CLASSES`（256）；
 - 校验 `RhStr`（插件名/版本、class kind/version、`config_schema`、
-  `irq_ports`）长度不超过 1 MiB，且非零长度时 `data` 非空；UTF-8/空串
-  在转换为字符串时拒绝；
-- host 回调（`now_ns`/`trace_emit`/`dma_read`/`dma_write`/`irq_set`）对
-  null userdata、null buffer（len>0）和越界 IRQ line 返回错误码而非解引用；
+  `irq_ports`）长度不超过 `RH_MAX_TEXT_BYTES`（1 MiB），且非零长度时
+  `data` 非空；UTF-8/空串在转换为字符串时拒绝；
+- host 侧所有 entry/vtable 调用（entry、validate_config、create、
+  realize、reset、mmio_read/mmio_write、mmio_size、destroy）用
+  `catch_unwind` 隔离，捕获到的 panic 转成 `RH_ERR_PANIC`/`OmniError`；
+  插件侧仍必须在导出边界内捕获 panic（独立 Rust cdylib 的 panic 跨 FFI
+  边界不受宿主 `catch_unwind` 保护）；
+- host 回调（`log`/`now_ns`/`trace_emit`/`dma_read`/`dma_write`/
+  `irq_set`）对 null userdata、null/非法 `RhStr`、超长文本/DMA 请求
+  （`RH_MAX_DMA_BYTES` = 64 MiB）、buffer/地址范围溢出和越界 IRQ line
+  返回错误码而非解引用；写回错误消息时只接受容量不超过
+  `RH_MAX_ERROR_BYTES` 的 out-buffer；
+- host 只从自己传入的局部 error buffer 读取插件写入的 error message：
+  指针不是该 buffer 或容量超过 buffer 长度时忽略内容并回退到默认诊断；
+- plugin/class `version` 必须是严格 SemVer 2.0.0；ABI 兼容只由
+  `abi_major`/`abi_minor` 决定（major 相等，plugin minor ≤ host minor）；
 - SDK 的 `guard_*`/`unit_mut`/`HostUnit::from_raw` 对 null 参数、panic、
   不匹配的 `struct_size`/ABI 版本与 null userdata 返回错误，错误消息长度
   由 host buffer 截断到 capacity。
@@ -68,7 +80,8 @@ let value = exclusive.get_mut_or_recover();
    无效指针与 ABI 校验；
 3. `tests/plugin/abi.rs`：C 插件 descriptor 截断、null class table、缺省
    create/destroy、非法 UTF-8、重复 class、超大 class_count 拒绝，以及
-   插件用非法参数调用全部 host 回调后仍可安全 realize。
+   插件用非法参数/超长长度/溢出指针调用全部 host 回调、伪造 error buffer
+   字段、非法 SemVer/ABI minor 不匹配与 panic error code 的隔离测试。
 
 ## 3. 热点文件拆分
 

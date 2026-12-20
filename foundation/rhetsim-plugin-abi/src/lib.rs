@@ -21,6 +21,13 @@ pub const RH_PLUGIN_ABI_MINOR: u32 = 0;
 /// Symbol exported by a dynamic plugin library.
 pub const RH_PLUGIN_ENTRY_SYMBOL: &str = "rh_plugin_entry_v1";
 
+/// Maximum byte length accepted for a host/plugin text view (`RhStr`).
+pub const RH_MAX_TEXT_BYTES: usize = 1 << 20;
+/// Maximum byte length accepted for one host DMA callback transfer.
+pub const RH_MAX_DMA_BYTES: usize = 64 << 20;
+/// Maximum message-buffer capacity accepted when writing an error out-buffer.
+pub const RH_MAX_ERROR_BYTES: usize = 4096;
+
 /// Success status code.
 pub const RH_OK: i32 = 0;
 /// Invalid argument or null handle.
@@ -168,6 +175,102 @@ pub const RH_CONCURRENCY_THREAD_SAFE: u32 = 1;
 pub const RH_CONCURRENCY_HOST_LOCKED: u32 = 2;
 /// Concurrency declaration: single-threaded only (rejected by ABI v1 host).
 pub const RH_CONCURRENCY_SINGLE_THREAD: u32 = 3;
+
+/// Parsed SemVer 2.0.0 core version (`major.minor.patch`).
+///
+/// Pre-release and build metadata are validated but not stored; use the full
+/// string when an identity/pin needs them. Component and plugin versions are
+/// SemVer metadata and do **not** participate in ABI compatibility checks
+/// ([`abi_compatible`] compares the ABI major/minor fields only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer {
+    /// Major version.
+    pub major: u64,
+    /// Minor version.
+    pub minor: u64,
+    /// Patch version.
+    pub patch: u64,
+}
+
+impl SemVer {
+    /// Parse a strict SemVer 2.0.0 string.
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        if value.is_empty() {
+            return Err("empty version");
+        }
+        let (without_build, build) = match value.split_once('+') {
+            Some((left, build)) => (left, Some(build)),
+            None => (value, None),
+        };
+        if let Some(build) = build {
+            validate_identifiers(build, true).map_err(|_| "invalid build metadata")?;
+        }
+        let (core, prerelease) = match without_build.split_once('-') {
+            Some((core, prerelease)) => (core, Some(prerelease)),
+            None => (without_build, None),
+        };
+        if let Some(prerelease) = prerelease {
+            validate_identifiers(prerelease, false).map_err(|_| "invalid pre-release")?;
+        }
+        let mut parts = core.split('.');
+        let Some(major) = parts.next() else {
+            return Err("expected major.minor.patch");
+        };
+        let Some(minor) = parts.next() else {
+            return Err("expected major.minor.patch");
+        };
+        let Some(patch) = parts.next() else {
+            return Err("expected major.minor.patch");
+        };
+        if parts.next().is_some() {
+            return Err("expected major.minor.patch");
+        }
+        Ok(Self {
+            major: parse_numeric(major)?,
+            minor: parse_numeric(minor)?,
+            patch: parse_numeric(patch)?,
+        })
+    }
+}
+
+fn parse_numeric(part: &str) -> Result<u64, &'static str> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("invalid numeric component");
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return Err("leading zero in numeric component");
+    }
+    part.parse::<u64>()
+        .map_err(|_| "numeric component overflow")
+}
+
+fn validate_identifiers(value: &str, allow_leading_zero: bool) -> Result<(), ()> {
+    if value.is_empty() {
+        return Err(());
+    }
+    for identifier in value.split('.') {
+        if identifier.is_empty()
+            || !identifier
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(());
+        }
+        if !allow_leading_zero
+            && identifier.bytes().all(|byte| byte.is_ascii_digit())
+            && identifier.len() > 1
+            && identifier.starts_with('0')
+        {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+/// Parse a strict SemVer 2.0.0 string.
+pub fn parse_semver(value: &str) -> Result<SemVer, &'static str> {
+    SemVer::parse(value)
+}
 
 /// A borrowed UTF-8 string view `(ptr, len)`.
 ///
@@ -526,7 +629,11 @@ unsafe impl Sync for RhPluginV1 {}
 pub type RhPluginEntryV1 =
     unsafe extern "C" fn(host: *const RhHostApiV1, err: *mut RhErrorV1) -> *const RhPluginV1;
 
-/// Check host/plugin ABI major equality and plugin minor <= host minor.
+/// Check host/plugin ABI compatibility.
+///
+/// Policy: ABI major must be equal and plugin minor must be <= host minor.
+/// `RhPluginV1::version` / `RhClassDescV1::version` are strict SemVer metadata
+/// validated separately at load and are not used for ABI compatibility.
 // The host minor is currently 0; keep the forward-compatible comparison and
 // silence the lint until a minor bump exists.
 #[allow(clippy::absurd_extreme_comparisons)]

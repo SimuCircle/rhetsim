@@ -1,7 +1,8 @@
 //! ABI class descriptor validation and conversion to ComponentClass.
 
 use super::error::{
-    invalid, take_error, validate_headers, validate_str_view, PluginError, PluginResult,
+    catch_panic, invalid, take_error, validate_headers, validate_str_view, PluginError,
+    PluginResult,
 };
 use super::library::PluginLibrary;
 use super::unit::{create_plugin_unit, UnitOps};
@@ -219,6 +220,12 @@ pub(super) fn convert_class(
     if kind.is_empty() || version.is_empty() {
         return Err(invalid(display, "class kind/version must not be empty"));
     }
+    parse_semver(&version).map_err(|reason| {
+        invalid(
+            display,
+            format!("class '{kind}': version '{version}' is not valid SemVer: {reason}"),
+        )
+    })?;
     let category = parse_category(desc.category).map_err(|error| invalid(display, error))?;
     let roles = parse_roles(desc.roles).map_err(|error| invalid(display, error))?;
     let caps = parse_caps(desc.caps).map_err(|error| invalid(display, error))?;
@@ -361,14 +368,20 @@ fn validate_external_config(
     // SAFETY: `validate` is the plugin's declared class validator and both
     // arguments are valid for the call (`json` is host-owned, `error` is an
     // owned out-buffer).
-    let status = unsafe { validate(RhStr::from_str(&json), &mut error) };
+    let status = match catch_panic(|| unsafe { validate(RhStr::from_str(&json), &mut error) }) {
+        Ok(status) => status,
+        Err(payload) => {
+            error.set(RH_ERR_PANIC, &payload);
+            RH_ERR_PANIC
+        }
+    };
     let code = if error.code != 0 { error.code } else { status };
     if code == RH_OK {
         Ok(())
     } else {
         Err(format!(
             "plugin class '{kind}' rejected config: {}",
-            take_error(&error, &format!("error code {code}"))
+            take_error(&error, &bytes, &format!("error code {code}"))
         ))
     }
 }

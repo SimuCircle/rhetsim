@@ -981,3 +981,409 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn plugin_entry_forged_error_buffer_is_ignored() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-entry-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+#include <stdint.h>
+#include <stddef.h>
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    if (err != NULL) {
+        err->code = RH_ERR_INVALID_CONFIG;
+        err->message = (char *)(uintptr_t)1;
+        err->message_capacity = (size_t)-1;
+        err->message_length = (size_t)-1;
+    }
+    return NULL;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "forged_entry_error");
+    let error = load_plugin(&lib).expect_err("forged entry error buffer");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(message.contains("plugin entry returned null"), "{message}");
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_callbacks_reject_oversized_lengths_and_pointer_overflows() {
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-plugin-hostcb-limits-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+#include <stdint.h>
+#include <stddef.h>
+
+static int dummy_unit;
+
+static int check_callbacks(const RhHostUnitV1 *host) {
+    RhErrorV1 scratch = {0};
+    RhStr invalid = { (const char *)(uintptr_t)1, (size_t)-1 };
+    RhStr empty = {0};
+    uint8_t byte = 0;
+    host->trace_emit(NULL, empty, empty);
+    if (host->now_ns(NULL) != 0) {
+        return 0;
+    }
+    host->trace_emit(host->userdata, invalid, empty);
+    host->trace_emit(host->userdata, empty, invalid);
+    host->trace_emit(host->userdata, invalid, invalid);
+    if (host->dma_read(host->userdata, 0, NULL, 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_write(host->userdata, 0, NULL, 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_read(host->userdata, 0, &byte, (size_t)RH_MAX_DMA_BYTES + 1, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_write(host->userdata, 0, &byte, (size_t)RH_MAX_DMA_BYTES + 1, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_read(host->userdata, 0, (uint8_t *)(uintptr_t)(UINTPTR_MAX - 3), 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_write(host->userdata, 0, (const uint8_t *)(uintptr_t)(UINTPTR_MAX - 3), 8, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    if (host->dma_read(host->userdata, UINT64_MAX - 3, &byte, 8, &scratch) != RH_ERR_ADDRESS) {
+        return 0;
+    }
+    if (host->dma_write(host->userdata, UINT64_MAX - 3, &byte, 8, &scratch) != RH_ERR_ADDRESS) {
+        return 0;
+    }
+    RhErrorV1 forged = {
+        .code = 0,
+        .message = (char *)(uintptr_t)1,
+        .message_capacity = (size_t)-1,
+        .message_length = 0,
+    };
+    if (host->dma_read(host->userdata, UINT64_MAX - 3, &byte, 8, &forged) != RH_ERR_ADDRESS) {
+        return 0;
+    }
+    if (forged.code != RH_ERR_ADDRESS || forged.message_length != 0) {
+        return 0;
+    }
+    if (host->dma_read(host->userdata, 0, NULL, 0, &scratch) != RH_ERR_DMA) {
+        return 0;
+    }
+    if (host->irq_set(host->userdata, 99, 1, &scratch) != RH_ERR_INVALID_ARG) {
+        return 0;
+    }
+    return 1;
+}
+
+static void *checked_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)err;
+    if (host == NULL || !check_callbacks(host)) {
+        return NULL;
+    }
+    return &dummy_unit;
+}
+static void checked_destroy(void *unit) { (void)unit; }
+static const RhUnitOpsV1 OPS = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = checked_create,
+    .destroy = checked_destroy,
+};
+static const RhClassDescV1 CLASS = {
+    .struct_size = (uint32_t)sizeof(RhClassDescV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .kind = { "hostcb-limits-plugin", sizeof("hostcb-limits-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .category = RH_CATEGORY_MISC,
+    .roles = RH_ROLE_MMIO_DEVICE,
+    .caps = 0,
+    .fidelities = RH_FIDELITY_FUNCTIONAL,
+    .singleton = 0,
+    .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+    .ops = &OPS,
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "hostcb-limits-plugin", sizeof("hostcb-limits-plugin") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 1,
+    .classes = &CLASS,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)err;
+    RhStr invalid = { (const char *)(uintptr_t)1, (size_t)-1 };
+    host->log(RH_LOG_INFO, invalid);
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "hostcb_limits_plugin");
+    let loaded = load_plugin(&lib).expect("load host callback limits plugin");
+    let class = loaded.class("hostcb-limits-plugin").expect("class").clone();
+    let report = Conformance::new(class).config(json!({})).run();
+    assert!(
+        report.passed(),
+        "host callback limits plugin failed:\n{}",
+        report.to_json()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn loader_rejects_invalid_semver_and_abi_minor_mismatch() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-semver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+
+    let plugin_decl = |version: &str| {
+        format!(
+            r#"
+static const RhPluginV1 PLUGIN = {{
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = {{ "semver-plugin", sizeof("semver-plugin") - 1 }},
+    .version = {{ "{version}", sizeof("{version}") - 1 }},
+    .class_count = 1,
+    .classes = &CLASS,
+}};
+"#
+        )
+    };
+
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &minimal_class(r#"{ "semver-class", 12 }"#, "&OPS"),
+        &plugin_decl("1.2"),
+    );
+    let lib = compile_c(&src, &include, &dir, "bad_plugin_semver");
+    let error = load_plugin(&lib).expect_err("invalid plugin SemVer");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(
+                message.contains("plugin version '1.2' is not valid SemVer"),
+                "{message}"
+            );
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+
+    let bad_class = minimal_class(r#"{ "semver-class", 12 }"#, "&OPS").replace(
+        ".version = { \"0.1.0\", sizeof(\"0.1.0\") - 1 },",
+        ".version = { \"1.2\", sizeof(\"1.2\") - 1 },",
+    );
+    let src = minimal_c_plugin(MINIMAL_OPS, &bad_class, &plugin_decl("0.1.0"));
+    let lib = compile_c(&src, &include, &dir, "bad_class_semver");
+    let error = load_plugin(&lib).expect_err("invalid class SemVer");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(
+                message.contains("class 'semver-class': version '1.2' is not valid SemVer"),
+                "{message}"
+            );
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+
+    let minor_mismatch = plugin_decl("0.1.0").replace(
+        ".abi_minor = RH_PLUGIN_ABI_MINOR,",
+        ".abi_minor = RH_PLUGIN_ABI_MINOR + 1,",
+    );
+    let src = minimal_c_plugin(
+        MINIMAL_OPS,
+        &minimal_class(r#"{ "semver-class", 12 }"#, "&OPS"),
+        &minor_mismatch,
+    );
+    let lib = compile_c(&src, &include, &dir, "newer_minor_plugin");
+    let error = load_plugin(&lib).expect_err("newer ABI minor");
+    assert!(
+        matches!(error, PluginError::Version { .. }),
+        "expected PluginError::Version, got {error}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plugin_call_error_buffers_are_ignored_when_forged() {
+    let dir = std::env::temp_dir().join(format!("rhetsim-plugin-call-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
+    let src = r#"
+#include "rhetsim_plugin.h"
+#include <stdint.h>
+#include <stddef.h>
+
+static int dummy_unit;
+
+static void forge_error(RhErrorV1 *err) {
+    if (err != NULL) {
+        err->code = RH_ERR_INVALID_CONFIG;
+        err->message = (char *)(uintptr_t)1;
+        err->message_capacity = (size_t)-1;
+        err->message_length = (size_t)-1;
+    }
+}
+
+static int forge_validate(RhStr config, RhErrorV1 *err) {
+    (void)config;
+    forge_error(err);
+    return RH_ERR_INVALID_CONFIG;
+}
+
+static void *forge_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)host;
+    forge_error(err);
+    return NULL;
+}
+
+static void *good_create(RhStr id, RhStr config, const RhHostUnitV1 *host, RhErrorV1 *err) {
+    (void)id;
+    (void)config;
+    (void)host;
+    (void)err;
+    return &dummy_unit;
+}
+
+static int forge_reset(void *unit, RhErrorV1 *err) {
+    (void)unit;
+    forge_error(err);
+    return RH_ERR_INVALID_CONFIG;
+}
+
+static void destroy_unit(void *unit) { (void)unit; }
+
+static const RhUnitOpsV1 OPS_CREATE = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = forge_create,
+    .destroy = destroy_unit,
+};
+static const RhUnitOpsV1 OPS_VALIDATE = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = good_create,
+    .destroy = destroy_unit,
+    .validate_config = forge_validate,
+};
+static const RhUnitOpsV1 OPS_RESET = {
+    .struct_size = (uint32_t)sizeof(RhUnitOpsV1),
+    .create = good_create,
+    .destroy = destroy_unit,
+    .reset = forge_reset,
+};
+static const RhClassDescV1 CLASSES[3] = {
+    {
+        .struct_size = (uint32_t)sizeof(RhClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "forged-create", sizeof("forged-create") - 1 },
+        .version = { "0.1.0", sizeof("0.1.0") - 1 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_CREATE,
+    },
+    {
+        .struct_size = (uint32_t)sizeof(RhClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "forged-validate", sizeof("forged-validate") - 1 },
+        .version = { "0.1.0", sizeof("0.1.0") - 1 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_VALIDATE,
+    },
+    {
+        .struct_size = (uint32_t)sizeof(RhClassDescV1),
+        .abi_major = RH_PLUGIN_ABI_MAJOR,
+        .abi_minor = RH_PLUGIN_ABI_MINOR,
+        .kind = { "forged-reset", sizeof("forged-reset") - 1 },
+        .version = { "0.1.0", sizeof("0.1.0") - 1 },
+        .category = RH_CATEGORY_MISC,
+        .roles = RH_ROLE_MMIO_DEVICE,
+        .caps = 0,
+        .fidelities = RH_FIDELITY_FUNCTIONAL,
+        .singleton = 0,
+        .concurrency = RH_CONCURRENCY_HOST_LOCKED,
+        .ops = &OPS_RESET,
+    },
+};
+static const RhPluginV1 PLUGIN = {
+    .struct_size = (uint32_t)sizeof(RhPluginV1),
+    .abi_major = RH_PLUGIN_ABI_MAJOR,
+    .abi_minor = RH_PLUGIN_ABI_MINOR,
+    .name = { "forged-call-errors", sizeof("forged-call-errors") - 1 },
+    .version = { "0.1.0", sizeof("0.1.0") - 1 },
+    .class_count = 3,
+    .classes = CLASSES,
+};
+const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
+    (void)host;
+    (void)err;
+    return &PLUGIN;
+}
+"#;
+    let lib = compile_c(src, &include, &dir, "forged_call_errors");
+    let loaded = load_plugin(&lib).expect("load forged error plugin");
+
+    let validate_class = loaded.class("forged-validate").expect("class").clone();
+    let config_error = validate_class
+        .validate_config_value(&json!({}))
+        .expect_err("forged validate error");
+    assert!(
+        config_error.contains("error code 2"),
+        "unexpected config error: {config_error}"
+    );
+    let create_class = loaded.class("forged-create").expect("class").clone();
+    let report = Conformance::new(create_class).config(json!({})).run();
+    assert!(!report.passed(), "forged create error unexpectedly passed");
+    let realize = report
+        .cases
+        .iter()
+        .find(|case| case.name == "realize")
+        .expect("realize case");
+    assert!(
+        realize.detail.contains("plugin create returned null"),
+        "unexpected realize error: {}",
+        realize.detail
+    );
+
+    let reset_class = loaded.class("forged-reset").expect("class").clone();
+    let report = Conformance::new(reset_class).config(json!({})).run();
+    assert!(!report.passed(), "forged reset error unexpectedly passed");
+    let reset = report
+        .cases
+        .iter()
+        .find(|case| case.name == "reset")
+        .expect("reset case");
+    assert!(
+        reset.detail.contains("plugin error code 2"),
+        "unexpected reset error: {}",
+        reset.detail
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

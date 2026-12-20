@@ -2,7 +2,8 @@
 
 use super::class::{convert_class, read_class_desc};
 use super::error::{
-    invalid, take_error, validate_headers, validate_str_view, PluginError, PluginResult,
+    catch_panic, invalid, take_error, validate_headers, validate_str_view, PluginError,
+    PluginResult,
 };
 use super::host::host_log;
 use super::library::PluginLibrary;
@@ -99,14 +100,20 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     let mut error = RhErrorV1::with_buffer(&mut bytes);
     // SAFETY: `entry` is the plugin's declared entry function and `host_api`
     // is a static v1 host table; `error` is an owned out-buffer.
-    let plugin_ptr = unsafe { entry(&host_api, &mut error) };
+    let plugin_ptr = match catch_panic(|| unsafe { entry(&host_api, &mut error) }) {
+        Ok(pointer) => pointer,
+        Err(payload) => {
+            error.set(RH_ERR_PANIC, &payload);
+            std::ptr::null()
+        }
+    };
     if plugin_ptr.is_null() {
         let code = if error.code == 0 {
             RH_ERR_INTERNAL
         } else {
             error.code
         };
-        let message = take_error(&error, "plugin entry returned null");
+        let message = take_error(&error, &bytes, "plugin entry returned null");
         return Err(if code == RH_ERR_VERSION {
             PluginError::Version {
                 path: display,
@@ -152,6 +159,12 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     if name.is_empty() || version.is_empty() {
         return Err(invalid(&display, "plugin name/version must not be empty"));
     }
+    parse_semver(&version).map_err(|reason| {
+        invalid(
+            &display,
+            format!("plugin version '{version}' is not valid SemVer: {reason}"),
+        )
+    })?;
     let class_count = plugin.class_count as usize;
     if class_count == 0 || plugin.classes.is_null() {
         return Err(invalid(&display, "plugin exports no classes"));
