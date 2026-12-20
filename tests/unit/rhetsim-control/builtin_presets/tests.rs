@@ -18,21 +18,15 @@ fn aliases_resolve_to_canonical_names() {
 
 #[test]
 fn cpu_defaults_follow_the_machine() {
-    assert_eq!(
-        default_cpu_profile("virt", None).unwrap(),
-        "rhetsim-rv64imac"
-    );
-    assert_eq!(
-        default_cpu_profile("canmv-k230", None).unwrap(),
-        "thead-c908-full"
-    );
+    assert_eq!(default_cpu_profile("virt", None).unwrap(), "virt");
+    assert_eq!(default_cpu_profile("canmv-k230", None).unwrap(), "c908");
     assert_eq!(
         default_cpu_profile("canmv-k230", Some("c908-v")).unwrap(),
-        "thead-c908-v"
+        "c908v"
     );
     assert_eq!(
         default_cpu_profile("canmv-k230", Some("k230")).unwrap(),
-        "thead-c908-full"
+        "c908"
     );
 }
 
@@ -54,10 +48,7 @@ fn quick_manifest_matches_the_preset_shape() {
         .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
         .collect();
     assert_eq!(cpus.len(), 2);
-    assert_eq!(
-        cpus[0].config["cpu_type"].as_str(),
-        Some("rhetsim-rv64imac")
-    );
+    assert_eq!(cpus[0].config["cpu_type"].as_str(), Some("virt"));
     assert_eq!(cpus[0].config["mem_base"].as_u64(), Some(0x8000_0000));
 }
 
@@ -71,8 +62,8 @@ fn canmv_k230_preset_keeps_asymmetric_reference_config() {
         .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
         .collect();
     assert_eq!(cpus.len(), 2);
-    assert_eq!(cpus[0].config["cpu_type"].as_str(), Some("thead-c908-full"));
-    assert_eq!(cpus[1].config["cpu_type"].as_str(), Some("thead-c908-v"));
+    assert_eq!(cpus[0].config["cpu_type"].as_str(), Some("c908"));
+    assert_eq!(cpus[1].config["cpu_type"].as_str(), Some("c908v"));
     let profile = manifest.profile.as_ref().expect("profile");
     assert_eq!(profile.name, "k230");
 }
@@ -133,7 +124,7 @@ fn discovery_metadata_is_present_for_every_provider() {
         assert!(!provider.description().is_empty(), "{}", provider.name());
     }
     let virt = registry.get("virt").expect("virt alias");
-    assert_eq!(virt.default_cpu(), Some("rhetsim-rv64imac"));
+    assert_eq!(virt.default_cpu(), Some("virt"));
     assert_eq!(virt.description(), "RISC-V virt board (OpenSBI + Linux)");
 }
 

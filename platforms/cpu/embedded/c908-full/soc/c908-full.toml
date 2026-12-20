@@ -3,7 +3,7 @@
 # boot-matrix profile; the full K230 SoC map is in embedded/canmv-k230.
 name = "k230-soc"
 isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync"
-cpu_profile = "thead-c908-full"
+cpu_profile = "c908"
 
 [[units]]
 id   = "clint0"
@@ -25,14 +25,14 @@ id   = "rv-core0"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "thead-c908-full"
+cpu_type = "c908"
 
 [[units]]
 id   = "rv-core1"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "thead-c908-full"
+cpu_type = "c908"
 
 [[buses]]
 kind       = "mem"

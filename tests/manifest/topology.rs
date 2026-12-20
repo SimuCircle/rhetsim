@@ -223,14 +223,10 @@ fn flattened_manifests_reload() {
 #[test]
 fn named_soc_compositions_load() {
     for (name, profiles, initiators) in [
-        (
-            "riscv-virt-advanced",
-            ["rhetsim-rv64-advanced", "rhetsim-rv64-advanced"],
-            2,
-        ),
-        ("c908-full", ["thead-c908-full", "thead-c908-full"], 2),
-        ("canmv-k230", ["thead-c908-full", "thead-c908-v"], 6),
-        ("visionfive2", ["sifive-u74", "sifive-u74"], 2),
+        ("riscv-virt-advanced", ["virt", "virt"], 2),
+        ("c908-full", ["c908", "c908"], 2),
+        ("canmv-k230", ["c908", "c908v"], 6),
+        ("visionfive2", ["u74", "u74"], 2),
     ] {
         let (manifest, report) =
             load_from_file_with_report(&machine(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -268,13 +264,7 @@ fn named_soc_compositions_load() {
 fn layered_manifest_accepts_per_cpu_profiles() {
     let dir = temp_dir("hetero-profiles");
     let dtb = write_mixed_dtb(&dir, "hetero.dtb", &["rv64imac", "rv64imafdcv"]);
-    write_hetero_layer_fixture(
-        &dir,
-        "rv64imac",
-        "thead-c908-full",
-        &["thead-c908-full", "thead-c908-v"],
-        &dtb,
-    );
+    write_hetero_layer_fixture(&dir, "rv64imac", "c908", &["c908", "c908v"], &dtb);
 
     let (manifest, report) = load_from_file_with_report(&dir.join("machine.toml"))
         .unwrap_or_else(|error| panic!("heterogeneous profiles: {error}"));
@@ -285,7 +275,7 @@ fn layered_manifest_accepts_per_cpu_profiles() {
         .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
         .filter_map(|unit| unit.config.get("cpu_type").and_then(|value| value.as_str()))
         .collect();
-    assert_eq!(cpu_types, vec!["thead-c908-full", "thead-c908-v"]);
+    assert_eq!(cpu_types, vec!["c908", "c908v"]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -293,7 +283,7 @@ fn layered_manifest_accepts_per_cpu_profiles() {
 fn layered_manifest_defers_unknown_cpu_profile_to_component() {
     let dir = temp_dir("unknown-profile");
     let dtb = write_mixed_dtb(&dir, "unknown.dtb", &["rv64imac"]);
-    write_hetero_layer_fixture(&dir, "rv64imac", "rhetsim-rv64imac", &["not-a-cpu"], &dtb);
+    write_hetero_layer_fixture(&dir, "rv64imac", "virt", &["not-a-cpu"], &dtb);
 
     // Layered manifest loading is architecture-agnostic: profile validation
     // belongs to the CPU component class.
@@ -502,7 +492,7 @@ fn layered_composition_conflicts_are_rejected() {
         dir.join("soc.toml"),
         r#"
 name = "soc"
-cpu_profile = "rhetsim-rv64imac"
+cpu_profile = "virt"
 [[units]]
 id = "soc-uart"
 kind = "rhetsim-io-uart"
@@ -513,7 +503,7 @@ kind = "rhetsim-io-uart"
         dir.join("board.toml"),
         r#"
 name = "board"
-cpu_profile = "rhetsim-rv64-advanced"
+cpu_profile = "u74"
 [[units]]
 id = "board-uart"
 kind = "rhetsim-io-uart"

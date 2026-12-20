@@ -227,14 +227,12 @@ fn list_machines_reports_registry_metadata() {
     for needle in [
         "riscv-virt",
         "virt",
-        "rhetsim-rv64imac",
         "riscv-virt-advanced",
         "advanced",
-        "rhetsim-rv64-advanced",
         "canmv-k230",
-        "thead-c908",
+        "c908",
         "visionfive2",
-        "sifive-u74",
+        "u74",
         "x86-kvm",
         "x86",
         "(default)",
@@ -254,7 +252,7 @@ fn list_machines_reports_registry_metadata() {
         .find(|machine| machine["name"] == "riscv-virt")
         .expect("riscv-virt machine");
     assert_eq!(virt["aliases"], serde_json::json!(["virt"]));
-    assert_eq!(virt["default_cpu"], "rhetsim-rv64imac");
+    assert_eq!(virt["default_cpu"], "virt");
     assert_eq!(virt["default"], true);
     assert!(virt["description"]
         .as_str()

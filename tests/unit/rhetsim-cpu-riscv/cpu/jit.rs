@@ -352,7 +352,7 @@ fn compressed_instruction_traps_without_c_extension() {
 
 #[test]
 fn compressed_fp_load_store_execute() {
-    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::Virt);
     cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
     cpu.set_fp64(8, -42.5);
 
@@ -373,7 +373,7 @@ fn compressed_fp_load_store_execute() {
 
 #[test]
 fn compressed_fp_load_store_sp_execute() {
-    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::Virt);
     cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
     cpu.set_reg(2, 0x200); // sp
     cpu.set_fp64(8, 3.25);

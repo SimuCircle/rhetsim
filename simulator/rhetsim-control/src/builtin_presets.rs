@@ -38,7 +38,7 @@ pub struct RiscvQuickProvider {
 const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
     name: "riscv-virt",
     aliases: &["virt"],
-    default_cpu: "rhetsim-rv64imac",
+    default_cpu: "virt",
     description: "RISC-V virt board (OpenSBI + Linux)",
     machine: include_str!("../../../platforms/cpu/embedded/riscv-virt/machine.toml"),
     board: include_str!("../../../platforms/cpu/embedded/riscv-virt/board.toml"),
@@ -51,7 +51,7 @@ const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
 const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
     name: "riscv-virt-advanced",
     aliases: &["advanced"],
-    default_cpu: "rhetsim-rv64-advanced",
+    default_cpu: "virt",
     description: "RISC-V virt board with the advanced CPU profile",
     machine: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/machine.toml"),
     board: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/board.toml"),
@@ -68,7 +68,7 @@ const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
 const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
     name: "canmv-k230",
     aliases: &[],
-    default_cpu: "thead-c908-full",
+    default_cpu: "c908",
     description: "CanMV-K230 embedded board (T-Head C908)",
     machine: include_str!("../../../platforms/cpu/embedded/canmv-k230/machine.toml"),
     board: include_str!("../../../platforms/cpu/embedded/canmv-k230/board.toml"),
@@ -83,7 +83,7 @@ const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
 const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
     name: "visionfive2",
     aliases: &[],
-    default_cpu: "sifive-u74",
+    default_cpu: "u74",
     description: "VisionFive 2 board (SiFive U74)",
     machine: include_str!("../../../platforms/cpu/embedded/visionfive2/machine.toml"),
     board: include_str!("../../../platforms/cpu/embedded/visionfive2/board.toml"),
@@ -238,24 +238,20 @@ const RISCV_CPU_KIND: &str = "rhetsim-cpu-riscv";
 
 /// Public RISC-V profile names known to the quick presets. Component class
 /// validation remains the authority for profile semantics and features.
-const RISCV_PROFILE_NAMES: &[&str] = &[
-    "rhetsim-rv64imac",
-    "rhetsim-rv64-advanced",
-    "sifive-u74",
-    "thead-c908",
-    "thead-c908-full",
-    "thead-c908-v",
-];
+const RISCV_PROFILE_NAMES: &[&str] = &["virt", "u74", "c908", "c908v"];
 
 fn normalize_cpu_profile(requested: &str) -> Result<String, String> {
     let alias = match requested {
-        "rv64imac" | "imac" => "rhetsim-rv64imac",
-        "rv64-advanced" | "advanced" => "rhetsim-rv64-advanced",
-        "u74" => "sifive-u74",
-        "c908" => "thead-c908",
-        "c908-full" => "thead-c908-full",
-        "c908-v" => "thead-c908-v",
-        "k230" => "thead-c908-full",
+        "rv64imac"
+        | "imac"
+        | "rv64-advanced"
+        | "advanced"
+        | "rhetsim-advanced"
+        | "rhetsim-rv64imac"
+        | "rhetsim-rv64-advanced" => "virt",
+        "u74" | "sifive-u74" => "u74",
+        "c908" | "thead-c908" | "thead-c908-full" | "c908-full" | "k230" => "c908",
+        "c908v" | "c908-v" | "thead-c908-v" | "thead-c908v" => "c908v",
         other => other,
     };
     if RISCV_PROFILE_NAMES.contains(&alias) {

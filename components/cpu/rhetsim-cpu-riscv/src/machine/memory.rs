@@ -61,9 +61,7 @@ impl AccessSegments {
 
 fn pte_attr_mask(state: &ArchState) -> u64 {
     match state.cpu_type {
-        RiscvCpuType::THeadC908 | RiscvCpuType::THeadC908Full | RiscvCpuType::THeadC908V => {
-            0x1F << 59
-        }
+        RiscvCpuType::C908 | RiscvCpuType::C908V => 0x1F << 59,
         _ => 0,
     }
 }

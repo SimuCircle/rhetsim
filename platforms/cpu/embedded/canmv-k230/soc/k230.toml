@@ -5,7 +5,7 @@
 # 0xF_0400_0000 (above 4 GiB), matching the official K230 device tree.
 name = "k230"
 isa = "rv64imac"
-cpu_profile = "thead-c908-full"
+cpu_profile = "c908"
 
 [[units]]
 id   = "clint0"
@@ -34,14 +34,14 @@ id   = "rv-core0"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x0
-cpu_type = "thead-c908-full"
+cpu_type = "c908"
 
 [[units]]
 id   = "rv-core1"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x0
-cpu_type = "thead-c908-v"
+cpu_type = "c908v"
 
 # KPU L2 (2 MiB) and the shared SRAM window (2 MiB). The nncase K230 runtime
 # maps the L2 through /dev/mem and the KPU uses both as work memory.

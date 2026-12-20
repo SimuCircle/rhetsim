@@ -18,7 +18,7 @@ pub(crate) fn cpu_with_type(insns: &[u32], cpu_type: RiscvCpuType) -> RiscvCpu {
 /// Vector tests run on the C908-with-V profile; the execution gate
 /// rejects vector instructions on profiles without V.
 pub(crate) fn vector_cpu(insns: &[u32]) -> RiscvCpu {
-    cpu_with_type(insns, RiscvCpuType::THeadC908V)
+    cpu_with_type(insns, RiscvCpuType::C908V)
 }
 
 pub(crate) fn vector_alu_word(funct6: u32, funct3: u32, vm: u32, vs2: u32, vs1: u32) -> u32 {

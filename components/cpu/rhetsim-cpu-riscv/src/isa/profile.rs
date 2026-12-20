@@ -178,10 +178,6 @@ const COMMON_IMPLEMENTED: IsaExtensions = IsaExtensions::I
     .union(IsaExtensions::ZICSR)
     .union(IsaExtensions::ZIFENCEI);
 
-const RHETSIM_IMAC_IMPLEMENTED: IsaExtensions = COMMON_IMPLEMENTED
-    .union(IsaExtensions::SSTC)
-    .union(IsaExtensions::C);
-
 // Test fixture: exercises the paths where C is absent (C gating, misa).
 // Kept available outside `cfg(test)` because the CPU crate's tests use it
 // through the re-exported profile module.
@@ -199,23 +195,11 @@ const RHETSIM_IMA_PROFILE: CpuProfile = CpuProfile {
     mimpid: 0,
 };
 
-const RHETSIM_IMAC_PROFILE: CpuProfile = CpuProfile {
-    name: "rhetsim-rv64imac",
-    vendor: "RhetSim",
-    declared: RHETSIM_IMAC_IMPLEMENTED,
-    implemented: RHETSIM_IMAC_IMPLEMENTED,
-    dts_isa: "rv64imac",
-    dts_compatible: &["rhetsim,rv64imac"],
-    mvendorid: 0,
-    marchid: 0,
-    mimpid: 0,
-};
-
-/// RhetSim's complete standard profile. It contains every standard extension
-/// the simulator implements and no vendor extensions, and is the designated
-/// home for future standard extensions: add new bits here when they are
-/// implemented. Smepmp stays out of `dts_isa`, matching the C908 profiles.
-const RHETSIM_ADVANCED_IMPLEMENTED: IsaExtensions = COMMON_IMPLEMENTED
+/// RhetSim's generic virtual CPU (`virt`). It contains every standard
+/// extension the simulator implements and no vendor extensions, and is the
+/// designated home for future standard extensions: add new bits here when they
+/// are implemented. Smepmp stays out of `dts_isa`, matching the C908 profile.
+const RHETSIM_VIRT_IMPLEMENTED: IsaExtensions = COMMON_IMPLEMENTED
     .union(IsaExtensions::C)
     .union(IsaExtensions::F)
     .union(IsaExtensions::D)
@@ -235,21 +219,21 @@ const RHETSIM_ADVANCED_IMPLEMENTED: IsaExtensions = COMMON_IMPLEMENTED
     .union(IsaExtensions::SSCOFPMF)
     .union(IsaExtensions::SMEPMP);
 
-const RHETSIM_ADVANCED_PROFILE: CpuProfile = CpuProfile {
-    name: "rhetsim-rv64-advanced",
+pub const VIRT_PROFILE: CpuProfile = CpuProfile {
+    name: "virt",
     vendor: "RhetSim",
-    declared: RHETSIM_ADVANCED_IMPLEMENTED,
-    implemented: RHETSIM_ADVANCED_IMPLEMENTED,
+    declared: RHETSIM_VIRT_IMPLEMENTED,
+    implemented: RHETSIM_VIRT_IMPLEMENTED,
     dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf",
-    dts_compatible: &["rhetsim,rv64-advanced"],
+    dts_compatible: &["rhetsim,virt"],
     mvendorid: 0,
     marchid: 0,
     mimpid: 0,
 };
 
 /// SiFive U74: RV64GC_Zba_Zbb_Sscofpmf, Sv39, M/S/U.
-pub const SIFIVE_U74_PROFILE: CpuProfile = CpuProfile {
-    name: "sifive-u74",
+pub const U74_PROFILE: CpuProfile = CpuProfile {
+    name: "u74",
     vendor: "SiFive",
     declared: IsaExtensions::I
         .union(IsaExtensions::M)
@@ -278,73 +262,35 @@ pub const SIFIVE_U74_PROFILE: CpuProfile = CpuProfile {
     mimpid: 0,
 };
 
-/// T-Head XuanTie C908 (base, without the optional Vector unit).
-pub const THEAD_C908_PROFILE: CpuProfile = CpuProfile {
-    name: "thead-c908",
-    vendor: "T-Head",
-    declared: IsaExtensions::I
-        .union(IsaExtensions::M)
-        .union(IsaExtensions::A)
-        .union(IsaExtensions::F)
-        .union(IsaExtensions::D)
-        .union(IsaExtensions::C)
-        .union(IsaExtensions::S)
-        .union(IsaExtensions::U)
-        .union(IsaExtensions::ZICSR)
-        .union(IsaExtensions::ZIFENCEI)
-        .union(IsaExtensions::SSTC)
-        .union(IsaExtensions::ZBA)
-        .union(IsaExtensions::ZBB)
-        .union(IsaExtensions::ZBC)
-        .union(IsaExtensions::ZBS)
-        .union(IsaExtensions::ZBKC)
-        .union(IsaExtensions::ZKT)
-        .union(IsaExtensions::ZICBOM)
-        .union(IsaExtensions::ZICBOZ)
-        .union(IsaExtensions::ZIHINTPAUSE)
-        .union(IsaExtensions::SVINVAL)
-        .union(IsaExtensions::SVNAPOT)
-        .union(IsaExtensions::SVPBMT)
-        .union(IsaExtensions::SSCOFPMF)
-        .union(IsaExtensions::XTHEAD_SYNC),
-    implemented: COMMON_IMPLEMENTED
-        .union(IsaExtensions::C)
-        .union(IsaExtensions::F)
-        .union(IsaExtensions::D)
-        .union(IsaExtensions::ZBA)
-        .union(IsaExtensions::ZBB)
-        .union(IsaExtensions::ZBC)
-        .union(IsaExtensions::ZBS)
-        .union(IsaExtensions::ZBKC)
-        .union(IsaExtensions::ZKT)
-        .union(IsaExtensions::ZIHINTPAUSE)
-        .union(IsaExtensions::ZICBOM)
-        .union(IsaExtensions::ZICBOZ)
-        .union(IsaExtensions::SVINVAL)
-        .union(IsaExtensions::SVNAPOT)
-        .union(IsaExtensions::SVPBMT)
-        .union(IsaExtensions::SSTC)
-        .union(IsaExtensions::SSCOFPMF)
-        .union(IsaExtensions::XTHEAD_SYNC),
-    dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf",
-    dts_compatible: &["thead,c908"],
-    mvendorid: 0x5b7,
-    marchid: 0x8d143000,
-    mimpid: 0,
-};
+const C908_IMPLEMENTED: IsaExtensions = COMMON_IMPLEMENTED
+    .union(IsaExtensions::C)
+    .union(IsaExtensions::F)
+    .union(IsaExtensions::D)
+    .union(IsaExtensions::ZBA)
+    .union(IsaExtensions::ZBB)
+    .union(IsaExtensions::ZBC)
+    .union(IsaExtensions::ZBS)
+    .union(IsaExtensions::ZBKC)
+    .union(IsaExtensions::ZKT)
+    .union(IsaExtensions::ZIHINTPAUSE)
+    .union(IsaExtensions::ZICBOM)
+    .union(IsaExtensions::ZICBOZ)
+    .union(IsaExtensions::SVINVAL)
+    .union(IsaExtensions::SVNAPOT)
+    .union(IsaExtensions::SVPBMT)
+    .union(IsaExtensions::SSTC)
+    .union(IsaExtensions::SSCOFPMF)
+    .union(IsaExtensions::XTHEAD_SYNC)
+    .union(IsaExtensions::SMEPMP)
+    .union(IsaExtensions::XTHEAD);
 
-/// C908 with the remaining XThead vendor extensions and Smepmp enabled.
-pub const THEAD_C908_FULL_PROFILE: CpuProfile = CpuProfile {
-    name: "thead-c908-full",
+/// T-Head XuanTie C908 (aligned with QEMU `thead-c908`, without the optional
+/// Vector unit): Smepmp plus the XThead vendor extensions.
+pub const C908_PROFILE: CpuProfile = CpuProfile {
+    name: "c908",
     vendor: "T-Head",
-    declared: THEAD_C908_PROFILE
-        .declared
-        .union(IsaExtensions::SMEPMP)
-        .union(IsaExtensions::XTHEAD),
-    implemented: THEAD_C908_PROFILE
-        .implemented
-        .union(IsaExtensions::SMEPMP)
-        .union(IsaExtensions::XTHEAD),
+    declared: C908_IMPLEMENTED,
+    implemented: C908_IMPLEMENTED,
     dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync",
     dts_compatible: &["thead,c908"],
     mvendorid: 0x5b7,
@@ -352,21 +298,20 @@ pub const THEAD_C908_FULL_PROFILE: CpuProfile = CpuProfile {
     mimpid: 0,
 };
 
-/// C908 with the 128-bit RVV 1.0 vector unit (the K230 big core).
+/// C908 with the 128-bit RVV 1.0 vector unit (the K230 big core, aligned with
+/// QEMU `thead-c908v`).
 ///
 /// Only a subset of the vector ISA is implemented today; the vector
 /// execution gate in `rhetsim-cpu-riscv` requires this profile bit, and every
 /// unsupported encoding must trap illegal instead of aliasing another
 /// instruction.
-const THEAD_C908_V_PROFILE: CpuProfile = CpuProfile {
-    name: "thead-c908-v",
+const C908V_IMPLEMENTED: IsaExtensions = C908_IMPLEMENTED.union(IsaExtensions::V);
+
+pub const C908V_PROFILE: CpuProfile = CpuProfile {
+    name: "c908v",
     vendor: "T-Head",
-    declared: THEAD_C908_FULL_PROFILE
-        .declared
-        .union(IsaExtensions::V),
-    implemented: THEAD_C908_FULL_PROFILE
-        .implemented
-        .union(IsaExtensions::V),
+    declared: C908V_IMPLEMENTED,
+    implemented: C908V_IMPLEMENTED,
     dts_isa: "rv64imafdcv_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync",
     dts_compatible: &["thead,c908"],
     mvendorid: 0x5b7,
@@ -377,58 +322,59 @@ const THEAD_C908_V_PROFILE: CpuProfile = CpuProfile {
 /// Supported CPU type selectors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RiscvCpuType {
-    /// RhetSim's stable Linux profile (I/M/A/C, no F/D, lp64 soft-float).
+    /// RhetSim's generic virtual CPU with every implemented standard extension.
     #[default]
-    RhetSimRv64Imac,
-    /// RhetSim's complete standard profile; grows with new standard extensions.
-    RhetSimRv64Advanced,
-    /// SiFive U74 alignment profile (F/D and bitmanip pending).
-    SiFiveU74,
-    /// T-Head C908 base profile (implemented subset, no optional Smepmp/XThead).
-    THeadC908,
-    /// T-Head C908 with the remaining XThead vendor extensions and Smepmp.
-    THeadC908Full,
-    /// T-Head C908 with the 128-bit RVV 1.0 vector unit (K230 big core).
-    THeadC908V,
+    Virt,
+    /// SiFive U74 alignment profile.
+    U74,
+    /// T-Head C908 (QEMU `thead-c908` alignment; no Vector unit).
+    C908,
+    /// T-Head C908 with the 128-bit RVV 1.0 vector unit (QEMU `thead-c908v`).
+    C908V,
     /// Test fixture without the C extension, used by gating tests.
     RhetSimRv64Ima,
 }
 
 impl RiscvCpuType {
-    pub const ALL: &'static [Self] = &[
-        Self::RhetSimRv64Imac,
-        Self::RhetSimRv64Advanced,
-        Self::SiFiveU74,
-        Self::THeadC908,
-        Self::THeadC908Full,
-        Self::THeadC908V,
-    ];
+    pub const ALL: &'static [Self] = &[Self::Virt, Self::U74, Self::C908, Self::C908V];
 
     pub fn parse(value: &str) -> Result<Self, String> {
         let value = value.trim();
-        if value.eq_ignore_ascii_case("rhetsim-rv64imac") || value.eq_ignore_ascii_case("rv64imac")
+        if [
+            "virt",
+            "rhetsim-rv64-advanced",
+            "rv64-advanced",
+            "rhetsim-advanced",
+            "advanced",
+            "rhetsim-rv64imac",
+            "rv64imac",
+            "imac",
+        ]
+        .iter()
+        .any(|alias| value.eq_ignore_ascii_case(alias))
         {
-            Ok(Self::RhetSimRv64Imac)
-        } else if value.eq_ignore_ascii_case("rhetsim-rv64-advanced")
-            || value.eq_ignore_ascii_case("rv64-advanced")
-            || value.eq_ignore_ascii_case("rhetsim-advanced")
-            || value.eq_ignore_ascii_case("advanced")
+            Ok(Self::Virt)
+        } else if ["u74", "sifive-u74"]
+            .iter()
+            .any(|alias| value.eq_ignore_ascii_case(alias))
         {
-            Ok(Self::RhetSimRv64Advanced)
-        } else if value.eq_ignore_ascii_case("sifive-u74") || value.eq_ignore_ascii_case("u74") {
-            Ok(Self::SiFiveU74)
-        } else if value.eq_ignore_ascii_case("thead-c908-full")
-            || value.eq_ignore_ascii_case("c908-full")
+            Ok(Self::U74)
+        } else if [
+            "c908",
+            "thead-c908",
+            "thead-c908-full",
+            "c908-full",
+            "xuantie-c908",
+        ]
+        .iter()
+        .any(|alias| value.eq_ignore_ascii_case(alias))
         {
-            Ok(Self::THeadC908Full)
-        } else if value.eq_ignore_ascii_case("thead-c908-v") || value.eq_ignore_ascii_case("c908-v")
+            Ok(Self::C908)
+        } else if ["c908v", "thead-c908v", "thead-c908-v", "c908-v"]
+            .iter()
+            .any(|alias| value.eq_ignore_ascii_case(alias))
         {
-            Ok(Self::THeadC908V)
-        } else if value.eq_ignore_ascii_case("thead-c908")
-            || value.eq_ignore_ascii_case("xuantie-c908")
-            || value.eq_ignore_ascii_case("c908")
-        {
-            Ok(Self::THeadC908)
+            Ok(Self::C908V)
         } else {
             Err(format!(
                 "unknown RISC-V CPU type '{value}' (known: {})",
@@ -443,12 +389,10 @@ impl RiscvCpuType {
 
     pub const fn profile(self) -> &'static CpuProfile {
         match self {
-            Self::RhetSimRv64Imac => &RHETSIM_IMAC_PROFILE,
-            Self::RhetSimRv64Advanced => &RHETSIM_ADVANCED_PROFILE,
-            Self::SiFiveU74 => &SIFIVE_U74_PROFILE,
-            Self::THeadC908 => &THEAD_C908_PROFILE,
-            Self::THeadC908Full => &THEAD_C908_FULL_PROFILE,
-            Self::THeadC908V => &THEAD_C908_V_PROFILE,
+            Self::Virt => &VIRT_PROFILE,
+            Self::U74 => &U74_PROFILE,
+            Self::C908 => &C908_PROFILE,
+            Self::C908V => &C908V_PROFILE,
             Self::RhetSimRv64Ima => &RHETSIM_IMA_PROFILE,
         }
     }
@@ -460,12 +404,18 @@ impl RiscvCpuType {
     /// Accepted selector aliases for this profile.
     pub const fn aliases(self) -> &'static [&'static str] {
         match self {
-            Self::RhetSimRv64Imac => &["rv64imac"],
-            Self::RhetSimRv64Advanced => &["rv64-advanced", "rhetsim-advanced", "advanced"],
-            Self::SiFiveU74 => &["u74"],
-            Self::THeadC908 => &["xuantie-c908", "c908"],
-            Self::THeadC908Full => &["c908-full"],
-            Self::THeadC908V => &["c908-v"],
+            Self::Virt => &[
+                "rv64imac",
+                "imac",
+                "rhetsim-rv64imac",
+                "rv64-advanced",
+                "rhetsim-advanced",
+                "advanced",
+                "rhetsim-rv64-advanced",
+            ],
+            Self::U74 => &["sifive-u74"],
+            Self::C908 => &["thead-c908", "thead-c908-full", "c908-full", "xuantie-c908"],
+            Self::C908V => &["c908-v", "thead-c908-v", "thead-c908v"],
             Self::RhetSimRv64Ima => &["rv64ima"],
         }
     }

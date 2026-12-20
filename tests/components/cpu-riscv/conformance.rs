@@ -12,7 +12,7 @@ use rhetsim_kit::{ComponentBuildCtx, DomainPath};
 fn riscv_cpu_conformance() {
     Conformance::new(riscv_cpu_class().expect("RISC-V CPU class"))
         .config(serde_json::json!({
-            "cpu_type": "rhetsim-rv64imac",
+            "cpu_type": "virt",
             "mem_size": 4096
         }))
         .run()

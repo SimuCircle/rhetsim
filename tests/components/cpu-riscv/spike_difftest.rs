@@ -292,12 +292,7 @@ fn replay(image: &Image, trace: &[Commit], name: &str) -> Result<(), String> {
         .write_tohost
         .ok_or_else(|| format!("{name}: ELF has no write_tohost symbol"))?;
 
-    let mut cpu = cpu_with_ram_type(
-        "spike-difftest",
-        MEM_SIZE,
-        MEM_BASE,
-        RiscvCpuType::RhetSimRv64Advanced,
-    );
+    let mut cpu = cpu_with_ram_type("spike-difftest", MEM_SIZE, MEM_BASE, RiscvCpuType::Virt);
     cpu.set_jit_enabled(false);
     for (offset, bytes) in &image.segments {
         cpu.load_binary(bytes, *offset).expect("load binary");

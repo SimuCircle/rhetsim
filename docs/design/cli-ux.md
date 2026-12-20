@@ -50,7 +50,7 @@ rhetsim run ./manifest.toml
 ### 2.2 兼容路径：无子命令的 QEMU 风格 quick mode
 
 ```bash
-rhetsim -machine virt -cpu rv64imac -m 128M -smp 2 \
+rhetsim -machine virt -cpu virt -m 128M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0" -nographic
 ```

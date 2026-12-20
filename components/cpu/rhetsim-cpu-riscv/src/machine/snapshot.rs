@@ -12,12 +12,10 @@ const SNAPSHOT_MAGIC: &[u8; 8] = b"RV64SNP\0";
 
 fn snapshot_cpu_type_tag(cpu_type: RiscvCpuType) -> u8 {
     match cpu_type {
-        RiscvCpuType::RhetSimRv64Imac => 1,
-        RiscvCpuType::RhetSimRv64Advanced => 2,
-        RiscvCpuType::SiFiveU74 => 3,
-        RiscvCpuType::THeadC908 => 4,
-        RiscvCpuType::THeadC908Full => 5,
-        RiscvCpuType::THeadC908V => 6,
+        RiscvCpuType::Virt => 1,
+        RiscvCpuType::U74 => 2,
+        RiscvCpuType::C908 => 3,
+        RiscvCpuType::C908V => 4,
         RiscvCpuType::RhetSimRv64Ima => 7,
     }
 }

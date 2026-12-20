@@ -38,12 +38,7 @@ struct Outcome {
 }
 
 fn run(image: &Image, jit_enabled: bool) -> Outcome {
-    let mut cpu = cpu_with_ram_type(
-        "isa-test",
-        MEM_SIZE,
-        MEM_BASE,
-        RiscvCpuType::RhetSimRv64Advanced,
-    );
+    let mut cpu = cpu_with_ram_type("isa-test", MEM_SIZE, MEM_BASE, RiscvCpuType::Virt);
     cpu.set_jit_enabled(jit_enabled);
     // riscv-tests programs are short; force compilation so the JIT path is
     // actually exercised under the default tiering threshold.

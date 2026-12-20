@@ -64,9 +64,9 @@ fn list_units_json_reports_descriptors_and_schema() {
         .find(|descriptor| descriptor["kind"] == "rhetsim-cpu-riscv")
         .expect("RISC-V CPU descriptor");
     let profiles = riscv["profiles"].as_array().expect("RISC-V profiles");
-    assert_eq!(profiles.len(), 6);
-    assert_eq!(profiles[0]["name"], "rhetsim-rv64imac");
-    assert_eq!(profiles[0]["aliases"], serde_json::json!(["rv64imac"]));
+    assert_eq!(profiles.len(), 4);
+    assert_eq!(profiles[0]["name"], "virt");
+    assert_eq!(profiles[0]["aliases"][0], "rv64imac");
     assert!(profiles.iter().all(|profile| profile["name"] != "rv64ima"));
     let arm = descriptors
         .iter()
@@ -96,8 +96,8 @@ fn list_units_human_output_shows_profiles() {
         .find(|line| line.contains("rhetsim-cpu-riscv"))
         .expect("RISC-V line");
     assert!(riscv.contains("profiles=["), "{riscv}");
-    assert!(riscv.contains("thead-c908-full"), "{riscv}");
-    assert!(riscv.contains("rhetsim-rv64-advanced"), "{riscv}");
+    assert!(riscv.contains("c908"), "{riscv}");
+    assert!(riscv.contains("c908v"), "{riscv}");
     assert!(
         !riscv
             .split("profiles=[")

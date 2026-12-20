@@ -24,7 +24,7 @@ fn fetch(pc: u64) -> Result<u64, (u64, u64)> {
 }
 
 fn translate_and_compile<B: TcgHostBackend>(backend: &mut B) -> (CompiledBlock, (u64, u64, u64)) {
-    let mut frontend = RiscvFrontend::new(RiscvCpuType::RhetSimRv64Imac);
+    let mut frontend = RiscvFrontend::new(RiscvCpuType::Virt);
     let block = frontend
         .translate(backend, TbKey::new(0, 3, 0), &fetch)
         .expect("fixed block translates");
@@ -46,7 +46,7 @@ fn no_cbo(_cpu: *mut u8, _base: u64, _fault: *mut u64) -> u64 {
 }
 
 fn execute(block: &CompiledBlock) -> [u64; 32] {
-    let frontend = RiscvFrontend::new(RiscvCpuType::RhetSimRv64Imac);
+    let frontend = RiscvFrontend::new(RiscvCpuType::Virt);
     let mut fregs = [0u64; 32];
     let mut read_tlb = vec![FastTlbEntry::invalid(); FAST_TLB_SIZE].into_boxed_slice();
     let mut write_tlb = vec![FastTlbEntry::invalid(); FAST_TLB_SIZE].into_boxed_slice();

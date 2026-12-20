@@ -2,7 +2,7 @@
 # the home for future standard extensions.
 name = "rhetsim-advanced-soc"
 isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf"
-cpu_profile = "rhetsim-rv64-advanced"
+cpu_profile = "virt"
 
 [[units]]
 id   = "clint0"
@@ -24,14 +24,14 @@ id   = "rv-core0"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "rhetsim-rv64-advanced"
+cpu_type = "virt"
 
 [[units]]
 id   = "rv-core1"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "rhetsim-rv64-advanced"
+cpu_type = "virt"
 
 [[buses]]
 kind       = "mem"

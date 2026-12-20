@@ -89,7 +89,7 @@ declares route, memory, boot assets and boot options, while
 declared by the manifest/provider. `canmv-k230` is the K230 CanMV board with
 the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB, UART0/UART3); K1 boots
 Linux on CPU0. `cpu_profile` in the SoC layer is the default for CPUs without
-their own `cpu_type`; the K230 big core overrides it with `thead-c908-v`
+their own `cpu_type`; the K230 big core overrides it with `c908v`
 (RVV), and each `cpu@N` node's `riscv,isa` must stay within that CPU's
 profile. The `c908-full` reference machine and `visionfive2` profiles reuse
 the reference virt device map until vendor board devices are modelled. A

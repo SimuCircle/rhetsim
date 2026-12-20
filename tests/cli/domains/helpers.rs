@@ -118,7 +118,7 @@ num_contexts = 2
 id = "cpu0"
 kind = "rhetsim-cpu-riscv"
 [units.config]
-cpu_type = "rhetsim-rv64imac"
+cpu_type = "virt"
 mem_base = 0x80000000
 
 [[units]]

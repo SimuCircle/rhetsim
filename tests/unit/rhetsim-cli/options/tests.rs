@@ -230,7 +230,7 @@ fn known_manifest_and_quick_options_are_accepted() {
             "-machine",
             "virt",
             "-cpu",
-            "rv64imac",
+            "virt",
             "-m",
             "64M",
             "-smp",

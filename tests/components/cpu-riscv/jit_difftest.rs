@@ -318,12 +318,7 @@ fn generate(seed: u64) -> Program {
 }
 
 fn run(program: &Program, jit_enabled: bool) -> RiscvCpu {
-    let mut cpu = cpu_with_ram_type(
-        "difftest",
-        MEM_SIZE,
-        MEM_BASE,
-        RiscvCpuType::RhetSimRv64Advanced,
-    );
+    let mut cpu = cpu_with_ram_type("difftest", MEM_SIZE, MEM_BASE, RiscvCpuType::Virt);
     cpu.set_jit_enabled(jit_enabled);
     // Keep this difftest exercising compilation; the default tiering
     // threshold would leave straight-line programs in the interpreter.
@@ -381,7 +376,7 @@ const PTE_N: u64 = 1 << 63;
 #[test]
 fn svnapot_page_matches_the_interpreter() {
     fn setup(jit_enabled: bool) -> RiscvCpu {
-        let mut cpu = cpu_with_ram_type("svnapot", 0x2_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
+        let mut cpu = cpu_with_ram_type("svnapot", 0x2_0000, 0, RiscvCpuType::Virt);
         cpu.set_jit_enabled(jit_enabled);
         cpu.set_jit_hot_threshold(1);
 
@@ -477,7 +472,7 @@ fn random_programs_match_the_interpreter() {
 fn sstatus_sum_clear_invalidates_jit_fast_tlb() {
     use rhetsim_cpu_riscv::csr::{MSTATUS_MPRV, MSTATUS_SUM};
 
-    let mut cpu = cpu_with_ram_type("sum-jit", 0x1_0000, 0, RiscvCpuType::RhetSimRv64Advanced);
+    let mut cpu = cpu_with_ram_type("sum-jit", 0x1_0000, 0, RiscvCpuType::Virt);
     cpu.set_jit_enabled(true);
     cpu.set_jit_hot_threshold(1);
     cpu.csr_mut().pmpaddr[0] = (1 << 54) - 1;

@@ -99,11 +99,11 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn profile_table() -> RiscvProfileTable {
-    let baseline = RiscvCpuType::RhetSimRv64Imac.profile();
+    let baseline = RiscvCpuType::Virt.profile();
     let synthetic = RiscvCpuProfile::new(
         PROFILE_NAME,
         PROFILE_DTS_ISA,
-        RiscvCpuType::RhetSimRv64Imac,
+        RiscvCpuType::Virt,
         baseline.implemented,
     )
     .with_aliases(&["rv64-test"])

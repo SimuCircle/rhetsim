@@ -25,9 +25,8 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 端到端验证：
 
 - **RISC-V** — OpenSBI + Linux 在解释器或 JIT 下支持 1、2、4、8 hart 启动；
-  4/8 hart 配置使用可选 MTTCG 与分频虚拟时钟。CPU 配置档覆盖
-  `rhetsim-rv64imac`、`rhetsim-rv64-advanced`、SiFive U74 和玄铁 C908，
-  并支持 SoC/Board/Machine 分层 manifest。
+  4/8 hart 配置使用可选 MTTCG 与分频虚拟时钟。CPU 配置档覆盖 `virt`、`u74`、`c908` 和 `c908v`（带 RVV 的玄铁
+  C908），并支持 SoC/Board/Machine 分层 manifest。
 - **x86-64** — KVM 后端可启动 Linux bzImage 或扁平负载，带 ACPI、PCIe root
   complex 与现代 virtio-pci（blk、net、console、rng）、MSI-X/INTx、
   raw/qcow2 磁盘和 socket/TAP 网络。
@@ -146,13 +145,13 @@ rhetsim run ./scenario.toml --dry-run   # 只校验并打印 boot plan
 最常见的“启动一个 Linux 镜像”场景可以直接用 QEMU 风格参数，CLI 会从 manifest 生成匹配的 DTB：
 
 ```bash
-rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` 预设：`virt`（默认，`rhetsim-rv64imac`）、`advanced`、`k230`（C908）、
-  `visionfive2`（U74）。
+- `-machine` 预设：`virt`（默认，CPU `virt`）、`advanced`（CPU `virt`）、
+  `k230`（CPU `c908` / `c908v`）、`visionfive2`（CPU `u74`）。
 - `-cpu`、`-m`、`-smp` 覆盖预设；`-smp` 需要与内核的 `CONFIG_NR_CPUS` 一致
   （仓库提供的内核启动 2 个 hart）。
 - DTB 由 manifest 生成。`--print-dtb` 查看 DTS，`--dtb-out <path>` 写出，
@@ -186,12 +185,10 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 
 | `cpu_type` | 扩展 | 用途 |
 |---|---|---|
-| `rhetsim-rv64imac`（默认） | I/M/A/C + S/U + Zicsr/Zifencei/Sstc | 稳定 Linux 档；匹配 `rv64imac` 内核与 lp64 软浮点用户态 |
-| `rhetsim-rv64-advanced` | 全部已实现的标准扩展（含 F/D） | 完整标准档；随新扩展实现而增长 |
-| `sifive-u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 对齐 |
-| `thead-c908` | RV64GC + B、CMO/vmem、Sstc、Sscofpmf | 玄铁 C908 基础档 |
-| `thead-c908-full` | C908 + Smepmp + XThead 厂商扩展 | 玄铁 C908 完整档 |
-| `thead-c908-v` | C908 完整档 + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap |
+| `virt`（默认） | 全部已实现的标准扩展（含 F/D） | 通用标准档；随新扩展实现而增长；配合对应内核配置可用于 `rv64imac` 软浮点与 lp64d FP 用户态 |
+| `u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 对齐 |
+| `c908` | RV64GC + B、CMO/vmem、Sstc、Sscofpmf、Smepmp、XThead 厂商扩展 | 玄铁 C908（对齐 QEMU `thead-c908`） |
+| `c908v` | `c908` + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap（QEMU `thead-c908v`） |
 
 参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
 `visionfive2`）和 `platforms/cpu/server/`（`riscv-virt-advanced`、`x86-kvm`）；
@@ -201,7 +198,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明
 manifest 已移至 `tests/fixtures/manifests/` 作为校验夹具（只校验与列出，
 不作为完整机器启动）。
-`rhetsim-rv64-advanced` 声明了 F/D，但参考内核配置设置 `CONFIG_FPU=n`；要运行
+`virt` 声明了 F/D，但参考内核配置设置 `CONFIG_FPU=n`；要运行
 浮点代码，需在内核中启用 FPU 并使用 lp64d 用户态。
 
 **分层拓扑**

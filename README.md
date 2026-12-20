@@ -26,9 +26,8 @@ The `dev` line is exercised end to end by
 
 - **RISC-V** — OpenSBI + Linux boots with 1, 2, 4 or 8 harts on the interpreter
   or JIT; 4/8-hart configurations use opt-in MTTCG with a divided virtual
-  clock. CPU profiles cover `rhetsim-rv64imac`, `rhetsim-rv64-advanced`,
-  SiFive U74 and T-Head C908, and layered SoC/Board/Machine manifests are
-  supported.
+  clock. CPU profiles cover `virt`, `u74`, `c908` and `c908v` (T-Head C908 with
+  RVV), and layered SoC/Board/Machine manifests are supported.
 - **x86-64** — The KVM backend boots a Linux bzImage or flat payload with ACPI,
   a PCIe root complex and modern virtio-pci (blk, net, console, rng), MSI-X/INTx,
   raw/qcow2 disks and socket/TAP networking.
@@ -151,13 +150,13 @@ For the common "boot a Linux image" case, the CLI builds the platform from
 QEMU-style flags and generates a matching DTB from the manifest:
 
 ```bash
-rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` presets: `virt` (default, `rhetsim-rv64imac`), `advanced`,
-  `k230` (C908) and `visionfive2` (U74).
+- `-machine` presets: `virt` (default, CPU `virt`), `advanced` (CPU `virt`),
+  `k230` (CPU `c908` / `c908v`) and `visionfive2` (CPU `u74`).
 - `-cpu`, `-m` and `-smp` override the preset. `-smp` must match the kernel's
   `CONFIG_NR_CPUS` (the provided kernel boots two harts).
 - The DTB is generated from the resulting manifest. Use `--print-dtb` to inspect
@@ -195,12 +194,10 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 
 | `cpu_type` | Extensions | Use |
 |---|---|---|
-| `rhetsim-rv64imac` (default) | I/M/A/C + S/U + Zicsr/Zifencei/Sstc | Stable Linux profile; matches the `rv64imac` kernel and lp64 soft-float userland |
-| `rhetsim-rv64-advanced` | every implemented standard extension, including F/D | Complete standard profile; grows as new extensions are implemented |
-| `sifive-u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 alignment |
-| `thead-c908` | RV64GC + B, CMO/vmem, Sstc, Sscofpmf | T-Head C908 base |
-| `thead-c908-full` | C908 + Smepmp + XThead vendor extensions | T-Head C908 full |
-| `thead-c908-v` | C908 full + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap |
+| `virt` (default) | every implemented standard extension, including F/D | Generic standard profile; grows with new extensions; works with the `rv64imac` soft-float and lp64d FP userlands given a matching kernel config |
+| `u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 alignment |
+| `c908` | RV64GC + B, CMO/vmem, Sstc, Sscofpmf, Smepmp, XThead vendor extensions | T-Head C908 (aligned with QEMU `thead-c908`) |
+| `c908v` | `c908` + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap (QEMU `thead-c908v`) |
 
 Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
 `canmv-k230`, `visionfive2`) and `platforms/cpu/server/`
@@ -212,7 +209,7 @@ Each layered machine directory keeps its SoC profile under `soc/`. The
 `dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only
 manifests live under `tests/fixtures/manifests/` as validation fixtures
 (validated and listed, not booted as full machines).
-`rhetsim-rv64-advanced` advertises F/D, but the reference kernel config sets
+`virt` advertises F/D, but the reference kernel config sets
 `CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland to run
 floating-point code.
 

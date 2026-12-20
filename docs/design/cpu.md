@@ -90,7 +90,7 @@ kind = "rhetsim-cpu-riscv"
 [units.config]
 harts = 4
 # hart_base = 0              # 可选；默认 HartTable 自动
-# cpu_type = "thead-c908"    # 可选；缺省为组件默认 profile
+# cpu_type = "c908"    # 可选；缺省为组件默认 profile
 ```
 
 ARM / AArch64：

@@ -54,7 +54,7 @@ fn builds_riscv_virt_tree() {
     assert_eq!(
         fdt.find("/cpus/cpu@0")
             .and_then(|cpu| cpu.string("riscv,isa")),
-        Some("rv64imac")
+        Some("rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf")
     );
     assert_eq!(
         fdt.find("/memory@80000000")
@@ -268,7 +268,7 @@ fn builds_per_hart_isa_from_profiles() {
         .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
         .collect();
     assert_eq!(cpus.len(), 2);
-    cpus[1].config["cpu_type"] = serde_json::Value::String("thead-c908-v".to_string());
+    cpus[1].config["cpu_type"] = serde_json::Value::String("c908v".to_string());
 
     let fdt =
         generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,riscv-virt")).expect("tree");

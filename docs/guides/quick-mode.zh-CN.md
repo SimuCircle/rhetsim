@@ -11,7 +11,7 @@
 ## 用法
 
 ```bash
-rhetsim -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```

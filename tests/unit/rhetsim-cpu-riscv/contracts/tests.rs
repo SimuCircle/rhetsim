@@ -34,7 +34,7 @@ fn debug_backend_registers_breakpoints_and_single_step() {
             0x0010_8113, // addi x2, x1, 1
             0x0000_0073, // ecall
         ],
-        RiscvCpuType::RhetSimRv64Imac,
+        RiscvCpuType::Virt,
     );
 
     assert_eq!(cpu.pc(), BASE);
@@ -100,7 +100,7 @@ fn unit_snapshot_round_trips_architectural_state() {
             0x02A0_0093, // addi x1, x0, 42
             0x0000_0073, // ecall
         ],
-        RiscvCpuType::RhetSimRv64Imac,
+        RiscvCpuType::Virt,
     );
     cpu.regs[5] = 0xDEAD_BEEF_CAFE_BABE;
     cpu.fregs[3] = 0x4009_21FB_5444_2D18;
@@ -130,7 +130,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(snapshot.unit_id.as_str(), "test");
     assert_eq!(snapshot.version, RISCV_SNAPSHOT_VERSION);
 
-    let mut restored = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
+    let mut restored = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::Virt);
     restored.regs[5] = 0;
     restored.load_snapshot(&snapshot).expect("load snapshot");
 
@@ -165,7 +165,7 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(restored.csr.vtype, 3);
     assert_eq!(restored.csr.vcsr, 7);
 
-    let mut wrong_unit = cpu_with_ram_type("other", 4096, BASE, RiscvCpuType::RhetSimRv64Imac);
+    let mut wrong_unit = cpu_with_ram_type("other", 4096, BASE, RiscvCpuType::Virt);
     let error = wrong_unit
         .load_snapshot(&snapshot)
         .expect_err("unit id mismatch must fail");
@@ -185,8 +185,7 @@ fn unit_snapshot_round_trips_architectural_state() {
         .expect_err("truncated data must fail");
     assert!(matches!(error, OmniError::SnapshotError(_)), "{error}");
 
-    let mut other_profile =
-        cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::RhetSimRv64Advanced);
+    let mut other_profile = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::U74);
     let error = other_profile
         .load_snapshot(&snapshot)
         .expect_err("profile mismatch must fail");
@@ -201,7 +200,7 @@ fn metrics_source_reports_growing_counters() {
             0x0010_8113, // addi x2, x1, 1
             0x0000_0073, // ecall
         ],
-        RiscvCpuType::RhetSimRv64Imac,
+        RiscvCpuType::Virt,
     );
     cpu.set_jit_hot_threshold(1);
 

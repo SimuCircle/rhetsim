@@ -3,7 +3,7 @@
 # until JH7110-specific board devices and a JH7110 DTS land.
 name = "visionfive2-soc"
 isa = "rv64gc_zba_zbb_sscofpmf"
-cpu_profile = "sifive-u74"
+cpu_profile = "u74"
 
 [[units]]
 id   = "clint0"
@@ -25,14 +25,14 @@ id   = "rv-core0"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "sifive-u74"
+cpu_type = "u74"
 
 [[units]]
 id   = "rv-core1"
 kind = "rhetsim-cpu-riscv"
 [units.config]
 mem_base = 0x80000000
-cpu_type = "sifive-u74"
+cpu_type = "u74"
 
 [[buses]]
 kind       = "mem"

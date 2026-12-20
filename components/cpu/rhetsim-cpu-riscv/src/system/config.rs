@@ -15,7 +15,7 @@ pub const DEFAULT_MEM_SIZE: usize = 64 * 1024;
 #[serde(deny_unknown_fields)]
 #[config(validate = "validate_config")]
 pub struct RiscvCpuConfig {
-    /// CPU profile selector (for example `thead-c908-full`).
+    /// CPU profile selector (for example `c908`).
     #[serde(default)]
     pub cpu_type: Option<String>,
     /// Legacy alias for `cpu_type`.

@@ -156,7 +156,7 @@ id = "rv-core0"
 kind = "rhetsim-cpu-riscv"
 
 [domains.units.config]
-cpu_type = "thead-c908-full"
+cpu_type = "c908"
 mem_base = 0
 
 [domains.boot]
@@ -181,7 +181,7 @@ id = "rv-core1"
 kind = "rhetsim-cpu-riscv"
 
 [domains.units.config]
-cpu_type = "thead-c908-v"
+cpu_type = "c908v"
 mem_base = 0
 
 [domains.boot]

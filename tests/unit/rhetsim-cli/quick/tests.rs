@@ -54,7 +54,7 @@ fn parses_quick_flags() {
             config.cpu.as_deref()
         )
         .unwrap(),
-        "rhetsim-rv64-advanced"
+        "virt"
     );
 }
 
@@ -288,12 +288,18 @@ fn validates_external_dtb_against_overrides() {
 #[test]
 fn cpu_aliases_resolve() {
     for (alias, expected) in [
-        ("rv64imac", "rhetsim-rv64imac"),
-        ("advanced", "rhetsim-rv64-advanced"),
-        ("u74", "sifive-u74"),
-        ("c908", "thead-c908"),
-        ("c908-full", "thead-c908-full"),
-        ("c908-v", "thead-c908-v"),
+        ("virt", "virt"),
+        ("rv64imac", "virt"),
+        ("advanced", "virt"),
+        ("rhetsim-rv64-advanced", "virt"),
+        ("u74", "u74"),
+        ("sifive-u74", "u74"),
+        ("c908", "c908"),
+        ("c908-full", "c908"),
+        ("thead-c908-full", "c908"),
+        ("c908v", "c908v"),
+        ("c908-v", "c908v"),
+        ("thead-c908-v", "c908v"),
     ] {
         let config = QuickConfig {
             cpu: Some(alias.to_string()),
