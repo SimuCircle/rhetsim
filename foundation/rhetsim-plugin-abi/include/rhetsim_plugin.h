@@ -22,6 +22,11 @@ extern "C" {
 #define RH_PLUGIN_ABI_MINOR 0u
 #define RH_PLUGIN_ENTRY_SYMBOL "rh_plugin_entry_v1"
 
+/* Host bounds on plugin-controlled text/DMA/error lengths. */
+#define RH_MAX_TEXT_BYTES (1024u * 1024u)
+#define RH_MAX_DMA_BYTES (64u * 1024u * 1024u)
+#define RH_MAX_ERROR_BYTES 4096u
+
 #define RH_OK 0
 #define RH_ERR_INVALID_ARG 1
 #define RH_ERR_INVALID_CONFIG 2

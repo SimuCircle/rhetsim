@@ -1,6 +1,6 @@
 //! Plugin unit wrapper bridging the host Unit/MemTarget contracts to plugin ops.
 
-use super::error::take_error;
+use super::error::{catch_panic, take_error};
 use super::host::HostEnv;
 use super::library::PluginLibrary;
 use rhetsim_core::error::{OmniError, OmniResult};
@@ -95,8 +95,12 @@ impl Drop for PluginUnit {
         if !self.handle.is_null() {
             // SAFETY: `handle` was returned by the plugin's `create` callback
             // and is destroyed exactly once here.
-            unsafe {
-                (self.ops.destroy)(self.handle);
+            if let Err(message) = catch_panic(|| unsafe { (self.ops.destroy)(self.handle) }) {
+                tracing::warn!(
+                    target: "rhetsim.plugin",
+                    unit = %self.id,
+                    "plugin destroy panicked: {message}"
+                );
             }
             self.handle = std::ptr::null_mut();
         }
@@ -132,17 +136,23 @@ pub(super) fn create_plugin_unit(
     let mut error = RhErrorV1::with_buffer(&mut bytes);
     // SAFETY: the ABI table and `env` stay alive for the call; `id_text` and
     // `config_json` are valid for the duration and `error` is a local buffer.
-    let handle = unsafe {
+    let handle = match catch_panic(|| unsafe {
         (ops.create)(
             RhStr::from_str(&id_text),
             RhStr::from_str(&config_json),
             &env.api,
             &mut error,
         )
+    }) {
+        Ok(handle) => handle,
+        Err(payload) => {
+            error.set(RH_ERR_PANIC, &payload);
+            std::ptr::null_mut()
+        }
     };
     let code = if error.code != 0 { error.code } else { RH_OK };
     if handle.is_null() || code != RH_OK {
-        let message = take_error(&error, "plugin create returned null");
+        let message = take_error(&error, &bytes, "plugin create returned null");
         let message = if code == RH_ERR_PANIC {
             format!("plugin panicked: {message}")
         } else {
@@ -193,14 +203,20 @@ fn call_plugin_status(
 ) -> OmniResult<()> {
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
-    let status = call(&mut error);
+    let status = match catch_panic(|| call(&mut error)) {
+        Ok(status) => status,
+        Err(payload) => {
+            error.set(RH_ERR_PANIC, &payload);
+            RH_ERR_PANIC
+        }
+    };
     let code = if error.code != 0 { error.code } else { status };
     if code == RH_OK {
         Ok(())
     } else {
         let message = format!(
             "{context}: {}",
-            take_error(&error, &format!("plugin error code {code}"))
+            take_error(&error, &bytes, &format!("plugin error code {code}"))
         );
         Err(map_plugin_status(code, message, offset))
     }
@@ -275,7 +291,17 @@ impl MemTarget for PluginUnit {
     fn size(&self) -> u64 {
         match self.ops.mmio_size {
             // SAFETY: `self.handle` is the live plugin unit handle.
-            Some(size) => unsafe { size(self.handle) },
+            Some(size) => match catch_panic(|| unsafe { size(self.handle) }) {
+                Ok(value) => value,
+                Err(message) => {
+                    tracing::warn!(
+                        target: "rhetsim.plugin",
+                        unit = %self.id,
+                        "plugin mmio_size panicked: {message}"
+                    );
+                    0
+                }
+            },
             None => 0,
         }
     }

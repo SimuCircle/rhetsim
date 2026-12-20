@@ -140,12 +140,18 @@ Simple memory vtable：
 
 ## 9. 版本协商（VN1）
 
-- `abi_version`：major 必须匹配；plugin minor ≤ host minor 才接受；
-- host API 版本同规则；
+- `abi_version`：major 必须匹配；plugin minor ≤ host minor 才接受；不兼容
+  在 load 返回 `PluginError::Version`；
+- host API（`RhHostApiV1`/`RhHostUnitV1`）版本同规则，插件侧
+  `HostUnit`/`plugin_entry` 在构造时校验；
 - C struct/函数表 **append-only**，用 `size` 字段保证旧 host 能读新
   插件的公共前缀；
-- `component_version` semver：用于 manifest pin/场景锁定，不作为 ABI
-  兼容判断；
+- plugin/class 的 `version` 必须是严格 SemVer 2.0.0（
+  `major.minor.patch` + 可选 pre-release/build）；load 时分别校验
+  plugin 与每个 class，非法字符串返回 `PluginError::Invalid`；
+- `component_version` SemVer 只用于 manifest pin/场景锁定与 IP 包版本匹配
+  （`rhetsim-ip` 要求 plugin version == manifest version），**不作为 ABI
+  兼容判断**；
 - config schema：只允许追加可选字段；破坏性变更换 kind 或 component
   version；
 - load 时返回明确的版本错误，不进入插件。
@@ -191,6 +197,11 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
   - malformed descriptor 安全拒绝（struct_size 截断、null `classes`/`ops`/
     create/destroy、非法 UTF-8、重复 class、超大 class_count、非法 profiles
     JSON）与 host 回调 null/越界参数；
+  - host 侧 entry/vtable 调用的 `catch_unwind` panic 隔离、host 回调
+    `RH_MAX_TEXT_BYTES`/`RH_MAX_DMA_BYTES`/空指针/地址溢出校验、伪造
+    `RhErrorV1` 指针/长度的回退处理；
+  - 严格 SemVer 2.0.0 校验（plugin/class version 非法在 load 拒绝）与 ABI
+    major/minor 兼容策略；
   - append-only 兼容：旧版较小 `RhClassDescV1`（无 `profiles` 字段）按
     `struct_size` 步进仍可加载。
 - **static/dynamic parity**：同一组件源码分别构建 static 和 cdylib，
@@ -210,8 +221,9 @@ package/ABI/class/library/version/license；`ip install`/`ip load` 只接受
 - 包记录 digest/source/license，evidence 可追溯；
 - conformance 是质量门禁，不是安全门禁；
 - host 在 `unsafe` 解引用前校验结构大小/ABI/指针/长度上限（见
-  [`../design/runtime-safety.md`](../design/runtime-safety.md)），并有 C 插件
-  负向安全测试；这仍不是沙箱；
+  [`../design/runtime-safety.md`](../design/runtime-safety.md)）；entry/vtable
+  调用有 `catch_unwind` 隔离，host 回调和错误 buffer 有界校验，并有 C/Rust
+  插件负向安全测试；这仍不是沙箱；
 - 签名/registry/进程隔离/WASM 以后。
 
 ## 14. 控制面集成（IPM1）

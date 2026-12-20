@@ -267,10 +267,10 @@ ABI v1 的关键约定（详见
 - 入口导出 `rh_plugin_entry_v1`，返回 `RhPluginV1`/`RhClassDescV1`；unit 是 opaque handle + `RhUnitOpsV1`（create/destroy/validate_config/realize/reset/mmio_read/mmio_write/mmio_size）；`RhClassDescV1` 可选追加 `profiles` JSON 元数据；
 - config 走 JSON schema，不映射 C struct；host 通过 `RhHostApiV1`/`RhHostUnitV1` 提供 log/error、clock、trace、DMA read/write 与 IRQ set 回调；
 - v1 支持的 roles 以头文件 `RH_ROLES_SUPPORTED_V1` 为准（含 MMIO device、IRQ source/provider、timer source、DMA initiator、memory、console、shutdown sink 等）；caps 为 addressable、IRQ source（其余位留后续）；
-- 所有 `extern "C"` 入口不得 unwind；Rust 侧用 `catch_unwind` 转成错误码；
+- 所有 `extern "C"` 入口不得 unwind；Rust 侧用 `catch_unwind` 转成错误码，宿主侧也对 entry/vtable 调用做 `catch_unwind` 隔离（插件侧仍须在导出边界内捕获）；
 - 所有权不跨 allocator；插件分配的对象由插件 destroy；
-- 版本协商：ABI major 必须匹配，plugin minor ≤ host minor；C struct 只
-  追加字段；
+- 版本协商：ABI major 必须匹配，plugin minor ≤ host minor；plugin/class `version` 必须是严格 SemVer 2.0.0（仅用于身份/pin，不参与 ABI 兼容判断）；C struct 只追加字段；
+- 宿主回调限制 `RhStr` 长度 ≤ `RH_MAX_TEXT_BYTES`、DMA ≤ `RH_MAX_DMA_BYTES`，并校验空指针、范围溢出和伪造错误 buffer；
 - 声明线程安全级别（`thread_safe` / `host_locked` / `single_thread`）；
 - 动态插件是受信任的进程内 native 代码，没有沙箱；conformance 是质量门禁
   而非安全边界。

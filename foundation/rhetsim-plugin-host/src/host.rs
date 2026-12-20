@@ -9,10 +9,26 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
+fn bounded_text(raw: RhStr) -> Option<String> {
+    if raw.len > RH_MAX_TEXT_BYTES || (raw.len > 0 && raw.data.is_null()) {
+        return None;
+    }
+    if raw.len == 0 {
+        return Some(String::new());
+    }
+    // SAFETY: the view is non-null and bounded to the ABI text limit; the
+    // plugin keeps the bytes readable for the callback duration.
+    Some(unsafe { raw.to_string_lossy() })
+}
+
 pub(super) unsafe extern "C" fn host_log(level: u32, message: RhStr) {
-    // SAFETY: the plugin passes a borrowed string view valid for the
-    // callback duration; the copy owns the result.
-    let text = unsafe { message.to_string_lossy() };
+    let Some(text) = bounded_text(message) else {
+        tracing::warn!(
+            target: "rhetsim.plugin",
+            "ignored plugin log callback with an invalid text view"
+        );
+        return;
+    };
     match level {
         RH_LOG_ERROR => tracing::error!(target: "rhetsim.plugin", "{text}"),
         RH_LOG_WARN => tracing::warn!(target: "rhetsim.plugin", "{text}"),
@@ -93,9 +109,20 @@ unsafe fn env_from_raw<'a>(userdata: *mut c_void) -> Option<&'a HostEnv> {
 
 fn set_error(error: *mut RhErrorV1, code: i32, message: &str) -> i32 {
     if !error.is_null() {
-        // SAFETY: the host ABI passes a null or live host-owned error buffer.
+        // SAFETY: the plugin supplies a null or live error out-buffer; only
+        // write message bytes when its capacity is ABI-bounded.
         unsafe {
-            (*error).set(code, message);
+            let error = &mut *error;
+            error.code = code;
+            error.message_length = 0;
+            if !error.message.is_null()
+                && error.message_capacity > 0
+                && error.message_capacity <= RH_MAX_ERROR_BYTES
+            {
+                let copy = message.len().min(error.message_capacity);
+                std::ptr::copy_nonoverlapping(message.as_ptr(), error.message as *mut u8, copy);
+                error.message_length = copy;
+            }
         }
     }
     code
@@ -113,10 +140,9 @@ unsafe extern "C" fn host_trace_emit(userdata: *mut c_void, category: RhStr, mes
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return;
     };
-    // SAFETY: the host provides valid `RhStr` views for this callback.
-    let category = unsafe { category.to_string_lossy() };
-    // SAFETY: same valid host-provided string view as `category`.
-    let message = unsafe { message.to_string_lossy() };
+    let (Some(category), Some(message)) = (bounded_text(category), bounded_text(message)) else {
+        return;
+    };
     if let Some(sink) = &env.trace_sink {
         sink.emit(rhetsim_kit::TraceEvent {
             target: env.kind.clone(),
@@ -145,8 +171,21 @@ unsafe extern "C" fn host_dma_read(
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
+    if len > RH_MAX_DMA_BYTES {
+        return set_error(
+            error,
+            RH_ERR_INVALID_ARG,
+            "DMA read length exceeds the ABI limit",
+        );
+    }
     if len > 0 && buf.is_null() {
         return set_error(error, RH_ERR_INVALID_ARG, "null DMA read buffer");
+    }
+    if len > 0 && (buf as usize).checked_add(len).is_none() {
+        return set_error(error, RH_ERR_INVALID_ARG, "DMA read buffer range overflows");
+    }
+    if addr.checked_add(len as u64).is_none() {
+        return set_error(error, RH_ERR_ADDRESS, "DMA read address overflows");
     }
     let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
         return set_error(
@@ -157,9 +196,13 @@ unsafe extern "C" fn host_dma_read(
     };
     match bus.read_bytes(addr, len, 0, env.world) {
         Ok(bytes) => {
+            if bytes.len() < len {
+                return set_error(error, RH_ERR_DMA, "DMA read returned a short buffer");
+            }
             if len > 0 {
-                // SAFETY: `buf` is non-null and writable for `len` bytes per
-                // the host callback contract; `bytes` owns its allocation.
+                // SAFETY: `buf` is non-null, range-checked and writable for
+                // `len` bytes per the host callback contract; `bytes` owns its
+                // allocation and has at least `len` bytes.
                 unsafe {
                     std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, len);
                 }
@@ -181,8 +224,21 @@ unsafe extern "C" fn host_dma_write(
     let Some(env) = (unsafe { env_from_raw(userdata) }) else {
         return set_error(error, RH_ERR_INVALID_ARG, "null host userdata");
     };
+    if len > RH_MAX_DMA_BYTES {
+        return set_error(
+            error,
+            RH_ERR_INVALID_ARG,
+            "DMA write length exceeds the ABI limit",
+        );
+    }
     if len > 0 && data.is_null() {
         return set_error(error, RH_ERR_INVALID_ARG, "null DMA write data");
+    }
+    if len > 0 && (data as usize).checked_add(len).is_none() {
+        return set_error(error, RH_ERR_INVALID_ARG, "DMA write data range overflows");
+    }
+    if addr.checked_add(len as u64).is_none() {
+        return set_error(error, RH_ERR_ADDRESS, "DMA write address overflows");
     }
     let Some(bus) = env.state.lock_or_recover().mem_bus.clone() else {
         return set_error(
@@ -194,8 +250,8 @@ unsafe extern "C" fn host_dma_write(
     let bytes = if len == 0 {
         &[][..]
     } else {
-        // SAFETY: `data` is non-null and readable for `len` bytes per the
-        // host callback contract.
+        // SAFETY: `data` is non-null, range-checked, length-bounded and
+        // readable for `len` bytes per the host callback contract.
         unsafe { std::slice::from_raw_parts(data, len) }
     };
     match bus.write_bytes(addr, bytes, 0, env.world) {

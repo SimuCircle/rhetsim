@@ -2,6 +2,7 @@
 
 use component_timer::timer_class;
 use rhetsim_kit::prelude::{MemAccessSize, UnitId};
+use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_realizer::Realizer;
 use std::sync::Arc;
@@ -44,10 +45,10 @@ fn timer_manifest_realizes() {
         .mem_buses
         .get("sys-bus")
         .expect("sys-bus");
-    bus.write(0x1000, MemAccessSize::U32, 1, 0)
+    bus.write(0x1000, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
         .expect("enable timer");
     let status = bus
-        .read(0x1000 + 0x04, MemAccessSize::U32, 0)
+        .read(0x1000 + 0x04, MemAccessSize::U32, 0, SecurityWorld::Normal)
         .expect("read status");
     assert_eq!(status & 1, 0, "timer must not expire without clock advance");
 }

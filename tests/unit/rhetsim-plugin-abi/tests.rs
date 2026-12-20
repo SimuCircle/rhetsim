@@ -75,3 +75,65 @@ fn ffi_structs_have_expected_c_layout_shape() {
     assert_eq!(offset_of!(RhPluginV1, classes), 56);
     assert_eq!(RH_PLUGIN_ENTRY_SYMBOL, "rh_plugin_entry_v1");
 }
+
+#[test]
+fn semver_parser_accepts_strict_semver_2() {
+    for (text, major, minor, patch) in [
+        ("0.0.0", 0, 0, 0),
+        ("1.2.3", 1, 2, 3),
+        ("0.1.0", 0, 1, 0),
+        ("1.2.3-alpha", 1, 2, 3),
+        ("1.2.3-alpha.1", 1, 2, 3),
+        ("1.2.3-0A.is.legal", 1, 2, 3),
+        ("1.2.3+build.5", 1, 2, 3),
+        ("1.2.3-rc.1+build.5", 1, 2, 3),
+        ("1.2.3+21AF26D3----117B344092BD", 1, 2, 3),
+    ] {
+        let version = parse_semver(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        assert_eq!(
+            (version.major, version.minor, version.patch),
+            (major, minor, patch)
+        );
+    }
+}
+
+#[test]
+fn semver_parser_rejects_malformed_versions() {
+    for text in [
+        "",
+        "1",
+        "1.2",
+        "1.2.3.4",
+        "01.2.3",
+        "1.02.3",
+        "1.2.03",
+        "1.2.3-",
+        "1.2.3+",
+        "1.2.3-alpha..1",
+        "1.2.3-01",
+        "1.2.3-alpha_1",
+        "1.2.3+build+extra",
+        "1.2.3+build_1",
+        "a.b.c",
+        " 1.2.3",
+        "1.2.3 ",
+        "1.2.-3",
+    ] {
+        assert!(parse_semver(text).is_err(), "{text:?} must be rejected");
+    }
+}
+
+#[test]
+fn abi_policy_is_major_equal_and_minor_backward_compatible() {
+    // Component SemVer is metadata only; ABI compatibility uses ABI fields.
+    assert!(abi_compatible(RH_PLUGIN_ABI_MAJOR, 0));
+    assert!(abi_compatible(RH_PLUGIN_ABI_MAJOR, RH_PLUGIN_ABI_MINOR));
+    assert!(!abi_compatible(
+        RH_PLUGIN_ABI_MAJOR,
+        RH_PLUGIN_ABI_MINOR + 1
+    ));
+    assert!(!abi_compatible(RH_PLUGIN_ABI_MAJOR + 1, 0));
+    assert_eq!(RH_MAX_TEXT_BYTES, 1 << 20);
+    assert_eq!(RH_MAX_DMA_BYTES, 64 << 20);
+    assert_eq!(RH_MAX_ERROR_BYTES, 4096);
+}
