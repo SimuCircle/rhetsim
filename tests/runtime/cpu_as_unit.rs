@@ -180,6 +180,7 @@ fn virtual_cpu_runs_through_the_generic_pipeline() {
         run_time_ns: 1000,
         quantum_ns: 100,
         steps: None,
+        free_running_max_steps: None,
         max_reboots: 0,
         checker_mode: CheckerMode::Off,
         timeline: None,

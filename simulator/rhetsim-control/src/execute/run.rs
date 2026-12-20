@@ -1,7 +1,10 @@
 //! Blocking platform run loop with scheduler setup and guest reboot handling.
 
 use super::runtime::attach_platform_scopes;
-use super::{BuiltPlatform, ExecuteError, ExecuteReport, RunOptions, RuntimeContext};
+use super::{
+    apply_free_running_budget, BuiltPlatform, ExecuteError, ExecuteReport, RunOptions,
+    RuntimeContext,
+};
 use rhetsim_core::checker::{CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
@@ -40,6 +43,7 @@ where
     loop {
         let mut built =
             build(options.checker_mode, options.timeline.clone()).map_err(ExecuteError::Build)?;
+        apply_free_running_budget(&mut built, options);
 
         let always_on = built
             .platform

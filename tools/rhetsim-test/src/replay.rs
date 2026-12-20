@@ -334,6 +334,7 @@ pub(crate) fn run(
         run_time_ns,
         quantum_ns,
         steps: preparation.boot_steps(),
+        free_running_max_steps: None,
         max_reboots: 0,
         checker_mode,
         timeline: Some(Arc::clone(&timeline)),

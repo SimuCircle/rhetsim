@@ -409,10 +409,16 @@ fn run_document_inner(
     )?;
     summary.run_time_ns = Some(budget.run_time_ns);
     summary.quantum_ns = Some(budget.quantum_ns);
+    // Interactive sessions and runs bounded by an explicit time budget use
+    // that budget as the stop condition; only non-interactive batch runs keep
+    // the built-in free-running instruction guard.
+    let unbounded_free_running = !parsed.flag("--batch")
+        && (session_mode || interactive_enabled(parsed) || budget.monitor_time_limit.is_some());
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: budget.run_time_ns,
         quantum_ns: budget.quantum_ns,
         steps: preparation.boot_steps(),
+        free_running_max_steps: unbounded_free_running.then_some(u64::MAX),
         max_reboots,
         checker_mode,
         timeline: timeline_output

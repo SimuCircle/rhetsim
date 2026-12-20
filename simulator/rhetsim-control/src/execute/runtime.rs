@@ -1,7 +1,9 @@
 //! Scheduler-backed session runtime for incremental execution.
 
 use super::run::drain_platform_qos;
-use super::{BuiltPlatform, RunOptions, RuntimeContext, SchedulerRuntime};
+use super::{
+    apply_free_running_budget, BuiltPlatform, RunOptions, RuntimeContext, SchedulerRuntime,
+};
 use crate::checker::CheckerBundle;
 use crate::metrics::{collect_metrics, MetricsBundle};
 use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
@@ -27,6 +29,7 @@ pub(super) fn attach_platform_scopes(scheduler: &mut Scheduler, platform: &Platf
 impl SchedulerRuntime {
     /// Set up the scheduler for `built`, starting from `sim_now`.
     pub fn new(mut built: BuiltPlatform, options: &RunOptions, sim_now: u64) -> Self {
+        apply_free_running_budget(&mut built, options);
         let mut scheduler = Scheduler::new(options.quantum_ns);
         if let Some(timeline) = &options.timeline {
             scheduler.attach_timeline(Arc::clone(timeline));

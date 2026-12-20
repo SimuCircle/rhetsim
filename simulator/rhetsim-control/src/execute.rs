@@ -227,12 +227,26 @@ pub struct RunOptions {
     /// Instruction/step budget for firmware and free-running runs;
     /// `None` means the mode default applies.
     pub steps: Option<u64>,
+    /// Override the instruction budget of free-running scopes built for this
+    /// run. `None` keeps each scope's built-in limit; `Some(u64::MAX)` makes
+    /// the run budget (time or interactive lifetime) the only stop condition.
+    pub free_running_max_steps: Option<u64>,
     /// Maximum guest reboot count.
     pub max_reboots: u64,
     /// Checker mode used by the platform builder.
     pub checker_mode: CheckerMode,
     /// Optional timeline sink.
     pub timeline: Option<TimelineHandle>,
+}
+
+/// Apply the per-run free-running instruction budget to realized scopes.
+pub(crate) fn apply_free_running_budget(built: &mut BuiltPlatform, options: &RunOptions) {
+    let Some(max_steps) = options.free_running_max_steps else {
+        return;
+    };
+    for (_, spec) in &mut built.free_running {
+        spec.max_steps = max_steps;
+    }
 }
 
 /// Result of a completed run.

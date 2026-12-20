@@ -231,6 +231,7 @@ fn synthetic_same_isa_profile_runs_end_to_end() {
         run_time_ns: 10_000,
         quantum_ns: 1_000,
         steps: None,
+        free_running_max_steps: None,
         max_reboots: 0,
         checker_mode: CheckerMode::Off,
         timeline: None,

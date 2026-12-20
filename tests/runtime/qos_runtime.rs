@@ -193,6 +193,7 @@ fn run_dma_and_step(
         run_time_ns: 1000,
         quantum_ns: 100,
         steps: None,
+        free_running_max_steps: None,
         max_reboots: 0,
         checker_mode: CheckerMode::Off,
         timeline: Some(Arc::clone(&timeline)),
