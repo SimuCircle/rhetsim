@@ -682,8 +682,8 @@ name = "unit-rhetsim-control-provider-tests"
 path = "unit/rhetsim-control/provider/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-control-providers-tests"
-path = "unit/rhetsim-control/providers/tests.rs"
+name = "unit-rhetsim-control-builtin_presets-tests"
+path = "unit/rhetsim-control/builtin_presets/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-control-replay-tests"

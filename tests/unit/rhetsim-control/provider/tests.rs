@@ -1,4 +1,4 @@
-use rhetsim_control::provider::*;
+use rhetsim_control::machine_provider::*;
 use rhetsim_control::request::MachineRef;
 use rhetsim_control::request::Overrides;
 use rhetsim_core::error::OmniError;

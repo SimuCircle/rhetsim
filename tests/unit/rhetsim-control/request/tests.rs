@@ -30,7 +30,7 @@ fn request_carries_provider_and_overrides() {
 }
 #[test]
 fn quick_source_resolves_through_provider() {
-    let registry = rhetsim_control::providers::default_registry();
+    let registry = rhetsim_control::builtin_presets::default_registry();
     let source = ManifestSource::Quick {
         machine: MachineRef::new("virt"),
         overrides: Box::default(),
@@ -43,7 +43,7 @@ fn quick_source_resolves_through_provider() {
 
 #[test]
 fn file_source_resolves_document_and_asset_dir() {
-    let registry = rhetsim_control::providers::default_registry();
+    let registry = rhetsim_control::builtin_presets::default_registry();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../platforms/reference/embedded/riscv-virt/machine.toml");
     let resolved = ManifestSource::File(path.clone())

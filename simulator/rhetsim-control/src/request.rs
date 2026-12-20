@@ -3,7 +3,7 @@
 //! `ParsedArgs` stays in the entry crate; this module is the boundary between
 //! parsing and manifest production.
 
-use crate::provider::MachineRegistry;
+use crate::machine_provider::MachineRegistry;
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::OmniResult;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};

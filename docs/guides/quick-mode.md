@@ -457,7 +457,7 @@ iommu = "virtio-iommu0"       # requires a block backend
 - `simulator/rhetsim-dtb/src/lib.rs` — architecture-dispatched `DtbBuilder`
   maps a `Manifest` to an FDT tree; `riscv.rs` and `aarch64.rs` are the
   per-architecture builders.
-- `simulator/rhetsim-control/src/providers.rs` — built-in `MachineProvider`
+- `simulator/rhetsim-control/src/builtin_presets.rs` — built-in `MachineProvider`
   presets (reference machine + overrides) for RISC-V, K230 and x86 KVM.
 - `simulator/rhetsim-control/src/execute.rs` — unified `Realizer -> Scheduler`
   execution and Session runtime shared by quick, manifest and scenario runs.

@@ -4,7 +4,7 @@
 //! embedded at compile time. Quick-mode flags only translate to overrides on
 //! those manifests; there is no machine-specific execution path.
 
-use crate::provider::{MachineProvider, MachineRegistry};
+use crate::machine_provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
 use rhetsim_core::backend::BackendKind;
 use rhetsim_core::error::{OmniError, OmniResult};

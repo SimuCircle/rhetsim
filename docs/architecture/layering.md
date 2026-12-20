@@ -219,7 +219,7 @@ simulator/
   架构辅助镜像经 `BootProtocol::load_aux_image` 加载，CLI 不再依赖具体 CPU/
   中断控制器类型或 downcast。
 - MachineProvider 注册表放 control 的模块；不再单独建
-  `rhetsim-machines`。`providers.rs` 是允许保留 machine 名与 kind 模板数据的
+  `rhetsim-machines`。`builtin_presets.rs` 是允许保留 machine 名与 kind 模板数据的
   provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
   门禁检查（`ARCH-001..006` / `FOUND-001/002`，带 `--self-test` 与棘轮基线）。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。

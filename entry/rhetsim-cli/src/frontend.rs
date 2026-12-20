@@ -16,9 +16,9 @@ use tracing::{info, warn};
 
 /// Handle the machine-provider discovery flag `--list-machines`.
 pub(crate) fn list_machines(parsed: &ParsedArgs) -> Result<(), CliError> {
-    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let registry: MachineRegistry = rhetsim_control::builtin_presets::default_registry();
     let default_name = registry
-        .get(rhetsim_control::providers::default_machine().as_str())
+        .get(rhetsim_control::builtin_presets::default_machine().as_str())
         .map(|provider| provider.name());
     let providers = registry.providers();
     if parsed.flag("--json") {
@@ -299,7 +299,7 @@ pub struct ResolvedSource {
 /// Resolve the command line's manifest or scenario source without running it.
 pub fn resolve_source(parsed: &ParsedArgs) -> Result<ResolvedSource, CliError> {
     let positionals = parsed.positionals();
-    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let registry: MachineRegistry = rhetsim_control::builtin_presets::default_registry();
     if positionals.first().map(String::as_str) == Some("run") {
         let Some(source_arg) = positionals.get(1) else {
             return Err(usage_error(format!(
@@ -396,7 +396,7 @@ pub(crate) fn run_command(parsed: &ParsedArgs, diag: &Options) -> Result<(), Cli
         }
     };
     let checker_mode = parse_checker_mode(parsed)?;
-    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let registry: MachineRegistry = rhetsim_control::builtin_presets::default_registry();
     let mut resolved = match request.resolve(&registry) {
         Ok(resolved) => resolved,
         Err(error) => return Err(runtime_error(format!("Error loading scenario: {error}"))),
@@ -487,7 +487,7 @@ pub(crate) fn run_manifest_mode(parsed: &ParsedArgs, diag: &Options) -> Result<(
     };
     let checker_mode = parse_checker_mode(parsed)?;
 
-    let registry: MachineRegistry = rhetsim_control::providers::default_registry();
+    let registry: MachineRegistry = rhetsim_control::builtin_presets::default_registry();
     let mut resolved = match request.resolve(&registry) {
         Ok(resolved) => resolved,
         Err(error) => return Err(runtime_error(format!("Error loading manifest: {error}"))),

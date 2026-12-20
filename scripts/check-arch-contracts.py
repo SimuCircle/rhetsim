@@ -28,7 +28,7 @@ RULES = [
         "pattern": re.compile(
             r'"(?:rhetsim-(?:cpu|intc|misc|io|bus|x86|mem|accel|storage|net|char)-[a-z0-9-]+)"'
         ),
-        "exclude": ("simulator/rhetsim-control/src/providers.rs",),
+        "exclude": ("simulator/rhetsim-control/src/builtin_presets.rs",),
         "message": "concrete component kind literal in platform code",
     },
     {

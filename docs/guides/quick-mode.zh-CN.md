@@ -415,7 +415,7 @@ iommu = "virtio-iommu0"       # 需要块后端
   patch。
 - `simulator/rhetsim-dtb/src/lib.rs` — 按架构分派的 `DtbBuilder` 把
   `Manifest` 映射成 FDT 树；`riscv.rs` 与 `aarch64.rs` 是各架构的 builder。
-- `simulator/rhetsim-control/src/providers.rs` — 内建 `MachineProvider`
+- `simulator/rhetsim-control/src/builtin_presets.rs` — 内建 `MachineProvider`
   预设（reference machine + overrides），覆盖 RISC-V、K230 与 x86 KVM。
 - `simulator/rhetsim-control/src/execute.rs` — quick/manifest/scenario 共用的
   统一 `Realizer -> Scheduler` 执行与 Session runtime。

@@ -3,7 +3,7 @@ use rhetsim_manifest::manifest::BusDesc;
 use rhetsim_manifest::manifest::Manifest;
 
 fn manifest_for(config: &QuickConfig) -> Result<Manifest, String> {
-    let registry = rhetsim_control::providers::default_registry();
+    let registry = rhetsim_control::builtin_presets::default_registry();
     let machine = rhetsim_control::MachineRef::new(config.machine.clone());
     let provider = registry
         .resolve(&machine)
@@ -49,8 +49,11 @@ fn parses_quick_flags() {
     assert!(config.nographic);
     assert_eq!(config.dtb_out.as_deref(), Some("out.dtb"));
     assert_eq!(
-        rhetsim_control::providers::default_cpu_profile(&config.machine, config.cpu.as_deref())
-            .unwrap(),
+        rhetsim_control::builtin_presets::default_cpu_profile(
+            &config.machine,
+            config.cpu.as_deref()
+        )
+        .unwrap(),
         "rhetsim-rv64-advanced"
     );
 }
@@ -297,8 +300,11 @@ fn cpu_aliases_resolve() {
             ..QuickConfig::default()
         };
         assert_eq!(
-            rhetsim_control::providers::default_cpu_profile(&config.machine, config.cpu.as_deref())
-                .unwrap(),
+            rhetsim_control::builtin_presets::default_cpu_profile(
+                &config.machine,
+                config.cpu.as_deref()
+            )
+            .unwrap(),
             expected
         );
     }

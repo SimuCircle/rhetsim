@@ -55,7 +55,7 @@ pub struct QuickConfig {
 impl Default for QuickConfig {
     fn default() -> Self {
         Self {
-            machine: rhetsim_control::providers::default_machine()
+            machine: rhetsim_control::builtin_presets::default_machine()
                 .as_str()
                 .to_string(),
             cpu: None,
@@ -521,7 +521,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
         machine: machine.clone(),
         overrides: Box::new(overrides.clone()),
     };
-    let registry = rhetsim_control::providers::default_registry();
+    let registry = rhetsim_control::builtin_presets::default_registry();
     let provider = registry
         .resolve(&machine)
         .map_err(|error| quick_usage(error.to_string()))?;

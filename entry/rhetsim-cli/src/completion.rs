@@ -28,7 +28,7 @@ fn option_words() -> Vec<String> {
 }
 
 fn machine_words() -> Vec<String> {
-    let registry = rhetsim_control::providers::default_registry();
+    let registry = rhetsim_control::builtin_presets::default_registry();
     let mut words = Vec::new();
     for provider in registry.providers() {
         words.push(provider.name().to_string());

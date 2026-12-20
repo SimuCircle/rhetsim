@@ -136,7 +136,7 @@ rhetsim-test run ./manifest.toml --batch \
 - `--version` 输出版本、构建 commit、模拟器 pin（由 build.rs 注入）。
 
 **CLI-UX-MACH — 发现**
-- `--list-machines`：从 `rhetsim_control::providers::default_registry()`
+- `--list-machines`：从 `rhetsim_control::builtin_presets::default_registry()`
   生成 name/aliases/default cpu/描述。
 - 与 `--list-units [--json --schema]`、`--print-models` 组成发现面。
 

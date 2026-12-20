@@ -1,6 +1,7 @@
 //! Control plane: requests, machine providers, realization/execution and the
 //! command-driven [`Session`].
 
+pub mod builtin_presets;
 pub mod checker;
 pub mod command;
 pub mod cross_model;
@@ -8,11 +9,10 @@ pub mod evidence;
 pub mod execute;
 pub mod free_running;
 mod ip_commands;
+pub mod machine_provider;
 pub mod manifest_overrides;
 pub mod metrics;
 pub mod platform_boot;
-pub mod provider;
-pub mod providers;
 pub mod qos_poll;
 pub mod replay;
 pub mod request;
@@ -46,12 +46,12 @@ pub use free_running::{
     FREE_RUNNING_IDLE_BATCH_ROUNDS, FREE_RUNNING_IDLE_HORIZON_TICKS, FREE_RUNNING_IDLE_SLICE_TICKS,
     FREE_RUNNING_TIMEBASE_HZ,
 };
+pub use machine_provider::{MachineProvider, MachineRegistry};
 pub use manifest_overrides::{apply_boot_overrides, BootOverrides};
 pub use metrics::{MetricsBundle, UnitModelInfo};
 pub use platform_boot::{
     initialize_scope_power, sync_domain_scope, PlatformBootBackend, PlatformBootOps,
 };
-pub use provider::{MachineProvider, MachineRegistry};
 pub use qos_poll::{
     drain_qos_completions, record_qos_completion, FabricQosClock, SerializedTimingPoller,
 };

@@ -1,5 +1,5 @@
-use rhetsim_control::provider::MachineProvider;
-use rhetsim_control::providers::*;
+use rhetsim_control::builtin_presets::*;
+use rhetsim_control::machine_provider::MachineProvider;
 use rhetsim_control::request::Overrides;
 use rhetsim_control::request::{MachineRef, X86Overrides};
 use rhetsim_core::error::OmniError;

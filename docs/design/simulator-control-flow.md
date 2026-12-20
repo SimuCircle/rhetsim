@@ -137,8 +137,8 @@ Manifest（+ RunOptions）
 | `entry/rhetsim-cli/src/boot/` | 启动 plan preflight、console、hotplug 动作、power 适配与统一 platform hooks；`platform/attach.rs` 按 catalog `Executable` 角色提取 `Box<dyn Unit>`，经通用 `MachineCoreControl` 应用 JIT/直接内存/辅助镜像/局部核心视图配置，并经 `TimerSource` 驱动时间；`platform/hooks.rs` 负责 hooks/电源生命周期；console 按 `ComponentRole::Console` + `ConsoleIo` 绑定，guest shutdown/reset 通过轮询 `ShutdownSink`（`ExitRequest`）驱动，不依赖具体 CPU/中断类型或 downcast |
 | `entry/rhetsim-cli/src/composition/` | catalog/registry 锚点与插件/IP 加载 |
 | `simulator/rhetsim-control/src/request.rs` | `Request` / `ManifestSource` / `Overrides` |
-| `simulator/rhetsim-control/src/provider.rs` | `MachineProvider` / `MachineRegistry` |
-| `simulator/rhetsim-control/src/providers.rs` | 内置 quick machine providers |
+| `simulator/rhetsim-control/src/machine_provider.rs` | `MachineProvider` / `MachineRegistry` |
+| `simulator/rhetsim-control/src/builtin_presets.rs` | 内置 quick machine providers |
 | `simulator/rhetsim-control/src/scenario.rs` | scenario 解析与默认值 |
 | `simulator/rhetsim-control/src/execute.rs` | Realizer→Scheduler 执行与 Session runtime |
 | `simulator/rhetsim-control/src/free_running.rs` | 通用 FreeRunning scope 组装、`free_running_platform` 与共享设备域的 `FreeRunningPlatformGroup`（独立 scope slice/console、共享 timer/IRQ 与 wake 广播）；按 `ComponentRole::Console`/`ShutdownSink` 与声明顺序发现 console 和 exit sinks |
