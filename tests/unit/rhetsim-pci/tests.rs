@@ -30,39 +30,52 @@ impl IrqSink for SinkLog {
 #[test]
 fn irq_sink_msi_sender_delivers_msix_vectors() {
     let sink = std::sync::Arc::new(SinkLog::default());
-    let sender = IrqSinkMsiSender {
-        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
-        fixed_irq: None,
-    };
+    let sender = IrqSinkMsiSender::new(sink.clone() as std::sync::Arc<dyn IrqSink>, None);
     sender
         .send_msi(&MsiDesc {
             addr: 0xFEE0_0000,
-            data: 0x40,
+            data: 0x33,
             vector: 3,
         })
         .expect("send");
-    assert_eq!(&*sink.pulses.lock().unwrap(), &[3]);
+    assert_eq!(&*sink.pulses.lock().unwrap(), &[0x33]);
     assert!(sink.raises.lock().unwrap().is_empty());
-    // A pinned line wins over the vector number.
-    let pinned = IrqSinkMsiSender {
-        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
-        fixed_irq: Some(42),
-    };
+    // A pinned line requires the MSI data word to name that same line.
+    let pinned = IrqSinkMsiSender::new(sink.clone() as std::sync::Arc<dyn IrqSink>, Some(42));
     pinned
+        .send_msi(&MsiDesc {
+            addr: 0xFEE0_0000,
+            data: 42,
+            vector: 3,
+        })
+        .expect("send");
+    assert_eq!(&*sink.pulses.lock().unwrap(), &[0x33, 42]);
+    assert!(pinned
         .send_msi(&MsiDesc {
             addr: 0xFEE0_0000,
             data: 0x40,
             vector: 3,
         })
-        .expect("send");
-    assert_eq!(&*sink.pulses.lock().unwrap(), &[3, 42]);
+        .is_err());
+    // The generic MSI address window is enforced.
+    assert!(sender
+        .send_msi(&MsiDesc {
+            addr: 0x1000,
+            data: 0x33,
+            vector: 3,
+        })
+        .is_err());
+    assert!(sender
+        .send_msi(&MsiDesc {
+            addr: 0xFEE0_0000,
+            data: 0,
+            vector: 3,
+        })
+        .is_err());
     assert!(sink.raises.lock().unwrap().is_empty());
 
     // Legacy INTx lines remain level-driven raise/lower operations.
-    let intx = IrqSinkMsiSender {
-        sink: sink.clone() as std::sync::Arc<dyn IrqSink>,
-        fixed_irq: None,
-    };
+    let intx = IrqSinkMsiSender::new(sink.clone() as std::sync::Arc<dyn IrqSink>, None);
     intx.set_irq_line(9, true).expect("raise");
     intx.set_irq_line(9, false).expect("lower");
     assert_eq!(&*sink.raises.lock().unwrap(), &[9]);

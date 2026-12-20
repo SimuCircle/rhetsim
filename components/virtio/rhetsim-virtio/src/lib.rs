@@ -28,8 +28,8 @@ pub use rhetsim_kit::iommu::IommuProgram;
 pub use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 pub use rhetsim_virtio_api::iommu::{viot_endpoint, AccessPlatformBackend};
 pub use rhetsim_virtio_api::{
-    NullKicker, RxKicker, VirtioBackendFactory, VIRTIO_F_ACCESS_PLATFORM, VIRTIO_IOMMU_PCI_KIND,
-    VIRTIO_MMIO_SIZE,
+    NullKicker, RxKicker, VirtioBackendFactory, VirtioPciBindings, VIRTIO_F_ACCESS_PLATFORM,
+    VIRTIO_IOMMU_PCI_KIND, VIRTIO_MMIO_SIZE,
 };
 
 use rhetsim_kit::error::OmniError;
@@ -39,11 +39,19 @@ static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
         mmio_unit: |id, kind, base, size, backend| {
             Box::new(mmio::VirtioMmioUnit::new(id, kind, base, size, backend))
         },
-        pci_unit: |id, kind, host, backend, iommu| {
-            Box::new(pci::VirtioPciUnit::new(id, kind, host, backend).with_iommu(iommu))
+        pci_unit: |id, kind, host, backend, bindings| {
+            Box::new(
+                pci::VirtioPciUnit::new(id, kind, host, backend)
+                    .with_iommu(bindings.iommu)
+                    .with_irq_route(bindings.irq_domain, bindings.stream_id),
+            )
         },
-        pci_unit_lazy: |id, kind, host, factory, iommu| {
-            Box::new(pci::VirtioPciUnit::new_lazy_boxed(id, kind, host, factory).with_iommu(iommu))
+        pci_unit_lazy: |id, kind, host, factory, bindings| {
+            Box::new(
+                pci::VirtioPciUnit::new_lazy_boxed(id, kind, host, factory)
+                    .with_iommu(bindings.iommu)
+                    .with_irq_route(bindings.irq_domain, bindings.stream_id),
+            )
         },
         pci_function: make_pci_function,
         iommu_function: make_iommu_function,

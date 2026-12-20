@@ -276,8 +276,9 @@ quiesce guest 可见的 PCIe function
 后续/开放项：
 
 - H2 域级热插拔保留本文设计，当前不承诺完整验收；
-- H1 guest notification 以 INTx 路径验证；完整 MSI/MSI-X guest 路径和
-  attention 的 OS graceful 流程留后续；
+- H1 guest notification 以 INTx 路径验证；通用 `PciHost` 上 MSI-X 的显式
+  `IrqDomain`/endpoint line 路由已由 `docs/design/interrupt.md` 定义，但
+  完整热插拔 MSI/MSI-X guest 路径和 attention 的 OS graceful 流程留后续；
 - snapshot 是否纳入 hotplug 状态；
 - H2 的更多故障/超时与恢复细节。
 

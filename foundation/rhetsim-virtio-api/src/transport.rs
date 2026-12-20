@@ -13,12 +13,23 @@ use std::sync::Arc;
 pub type VirtioBackendFactory =
     Box<dyn FnOnce(Arc<dyn RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> + Send>;
 
+/// Optional manifest bindings for a virtio-pci function unit.
+#[derive(Debug, Clone, Default)]
+pub struct VirtioPciBindings {
+    /// Optional virtio-iommu unit id for DMA translation.
+    pub iommu: Option<String>,
+    /// Optional IrqDomain boundary id for MSI/MSI-X routing.
+    pub irq_domain: Option<String>,
+    /// Stream id used with `irq_domain` routes.
+    pub stream_id: Option<u32>,
+}
+
 pub type MmioUnitFactory =
     fn(&str, &'static str, u64, u64, Box<dyn VirtioBackend>) -> Box<dyn Unit>;
 pub type PciUnitFactory =
-    fn(&str, &'static str, String, Box<dyn VirtioBackend>, Option<String>) -> Box<dyn Unit>;
+    fn(&str, &'static str, String, Box<dyn VirtioBackend>, VirtioPciBindings) -> Box<dyn Unit>;
 pub type PciUnitLazyFactory =
-    fn(&str, &'static str, String, VirtioBackendFactory, Option<String>) -> Box<dyn Unit>;
+    fn(&str, &'static str, String, VirtioBackendFactory, VirtioPciBindings) -> Box<dyn Unit>;
 pub type PciFunctionFactory = fn(
     (u8, u8, u8),
     u32,
@@ -81,9 +92,9 @@ pub fn pci_unit(
     kind: &'static str,
     host: String,
     backend: Box<dyn VirtioBackend>,
-    iommu: Option<String>,
+    bindings: VirtioPciBindings,
 ) -> OmniResult<Box<dyn Unit>> {
-    Ok((ops()?.pci_unit)(id, kind, host, backend, iommu))
+    Ok((ops()?.pci_unit)(id, kind, host, backend, bindings))
 }
 
 /// Build a virtio-pci function unit with a lazy backend factory.
@@ -92,9 +103,9 @@ pub fn pci_unit_lazy(
     kind: &'static str,
     host: String,
     factory: VirtioBackendFactory,
-    iommu: Option<String>,
+    bindings: VirtioPciBindings,
 ) -> OmniResult<Box<dyn Unit>> {
-    Ok((ops()?.pci_unit_lazy)(id, kind, host, factory, iommu))
+    Ok((ops()?.pci_unit_lazy)(id, kind, host, factory, bindings))
 }
 
 /// Build a virtio-pci function over `backend`.

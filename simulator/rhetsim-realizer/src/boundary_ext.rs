@@ -326,9 +326,35 @@ impl IrqDomainState {
         Ok(())
     }
 
-    /// Deliver `(stream, vector)`, returning the routed INTID.
-    pub fn deliver(&self, stream: u32, vector: u32) -> OmniResult<u32> {
-        let desc = self.remap.lookup(DeviceId(stream), vector)?;
+    /// Bind the `IrqSink` line for an already-programmed route.
+    ///
+    /// The manifest names a domain-local sink; the realizer resolves it once
+    /// the sink unit exists and binds the line here. The line's IRQ number is
+    /// the routed INTID.
+    pub fn bind_line(&self, stream: u32, vector: u32, line: IrqLine) -> OmniResult<()> {
+        let mut routes = self.routes();
+        let route = routes.get_mut(&(stream, vector)).ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "IRQ domain route stream {stream:#x} vector {vector} is not programmed"
+            ))
+        })?;
+        route.line = Some(line);
+        Ok(())
+    }
+
+    fn routed_intid(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+        let routes = self.routes();
+        routes
+            .get(&(stream, vector))
+            .map(|route| route.intid)
+            .ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "stream {stream:#x} vector {vector} has no IRQ route"
+                ))
+            })
+    }
+
+    fn pulse_route(&self, stream: u32, vector: u32) -> OmniResult<u32> {
         let route = {
             let routes = self.routes();
             routes.get(&(stream, vector)).cloned().ok_or_else(|| {
@@ -337,13 +363,40 @@ impl IrqDomainState {
                 ))
             })?
         };
-        let _ = desc;
-        if let Some(line) = &route.line {
-            // An MSI write is a single edge-style pulse; controllers latch it
-            // as pending and clear it on claim/complete.
-            line.pulse()?;
-        }
+        let line = route.line.as_ref().ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "IRQ route stream {stream:#x} vector {vector} has no irq_sink target"
+            ))
+        })?;
+        // An MSI write is a single edge-style pulse routed at the remapped
+        // INTID; controllers latch it as pending and clear it on claim/complete.
+        line.sink.pulse(route.intid)?;
         Ok(route.intid)
+    }
+
+    /// Deliver `(stream, vector)`, returning the routed INTID.
+    pub fn deliver(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+        let _ = self.remap.lookup(DeviceId(stream), vector)?;
+        self.pulse_route(stream, vector)
+    }
+
+    /// Deliver an MSI message through the explicit route.
+    ///
+    /// The route is selected by `(stream, desc.vector)`. The message address
+    /// must lie in the platform MSI window and its data word must equal the
+    /// routed INTID; then the target sink is pulsed at that INTID. Illegal or
+    /// unwired routes return an error instead of being silently dropped.
+    pub fn deliver_msi(&self, stream: u32, desc: &MsiDesc) -> OmniResult<u32> {
+        desc.validate_message()?;
+        let _ = self.remap.lookup(DeviceId(stream), desc.vector)?;
+        let intid = self.routed_intid(stream, desc.vector)?;
+        if desc.data != intid {
+            return Err(OmniError::InvalidConfig(format!(
+                "MSI data {:#x} does not match routed INTID {intid} for stream {stream:#x} vector {}",
+                desc.data, desc.vector
+            )));
+        }
+        self.pulse_route(stream, desc.vector)
     }
 
     /// Invalidate one stream (FLR scope).
@@ -380,8 +433,7 @@ impl RemapMsiSender {
 
 impl MsiSender for RemapMsiSender {
     fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
-        self.state.deliver(self.stream, desc.vector)?;
-        Ok(())
+        self.state.deliver_msi(self.stream, desc).map(|_| ())
     }
 }
 
@@ -578,6 +630,13 @@ impl PcieFunctionRouting {
     /// Number of function resets performed.
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    /// `MsiSender` for this function's stream, when an IrqDomain is bound.
+    pub fn msi_sender(&self) -> Option<Arc<dyn MsiSender>> {
+        self.irq.as_ref().map(|irq| {
+            Arc::new(RemapMsiSender::new(Arc::clone(irq), self.stream)) as Arc<dyn MsiSender>
+        })
     }
 }
 

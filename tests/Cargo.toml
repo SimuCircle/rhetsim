@@ -370,6 +370,10 @@ name = "runtime-arm_gicv3_irq"
 path = "runtime/arm_gicv3_irq.rs"
 
 [[test]]
+name = "runtime-msi_route"
+path = "runtime/msi_route.rs"
+
+[[test]]
 name = "runtime-arm_soc"
 path = "runtime/arm_soc.rs"
 

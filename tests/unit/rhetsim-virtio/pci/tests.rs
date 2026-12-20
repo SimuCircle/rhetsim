@@ -162,6 +162,55 @@ fn masked_vectors_pend_until_unmasked_then_replay() {
 }
 
 #[test]
+fn msix_function_mask_holds_pending_and_unmask_replays() {
+    let (mut dev, msi) = msix_device();
+    write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 0);
+    // Function mask (control bit 14) while MSI-X is enabled (bit 15).
+    dev.config_write(0x42, 2, 0xC000);
+    assert_eq!(dev.config_read(0x42, 2) & 0x03ff, 3, "table size preserved");
+    dev.signal_vector(0);
+    assert!(
+        msi.sends.lock().unwrap().is_empty(),
+        "function-masked: held"
+    );
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 1, "vector 0 pending while function-masked");
+
+    // Clearing the function mask replays the pending vector without INTx.
+    dev.config_write(0x42, 2, 0x8000);
+    assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x30)]);
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 0);
+}
+
+#[test]
+fn msix_table_writes_are_atomic_per_access() {
+    let (mut dev, msi) = msix_device();
+    write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
+    dev.signal_vector(0);
+    assert!(msi.sends.lock().unwrap().is_empty());
+
+    // A partial entry write while still masked must not replay with stale or
+    // half-written fields.
+    let new_addr = 0xFEE0_1000u64;
+    dev.mmio_write(MSIX_TABLE_OFFSET, &new_addr.to_le_bytes()[..4]);
+    assert!(msi.sends.lock().unwrap().is_empty());
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 1, "pending retained while entry masked");
+
+    // A single 16-byte write installs the complete entry and unmasks it; the
+    // replay sees the final address/data and fires exactly once.
+    write_msix_entry(&mut dev, 0, new_addr, 0x44, 0);
+    assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x44)]);
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 0);
+}
+
+#[test]
 fn pba_write_clears_pending_bits() {
     let (mut dev, msi) = msix_device();
     write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
@@ -181,6 +230,20 @@ struct FakeHostUnit {
     host: Arc<Mutex<PciHost>>,
 }
 
+struct NoIrqSink;
+
+impl rhetsim_kit::rhetsim_core::irq::IrqSink for NoIrqSink {
+    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        Ok(())
+    }
+    fn irq_count(&self) -> u32 {
+        64
+    }
+}
+
 impl rhetsim_kit::unit::Unit for FakeHostUnit {
     fn id(&self) -> &UnitId {
         &self.id
@@ -197,24 +260,30 @@ impl rhetsim_kit::unit::Unit for FakeHostUnit {
 }
 
 #[test]
-fn generic_pci_host_is_rejected_at_realize() {
+fn generic_pci_host_accepts_virtio_pci_at_realize() {
     use rhetsim_kit::bus::irq_bus::IrqRouter;
+    use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+    use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
     use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
     use rhetsim_kit::unit::UnitId;
 
     let mut registry = UnitRegistry::new();
-    let host = FakeHostUnit {
+    let host = Arc::new(Mutex::new(PciHost::new()));
+    registry.register(Box::new(FakeHostUnit {
         id: UnitId::new("host0"),
-        host: Arc::new(Mutex::new(PciHost::new())),
-    };
-    registry.register(Box::new(host));
+        host: Arc::clone(&host),
+    }));
     let mut router = IrqRouter::new();
+    let sink = Arc::new(NoIrqSink) as Arc<dyn IrqSink>;
+    router.register_line(&UnitId::new("dev0"), "irq", IrqLine::new(sink, 5));
+    let mem_bus = Arc::new(MemBus::new("test-mem"));
     let mut ctx = RealizeCtx {
         mem_space: None,
-        mem_bus: None,
+        mem_bus: Some(mem_bus),
         hart_id: None,
         dma_ports: None,
         translation_domains: None,
+        irq_domains: None,
         irq_router: &mut router,
         registry: &registry,
         shared_providers: &[],
@@ -222,13 +291,12 @@ fn generic_pci_host_is_rejected_at_realize() {
         world: SecurityWorld::Normal,
     };
     let mut unit = VirtioPciUnit::new("dev0", "rhetsim-virtio-net", "host0", Box::new(TestBackend));
-    let error = unit
-        .realize(&mut ctx)
-        .expect_err("generic host must be rejected");
-    assert!(
-        error.to_string().contains("generic PciHost"),
-        "unexpected error: {error}"
-    );
+    unit.realize(&mut ctx)
+        .expect("generic PciHost accepts production virtio-pci");
+    let mut host = host.lock().unwrap();
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(rhetsim_pci::ECAM_BASE + (1 << 20), &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x1042_1af4);
 }
 
 #[test]

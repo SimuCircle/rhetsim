@@ -516,6 +516,7 @@ impl Realizer {
             warnings,
         );
         wire_boundary_irqs(&boundary_views, &unit_reg, &mut irq_router)?;
+        boundary_set.bind_irq_domain_routes(path, &unit_reg)?;
 
         // 7. 让本域的每个单元完成 realize：先按声明顺序让非可执行设备完成
         //    attach，再让可执行单元（机器核）完成启动收尾。
@@ -546,6 +547,7 @@ impl Realizer {
                     mem_bus,
                     dma_ports: Some(boundary_set.dma_registry()),
                     translation_domains: Some(boundary_set.translation_registry()),
+                    irq_domains: Some(boundary_set.irq_domain_registry()),
                     irq_router: &mut irq_router,
                     registry: &unit_reg,
                     shared_providers: &shared_providers,

@@ -1,7 +1,7 @@
 //! virtio-iommu device model and IOVA translation.
 
 use crate::host::{find_virtio_pci_host, VirtioPciAttach};
-use crate::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
+use crate::{DmaPortGuestMem, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_kit::error::{OmniError, OmniResult};
@@ -208,6 +208,12 @@ pub struct VirtioIommuConfig {
     /// Explicit TranslationDomain boundary id; defaults to the unit id.
     #[serde(default)]
     pub translation_domain: Option<String>,
+    /// Optional IrqDomain boundary id for MSI/MSI-X routing.
+    #[serde(default)]
+    pub irq_domain: Option<String>,
+    /// Stream id used with `irq_domain` routes (defaults to 0).
+    #[serde(default)]
+    pub stream_id: Option<u32>,
 }
 
 fn validate_virtio_iommu_config(config: &VirtioIommuConfig) -> Result<(), String> {
@@ -221,6 +227,9 @@ fn validate_virtio_iommu_config(config: &VirtioIommuConfig) -> Result<(), String
     {
         return Err("virtio-iommu translation_domain must not be empty".to_string());
     }
+    if config.irq_domain.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-iommu irq_domain must not be empty".to_string());
+    }
     Ok(())
 }
 
@@ -229,6 +238,8 @@ pub struct VirtioIommuUnit {
     id: UnitId,
     host_id: String,
     translation_domain: Option<String>,
+    irq_domain: Option<String>,
+    stream_id: Option<u32>,
 }
 
 impl VirtioIommuUnit {
@@ -237,12 +248,21 @@ impl VirtioIommuUnit {
             id: UnitId::new(id),
             host_id: host_id.into(),
             translation_domain: None,
+            irq_domain: None,
+            stream_id: None,
         }
     }
 
     /// Bind the unit to an explicit TranslationDomain boundary id.
     pub fn with_translation_domain(mut self, id: Option<String>) -> Self {
         self.translation_domain = id;
+        self
+    }
+
+    /// Route MSI/MSI-X through manifest IrqDomain `irq_domain` for `stream`.
+    pub fn with_irq_route(mut self, irq_domain: Option<String>, stream_id: Option<u32>) -> Self {
+        self.irq_domain = irq_domain;
+        self.stream_id = stream_id;
         self
     }
 }
@@ -261,13 +281,6 @@ impl Unit for VirtioIommuUnit {
     }
 
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
-                "virtio-iommu '{}': host unit '{}' does not expose a virtio-pci host interface",
-                self.id, self.host_id
-            ))
-        })?;
-        host.prepare_host_io();
         let boundary = self
             .translation_domain
             .as_deref()
@@ -278,17 +291,57 @@ impl Unit for VirtioIommuUnit {
                 self.id, boundary
             ))
         })?;
-        let line = ctx.irq_router.get_line(&self.id, "irq")?;
-        host.attach_virtio_iommu(
-            self.id.as_str(),
-            program,
-            &VirtioPciAttach {
-                gsi: Some(line.irq_num),
-                iommu: None,
-                dma_port: None,
-            },
-        )?;
-        Ok(())
+        if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
+            host.prepare_host_io();
+            let line = ctx.irq_router.get_line(&self.id, "irq")?;
+            host.attach_virtio_iommu(
+                self.id.as_str(),
+                program,
+                &VirtioPciAttach {
+                    gsi: Some(line.irq_num),
+                    iommu: None,
+                    dma_port: None,
+                },
+            )?;
+            return Ok(());
+        }
+        if let Some(pci_host) =
+            rhetsim_virtio_api::host::find_generic_pci_host(ctx.registry, &self.host_id)
+        {
+            let line = ctx.irq_router.get_line(&self.id, "irq")?;
+            let route = match self.irq_domain.as_deref() {
+                Some(domain) => {
+                    let stream = self.stream_id.unwrap_or(0);
+                    Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!(
+                            "virtio-iommu '{}': IrqDomain boundary '{}' is not realized",
+                            self.id, domain
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            let msi = rhetsim_virtio_api::host::generic_pci_msi_sender(&line, route);
+            let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "virtio-iommu '{}' requires a memory bus for DMA",
+                    self.id
+                ))
+            })?;
+            let mem: Arc<dyn GuestMem> = Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world));
+            rhetsim_virtio_api::host::attach_generic_virtio_iommu(
+                &pci_host,
+                line.irq_num,
+                program,
+                mem,
+                msi,
+            )?;
+            return Ok(());
+        }
+        Err(OmniError::InvalidConfig(format!(
+            "virtio-iommu '{}': host unit '{}' does not expose a virtio-pci host interface",
+            self.id, self.host_id
+        )))
     }
 }
 
@@ -305,7 +358,8 @@ pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
             let config = ctx.config::<VirtioIommuConfig>()?;
             Ok(Box::new(
                 VirtioIommuUnit::new(ctx.id.as_str(), config.host)
-                    .with_translation_domain(config.translation_domain),
+                    .with_translation_domain(config.translation_domain)
+                    .with_irq_route(config.irq_domain, config.stream_id),
             ))
         })
         .build()

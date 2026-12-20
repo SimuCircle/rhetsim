@@ -256,9 +256,19 @@ impl PciConfig {
         u16::from_le_bytes([self.data[0x42], self.data[0x43]])
     }
 
-    /// Whether MSI-X is enabled and not globally masked.
+    /// Whether the MSI-X enable bit (Message Control bit 15) is set.
+    pub fn msix_function_enabled(&self) -> bool {
+        self.msix_control() & 0x8000 != 0
+    }
+
+    /// Whether the MSI-X function mask bit (Message Control bit 14) is set.
+    pub fn msix_function_masked(&self) -> bool {
+        self.msix_control() & 0x4000 != 0
+    }
+
+    /// Whether MSI-X is enabled and not function-masked.
     pub fn msix_enabled(&self) -> bool {
-        self.msix_control() & 0x8000 != 0 && self.msix_control() & 0x4000 == 0
+        self.msix_function_enabled() && !self.msix_function_masked()
     }
 
     pub fn read(&self, offset: usize, size: usize) -> u32 {

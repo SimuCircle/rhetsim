@@ -3,7 +3,7 @@ use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::irq::IrqSink;
-use rhetsim_core::irq::MsiDesc;
+use rhetsim_core::irq::{MsiDesc, MsiSender, MSI_ADDR_BASE};
 use rhetsim_core::qos::{QosArbitration, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_kit::Boundary;
@@ -40,7 +40,24 @@ fn sides() -> [BoundarySide; 2] {
 
 struct Sink {
     raises: AtomicU32,
-    pulses: AtomicU32,
+    pulses: std::sync::Mutex<Vec<u32>>,
+}
+
+impl Sink {
+    fn new() -> Self {
+        Self {
+            raises: AtomicU32::new(0),
+            pulses: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn pulse_count(&self) -> usize {
+        self.pulses.lock().unwrap().len()
+    }
+
+    fn pulsed(&self) -> Vec<u32> {
+        self.pulses.lock().unwrap().clone()
+    }
 }
 
 impl IrqSink for Sink {
@@ -51,12 +68,12 @@ impl IrqSink for Sink {
     fn lower(&self, _irq_num: u32) -> OmniResult<()> {
         Ok(())
     }
-    fn pulse(&self, _irq_num: u32) -> OmniResult<()> {
-        self.pulses.fetch_add(1, Ordering::SeqCst);
+    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+        self.pulses.lock().unwrap().push(irq_num);
         Ok(())
     }
     fn irq_count(&self) -> u32 {
-        1
+        64
     }
 }
 
@@ -162,11 +179,10 @@ fn translation_state_maps_and_resets_per_stream() {
 
 #[test]
 fn irq_domain_routes_and_resets_per_stream() {
-    let state = IrqDomainState::new(8192, 32);
-    let sink = Arc::new(Sink {
-        raises: AtomicU32::new(0),
-        pulses: AtomicU32::new(0),
-    });
+    let state = Arc::new(IrqDomainState::new(8192, 32));
+    let sink = Arc::new(Sink::new());
+    // The route pulses the target sink at the routed INTID, regardless of
+    // the line's own stored number.
     let line = IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 40);
     state
         .program(
@@ -174,18 +190,71 @@ fn irq_domain_routes_and_resets_per_stream() {
             3,
             8195,
             MsiDesc {
-                addr: 0,
-                data: 0,
+                addr: MSI_ADDR_BASE,
+                data: 8195,
                 vector: 3,
             },
             Some(line),
         )
         .expect("program");
     assert_eq!(state.deliver(7, 3).expect("deliver"), 8195);
-    assert_eq!(sink.pulses.load(Ordering::SeqCst), 1);
+    assert_eq!(sink.pulsed(), vec![8195]);
     assert_eq!(sink.raises.load(Ordering::SeqCst), 0);
+
+    // MSI delivery validates the address window and data == routed INTID.
+    let valid = MsiDesc {
+        addr: MSI_ADDR_BASE,
+        data: 8195,
+        vector: 3,
+    };
+    assert_eq!(state.deliver_msi(7, &valid).expect("deliver msi"), 8195);
+    assert!(state
+        .deliver_msi(
+            7,
+            &MsiDesc {
+                addr: 0x1000,
+                data: 8195,
+                vector: 3,
+            },
+        )
+        .is_err());
+    assert!(state
+        .deliver_msi(
+            7,
+            &MsiDesc {
+                addr: MSI_ADDR_BASE,
+                data: 8196,
+                vector: 3,
+            },
+        )
+        .is_err());
+    assert_eq!(sink.pulsed(), vec![8195, 8195]);
+
+    // A route without an irq_sink target is a hard error, not a silent drop.
+    state
+        .program(
+            8,
+            0,
+            8196,
+            MsiDesc {
+                addr: MSI_ADDR_BASE,
+                data: 8196,
+                vector: 0,
+            },
+            None,
+        )
+        .expect("program unwired");
+    let error = state.deliver(8, 0).expect_err("unwired route");
+    assert!(error.to_string().contains("no irq_sink"), "{error}");
+
+    // RemapMsiSender drives the routed sink with the remapped INTID.
+    let sender = RemapMsiSender::new(Arc::clone(&state), 7);
+    sender.send_msi(&valid).expect("RemapMsiSender deliver");
+    assert_eq!(sink.pulsed(), vec![8195, 8195, 8195]);
+    let _ = sender;
     state.reset_stream(7);
     assert!(state.deliver(7, 3).is_err());
+    assert!(state.deliver_msi(7, &valid).is_err());
 }
 
 #[test]
@@ -221,17 +290,19 @@ fn pcie_function_reset_invalidates_only_the_function_stream() {
         .map(0x200, 0x0, 0x1000, 0x9000_0000, IommuPerms::rw())
         .expect("map 200");
     let irq = Arc::new(IrqDomainState::new(0, 8));
+    let sink = Arc::new(Sink::new());
     for stream in [0x100, 0x200] {
+        let intid = stream & 0x7;
         irq.program(
             stream,
             0,
-            stream & 0x7,
+            intid,
             MsiDesc {
-                addr: 0,
-                data: stream,
+                addr: MSI_ADDR_BASE,
+                data: intid,
                 vector: 0,
             },
-            None,
+            Some(IrqLine::new(sink.clone() as Arc<dyn IrqSink>, intid)),
         )
         .expect("program IRQ route");
     }
@@ -240,6 +311,14 @@ fn pcie_function_reset_invalidates_only_the_function_stream() {
         Some(Arc::clone(&irq)),
         0x100,
     ));
+    let sender = routing.msi_sender().expect("irq domain sender");
+    let desc = MsiDesc {
+        addr: MSI_ADDR_BASE,
+        data: 0x100 & 0x7,
+        vector: 0,
+    };
+    sender.send_msi(&desc).expect("deliver before FLR");
+    assert_eq!(sink.pulse_count(), 1);
     let mut boundary = PcieFunctionBoundary::new(BoundaryId::new("pf0"), sides(), routing.clone());
     boundary.reset_function(BoundarySideId::A).expect("flr");
     assert!(translation
@@ -249,6 +328,10 @@ fn pcie_function_reset_invalidates_only_the_function_stream() {
         .translate(0x200, 0, 4, IommuAccess::Read)
         .is_ok());
     assert!(irq.deliver(0x100, 0).is_err(), "function vector removed");
+    assert!(
+        sender.send_msi(&desc).is_err(),
+        "FLR removed function route"
+    );
     assert!(irq.deliver(0x200, 0).is_ok(), "peer stream survives");
     assert_eq!(routing.epoch(), 1);
 }

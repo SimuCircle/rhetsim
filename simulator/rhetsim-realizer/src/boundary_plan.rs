@@ -8,7 +8,7 @@
 use crate::boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 use crate::boundary_ext::{
     ExternalDomainBoundary, FabricPortBoundary, FabricRoute, IrqDomainBoundary, IrqDomainState,
-    LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, SecurityBoundary,
+    LoopbackTransport, PcieFunctionBoundary, PcieFunctionRouting, RemapMsiSender, SecurityBoundary,
     TranslationDomainBoundary,
 };
 use crate::dma_port::{DmaPort, DmaPortRegistry};
@@ -19,13 +19,15 @@ use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
 use rhetsim_core::iommu::{
     DomainId, IommuPerms, IommuProgram, TranslationDomainLookup, TranslationState,
 };
-use rhetsim_core::irq::MsiDesc;
+use rhetsim_core::irq::{IrqDomainLookup, IrqLine, MsiDesc, MsiSender, MSI_ADDR_BASE};
 use rhetsim_core::qos::TimedQosAdapter;
+use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::service::{
     DmaPortService, SharedServices, TranslationDomainService, DMA_PORT_SERVICE_KEY,
     TRANSLATION_DOMAIN_SERVICE_KEY,
 };
+use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{Boundary, BoundaryId, BoundaryKind, BoundarySide, BoundarySideId, DmaRequester};
@@ -47,6 +49,8 @@ pub(crate) struct BoundarySet {
     dma_targets: Vec<DmaPortTarget>,
     pcie_reset: Arc<PcieResetRegistry>,
     translation_domains: Arc<TranslationDomainRegistry>,
+    irq_domains: Arc<IrqDomainRegistry>,
+    pending_irq_routes: Vec<PendingIrqRoute>,
 }
 
 /// Boundary-owned TranslationDomain programming handles keyed by boundary id.
@@ -61,6 +65,31 @@ impl TranslationDomainLookup for TranslationDomainRegistry {
             .get(id)
             .map(|state| Arc::clone(state) as Arc<dyn IommuProgram>)
     }
+}
+
+/// Boundary-owned IrqDomain MSI routing handles keyed by boundary id.
+#[derive(Default)]
+pub(crate) struct IrqDomainRegistry {
+    domains: BTreeMap<String, Arc<IrqDomainState>>,
+}
+
+impl IrqDomainLookup for IrqDomainRegistry {
+    fn msi_sender(&self, domain: &str, stream: u32) -> Option<Arc<dyn MsiSender>> {
+        self.domains.get(domain).map(|state| {
+            Arc::new(RemapMsiSender::new(Arc::clone(state), stream)) as Arc<dyn MsiSender>
+        })
+    }
+}
+
+/// One `route.irq_sink` waiting for its domain's sink unit to be realized.
+struct PendingIrqRoute {
+    boundary_id: String,
+    domain: DomainPath,
+    sink_id: UnitId,
+    state: Arc<IrqDomainState>,
+    stream: u32,
+    vector: u32,
+    intid: u32,
 }
 
 /// Where a DMA port's accesses must land.
@@ -123,6 +152,7 @@ impl BoundarySet {
         // and let the runtime loop attach it.
         let mut translations: BTreeMap<String, Arc<TranslationState>> = BTreeMap::new();
         let mut irq_domains: BTreeMap<String, Arc<IrqDomainState>> = BTreeMap::new();
+        let mut pending_irq_routes: Vec<PendingIrqRoute> = Vec::new();
         for desc in &expanded.boundaries {
             match desc.kind {
                 BoundaryKind::TranslationDomain => {
@@ -152,18 +182,45 @@ impl BoundarySet {
                         .unwrap_or((0, 0));
                     let state = Arc::new(IrqDomainState::new(intid_base, vectors));
                     if let Some(irq) = &desc.irq_domain {
+                        let owner_domain = desc.sides.first().map(|side| side.domain.as_str());
                         for route in &irq.routes {
                             state.program(
                                 route.stream,
                                 route.vector,
                                 route.intid,
                                 MsiDesc {
-                                    addr: 0,
+                                    addr: MSI_ADDR_BASE,
                                     data: route.intid,
                                     vector: route.vector,
                                 },
                                 None,
                             )?;
+                            if let Some(sink) = &route.irq_sink {
+                                let domain = owner_domain.ok_or_else(|| {
+                                    OmniError::InvalidConfig(format!(
+                                        "IRQ domain boundary '{}' has no side A domain for route sink '{}'",
+                                        desc.id, sink
+                                    ))
+                                })?;
+                                let plan = plans
+                                    .iter()
+                                    .find(|plan| plan.domain.id == domain)
+                                    .ok_or_else(|| {
+                                        OmniError::InvalidConfig(format!(
+                                            "IRQ domain boundary '{}' route sink domain '{}' is unknown",
+                                            desc.id, domain
+                                        ))
+                                    })?;
+                                pending_irq_routes.push(PendingIrqRoute {
+                                    boundary_id: desc.id.clone(),
+                                    domain: plan.path.clone(),
+                                    sink_id: plan.path.qualify(sink),
+                                    state: Arc::clone(&state),
+                                    stream: route.stream,
+                                    vector: route.vector,
+                                    intid: route.intid,
+                                });
+                            }
                         }
                     }
                     irq_domains.insert(desc.id.clone(), state);
@@ -171,6 +228,10 @@ impl BoundarySet {
                 _ => {}
             }
         }
+        set.irq_domains = Arc::new(IrqDomainRegistry {
+            domains: irq_domains,
+        });
+        set.pending_irq_routes = pending_irq_routes;
         for desc in &expanded.boundaries {
             let [side_desc_a, side_desc_b] = desc.sides.as_slice() else {
                 return Err(OmniError::InvalidConfig(format!(
@@ -234,7 +295,7 @@ impl BoundarySet {
                         .pcie
                         .as_ref()
                         .and_then(|pcie| pcie.irq_domain.as_ref())
-                        .and_then(|id| irq_domains.get(id).cloned());
+                        .and_then(|id| set.irq_domains.domains.get(id).cloned());
                     let routing = Arc::new(PcieFunctionRouting::new(translation, irq, stream));
                     let mut boundary = PcieFunctionBoundary::new(
                         BoundaryId::new(desc.id.clone()),
@@ -307,7 +368,9 @@ impl BoundarySet {
                         .as_ref()
                         .map(|irq| (irq.intid_base, irq.vectors))
                         .unwrap_or((0, 0));
-                    let state = irq_domains
+                    let state = set
+                        .irq_domains
+                        .domains
                         .get(&desc.id)
                         .cloned()
                         .unwrap_or_else(|| Arc::new(IrqDomainState::new(intid_base, vectors)));
@@ -457,6 +520,40 @@ impl BoundarySet {
     /// Programming registry handed to `RealizeCtx`.
     pub(crate) fn translation_registry(&self) -> Arc<dyn TranslationDomainLookup> {
         Arc::clone(&self.translation_domains) as Arc<dyn TranslationDomainLookup>
+    }
+
+    /// MSI routing registry handed to `RealizeCtx`.
+    pub(crate) fn irq_domain_registry(&self) -> Arc<dyn IrqDomainLookup> {
+        Arc::clone(&self.irq_domains) as Arc<dyn IrqDomainLookup>
+    }
+
+    /// Resolve IrqDomain route sinks to realized unit sinks in `domain`.
+    pub(crate) fn bind_irq_domain_routes(
+        &mut self,
+        domain: &DomainPath,
+        units: &UnitRegistry,
+    ) -> OmniResult<()> {
+        let mut remaining = Vec::with_capacity(self.pending_irq_routes.len());
+        for route in std::mem::take(&mut self.pending_irq_routes) {
+            if &route.domain != domain {
+                remaining.push(route);
+                continue;
+            }
+            let sink = units
+                .get(&route.sink_id)
+                .and_then(|unit| unit.lock_or_recover().as_irq_sink())
+                .ok_or_else(|| {
+                    OmniError::RealizeFailed(format!(
+                        "IRQ domain boundary '{}': route sink '{}' is not an IrqSink",
+                        route.boundary_id, route.sink_id
+                    ))
+                })?;
+            route
+                .state
+                .bind_line(route.stream, route.vector, IrqLine::new(sink, route.intid))?;
+        }
+        self.pending_irq_routes = remaining;
+        Ok(())
     }
 
     /// Publish boundary registries into the realization-wide service table.

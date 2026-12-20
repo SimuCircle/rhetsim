@@ -1,6 +1,6 @@
 //! IrqSink / IrqLine / IrqSource / MsiSender — 中断子系统接口
 
-use crate::error::OmniResult;
+use crate::error::{OmniError, OmniResult};
 use std::sync::Arc;
 
 /// 中断类型
@@ -83,15 +83,37 @@ pub trait IrqLineSource: Send + Sync {
     fn is_asserted(&self) -> bool;
 }
 
+/// 通用模拟器 MSI 门铃窗口基址。
+///
+/// 非 x86 平台没有 ITS/IMSIC 硬件解码，MSI 路由由显式 `IrqDomain` 路由决定；
+/// 消息地址仍须落在此平台窗口内，避免非法 MSI 写被静默路由。
+pub const MSI_ADDR_BASE: u64 = 0xFEE0_0000;
+/// 通用 MSI 门铃窗口大小（1 MiB，与 x86 MSI 地址布局兼容）。
+pub const MSI_ADDR_WINDOW_SIZE: u64 = 0x0010_0000;
+
 /// MSI 描述符
 #[derive(Debug, Clone, Copy)]
 pub struct MsiDesc {
     /// MSI 目标地址
     pub addr: u64,
-    /// MSI 数据
+    /// MSI 数据；通用路由中承载目标 INTID/中断号
     pub data: u32,
     /// MSI-X 向量号
     pub vector: u32,
+}
+
+impl MsiDesc {
+    /// 校验通用 MSI 消息地址窗口。
+    pub fn validate_message(&self) -> OmniResult<()> {
+        let end = MSI_ADDR_BASE + MSI_ADDR_WINDOW_SIZE;
+        if self.addr < MSI_ADDR_BASE || self.addr >= end {
+            return Err(OmniError::InvalidConfig(format!(
+                "MSI address {:#x} is outside the platform MSI window {:#x}..{end:#x}",
+                self.addr, MSI_ADDR_BASE
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// MSI 发送接口（PCIe EP 实现，向 RC 发送 MSI/MSI-X）
@@ -105,6 +127,12 @@ pub trait MsiSender: Send + Sync {
     fn set_irq_line(&self, _gsi: u32, _level: bool) -> OmniResult<()> {
         Ok(())
     }
+}
+
+/// 解析一个 IrqDomain boundary 的 MSI 发送器。
+pub trait IrqDomainLookup: Send + Sync {
+    /// 返回按 `(stream, vector)` 路由到目标控制器的 MSI 发送器。
+    fn msi_sender(&self, domain: &str, stream: u32) -> Option<Arc<dyn MsiSender>>;
 }
 
 /// Exposed by interrupt controllers so machine cores can wire their

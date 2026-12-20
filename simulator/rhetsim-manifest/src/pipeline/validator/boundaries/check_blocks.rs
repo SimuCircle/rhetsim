@@ -11,6 +11,7 @@ pub(super) fn check_boundary_blocks(
     manifest: &ExpandedManifest,
     boundary: &BoundaryDesc,
     plans: &[DomainPlan<'_>],
+    catalog: Option<&ComponentCatalog>,
     report: &mut ValidationReport,
 ) {
     let kind = boundary.kind;
@@ -92,7 +93,7 @@ pub(super) fn check_boundary_blocks(
             }
         }
         BoundaryKind::IrqDomain => {
-            if !check_irq_domain_block(boundary, report) {
+            if !check_irq_domain_block(boundary, plans, catalog, report) {
                 return;
             }
         }

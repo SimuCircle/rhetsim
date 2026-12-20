@@ -697,6 +697,12 @@ pub struct VirtioNetPciConfig {
     /// Optional virtio-iommu unit id for DMA translation.
     #[serde(default)]
     pub iommu: Option<String>,
+    /// Optional IrqDomain boundary id for MSI/MSI-X routing.
+    #[serde(default)]
+    pub irq_domain: Option<String>,
+    /// Stream id used with `irq_domain` routes (defaults to 0).
+    #[serde(default)]
+    pub stream_id: Option<u32>,
 }
 
 fn default_pci_bridge_host() -> String {
@@ -709,6 +715,9 @@ fn validate_virtio_net_pci_config(config: &VirtioNetPciConfig) -> Result<(), Str
     }
     if config.iommu.as_deref().is_some_and(str::is_empty) {
         return Err("virtio-net PCI iommu must not be empty".to_string());
+    }
+    if config.irq_domain.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-net PCI irq_domain must not be empty".to_string());
     }
     validate_virtio_net_config(&VirtioNetConfig {
         backend: config.backend.clone(),
@@ -745,7 +754,11 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
                     Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
                         as Box<dyn VirtioBackend>)
                 }),
-                config.iommu,
+                rhetsim_virtio_api::VirtioPciBindings {
+                    iommu: config.iommu,
+                    irq_domain: config.irq_domain,
+                    stream_id: config.stream_id,
+                },
             )
         })
         .build()

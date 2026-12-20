@@ -111,6 +111,8 @@ pub(super) fn check_translation_block(
 
 pub(super) fn check_irq_domain_block(
     boundary: &BoundaryDesc,
+    plans: &[DomainPlan<'_>],
+    catalog: Option<&ComponentCatalog>,
     report: &mut ValidationReport,
 ) -> bool {
     let Some(irq) = &boundary.irq_domain else {
@@ -134,6 +136,7 @@ pub(super) fn check_irq_domain_block(
         ));
     }
     let mut routes = HashSet::new();
+    let side_a_domain = boundary.sides.first().map(|side| side.domain.as_str());
     for route in &irq.routes {
         if !routes.insert((route.stream, route.vector)) {
             report.errors.push(format!(
@@ -153,6 +156,37 @@ pub(super) fn check_irq_domain_block(
                     "boundary '{}': INTID {} is outside {:#x}..{end:#x}",
                     boundary.id, route.intid, irq.intid_base
                 ));
+            }
+        }
+        if let Some(sink) = route.irq_sink.as_deref() {
+            let plan =
+                side_a_domain.and_then(|domain| plans.iter().find(|plan| plan.domain.id == domain));
+            let Some(plan) = plan else {
+                report.errors.push(format!(
+                    "boundary '{}': route stream {:#x} vector {} irq_sink '{}' requires a known side A domain",
+                    boundary.id, route.stream, route.vector, sink
+                ));
+                continue;
+            };
+            let Some(unit) = plan.domain.units.iter().find(|unit| unit.id == sink) else {
+                report.errors.push(format!(
+                    "boundary '{}': route stream {:#x} vector {} irq_sink '{}' is not a unit in side a domain '{}'",
+                    boundary.id, route.stream, route.vector, sink, plan.domain.id
+                ));
+                continue;
+            };
+            if let Some(catalog) = catalog {
+                match catalog.get(&unit.kind) {
+                    Some(class) if class.caps.contains(UnitCaps::IRQ_SINK) => {}
+                    Some(class) => report.errors.push(format!(
+                        "boundary '{}': route stream {:#x} vector {} irq_sink '{}' (kind '{}') does not declare IRQ_SINK",
+                        boundary.id, route.stream, route.vector, sink, class.kind
+                    )),
+                    None => report.errors.push(format!(
+                        "boundary '{}': route stream {:#x} vector {} irq_sink '{}' has unknown kind '{}'",
+                        boundary.id, route.stream, route.vector, sink, unit.kind
+                    )),
+                }
             }
         }
     }

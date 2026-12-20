@@ -328,6 +328,32 @@ fn irq_domain_routes_validate() {
 }
 
 #[test]
+fn irq_domain_route_sink_must_name_a_side_a_unit() {
+    let mut irq = boundary("its0", BoundaryKind::IrqDomain);
+    irq.irq_domain = Some(IrqDomainDesc {
+        intid_base: 8192,
+        vectors: 32,
+        its: false,
+        vgic: false,
+        routes: vec![IrqRouteDesc {
+            stream: 7,
+            vector: 3,
+            intid: 8195,
+            irq_sink: Some("plic0".to_string()),
+        }],
+    });
+    let report = errors(&expanded(vec![irq.clone()]));
+    assert!(
+        report.contains("not a unit in side a domain"),
+        "unexpected report: {report}"
+    );
+
+    let mut manifest = expanded(vec![irq]);
+    manifest.domains[0].units.push(unit("plic0", "test-sink"));
+    assert_eq!(errors(&manifest), "");
+}
+
+#[test]
 fn security_domain_requires_a_block() {
     let security = boundary("sec0", BoundaryKind::SecurityDomain);
     assert!(errors(&expanded(vec![security])).contains("requires a security block"));

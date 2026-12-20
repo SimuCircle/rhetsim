@@ -5,9 +5,9 @@ use crate::{RxKicker, VirtioBackend};
 use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem};
 use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::iommu::{IommuAccess, IommuProgram};
-use rhetsim_core::irq::MsiSender;
+use rhetsim_core::irq::{IrqLine, MsiSender};
 use rhetsim_core::sync::MutexExt;
-use rhetsim_pci::PciFunction;
+use rhetsim_pci::{IrqSinkMsiSender, PciFunction, PciHost};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -196,4 +196,90 @@ pub fn find_virtio_pci_host(
         .downcast::<VirtioPciHostHandle>()
         .ok()
         .map(|handle| Arc::clone(&handle.0))
+}
+
+/// Find the generic `PciHost` exposed by the unit `host_id`.
+pub fn find_generic_pci_host(
+    registry: &rhetsim_core::registry::UnitRegistry,
+    host_id: &str,
+) -> Option<Arc<std::sync::Mutex<PciHost>>> {
+    let unit = registry.get(&rhetsim_core::unit::UnitId::new(host_id))?;
+    let guard = unit.lock_or_recover();
+    let handle = guard.shared_handle()?;
+    handle.downcast::<std::sync::Mutex<PciHost>>().ok()
+}
+
+/// MSI/INTx sender for a generic PCI host endpoint bound to its manifest IRQ
+/// line.
+///
+/// When `route` is present (an IrqDomain route sender), MSI writes go through
+/// it while legacy INTx remains on the manifest line. Without `route`, MSI
+/// messages pulse the manifest line directly and must carry that line/INTID.
+pub fn generic_pci_msi_sender(
+    line: &IrqLine,
+    route: Option<Arc<dyn MsiSender>>,
+) -> Arc<dyn MsiSender> {
+    Arc::new(GenericPciMsiSender {
+        line: line.clone(),
+        route,
+    })
+}
+
+struct GenericPciMsiSender {
+    line: IrqLine,
+    route: Option<Arc<dyn MsiSender>>,
+}
+
+impl MsiSender for GenericPciMsiSender {
+    fn send_msi(&self, desc: &rhetsim_core::irq::MsiDesc) -> OmniResult<()> {
+        match &self.route {
+            Some(route) => route.send_msi(desc),
+            None => IrqSinkMsiSender::new(Arc::clone(&self.line.sink), Some(self.line.irq_num))
+                .send_msi(desc),
+        }
+    }
+
+    fn set_irq_line(&self, _gsi: u32, level: bool) -> OmniResult<()> {
+        if level {
+            self.line.sink.raise(self.line.irq_num)
+        } else {
+            self.line.sink.lower(self.line.irq_num)
+        }
+    }
+}
+
+/// Attach a virtio-pci function to a generic `PciHost`, allocating the next
+/// root-port BDF.
+pub fn attach_generic_virtio_pci(
+    host: &Arc<std::sync::Mutex<PciHost>>,
+    gsi: u32,
+    backend: Box<dyn VirtioBackend>,
+    guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
+    msi: Arc<dyn MsiSender>,
+) -> OmniResult<(u8, u8, u8)> {
+    let mut pci = host.lock_or_recover();
+    let bdf = pci.next_bdf().ok_or_else(|| {
+        OmniError::InvalidConfig("no free PCIe root port for virtio-pci function".into())
+    })?;
+    let function = crate::transport::pci_function(bdf, gsi, backend, guest_mem, msi)?;
+    pci.add_device(function)?;
+    Ok(bdf)
+}
+
+/// Attach a virtio-iommu function to a generic `PciHost`, allocating the next
+/// root-port BDF.
+pub fn attach_generic_virtio_iommu(
+    host: &Arc<std::sync::Mutex<PciHost>>,
+    gsi: u32,
+    program: Arc<dyn IommuProgram>,
+    guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
+    msi: Arc<dyn MsiSender>,
+) -> OmniResult<(u8, u8, u8)> {
+    let mut pci = host.lock_or_recover();
+    let bdf = pci.next_bdf().ok_or_else(|| {
+        OmniError::InvalidConfig("no free PCIe root port for virtio-iommu function".into())
+    })?;
+    let function = crate::transport::iommu_function(bdf, gsi, program, guest_mem, msi)?;
+    pci.add_device(function)?;
+    Ok(bdf)
 }

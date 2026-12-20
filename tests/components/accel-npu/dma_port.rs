@@ -70,6 +70,7 @@ fn npu_with_port(port: Arc<DmaPort>) -> Npu {
         hart_id: None,
         dma_ports: Some(lookup),
         translation_domains: None,
+        irq_domains: None,
         world: SecurityWorld::Normal,
         irq_router: &mut irq_router,
         registry: &unit_registry,
