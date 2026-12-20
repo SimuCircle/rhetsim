@@ -43,10 +43,10 @@ fn read_u64(bus: &MemBus, addr: u64) -> u64 {
 }
 
 fn build_4k_tables(bus: &MemBus, leaf: u64) {
-    write_u64(bus, L0 + 0 * 8, L1 | 0b11);
-    write_u64(bus, L1 + 0 * 8, L2 | 0b11);
+    write_u64(bus, L0, L1 | 0b11);
+    write_u64(bus, L1, L2 | 0b11);
     write_u64(bus, L2 + 2 * 8, L3 | 0b11); // VPN2 for VA 0x400000 = 2
-    write_u64(bus, L3 + 0 * 8, leaf);
+    write_u64(bus, L3, leaf);
 }
 
 fn regs(sctlr: u64, tcr: u64, ttbr0: u64) -> SysRegFile {

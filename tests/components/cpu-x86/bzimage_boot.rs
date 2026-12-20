@@ -201,7 +201,7 @@ fn acpi_tables_are_valid() {
             .map(|entry| u64::from_le_bytes(*entry))
             .find(|&addr| {
                 cpu.read_guest(addr, 4)
-                    .map(|sig| &sig == signature)
+                    .map(|sig| sig.as_slice() == signature.as_slice())
                     .unwrap_or(false)
             })
             .unwrap_or_else(|| panic!("table {:?} present in XSDT", signature))
@@ -270,10 +270,7 @@ fn acpi_tables_are_valid() {
         u64::from_le_bytes(fadt[0x8c..0x94].try_into().unwrap()),
         dsdt_addr
     );
-    assert_eq!(
-        u64::from_le_bytes(fadt[0x84..0x8c].try_into().unwrap()) == 0,
-        false
-    );
+    assert_ne!(u64::from_le_bytes(fadt[0x84..0x8c].try_into().unwrap()), 0);
     let _ = fadt_addr;
     assert_eq!(u32::from_le_bytes(dsdt[4..8].try_into().unwrap()), 399);
     assert!(dsdt[36..].windows(4).any(|name| name == b"_S5_"));
