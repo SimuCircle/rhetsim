@@ -87,8 +87,7 @@ combination such as `x86-kvm-dpu` lives outside this repository (in a
 dev-platform instance) and references the embedded CPU platform (`x86-kvm`) and
 device project (`sapphire`) by logical name. The `hetero` project declares the
 `rhetsim-gpgpu-hetero` device; the `sapphire` project declares the
-`rhetsim-dpu-sapphire` endpoint. (The GPGPU project still carries a duplicated
-x86 host core from the earlier layout and is scheduled for the same split.)
+`rhetsim-dpu-sapphire` endpoint.
 
 Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,

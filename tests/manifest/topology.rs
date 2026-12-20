@@ -89,7 +89,7 @@ fn device_project_board_and_soc_load() {
             "hetero",
             "x86-kvm-gpgpu",
             "rhetsim-gpgpu-hetero",
-            1,
+            0,
         ),
         (
             "dpu/sapphire",
@@ -430,6 +430,35 @@ acpi = true
         manifest.boot.memory.map(|memory| memory.size),
         Some(67108864)
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn machine_logical_gpgpu_device_reference_loads() {
+    let dir = temp_dir("logical-gpgpu");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "x86-kvm-gpgpu"
+arch = "x86_64"
+board = "x86-kvm"
+devices = ["hetero"]
+
+[boot]
+route = "platform"
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("logical gpgpu machine");
+    assert_eq!(manifest.name, "x86-kvm-gpgpu");
+    assert_eq!(manifest.units.len(), 11);
+    let gpgpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "gpgpu0")
+        .expect("embedded hetero gpgpu unit");
+    assert_eq!(gpgpu.kind, "rhetsim-gpgpu-hetero");
     std::fs::remove_dir_all(&dir).ok();
 }
 
