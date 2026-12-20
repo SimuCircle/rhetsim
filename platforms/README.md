@@ -32,9 +32,6 @@ reference/
 │   │   ├── board.toml
 │   │   └── soc/
 │   │       └── u74.{toml,dts,dtb}
-│   └── em2-mcu-soc/           # schema-v2 domain reference manifest + README
-│       ├── manifest.toml
-│       └── README.md
 ├── x86/                       # x86 KVM host platforms
 │   └── x86-kvm/               # layered machine (host-driven machine core)
 │       ├── machine.toml
@@ -108,12 +105,12 @@ rhetsim-cli platforms/reference/embedded/riscv-virt/machine.toml \
 The layered machine can also be passed to the simulator directly; the loader
 merges machine, board and SoC into the same flat manifest.
 
-The schema-v2 domain reference directories (`embedded/em2-mcu-soc`,
-`server/dc2-ap-scp`, `server/dc3-cxl`, `server/chiplet-d2d`) instead carry a
-hand-written `manifest.toml` and README. They are structural reference
-topologies whose boundaries are interface declarations or deterministic test
-doubles, not complete hardware models; each README gives its validation and
-listing commands. They are not booted as full machines in the current suite.
+The schema-v2 domain reference manifests (`em2-mcu-soc`, `dc2-ap-scp`,
+`dc3-cxl`, `chiplet-d2d`) now live under `tests/fixtures/manifests/` as
+validation fixtures: structural reference topologies whose boundaries are
+interface declarations or deterministic test doubles, not complete hardware
+models. They are validated and listed by the interop tests, not booted as
+full machines.
 
 ## Migration notes
 

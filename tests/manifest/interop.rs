@@ -112,6 +112,18 @@ fn reference_manifests_validate_and_expose_declared_capabilities() {
     let desc = d2d.chiplet.as_ref().expect("chiplet block");
     assert_eq!(desc.protocol, "ucie");
     assert_eq!(desc.links.len(), 1);
+
+    let em2 = reference("em2-mcu-soc");
+    let report = Validator::new().validate_expanded(&em2).expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    assert_eq!(em2.domains.len(), 2);
+    let mbox = em2.boundary("mbox0").expect("mbox0");
+    assert_eq!(mbox.kind, BoundaryKind::Channel);
+    let noc = em2.boundary("noc0").expect("noc0");
+    assert_eq!(noc.kind, BoundaryKind::FabricPort);
+    assert!(noc.capabilities().contains(BoundaryCapabilities::QOS));
+    let mpu = em2.boundary("mpu0").expect("mpu0");
+    assert_eq!(mpu.kind, BoundaryKind::TranslationDomain);
 }
 
 #[test]

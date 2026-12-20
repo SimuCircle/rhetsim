@@ -84,6 +84,22 @@ fn references_validate_and_list_interop_boundaries() {
     ] {
         assert!(text.contains(needle), "missing {needle:?}:\n{text}");
     }
+
+    let em2 = reference("em2-mcu-soc");
+    let path = em2.to_str().unwrap();
+    let valid = run_cli(&["validate", path]);
+    assert_eq!(valid.status.code(), Some(0), "{}", stderr(&valid));
+    assert!(stdout(&valid).contains("valid: em2-mcu-soc"), "{}", stdout(&valid));
+    let listed = run_cli(&["inspect", path, "--list-boundaries"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    let text = stdout(&listed);
+    for needle in [
+        "kind=channel",
+        "kind=fabric_port",
+        "kind=translation_domain",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+    }
 }
 
 #[test]

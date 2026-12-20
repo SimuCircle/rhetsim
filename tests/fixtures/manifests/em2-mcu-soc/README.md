@@ -14,8 +14,8 @@ validated and listed by `rhetsim-cli`, not booted as a full machine in A5.
 Inspect it with:
 
 ```bash
-rhetsim-cli platforms/reference/embedded/em2-mcu-soc/manifest.toml --print-expanded
-rhetsim-cli platforms/reference/embedded/em2-mcu-soc/manifest.toml --list-domains
-rhetsim-cli platforms/reference/embedded/em2-mcu-soc/manifest.toml --list-boundaries
-rhetsim-cli platforms/reference/embedded/em2-mcu-soc/manifest.toml --list-power
+rhetsim-cli tests/fixtures/manifests/em2-mcu-soc/manifest.toml --print-expanded
+rhetsim-cli tests/fixtures/manifests/em2-mcu-soc/manifest.toml --list-domains
+rhetsim-cli tests/fixtures/manifests/em2-mcu-soc/manifest.toml --list-boundaries
+rhetsim-cli tests/fixtures/manifests/em2-mcu-soc/manifest.toml --list-power
 ```

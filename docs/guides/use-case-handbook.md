@@ -219,7 +219,7 @@ initial_power = "on"
 | `platforms/reference/embedded/visionfive2/` | VisionFive2 分层示例 |
 | `platforms/reference/hetero/arm-riscv-gpgpu/` | Arm + RISC-V + GPGPU 异构拓扑示例 |
 | `tests/fixtures/manifests/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
-| `platforms/reference/embedded/em2-mcu-soc/` | SoC + MCU 子域、FabricPort/QoS 声明、identity DMA port |
+| `tests/fixtures/manifests/em2-mcu-soc/` | SoC + MCU 子域、FabricPort/QoS 声明、identity DMA port |
 | `tests/fixtures/manifests/dc3-cxl/` | Host + CXL memory/device + ExternalDomain 声明与 loopback test double |
 | `tests/fixtures/manifests/chiplet-d2d/` | 双域 chiplet d2d 声明与 loopback test double |
 
