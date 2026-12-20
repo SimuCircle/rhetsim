@@ -422,7 +422,7 @@ acpi = true
     let dpu = manifest
         .units
         .iter()
-        .find(|unit| unit.id == "dpu0")
+        .find(|unit| unit.id == "dpu")
         .expect("embedded sapphire device unit");
     assert_eq!(dpu.kind, "rhetsim-dpu-sapphire");
     assert_eq!(dpu.config["host"], "cpu0");
@@ -926,6 +926,108 @@ nodes = []
         format!("{error}").contains("conflicting interconnect address modes"),
         "{error}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn machine_extends_overlays_base_boot_and_appends_inline_device() {
+    let dir = temp_dir("extends");
+    std::fs::write(
+        dir.join("base.toml"),
+        r#"
+name = "base"
+arch = "x86_64"
+board = "x86-kvm"
+devices = ["sapphire"]
+
+[boot]
+route = "platform"
+memory = { size = 67108864 }
+console = true
+acpi = true
+"#,
+    )
+    .expect("base");
+    std::fs::write(
+        dir.join("overlay.toml"),
+        r#"
+extends = "base.toml"
+name = "overlay"
+
+[boot]
+memory = { size = 134217728 }
+kernel = "overlay-kernel"
+
+[[devices]]
+name = "overlay-devices"
+
+[[devices.units]]
+id = "demo0"
+kind = "rhetsim-io-uart"
+
+[[devices.units]]
+id = "dpu"
+kind = "rhetsim-dpu-sapphire"
+
+[devices.units.config]
+host = "cpu0"
+virtio_blk = true
+"#,
+    )
+    .expect("overlay");
+
+    let manifest = load_from_file(&dir.join("overlay.toml")).expect("extended machine");
+    assert_eq!(manifest.name, "overlay");
+    assert_eq!(
+        manifest.boot.memory.map(|memory| memory.size),
+        Some(134217728)
+    );
+    assert_eq!(manifest.boot.kernel.as_deref(), Some("overlay-kernel"));
+    assert_eq!(
+        manifest.boot.route,
+        Some(rhetsim_manifest::manifest::BootRoute::Platform)
+    );
+    assert_eq!(manifest.boot.console, Some(true));
+    assert_eq!(manifest.boot.acpi, Some(true));
+    let ids: Vec<&str> = manifest.units.iter().map(|unit| unit.id.as_str()).collect();
+    assert_eq!(
+        &ids[ids.len() - 2..],
+        &["demo0", "dpu"],
+        "overlay device units must follow the inherited host units"
+    );
+    let dpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "dpu")
+        .expect("overridden dpu unit");
+    assert_eq!(dpu.kind, "rhetsim-dpu-sapphire");
+    assert_eq!(dpu.config["virtio_blk"], true);
+    assert_eq!(
+        manifest
+            .units
+            .iter()
+            .filter(|unit| unit.id == "dpu")
+            .count(),
+        1
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn machine_extends_cycle_is_rejected() {
+    let dir = temp_dir("extends-cycle");
+    std::fs::write(
+        dir.join("a.toml"),
+        "extends = \"b.toml\"\nname = \"a\"\narch = \"x86_64\"\n",
+    )
+    .expect("a");
+    std::fs::write(
+        dir.join("b.toml"),
+        "extends = \"a.toml\"\nname = \"b\"\narch = \"x86_64\"\n",
+    )
+    .expect("b");
+    let error = load_from_file(&dir.join("a.toml")).expect_err("cycle");
+    assert!(format!("{error}").contains("extends cycle"), "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

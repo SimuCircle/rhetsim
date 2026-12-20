@@ -3,7 +3,7 @@
 name = "sapphire"
 
 [[units]]
-id = "dpu0"
+id = "dpu"
 kind = "rhetsim-dpu-sapphire"
 
 [units.config]

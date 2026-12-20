@@ -34,6 +34,7 @@
 | 字段/对象 | 生效来源与优先级 | 合并/拒绝规则 |
 |---|---|---|
 | `name` | **machine.name**（最高） | board/soc/device 的 `name` 只作各自层元数据，不覆盖输出 manifest name |
+| `extends` | machine 可选：继承另一个 machine TOML | 当前文件的标量/boot 字段覆盖基文件；`devices`/`slots` 追加到基文件之后；检测 extends 循环与过深嵌套 |
 | `arch` | machine 可选；`riscv64` / `x86_64` | 与解析出的平台/CPU 单元架构不一致报错；无 `board` 时用架构默认内嵌平台（`riscv64 → riscv-virt`，`x86_64 → x86-kvm`） |
 | `board` / `soc` | 逻辑引用、相对路径或内联表 | `machine` 与 `board` 不能同时命名 SoC；内联 board 无 `soc` 时按 `arch` 叠加到内嵌 board 默认值 |
 | `devices` | machine/board 列表：逻辑名或内联 device 表 | 设备层并入 manifest；`id` 相同项覆盖、新项追加 |
@@ -42,7 +43,7 @@
 | `scenario` | **仅 machine**（TOML 顶层 `[scenario]`） | board/soc 不接受 `scenario`；由 `rhetsim-control::ScenarioProvider` 读取，layered loader 忽略 |
 | `isa` / `cpu_profile`（层元数据） | soc 与 board 都可声明；**必须一致** | 一方缺省用另一方；双方不同报错 `SoC and board layers disagree on '<field>'`；仅作兼容元数据保留，不注入 CPU unit，也不被平台解释或与 DTB 交叉校验 |
 | CPU 单元 `cpu_type`/`isa` | **单元显式 config** | 原样保留，层 `cpu_profile` 不改写单元 config；profile 名称由 CPU 组件 class 的 `validate_config` 校验 |
-| `units` / `templates` | **soc 在前，board 追加，device 最后**（保持首次出现顺序） | 同 `id` 后出现项覆盖先出现项（配置文件/board 覆盖内嵌默认值；新 `id` 追加）；machine 无 units/templates |
+| `units` / `templates` | **soc 在前，board 追加，device 最后** | 同 `id` 后出现项覆盖先出现项并移到该层末尾（声明顺序即最终设备顺序，影响 x86 PCIe root-port/GSI 分配）；新 `id` 追加；machine 无 units/templates |
 | `slots` | **machine → soc → board → device** 串联 | 重复 slot/template id 由 validator 拒绝 |
 | `buses` | **soc 在前，board 同 id 合并** | 见 §2.1；不同类型同 id 报错；内联 overlay 的同 id bus 直接覆盖 |
 | 外部全量配置 | 外部 machine/board 已给出完整定义时以外部配置为准 | 不再用架构默认内嵌实例注入未声明单元；仅在缺项时按 `id` 补齐 |

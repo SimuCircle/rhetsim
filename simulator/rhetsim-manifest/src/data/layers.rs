@@ -35,6 +35,11 @@ use std::path::{Path, PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct MachineDef {
     pub name: String,
+    /// Optional base machine file (relative to this file) whose composition,
+    /// boot description and slots are inherited. Current fields override the
+    /// base; `devices` and `slots` append.
+    #[serde(default)]
+    pub extends: Option<PathBuf>,
     /// Architecture used to select the default embedded platform when the
     /// machine does not name a complete board.
     #[serde(default)]
@@ -129,6 +134,7 @@ pub fn is_layered_toml(value: &toml::Value) -> bool {
         || value.get("board").is_some()
         || value.get("devices").is_some()
         || value.get("arch").is_some()
+        || value.get("extends").is_some()
 }
 
 /// Load a layered machine composition from embedded TOML sources.
@@ -160,14 +166,98 @@ pub fn load_layered_from_strs(
 /// current directory.
 pub fn load_layered_from_str(text: &str) -> OmniResult<ResolvedLayers> {
     let machine = parse_machine(text, "machine layer")?;
-    resolve_machine(&machine, Path::new("."))
+    let base_dir = Path::new(".");
+    let machine = match machine.extends.clone() {
+        Some(extends) => {
+            let base_path = resolve_path(base_dir, &extends);
+            let base = load_machine_file(&base_path, &mut Vec::new())?;
+            merge_machine(base, machine)
+        }
+        None => machine,
+    };
+    resolve_machine(&machine, base_dir)
 }
 
 pub fn load_layered(path: &Path) -> OmniResult<ResolvedLayers> {
-    let text = std::fs::read_to_string(path)?;
-    let machine = parse_machine(&text, &path.display().to_string())?;
+    let machine = load_machine_file(path, &mut Vec::new())?;
     let base_dir = parent_dir(path);
     resolve_machine(&machine, &base_dir)
+}
+
+fn load_machine_file(path: &Path, stack: &mut Vec<PathBuf>) -> OmniResult<MachineDef> {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if stack.contains(&canonical) {
+        return Err(OmniError::InvalidConfig(format!(
+            "machine extends cycle at {}",
+            path.display()
+        )));
+    }
+    if stack.len() >= 16 {
+        return Err(OmniError::InvalidConfig(format!(
+            "machine extends nesting is too deep at {}",
+            path.display()
+        )));
+    }
+    let text = std::fs::read_to_string(path)?;
+    let machine = parse_machine(&text, &path.display().to_string())?;
+    let Some(extends) = machine.extends.clone() else {
+        return Ok(machine);
+    };
+    let base_path = resolve_path(&parent_dir(path), &extends);
+    stack.push(canonical);
+    let base = load_machine_file(&base_path, stack)?;
+    stack.pop();
+    Ok(merge_machine(base, machine))
+}
+
+fn merge_machine(base: MachineDef, overlay: MachineDef) -> MachineDef {
+    let mut devices = base.devices;
+    devices.extend(overlay.devices);
+    let mut slots = base.slots;
+    slots.extend(overlay.slots);
+    let mut base_boot = base.boot;
+    let mut overlay_boot = overlay.boot;
+    let mut extra_assets = std::mem::take(&mut base_boot.extra_assets);
+    extra_assets.extend(std::mem::take(&mut overlay_boot.extra_assets));
+    let boot = BootDesc {
+        route: overlay_boot.route.or(base_boot.route),
+        firmware: overlay_boot.firmware.or(base_boot.firmware),
+        firmware_addr: overlay_boot.firmware_addr.or(base_boot.firmware_addr),
+        kernel: overlay_boot.kernel.or(base_boot.kernel),
+        kernel_addr: overlay_boot.kernel_addr.or(base_boot.kernel_addr),
+        initrd: overlay_boot.initrd.or(base_boot.initrd),
+        initrd_addr: overlay_boot.initrd_addr.or(base_boot.initrd_addr),
+        dtb: overlay_boot.dtb.or(base_boot.dtb),
+        dtb_addr: overlay_boot.dtb_addr.or(base_boot.dtb_addr),
+        append: overlay_boot.append.or(base_boot.append),
+        mode: overlay_boot.mode.or(base_boot.mode),
+        load_addr: overlay_boot.load_addr.or(base_boot.load_addr),
+        entry: overlay_boot.entry.or(base_boot.entry),
+        stack: overlay_boot.stack.or(base_boot.stack),
+        memory: overlay_boot.memory.or(base_boot.memory),
+        acpi: overlay_boot.acpi.or(base_boot.acpi),
+        console: overlay_boot.console.or(base_boot.console),
+        max_exits: overlay_boot.max_exits.or(base_boot.max_exits),
+        sequence: if overlay_boot.sequence.is_empty() {
+            base_boot.sequence
+        } else {
+            overlay_boot.sequence
+        },
+        extra_assets,
+    };
+    MachineDef {
+        name: overlay.name,
+        extends: None,
+        arch: overlay.arch.or(base.arch),
+        soc: overlay.soc.or(base.soc),
+        board: overlay.board.or(base.board),
+        devices,
+        boot,
+        profile: overlay.profile.or(base.profile),
+        profile_file: overlay.profile_file.or(base.profile_file),
+        scenario: overlay.scenario.or(base.scenario),
+        slots,
+    }
 }
 
 fn parse_machine(text: &str, context: &str) -> OmniResult<MachineDef> {
@@ -640,11 +730,10 @@ fn merged_declaration(
 
 fn merge_units_by_id(units: &mut Vec<UnitDesc>, incoming: &[UnitDesc]) {
     for unit in incoming {
-        if let Some(existing) = units.iter_mut().find(|existing| existing.id == unit.id) {
-            *existing = unit.clone();
-        } else {
-            units.push(unit.clone());
+        if let Some(index) = units.iter().position(|existing| existing.id == unit.id) {
+            units.remove(index);
         }
+        units.push(unit.clone());
     }
 }
 
