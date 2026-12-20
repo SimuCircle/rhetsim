@@ -5,7 +5,7 @@
 //! level-sensitive completion IRQ. Jobs complete immediately.
 //!
 //! K3.1 adds the instruction layer: [`isa`] holds the full GNNE encoding
-//! table and decoder extracted from the nncase K230 compiler, and [`vm`]
+//! table and decoder extracted from the nncase K230 compiler, and [`interpreter`]
 //! interprets the instruction set (scalar/control, L2 transfers, MFU, and
 //! the DM/PU/ACT0/PDP0 compute pipeline).  Enabling the unit through the
 //! control register runs the patched program between the start/end PCs,
@@ -20,7 +20,7 @@
 use rhetsim_kit::sync::RwLockExt;
 pub mod class;
 pub use rhetsim_kpu_model_api::isa;
-pub mod vm;
+pub mod interpreter;
 
 pub use class::kpu_class;
 pub use rhetsim_kpu_model_api::{
@@ -30,7 +30,7 @@ pub use rhetsim_kpu_model_api::{
     STATUS_RESET_SHIFT, STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE, WORK_PENDING, WORK_RUNNING,
 };
 
-use crate::vm::{Stop, Vm, L2_BANKS, L2_BANK_SIZE};
+use crate::interpreter::{Interpreter, Stop, L2_BANKS, L2_BANK_SIZE};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace;
 use rhetsim_kit::error::OmniResult;
@@ -248,12 +248,12 @@ impl Kpu {
             .l2
             .take()
             .unwrap_or_else(|| (0..L2_BANKS).map(|_| vec![0u8; L2_BANK_SIZE]).collect());
-        let mut vm = Vm::with_l2_storage(&bus, self.initiator, self.world, l2);
+        let mut interpreter = Interpreter::with_l2_storage(&bus, self.initiator, self.world, l2);
         // Mirror the CPU-visible L2 window into internal bank 0 before the
         // program reads the tensor address table.
         if let Ok(table) = bus.read_bytes(L2_WINDOW_BASE, L2_WINDOW_LEN, self.initiator, self.world)
         {
-            let _ = vm.l2_write(0, &table);
+            let _ = interpreter.l2_write(0, &table);
         }
         let timeout = u64::from(state.read_u32(REG_TIME_OUT));
         let budget = if timeout == 0 {
@@ -262,8 +262,8 @@ impl Kpu {
             timeout.saturating_mul(1000).min(MAX_STEP_BUDGET)
         };
         let start = state.last_start_pc;
-        let outcome = vm.run(start, state.last_end_pc, budget);
-        state.l2 = Some(vm.into_l2());
+        let outcome = interpreter.run(start, state.last_end_pc, budget);
+        state.l2 = Some(interpreter.into_l2());
         match outcome {
             Ok(Stop::End { steps, .. }) | Ok(Stop::Interrupt { steps, .. }) => {
                 state.steps = state.steps.saturating_add(steps);

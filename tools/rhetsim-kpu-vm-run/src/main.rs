@@ -9,8 +9,8 @@
 //!                    [--l2-image ADDR:PATH] [--dump-l2 ADDR:LEN:PATH]
 //!                    [--dump-ddr ADDR:LEN:PATH]
 
+use rhetsim_accel_kpu::interpreter::Interpreter;
 use rhetsim_accel_kpu::isa::{self, FieldKind};
-use rhetsim_accel_kpu::vm::Vm;
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
@@ -255,7 +255,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let mut vm = Vm::new(&bus, 2, SecurityWorld::Root);
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Root);
     if let Some((addr, path)) = l2_image {
         match fs::read(&path) {
             Ok(bytes) => {

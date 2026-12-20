@@ -25,7 +25,7 @@ use rhetsim_kit::error::OmniError;
 use rhetsim_kit::security::SecurityWorld;
 
 use rhetsim_kpu_model_api::isa::{self, Decoded};
-pub use rhetsim_kpu_model_api::vm::{
+pub use rhetsim_kpu_model_api::state::{
     ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
 };
 use std::fmt;
@@ -125,7 +125,7 @@ pub const L2_BANKS: usize = 16;
 pub const L2_BANK_SIZE: usize = 4 << 20;
 
 /// Interpreted GNNE machine state.
-pub struct Vm<'a> {
+pub struct Interpreter<'a> {
     bus: &'a MemBus,
     initiator: u32,
     world: SecurityWorld,
@@ -152,7 +152,7 @@ pub struct Vm<'a> {
     weight_rows: Vec<(u32, u32)>,
 }
 
-impl<'a> Vm<'a> {
+impl<'a> Interpreter<'a> {
     /// Create a VM that accesses memory through `bus` as `initiator` in `world`.
     pub fn new(bus: &'a MemBus, initiator: u32, world: SecurityWorld) -> Self {
         Self::with_l2_storage(

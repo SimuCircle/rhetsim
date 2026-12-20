@@ -6,7 +6,7 @@
 //! foundation) without depending on the functional class crate.
 
 pub mod isa;
-pub mod vm;
+pub mod state;
 
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricUnit};
 

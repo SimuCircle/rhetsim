@@ -13,7 +13,7 @@
 
 use crate::work::KpuWork;
 use rhetsim_kpu_model_api::isa::{self, Decoded};
-use rhetsim_kpu_model_api::vm::{
+use rhetsim_kpu_model_api::state::{
     ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
 };
 use std::collections::HashMap;

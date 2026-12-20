@@ -806,8 +806,8 @@ name = "unit-rhetsim-accel-kpu-tests"
 path = "unit/rhetsim-accel-kpu/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-accel-kpu-vm-tests"
-path = "unit/rhetsim-accel-kpu/vm/tests.rs"
+name = "unit-rhetsim-accel-kpu-interpreter-tests"
+path = "unit/rhetsim-accel-kpu/interpreter/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-accel-npu-desc-tests"

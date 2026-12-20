@@ -1,4 +1,4 @@
-use rhetsim_accel_kpu::vm::*;
+use rhetsim_accel_kpu::interpreter::*;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::error::OmniResult;
@@ -105,7 +105,7 @@ fn with_vm_data(
     program: &Program,
     data: &[(u32, Vec<u8>)],
     max_steps: u64,
-    check: impl FnOnce(&mut Vm<'_>, &MemBus, Result<Stop, Fault>),
+    check: impl FnOnce(&mut Interpreter<'_>, &MemBus, Result<Stop, Fault>),
 ) {
     let mut bus = MemBus::new("vm-test");
     let ram = Arc::new(TestRam::new(u64::from(BASE), RAM_SIZE));
@@ -117,7 +117,7 @@ fn with_vm_data(
         bus.write_bytes(u64::from(*addr), bytes, 2, SecurityWorld::Normal)
             .expect("test data");
     }
-    let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
     let result = vm.run(BASE, BASE + program.bytes.len() as u32 - 1, max_steps);
     check(&mut vm, &bus, result);
 }
@@ -125,7 +125,7 @@ fn with_vm_data(
 fn with_vm(
     program: &Program,
     max_steps: u64,
-    check: impl FnOnce(&mut Vm<'_>, &MemBus, Result<Stop, Fault>),
+    check: impl FnOnce(&mut Interpreter<'_>, &MemBus, Result<Stop, Fault>),
 ) {
     with_vm_data(program, &[], max_steps, check);
 }
@@ -134,7 +134,7 @@ fn with_vm_l2(
     program: &Program,
     l2: &[(u32, Vec<u8>)],
     max_steps: u64,
-    check: impl FnOnce(&mut Vm<'_>, Result<Stop, Fault>),
+    check: impl FnOnce(&mut Interpreter<'_>, Result<Stop, Fault>),
 ) {
     with_vm_l2_data(program, l2, &[], max_steps, |vm, _, result| {
         check(vm, result)
@@ -146,7 +146,7 @@ fn with_vm_l2_data(
     l2: &[(u32, Vec<u8>)],
     data: &[(u32, Vec<u8>)],
     max_steps: u64,
-    check: impl FnOnce(&mut Vm<'_>, &MemBus, Result<Stop, Fault>),
+    check: impl FnOnce(&mut Interpreter<'_>, &MemBus, Result<Stop, Fault>),
 ) {
     let mut bus = MemBus::new("vm-test");
     let ram = Arc::new(TestRam::new(u64::from(BASE), RAM_SIZE));
@@ -158,7 +158,7 @@ fn with_vm_l2_data(
         bus.write_bytes(u64::from(*addr), bytes, 2, SecurityWorld::Normal)
             .expect("test data");
     }
-    let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
     for (addr, bytes) in l2 {
         vm.l2_write(*addr, bytes).expect("l2 image");
     }
@@ -473,7 +473,7 @@ fn pack_shape(n: u64, c: u64, h: u64, w: u64) -> u64 {
 #[test]
 fn split_conv_uses_per_row_shifts_and_psum() {
     let bus = MemBus::new("vm-test");
-    let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
     // One input channel with a 3x3 i16 tile (low byte 5, high byte 2).
     let value: i16 = 5 | (2 << 8);
     let mut input = Vec::new();
@@ -544,7 +544,7 @@ fn split_conv_uses_per_row_shifts_and_psum() {
 #[test]
 fn conv_and_pdp_pipeline_math() {
     let bus = MemBus::new("vm-test");
-    let mut vm = Vm::new(&bus, 2, SecurityWorld::Normal);
+    let mut vm = Interpreter::new(&bus, 2, SecurityWorld::Normal);
     vm.l2_write(0x1000_0000, &[1, 2, 3, 4]).expect("input");
     vm.l2_write(0x2000_0000, &[2]).expect("weight");
     vm.l2_write(0x5000_0000, &[0]).expect("zero point");
