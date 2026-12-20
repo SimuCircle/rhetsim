@@ -3,7 +3,7 @@
 use crate::csr::{self, CsrFile};
 use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
 use crate::isa::arch::priv_name;
-use crate::isa::fp;
+use crate::isa::fp_math;
 use crate::isa::mmu;
 use crate::isa::pmp;
 use crate::machine::ops::fence_i_impl;
@@ -233,7 +233,7 @@ impl RiscvCpu {
             self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
             // Translation blocks leave round-to-nearest set per operation; a
             // stray host flag (from min/max/compare) must not leak.
-            fp::reset_host();
+            fp_math::reset_host();
         }
         self.regs = state.regs;
         self.regs[0] = 0;

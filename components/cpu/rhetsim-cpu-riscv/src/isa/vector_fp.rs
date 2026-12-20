@@ -107,14 +107,14 @@ impl ArchState {
     /// chosen sign wins. Invalid is raised only for signaling NaNs.
     pub(crate) fn fp_minmax_f32(a_bits: u32, b_bits: u32, max: bool) -> (u32, u32) {
         let mut flags = 0;
-        if fp::is_snan_f32(a_bits) || fp::is_snan_f32(b_bits) {
-            flags |= fp::FFLAG_NV;
+        if fp_math::is_snan_f32(a_bits) || fp_math::is_snan_f32(b_bits) {
+            flags |= fp_math::FFLAG_NV;
         }
-        let result = if fp::is_nan_f32(a_bits) && fp::is_nan_f32(b_bits) {
-            fp::CANONICAL_F32
-        } else if fp::is_nan_f32(a_bits) {
+        let result = if fp_math::is_nan_f32(a_bits) && fp_math::is_nan_f32(b_bits) {
+            fp_math::CANONICAL_F32
+        } else if fp_math::is_nan_f32(a_bits) {
             b_bits
-        } else if fp::is_nan_f32(b_bits) {
+        } else if fp_math::is_nan_f32(b_bits) {
             a_bits
         } else {
             let a = f32::from_bits(a_bits);
@@ -143,14 +143,14 @@ impl ArchState {
     }
     pub(crate) fn fp_minmax_f64(a_bits: u64, b_bits: u64, max: bool) -> (u64, u32) {
         let mut flags = 0;
-        if fp::is_snan_f64(a_bits) || fp::is_snan_f64(b_bits) {
-            flags |= fp::FFLAG_NV;
+        if fp_math::is_snan_f64(a_bits) || fp_math::is_snan_f64(b_bits) {
+            flags |= fp_math::FFLAG_NV;
         }
-        let result = if fp::is_nan_f64(a_bits) && fp::is_nan_f64(b_bits) {
-            fp::CANONICAL_F64
-        } else if fp::is_nan_f64(a_bits) {
+        let result = if fp_math::is_nan_f64(a_bits) && fp_math::is_nan_f64(b_bits) {
+            fp_math::CANONICAL_F64
+        } else if fp_math::is_nan_f64(a_bits) {
             b_bits
-        } else if fp::is_nan_f64(b_bits) {
+        } else if fp_math::is_nan_f64(b_bits) {
             a_bits
         } else {
             let a = f64::from_bits(a_bits);
@@ -227,14 +227,14 @@ impl ArchState {
                 let value = if double {
                     bits
                 } else {
-                    fp::nan_box(bits as u32)
+                    fp_math::nan_box(bits as u32)
                 };
                 self.set_rd(vd, value);
             } else if start < vl {
                 let bits = if double {
                     scalar
                 } else {
-                    u64::from(fp::single_bits(scalar))
+                    u64::from(fp_math::single_bits(scalar))
                 };
                 self.vreg_write_elem(vd, 0, sew, bits);
             }
@@ -251,7 +251,7 @@ impl ArchState {
             let scalar_bits = if double {
                 scalar
             } else {
-                u64::from(fp::single_bits(scalar))
+                u64::from(fp_math::single_bits(scalar))
             };
             for i in start..vl {
                 let value = if vm == 0 && !self.vmask_bit(i) {
@@ -284,7 +284,7 @@ impl ArchState {
             let scalar_bits = if double {
                 scalar
             } else {
-                u64::from(fp::single_bits(scalar))
+                u64::from(fp_math::single_bits(scalar))
             };
             if funct6 == 0x0E {
                 for i in (start..vl).rev() {
@@ -330,15 +330,15 @@ impl ArchState {
                 let bits = self.vreg_read_elem(vs2, i, sew);
                 let (result, raised) = if rs1 == 4 {
                     if double {
-                        fp::recip7_f64(bits, frm)
+                        fp_math::recip7_f64(bits, frm)
                     } else {
-                        let (result, raised) = fp::recip7_f32(bits as u32, frm);
+                        let (result, raised) = fp_math::recip7_f32(bits as u32, frm);
                         (u64::from(result), raised)
                     }
                 } else if double {
-                    fp::rsqrt7_f64(bits, frm)
+                    fp_math::rsqrt7_f64(bits, frm)
                 } else {
-                    let (result, raised) = fp::rsqrt7_f32(bits as u32, frm);
+                    let (result, raised) = fp_math::rsqrt7_f32(bits as u32, frm);
                     (u64::from(result), raised)
                 };
                 flags |= raised;
@@ -371,22 +371,22 @@ impl ArchState {
 
         // vfsqrt.v (selector 0; vfrec7/vfrsqrt7 stay reserved for now).
         if funct6 == 0x13 && rs1 == 0 {
-            fp::begin(7, frm);
+            fp_math::begin(7, frm);
             for i in start..vl {
                 if vm == 0 && !self.vmask_bit(i) {
                     continue;
                 }
                 if double {
                     let value = f64::from_bits(self.vreg_read_elem(vs2, i, sew));
-                    let result = fp::canonical_f64(value.sqrt());
+                    let result = fp_math::canonical_f64(value.sqrt());
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
                     let value = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
-                    let result = fp::canonical_f32(value.sqrt());
+                    let result = fp_math::canonical_f32(value.sqrt());
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
             }
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
             self.csr.vstart = 0;
             self.mark_vector_dirty();
@@ -422,13 +422,13 @@ impl ArchState {
                             0x1D => a > b,
                             _ => a >= b,
                         },
-                        fp::is_nan_f64(a_bits) || fp::is_nan_f64(b_bits),
-                        fp::is_snan_f64(a_bits) || fp::is_snan_f64(b_bits),
+                        fp_math::is_nan_f64(a_bits) || fp_math::is_nan_f64(b_bits),
+                        fp_math::is_snan_f64(a_bits) || fp_math::is_snan_f64(b_bits),
                     )
                 } else {
                     let a_bits = self.vreg_read_elem(vs2, i, sew) as u32;
                     let b_bits = if funct3 == 5 {
-                        fp::single_bits(scalar)
+                        fp_math::single_bits(scalar)
                     } else {
                         self.vreg_read_elem(rs1, i, sew) as u32
                     };
@@ -443,16 +443,16 @@ impl ArchState {
                             0x1D => a > b,
                             _ => a >= b,
                         },
-                        fp::is_nan_f32(a_bits) || fp::is_nan_f32(b_bits),
-                        fp::is_snan_f32(a_bits) || fp::is_snan_f32(b_bits),
+                        fp_math::is_nan_f32(a_bits) || fp_math::is_nan_f32(b_bits),
+                        fp_math::is_snan_f32(a_bits) || fp_math::is_snan_f32(b_bits),
                     )
                 };
                 if matches!(funct6, 0x18 | 0x1C) {
                     if signaling {
-                        flags |= fp::FFLAG_NV;
+                        flags |= fp_math::FFLAG_NV;
                     }
                 } else if any_nan {
-                    flags |= fp::FFLAG_NV;
+                    flags |= fp_math::FFLAG_NV;
                 }
                 if taken {
                     self.vmask_set(vd, i);
@@ -470,7 +470,7 @@ impl ArchState {
 
         // Elementwise arithmetic: vfadd/vfsub/vfrsub/vfmul/vfdiv/vfrdiv.
         if matches!(funct6, 0x00 | 0x02 | 0x20 | 0x21 | 0x24 | 0x27) {
-            fp::begin(7, frm);
+            fp_math::begin(7, frm);
             for i in start..vl {
                 if vm == 0 && !self.vmask_bit(i) {
                     continue;
@@ -490,12 +490,12 @@ impl ArchState {
                         0x24 => a * b,
                         _ => b - a,
                     };
-                    let result = fp::canonical_f64(result);
+                    let result = fp_math::canonical_f64(result);
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
                     let a = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
                     let b = if funct3 == 5 {
-                        fp::single_value(scalar)
+                        fp_math::single_value(scalar)
                     } else {
                         f32::from_bits(self.vreg_read_elem(rs1, i, sew) as u32)
                     };
@@ -507,11 +507,11 @@ impl ArchState {
                         0x24 => a * b,
                         _ => b - a,
                     };
-                    let result = fp::canonical_f32(result);
+                    let result = fp_math::canonical_f32(result);
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
             }
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
             self.csr.vstart = 0;
             self.mark_vector_dirty();
@@ -541,7 +541,7 @@ impl ArchState {
                 } else {
                     let a = self.vreg_read_elem(vs2, i, sew) as u32;
                     let b = if funct3 == 5 {
-                        fp::single_bits(scalar)
+                        fp_math::single_bits(scalar)
                     } else {
                         self.vreg_read_elem(rs1, i, sew) as u32
                     };
@@ -571,7 +571,7 @@ impl ArchState {
                     if double {
                         scalar
                     } else {
-                        u64::from(fp::single_bits(scalar))
+                        u64::from(fp_math::single_bits(scalar))
                     }
                 } else {
                     self.vreg_read_elem(rs1, i, sew)
@@ -594,7 +594,7 @@ impl ArchState {
         // the accumulate forms and vd/vs1 for the add forms; the addend is
         // the other source (or vd), matching the RVV 1.0 operand order.
         if (0x28..=0x2F).contains(&funct6) {
-            fp::begin(7, frm);
+            fp_math::begin(7, frm);
             for i in start..vl {
                 if vm == 0 && !self.vmask_bit(i) {
                     continue;
@@ -619,16 +619,16 @@ impl ArchState {
                     let subtract = matches!(funct6, 0x29 | 0x2A | 0x2D | 0x2E);
                     let result = if negate {
                         if subtract {
-                            fp::fma_f64(-product, factor, -addend)
+                            fp_math::fma_f64(-product, factor, -addend)
                         } else {
-                            fp::fma_f64(-product, factor, addend)
+                            fp_math::fma_f64(-product, factor, addend)
                         }
                     } else if subtract {
-                        fp::fma_f64(product, factor, -addend)
+                        fp_math::fma_f64(product, factor, -addend)
                     } else {
-                        fp::fma_f64(product, factor, addend)
+                        fp_math::fma_f64(product, factor, addend)
                     };
-                    let result = fp::canonical_f64(result);
+                    let result = fp_math::canonical_f64(result);
                     self.vreg_write_elem(vd, i, sew, result.to_bits());
                 } else {
                     let addend = if funct6 <= 0x2B {
@@ -642,7 +642,7 @@ impl ArchState {
                         f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32)
                     };
                     let factor = if funct3 == 5 {
-                        fp::single_value(scalar)
+                        fp_math::single_value(scalar)
                     } else {
                         f32::from_bits(self.vreg_read_elem(rs1, i, sew) as u32)
                     };
@@ -650,20 +650,20 @@ impl ArchState {
                     let subtract = matches!(funct6, 0x29 | 0x2A | 0x2D | 0x2E);
                     let result = if negate {
                         if subtract {
-                            fp::fma_f32(-product, factor, -addend)
+                            fp_math::fma_f32(-product, factor, -addend)
                         } else {
-                            fp::fma_f32(-product, factor, addend)
+                            fp_math::fma_f32(-product, factor, addend)
                         }
                     } else if subtract {
-                        fp::fma_f32(product, factor, -addend)
+                        fp_math::fma_f32(product, factor, -addend)
                     } else {
-                        fp::fma_f32(product, factor, addend)
+                        fp_math::fma_f32(product, factor, addend)
                     };
-                    let result = fp::canonical_f32(result);
+                    let result = fp_math::canonical_f32(result);
                     self.vreg_write_elem(vd, i, sew, u64::from(result.to_bits()));
                 }
             }
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
             self.csr.vstart = 0;
             self.mark_vector_dirty();
@@ -680,7 +680,7 @@ impl ArchState {
                 let acc_bits = self.vreg_read_elem(rs1, 0, sew);
                 let mut active = false;
                 if funct6 == 0x01 || funct6 == 0x03 {
-                    fp::begin(7, frm);
+                    fp_math::begin(7, frm);
                     if double {
                         let mut acc = f64::from_bits(acc_bits);
                         for i in 0..vl {
@@ -689,7 +689,7 @@ impl ArchState {
                             }
                             active = true;
                             let lane = f64::from_bits(self.vreg_read_elem(vs2, i, sew));
-                            acc = fp::canonical_f64(acc + lane);
+                            acc = fp_math::canonical_f64(acc + lane);
                         }
                         if active {
                             self.vreg_write_elem(vd, 0, sew, acc.to_bits());
@@ -702,32 +702,35 @@ impl ArchState {
                             }
                             active = true;
                             let lane = f32::from_bits(self.vreg_read_elem(vs2, i, sew) as u32);
-                            acc = fp::canonical_f32(acc + lane);
+                            acc = fp_math::canonical_f32(acc + lane);
                         }
                         if active {
                             self.vreg_write_elem(vd, 0, sew, u64::from(acc.to_bits()));
                         }
                     }
-                    let flags = fp::end();
+                    let flags = fp_math::end();
                     self.add_fflags(flags);
                     if !active {
                         // Canonicalize a NaN accumulator and flag an sNaN.
                         let (nan, snan) = if double {
-                            (fp::is_nan_f64(acc_bits), fp::is_snan_f64(acc_bits))
+                            (
+                                fp_math::is_nan_f64(acc_bits),
+                                fp_math::is_snan_f64(acc_bits),
+                            )
                         } else {
                             (
-                                fp::is_nan_f32(acc_bits as u32),
-                                fp::is_snan_f32(acc_bits as u32),
+                                fp_math::is_nan_f32(acc_bits as u32),
+                                fp_math::is_snan_f32(acc_bits as u32),
                             )
                         };
                         if nan {
                             if snan {
-                                self.add_fflags(fp::FFLAG_NV);
+                                self.add_fflags(fp_math::FFLAG_NV);
                             }
                             let canonical = if double {
-                                fp::CANONICAL_F64
+                                fp_math::CANONICAL_F64
                             } else {
-                                u64::from(fp::CANONICAL_F32)
+                                u64::from(fp_math::CANONICAL_F32)
                             };
                             self.vreg_write_elem(vd, 0, sew, canonical);
                         } else {
@@ -822,35 +825,38 @@ impl ArchState {
             };
             let (result, raised) = match selector {
                 // vfcvt.xu.f / vfcvt.x.f.
-                0 | 1 => fp::fcvt_to_int_width(src_float, width, selector == 1, 7, frm),
+                0 | 1 => fp_math::fcvt_to_int_width(src_float, width, selector == 1, 7, frm),
                 // vfcvt.f.xu / vfcvt.f.x.
-                2 | 3 => fp::fcvt_from_int_width(src, width, selector == 3, dst_double, 7, frm),
+                2 | 3 => {
+                    fp_math::fcvt_from_int_width(src, width, selector == 3, dst_double, 7, frm)
+                }
                 // vfcvt.rtz.xu.f / vfcvt.rtz.x.f.
-                6 | 7 => fp::fcvt_to_int_width(src_float, width, selector == 7, 1, frm),
+                6 | 7 => fp_math::fcvt_to_int_width(src_float, width, selector == 7, 1, frm),
                 // vfwcvt.xu.f / vfwcvt.x.f: f32 -> 64-bit integer.
-                8 | 9 => fp::fcvt_to_int_width(src_float, 64, selector == 9, 7, frm),
+                8 | 9 => fp_math::fcvt_to_int_width(src_float, 64, selector == 9, 7, frm),
                 // vfwcvt.f.xu / vfwcvt.f.x: 32-bit integer -> f64.
-                10 | 11 => fp::fcvt_from_int_width(src, 32, selector == 11, true, 7, frm),
+                10 | 11 => fp_math::fcvt_from_int_width(src, 32, selector == 11, true, 7, frm),
                 // vfwcvt.f.f: exact widening with canonical NaN.
-                12 => fp::f32_to_f64_bits(src as u32),
+                12 => fp_math::f32_to_f64_bits(src as u32),
                 // vfwcvt.rtz.xu.f / vfwcvt.rtz.x.f.
-                14 | 15 => fp::fcvt_to_int_width(src_float, 64, selector == 15, 1, frm),
+                14 | 15 => fp_math::fcvt_to_int_width(src_float, 64, selector == 15, 1, frm),
                 // vfncvt.xu.f / vfncvt.x.f: f64 -> 32-bit integer.
-                16 | 17 => fp::fcvt_to_int_width(src_float, 32, selector == 17, 7, frm),
+                16 | 17 => fp_math::fcvt_to_int_width(src_float, 32, selector == 17, 7, frm),
                 // vfncvt.f.xu / vfncvt.f.x: 64-bit integer -> f32.
-                18 | 19 => fp::fcvt_from_int_width(src, 64, selector == 19, false, 7, frm),
+                18 | 19 => fp_math::fcvt_from_int_width(src, 64, selector == 19, false, 7, frm),
                 // vfncvt.f.f with the dynamic rounding mode.
                 20 => {
-                    let (result, raised) = fp::f64_to_f32_round(src, fp::effective_rm(7, frm));
+                    let (result, raised) =
+                        fp_math::f64_to_f32_round(src, fp_math::effective_rm(7, frm));
                     (u64::from(result), raised)
                 }
                 // vfncvt.rod.f.f: round-to-odd.
                 21 => {
-                    let (result, raised) = fp::f64_to_f32_round(src, 5);
+                    let (result, raised) = fp_math::f64_to_f32_round(src, 5);
                     (u64::from(result), raised)
                 }
                 // vfncvt.rtz.xu.f / vfncvt.rtz.x.f.
-                _ => fp::fcvt_to_int_width(src_float, 32, selector == 23, 1, frm),
+                _ => fp_math::fcvt_to_int_width(src_float, 32, selector == 23, 1, frm),
             };
             flags |= raised;
             self.vreg_write_elem(vd, i, dst_sew, result);
@@ -896,26 +902,26 @@ impl ArchState {
                 let mut acc = f64::from_bits(acc_bits);
                 let mut active = false;
                 let mut flags = 0;
-                fp::begin(7, frm);
+                fp_math::begin(7, frm);
                 for i in 0..vl {
                     if vm == 0 && !self.vmask_bit(i) {
                         continue;
                     }
                     active = true;
                     let (lane, raised) =
-                        fp::f32_to_f64_bits(self.vreg_read_elem(vs2, i, sew) as u32);
+                        fp_math::f32_to_f64_bits(self.vreg_read_elem(vs2, i, sew) as u32);
                     flags |= raised;
-                    acc = fp::canonical_f64(acc + f64::from_bits(lane));
+                    acc = fp_math::canonical_f64(acc + f64::from_bits(lane));
                 }
-                let host = fp::end();
+                let host = fp_math::end();
                 self.add_fflags(flags | host);
                 if active {
                     self.vreg_write_elem(vd, 0, wide, acc.to_bits());
-                } else if fp::is_nan_f64(acc_bits) {
-                    if fp::is_snan_f64(acc_bits) {
-                        self.add_fflags(fp::FFLAG_NV);
+                } else if fp_math::is_nan_f64(acc_bits) {
+                    if fp_math::is_snan_f64(acc_bits) {
+                        self.add_fflags(fp_math::FFLAG_NV);
                     }
-                    self.vreg_write_elem(vd, 0, wide, fp::CANONICAL_F64);
+                    self.vreg_write_elem(vd, 0, wide, fp_math::CANONICAL_F64);
                 } else {
                     self.vreg_write_elem(vd, 0, wide, acc_bits);
                 }
@@ -936,7 +942,7 @@ impl ArchState {
         let subtract = funct6 == 0x3D || funct6 == 0x3E;
         let sub = funct6 == 0x32 || funct6 == 0x36;
         let mut flags = 0;
-        fp::begin(7, frm);
+        fp_math::begin(7, frm);
         for i in start..vl {
             if vm == 0 && !self.vmask_bit(i) {
                 continue;
@@ -944,14 +950,15 @@ impl ArchState {
             let (a, raised_a) = if wide_vs2 {
                 (f64::from_bits(self.vreg_read_elem(vs2, i, wide)), 0)
             } else {
-                let (bits, raised) = fp::f32_to_f64_bits(self.vreg_read_elem(vs2, i, sew) as u32);
+                let (bits, raised) =
+                    fp_math::f32_to_f64_bits(self.vreg_read_elem(vs2, i, sew) as u32);
                 (f64::from_bits(bits), raised)
             };
             flags |= raised_a;
             let (b, raised_b) = if funct3 == 5 {
-                fp::f32_to_f64_bits(fp::single_bits(scalar))
+                fp_math::f32_to_f64_bits(fp_math::single_bits(scalar))
             } else {
-                fp::f32_to_f64_bits(self.vreg_read_elem(rs1, i, sew) as u32)
+                fp_math::f32_to_f64_bits(self.vreg_read_elem(rs1, i, sew) as u32)
             };
             flags |= raised_b;
             let b = f64::from_bits(b);
@@ -959,14 +966,14 @@ impl ArchState {
                 let addend = f64::from_bits(self.vreg_read_elem(vd, i, wide));
                 if negate {
                     if subtract {
-                        fp::fma_f64(-a, b, -addend)
+                        fp_math::fma_f64(-a, b, -addend)
                     } else {
-                        fp::fma_f64(-a, b, addend)
+                        fp_math::fma_f64(-a, b, addend)
                     }
                 } else if subtract {
-                    fp::fma_f64(a, b, -addend)
+                    fp_math::fma_f64(a, b, -addend)
                 } else {
-                    fp::fma_f64(a, b, addend)
+                    fp_math::fma_f64(a, b, addend)
                 }
             } else if mul {
                 a * b
@@ -975,10 +982,10 @@ impl ArchState {
             } else {
                 a + b
             };
-            let result = fp::canonical_f64(result);
+            let result = fp_math::canonical_f64(result);
             self.vreg_write_elem(vd, i, wide, result.to_bits());
         }
-        let host = fp::end();
+        let host = fp_math::end();
         self.add_fflags(flags | host);
         self.csr.vstart = 0;
         self.mark_vector_dirty();

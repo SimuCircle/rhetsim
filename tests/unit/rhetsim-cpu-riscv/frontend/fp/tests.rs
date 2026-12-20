@@ -1,4 +1,4 @@
-use rhetsim_cpu_riscv::frontend::fp::*;
+use rhetsim_cpu_riscv::frontend::fp_math::*;
 
 #[test]
 fn nan_boxing() {

@@ -7,7 +7,7 @@ pub mod system;
 
 // Compatibility module paths kept stable for external users and tests.
 pub use engine::{jit, mttcg};
-pub use isa::{csr, decode, fp, mmu, pmp, profile, rvv_census};
+pub use isa::{csr, decode, fp_math, mmu, pmp, profile, rvv_census};
 pub use machine::smp;
 pub use system::{config, description as system_desc};
 
@@ -17,7 +17,7 @@ pub mod cpu {
 
 pub mod frontend {
     pub use crate::engine::jit;
-    pub use crate::isa::{decode, fp};
+    pub use crate::isa::{decode, fp_math};
 }
 
 pub use engine::mttcg::RiscvMttcgHart;

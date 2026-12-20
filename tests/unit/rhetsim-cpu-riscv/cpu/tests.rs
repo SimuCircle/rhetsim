@@ -7,7 +7,7 @@ use cpu_support::{cpu_with_ram, cpu_with_ram_type};
 use rhetsim_cpu_riscv::csr;
 
 use rhetsim_cpu_riscv::cpu::*;
-use rhetsim_cpu_riscv::fp;
+use rhetsim_cpu_riscv::fp_math;
 use rhetsim_cpu_riscv::pmp;
 use rhetsim_cpu_riscv::profile::RiscvCpuType;
 use rhetsim_kit::backend::ExecutionBackend;
@@ -2425,7 +2425,7 @@ fn test_vector_fp_64bit_arithmetic() {
 
 #[test]
 fn test_vector_fp_minmax_nan_and_zero() {
-    let canonical = u64::from(fp::CANONICAL_F32);
+    let canonical = u64::from(fp_math::CANONICAL_F32);
     let qnan = 0x7FC0_0000u32;
     let snan = 0x7F80_0001u32;
     let run = |raw: u32| -> (Vec<u32>, u32) {
@@ -2446,21 +2446,21 @@ fn test_vector_fp_minmax_nan_and_zero() {
         let lanes = (0..4)
             .map(|i| cpu.vreg_read_elem(11, i, 4) as u32)
             .collect();
-        (lanes, cpu.csr().fcsr & fp::FFLAG_NV)
+        (lanes, cpu.csr().fcsr & fp_math::FFLAG_NV)
     };
     let (min, flags) = run(vector_alu_word(0x04, 1, 1, 2, 3)); // vfmin.vv
     assert_eq!(min[0], 2.0f32.to_bits());
     assert_eq!(min[1], 2.0f32.to_bits());
     assert_eq!(min[2], (-0.0f32).to_bits());
     assert_eq!(min[3], 1.0f32.to_bits());
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
 
     let (max, flags) = run(vector_alu_word(0x06, 1, 1, 2, 3)); // vfmax.vv
     assert_eq!(max[0], 2.0f32.to_bits());
     assert_eq!(max[1], 2.0f32.to_bits());
     assert_eq!(max[2], 0);
     assert_eq!(max[3], 1.0f32.to_bits());
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
 
     // Two NaNs produce the canonical NaN.
     let mut cpu = fp32_cpu(vector_alu_word(0x04, 1, 1, 2, 3));
@@ -2469,7 +2469,7 @@ fn test_vector_fp_minmax_nan_and_zero() {
     cpu.vreg_write_elem(3, 0, 4, u64::from(qnan));
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 4), canonical);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, 0);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, 0);
 }
 
 #[test]
@@ -2519,10 +2519,13 @@ fn test_vector_fp_sqrt_and_class() {
     write_f32_vec(&mut cpu, 2, &[4.0, -1.0, 0.0, -0.0]);
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 4), u64::from(2.0f32.to_bits()));
-    assert_eq!(cpu.vreg_read_elem(11, 1, 4), u64::from(fp::CANONICAL_F32));
+    assert_eq!(
+        cpu.vreg_read_elem(11, 1, 4),
+        u64::from(fp_math::CANONICAL_F32)
+    );
     assert_eq!(cpu.vreg_read_elem(11, 2, 4), 0);
     assert_eq!(cpu.vreg_read_elem(11, 3, 4), u64::from((-0.0f32).to_bits()));
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, fp::FFLAG_NV);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, fp_math::FFLAG_NV);
 
     // vfclass.v over each encoding class.
     let raw = vector_alu_word(0x13, 1, 1, 2, 16);
@@ -2557,7 +2560,7 @@ fn test_vector_fp_sqrt_and_class() {
     for (i, want) in expected.iter().enumerate() {
         assert_eq!(cpu.vreg_read_elem(11, i as u64, 4), *want, "lane {i}");
     }
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, 0);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, 0);
 }
 
 #[test]
@@ -2568,7 +2571,7 @@ fn test_vector_fp_compares() {
         cpu.set_fp32(1, 2.0);
         cpu.exec(1).unwrap();
         let bits = (0..4).map(|i| cpu.vreg_mask_bit(11, i)).collect();
-        (bits, cpu.csr().fcsr & fp::FFLAG_NV)
+        (bits, cpu.csr().fcsr & fp_math::FFLAG_NV)
     };
     let (eq, flags) = run(vector_alu_word(0x18, 5, 1, 2, 1));
     assert_eq!(eq, [true, false, false, false]);
@@ -2578,16 +2581,16 @@ fn test_vector_fp_compares() {
     assert_eq!(flags, 0);
     let (le, flags) = run(vector_alu_word(0x19, 5, 1, 2, 1));
     assert_eq!(le, [true, false, true, false]);
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
     let (lt, flags) = run(vector_alu_word(0x1B, 5, 1, 2, 1));
     assert_eq!(lt, [false, false, true, false]);
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
     let (gt, flags) = run(vector_alu_word(0x1D, 5, 1, 2, 1));
     assert_eq!(gt, [false, false, false, true]);
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
     let (ge, flags) = run(vector_alu_word(0x1F, 5, 1, 2, 1));
     assert_eq!(ge, [true, false, false, true]);
-    assert_eq!(flags, fp::FFLAG_NV);
+    assert_eq!(flags, fp_math::FFLAG_NV);
 
     // A signaling NaN raises invalid even for vmfeq.
     let mut cpu = fp32_cpu(vector_alu_word(0x18, 5, 1, 2, 1));
@@ -2596,7 +2599,7 @@ fn test_vector_fp_compares() {
     cpu.set_fp32(1, 2.0);
     cpu.exec(1).unwrap();
     assert!(!cpu.vreg_mask_bit(11, 0));
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, fp::FFLAG_NV);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, fp_math::FFLAG_NV);
 }
 
 #[test]
@@ -2706,7 +2709,10 @@ fn test_vector_fp_reductions() {
     let mut cpu = fp32_cpu(raw);
     cpu.vreg_write_elem(3, 0, 4, u64::from(0x7FC0_0000u32));
     cpu.exec(1).unwrap();
-    assert_eq!(cpu.vreg_read_elem(11, 0, 4), u64::from(fp::CANONICAL_F32));
+    assert_eq!(
+        cpu.vreg_read_elem(11, 0, 4),
+        u64::from(fp_math::CANONICAL_F32)
+    );
 
     // Reductions cannot be restarted from a non-zero vstart.
     let raw = vector_alu_word(0x01, 1, 1, 2, 3);
@@ -2771,7 +2777,7 @@ fn test_vector_fp_convert_same_width() {
     for (i, want) in expect.iter().enumerate() {
         assert_eq!(cpu.vreg_read_elem(11, i as u64, 4), *want, "lane {i}");
     }
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, fp::FFLAG_NV);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, fp_math::FFLAG_NV);
 
     // vfcvt.xu.f.v: a negative fraction that rounds to -0 is inexact,
     // not invalid; -1.5 rounds to -2 and saturates.
@@ -2782,7 +2788,7 @@ fn test_vector_fp_convert_same_width() {
     assert_eq!(cpu.vreg_read_elem(11, 0, 4), 0);
     assert_eq!(cpu.vreg_read_elem(11, 1, 4), 0);
     assert_eq!(cpu.vreg_read_elem(11, 2, 4), 4);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NX, fp::FFLAG_NX);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NX, fp_math::FFLAG_NX);
 
     // vfcvt.rtz.x.f.v truncates toward zero.
     let mut cpu = fp32_cpu(vector_alu_word(0x12, 1, 1, 2, 7));
@@ -2809,7 +2815,7 @@ fn test_vector_fp_convert_same_width() {
         cpu.vreg_read_elem(11, 0, 4),
         u64::from(4_294_967_296.0f32.to_bits())
     );
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NX, fp::FFLAG_NX);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NX, fp_math::FFLAG_NX);
 
     // 64-bit conversions: i64 max -> f64 is imprecise by one.
     let mut cpu = vector_cpu(&[vector_alu_word(0x12, 1, 1, 2, 3)]);
@@ -2819,7 +2825,7 @@ fn test_vector_fp_convert_same_width() {
     cpu.vreg_write_elem(2, 0, 8, i64::MAX as u64);
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 8), 2f64.powi(63).to_bits());
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NX, fp::FFLAG_NX);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NX, fp_math::FFLAG_NX);
 }
 
 #[test]
@@ -2835,9 +2841,9 @@ fn test_vector_fp_widening_conversions() {
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 8), 1.5f64.to_bits());
     assert_eq!(cpu.vreg_read_elem(11, 1, 8), (-2.25f64).to_bits());
-    assert_eq!(cpu.vreg_read_elem(11, 2, 8), fp::CANONICAL_F64);
-    assert_eq!(cpu.vreg_read_elem(11, 3, 8), fp::CANONICAL_F64);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, fp::FFLAG_NV);
+    assert_eq!(cpu.vreg_read_elem(11, 2, 8), fp_math::CANONICAL_F64);
+    assert_eq!(cpu.vreg_read_elem(11, 3, 8), fp_math::CANONICAL_F64);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, fp_math::FFLAG_NV);
 
     // vfwcvt.f.x.v: i32 -> f64.
     let mut cpu = fp32_cpu(vector_alu_word(0x12, 1, 1, 2, 11));
@@ -2870,7 +2876,7 @@ fn test_vector_fp_widening_conversions() {
     cpu.vreg_write_elem(2, 0, 8, inexact);
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 4), 0x3F80_0002);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NX, fp::FFLAG_NX);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NX, fp_math::FFLAG_NX);
 
     let mut cpu = fp32_cpu(vector_alu_word(0x12, 1, 1, 2, 20));
     cpu.csr_mut().vl = 1;
@@ -2902,7 +2908,7 @@ fn test_vector_fp_widening_conversions() {
         cpu.vreg_read_elem(11, 0, 4),
         u64::from(16_777_216.0f32.to_bits())
     );
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NX, fp::FFLAG_NX);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NX, fp_math::FFLAG_NX);
 }
 
 #[test]
@@ -2990,7 +2996,7 @@ fn test_vector_fp_reciprocal_estimates() {
     assert_eq!(cpu.vreg_read_elem(11, 1, 4), 0x3EFF_0000);
     assert_eq!(cpu.vreg_read_elem(11, 2, 4), 0xBEFF_0000);
     assert_eq!(cpu.vreg_read_elem(11, 3, 4), 0x7F80_0000);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_DZ, fp::FFLAG_DZ);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_DZ, fp_math::FFLAG_DZ);
 
     // vfrsqrt7.v with 1.0, 4.0, -1.0 and +0.
     let mut cpu = fp32_cpu(vector_alu_word(0x13, 1, 1, 2, 5));
@@ -2998,10 +3004,13 @@ fn test_vector_fp_reciprocal_estimates() {
     cpu.exec(1).unwrap();
     assert_eq!(cpu.vreg_read_elem(11, 0, 4), 0x3F7F_0000);
     assert_eq!(cpu.vreg_read_elem(11, 1, 4), 0x3EFF_0000);
-    assert_eq!(cpu.vreg_read_elem(11, 2, 4), u64::from(fp::CANONICAL_F32));
+    assert_eq!(
+        cpu.vreg_read_elem(11, 2, 4),
+        u64::from(fp_math::CANONICAL_F32)
+    );
     assert_eq!(cpu.vreg_read_elem(11, 3, 4), 0x7F80_0000);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_NV, fp::FFLAG_NV);
-    assert_eq!(cpu.csr().fcsr & fp::FFLAG_DZ, fp::FFLAG_DZ);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_NV, fp_math::FFLAG_NV);
+    assert_eq!(cpu.csr().fcsr & fp_math::FFLAG_DZ, fp_math::FFLAG_DZ);
 
     // e64 vfrec7.
     let mut cpu = vector_cpu(&[vector_alu_word(0x13, 1, 1, 2, 4)]);

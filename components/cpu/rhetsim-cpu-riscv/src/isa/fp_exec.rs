@@ -53,7 +53,7 @@ impl ArchState {
     }
     pub(crate) fn fp_binary(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8, rs2: u8, op: u8) {
         let frm = self.frm();
-        fp::begin(rm, frm);
+        fp_math::begin(rm, frm);
         if is_double {
             let a = f64::from_bits(self.fregs[rs1 as usize]);
             let b = f64::from_bits(self.fregs[rs2 as usize]);
@@ -63,38 +63,38 @@ impl ArchState {
                 2 => a * b,
                 _ => a / b,
             };
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::canonical_f64(value).to_bits();
+            self.fregs[rd as usize] = fp_math::canonical_f64(value).to_bits();
         } else {
-            let a = fp::single_value(self.fregs[rs1 as usize]);
-            let b = fp::single_value(self.fregs[rs2 as usize]);
+            let a = fp_math::single_value(self.fregs[rs1 as usize]);
+            let b = fp_math::single_value(self.fregs[rs2 as usize]);
             let value = match op {
                 0 => a + b,
                 1 => a - b,
                 2 => a * b,
                 _ => a / b,
             };
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::nan_box(fp::canonical_f32(value).to_bits());
+            self.fregs[rd as usize] = fp_math::nan_box(fp_math::canonical_f32(value).to_bits());
         }
     }
     pub(crate) fn fp_sqrt(&mut self, is_double: bool, rm: u8, rd: u8, rs1: u8) {
         let frm = self.frm();
-        fp::begin(rm, frm);
+        fp_math::begin(rm, frm);
         if is_double {
             let a = f64::from_bits(self.fregs[rs1 as usize]);
             let value = a.sqrt();
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::canonical_f64(value).to_bits();
+            self.fregs[rd as usize] = fp_math::canonical_f64(value).to_bits();
         } else {
-            let a = fp::single_value(self.fregs[rs1 as usize]);
+            let a = fp_math::single_value(self.fregs[rs1 as usize]);
             let value = a.sqrt();
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::nan_box(fp::canonical_f32(value).to_bits());
+            self.fregs[rd as usize] = fp_math::nan_box(fp_math::canonical_f32(value).to_bits());
         }
     }
     /// RISC-V FMIN/FMAX semantics: a single NaN operand is ignored, two NaN
@@ -229,8 +229,8 @@ impl ArchState {
                     )
                 } else {
                     (
-                        fp::single_bits(self.fregs[rs1 as usize]) as u64,
-                        fp::single_bits(self.fregs[rs2 as usize]) as u64,
+                        fp_math::single_bits(self.fregs[rs1 as usize]) as u64,
+                        fp_math::single_bits(self.fregs[rs2 as usize]) as u64,
                         1u64 << 31,
                     )
                 };
@@ -249,19 +249,19 @@ impl ArchState {
             0x14 | 0x15 => {
                 let take_max = funct3 != 0;
                 if is_double {
-                    if fp::is_snan_f64(self.fregs[rs1 as usize])
-                        || fp::is_snan_f64(self.fregs[rs2 as usize])
+                    if fp_math::is_snan_f64(self.fregs[rs1 as usize])
+                        || fp_math::is_snan_f64(self.fregs[rs2 as usize])
                     {
-                        self.add_fflags(fp::FFLAG_NV);
+                        self.add_fflags(fp_math::FFLAG_NV);
                     }
                     let a = f64::from_bits(self.fregs[rs1 as usize]);
                     let b = f64::from_bits(self.fregs[rs2 as usize]);
                     self.set_fp64(rd, Self::fp_minmax(a, b, take_max));
                 } else {
-                    let a_bits = fp::single_bits(self.fregs[rs1 as usize]);
-                    let b_bits = fp::single_bits(self.fregs[rs2 as usize]);
-                    if fp::is_snan_f32(a_bits) || fp::is_snan_f32(b_bits) {
-                        self.add_fflags(fp::FFLAG_NV);
+                    let a_bits = fp_math::single_bits(self.fregs[rs1 as usize]);
+                    let b_bits = fp_math::single_bits(self.fregs[rs2 as usize]);
+                    if fp_math::is_snan_f32(a_bits) || fp_math::is_snan_f32(b_bits) {
+                        self.add_fflags(fp_math::FFLAG_NV);
                     }
                     let a = f32::from_bits(a_bits);
                     let b = f32::from_bits(b_bits);
@@ -270,13 +270,13 @@ impl ArchState {
             }
             0x20 => {
                 let (bits, flags) =
-                    fp::fcvt_fmt(self.fregs[rs1 as usize], true, false, funct3, self.frm());
+                    fp_math::fcvt_fmt(self.fregs[rs1 as usize], true, false, funct3, self.frm());
                 self.add_fflags(flags);
                 self.fregs[rd as usize] = bits;
             }
             0x21 => {
                 let (bits, flags) =
-                    fp::fcvt_fmt(self.fregs[rs1 as usize], false, true, funct3, self.frm());
+                    fp_math::fcvt_fmt(self.fregs[rs1 as usize], false, true, funct3, self.frm());
                 self.add_fflags(flags);
                 self.fregs[rd as usize] = bits;
             }
@@ -289,8 +289,8 @@ impl ArchState {
                     (
                         a.is_nan(),
                         b.is_nan(),
-                        fp::is_snan_f64(a_bits),
-                        fp::is_snan_f64(b_bits),
+                        fp_math::is_snan_f64(a_bits),
+                        fp_math::is_snan_f64(b_bits),
                         match funct3 {
                             2 => a == b,
                             1 => a < b,
@@ -298,15 +298,15 @@ impl ArchState {
                         },
                     )
                 } else {
-                    let a_bits = fp::single_bits(self.fregs[rs1 as usize]);
-                    let b_bits = fp::single_bits(self.fregs[rs2 as usize]);
+                    let a_bits = fp_math::single_bits(self.fregs[rs1 as usize]);
+                    let b_bits = fp_math::single_bits(self.fregs[rs2 as usize]);
                     let a = f32::from_bits(a_bits);
                     let b = f32::from_bits(b_bits);
                     (
                         a.is_nan(),
                         b.is_nan(),
-                        fp::is_snan_f32(a_bits),
-                        fp::is_snan_f32(b_bits),
+                        fp_math::is_snan_f32(a_bits),
+                        fp_math::is_snan_f32(b_bits),
                         match funct3 {
                             2 => a == b,
                             1 => a < b,
@@ -320,7 +320,7 @@ impl ArchState {
                     a_nan || b_nan
                 };
                 if invalid {
-                    self.add_fflags(fp::FFLAG_NV);
+                    self.add_fflags(fp_math::FFLAG_NV);
                 }
                 self.set_rd(rd, result as u64);
             }
@@ -328,21 +328,26 @@ impl ArchState {
                 let value = if is_double {
                     f64::from_bits(self.fregs[rs1 as usize])
                 } else {
-                    fp::single_value(self.fregs[rs1 as usize]) as f64
+                    fp_math::single_value(self.fregs[rs1 as usize]) as f64
                 };
-                let (result, flags) = fp::fcvt_to_int(value, rs2, funct3, self.frm());
+                let (result, flags) = fp_math::fcvt_to_int(value, rs2, funct3, self.frm());
                 self.add_fflags(flags);
                 self.set_rd(rd, result);
             }
             0x68 | 0x69 => {
-                let (bits, flags) =
-                    fp::fcvt_from_int(self.regs[rs1 as usize], rs2, is_double, funct3, self.frm());
+                let (bits, flags) = fp_math::fcvt_from_int(
+                    self.regs[rs1 as usize],
+                    rs2,
+                    is_double,
+                    funct3,
+                    self.frm(),
+                );
                 self.add_fflags(flags);
                 self.fregs[rd as usize] = bits;
             }
             0x70 => {
                 if funct3 == 1 {
-                    let bits = fp::single_bits(self.fregs[rs1 as usize]) as u64;
+                    let bits = fp_math::single_bits(self.fregs[rs1 as usize]) as u64;
                     self.set_rd(rd, Self::fp_class(bits, false));
                 } else {
                     let val = self.fregs[rs1 as usize] as u32 as i32 as i64 as u64;
@@ -378,33 +383,33 @@ impl ArchState {
         } = op;
         let is_double = funct7 & 1 != 0;
         let frm = self.frm();
-        fp::begin(rm, frm);
+        fp_math::begin(rm, frm);
         if is_double {
             let a = f64::from_bits(self.fregs[rs1 as usize]);
             let b = f64::from_bits(self.fregs[rs2 as usize]);
             let c = f64::from_bits(self.fregs[rs3 as usize]);
             let value = match opcode {
-                0x43 => fp::fma_f64(a, b, c),
-                0x47 => fp::fma_f64(a, b, -c),
-                0x4B => fp::fma_f64(-a, b, c),
-                _ => fp::fma_f64(-a, b, -c),
+                0x43 => fp_math::fma_f64(a, b, c),
+                0x47 => fp_math::fma_f64(a, b, -c),
+                0x4B => fp_math::fma_f64(-a, b, c),
+                _ => fp_math::fma_f64(-a, b, -c),
             };
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::canonical_f64(value).to_bits();
+            self.fregs[rd as usize] = fp_math::canonical_f64(value).to_bits();
         } else {
-            let a = fp::single_value(self.fregs[rs1 as usize]);
-            let b = fp::single_value(self.fregs[rs2 as usize]);
-            let c = fp::single_value(self.fregs[rs3 as usize]);
+            let a = fp_math::single_value(self.fregs[rs1 as usize]);
+            let b = fp_math::single_value(self.fregs[rs2 as usize]);
+            let c = fp_math::single_value(self.fregs[rs3 as usize]);
             let value = match opcode {
-                0x43 => fp::fma_f32(a, b, c),
-                0x47 => fp::fma_f32(a, b, -c),
-                0x4B => fp::fma_f32(-a, b, c),
-                _ => fp::fma_f32(-a, b, -c),
+                0x43 => fp_math::fma_f32(a, b, c),
+                0x47 => fp_math::fma_f32(a, b, -c),
+                0x4B => fp_math::fma_f32(-a, b, c),
+                _ => fp_math::fma_f32(-a, b, -c),
             };
-            let flags = fp::end();
+            let flags = fp_math::end();
             self.add_fflags(flags);
-            self.fregs[rd as usize] = fp::nan_box(fp::canonical_f32(value).to_bits());
+            self.fregs[rd as usize] = fp_math::nan_box(fp_math::canonical_f32(value).to_bits());
         }
         self.mark_fp_dirty();
         self.pc += self.insn_size;

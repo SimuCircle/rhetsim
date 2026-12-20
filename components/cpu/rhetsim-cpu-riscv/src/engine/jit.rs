@@ -5,7 +5,7 @@ use cranelift_codegen::ir::{Block, BlockArg, FuncRef, InstBuilder, Value};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
 use crate::isa::decode::{decode, decode_compressed, Instruction};
-use crate::isa::fp;
+use crate::isa::fp_math;
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
@@ -71,11 +71,11 @@ rhetsim_tcg::assert_state_offsets! {
 // unless the native-FMA ISA flag is enabled. Route those libcalls back to
 // Rust's fused multiply-add so JIT and interpreter share one implementation.
 extern "C" fn helper_fma_f64(a: f64, b: f64, c: f64) -> f64 {
-    fp::fma_f64(a, b, c)
+    fp_math::fma_f64(a, b, c)
 }
 
 extern "C" fn helper_fma_f32(a: f32, b: f32, c: f32) -> f32 {
-    fp::fma_f32(a, b, c)
+    fp_math::fma_f32(a, b, c)
 }
 
 extern "C" fn helper_fp_begin(state: *mut u8, rm: u64) {
@@ -85,11 +85,11 @@ extern "C" fn helper_fp_begin(state: *mut u8, rm: u64) {
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
-    fp::begin(rm as u8, frm);
+    fp_math::begin(rm as u8, frm);
 }
 
 extern "C" fn helper_fp_end(state: *mut u8) {
-    let flags = fp::end();
+    let flags = fp_math::end();
     // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
@@ -102,7 +102,8 @@ extern "C" fn helper_fcvt_to_int(state: *mut u8, value_bits: u64, kind: u64, rm:
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
-    let (result, flags) = fp::fcvt_to_int(f64::from_bits(value_bits), kind as u8, rm as u8, frm);
+    let (result, flags) =
+        fp_math::fcvt_to_int(f64::from_bits(value_bits), kind as u8, rm as u8, frm);
     // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
@@ -122,7 +123,7 @@ extern "C" fn helper_fcvt_from_int(
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
-    let (bits, flags) = fp::fcvt_from_int(value, kind as u8, is_double != 0, rm as u8, frm);
+    let (bits, flags) = fp_math::fcvt_from_int(value, kind as u8, is_double != 0, rm as u8, frm);
     // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
@@ -142,7 +143,7 @@ extern "C" fn helper_fcvt_fmt(
         let state = unsafe { &*(state as *const JitCpuState) };
         ((state.fcsr >> 5) & 0x7) as u8
     };
-    let (out, flags) = fp::fcvt_fmt(bits, from_double != 0, to_double != 0, rm as u8, frm);
+    let (out, flags) = fp_math::fcvt_fmt(bits, from_double != 0, to_double != 0, rm as u8, frm);
     // SAFETY: same live-state contract as `helper_fp_begin`.
     let state = unsafe { &mut *(state as *mut JitCpuState) };
     state.fcsr |= flags as u64;
