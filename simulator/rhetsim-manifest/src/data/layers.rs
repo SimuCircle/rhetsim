@@ -291,7 +291,6 @@ fn resolve_machine(machine: &MachineDef, base_dir: &Path) -> OmniResult<Resolved
 
     let (mut manifest, isa, cpu_profile) =
         compose_manifest(machine, &soc, &board, &mut device_layers)?;
-    validate_manifest_arch(machine, arch, &manifest)?;
     manifest.profile = load_profile(machine, base_dir)?;
 
     Ok(ResolvedLayers {
@@ -437,33 +436,6 @@ fn validate_platform_arch(
                 "machine '{}': architecture '{}' does not match platform '{}' ({})",
                 machine.name, arch, platform.name, platform.arch
             )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_manifest_arch(
-    machine: &MachineDef,
-    arch: Option<&'static str>,
-    manifest: &Manifest,
-) -> OmniResult<()> {
-    let Some(arch) = arch else {
-        return Ok(());
-    };
-    for unit in &manifest.units {
-        let unit_arch = match unit.kind.as_str() {
-            "rhetsim-cpu-riscv" => Some("riscv64"),
-            "rhetsim-cpu-x86" => Some("x86_64"),
-            "rhetsim-cpu-arm" => Some("aarch64"),
-            _ => None,
-        };
-        if let Some(unit_arch) = unit_arch {
-            if unit_arch != arch {
-                return Err(OmniError::InvalidConfig(format!(
-                    "machine '{}': architecture '{}' does not match CPU unit '{}' ({})",
-                    machine.name, arch, unit.id, unit_arch
-                )));
-            }
         }
     }
     Ok(())
