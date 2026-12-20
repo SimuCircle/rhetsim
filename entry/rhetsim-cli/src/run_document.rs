@@ -248,6 +248,15 @@ fn notify_run_summary(summary: &RunSummary, runtime_error: Option<&str>) {
     });
 }
 
+struct DocumentRun<'a> {
+    document: &'a ManifestDocument,
+    manifest_dir: &'a Path,
+    source: &'a rhetsim_control::ManifestSource,
+    parsed: &'a crate::cli::args::ParsedArgs,
+    diag: &'a crate::cli::logging::Options,
+    checker_mode: CheckerMode,
+}
+
 /// Run a document through the shared frontend.
 pub(crate) fn run_document(
     document: &ManifestDocument,
@@ -264,12 +273,14 @@ pub(crate) fn run_document(
         ..RunSummary::default()
     };
     let result = run_document_inner(
-        document,
-        manifest_dir,
-        source,
-        parsed,
-        diag,
-        checker_mode,
+        DocumentRun {
+            document,
+            manifest_dir,
+            source,
+            parsed,
+            diag,
+            checker_mode,
+        },
         context,
         &mut summary,
     );
@@ -281,17 +292,19 @@ pub(crate) fn run_document(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_document_inner(
-    document: &ManifestDocument,
-    manifest_dir: &Path,
-    source: &rhetsim_control::ManifestSource,
-    parsed: &crate::cli::args::ParsedArgs,
-    diag: &crate::cli::logging::Options,
-    checker_mode: CheckerMode,
+    run: DocumentRun<'_>,
     context: RunContext,
     summary: &mut RunSummary,
 ) -> Result<(), cli::CliError> {
+    let DocumentRun {
+        document,
+        manifest_dir,
+        source,
+        parsed,
+        diag,
+        checker_mode,
+    } = run;
     info!(target: "platform", "Platform: {}", document.name());
     match document {
         ManifestDocument::Author(manifest) => {
@@ -364,9 +377,11 @@ fn run_document_inner(
         manifest_dir,
         parsed,
         diag,
-        boot_interactive,
-        session_mode,
-        max_reboots,
+        boot::platform::BootPreparationOptions {
+            interactive: boot_interactive,
+            session_mode,
+            max_reboots,
+        },
         context
             .cross_model
             .as_ref()
@@ -405,22 +420,22 @@ fn run_document_inner(
             .map(|output| Arc::clone(&output.handle)),
     };
     if session_mode {
-        match monitor::run(
-            &preparation,
+        match monitor::run(monitor::MonitorRequest {
+            preparation: &preparation,
             parsed,
             checker_mode,
-            &options,
-            stdio_monitor,
-            dev_monitor.as_deref(),
-            qmp_monitor.as_deref(),
-            budget.monitor_time_limit,
-            Some(source_kind(source)),
-            context
+            options: &options,
+            stdio: stdio_monitor,
+            dev_monitor: dev_monitor.as_deref(),
+            qmp_socket: qmp_monitor.as_deref(),
+            time_limit: budget.monitor_time_limit,
+            source: Some(source_kind(source)),
+            markers: context
                 .scenario
                 .as_ref()
                 .map(|scenario| scenario.markers.as_slice())
                 .unwrap_or(&[]),
-        ) {
+        }) {
             Ok(executed) => {
                 summary.executed = executed;
                 if executed {

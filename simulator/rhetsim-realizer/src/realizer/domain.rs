@@ -2,24 +2,32 @@
 
 use super::wiring::*;
 use super::*;
+use crate::boot_prepare::{prepare_boot_context, BootContextRequest};
+
+pub(super) struct DomainRealizeContext<'a> {
+    pub(super) expanded: &'a ExpandedManifest,
+    pub(super) manifest_dir: &'a Path,
+    pub(super) scope_plan: &'a ScopePlan,
+    pub(super) services: &'a SharedServices,
+    pub(super) shared_plan: &'a SharedPlan,
+    pub(super) world_map: &'a BTreeMap<DomainPath, SecurityWorld>,
+}
+
+pub(super) struct DomainRealizeOutputs<'a> {
+    pub(super) fidelity: &'a mut BTreeMap<String, FidelityLevel>,
+    pub(super) requested_fidelity: &'a mut BTreeMap<String, Option<FidelityRequest>>,
+    pub(super) warnings: &'a mut Vec<String>,
+    pub(super) boundary_set: &'a mut BoundarySet,
+}
 
 impl Realizer {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn realize_plans(
         &self,
         plans: &[DomainPlan<'_>],
         root_boot: Option<&BootDesc>,
-        expanded: &ExpandedManifest,
-        manifest_dir: &Path,
-        fidelity: &mut BTreeMap<String, FidelityLevel>,
-        requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
-        warnings: &mut Vec<String>,
-        scope_plan: &ScopePlan,
-        boundary_set: &mut BoundarySet,
-        services: &SharedServices,
-        shared_plan: &SharedPlan,
+        ctx: &DomainRealizeContext<'_>,
+        out: &mut DomainRealizeOutputs<'_>,
     ) -> OmniResult<Vec<DomainRuntime>> {
-        let world_map = domain_worlds(expanded)?;
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
             let boot = if plan.path.is_root() {
@@ -27,21 +35,7 @@ impl Realizer {
             } else {
                 plan.domain.boot.as_ref()
             };
-            let domain = self.realize_domain(
-                plan,
-                boot,
-                expanded,
-                manifest_dir,
-                fidelity,
-                requested_fidelity,
-                warnings,
-                scope_plan,
-                boundary_set,
-                services,
-                shared_plan,
-                &domains,
-                &world_map,
-            )?;
+            let domain = self.realize_domain(plan, boot, ctx, out, &domains)?;
             domains.push(domain);
         }
         Ok(domains)
@@ -66,19 +60,21 @@ impl Realizer {
         let root_boot = expanded.root_boot();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
-        let domains = self.realize_plans(
-            &plans,
-            root_boot,
-            &expanded,
+        let ctx = DomainRealizeContext {
+            expanded: &expanded,
             manifest_dir,
-            &mut fidelity,
-            &mut requested_fidelity,
-            &mut warnings,
-            &scope_plan,
-            &mut boundary_set,
-            &services,
-            &shared_plan,
-        )?;
+            scope_plan: &scope_plan,
+            services: &services,
+            shared_plan: &shared_plan,
+            world_map: &world_map,
+        };
+        let mut out = DomainRealizeOutputs {
+            fidelity: &mut fidelity,
+            requested_fidelity: &mut requested_fidelity,
+            warnings: &mut warnings,
+            boundary_set: &mut boundary_set,
+        };
+        let domains = self.realize_plans(&plans, root_boot, &ctx, &mut out)?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
         let domain_run_gates = composite_domain_run_gates(&expanded, &domains);
         boundary_set.arm()?;
@@ -112,60 +108,37 @@ impl Realizer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn realize_domain(
         &self,
         plan: &DomainPlan<'_>,
         boot: Option<&BootDesc>,
-        expanded: &ExpandedManifest,
-        manifest_dir: &Path,
-        fidelity: &mut BTreeMap<String, FidelityLevel>,
-        requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
-        warnings: &mut Vec<String>,
-        scope_plan: &ScopePlan,
-        boundary_set: &mut BoundarySet,
-        services: &SharedServices,
-        shared_plan: &SharedPlan,
+        ctx: &DomainRealizeContext<'_>,
+        out: &mut DomainRealizeOutputs<'_>,
         prior_domains: &[DomainRuntime],
-        world_map: &BTreeMap<DomainPath, SecurityWorld>,
     ) -> OmniResult<DomainRuntime> {
-        let boundary_views = boundary_set.take_bindings(&plan.path);
-        self.realize_domain_with_bindings(
-            plan,
-            boot,
-            expanded,
-            manifest_dir,
-            fidelity,
-            requested_fidelity,
-            warnings,
-            scope_plan,
-            boundary_set,
-            boundary_views,
-            services,
-            shared_plan,
-            prior_domains,
-            world_map,
-        )
+        let boundary_views = out.boundary_set.take_bindings(&plan.path);
+        self.realize_domain_with_bindings(plan, boot, ctx, out, boundary_views, prior_domains)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn realize_domain_with_bindings(
         &self,
         plan: &DomainPlan<'_>,
         domain_boot: Option<&BootDesc>,
-        expanded: &ExpandedManifest,
-        manifest_dir: &Path,
-        fidelity: &mut BTreeMap<String, FidelityLevel>,
-        requested_fidelity: &mut BTreeMap<String, Option<FidelityRequest>>,
-        warnings: &mut Vec<String>,
-        scope_plan: &ScopePlan,
-        boundary_set: &mut BoundarySet,
+        ctx: &DomainRealizeContext<'_>,
+        out: &mut DomainRealizeOutputs<'_>,
         mut boundary_views: Vec<BoundaryViewBinding>,
-        services: &SharedServices,
-        shared_plan: &SharedPlan,
         prior_domains: &[DomainRuntime],
-        world_map: &BTreeMap<DomainPath, SecurityWorld>,
     ) -> OmniResult<DomainRuntime> {
+        let expanded = ctx.expanded;
+        let manifest_dir = ctx.manifest_dir;
+        let scope_plan = ctx.scope_plan;
+        let services = ctx.services;
+        let shared_plan = ctx.shared_plan;
+        let world_map = ctx.world_map;
+        let fidelity = &mut *out.fidelity;
+        let requested_fidelity = &mut *out.requested_fidelity;
+        let warnings = &mut *out.warnings;
+        let boundary_set = &mut *out.boundary_set;
         let domain = plan.domain;
         let path = &plan.path;
         let world = world_map.get(path).copied().unwrap_or_default();
@@ -222,16 +195,16 @@ impl Realizer {
         };
         let boot_ctx = domain_boot
             .map(|desc| {
-                crate::boot_prepare::prepare_boot_context(
+                prepare_boot_context(BootContextRequest {
                     expanded,
                     path,
-                    desc,
+                    boot: desc,
                     manifest_dir,
                     dram_base,
-                    &boundary_nodes,
-                    &self.catalog,
-                    self.memory_override,
-                )
+                    boundary_nodes: &boundary_nodes,
+                    catalog: &self.catalog,
+                    memory_override: self.memory_override,
+                })
             })
             .transpose()?;
         let buses_desc = domain

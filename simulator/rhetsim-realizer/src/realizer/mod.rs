@@ -6,6 +6,7 @@
 //! registered by the composition root (the CLI), so this crate stays free of
 //! component dependencies.
 
+use self::domain::{DomainRealizeContext, DomainRealizeOutputs};
 use self::wiring::{composite_domain_run_gates, domain_worlds};
 use crate::boundary_plan::{BoundarySet, BoundaryViewBinding};
 use crate::dma_port::DmaPortRegistry;
@@ -190,22 +191,22 @@ impl Realizer {
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
         let world_map = domain_worlds(&expanded)?;
-        let domain = self.realize_domain_with_bindings(
-            plan,
-            boot,
-            &expanded,
+        let ctx = DomainRealizeContext {
+            expanded: &expanded,
             manifest_dir,
-            &mut fidelity,
-            &mut requested_fidelity,
-            &mut warnings,
-            &scope_plan,
-            &mut boundary_set,
-            bindings,
-            &services,
-            &shared_plan,
-            &[],
-            &world_map,
-        )?;
+            scope_plan: &scope_plan,
+            services: &services,
+            shared_plan: &shared_plan,
+            world_map: &world_map,
+        };
+        let mut out = DomainRealizeOutputs {
+            fidelity: &mut fidelity,
+            requested_fidelity: &mut requested_fidelity,
+            warnings: &mut warnings,
+            boundary_set: &mut boundary_set,
+        };
+        let domain =
+            self.realize_domain_with_bindings(plan, boot, &ctx, &mut out, bindings, &[])?;
         Ok(domain)
     }
 
@@ -255,6 +256,20 @@ impl Realizer {
         let mut domains = Vec::with_capacity(plans.len());
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
+        let ctx = DomainRealizeContext {
+            expanded: &expanded,
+            manifest_dir,
+            scope_plan: &scope_plan,
+            services: &services,
+            shared_plan: &shared_plan,
+            world_map: &world_map,
+        };
+        let mut out = DomainRealizeOutputs {
+            fidelity: &mut fidelity,
+            requested_fidelity: &mut requested_fidelity,
+            warnings: &mut warnings,
+            boundary_set: &mut boundary_set,
+        };
         for plan in &plans {
             if reserved.contains(&plan.path) {
                 let scope = scope_plan.domain_scope(&plan.path);
@@ -290,21 +305,7 @@ impl Realizer {
             } else {
                 plan.domain.boot.as_ref()
             };
-            let domain = self.realize_domain(
-                plan,
-                boot,
-                &expanded,
-                manifest_dir,
-                &mut fidelity,
-                &mut requested_fidelity,
-                &mut warnings,
-                &scope_plan,
-                &mut boundary_set,
-                &services,
-                &shared_plan,
-                &domains,
-                &world_map,
-            )?;
+            let domain = self.realize_domain(plan, boot, &ctx, &mut out, &domains)?;
             domains.push(domain);
         }
         warnings.extend(boundary_set.bind_dma_buses(&domains));
@@ -396,22 +397,22 @@ impl Realizer {
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
         let world_map = domain_worlds(&expanded)?;
-        let domain = self.realize_domain_with_bindings(
-            &root,
-            boot,
-            &expanded,
+        let ctx = DomainRealizeContext {
+            expanded: &expanded,
             manifest_dir,
-            &mut fidelity,
-            &mut requested_fidelity,
-            &mut warnings,
-            &scope_plan,
-            &mut boundary_set,
-            bindings,
-            &services,
-            &shared_plan,
-            &[],
-            &world_map,
-        )?;
+            scope_plan: &scope_plan,
+            services: &services,
+            shared_plan: &shared_plan,
+            world_map: &world_map,
+        };
+        let mut out = DomainRealizeOutputs {
+            fidelity: &mut fidelity,
+            requested_fidelity: &mut requested_fidelity,
+            warnings: &mut warnings,
+            boundary_set: &mut boundary_set,
+        };
+        let domain =
+            self.realize_domain_with_bindings(&root, boot, &ctx, &mut out, bindings, &[])?;
         Ok(domain)
     }
 
@@ -470,19 +471,22 @@ impl Realizer {
         let mut warnings = scope_plan.warnings().to_vec();
         let services = SharedServices::new();
         boundary_set.publish_services(&services)?;
-        let domains = self.realize_plans(
-            &realized,
-            None,
-            &expanded,
+        let world_map = domain_worlds(&expanded)?;
+        let ctx = DomainRealizeContext {
+            expanded: &expanded,
             manifest_dir,
-            &mut fidelity,
-            &mut requested_fidelity,
-            &mut warnings,
-            &scope_plan,
-            &mut boundary_set,
-            &services,
-            &shared_plan,
-        )?;
+            scope_plan: &scope_plan,
+            services: &services,
+            shared_plan: &shared_plan,
+            world_map: &world_map,
+        };
+        let mut out = DomainRealizeOutputs {
+            fidelity: &mut fidelity,
+            requested_fidelity: &mut requested_fidelity,
+            warnings: &mut warnings,
+            boundary_set: &mut boundary_set,
+        };
+        let domains = self.realize_plans(&realized, None, &ctx, &mut out)?;
         warnings.extend(boundary_set.bind_dma_buses(&domains));
 
         let mut boot_domains = Vec::new();

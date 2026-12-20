@@ -25,4 +25,4 @@ pub use metadata::{
 // Keep the original crate-visible monitor path for event helpers.
 #[allow(unused_imports)]
 pub(crate) use output::{dispatch_events, event_json};
-pub(crate) use runner::run;
+pub(crate) use runner::{run, MonitorRequest};

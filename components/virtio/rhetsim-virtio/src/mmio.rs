@@ -272,11 +272,13 @@ impl VirtioMmio {
         let (last, processed) = virtqueue::process_available(
             state.backend.as_mut(),
             self.mem.as_ref(),
-            index,
-            size,
-            desc,
-            avail,
-            used,
+            virtqueue::VirtQueueRings {
+                queue_index: index,
+                size,
+                desc,
+                avail,
+                used,
+            },
             last,
         );
         if let Some(queue) = state.queues.get_mut(index as usize) {

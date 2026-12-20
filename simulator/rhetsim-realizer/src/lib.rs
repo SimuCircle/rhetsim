@@ -24,7 +24,9 @@ pub use boot::{
     default_offset as default_boot_offset, load_boot_context, patch_chosen, resolve_asset_path,
     timebase_from_dtb, write_asset_to_bus,
 };
-pub use boot_prepare::{patch_root_dtb, prepare_boot_context, BoundaryDtNode};
+pub use boot_prepare::{
+    patch_root_dtb, prepare_boot_context, BootContextRequest, BoundaryDtNode, RootDtbPatch,
+};
 pub use boundary_channel::{ChannelBoundary, ChannelBuild, DeclarativeBoundary};
 pub use boundary_ext::{
     ExternalDomainBoundary, ExternalTransport, FabricPortBoundary, FabricRoute, FunctionResetSink,

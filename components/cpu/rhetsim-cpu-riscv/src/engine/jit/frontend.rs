@@ -14,7 +14,7 @@ use rhetsim_tcg::ir::{CompiledBlock, TcgBlock};
 use rhetsim_tcg::runtime::{begin_block, block_function, execute_block, memflags};
 use std::ops::{Deref, DerefMut};
 
-use super::emit::{emit_exit_with_pc, emit_instruction, EmitCtx};
+use super::emit::{emit_exit_with_pc, emit_instruction, EmitCtx, EmitInsn};
 use super::helpers::helper_symbols;
 use super::state::{tb_cache_index, JitCpuState, TbKey, EXIT_BLOCK_END, STATE_FREGS};
 use super::HelperContext;
@@ -169,7 +169,18 @@ impl RiscvFrontend {
             };
 
             for (idx, &(ref insn, insn_pc, insn_size, raw)) in insns.iter().enumerate() {
-                emit_instruction(&mut builder, &emit, insn, insn_pc, insn_size, idx, raw, smp)?;
+                emit_instruction(
+                    &mut builder,
+                    &emit,
+                    EmitInsn {
+                        insn,
+                        insn_pc,
+                        insn_size,
+                        idx,
+                        raw,
+                        smp,
+                    },
+                )?;
             }
 
             // Fallthrough: set PC past end of block

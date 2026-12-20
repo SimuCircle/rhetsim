@@ -90,18 +90,27 @@ fn drain_console_log(
     bytes
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ReplayOutcome {
+    replay: Value,
+    executed: bool,
+    passed: bool,
+    exit_code: i32,
+}
+
 fn write_replay_report(
     paths: &Option<ReportPaths>,
     document: &ManifestDocument,
     source: &rhetsim_control::ManifestSource,
     checker_mode: Option<CheckerMode>,
     expected: Option<&ReplayEvidence>,
-    replay: Value,
-    executed: bool,
-    passed: bool,
-    exit_code: i32,
+    outcome: ReplayOutcome,
 ) -> Result<(), CliError> {
+    let ReplayOutcome {
+        replay,
+        executed,
+        passed,
+        exit_code,
+    } = outcome;
     let Some(paths) = paths else {
         return Ok(());
     };
@@ -146,7 +155,6 @@ fn error_comparison(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     document: &ManifestDocument,
     manifest_dir: &Path,
@@ -183,10 +191,12 @@ pub(crate) fn run(
                 source,
                 None,
                 None,
-                json!({"status": "error", "matched": false, "reason": message}),
-                false,
-                false,
-                EXIT_RUNTIME,
+                ReplayOutcome {
+                    replay: json!({"status": "error", "matched": false, "reason": message}),
+                    executed: false,
+                    passed: false,
+                    exit_code: EXIT_RUNTIME,
+                },
             );
             return Err(CliError::runtime(message));
         }
@@ -199,10 +209,12 @@ pub(crate) fn run(
             source,
             evidence_checker_mode(&expected).ok(),
             Some(&expected),
-            json!({"status": "skipped", "matched": false, "reason": reason}),
-            false,
-            false,
-            EXIT_SKIP_PARTIAL,
+            ReplayOutcome {
+                replay: json!({"status": "skipped", "matched": false, "reason": reason}),
+                executed: false,
+                passed: false,
+                exit_code: EXIT_SKIP_PARTIAL,
+            },
         );
         return Err(skip_error(format!("replay skipped: {reason}")));
     }
@@ -215,10 +227,12 @@ pub(crate) fn run(
                 source,
                 evidence_checker_mode(&expected).ok(),
                 Some(&expected),
-                json!({"status": "skipped", "matched": false, "reason": reason}),
-                false,
-                false,
-                EXIT_SKIP_PARTIAL,
+                ReplayOutcome {
+                    replay: json!({"status": "skipped", "matched": false, "reason": reason}),
+                    executed: false,
+                    passed: false,
+                    exit_code: EXIT_SKIP_PARTIAL,
+                },
             );
             return Err(skip_error(format!("replay skipped: {reason}")));
         }
@@ -233,10 +247,12 @@ pub(crate) fn run(
             source,
             evidence_checker_mode(&expected).ok(),
             Some(&expected),
-            json!({"status": "error", "matched": false, "reason": message}),
-            false,
-            false,
-            EXIT_RUNTIME,
+            ReplayOutcome {
+                replay: json!({"status": "error", "matched": false, "reason": message}),
+                executed: false,
+                passed: false,
+                exit_code: EXIT_RUNTIME,
+            },
         );
         return Err(CliError::runtime(message));
     }
@@ -270,9 +286,11 @@ pub(crate) fn run(
         manifest_dir,
         parsed,
         diag,
-        true,
-        true,
-        0,
+        rhetsim_cli::boot::platform::BootPreparationOptions {
+            interactive: true,
+            session_mode: true,
+            max_reboots: 0,
+        },
         None,
     )?;
     let document = &preparation.document;
@@ -295,10 +313,12 @@ pub(crate) fn run(
             source,
             Some(checker_mode),
             Some(&expected),
-            comparison.to_json(),
-            false,
-            false,
-            EXIT_RUNTIME,
+            ReplayOutcome {
+                replay: comparison.to_json(),
+                executed: false,
+                passed: false,
+                exit_code: EXIT_RUNTIME,
+            },
         )?;
         println!("replay: mismatch ({})", comparison.mismatch_message());
         return Err(CliError::runtime(comparison.mismatch_message()));
@@ -328,10 +348,12 @@ pub(crate) fn run(
                 source,
                 Some(checker_mode),
                 Some(&expected),
-                json!({"status": "error", "matched": false, "reason": message}),
-                false,
-                false,
-                EXIT_RUNTIME,
+                ReplayOutcome {
+                    replay: json!({"status": "error", "matched": false, "reason": message}),
+                    executed: false,
+                    passed: false,
+                    exit_code: EXIT_RUNTIME,
+                },
             );
             return Err(CliError::runtime(message));
         }
@@ -409,10 +431,12 @@ pub(crate) fn run(
                 source,
                 Some(checker_mode),
                 Some(&expected),
-                json!({"status": "error", "matched": false, "reason": message}),
-                true,
-                false,
-                EXIT_RUNTIME,
+                ReplayOutcome {
+                    replay: json!({"status": "error", "matched": false, "reason": message}),
+                    executed: true,
+                    passed: false,
+                    exit_code: EXIT_RUNTIME,
+                },
             );
             return Err(CliError::runtime(message));
         }
@@ -437,10 +461,12 @@ pub(crate) fn run(
             source,
             Some(checker_mode),
             Some(&expected),
-            json!({"status": "error", "matched": false, "reason": message}),
-            true,
-            false,
-            EXIT_RUNTIME,
+            ReplayOutcome {
+                replay: json!({"status": "error", "matched": false, "reason": message}),
+                executed: true,
+                passed: false,
+                exit_code: EXIT_RUNTIME,
+            },
         );
         return Err(CliError::runtime(message));
     }
@@ -472,10 +498,12 @@ pub(crate) fn run(
                 source,
                 Some(checker_mode),
                 Some(&expected),
-                json!({"status": "error", "matched": false, "reason": message}),
-                true,
-                false,
-                EXIT_RUNTIME,
+                ReplayOutcome {
+                    replay: json!({"status": "error", "matched": false, "reason": message}),
+                    executed: true,
+                    passed: false,
+                    exit_code: EXIT_RUNTIME,
+                },
             );
             return Err(CliError::runtime(message));
         }
@@ -488,10 +516,12 @@ pub(crate) fn run(
         source,
         Some(checker_mode),
         Some(&expected),
-        replay_value,
-        true,
-        comparison.matched,
-        if comparison.matched { 0 } else { EXIT_RUNTIME },
+        ReplayOutcome {
+            replay: replay_value,
+            executed: true,
+            passed: comparison.matched,
+            exit_code: if comparison.matched { 0 } else { EXIT_RUNTIME },
+        },
     )?;
     if comparison.matched {
         println!(

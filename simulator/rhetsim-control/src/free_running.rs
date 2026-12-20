@@ -23,7 +23,7 @@ use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_core::wake::WakeHook;
 use rhetsim_kit::behavior::class_has_role;
 use rhetsim_kit::{ComponentCatalog, ComponentRole, DomainPath, ExecutionScopeKind, ScopeId};
-use rhetsim_realizer::{prepare_boot_context, DomainRuntime, Platform};
+use rhetsim_realizer::{prepare_boot_context, BootContextRequest, DomainRuntime, Platform};
 use rhetsim_runtime::mttcg::{MttcgClock, MttcgConfig, MttcgMode, MttcgTuning, DEFAULT_SLICE};
 use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope};
 use std::collections::BTreeMap;
@@ -722,16 +722,16 @@ pub(crate) fn build_domain_scopes(
                     .map_err(|error| error.to_string())?;
                 let (dram_base, _) = rhetsim_manifest::domain_dram(&view, catalog);
                 Some(
-                    prepare_boot_context(
-                        &expanded,
-                        &plan.path,
+                    prepare_boot_context(BootContextRequest {
+                        expanded: &expanded,
+                        path: &plan.path,
                         boot,
                         manifest_dir,
                         dram_base,
-                        &[],
+                        boundary_nodes: &[],
                         catalog,
-                        None,
-                    )
+                        memory_override: None,
+                    })
                     .map_err(|error| error.to_string())?,
                 )
             }

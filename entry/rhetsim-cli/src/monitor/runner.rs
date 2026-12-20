@@ -24,24 +24,38 @@ use super::MONITOR_QUANTUM_NS;
 /// Idle poll interval when the session is stopped or has no executable units.
 const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
+/// Parsed request for one interactive monitor session.
+pub(crate) struct MonitorRequest<'a> {
+    pub(crate) preparation: &'a crate::boot::platform::RunPreparation,
+    pub(crate) parsed: &'a ParsedArgs,
+    pub(crate) checker_mode: CheckerMode,
+    pub(crate) options: &'a RunOptions,
+    pub(crate) stdio: bool,
+    pub(crate) dev_monitor: Option<&'a str>,
+    pub(crate) qmp_socket: Option<&'a str>,
+    pub(crate) time_limit: Option<u64>,
+    pub(crate) source: Option<&'static str>,
+    pub(crate) markers: &'a [String],
+}
+
 /// Run a manifest document as an interactive Session.
 ///
 /// `stdio` enables the stdio user monitor; `dev_monitor` is an optional
 /// `unix:<path>` developer socket. Returns whether the platform had executable
 /// units.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run(
-    preparation: &crate::boot::platform::RunPreparation,
-    parsed: &ParsedArgs,
-    checker_mode: CheckerMode,
-    options: &RunOptions,
-    stdio: bool,
-    dev_monitor: Option<&str>,
-    qmp_socket: Option<&str>,
-    time_limit: Option<u64>,
-    source: Option<&'static str>,
-    markers: &[String],
-) -> Result<bool, String> {
+pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
+    let MonitorRequest {
+        preparation,
+        parsed,
+        checker_mode,
+        options,
+        stdio,
+        dev_monitor,
+        qmp_socket,
+        time_limit,
+        source,
+        markers,
+    } = request;
     let document = &preparation.document;
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),

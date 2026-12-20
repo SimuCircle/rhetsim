@@ -2,6 +2,17 @@
 
 use super::*;
 
+struct KvmCpuSetup<'a> {
+    id: &'a str,
+    memory_size: usize,
+    mode: CpuMode,
+    with_irqchip: bool,
+    with_pit: bool,
+    vcpu_count: usize,
+    external_pci: Option<Arc<Mutex<PciHost>>>,
+    install_defaults: bool,
+}
+
 impl KvmCpu {
     /// Whether `/dev/kvm` can be opened on this host.
     pub fn available() -> bool {
@@ -94,16 +105,16 @@ impl KvmCpu {
         irqchip: bool,
         pit: bool,
     ) -> OmniResult<Self> {
-        Self::new_inner_impl(
+        Self::new_inner_impl(KvmCpuSetup {
             id,
             memory_size,
             mode,
-            irqchip,
-            pit,
+            with_irqchip: irqchip,
+            with_pit: pit,
             vcpu_count,
-            Some(pci),
-            false,
-        )
+            external_pci: Some(pci),
+            install_defaults: false,
+        })
     }
 
     pub(crate) fn host_services(&self) -> Arc<KvmHostServices> {
@@ -117,29 +128,29 @@ impl KvmCpu {
         with_irqchip: bool,
         vcpu_count: usize,
     ) -> OmniResult<Self> {
-        Self::new_inner_impl(
+        Self::new_inner_impl(KvmCpuSetup {
             id,
             memory_size,
             mode,
             with_irqchip,
-            with_irqchip,
+            with_pit: with_irqchip,
             vcpu_count,
-            None,
-            true,
-        )
+            external_pci: None,
+            install_defaults: true,
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn new_inner_impl(
-        id: &str,
-        memory_size: usize,
-        mode: CpuMode,
-        with_irqchip: bool,
-        with_pit: bool,
-        vcpu_count: usize,
-        external_pci: Option<Arc<Mutex<PciHost>>>,
-        install_defaults: bool,
-    ) -> OmniResult<Self> {
+    fn new_inner_impl(setup: KvmCpuSetup<'_>) -> OmniResult<Self> {
+        let KvmCpuSetup {
+            id,
+            memory_size,
+            mode,
+            with_irqchip,
+            with_pit,
+            vcpu_count,
+            external_pci,
+            install_defaults,
+        } = setup;
         if vcpu_count == 0 || vcpu_count > 256 {
             return Err(OmniError::InvalidConfig(format!(
                 "invalid vCPU count {vcpu_count}"

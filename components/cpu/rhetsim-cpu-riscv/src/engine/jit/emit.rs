@@ -56,6 +56,17 @@ impl EmitPoint {
     }
 }
 
+/// One decoded instruction and its block-local translation coordinates.
+#[derive(Clone, Copy)]
+pub(crate) struct EmitInsn<'a> {
+    pub(crate) insn: &'a Instruction,
+    pub(crate) insn_pc: u64,
+    pub(crate) insn_size: u64,
+    pub(crate) idx: usize,
+    pub(crate) raw: u32,
+    pub(crate) smp: bool,
+}
+
 /// Decoded FP ALU fields passed to [`emit_fp_op`].
 #[derive(Clone, Copy)]
 pub(crate) struct EmitFpOp {

@@ -118,18 +118,18 @@ fn memory_node_is_untouched_without_an_override() {
     // without -m the node must stay exactly as authored.
     let data = dtb_with_memory(0x8200_0000, 0x07E0_0000);
     let expanded = expanded_with_unit("");
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &ComponentCatalog::new(),
-        None,
-        None,
-        &[],
-        None,
-        0x0,
-        0x2000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &ComponentCatalog::new(),
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: None,
+        dram_base: 0x0,
+        dram_size: 0x2000_0000,
+    })
     .expect("patch");
     assert_eq!(
         dtb_memory_reg(&patched),
@@ -142,18 +142,18 @@ fn memory_node_is_untouched_without_an_override() {
 fn memory_override_within_dram_range_patches_the_node() {
     let data = dtb_with_memory(0x8000_0000, 0x2000_0000);
     let expanded = expanded_with_unit("");
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &ComponentCatalog::new(),
-        None,
-        None,
-        &[],
-        Some(0x4000_0000),
-        0x8000_0000,
-        0x4000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &ComponentCatalog::new(),
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: Some(0x4000_0000),
+        dram_base: 0x8000_0000,
+        dram_size: 0x4000_0000,
+    })
     .expect("patch");
     assert_eq!(
         dtb_memory_reg(&patched),
@@ -168,18 +168,18 @@ fn memory_override_beyond_dram_range_is_rejected() {
     // 0x8200_0000 + 0x2000_0000 = 0xA200_0000 lies beyond the 512MiB
     // DRAM at 0x0..0x2000_0000.
     let expanded = expanded_with_unit("");
-    let error = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &ComponentCatalog::new(),
-        None,
-        None,
-        &[],
-        Some(0x2000_0000),
-        0x0,
-        0x2000_0000,
-    )
+    let error = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &ComponentCatalog::new(),
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: Some(0x2000_0000),
+        dram_base: 0x0,
+        dram_size: 0x2000_0000,
+    })
     .expect_err("out-of-range override must fail");
     let error = error.to_string();
     assert!(error.contains("exceeds the domain DRAM range"), "{error}");
@@ -197,18 +197,18 @@ fn boundary_boot_dtb_node_is_generated() {
         boundary_id: "mbox0",
         side: "a",
     }];
-    let patched = patch_root_dtb(
-        &base_dtb(),
-        &expanded,
-        &DomainPath::root(),
-        &intc_catalog(),
-        None,
-        None,
-        &specs,
-        None,
-        0x8000_0000,
-        0x4000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &base_dtb(),
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &intc_catalog(),
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &specs,
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x4000_0000,
+    })
     .expect("patch DTB");
     let fdt = Fdt::parse(&patched).expect("parse patched DTB");
     let node = fdt.find("/soc/channel@30000000").expect("channel node");
@@ -236,18 +236,18 @@ fn boundary_dtb_without_irq_omits_interrupts() {
         boundary_id: "mbox1",
         side: "b",
     }];
-    let patched = patch_root_dtb(
-        &base_dtb(),
-        &expanded,
-        &DomainPath::root(),
-        &ComponentCatalog::new(),
-        None,
-        None,
-        &specs,
-        None,
-        0x8000_0000,
-        0x4000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &base_dtb(),
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &ComponentCatalog::new(),
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &specs,
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x4000_0000,
+    })
     .expect("patch DTB");
     let fdt = Fdt::parse(&patched).expect("parse patched DTB");
     let node = fdt.find("/soc/channel@30001000").expect("channel node");
@@ -281,18 +281,18 @@ fn overlay_keeps_k230_board_tree_and_relocates_finisher_phandle() {
     let expanded = expanded_reference("embedded/canmv-k230/machine.toml");
     let catalog = rhetsim_cli::catalog().expect("catalog");
     let data = std::fs::read(reference("embedded/canmv-k230/soc/k230.dtb")).expect("read dtb");
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &catalog,
-        None,
-        None,
-        &[],
-        None,
-        0,
-        0x2000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &catalog,
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: None,
+        dram_base: 0,
+        dram_size: 0x2000_0000,
+    })
     .expect("patch K230 DTB");
     let fdt = Fdt::parse(&patched).expect("parse K230 DTB");
     // Existing board properties are preserved.
@@ -352,18 +352,18 @@ fn overlay_keeps_board_cpu_topology_and_existing_plic_irqs() {
     root.add_child(soc);
     let data = Fdt { root }.to_bytes().expect("board dtb");
 
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &catalog,
-        None,
-        None,
-        &[],
-        None,
-        0,
-        0x2000_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &catalog,
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: None,
+        dram_base: 0,
+        dram_size: 0x2000_0000,
+    })
     .expect("patch board DTB");
     let fdt = Fdt::parse(&patched).expect("parse patched DTB");
     assert!(fdt.find("/cpus/cpu@1").is_none());
@@ -392,18 +392,18 @@ fn overlay_resolves_boundary_irq_parent_from_component_describer() {
         boundary_id: "mbox0",
         side: "a",
     }];
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &catalog,
-        None,
-        None,
-        &specs,
-        None,
-        0x8000_0000,
-        0x0400_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &catalog,
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &specs,
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x0400_0000,
+    })
     .expect("patch riscv-virt DTB");
     let fdt = Fdt::parse(&patched).expect("parse");
     let plic_phandle = fdt
@@ -471,18 +471,18 @@ fn overlay_adds_virtio_and_pci_nodes_from_component_describers() {
         .expand_with_catalog(&manifest, &catalog)
         .expect("expand");
     let data = std::fs::read(reference("embedded/riscv-virt/soc/riscv-virt.dtb")).expect("dtb");
-    let patched = patch_root_dtb(
-        &data,
-        &expanded,
-        &DomainPath::root(),
-        &catalog,
-        None,
-        None,
-        &[],
-        None,
-        0x8000_0000,
-        0x0400_0000,
-    )
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &catalog,
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x0400_0000,
+    })
     .expect("patch riscv-virt DTB");
     let fdt = Fdt::parse(&patched).expect("parse");
     let plic_phandle = fdt
@@ -575,16 +575,16 @@ targets = [
     let view = rhetsim_manifest::DomainView::root(&expanded).expect("root view");
     let boot = expanded.root_boot().cloned().expect("root boot");
     let (dram_base, _) = rhetsim_manifest::domain_dram(&view, &catalog);
-    let ctx = prepare_boot_context(
-        &expanded,
-        &DomainPath::root(),
-        &boot,
-        &dir,
+    let ctx = prepare_boot_context(BootContextRequest {
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        boot: &boot,
+        manifest_dir: &dir,
         dram_base,
-        &[],
-        &catalog,
-        None,
-    )
+        boundary_nodes: &[],
+        catalog: &catalog,
+        memory_override: None,
+    })
     .expect("prepare root boot context");
     let dtb = ctx.asset("dtb").expect("generated DTB asset");
     assert_eq!(dtb.path, PathBuf::from("<generated>"));

@@ -58,17 +58,19 @@ fn resolve_asset_path(manifest_dir: &Path, path: &str) -> PathBuf {
 }
 
 impl PreparedBoot {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         expanded: Arc<ExpandedManifest>,
         manifest_dir: &Path,
         parsed: &ParsedArgs,
         diag: &DiagOptions,
-        interactive: bool,
-        session_mode: bool,
-        max_reboots: u64,
+        options: BootPreparationOptions,
         plan: &BootPlan<'_>,
     ) -> Result<(Self, Box<dyn BootHooks>), crate::cli::CliError> {
+        let BootPreparationOptions {
+            interactive,
+            session_mode,
+            max_reboots,
+        } = options;
         let view = plan.root.clone();
         let root_boot = expanded.root_boot().cloned();
         let reference_boot = reference_boot(&expanded, root_boot.as_ref()).cloned();

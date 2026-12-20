@@ -2,17 +2,19 @@
 
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_instruction(
     builder: &mut FunctionBuilder,
     ctx: &EmitCtx,
-    insn: &Instruction,
-    insn_pc: u64,
-    insn_size: u64,
-    idx: usize,
-    raw: u32,
-    smp: bool,
+    emit: EmitInsn<'_>,
 ) -> Option<()> {
+    let EmitInsn {
+        insn,
+        insn_pc,
+        insn_size,
+        idx,
+        raw,
+        smp,
+    } = emit;
     let state_ptr = ctx.state_ptr;
     let exit_block = ctx.exit_block;
     match insn {

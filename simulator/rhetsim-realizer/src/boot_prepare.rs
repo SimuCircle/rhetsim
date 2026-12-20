@@ -38,6 +38,18 @@ pub struct BoundaryDtNode<'a> {
     pub side: &'a str,
 }
 
+/// Inputs for preparing one domain boot context.
+pub struct BootContextRequest<'a, 'nodes> {
+    pub expanded: &'a ExpandedManifest,
+    pub path: &'a DomainPath,
+    pub boot: &'a rhetsim_manifest::manifest::BootDesc,
+    pub manifest_dir: &'a Path,
+    pub dram_base: u64,
+    pub boundary_nodes: &'a [BoundaryDtNode<'nodes>],
+    pub catalog: &'a rhetsim_kit::ComponentCatalog,
+    pub memory_override: Option<u64>,
+}
+
 /// Load and prepare the boot context of one domain.
 ///
 /// The platform keeps prebuilt device trees authoritative: `/chosen` and an
@@ -45,17 +57,17 @@ pub struct BoundaryDtNode<'a> {
 /// [`SystemDescriber`](rhetsim_kit::system_desc::SystemDescriber)
 /// contributions are applied as an overlay that adds missing nodes while
 /// preserving existing board nodes and properties.
-#[allow(clippy::too_many_arguments)]
-pub fn prepare_boot_context(
-    expanded: &ExpandedManifest,
-    path: &DomainPath,
-    boot: &rhetsim_manifest::manifest::BootDesc,
-    manifest_dir: &Path,
-    dram_base: u64,
-    boundary_nodes: &[BoundaryDtNode<'_>],
-    catalog: &rhetsim_kit::ComponentCatalog,
-    memory_override: Option<u64>,
-) -> OmniResult<BootContext> {
+pub fn prepare_boot_context(request: BootContextRequest<'_, '_>) -> OmniResult<BootContext> {
+    let BootContextRequest {
+        expanded,
+        path,
+        boot,
+        manifest_dir,
+        dram_base,
+        boundary_nodes,
+        catalog,
+        memory_override,
+    } = request;
     let view = DomainView::at(expanded, path)?;
     let local_cpu_count = view
         .units()
@@ -126,18 +138,18 @@ fn prepare_root_context(
         None => None,
     };
     if let Some(dtb) = ctx.asset(AssetKind::DTB).cloned() {
-        let patched = patch_root_dtb(
-            &dtb.data,
+        let patched = patch_root_dtb(RootDtbPatch {
+            data: &dtb.data,
             expanded,
-            view.path(),
+            path: view.path(),
             catalog,
-            ctx.desc.append.as_deref(),
+            bootargs: ctx.desc.append.as_deref(),
             initrd,
             boundary_nodes,
-            memory_override,
+            memory_size: memory_override,
             dram_base,
             dram_size,
-        )
+        })
         .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
         replace_dtb_asset(&mut ctx, &dtb, patched);
         return Ok(ctx);
@@ -154,18 +166,18 @@ fn prepare_root_context(
     let generated =
         crate::system_desc::generate_domain_dtb(expanded, view.path(), catalog, &options)
             .map_err(|error| OmniError::InvalidConfig(format!("root DTB: {error}")))?;
-    let patched = patch_root_dtb(
-        &generated,
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &generated,
         expanded,
-        view.path(),
+        path: view.path(),
         catalog,
-        ctx.desc.append.as_deref(),
+        bootargs: ctx.desc.append.as_deref(),
         initrd,
         boundary_nodes,
-        memory_override,
+        memory_size: memory_override,
         dram_base,
         dram_size,
-    )
+    })
     .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
     info!(
         target: "boot",
@@ -232,21 +244,35 @@ fn root_dtb_address(requested: Option<u64>, dram_base: u64, dram_size: u64) -> u
     }
 }
 
+/// Inputs for generic root DTB preparation.
+pub struct RootDtbPatch<'a, 'nodes> {
+    pub data: &'a [u8],
+    pub expanded: &'a ExpandedManifest,
+    pub path: &'a DomainPath,
+    pub catalog: &'a rhetsim_kit::ComponentCatalog,
+    pub bootargs: Option<&'a str>,
+    pub initrd: Option<(u64, u64)>,
+    pub boundary_nodes: &'a [BoundaryDtNode<'nodes>],
+    pub memory_size: Option<u64>,
+    pub dram_base: u64,
+    pub dram_size: u64,
+}
+
 /// Apply generic root DTB preparation: `/chosen`, explicit memory override,
 /// component describer overlay and boundary channel nodes.
-#[allow(clippy::too_many_arguments)]
-pub fn patch_root_dtb(
-    data: &[u8],
-    expanded: &ExpandedManifest,
-    path: &DomainPath,
-    catalog: &rhetsim_kit::ComponentCatalog,
-    bootargs: Option<&str>,
-    initrd: Option<(u64, u64)>,
-    boundary_nodes: &[BoundaryDtNode<'_>],
-    memory_size: Option<u64>,
-    dram_base: u64,
-    dram_size: u64,
-) -> OmniResult<Vec<u8>> {
+pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> OmniResult<Vec<u8>> {
+    let RootDtbPatch {
+        data,
+        expanded,
+        path,
+        catalog,
+        bootargs,
+        initrd,
+        boundary_nodes,
+        memory_size,
+        dram_base,
+        dram_size,
+    } = patch;
     let mut fdt = Fdt::parse(data)
         .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
     let board_cpus = rhetsim_manifest::dtb::count_cpu_nodes(&fdt);

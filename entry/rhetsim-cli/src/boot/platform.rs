@@ -159,16 +159,21 @@ pub struct RunPreparation {
     shared: Option<Arc<Mutex<BootShared>>>,
 }
 
+/// Interactive/session mode and reboot options for boot preparation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BootPreparationOptions {
+    pub interactive: bool,
+    pub session_mode: bool,
+    pub max_reboots: u64,
+}
+
 impl RunPreparation {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         document: &ManifestDocument,
         manifest_dir: &Path,
         parsed: &ParsedArgs,
         diag: &DiagOptions,
-        interactive: bool,
-        session_mode: bool,
-        max_reboots: u64,
+        options: BootPreparationOptions,
         canonical: Option<Arc<rhetsim_control::CanonicalEventRecorder>>,
     ) -> Result<Self, crate::cli::CliError> {
         let document = document.clone();
@@ -191,9 +196,7 @@ impl RunPreparation {
                 manifest_dir,
                 parsed,
                 diag,
-                interactive,
-                session_mode,
-                max_reboots,
+                options,
                 &plan,
             )?;
             buffers.children = vec![Vec::new(); prep.active_children.len()];

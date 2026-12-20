@@ -331,11 +331,13 @@ impl VirtioPci {
         let (last, processed) = crate::virtqueue::process_available(
             self.backend.as_mut(),
             self.mem.as_ref(),
-            index,
-            size,
-            desc,
-            avail,
-            used,
+            crate::virtqueue::VirtQueueRings {
+                queue_index: index,
+                size,
+                desc,
+                avail,
+                used,
+            },
             last,
         );
         if let Some(queue) = self.queues.get_mut(index as usize) {

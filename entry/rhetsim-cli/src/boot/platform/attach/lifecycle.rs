@@ -37,17 +37,18 @@ pub(super) fn child_boot_provider(
             return Ok(None);
         };
         let (dram_base, _) = rhetsim_manifest::boot_plan::domain_dram(&view, &catalog);
-        let context = rhetsim_realizer::prepare_boot_context(
-            &expanded,
-            &path,
-            &boot,
-            &manifest_dir,
-            dram_base,
-            &[],
-            &catalog,
-            None,
-        )
-        .map_err(|error| error.to_string())?;
+        let context =
+            rhetsim_realizer::prepare_boot_context(rhetsim_realizer::BootContextRequest {
+                expanded: &expanded,
+                path: &path,
+                boot: &boot,
+                manifest_dir: &manifest_dir,
+                dram_base,
+                boundary_nodes: &[],
+                catalog: &catalog,
+                memory_override: None,
+            })
+            .map_err(|error| error.to_string())?;
         info!(
             target: "boot",
             "active child '{}' boot context reloaded ({}, dtb={})",

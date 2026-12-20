@@ -343,19 +343,29 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct WorkerContext<'a, P: MttcgPlatform + ?Sized> {
+    slice: u64,
+    platform: &'a P,
+    hub: &'a WakeHub,
+    idle_horizon: u64,
+    stop: &'a AtomicBool,
+    failed: &'a AtomicBool,
+    failure: &'a Mutex<Option<String>>,
+}
+
 fn worker_loop<P: MttcgPlatform + ?Sized>(
     mut cpu: Box<dyn MttcgHart>,
     hart: usize,
-    slice: u64,
-    platform: &P,
     status: &HartStatus,
-    hub: &WakeHub,
-    idle_horizon: u64,
-    stop: &AtomicBool,
-    failed: &AtomicBool,
-    failure: &Mutex<Option<String>>,
+    ctx: &WorkerContext<'_, P>,
 ) -> Box<dyn MttcgHart> {
+    let slice = ctx.slice;
+    let platform = ctx.platform;
+    let hub = ctx.hub;
+    let idle_horizon = ctx.idle_horizon;
+    let stop = ctx.stop;
+    let failed = ctx.failed;
+    let failure = ctx.failure;
     status.publish(&*cpu, false);
     loop {
         if stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire) {
@@ -432,27 +442,46 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
     cpu
 }
 
+/// Boot-time inputs for one MTTCG slice run.
+pub struct MttcgBootSpec<'a> {
+    pub stop: Arc<AtomicBool>,
+    pub max_steps: u64,
+    pub interactive: bool,
+    pub config: &'a MttcgConfig,
+    pub mode: MttcgMode,
+    pub tuning: &'a MttcgTuning,
+    pub console_out: &'a mut Option<Box<dyn IoWrite + Send>>,
+    pub all_output: &'a mut Vec<u8>,
+    pub poll_io: Option<&'a (dyn Fn() + Send + Sync)>,
+    pub device_poll: Option<&'a (dyn Fn() + Send + Sync)>,
+    pub device_next_event: Option<&'a (dyn Fn() -> Option<u64> + Send + Sync)>,
+    pub timeline: Option<TimelineHandle>,
+    pub fence_epoch: Arc<AtomicU64>,
+}
+
 /// Run free-running harts until the guest stops, the step budget expires or a
 /// platform hook requests a stop. Returns the harts even when the run fails so
 /// the caller can restore or inspect their final state.
-#[allow(clippy::too_many_arguments)]
 pub fn run_mttcg_boot(
     mut cpus: Vec<Box<dyn MttcgHart>>,
     platform: Arc<dyn MttcgPlatform>,
-    stop: Arc<AtomicBool>,
-    max_steps: u64,
-    interactive: bool,
-    config: &MttcgConfig,
-    mode: MttcgMode,
-    tuning: &MttcgTuning,
-    console_out: &mut Option<Box<dyn IoWrite + Send>>,
-    all_output: &mut Vec<u8>,
-    poll_io: Option<&(dyn Fn() + Send + Sync)>,
-    device_poll: Option<&(dyn Fn() + Send + Sync)>,
-    device_next_event: Option<&(dyn Fn() -> Option<u64> + Send + Sync)>,
-    timeline: Option<TimelineHandle>,
-    fence_epoch: Arc<AtomicU64>,
+    spec: MttcgBootSpec<'_>,
 ) -> (Vec<Box<dyn MttcgHart>>, Result<MttcgStats, String>) {
+    let MttcgBootSpec {
+        stop,
+        max_steps,
+        interactive,
+        config,
+        mode,
+        tuning,
+        console_out,
+        all_output,
+        poll_io,
+        device_poll,
+        device_next_event,
+        timeline,
+        fence_epoch,
+    } = spec;
     let num_harts = platform.num_harts();
     if num_harts == 0 || cpus.len() != num_harts {
         return (
@@ -549,19 +578,17 @@ pub fn run_mttcg_boot(
         let slice = config.slice;
         let idle_horizon = tuning.idle_horizon_ticks;
         handles.push(std::thread::spawn(move || {
+            let worker = WorkerContext {
+                slice,
+                platform: platform.as_ref(),
+                hub: &hub,
+                idle_horizon,
+                stop: &stop,
+                failed: &failed,
+                failure: &failure,
+            };
             let result = catch_unwind(AssertUnwindSafe(|| {
-                worker_loop(
-                    cpu,
-                    hart,
-                    slice,
-                    platform.as_ref(),
-                    &status,
-                    &hub,
-                    idle_horizon,
-                    &stop,
-                    &failed,
-                    &failure,
-                )
+                worker_loop(cpu, hart, &status, &worker)
             }));
             match result {
                 Ok(cpu) => (Some(cpu), None),
