@@ -22,7 +22,9 @@ pub enum PioPowerAction {
 /// One device attached to the I/O port space.
 ///
 /// `port` is the absolute 16-bit I/O port and `data` holds the transferred
-/// bytes starting at `port`. The methods return `true` when the device
+/// bytes starting at `port`. A multi-byte or string I/O access can start at
+/// any port inside a registered range and may span beyond its end (for
+/// example the fw_cfg data port). The methods return `true` when the device
 /// handled the access and `false` to let another overlapping device try (or
 /// for the machine core to treat the access as unhandled).
 pub trait IoPortDevice: Send + Sync {
@@ -75,7 +77,7 @@ impl PioBus {
             .regions
             .read_or_recover()
             .iter()
-            .filter(|region| region.covers(port, data.len()))
+            .filter(|region| region.covers(port))
             .map(|region| Arc::clone(&region.device))
             .collect();
         for device in devices {
@@ -92,7 +94,7 @@ impl PioBus {
             .regions
             .read_or_recover()
             .iter()
-            .filter(|region| region.covers(port, data.len()))
+            .filter(|region| region.covers(port))
             .map(|region| Arc::clone(&region.device))
             .collect();
         for device in devices {
@@ -110,10 +112,9 @@ impl PioBus {
 }
 
 impl PioRegion {
-    fn covers(&self, port: u16, len: usize) -> bool {
-        let start = u32::from(port);
-        let end = start + len as u32;
-        start >= self.start && end <= self.end
+    fn covers(&self, port: u16) -> bool {
+        let port = u32::from(port);
+        port >= self.start && port < self.end
     }
 }
 

@@ -56,8 +56,8 @@ impl Unit for FwCfgUnit {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_fw_cfg(Arc::clone(&self.fw_cfg));
         host.attach_pio(
-            0x510,
-            2,
+            crate::fwcfg::SELECTOR_PORT,
+            crate::fwcfg::IO_PORT_SIZE,
             Arc::new(FwCfgPort {
                 fw_cfg: Arc::clone(&self.fw_cfg),
             }),

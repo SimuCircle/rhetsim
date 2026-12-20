@@ -82,7 +82,11 @@ pub(crate) fn install_standalone_devices(host: &Arc<KvmHostServices>, memory_siz
     let _ = host_ref.attach_pio(0x64, 1, reset);
     let fw_cfg = Arc::new(Mutex::new(FwCfg::new()));
     host.set_fw_cfg(Arc::clone(&fw_cfg));
-    let _ = host_ref.attach_pio(0x510, 2, Arc::new(FwCfgPort { fw_cfg }));
+    let _ = host_ref.attach_pio(
+        crate::fwcfg::SELECTOR_PORT,
+        crate::fwcfg::IO_PORT_SIZE,
+        Arc::new(FwCfgPort { fw_cfg }),
+    );
     let _ = host_ref.attach_pio(
         0xcf8,
         8,

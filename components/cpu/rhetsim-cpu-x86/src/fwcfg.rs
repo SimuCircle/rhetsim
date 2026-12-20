@@ -9,6 +9,11 @@
 pub const SELECTOR_PORT: u16 = 0x510;
 /// fw_cfg data port (8-bit, accessible with wider I/O too).
 pub const DATA_PORT: u16 = 0x511;
+/// PIO window covering the selector and wide data-port accesses.
+///
+/// OVMF reads the data port with 32-bit I/O at `0x511..0x515`, so the
+/// registered PIO region must span more than the two selector bytes.
+pub const IO_PORT_SIZE: u16 = 8;
 
 const SIGNATURE: &[u8] = b"QEMU";
 static REVISION: [u8; 4] = 1u32.to_be_bytes();

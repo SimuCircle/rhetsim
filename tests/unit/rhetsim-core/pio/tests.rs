@@ -44,3 +44,18 @@ fn dispatches_to_matching_regions_and_falls_through_on_false() {
     assert!(bus.attach(0xfff8, 16, second).is_err());
     assert!(bus.attach(0x100, 0, first).is_err());
 }
+
+#[test]
+fn wide_access_starting_in_region_is_dispatched() {
+    let bus = PioBus::new();
+    let device = Arc::new(Counter {
+        hits: AtomicUsize::new(0),
+        claim: true,
+    });
+    bus.attach(0x510, 2, Arc::clone(&device) as Arc<dyn IoPortDevice>)
+        .expect("attach fw_cfg window");
+    let mut data = [0u8; 4];
+    assert!(bus.read(0x511, &mut data));
+    assert_eq!(data, [0x5a; 4]);
+    assert_eq!(device.hits.load(Ordering::SeqCst), 1);
+}
