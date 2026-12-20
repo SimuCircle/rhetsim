@@ -1,5 +1,5 @@
+use rhetsim_kpu_k230_model_api::isa;
 use rhetsim_kpu_k230_perf::analyze::*;
-use rhetsim_kpu_model_api::isa;
 
 fn program(instructions: &[(&str, &[(&str, u32)])]) -> Vec<u8> {
     let mut bytes = Vec::new();

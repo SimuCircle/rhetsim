@@ -1,7 +1,7 @@
 //! Instruction dispatch and execution for the KPU interpreter.
 
 use super::*;
-use rhetsim_kpu_model_api::isa::Decoded;
+use rhetsim_kpu_k230_model_api::isa::Decoded;
 
 impl<'a> Interpreter<'a> {
     /// Field value by name; 0 when the instruction has no such field, so

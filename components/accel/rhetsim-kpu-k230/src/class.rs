@@ -12,7 +12,7 @@ use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
 };
-use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
+use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 
 fn build_kpu(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let config = ctx.config::<KpuConfig>()?;

@@ -24,7 +24,7 @@ use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::OmniError;
 use rhetsim_kit::security::SecurityWorld;
 
-pub use rhetsim_kpu_model_api::state::{
+pub use rhetsim_kpu_k230_model_api::state::{
     ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
 };
 use std::fmt;

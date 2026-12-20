@@ -26,7 +26,7 @@ pub mod work_counters;
 pub use analyze::{analyze, replay_job, Analysis, AnalyzeError, JobReplay, KpuJobTrace};
 pub use device::{KpuPerf, PerfSnapshot};
 pub use provider::kpu_model_provider;
-pub use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
+pub use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 pub use work_counters::{KpuInstructionCounts, KpuWorkCounters};
 
 rhetsim_kit::register_model_provider!(

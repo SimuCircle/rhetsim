@@ -19,11 +19,11 @@
 
 use rhetsim_kit::sync::RwLockExt;
 pub mod class;
-pub use rhetsim_kpu_model_api::isa;
+pub use rhetsim_kpu_k230_model_api::isa;
 pub mod interpreter;
 
 pub use class::kpu_class;
-pub use rhetsim_kpu_model_api::{
+pub use rhetsim_kpu_k230_model_api::{
     KpuConfig, CTRL_CPU_INTR_CLEAR, CTRL_DEBUG_MODE, CTRL_ENABLE, KIND, KPU_METRICS,
     L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_AI2D_PC, REG_BREAKPOINT_PC, REG_CLK_GATE,
     REG_CTRL, REG_END_PC, REG_ICACHE_CFG, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_INTR,

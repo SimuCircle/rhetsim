@@ -5,5 +5,5 @@ edition = "2021"
 
 [dependencies]
 rhetsim-kit = { workspace = true }
-rhetsim-kpu-model-api = { workspace = true }
+rhetsim-kpu-k230-model-api = { workspace = true }
 tracing = { workspace = true }

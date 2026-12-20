@@ -12,8 +12,8 @@
 //! results from different execution paths.
 
 use crate::work_counters::KpuWorkCounters;
-use rhetsim_kpu_model_api::isa::{self, Decoded};
-use rhetsim_kpu_model_api::state::{
+use rhetsim_kpu_k230_model_api::isa::{self, Decoded};
+use rhetsim_kpu_k230_model_api::state::{
     ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
 };
 use std::collections::HashMap;

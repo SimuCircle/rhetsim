@@ -1,7 +1,7 @@
 //! L2 banks and bus memory access for the KPU interpreter.
 
 use super::*;
-use rhetsim_kpu_model_api::isa::{self, Decoded};
+use rhetsim_kpu_k230_model_api::isa::{self, Decoded};
 
 impl<'a> Interpreter<'a> {
     /// Read `len` bytes from the KPU's internal L2 at a banked address.

@@ -30,8 +30,8 @@ use rhetsim_kit::sync::RwLockExt;
 use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
-use rhetsim_kpu_model_api::KPU_METRICS;
-use rhetsim_kpu_model_api::{
+use rhetsim_kpu_k230_model_api::KPU_METRICS;
+use rhetsim_kpu_k230_model_api::{
     CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
     REG_END_PC, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT,
     WORK_ERROR, WORK_IDLE, WORK_RUNNING,

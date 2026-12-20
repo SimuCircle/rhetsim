@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-kpu-model-api"
+name = "rhetsim-kpu-k230-model-api"
 version = "0.1.0"
 edition = "2021"
 

@@ -9,7 +9,7 @@ use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
     ModelGuarantees, ModelProvider, ModelTolerance, UnitFactory,
 };
-use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
+use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 use std::sync::Arc;
 
 fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<Box<dyn Unit>> {

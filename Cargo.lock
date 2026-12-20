@@ -943,8 +943,16 @@ name = "rhetsim-kpu-k230"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
- "rhetsim-kpu-model-api",
+ "rhetsim-kpu-k230-model-api",
  "tracing",
+]
+
+[[package]]
+name = "rhetsim-kpu-k230-model-api"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "serde",
 ]
 
 [[package]]
@@ -952,18 +960,10 @@ name = "rhetsim-kpu-k230-perf"
 version = "0.1.0"
 dependencies = [
  "rhetsim-kit",
- "rhetsim-kpu-model-api",
+ "rhetsim-kpu-k230-model-api",
  "serde",
  "serde_json",
  "tracing",
-]
-
-[[package]]
-name = "rhetsim-kpu-model-api"
-version = "0.1.0"
-dependencies = [
- "rhetsim-kit",
- "serde",
 ]
 
 [[package]]
@@ -1223,8 +1223,8 @@ dependencies = [
  "rhetsim-k230-ai2d",
  "rhetsim-kit",
  "rhetsim-kpu-k230",
+ "rhetsim-kpu-k230-model-api",
  "rhetsim-kpu-k230-perf",
- "rhetsim-kpu-model-api",
  "rhetsim-manifest",
  "rhetsim-mem-dram",
  "rhetsim-mem-gddr",

@@ -62,7 +62,7 @@ rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
 rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
 rhetsim-dtb = { path = "../simulator/rhetsim-dtb" }
 rhetsim-ai2d-model-api = { path = "../components/accel/rhetsim-ai2d-model-api" }
-rhetsim-kpu-model-api = { path = "../components/accel/rhetsim-kpu-model-api" }
+rhetsim-kpu-k230-model-api = { path = "../components/accel/rhetsim-kpu-k230-model-api" }
 rhetsim-virtio-rng = { path = "../components/char/rhetsim-virtio-rng" }
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86" }
 rhetsim-io-i2c-dw = { path = "../components/io/rhetsim-io-i2c-dw" }
@@ -830,8 +830,8 @@ name = "unit-rhetsim-ai2d-model-api-work_counters-tests"
 path = "unit/rhetsim-ai2d-model-api/work_counters/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-kpu-model-api-isa-tests"
-path = "unit/rhetsim-kpu-model-api/isa/tests.rs"
+name = "unit-rhetsim-kpu-k230-model-api-isa-tests"
+path = "unit/rhetsim-kpu-k230-model-api/isa/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-ai2d-k230-perf-device-tests"

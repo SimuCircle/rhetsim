@@ -4,7 +4,7 @@ use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kpu_k230::interpreter::*;
-use rhetsim_kpu_model_api::isa;
+use rhetsim_kpu_k230_model_api::isa;
 use std::sync::{Arc, RwLock};
 
 const BASE: u32 = 0x1000;

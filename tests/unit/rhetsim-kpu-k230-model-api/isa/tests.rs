@@ -1,4 +1,4 @@
-use rhetsim_kpu_model_api::isa::*;
+use rhetsim_kpu_k230_model_api::isa::*;
 
 fn opcode_of(name: &str) -> u8 {
     INSTRUCTIONS
