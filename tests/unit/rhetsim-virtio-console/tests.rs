@@ -159,3 +159,11 @@ fn receive_spans_descriptors() {
     assert_eq!(mem.read_guest(0x1000, 4).unwrap(), b"abcd".to_vec());
     assert_eq!(mem.read_guest(0x1100, 6).unwrap(), b"efghij".to_vec());
 }
+
+#[test]
+fn transmit_rejects_descriptor_above_cap_before_reading() {
+    let mem = TestMem::new(0x2000);
+    let mut console = VirtioConsole::with_output(Box::new(SharedSink::default()));
+    let chain = [descriptor(0x1000, (1 << 20) + 1, false)];
+    assert!(console.handle(1, &chain, &mem).is_err());
+}

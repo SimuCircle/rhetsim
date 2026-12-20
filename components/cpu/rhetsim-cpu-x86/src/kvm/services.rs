@@ -442,7 +442,10 @@ impl KvmHostServices {
                     bdf.0, route.start_bus
                 )));
             }
-            backend = Box::new(AccessPlatformBackend::new(backend));
+            let identity: Arc<dyn GuestMem> = Arc::new(DmaPortGuestMem::from_host_memory(
+                self.mem.clone() as Arc<dyn HostMemory>,
+            ));
+            backend = Box::new(AccessPlatformBackend::with_identity(backend, identity));
             let endpoint = viot_endpoint(bdf, route.start_bus);
             let dma_port = attach.dma_port.clone().ok_or_else(|| {
                 OmniError::InvalidConfig(format!(

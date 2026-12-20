@@ -11,6 +11,8 @@ use rhetsim_kit::mem::GuestMem;
 use std::sync::atomic::{fence, Ordering};
 
 pub const VIRTQ_DESC_F_NEXT: u16 = 1;
+pub const VIRTQ_DESC_F_WRITE: u16 = 2;
+pub const VIRTQ_DESC_F_INDIRECT: u16 = 4;
 /// Maximum queue size accepted by the split-virtqueue engine.
 pub const VIRTQUEUE_MAX_SIZE: u16 = 32_768;
 /// Maximum number of descriptors walked in one chain.
@@ -20,7 +22,7 @@ fn invalid(message: impl Into<String>) -> OmniError {
     OmniError::InvalidConfig(message.into())
 }
 
-fn valid_queue_size(size: u16) -> bool {
+pub fn valid_queue_size(size: u16) -> bool {
     size != 0 && size.is_power_of_two() && size <= VIRTQUEUE_MAX_SIZE
 }
 
@@ -66,6 +68,16 @@ pub fn read_chain_with_size(
             len: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
             flags: u16::from_le_bytes(bytes[12..14].try_into().unwrap()),
         };
+        if descriptor.flags & VIRTQ_DESC_F_INDIRECT != 0 {
+            return Err(invalid("virtio indirect descriptors are not supported"));
+        }
+        if descriptor
+            .addr
+            .checked_add(u64::from(descriptor.len))
+            .is_none()
+        {
+            return Err(invalid("virtio descriptor address overflows u64"));
+        }
         let next = u16::from_le_bytes(bytes[14..16].try_into().unwrap());
         chain.push(descriptor);
         if descriptor.flags & VIRTQ_DESC_F_NEXT == 0 {
@@ -91,11 +103,113 @@ pub struct VirtQueueRings {
     pub used: u64,
 }
 
+struct RingAddresses {
+    avail_idx: u64,
+    avail_ring: u64,
+    used_idx: u64,
+    used_ring: u64,
+}
+
+fn ring_addresses(rings: &VirtQueueRings) -> Option<RingAddresses> {
+    let VirtQueueRings {
+        size,
+        desc,
+        avail,
+        used,
+        ..
+    } = *rings;
+    if !valid_queue_size(size) || desc == 0 || avail == 0 || used == 0 {
+        return None;
+    }
+    // Split-virtqueue ring alignment and address-range checks.
+    if desc % 16 != 0 || avail % 2 != 0 || used % 4 != 0 {
+        return None;
+    }
+    let desc_bytes = u64::from(size).checked_mul(16)?;
+    let avail_bytes = u64::from(size).checked_mul(2)?.checked_add(4)?;
+    let used_bytes = u64::from(size).checked_mul(8)?.checked_add(4)?;
+    desc.checked_add(desc_bytes)?;
+    avail.checked_add(avail_bytes)?;
+    used.checked_add(used_bytes)?;
+    Some(RingAddresses {
+        avail_idx: avail.checked_add(2)?,
+        avail_ring: avail.checked_add(4)?,
+        used_idx: used.checked_add(2)?,
+        used_ring: used.checked_add(4)?,
+    })
+}
+
+/// Write a generic device error status into the last device-writable
+/// descriptor of `chain`, returning the used length to publish.
+fn complete_chain_error(mem: &dyn GuestMem, chain: &[VirtioDesc]) -> u32 {
+    let Some(desc) = chain
+        .iter()
+        .rev()
+        .find(|desc| desc.flags & VIRTQ_DESC_F_WRITE != 0 && desc.len > 0)
+    else {
+        return 0;
+    };
+    let status_offset = if desc.len >= 4 {
+        u64::from(desc.len - 4)
+    } else {
+        0
+    };
+    let Some(addr) = desc.addr.checked_add(status_offset) else {
+        return 0;
+    };
+    if mem.write_guest(addr, &[1u8]).is_ok() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Publish one used-ring entry before advancing `used.idx`.
+///
+/// Returns false if guest-memory access fails; callers must not advance
+/// `last_avail` in that case.
+fn publish_used(
+    mem: &dyn GuestMem,
+    used_idx_addr: u64,
+    used_ring: u64,
+    size: u16,
+    head: u16,
+    used_len: u32,
+) -> bool {
+    let Ok(used_idx) = read_u16(mem, used_idx_addr) else {
+        return false;
+    };
+    let Some(entry_slot) = u64::from(used_idx % size)
+        .checked_mul(8)
+        .and_then(|offset| used_ring.checked_add(offset))
+    else {
+        return false;
+    };
+    let mut entry = [0u8; 8];
+    entry[0..4].copy_from_slice(&u32::from(head).to_le_bytes());
+    entry[4..8].copy_from_slice(&used_len.to_le_bytes());
+    if mem.write_guest(entry_slot, &entry).is_err() {
+        return false;
+    }
+    // Publish the entry before the index update.
+    fence(Ordering::Release);
+    if mem
+        .write_guest(used_idx_addr, &used_idx.wrapping_add(1).to_le_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    fence(Ordering::SeqCst);
+    true
+}
+
 /// Drain the available ring of one queue.
 ///
 /// Returns the updated `last_avail` index and whether any descriptor chain was
-/// completed. Guest-memory or backend errors stop the walk; the transport can
-/// retry on the next notification.
+/// completed. Malformed descriptor chains and backend errors complete the
+/// chain (with an error status where possible) and advance the ring so the
+/// queue never wedges; fatal ring-setup/guest-memory errors leave progress
+/// unchanged so the transport can retry.
 pub fn process_available(
     backend: &mut dyn VirtioBackend,
     mem: &dyn GuestMem,
@@ -106,25 +220,12 @@ pub fn process_available(
         queue_index,
         size,
         desc,
-        avail,
-        used,
+        ..
     } = rings;
-    if !valid_queue_size(size) || desc == 0 || avail == 0 || used == 0 {
-        return (last_avail, false);
-    }
-    let Some(avail_idx_addr) = avail.checked_add(2) else {
+    let Some(addresses) = ring_addresses(&rings) else {
         return (last_avail, false);
     };
-    let Some(used_idx_addr) = used.checked_add(2) else {
-        return (last_avail, false);
-    };
-    let Some(avail_ring) = avail.checked_add(4) else {
-        return (last_avail, false);
-    };
-    let Some(used_ring) = used.checked_add(4) else {
-        return (last_avail, false);
-    };
-    let avail_idx = match read_u16(mem, avail_idx_addr) {
+    let avail_idx = match read_u16(mem, addresses.avail_idx) {
         Ok(value) => value,
         Err(_) => return (last_avail, false),
     };
@@ -135,7 +236,7 @@ pub fn process_available(
         }
         let Some(slot) = u64::from(last_avail % size)
             .checked_mul(2)
-            .and_then(|offset| avail_ring.checked_add(offset))
+            .and_then(|offset| addresses.avail_ring.checked_add(offset))
         else {
             break;
         };
@@ -143,31 +244,24 @@ pub fn process_available(
             Ok(value) => value,
             Err(_) => break,
         };
-        let chain = match read_chain_with_size(mem, desc, size, head) {
-            Ok(chain) => chain,
-            Err(_) => break,
+        let used_len = match read_chain_with_size(mem, desc, size, head) {
+            Ok(chain) => match backend.handle(queue_index, &chain, mem) {
+                Ok(Some(len)) => len,
+                Ok(None) => break,
+                Err(_) => complete_chain_error(mem, &chain),
+            },
+            Err(_) => 0,
         };
-        let used_len = match backend.handle(queue_index, &chain, mem) {
-            Ok(Some(len)) => len,
-            Ok(None) => break,
-            Err(_) => break,
-        };
-        let used_idx = match read_u16(mem, used_idx_addr) {
-            Ok(value) => value,
-            Err(_) => break,
-        };
-        let Some(entry_slot) = u64::from(used_idx % size)
-            .checked_mul(8)
-            .and_then(|offset| used_ring.checked_add(offset))
-        else {
+        if !publish_used(
+            mem,
+            addresses.used_idx,
+            addresses.used_ring,
+            size,
+            head,
+            used_len,
+        ) {
             break;
-        };
-        let mut entry = [0u8; 8];
-        entry[0..4].copy_from_slice(&u32::from(head).to_le_bytes());
-        entry[4..8].copy_from_slice(&used_len.to_le_bytes());
-        let _ = mem.write_guest(entry_slot, &entry);
-        let _ = mem.write_guest(used_idx_addr, &used_idx.wrapping_add(1).to_le_bytes());
-        fence(Ordering::SeqCst);
+        }
         last_avail = last_avail.wrapping_add(1);
         processed = true;
     }

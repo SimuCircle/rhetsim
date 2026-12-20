@@ -24,6 +24,7 @@
 | [`design/cpu.md`](./design/cpu.md) | CPU 模型、配置、执行契约与模块化 |
 | [`design/memory-dma-iommu.md`](./design/memory-dma-iommu.md) | Memory / DMA / IOMMU / 一致性 |
 | [`design/interrupt.md`](./design/interrupt.md) | 中断、MSI/MSI-X、INTx 与 remap |
+| [`design/virtio.md`](./design/virtio.md) | Virtio 传输、virtqueue 健壮性、feature 协商与 ACCESS_PLATFORM |
 | [`design/hotplug.md`](./design/hotplug.md) | 热插拔 H1/H2、slot 模型与 ready gate |
 | [`design/power-clock-reset.md`](./design/power-clock-reset.md) | Power / Clock / Reset 子系统 |
 | [`design/security.md`](./design/security.md) | world / 内存保护 / 设备隔离 |

@@ -17,7 +17,10 @@ use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
 use rhetsim_pci::PciFunction;
 use rhetsim_virtio_api::host::{find_virtio_pci_host, PcieEndpointAttach, PcieEndpointContext};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
-use rhetsim_virtio_api::{virtio_function, VirtioBackend, VirtioDesc, VirtioPciFunction};
+use rhetsim_virtio_api::{
+    validate_negotiated_features, virtio_function, VirtioBackend, VirtioDesc, VirtioPciFunction,
+    VIRTIO_F_ACCESS_PLATFORM,
+};
 use std::sync::{Arc, Mutex};
 
 /// Prepared endpoint inputs resolved once at component construction.
@@ -184,7 +187,10 @@ fn build_endpoint_functions(
             Box::new(fallback)
         };
         let backend: Box<dyn VirtioBackend> = if context.translation.is_some() {
-            Box::new(AccessPlatformBackend::new(backend))
+            Box::new(AccessPlatformBackend::with_identity(
+                backend,
+                Arc::clone(&context.guest_mem) as Arc<dyn GuestMem>,
+            ))
         } else {
             backend
         };
@@ -207,6 +213,7 @@ struct InnerVirtioBlk {
     service: Arc<crate::VirtioService>,
     fallback: SramVirtioBlk,
     translation: Option<(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
+    access_platform: bool,
 }
 
 impl InnerVirtioBlk {
@@ -219,6 +226,7 @@ impl InnerVirtioBlk {
             service,
             fallback,
             translation,
+            access_platform: false,
         }
     }
 }
@@ -233,7 +241,12 @@ impl VirtioBackend for InnerVirtioBlk {
     }
 
     fn features(&self) -> u64 {
-        self.fallback.features()
+        let base = self.fallback.features();
+        if self.translation.is_some() {
+            base | VIRTIO_F_ACCESS_PLATFORM
+        } else {
+            base
+        }
     }
 
     fn num_queues(&self) -> u16 {
@@ -256,14 +269,14 @@ impl VirtioBackend for InnerVirtioBlk {
         let descs: Vec<crate::VirtioChainDesc> = chain
             .iter()
             .map(|desc| {
-                let addr = match &self.translation {
-                    Some((program, endpoint)) => program.translate(
+                let addr = match (&self.translation, self.access_platform) {
+                    (Some((program, endpoint)), true) => program.translate(
                         *endpoint,
                         desc.addr,
                         u64::from(desc.len),
                         IommuAccess::Read,
                     )?,
-                    None => desc.addr,
+                    _ => desc.addr,
                 };
                 Ok(crate::VirtioChainDesc {
                     addr,
@@ -275,7 +288,15 @@ impl VirtioBackend for InnerVirtioBlk {
         self.service.submit(queue, &descs).map(Some)
     }
 
+    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+        validate_negotiated_features(self.features(), features)?;
+        self.access_platform =
+            self.translation.is_some() && features & VIRTIO_F_ACCESS_PLATFORM != 0;
+        Ok(())
+    }
+
     fn reset(&mut self) {
+        self.access_platform = false;
         self.fallback.reset();
     }
 

@@ -54,6 +54,9 @@ v1 保持 **functional translation domain**：
 - `DmaPort` 目标支持域内 `MemBus` 与 host memory（KVM guest RAM 以
   `HostMemory` 暴露）；允许 requester/target 同域（root/root），
   `DmaPort` 可在运行时按 VIOT endpoint id 重绑 stream；
+- 挂接 virtio-iommu 的 endpoint 仅在驱动协商 `VIRTIO_F_ACCESS_PLATFORM`
+  后使用翻译后的 `DmaPortGuestMem`；未协商时使用 identity 视图（见
+  `docs/design/virtio.md` VQ-AP1）；
 - expanded manifest 必须显式包含 `TranslationDomain` boundary 与
   `DmaPort`；author manifest 的 `iommu = "<iommu unit>"` 糖由 expander
   合成对应 boundary 和每个 requester 的 `<unit>.dma` 端口；

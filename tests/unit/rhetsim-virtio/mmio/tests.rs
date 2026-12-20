@@ -54,6 +54,7 @@ impl GuestMem for TestMem {
 struct RecordingBackend {
     calls: Arc<AtomicUsize>,
     sectors: u64,
+    features: u64,
 }
 
 impl VirtioBackend for RecordingBackend {
@@ -64,7 +65,7 @@ impl VirtioBackend for RecordingBackend {
         0
     }
     fn features(&self) -> u64 {
-        rhetsim_virtio::pci::VIRTIO_F_VERSION_1
+        self.features
     }
     fn num_queues(&self) -> u16 {
         1
@@ -111,10 +112,19 @@ impl IrqSink for RecordingSink {
 }
 
 fn make_device(mem: Arc<TestMem>, sink: Arc<RecordingSink>) -> (VirtioMmio, Arc<AtomicUsize>) {
+    make_device_with_features(mem, sink, rhetsim_virtio::pci::VIRTIO_F_VERSION_1)
+}
+
+fn make_device_with_features(
+    mem: Arc<TestMem>,
+    sink: Arc<RecordingSink>,
+    features: u64,
+) -> (VirtioMmio, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let backend = RecordingBackend {
         calls: calls.clone(),
         sectors: 0x1234_5678_9abc_def0,
+        features,
     };
     let guest_mem: Arc<dyn GuestMem> = mem;
     let irq = IrqLine::new(sink, 1);
@@ -189,7 +199,10 @@ fn queue_notify_completes_request_and_asserts_irq() {
     write32(&dev, 0x090, 0x200); // driver (avail)
     write32(&dev, 0x0a0, 0x300); // device (used)
     write32(&dev, 0x044, 1); // ready
+    write32(&dev, 0x024, 1); // driver_feature_select = high word
+    write32(&dev, 0x020, 1); // VIRTIO_F_VERSION_1
     write32(&dev, 0x070, 1 | 2 | 4 | 8); // FEATURES_OK | DRIVER_OK
+    assert_eq!(read32(&dev, 0x070), 1 | 2 | 4 | 8);
 
     write32(&dev, 0x050, 0); // notify queue 0
 
@@ -219,4 +232,114 @@ fn status_reset_clears_queue_and_irq() {
     assert_eq!(read32(&dev, 0x044), 0);
     assert_eq!(read32(&dev, 0x060), 0);
     assert_eq!(&*sink.lines.lock().unwrap(), &[(1, false)]);
+}
+
+#[test]
+fn feature_negotiation_validates_version_one_and_subset() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let sink = Arc::new(RecordingSink::default());
+    let (dev, _calls) = make_device(mem, sink);
+
+    // Valid VERSION_1 negotiation.
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 1);
+    write32(&dev, 0x070, 0x0f);
+    assert_eq!(read32(&dev, 0x070), 0x0f);
+
+    // EVENT_IDX is not offered: unsupported bit clears FEATURES_OK/DRIVER_OK.
+    write32(&dev, 0x070, 0);
+    write32(&dev, 0x024, 0);
+    write32(&dev, 0x020, 1 << 29);
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 1);
+    write32(&dev, 0x070, 0x0f);
+    assert_eq!(read32(&dev, 0x070), 0x03);
+
+    // Missing VERSION_1 rejects FEATURES_OK.
+    write32(&dev, 0x070, 0);
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 0);
+    write32(&dev, 0x070, 0x0f);
+    assert_eq!(read32(&dev, 0x070), 0x03);
+
+    // DRIVER_OK is not accepted without FEATURES_OK.
+    write32(&dev, 0x070, 0);
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 1);
+    write32(&dev, 0x070, 1 | 2 | 4);
+    assert_eq!(read32(&dev, 0x070), 0x03);
+}
+
+#[test]
+fn event_idx_is_accepted_when_offered() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let sink = Arc::new(RecordingSink::default());
+    let (dev, _calls) = make_device_with_features(
+        mem,
+        sink,
+        rhetsim_virtio::pci::VIRTIO_F_VERSION_1 | rhetsim_virtio::pci::VIRTIO_F_EVENT_IDX,
+    );
+    write32(&dev, 0x024, 0);
+    write32(&dev, 0x020, 1 << 29);
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 1);
+    write32(&dev, 0x070, 0x0f);
+    assert_eq!(read32(&dev, 0x070), 0x0f);
+}
+
+#[test]
+fn queue_size_validation_rejects_invalid_values() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let sink = Arc::new(RecordingSink::default());
+    let (dev, _calls) = make_device(mem, sink);
+    assert_eq!(read32(&dev, 0x034), 128, "queue maximum");
+    write32(&dev, 0x030, 0); // queue select
+    for invalid in [0u32, 3, 6, 256] {
+        write32(&dev, 0x038, invalid);
+        assert_eq!(read32(&dev, 0x038), 128, "invalid size {invalid} ignored");
+    }
+    write32(&dev, 0x038, 8);
+    assert_eq!(read32(&dev, 0x038), 8);
+    write32(&dev, 0x044, 1);
+    assert_eq!(read32(&dev, 0x044), 1);
+    write32(&dev, 0x038, 16);
+    assert_eq!(read32(&dev, 0x038), 8, "size locked once ready");
+}
+
+#[test]
+fn notify_before_driver_ok_is_ignored() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let sink = Arc::new(RecordingSink::default());
+    let (dev, calls) = make_device(mem.clone(), sink);
+    let mut desc = Vec::new();
+    desc.extend_from_slice(&0x400u64.to_le_bytes());
+    desc.extend_from_slice(&4u32.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    mem.write_guest(0x100, &desc).unwrap();
+    mem.write_guest(0x202, &1u16.to_le_bytes()).unwrap();
+    mem.write_guest(0x204, &0u16.to_le_bytes()).unwrap();
+
+    write32(&dev, 0x030, 0);
+    write32(&dev, 0x038, 4);
+    write32(&dev, 0x080, 0x100);
+    write32(&dev, 0x090, 0x200);
+    write32(&dev, 0x0a0, 0x300);
+    write32(&dev, 0x044, 1);
+    write32(&dev, 0x050, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        0
+    );
+
+    write32(&dev, 0x024, 1);
+    write32(&dev, 0x020, 1);
+    write32(&dev, 0x070, 0x0f);
+    write32(&dev, 0x050, 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        1
+    );
 }

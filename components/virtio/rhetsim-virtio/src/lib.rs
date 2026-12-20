@@ -21,8 +21,8 @@ pub use host::{
 pub use iommu::VirtioIommu;
 pub use mmio::{VirtioMmio, VirtioMmioUnit};
 pub use pci::{
-    BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_VERSION_1,
-    VIRTIO_NET_F_MAC,
+    BackendStats, VirtioBackend, VirtioDesc, VirtioPci, VirtioPciUnit, VIRTIO_F_EVENT_IDX,
+    VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
 };
 pub use rhetsim_kit::iommu::IommuProgram;
 pub use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;

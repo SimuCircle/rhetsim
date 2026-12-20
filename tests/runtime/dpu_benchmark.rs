@@ -447,6 +447,11 @@ struct Isolation {
 }
 
 fn set_vf_status(device: &mut RiscvSocDevice, vf: usize, status: u8) {
+    if status & 0x08 != 0 {
+        // Select and accept VIRTIO_F_VERSION_1 before FEATURES_OK.
+        assert!(device.sriov_vf_mmio_write(vf, 0x08, &1u32.to_le_bytes()));
+        assert!(device.sriov_vf_mmio_write(vf, 0x0c, &1u32.to_le_bytes()));
+    }
     assert!(device.sriov_vf_mmio_write(vf, 0x14, &[status]));
 }
 

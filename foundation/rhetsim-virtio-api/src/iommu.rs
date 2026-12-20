@@ -3,6 +3,7 @@
 use crate::{BackendStats, VirtioBackend, VirtioDesc};
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::GuestMem;
+use std::sync::Arc;
 
 pub const VIRTIO_F_ACCESS_PLATFORM: u64 = 1 << 33;
 
@@ -20,15 +21,37 @@ pub fn viot_endpoint(bdf: (u8, u8, u8), range_start_bus: u8) -> u32 {
 /// Virtio backend wrapper advertising `VIRTIO_F_ACCESS_PLATFORM`.
 ///
 /// A virtio-iommu only drives DMA translation for functions that negotiate
-/// the access-platform feature; this wrapper adds the feature bit and
-/// forwards everything else to the inner backend.
+/// the access-platform feature. When an identity memory view is supplied,
+/// unnegotiated access uses that untranslated view instead of forcing
+/// translation.
 pub struct AccessPlatformBackend {
     inner: Box<dyn VirtioBackend>,
+    identity_mem: Option<Arc<dyn GuestMem>>,
+    access_platform: bool,
 }
 
 impl AccessPlatformBackend {
     pub fn new(inner: Box<dyn VirtioBackend>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            identity_mem: None,
+            access_platform: false,
+        }
+    }
+
+    /// Wrap `inner` with an untranslated guest-memory fallback used until the
+    /// driver negotiates `VIRTIO_F_ACCESS_PLATFORM`.
+    pub fn with_identity(inner: Box<dyn VirtioBackend>, identity_mem: Arc<dyn GuestMem>) -> Self {
+        Self {
+            inner,
+            identity_mem: Some(identity_mem),
+            access_platform: false,
+        }
+    }
+
+    /// Whether the driver negotiated `VIRTIO_F_ACCESS_PLATFORM`.
+    pub fn access_platform_negotiated(&self) -> bool {
+        self.access_platform
     }
 }
 
@@ -67,10 +90,30 @@ impl VirtioBackend for AccessPlatformBackend {
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
     ) -> OmniResult<Option<u32>> {
+        if !self.access_platform {
+            if let Some(identity) = &self.identity_mem {
+                return self.inner.handle(queue, chain, identity.as_ref());
+            }
+        }
         self.inner.handle(queue, chain, mem)
     }
 
+    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+        crate::validate_negotiated_features(self.features(), features)?;
+        let access_platform = features & VIRTIO_F_ACCESS_PLATFORM != 0;
+        let inner_features = self.inner.features();
+        let inner_requested = if inner_features & VIRTIO_F_ACCESS_PLATFORM != 0 {
+            features
+        } else {
+            features & !VIRTIO_F_ACCESS_PLATFORM
+        };
+        self.inner.negotiate_features(inner_requested)?;
+        self.access_platform = access_platform;
+        Ok(())
+    }
+
     fn reset(&mut self) {
+        self.access_platform = false;
         self.inner.reset();
     }
 

@@ -23,7 +23,7 @@ pub use transport::{
     VirtioBackendFactory, VirtioPciBindings, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
 };
 
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::mem::GuestMem;
 
 /// Component class kind for a host-attached virtio-iommu PCI function.
@@ -32,8 +32,59 @@ pub const VIRTIO_IOMMU_PCI_KIND: &str = "rhetsim-io-virtio-iommu-pci";
 /// Standard virtio-mmio window size.
 pub const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 
+pub const VIRTIO_F_NOTIFY_ON_EMPTY: u64 = 1 << 24;
+pub const VIRTIO_F_ANY_LAYOUT: u64 = 1 << 27;
+pub const VIRTIO_F_INDIRECT_DESC: u64 = 1 << 28;
+pub const VIRTIO_F_EVENT_IDX: u64 = 1 << 29;
 pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
+
+/// Virtio device status bits.
+pub const VIRTIO_STATUS_ACKNOWLEDGE: u8 = 1;
+pub const VIRTIO_STATUS_DRIVER: u8 = 2;
+pub const VIRTIO_STATUS_DRIVER_OK: u8 = 4;
+pub const VIRTIO_STATUS_FEATURES_OK: u8 = 8;
+pub const VIRTIO_STATUS_DEVICE_NEEDS_RESET: u8 = 64;
+pub const VIRTIO_STATUS_FAILED: u8 = 128;
+
+/// Validate a driver-selected feature subset against the offered features.
+///
+/// Modern virtio transports require `VIRTIO_F_VERSION_1`; unsupported bits are
+/// rejected instead of silently masked.
+pub fn validate_negotiated_features(supported: u64, requested: u64) -> OmniResult<()> {
+    let unsupported = requested & !supported;
+    if unsupported != 0 {
+        return Err(OmniError::InvalidConfig(format!(
+            "virtio driver requested unsupported features {unsupported:#x} (device offers {supported:#x})"
+        )));
+    }
+    if requested & VIRTIO_F_VERSION_1 == 0 {
+        return Err(OmniError::InvalidConfig(
+            "virtio driver must negotiate VIRTIO_F_VERSION_1".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a device status write, negotiating features on `FEATURES_OK`.
+///
+/// On failure the returned status has `FEATURES_OK` cleared (and `DRIVER_OK`
+/// cannot be set without it), matching the modern virtio handshake.
+pub fn apply_status_write(
+    backend: &mut dyn VirtioBackend,
+    driver_features: u64,
+    mut status: u8,
+) -> u8 {
+    if status & VIRTIO_STATUS_FEATURES_OK != 0
+        && backend.negotiate_features(driver_features).is_err()
+    {
+        status &= !VIRTIO_STATUS_FEATURES_OK;
+    }
+    if status & VIRTIO_STATUS_DRIVER_OK != 0 && status & VIRTIO_STATUS_FEATURES_OK == 0 {
+        status &= !VIRTIO_STATUS_DRIVER_OK;
+    }
+    status
+}
 
 /// Callback used by host-side readers to make a vCPU poll a receive queue.
 pub trait RxKicker: Send + Sync {
@@ -111,6 +162,16 @@ pub trait VirtioBackend: Send {
         mem: &dyn GuestMem,
     ) -> OmniResult<Option<u32>>;
     fn reset(&mut self);
+
+    /// Validate and apply the driver-negotiated feature subset.
+    ///
+    /// The transport calls this when the driver writes `FEATURES_OK`. The
+    /// default requires a subset of [`Self::features`] including
+    /// `VIRTIO_F_VERSION_1`; wrappers/devices may override to record the
+    /// negotiated mask or reject invalid combinations.
+    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+        validate_negotiated_features(self.features(), features)
+    }
 
     /// Optional data-plane counters (benchmarks and evidence harnesses).
     fn stats(&self) -> Option<BackendStats> {
