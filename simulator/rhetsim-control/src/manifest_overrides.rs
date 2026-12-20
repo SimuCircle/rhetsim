@@ -68,6 +68,39 @@ const PCI_MMIO_SIZE: u64 = 0x4000_0000;
 const PCI_INTX_IRQ_BASE: u32 = 32;
 const PCI_INTX_LINES_PER_PORT: u32 = 4;
 
+/// Return the first virtio-mmio slot at or after `preferred` that does not
+/// overlap any existing memory target in `root`.
+fn free_virtio_mmio_base(root: &rhetsim_manifest::DomainDesc, preferred: u64) -> u64 {
+    let mut base = preferred.max(VIRTIO_MMIO_FIRST_BASE);
+    loop {
+        let end = base.saturating_add(VIRTIO_MMIO_SIZE);
+        let mut conflict = false;
+        for bus in &root.buses {
+            let BusDesc::Mem { targets, .. } = bus else {
+                continue;
+            };
+            for target in targets {
+                let start = target.base;
+                let target_end = target
+                    .size
+                    .map(|size| start.saturating_add(size))
+                    .unwrap_or_else(|| start.saturating_add(VIRTIO_MMIO_SIZE));
+                if base < target_end && start < end {
+                    conflict = true;
+                    break;
+                }
+            }
+            if conflict {
+                break;
+            }
+        }
+        if !conflict {
+            return base;
+        }
+        base = base.saturating_add(VIRTIO_MMIO_SIZE);
+    }
+}
+
 fn attach_kind(catalog: &ComponentCatalog, role: AttachRole) -> Result<String, String> {
     catalog
         .find_by_attach(role)
@@ -138,7 +171,10 @@ pub fn apply_boot_overrides(
     let find_plic = |root: &rhetsim_manifest::DomainDesc| -> Option<String> {
         root.units
             .iter()
-            .find(|unit| class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider))
+            .find(|unit| {
+                class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider)
+                    && !class_has_role(Some(catalog), &unit.kind, ComponentRole::TimerSource)
+            })
             .map(|unit| unit.id.clone())
     };
     let plic_id = find_plic(root);
@@ -296,6 +332,7 @@ pub fn apply_boot_overrides(
             }
             for (index, disk) in cli_disks.iter().enumerate() {
                 let id = format!("virtio-blk{index}");
+                let slot = free_virtio_mmio_base(root, base);
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
                     kind: block_mmio_kind.clone(),
@@ -309,12 +346,8 @@ pub fn apply_boot_overrides(
                     execution: None,
                     depends_on: Vec::new(),
                 });
-                add_target(
-                    root,
-                    &id,
-                    base + index as u64 * VIRTIO_MMIO_SIZE,
-                    VIRTIO_MMIO_SIZE,
-                );
+                add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
+                base = slot + VIRTIO_MMIO_SIZE;
                 ensure_irq_bus(root).push(IrqConnectionDesc {
                     from: id,
                     to: plic.clone(),
@@ -374,6 +407,7 @@ pub fn apply_boot_overrides(
             }
             if let Some(plic) = plic_id.clone() {
                 let id = "virtio-net0".to_string();
+                let slot = free_virtio_mmio_base(root, base);
                 root.units.push(rhetsim_manifest::ExpandedUnit {
                     id: id.clone(),
                     kind: net_mmio_kind.clone(),
@@ -384,7 +418,7 @@ pub fn apply_boot_overrides(
                     execution: None,
                     depends_on: Vec::new(),
                 });
-                add_target(root, &id, base, VIRTIO_MMIO_SIZE);
+                add_target(root, &id, slot, VIRTIO_MMIO_SIZE);
                 ensure_irq_bus(root).push(IrqConnectionDesc {
                     from: id,
                     to: plic,
@@ -553,7 +587,12 @@ fn apply_overrides_to_boot(
         boot.kernel = Some(value.clone());
     }
     if let Some(value) = &overrides.initrd {
-        boot.initrd = Some(value.clone());
+        if value.is_empty() {
+            boot.initrd = None;
+            boot.initrd_addr = None;
+        } else {
+            boot.initrd = Some(value.clone());
+        }
     }
     if let Some(value) = &overrides.dtb {
         boot.dtb = Some(value.clone());

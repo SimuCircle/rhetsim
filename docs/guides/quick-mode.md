@@ -20,7 +20,7 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
 | Flag | Meaning |
 |---|---|
 | `--arch <riscv64\|x86_64>` | required when `-machine` is omitted; selects the default machine for the architecture (`riscv64` → `riscv-virt`, `x86_64` → `x86-kvm`) |
-| `-machine <virt\|advanced\|canmv-k230\|visionfive2\|x86-kvm>` | preset; required unless `--arch` is given |
+| `-machine <virt\|canmv-k230\|visionfive2\|x86-kvm>` | preset; required unless `--arch` is given |
 | `-cpu <profile>` | CPU profile; overrides the preset |
 | `-m <size>` | DRAM size (`64M`, `128M`, `1G`, …; default 64M) |
 | `-smp <n>[,sockets=<n>]` | hart count (default 2); `sockets=S` adds an S-socket cpu-map |
@@ -427,7 +427,7 @@ iommu = "virtio-iommu0"       # requires a block backend
 
 ## Limitations
 
-- `riscv-virt`, `riscv-virt-advanced` and `visionfive2` use the reference virt
+- `riscv-virt` and `visionfive2` use the reference virt
   board device map; `canmv-k230` uses the real K230 memory map, CLINT/PLIC above
   4 GiB, UART0/UART3 and the modelled K230 media/accelerator devices.
 - `-smp` must not exceed the guest kernel's `CONFIG_NR_CPUS`. The

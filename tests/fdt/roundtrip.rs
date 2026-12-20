@@ -13,7 +13,6 @@ fn reference(machine: &str, name: &str) -> PathBuf {
 fn roundtrip_reference_dtbs() {
     for (machine, name) in [
         ("embedded/riscv-virt", "riscv-virt.dtb"),
-        ("server/riscv-virt-advanced", "riscv-virt-advanced.dtb"),
         ("embedded/visionfive2", "u74.dtb"),
         ("embedded/c908", "c908.dtb"),
     ] {
@@ -27,11 +26,7 @@ fn roundtrip_reference_dtbs() {
 
 #[test]
 fn prints_reference_tree() {
-    let bytes = std::fs::read(reference(
-        "server/riscv-virt-advanced",
-        "riscv-virt-advanced.dtb",
-    ))
-    .expect("dtb");
+    let bytes = std::fs::read(reference("embedded/riscv-virt", "riscv-virt.dtb")).expect("dtb");
     let fdt = Fdt::parse(&bytes).expect("parse");
     let dts = fdt.to_dts();
     assert!(dts.contains("riscv,isa = \"rv64imafdc_"));

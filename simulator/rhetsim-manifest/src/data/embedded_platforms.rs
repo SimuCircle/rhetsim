@@ -50,19 +50,6 @@ pub const EMBEDDED_PLATFORMS: &[EmbeddedPlatform] = &[
         profile: None,
     },
     EmbeddedPlatform {
-        name: "riscv-virt-advanced",
-        aliases: &["advanced", "riscv-virt-advanced-board"],
-        arch: "riscv64",
-        board_name: "riscv-virt-advanced-board",
-        soc_name: "rhetsim-advanced-soc",
-        machine: include_str!("../../../../platforms/cpu/server/riscv-virt-advanced/machine.toml"),
-        board: include_str!("../../../../platforms/cpu/server/riscv-virt-advanced/board.toml"),
-        soc: include_str!(
-            "../../../../platforms/cpu/server/riscv-virt-advanced/soc/riscv-virt-advanced.toml"
-        ),
-        profile: None,
-    },
-    EmbeddedPlatform {
         name: "canmv-k230",
         aliases: &["k230"],
         arch: "riscv64",

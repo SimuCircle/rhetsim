@@ -19,7 +19,6 @@ fn machine(name: &str) -> PathBuf {
         "riscv-virt" => "embedded/riscv-virt/machine.toml",
         "c908" => "embedded/c908/machine.toml",
         "visionfive2" => "embedded/visionfive2/machine.toml",
-        "riscv-virt-advanced" => "server/riscv-virt-advanced/machine.toml",
         "canmv-k230" => "embedded/canmv-k230/machine.toml",
         "x86-kvm" => "server/x86-kvm/machine.toml",
         other => panic!("unknown reference machine: {other}"),
@@ -170,13 +169,7 @@ fn x86_kvm_host_units_live_on_the_cpu_board() {
 
 #[test]
 fn machine_dtbs_exist_under_their_soc_directory() {
-    for name in [
-        "riscv-virt",
-        "c908",
-        "canmv-k230",
-        "visionfive2",
-        "riscv-virt-advanced",
-    ] {
+    for name in ["riscv-virt", "c908", "canmv-k230", "visionfive2"] {
         let path = machine(name);
         let manifest =
             load_from_file(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -204,7 +197,6 @@ fn name_dir(name: &str) -> &'static str {
         "c908" => "embedded/c908",
         "canmv-k230" => "embedded/canmv-k230",
         "visionfive2" => "embedded/visionfive2",
-        "riscv-virt-advanced" => "server/riscv-virt-advanced",
         other => panic!("unknown reference machine: {other}"),
     }
 }
@@ -243,14 +235,7 @@ fn flat_manifest_files(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn flattened_manifests_reload() {
-    for name in [
-        "riscv-virt",
-        "c908",
-        "canmv-k230",
-        "visionfive2",
-        "riscv-virt-advanced",
-        "x86-kvm",
-    ] {
+    for name in ["riscv-virt", "c908", "canmv-k230", "visionfive2", "x86-kvm"] {
         let manifest = load_from_file(&machine(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let text = rhetsim_manifest::loader::to_toml(&manifest)
             .unwrap_or_else(|e| panic!("{name}: flatten: {e}"));
@@ -265,7 +250,7 @@ fn flattened_manifests_reload() {
 #[test]
 fn named_soc_compositions_load() {
     for (name, profiles, initiators) in [
-        ("riscv-virt-advanced", ["virt", "virt"], 2),
+        ("riscv-virt", ["virt", "virt"], 3),
         ("c908", ["c908", "c908"], 2),
         ("canmv-k230", ["c908", "c908v"], 6),
         ("visionfive2", ["u74", "u74"], 2),

@@ -2,7 +2,7 @@ use rhetsim_control::manifest_overrides::{apply_boot_overrides, BootOverrides};
 use rhetsim_kit::behavior::{class_has_attach, AttachRole};
 use rhetsim_kit::ComponentCatalog;
 use rhetsim_manifest::manifest::BusDesc;
-use rhetsim_manifest::ExpandedManifest;
+use rhetsim_manifest::{BootDesc, ExpandedManifest};
 
 fn catalog() -> ComponentCatalog {
     rhetsim_cli::catalog().expect("catalog")
@@ -17,6 +17,10 @@ kind = "rhetsim-mem-dram"
 [domains.units.config]
 base = 0x80000000
 size = 0x04000000
+
+[[domains.units]]
+id = "clint0"
+kind = "rhetsim-intc-clint"
 
 [[domains.units]]
 id = "plic0"
@@ -123,6 +127,15 @@ fn boot_overrides_inject_units_through_catalog_classes() {
     assert!(irq
         .iter()
         .any(|connection| connection.from == "pci-virtio-net0"));
+    for connection in irq {
+        if connection.from.starts_with("virtio-") || connection.from.starts_with("pci-virtio-") {
+            assert_eq!(
+                connection.to, "plic0",
+                "{} must target the external interrupt controller",
+                connection.from
+            );
+        }
+    }
     let mem = root
         .buses
         .iter()
@@ -132,4 +145,23 @@ fn boot_overrides_inject_units_through_catalog_classes() {
         })
         .expect("mem bus");
     assert!(mem.iter().any(|target| target.unit == "pci0"));
+}
+
+#[test]
+fn empty_initrd_override_clears_manifest_default() {
+    let catalog = catalog();
+    let mut expanded = expanded_manifest(false);
+    expanded.domains[0].boot = Some(BootDesc {
+        initrd: Some("initramfs.cpio".to_string()),
+        initrd_addr: Some(0x8300_0000),
+        ..BootDesc::default()
+    });
+    let overrides = BootOverrides {
+        initrd: Some(String::new()),
+        ..BootOverrides::default()
+    };
+    apply_boot_overrides(&mut expanded, &overrides, &catalog).expect("override");
+    let boot = expanded.domains[0].boot.as_ref().expect("boot");
+    assert_eq!(boot.initrd, None);
+    assert_eq!(boot.initrd_addr, None);
 }

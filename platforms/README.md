@@ -35,11 +35,6 @@ platforms/
 │   │       └── soc/
 │   │           └── u74.{toml,dts,dtb}
 │   └── server/                # server-class platforms
-│       ├── riscv-virt-advanced/  # layered machine
-│       │   ├── machine.toml
-│       │   ├── board.toml
-│       │   └── soc/
-│       │       └── riscv-virt-advanced.{toml,dts,dtb}
 │       └── x86-kvm/           # layered machine (host-driven machine core)
 │           ├── machine.toml
 │           ├── board.toml
@@ -60,7 +55,7 @@ platforms/
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
 directories under `cpu/` (`riscv-virt`, `canmv-k230`, `c908`,
-`visionfive2`, `riscv-virt-advanced`, `x86-kvm`):
+`visionfive2`, `x86-kvm`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
   description (firmware, kernel, initrd, DTB, bootargs). It may also declare
@@ -89,10 +84,9 @@ device project (`sapphire`) by logical name. The `hetero` project declares the
 `rhetsim-gpgpu-hetero` device; the `sapphire` project declares the
 `rhetsim-dpu-sapphire` endpoint.
 
-Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
-`riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,
-`c908`, `k230`, `u74`, `riscv-virt-advanced`, `x86-kvm`, `hetero` and
-`sapphire`.
+Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`
+and `x86-kvm`; SoC names include `riscv-virt`, `c908`, `k230`, `u74`,
+`x86-kvm`, `hetero` and `sapphire`.
 `x86-kvm` is the host-driven KVM machine preset: its `[boot]` description
 declares route, memory, boot assets and boot options, while
 `board.toml` declares the `rhetsim-cpu-x86` machine core (`backend = "kvm"`)
@@ -141,7 +135,7 @@ The following files existed before the machine-directory layout and have no
 replacement at the same path:
 
 - `embedded/riscv-virt.toml`, `embedded/riscv-virt-u74.toml`,
-  `embedded/riscv-virt-c908-full.toml` and `server/riscv-virt-advanced.toml`
+  `embedded/riscv-virt-c908-full.toml`
   were hand-written flat manifests. Their content now lives in the machine,
   board and SoC layers; regenerate a flat form with `--flatten`.
 - `embedded/riscv-virt-c908.{toml,dts,dtb}` (the non-full C908 profile) had no

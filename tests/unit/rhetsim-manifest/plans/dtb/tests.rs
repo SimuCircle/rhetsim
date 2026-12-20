@@ -20,7 +20,6 @@ fn counts_reference_dtb_cpus() {
         ("embedded/visionfive2", "u74.dtb"),
         ("embedded/c908", "c908.dtb"),
         ("embedded/canmv-k230", "k230.dtb"),
-        ("server/riscv-virt-advanced", "riscv-virt-advanced.dtb"),
     ] {
         let count = count_cpu_nodes_bytes(
             &std::fs::read(reference_dtb(machine, name)).expect("read reference DTB"),

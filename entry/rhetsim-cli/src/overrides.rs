@@ -53,6 +53,16 @@ pub(crate) fn boot_overrides_from_args(
             None => Ok(None),
         }
     };
+    let initrd = match parsed.str("--initrd") {
+        Some(value) if value.is_empty() => Some(String::new()),
+        Some(value) => Some(
+            std::path::absolute(&value)
+                .map_err(|error| cli::CliError::runtime(format!("resolve --initrd: {error}")))?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => None,
+    };
     let addr = |flag: &str| -> Result<Option<u64>, cli::CliError> {
         if parsed.str(flag).is_some() {
             Ok(Some(parsed.addr_checked(flag, 0)?))
@@ -71,7 +81,7 @@ pub(crate) fn boot_overrides_from_args(
         pci_net_backend: parsed.str("--pci-net-backend"),
         firmware: boot_path("--firmware")?,
         kernel: boot_path("--kernel")?,
-        initrd: boot_path("--initrd")?,
+        initrd,
         dtb: boot_path("--dtb")?,
         kernel_addr: addr("--kernel-addr")?,
         dtb_addr: addr("--dtb-addr")?,

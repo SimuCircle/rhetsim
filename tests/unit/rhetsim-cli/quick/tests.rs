@@ -28,7 +28,7 @@ fn parses_quick_flags() {
     let args = vec![
         "rhetsim".to_string(),
         "-machine".to_string(),
-        "advanced".to_string(),
+        "virt".to_string(),
         "-m".to_string(),
         "128M".to_string(),
         "-smp=4".to_string(),
@@ -41,7 +41,7 @@ fn parses_quick_flags() {
         "out.dtb".to_string(),
     ];
     let config = parse(&args).expect("parse");
-    assert_eq!(config.machine, "advanced");
+    assert_eq!(config.machine, "virt");
     assert_eq!(config.memory, Some(128 * 1024 * 1024));
     assert_eq!(config.smp, Some(4));
     assert_eq!(config.kernel.as_deref(), Some("Image"));
@@ -82,7 +82,7 @@ fn parses_virtio_blk_flags() {
     let args = vec![
         "rhetsim".to_string(),
         "-machine".to_string(),
-        "advanced".to_string(),
+        "virt".to_string(),
         "--virtio-blk".to_string(),
         "disk.img".to_string(),
         "--virtio-blk=other.qcow2".to_string(),

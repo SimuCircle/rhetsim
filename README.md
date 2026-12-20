@@ -155,8 +155,8 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` presets: `virt` (default, CPU `virt`), `advanced` (CPU `virt`),
-  `k230` (CPU `c908` / `c908v`) and `visionfive2` (CPU `u74`).
+- `-machine` presets: `virt` (default, CPU `virt`), `k230` (CPU `c908` /
+  `c908v`) and `visionfive2` (CPU `u74`).
 - `-cpu`, `-m` and `-smp` override the preset. `-smp` must match the kernel's
   `CONFIG_NR_CPUS` (the provided kernel boots two harts).
 - The DTB is generated from the resulting manifest. Use `--print-dtb` to inspect
@@ -200,8 +200,8 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 | `c908v` | `c908` + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap (QEMU `thead-c908v`) |
 
 Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
-`canmv-k230`, `visionfive2`, `c908`) and `platforms/cpu/server/`
-(`riscv-virt-advanced`, `x86-kvm`). Device project board/SoC layers live under
+`canmv-k230`, `visionfive2`, `c908`) and `platforms/cpu/server/` (`x86-kvm`).
+Device project board/SoC layers live under
 `platforms/device/` (GPGPU `hetero`, DPU `sapphire`); host machine
 combinations such as `x86-kvm-dpu` live in dev-platform instances and compose
 the embedded CPU platform and device project by logical name (or inline

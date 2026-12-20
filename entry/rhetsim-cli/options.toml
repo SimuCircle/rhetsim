@@ -253,7 +253,7 @@ arg = "<name>"
 selects_quick = true
 audience = "user"
 help_section = "boot"
-help = "Board/SoC preset: virt, advanced, canmv-k230, visionfive2 or x86-kvm; required unless --arch is given (alias: --machine)"
+help = "Board/SoC preset: virt, canmv-k230, visionfive2 or x86-kvm; required unless --arch is given (alias: --machine)"
 
 [[option]]
 name = "-cpu"

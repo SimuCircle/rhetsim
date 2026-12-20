@@ -77,7 +77,7 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -append "console=ttyS0 earlycon=sbi" -nographic --steps 200000000
 ```
 
-- `-machine` 选择 provider（`virt` / `advanced` / `canmv-k230` / `visionfive2` 等），
+- `-machine` 选择 provider（`virt` / `canmv-k230` / `visionfive2` 等），
   `--list-machines` 给出别名、默认 CPU 与描述；
 - quick mode 在内存中构造 Manifest，并生成匹配的 DTB；`--print-manifest` /
   `--print-dtb` 可查看展开结果；
@@ -213,7 +213,6 @@ initial_power = "on"
 | 位置 | 用途 |
 |---|---|
 | `platforms/cpu/embedded/riscv-virt/` | 分层 machine/board/soc 的 RISC-V virt 示例 |
-| `platforms/cpu/server/riscv-virt-advanced/` | 进阶 RISC-V 配置 |
 | `platforms/cpu/embedded/canmv-k230/` | K230 SoC/manifest 与 profile 示例 |
 | `platforms/cpu/embedded/c908/` | 大核/多核 C908 示例 |
 | `platforms/cpu/embedded/visionfive2/` | VisionFive2 分层示例 |

@@ -138,7 +138,7 @@ fn builds_k230_uart_and_per_hart_isa() {
 #[test]
 fn emits_virtio_mmio_nodes() {
     let mut manifest =
-        load_from_file(&reference("server/riscv-virt-advanced/machine.toml")).expect("load");
+        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load");
     manifest.units.push(UnitDesc {
         id: "virtio-blk0".to_string(),
         kind: "rhetsim-io-virtio-blk".to_string(),
@@ -176,11 +176,19 @@ fn emits_virtio_mmio_nodes() {
             _ => {}
         }
     }
-    if !manifest
-        .buses
-        .iter()
-        .any(|bus| matches!(bus, BusDesc::Irq { .. }))
-    {
+    let mut connected = false;
+    for bus in &mut manifest.buses {
+        if let BusDesc::Irq { connections, .. } = bus {
+            connections.push(rhetsim_manifest::manifest::IrqConnectionDesc {
+                from: "virtio-blk0".to_string(),
+                to: "plic0".to_string(),
+                port: Some("irq".to_string()),
+                irq: Some(1),
+            });
+            connected = true;
+        }
+    }
+    if !connected {
         manifest.buses.push(BusDesc::Irq {
             id: "plic-irq".to_string(),
             connections: vec![rhetsim_manifest::manifest::IrqConnectionDesc {
@@ -210,7 +218,7 @@ fn emits_virtio_mmio_nodes() {
 
 #[test]
 fn emits_syscon_reset_nodes() {
-    let fdt = build("server/riscv-virt-advanced/machine.toml");
+    let fdt = build("embedded/riscv-virt/machine.toml");
     let test = fdt.find("/test@100000").expect("test finisher node");
     assert_eq!(
         test.property("compatible")
@@ -246,7 +254,7 @@ fn emits_syscon_reset_nodes() {
 #[test]
 fn builds_every_profile() {
     for (path, prefix) in [
-        ("server/riscv-virt-advanced/machine.toml", "rv64imafdc"),
+        ("embedded/riscv-virt/machine.toml", "rv64imafdc"),
         ("embedded/visionfive2/machine.toml", "rv64gc"),
         ("embedded/c908/machine.toml", "rv64imafdc"),
     ] {

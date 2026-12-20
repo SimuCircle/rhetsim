@@ -227,8 +227,6 @@ fn list_machines_reports_registry_metadata() {
     for needle in [
         "riscv-virt",
         "virt",
-        "riscv-virt-advanced",
-        "advanced",
         "canmv-k230",
         "c908",
         "visionfive2",
@@ -246,7 +244,7 @@ fn list_machines_reports_registry_metadata() {
     let machines: serde_json::Value =
         serde_json::from_str(&stdout(&json)).expect("parse machines JSON");
     let machines = machines.as_array().expect("machine array");
-    assert!(machines.len() >= 5, "{machines:?}");
+    assert!(machines.len() >= 4, "{machines:?}");
     let virt = machines
         .iter()
         .find(|machine| machine["name"] == "riscv-virt")

@@ -48,23 +48,6 @@ const RISCV_VIRT: RiscvQuickProvider = RiscvQuickProvider {
     dtb: include_bytes!("../../../platforms/cpu/embedded/riscv-virt/soc/riscv-virt.dtb"),
 };
 
-const RISCV_VIRT_ADVANCED: RiscvQuickProvider = RiscvQuickProvider {
-    name: "riscv-virt-advanced",
-    aliases: &["advanced"],
-    default_cpu: "virt",
-    description: "RISC-V virt board with the advanced CPU profile",
-    machine: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/machine.toml"),
-    board: include_str!("../../../platforms/cpu/server/riscv-virt-advanced/board.toml"),
-    soc: include_str!(
-        "../../../platforms/cpu/server/riscv-virt-advanced/soc/riscv-virt-advanced.toml"
-    ),
-    profile: None,
-
-    dtb: include_bytes!(
-        "../../../platforms/cpu/server/riscv-virt-advanced/soc/riscv-virt-advanced.dtb"
-    ),
-};
-
 const CANMV_K230: RiscvQuickProvider = RiscvQuickProvider {
     name: "canmv-k230",
     aliases: &[],
@@ -93,8 +76,7 @@ const VISIONFIVE2: RiscvQuickProvider = RiscvQuickProvider {
     dtb: include_bytes!("../../../platforms/cpu/embedded/visionfive2/soc/u74.dtb"),
 };
 
-const RISCV_PROVIDERS: &[RiscvQuickProvider] =
-    &[RISCV_VIRT, RISCV_VIRT_ADVANCED, CANMV_K230, VISIONFIVE2];
+const RISCV_PROVIDERS: &[RiscvQuickProvider] = &[RISCV_VIRT, CANMV_K230, VISIONFIVE2];
 
 const X86_MACHINE: &str = include_str!("../../../platforms/cpu/server/x86-kvm/machine.toml");
 const X86_BOARD: &str = include_str!("../../../platforms/cpu/server/x86-kvm/board.toml");
@@ -225,9 +207,7 @@ fn provider_for(machine: &str) -> Result<&'static RiscvQuickProvider, String> {
         .iter()
         .find(|provider| provider.name == machine || provider.aliases.contains(&machine))
         .ok_or_else(|| {
-            format!(
-                "unknown machine '{machine}' (expected virt, advanced, canmv-k230 or visionfive2)"
-            )
+            format!("unknown machine '{machine}' (expected virt, canmv-k230 or visionfive2)")
         })
 }
 

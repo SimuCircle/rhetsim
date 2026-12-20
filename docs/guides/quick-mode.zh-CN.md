@@ -19,7 +19,7 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
 | 参数 | 含义 |
 |---|---|
 | `--arch <riscv64\|x86_64>` | 未指定 `-machine` 时必填；选择架构默认 machine（`riscv64` → `riscv-virt`，`x86_64` → `x86-kvm`） |
-| `-machine <virt\|advanced\|canmv-k230\|visionfive2\|x86-kvm>` | 预设；未指定 `--arch` 时必填 |
+| `-machine <virt\|canmv-k230\|visionfive2\|x86-kvm>` | 预设；未指定 `--arch` 时必填 |
 | `-cpu <profile>` | CPU 配置档；覆盖预设 |
 | `-m <size>` | DRAM 大小（`64M`、`128M`、`1G`…；默认 64M） |
 | `-smp <n>[,sockets=<n>]` | hart 数量（默认 2）；`sockets=S` 生成 S 个 socket 的 cpu-map |
@@ -390,7 +390,7 @@ iommu = "virtio-iommu0"       # 需要块后端
 
 ## 限制
 
-- `riscv-virt`、`riscv-virt-advanced` 和 `visionfive2` 复用参考 virt board
+- `riscv-virt` 和 `visionfive2` 复用参考 virt board
   设备图；`canmv-k230` 使用真实 K230 内存图（CLINT/PLIC 位于 4 GiB 之上）、
   UART0/UART3 以及建模的 K230 媒体/加速设备。
 - `-smp` 不得超过客户内核的 `CONFIG_NR_CPUS`。rhetsim-dev-platform 的内核

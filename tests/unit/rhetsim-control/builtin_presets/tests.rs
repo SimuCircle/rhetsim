@@ -10,8 +10,8 @@ use rhetsim_manifest::manifest::Manifest;
 #[test]
 fn aliases_resolve_to_canonical_names() {
     assert_eq!(canonical_name("virt").unwrap(), "riscv-virt");
-    assert_eq!(canonical_name("advanced").unwrap(), "riscv-virt-advanced");
     assert_eq!(canonical_name("canmv-k230").unwrap(), "canmv-k230");
+    assert!(canonical_name("advanced").is_err());
     assert!(canonical_name("k230").is_err());
     assert!(canonical_name("missing").is_err());
 }
@@ -118,7 +118,7 @@ fn x86_provider_is_registered() {
 fn discovery_metadata_is_present_for_every_provider() {
     let registry = default_registry();
     let providers = registry.providers();
-    assert_eq!(providers.len(), 5);
+    assert_eq!(providers.len(), 4);
     for provider in providers {
         assert!(!provider.name().is_empty());
         assert!(!provider.description().is_empty(), "{}", provider.name());
@@ -465,7 +465,6 @@ fn quick_topology_matches_reference_machines() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../platforms/cpu");
     let cases = [
         ("virt", "embedded/riscv-virt/machine.toml", None),
-        ("advanced", "server/riscv-virt-advanced/machine.toml", None),
         ("canmv-k230", "embedded/canmv-k230/machine.toml", None),
         ("visionfive2", "embedded/visionfive2/machine.toml", None),
     ];

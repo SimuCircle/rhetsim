@@ -94,7 +94,7 @@ pub trait MachineProvider: Send + Sync {
   产出 `Manifest`，不做执行；
 - scenario provider 走同一套 `ScenarioProvider` + Request 路径。
 
-`riscv-virt`、`riscv-virt-advanced`、`canmv-k230`、`visionfive2`、`x86-kvm` 等
+`riscv-virt`、`canmv-k230`、`visionfive2`、`x86-kvm` 等
 是 peer；公共流程不按 machine 名字分支。
 
 ## 4. execute 与执行后端

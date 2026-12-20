@@ -2,7 +2,7 @@
 # belongs to the chip. The board layer maps DRAM and external devices into the
 # same sys-bus.
 name = "riscv-virt-soc"
-isa = "rv64imac"
+isa = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf"
 cpu_profile = "virt"
 
 [[units]]

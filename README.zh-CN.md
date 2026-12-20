@@ -150,8 +150,8 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` 预设：`virt`（默认，CPU `virt`）、`advanced`（CPU `virt`）、
-  `k230`（CPU `c908` / `c908v`）、`visionfive2`（CPU `u74`）。
+- `-machine` 预设：`virt`（默认，CPU `virt`）、`k230`（CPU `c908` / `c908v`）、
+  `visionfive2`（CPU `u74`）。
 - `-cpu`、`-m`、`-smp` 覆盖预设；`-smp` 需要与内核的 `CONFIG_NR_CPUS` 一致
   （仓库提供的内核启动 2 个 hart）。
 - DTB 由 manifest 生成。`--print-dtb` 查看 DTS，`--dtb-out <path>` 写出，
@@ -191,7 +191,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 | `c908v` | `c908` + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap（QEMU `thead-c908v`） |
 
 参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
-`visionfive2`、`c908`）和 `platforms/cpu/server/`（`riscv-virt-advanced`、`x86-kvm`）。
+`visionfive2`、`c908`）和 `platforms/cpu/server/`（`x86-kvm`）。
 设备项目的 board/SoC 层位于
 `platforms/device/`（GPGPU 的 `hetero`、DPU 的 `sapphire`）；`x86-kvm-dpu`
 这类主机 machine 组合放在 dev-platform 实例中，通过逻辑名（或内联层）组合
