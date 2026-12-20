@@ -1,8 +1,8 @@
 //! Component class for the K230 AI2D engine.
 
 use crate::Ai2d;
-use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
-use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
+use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
+use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::error::OmniResult;

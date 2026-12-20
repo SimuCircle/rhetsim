@@ -1,12 +1,12 @@
+use rhetsim_ai2d_k230_model_api::INTR_EXCEPTION;
+use rhetsim_ai2d_k230_model_api::INTR_OK;
+use rhetsim_ai2d_k230_model_api::REG_CALC_ENABLE_WORD;
+use rhetsim_ai2d_k230_model_api::REG_INTR_CLEAR;
+use rhetsim_ai2d_k230_model_api::REG_INTR_NUM;
 use rhetsim_ai2d_k230_perf::device::*;
 use rhetsim_ai2d_k230_perf::prepare::prepare;
 use rhetsim_ai2d_k230_perf::prepare::Ai2dWorkCounters;
 use rhetsim_ai2d_k230_perf::timing::Ai2dTiming;
-use rhetsim_ai2d_model_api::INTR_EXCEPTION;
-use rhetsim_ai2d_model_api::INTR_OK;
-use rhetsim_ai2d_model_api::REG_CALC_ENABLE_WORD;
-use rhetsim_ai2d_model_api::REG_INTR_CLEAR;
-use rhetsim_ai2d_model_api::REG_INTR_NUM;
 use rhetsim_kit::backend::timing::TimingKind;
 use rhetsim_kit::backend::timing::TimingModel;
 use rhetsim_kit::bus::mem_bus::MemBus;

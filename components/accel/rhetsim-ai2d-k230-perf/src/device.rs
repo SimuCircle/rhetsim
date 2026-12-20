@@ -22,8 +22,8 @@
 
 use crate::prepare::{prepare, Ai2dWorkCounters};
 use crate::timing::Ai2dTiming;
-use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
-use rhetsim_ai2d_model_api::{
+use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
+use rhetsim_ai2d_k230_model_api::{
     INTR_EXCEPTION, INTR_OK, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
 };
 use rhetsim_kit::backend::timing::{TimingKind, TimingModel};

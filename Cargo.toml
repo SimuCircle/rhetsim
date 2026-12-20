@@ -24,7 +24,7 @@ members = [
     "simulator/rhetsim-component-conformance",
     "simulator/rhetsim-ip",
     "simulator/rhetsim-hotplug",
-    "components/accel/rhetsim-ai2d-model-api",
+    "components/accel/rhetsim-ai2d-k230-model-api",
     "components/accel/rhetsim-kpu-k230-model-api",
     "components/accel/rhetsim-kpu-k230-perf",
     "components/accel/rhetsim-ai2d-k230-perf",
@@ -98,7 +98,7 @@ rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
 rhetsim-dtb      = { path = "simulator/rhetsim-dtb" }
 rhetsim-runtime  = { path = "simulator/rhetsim-runtime" }
 rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
-rhetsim-ai2d-model-api = { path = "components/accel/rhetsim-ai2d-model-api" }
+rhetsim-ai2d-k230-model-api = { path = "components/accel/rhetsim-ai2d-k230-model-api" }
 rhetsim-kpu-k230-model-api = { path = "components/accel/rhetsim-kpu-k230-model-api" }
 rhetsim-kpu-k230-perf = { path = "components/accel/rhetsim-kpu-k230-perf" }
 rhetsim-ai2d-k230-perf = { path = "components/accel/rhetsim-ai2d-k230-perf" }

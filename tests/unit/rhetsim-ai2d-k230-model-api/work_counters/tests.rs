@@ -1,5 +1,5 @@
-use rhetsim_ai2d_model_api::job::decode;
-use rhetsim_ai2d_model_api::work_counters::*;
+use rhetsim_ai2d_k230_model_api::job::decode;
+use rhetsim_ai2d_k230_model_api::work_counters::*;
 
 /// 4x4 two-channel source, scale 2; tile at the origin.
 fn base_words() -> [u32; 36] {

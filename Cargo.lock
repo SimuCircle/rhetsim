@@ -530,22 +530,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-ai2d-k230-model-api"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "serde",
+]
+
+[[package]]
 name = "rhetsim-ai2d-k230-perf"
 version = "0.1.0"
 dependencies = [
- "rhetsim-ai2d-model-api",
+ "rhetsim-ai2d-k230-model-api",
  "rhetsim-kit",
  "serde",
  "serde_json",
  "tracing",
-]
-
-[[package]]
-name = "rhetsim-ai2d-model-api"
-version = "0.1.0"
-dependencies = [
- "rhetsim-kit",
- "serde",
 ]
 
 [[package]]
@@ -910,7 +910,7 @@ dependencies = [
 name = "rhetsim-k230-ai2d"
 version = "0.1.0"
 dependencies = [
- "rhetsim-ai2d-model-api",
+ "rhetsim-ai2d-k230-model-api",
  "rhetsim-kit",
  "tracing",
 ]
@@ -1188,8 +1188,8 @@ dependencies = [
  "flate2",
  "object",
  "rhetsim-acpi",
+ "rhetsim-ai2d-k230-model-api",
  "rhetsim-ai2d-k230-perf",
- "rhetsim-ai2d-model-api",
  "rhetsim-builtin",
  "rhetsim-bus-pci",
  "rhetsim-cli",

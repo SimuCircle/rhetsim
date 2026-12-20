@@ -61,7 +61,7 @@ object = { version = "0.36", default-features = false, features = ["read_core", 
 rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
 rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
 rhetsim-dtb = { path = "../simulator/rhetsim-dtb" }
-rhetsim-ai2d-model-api = { path = "../components/accel/rhetsim-ai2d-model-api" }
+rhetsim-ai2d-k230-model-api = { path = "../components/accel/rhetsim-ai2d-k230-model-api" }
 rhetsim-kpu-k230-model-api = { path = "../components/accel/rhetsim-kpu-k230-model-api" }
 rhetsim-virtio-rng = { path = "../components/char/rhetsim-virtio-rng" }
 rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86" }
@@ -822,12 +822,12 @@ name = "unit-rhetsim-npu-selfdef-timing-tests"
 path = "unit/rhetsim-npu-selfdef/timing/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-ai2d-model-api-job-tests"
-path = "unit/rhetsim-ai2d-model-api/job/tests.rs"
+name = "unit-rhetsim-ai2d-k230-model-api-job-tests"
+path = "unit/rhetsim-ai2d-k230-model-api/job/tests.rs"
 
 [[test]]
-name = "unit-rhetsim-ai2d-model-api-work_counters-tests"
-path = "unit/rhetsim-ai2d-model-api/work_counters/tests.rs"
+name = "unit-rhetsim-ai2d-k230-model-api-work_counters-tests"
+path = "unit/rhetsim-ai2d-k230-model-api/work_counters/tests.rs"
 
 [[test]]
 name = "unit-rhetsim-kpu-k230-model-api-isa-tests"

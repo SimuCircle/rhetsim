@@ -15,8 +15,8 @@ use rhetsim_kit::sync::RwLockExt;
 pub mod class;
 
 pub use class::ai2d_class;
-pub use rhetsim_ai2d_model_api::{decode, execute, measure};
-pub use rhetsim_ai2d_model_api::{
+pub use rhetsim_ai2d_k230_model_api::{decode, execute, measure};
+pub use rhetsim_ai2d_k230_model_api::{
     job, metrics, work_counters, Ai2dConfig, Ai2dWorkCounters, Outcome, TileConfig, INTR_EXCEPTION,
     INTR_OK, INTR_TIMEOUT, KIND, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
     REG_STOP_BUSY, REG_WCD,

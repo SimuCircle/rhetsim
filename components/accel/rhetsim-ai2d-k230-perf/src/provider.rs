@@ -2,8 +2,8 @@
 
 use crate::timing::Ai2dTiming;
 use crate::Ai2dPerf;
-use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
-use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
+use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
+use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::unit::Unit;

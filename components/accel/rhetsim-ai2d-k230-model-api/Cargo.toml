@@ -1,5 +1,5 @@
 [package]
-name = "rhetsim-ai2d-model-api"
+name = "rhetsim-ai2d-k230-model-api"
 version = "0.1.0"
 edition = "2021"
 

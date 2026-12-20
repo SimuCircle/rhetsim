@@ -19,8 +19,8 @@ pub mod timing;
 pub use device::{Ai2dPerf, PerfSnapshot};
 pub use prepare::{prepare, Ai2dWorkCounters, PreparedJob};
 pub use provider::ai2d_model_provider;
-pub use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
-pub use rhetsim_ai2d_model_api::{Ai2dConfig, KIND};
+pub use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
+pub use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 pub use timing::{Ai2dTiming, Ai2dTimingBreakdown};
 
 rhetsim_kit::register_model_provider!(
