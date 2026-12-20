@@ -1,8 +1,8 @@
 # Board layer: DRAM, external devices and the board-side address windows.
-# This is the generic virt board used by the c908-full boot-matrix profile;
+# This is the generic virt board used by the c908 boot-matrix profile;
 # the CanMV-K230 board model is in embedded/canmv-k230.
-name = "k230-board"
-soc = "soc/c908-full.toml"
+name = "c908-board"
+soc = "soc/c908.toml"
 
 [[units]]
 id   = "dram0"

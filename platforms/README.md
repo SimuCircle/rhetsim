@@ -24,11 +24,11 @@ platforms/
 │   │   │   ├── profile.toml
 │   │   │   └── soc/
 │   │   │       └── k230.{toml,dts,dtb}
-│   │   ├── c908-full/         # layered C908-full reference machine
+│   │   ├── c908/         # layered C908 reference machine
 │   │   │   ├── machine.toml
 │   │   │   ├── board.toml
 │   │   │   └── soc/
-│   │   │       └── c908-full.{toml,dts,dtb}
+│   │   │       └── c908.{toml,dts,dtb}
 │   │   └── visionfive2/       # layered machine
 │   │       ├── machine.toml
 │   │       ├── board.toml
@@ -59,7 +59,7 @@ platforms/
 ```
 
 The semantic hierarchy is **machine ⊃ board ⊃ soc** for the layered machine
-directories under `cpu/` (`riscv-virt`, `canmv-k230`, `c908-full`,
+directories under `cpu/` (`riscv-virt`, `canmv-k230`, `c908`,
 `visionfive2`, `riscv-virt-advanced`, `x86-kvm`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
@@ -78,9 +78,9 @@ and references the project's board. The `hetero` SoC declares the x86 KVM
 machine core plus the `rhetsim-accel-gpgpu` unit; the `sapphire` SoC declares
 the x86 KVM machine core plus the `rhetsim-accel-dpu` endpoint.
 
-Machine names include `riscv-virt`, `c908-full`, `canmv-k230`, `visionfive2`,
+Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,
-`c908-full`, `k230`, `u74`, `riscv-virt-advanced`, `x86-kvm`, `hetero` and
+`c908`, `k230`, `u74`, `riscv-virt-advanced`, `x86-kvm`, `hetero` and
 `sapphire`.
 `x86-kvm` is the host-driven KVM machine preset: its `[boot]` description
 declares route, memory, boot assets and boot options, while
@@ -91,7 +91,7 @@ the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB, UART0/UART3); K1 boots
 Linux on CPU0. `cpu_profile` in the SoC layer is the default for CPUs without
 their own `cpu_type`; the K230 big core overrides it with `c908v`
 (RVV), and each `cpu@N` node's `riscv,isa` must stay within that CPU's
-profile. The `c908-full` reference machine and `visionfive2` profiles reuse
+profile. The `c908` reference machine and `visionfive2` profiles reuse
 the reference virt device map until vendor board devices are modelled. A
 machine may contain multiple SoC profile files under `soc/`, but the reference
 boards are deliberately **per machine**, not shared: an embedded board is
@@ -129,7 +129,7 @@ replacement at the same path:
   were hand-written flat manifests. Their content now lives in the machine,
   board and SoC layers; regenerate a flat form with `--flatten`.
 - `embedded/riscv-virt-c908.{toml,dts,dtb}` (the non-full C908 profile) had no
-  reference machine and was removed. `canmv-k230` uses the C908-full profile.
+  reference machine and was removed. `canmv-k230` uses the C908 profile.
 - `embedded/riscv-soc.toml` was an unused single-CPU example and was removed.
 - `server/aarch64-virt.toml` was an unused standalone ARM manifest and was
   removed.

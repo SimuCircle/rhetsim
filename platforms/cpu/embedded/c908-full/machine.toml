@@ -1,9 +1,0 @@
-# C908-full reference platform for the boot matrix: the K230's T-Head
-# C908-full cores composed with the generic virt board. The full K230 board
-# (real memory map, peripherals and DTS) lives in embedded/canmv-k230.
-name = "c908-full"
-board = "board.toml"
-
-[boot]
-route = "firmware"
-dtb = "soc/c908-full.dtb"

@@ -200,9 +200,8 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 | `c908v` | `c908` + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap (QEMU `thead-c908v`) |
 
 Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
-`canmv-k230`, `visionfive2`) and `platforms/cpu/server/`
-(`riscv-virt-advanced`, `x86-kvm`); the `k230` machine preset lives in
-`embedded/c908-full/`. Device project board/SoC layers live under
+`canmv-k230`, `visionfive2`, `c908`) and `platforms/cpu/server/`
+(`riscv-virt-advanced`, `x86-kvm`). Device project board/SoC layers live under
 `platforms/device/` (GPGPU `hetero`); host machine combinations such as
 `x86-kvm-gpgpu` live in dev-platform instances.
 Each layered machine directory keeps its SoC profile under `soc/`. The

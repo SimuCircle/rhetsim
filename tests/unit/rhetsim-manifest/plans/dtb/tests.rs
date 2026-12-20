@@ -18,7 +18,7 @@ fn counts_reference_dtb_cpus() {
     for (machine, name) in [
         ("embedded/riscv-virt", "riscv-virt.dtb"),
         ("embedded/visionfive2", "u74.dtb"),
-        ("embedded/c908-full", "c908-full.dtb"),
+        ("embedded/c908", "c908.dtb"),
         ("embedded/canmv-k230", "k230.dtb"),
         ("server/riscv-virt-advanced", "riscv-virt-advanced.dtb"),
     ] {

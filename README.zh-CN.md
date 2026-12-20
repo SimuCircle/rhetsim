@@ -191,8 +191,8 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 | `c908v` | `c908` + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap（QEMU `thead-c908v`） |
 
 参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
-`visionfive2`）和 `platforms/cpu/server/`（`riscv-virt-advanced`、`x86-kvm`）；
-`k230` 机器预设使用 `embedded/c908-full/`。设备项目的 board/SoC 层位于
+`visionfive2`、`c908`）和 `platforms/cpu/server/`（`riscv-virt-advanced`、`x86-kvm`）。
+设备项目的 board/SoC 层位于
 `platforms/device/`（GPGPU 的 `hetero`）；`x86-kvm-gpgpu` 这类主机 machine
 组合放在 dev-platform 实例中。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
 `dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明

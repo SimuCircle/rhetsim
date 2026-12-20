@@ -215,7 +215,7 @@ initial_power = "on"
 | `platforms/cpu/embedded/riscv-virt/` | 分层 machine/board/soc 的 RISC-V virt 示例 |
 | `platforms/cpu/server/riscv-virt-advanced/` | 进阶 RISC-V 配置 |
 | `platforms/cpu/embedded/canmv-k230/` | K230 SoC/manifest 与 profile 示例 |
-| `platforms/cpu/embedded/c908-full/` | 大核/多核 C908 示例 |
+| `platforms/cpu/embedded/c908/` | 大核/多核 C908 示例 |
 | `platforms/cpu/embedded/visionfive2/` | VisionFive2 分层示例 |
 | `platforms/device/gpgpu/hetero/` | GPGPU 项目 board/SoC（machine 在 dev-platform） |
 | `tests/fixtures/manifests/dc2-ap-scp/` | Arm AP + RISC-V SCP、BootSequencer、SMMU/ITS test double、composite NPU |
