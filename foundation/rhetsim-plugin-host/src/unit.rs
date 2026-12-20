@@ -1,0 +1,328 @@
+//! Plugin unit wrapper bridging the host Unit/MemTarget contracts to plugin ops.
+
+use super::error::take_error;
+use super::host::HostEnv;
+use super::library::PluginLibrary;
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
+use rhetsim_core::mem::{MemAccessSize, MemTarget};
+use rhetsim_core::sync::MutexExt;
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_plugin_abi::*;
+use std::ffi::c_void;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct UnitOps {
+    pub(super) create: unsafe extern "C" fn(
+        id: RhStr,
+        config_json: RhStr,
+        host: *const RhHostUnitV1,
+        err: *mut RhErrorV1,
+    ) -> *mut c_void,
+    pub(super) destroy: unsafe extern "C" fn(unit: *mut c_void),
+    pub(super) validate_config:
+        Option<unsafe extern "C" fn(config_json: RhStr, err: *mut RhErrorV1) -> i32>,
+    pub(super) realize: Option<unsafe extern "C" fn(unit: *mut c_void, err: *mut RhErrorV1) -> i32>,
+    pub(super) reset: Option<unsafe extern "C" fn(unit: *mut c_void, err: *mut RhErrorV1) -> i32>,
+    pub(super) mmio_read: Option<
+        unsafe extern "C" fn(
+            unit: *mut c_void,
+            offset: u64,
+            size: u32,
+            value_out: *mut u64,
+            err: *mut RhErrorV1,
+        ) -> i32,
+    >,
+    pub(super) mmio_write: Option<
+        unsafe extern "C" fn(
+            unit: *mut c_void,
+            offset: u64,
+            size: u32,
+            value: u64,
+            err: *mut RhErrorV1,
+        ) -> i32,
+    >,
+    pub(super) mmio_size: Option<unsafe extern "C" fn(unit: *mut c_void) -> u64>,
+}
+
+impl UnitOps {
+    pub(super) fn from_abi(ops: &RhUnitOpsV1) -> Self {
+        Self {
+            create: ops.create,
+            destroy: ops.destroy,
+            validate_config: ops.validate_config,
+            realize: ops.realize,
+            reset: ops.reset,
+            mmio_read: ops.mmio_read,
+            mmio_write: ops.mmio_write,
+            mmio_size: ops.mmio_size,
+        }
+    }
+}
+
+fn irq_descs(ports: &[String]) -> Vec<IrqSourceDesc> {
+    ports
+        .iter()
+        .map(|name| IrqSourceDesc {
+            name: name.clone(),
+            kind: IrqKind::LevelSensitive,
+        })
+        .collect()
+}
+
+struct PluginUnit {
+    id: UnitId,
+    kind: &'static str,
+    handle: *mut c_void,
+    ops: UnitOps,
+    env: Box<HostEnv>,
+    irq_descs: Vec<IrqSourceDesc>,
+    caps: UnitCaps,
+    _library: Arc<PluginLibrary>,
+}
+
+// The ABI requires plugins to declare THREAD_SAFE or HOST_LOCKED; the host
+// serializes MMIO through the Unit mutex and host callbacks are synchronized.
+// SAFETY: plugin handles are created and used under the Unit mutex; the
+// concurrency declaration guarantees plugin-side synchronization.
+unsafe impl Send for PluginUnit {}
+// SAFETY: see the Send impl above; host callbacks are synchronized.
+unsafe impl Sync for PluginUnit {}
+
+impl Drop for PluginUnit {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `handle` was returned by the plugin's `create` callback
+            // and is destroyed exactly once here.
+            unsafe {
+                (self.ops.destroy)(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+pub(super) fn create_plugin_unit(
+    ctx: &rhetsim_kit::ComponentBuildCtx<'_>,
+    kind: &'static str,
+    ops: UnitOps,
+    irq_ports: Vec<String>,
+    caps: UnitCaps,
+    library: Arc<PluginLibrary>,
+) -> OmniResult<Box<dyn Unit>> {
+    let clock = ctx.clock();
+    let irq_descs = irq_descs(&irq_ports);
+    let env = HostEnv::new(
+        kind,
+        ctx.id.as_str(),
+        clock,
+        ctx.world,
+        ctx.trace_sink.clone(),
+        irq_descs.len(),
+    );
+    let config_json = if ctx.config.is_null() {
+        "{}".to_string()
+    } else {
+        serde_json::to_string(ctx.config)
+            .map_err(|error| OmniError::InvalidConfig(format!("serialize config: {error}")))?
+    };
+    let id_text = ctx.id.as_str().to_string();
+    let mut bytes = [0u8; 512];
+    let mut error = RhErrorV1::with_buffer(&mut bytes);
+    // SAFETY: the ABI table and `env` stay alive for the call; `id_text` and
+    // `config_json` are valid for the duration and `error` is a local buffer.
+    let handle = unsafe {
+        (ops.create)(
+            RhStr::from_str(&id_text),
+            RhStr::from_str(&config_json),
+            &env.api,
+            &mut error,
+        )
+    };
+    let code = if error.code != 0 { error.code } else { RH_OK };
+    if handle.is_null() || code != RH_OK {
+        let message = take_error(&error, "plugin create returned null");
+        let message = if code == RH_ERR_PANIC {
+            format!("plugin panicked: {message}")
+        } else {
+            message
+        };
+        return Err(if code == RH_ERR_INVALID_CONFIG {
+            OmniError::InvalidConfig(format!(
+                "unit '{}' (plugin kind '{kind}'): {message}",
+                ctx.id
+            ))
+        } else {
+            OmniError::RealizeFailed(format!(
+                "unit '{}' (plugin kind '{kind}') create failed: {message}",
+                ctx.id
+            ))
+        });
+    }
+    Ok(Box::new(PluginUnit {
+        id: ctx.id.clone(),
+        kind,
+        handle,
+        ops,
+        env,
+        irq_descs,
+        caps,
+        _library: library,
+    }))
+}
+
+fn map_plugin_status(code: i32, message: String, offset: Option<u64>) -> OmniError {
+    match code {
+        RH_ERR_NOT_SUPPORTED => OmniError::NotSupported("plugin operation"),
+        RH_ERR_INVALID_CONFIG => OmniError::InvalidConfig(message),
+        RH_ERR_INVALID_ARG => OmniError::InvalidConfig(message),
+        RH_ERR_ADDRESS => OmniError::AddressNotMapped(offset.unwrap_or(0)),
+        RH_ERR_IRQ => OmniError::IrqNotFound(message),
+        RH_ERR_BUSY => OmniError::Busy(message),
+        RH_ERR_INVALID_STATE => OmniError::InvalidState(message),
+        RH_ERR_PANIC => OmniError::Internal(format!("plugin panicked: {message}")),
+        _ => OmniError::Internal(format!("plugin error {code}: {message}")),
+    }
+}
+
+fn call_plugin_status(
+    context: &str,
+    offset: Option<u64>,
+    call: impl FnOnce(*mut RhErrorV1) -> i32,
+) -> OmniResult<()> {
+    let mut bytes = [0u8; 512];
+    let mut error = RhErrorV1::with_buffer(&mut bytes);
+    let status = call(&mut error);
+    let code = if error.code != 0 { error.code } else { status };
+    if code == RH_OK {
+        Ok(())
+    } else {
+        let message = format!(
+            "{context}: {}",
+            take_error(&error, &format!("plugin error code {code}"))
+        );
+        Err(map_plugin_status(code, message, offset))
+    }
+}
+
+impl Unit for PluginUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn caps(&self) -> UnitCaps {
+        self.caps
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+        {
+            let mut state = self.env.state.lock_or_recover();
+            state.mem_bus = ctx.mem_bus.clone();
+            state.irq_lines = self
+                .irq_descs
+                .iter()
+                .map(|desc| ctx.irq_router.get_line(&self.id, &desc.name).ok())
+                .collect();
+        }
+        if let Some(realize) = self.ops.realize {
+            let handle = self.handle;
+            call_plugin_status(&format!("unit '{}' realize", self.id), None, |error| {
+                // SAFETY: `handle` is the live plugin unit handle and `error`
+                // is a local host error buffer.
+                unsafe { realize(handle, error) }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        if let Some(reset) = self.ops.reset {
+            let handle = self.handle;
+            call_plugin_status(&format!("unit '{}' reset", self.id), None, |error| {
+                // SAFETY: `handle` is the live plugin unit handle and `error`
+                // is a local host error buffer.
+                unsafe { reset(handle, error) }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        self.caps
+            .contains(UnitCaps::ADDRESSABLE)
+            .then_some(self as &dyn MemTarget)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        &self.irq_descs
+    }
+}
+
+impl MemTarget for PluginUnit {
+    fn target_id(&self) -> u32 {
+        0x504c_5547
+    }
+
+    fn base(&self) -> u64 {
+        0
+    }
+
+    fn size(&self) -> u64 {
+        match self.ops.mmio_size {
+            // SAFETY: `self.handle` is the live plugin unit handle.
+            Some(size) => unsafe { size(self.handle) },
+            None => 0,
+        }
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let Some(read) = self.ops.mmio_read else {
+            return Err(OmniError::NotSupported("plugin MMIO read"));
+        };
+        let width = access_bytes(size)?;
+        let handle = self.handle;
+        let mut value = 0u64;
+        call_plugin_status(
+            &format!("unit '{}' MMIO read 0x{offset:x}", self.id),
+            Some(offset),
+            |error| {
+                // SAFETY: `handle` is live and `value`/`error` are local
+                // writable buffers.
+                unsafe { read(handle, offset, width, &mut value, error) }
+            },
+        )?;
+        Ok(value)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+        let Some(write) = self.ops.mmio_write else {
+            return Err(OmniError::NotSupported("plugin MMIO write"));
+        };
+        let width = access_bytes(size)?;
+        let handle = self.handle;
+        call_plugin_status(
+            &format!("unit '{}' MMIO write 0x{offset:x}", self.id),
+            Some(offset),
+            |error| {
+                // SAFETY: `handle` is live and `error` is a local writable
+                // buffer.
+                unsafe { write(handle, offset, width, value, error) }
+            },
+        )
+    }
+}
+
+fn access_bytes(size: MemAccessSize) -> OmniResult<u32> {
+    match size {
+        MemAccessSize::U8 => Ok(1),
+        MemAccessSize::U16 => Ok(2),
+        MemAccessSize::U32 => Ok(4),
+        MemAccessSize::U64 => Ok(8),
+        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+    }
+}
