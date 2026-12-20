@@ -36,6 +36,7 @@ pub(crate) fn sync_irq_lines_state(
     irq_lines: &[Option<Arc<dyn IrqLineSource>>],
     stip_line_owned: &mut bool,
     ssip_line_owned: &mut bool,
+    seip_line_owned: &mut bool,
     time: u64,
 ) {
     let msoft = irq_lines[RiscvIrqLine::MSoft as usize]
@@ -60,7 +61,19 @@ pub(crate) fn sync_irq_lines_state(
     apply_mip_bit(&mut state.csr.mip, csr::MIP_MSIP, msoft);
     apply_mip_bit(&mut state.csr.mip, csr::MIP_MTIP, mtimer);
     apply_mip_bit(&mut state.csr.mip, csr::MIP_MEIP, mext);
-    apply_mip_bit(&mut state.csr.mip, csr::MIP_SEIP, sext);
+
+    // SEIP is shared between the PLIC supervisor external line and M-mode
+    // software injection (OpenSBI uses it for SBI external interrupts). Only
+    // clear the bit when the line itself raised it, matching STIP/SSIP.
+    if let Some(asserted) = sext {
+        if asserted {
+            state.csr.mip |= csr::MIP_SEIP;
+            *seip_line_owned = true;
+        } else if *seip_line_owned {
+            state.csr.mip &= !csr::MIP_SEIP;
+            *seip_line_owned = false;
+        }
+    }
 
     // Supervisor lines from the K230 CLINT extension (`sip`/`stimecmp`
     // windows). Unlike the M-mode bits above, these share mip bits with
@@ -113,6 +126,7 @@ impl RiscvCpu {
             &self.irq_lines,
             &mut self.stip_line_owned,
             &mut self.ssip_line_owned,
+            &mut self.seip_line_owned,
             time,
         );
     }

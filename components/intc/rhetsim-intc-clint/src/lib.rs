@@ -56,8 +56,29 @@ pub struct Clint {
 }
 
 impl Clint {
+    /// Fallible constructor for the component factory/config path.
+    pub fn try_new(id: &str, num_harts: usize, base: u64) -> OmniResult<Self> {
+        if num_harts == 0 || num_harts > MAX_HARTS {
+            return Err(OmniError::InvalidConfig(format!(
+                "CLINT num_harts {num_harts} is outside 1..={MAX_HARTS}"
+            )));
+        }
+        let size = Self::window_size_for(num_harts);
+        if base > u64::MAX - size {
+            return Err(OmniError::InvalidConfig(format!(
+                "CLINT base {base:#x} overflows the address space"
+            )));
+        }
+        Ok(Self::build(id, num_harts, base))
+    }
+
+    /// Compatibility constructor: invalid counts are clamped instead of
+    /// asserting; validated construction goes through [`Clint::try_new`].
     pub fn new(id: &str, num_harts: usize, base: u64) -> Self {
-        assert!(num_harts > 0 && num_harts <= MAX_HARTS);
+        Self::build(id, num_harts.clamp(1, MAX_HARTS), base)
+    }
+
+    fn build(id: &str, num_harts: usize, base: u64) -> Self {
         Self {
             id: UnitId::new(id),
             base,
@@ -72,9 +93,13 @@ impl Clint {
         }
     }
 
+    fn window_size_for(num_harts: usize) -> u64 {
+        STIMECMP_BASE + 8 * num_harts as u64
+    }
+
     /// Size of the register window, including the supervisor extension.
     fn window_size(&self) -> u64 {
-        STIMECMP_BASE + 8 * self.num_harts as u64
+        Self::window_size_for(self.num_harts)
     }
 
     /// Shared handle to the CLINT's `mtime` atomic. The MTTCG runtime uses the
@@ -403,8 +428,10 @@ impl MemTarget for Clint {
             let rel = offset - MSIP_BASE;
             let hart = (rel / 4) as usize;
             if hart < self.num_harts {
+                let byte_off = (rel % 4) as usize;
                 let mut msip = self.msip.write_or_recover();
-                msip[hart] = (val as u32) & 1;
+                let new = deposit_bytes(msip[hart] as u64, byte_off, size, val);
+                msip[hart] = (new as u32) & 1;
                 tracing::trace!(target: trace_cat::CLINT, hart, msip = msip[hart], "write msip");
             }
             self.notify_wake();
@@ -414,9 +441,11 @@ impl MemTarget for Clint {
         if (SSIP_BASE..STIMECMP_BASE).contains(&offset) {
             let rel = offset - SSIP_BASE;
             let hart = (rel / 4) as usize;
-            if hart < self.num_harts && rel.is_multiple_of(4) {
+            if hart < self.num_harts {
+                let byte_off = (rel % 4) as usize;
                 let mut ssip = self.ssip.write_or_recover();
-                ssip[hart] = (val as u32) & 1;
+                let new = deposit_bytes(ssip[hart] as u64, byte_off, size, val);
+                ssip[hart] = (new as u32) & 1;
                 tracing::trace!(target: trace_cat::CLINT, hart, ssip = ssip[hart], "write ssip");
             }
             self.notify_wake();
@@ -688,7 +717,7 @@ pub fn clint_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0x0200_0000);
-            let clint = Arc::new(Clint::new(ctx.id.as_str(), num_harts, base));
+            let clint = Arc::new(Clint::try_new(ctx.id.as_str(), num_harts, base)?);
             let local_core_view = ctx
                 .config
                 .get("local_core_view")

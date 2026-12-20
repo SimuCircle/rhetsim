@@ -30,18 +30,28 @@ v1 的目标是 **functional 正确性 + 可校验路由**，不是完整 ITS/IM
 - 每条输入线按 hart 绑定，由 CPU 组件在 realize 时解析/绑定
   `Arc<dyn IrqLineSource>`；
 - CPU 在指令边界轮询 `IrqLineSource`（polled level）；
-- edge 线由 source/controller latch，CPU 不区分 edge/level；
+- edge 线由 source/controller latch，CPU 不区分 edge/level；RISC-V
+  `mip.SEIP` 与 `STIP`/`SSIP` 一样按"平台线置位才由平台线清除"归属，避免
+  PLIC S-line 同步抹掉 M-mode 软件注入（OpenSBI SBI external 注入）；
 - manifest/IRQ bus 按名字或 LineId 接线。
 
 ## 3. 中断控制器范围（IC1）
 
 v1 functional：
 
-- **CLINT**：msip / mtimecmp、timer/software、per-hart、wake hook；
+- **CLINT**：msip / mtimecmp、timer/software、per-hart、wake hook；msip/ssip
+  窗口按访问宽度与字节偏移做部分写入；`Clint::try_new` 校验 hart 数与基址
+  溢出，`local_core_view` 仅为实例显式配置；
 - **PLIC**：sources/contexts、claim/complete、gateway、wake hook；默认纯 PLIC
   规范语义，K230 的 `auto_complete_claims`/`local_core_view` 只在实例配置
   中显式声明（默认 false）。
 - **GICv3**：distributor/redistributor/CPU interface 的现有功能范围。
+  GICD_IROUTER 从 bits[63:32] 解码 affinity、bit31 为 IRM；GICD_CTLR 保留
+  ARE/分组使能等可写位并屏蔽保留位；level SPI 在 EOI 后若 line 仍 assert
+  则重挂，ACK 前或 EOI 前撤除则清 pending；GICR SGI/PPI 与 GICD SPI 按
+  (priority, INTID) 统一比较优先级；`pulse`（MSI/边沿）锁存 pending 并在
+  ACK/EOI 后自清除；`Gicv3::try_new`/`Gicd::try_new` 校验 CPU/SPI 数量与
+  基址溢出，工厂不再 assert。
 
 只声明 / test double：
 

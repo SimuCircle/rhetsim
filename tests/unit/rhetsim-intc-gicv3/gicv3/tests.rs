@@ -23,9 +23,11 @@ fn spi_raise_and_acknowledge() {
     assert_eq!(gic.acknowledge(0), 32);
     // Now active, not pending
     assert_eq!(gic.pending_irq(0), None);
-    // EOI
+    // EOI while the level source is still asserted re-pends the SPI.
     gic.eoi(0, 32);
-    // Should be fully cleared
+    assert_eq!(gic.pending_irq(0), Some(32));
+    // Deasserting the line withdraws the pending level interrupt.
+    gic.lower(32).unwrap();
     assert_eq!(gic.pending_irq(0), None);
 }
 
@@ -58,8 +60,8 @@ fn priority_ordering() {
     }
     gic.gicd.read().unwrap().set_spi_priority(32, 0x80);
     gic.gicd.read().unwrap().set_spi_priority(33, 0x20);
-    gic.raise(32).unwrap();
-    gic.raise(33).unwrap();
+    gic.pulse(32).unwrap();
+    gic.pulse(33).unwrap();
     // SPI 33 has lower priority value → higher priority
     assert_eq!(gic.acknowledge(0), 33);
     gic.eoi(0, 33);
@@ -188,8 +190,13 @@ fn mem_mapped_gicv3_linux_discovery_and_byte_lanes() {
     gic.write(sgi_base + 0x0100, MemAccessSize::U32, 1 << 5)
         .unwrap();
     assert!(gic.gicrs[0].is_enabled(5));
-    gic.write(0x6000 + 32 * 8, MemAccessSize::U64, 1).unwrap();
+    gic.write(0x6000 + 32 * 8, MemAccessSize::U64, 1u64 << 32)
+        .unwrap();
     assert_eq!(gic.gicd.read().unwrap().spi_target(32), 1);
+    assert_eq!(
+        gic.read(0x6000 + 32 * 8, MemAccessSize::U64).unwrap(),
+        1u64 << 32
+    );
 }
 
 #[test]
@@ -242,4 +249,143 @@ fn sgi_send_private_irq_targets_affinity_and_broadcast() {
     gic.eoi(2, 3);
     assert_eq!(gic.pending_irq(0), None);
     assert_eq!(gic.pending_irq(2), None);
+}
+
+#[test]
+fn iro_uter_affinity_is_in_high_word_and_routes_spi() {
+    let gic = Gicv3::new("gic0", 2, 64, 0x0800_0000);
+    // Group 1 NS + ARE_NS; readback must preserve non-enable CTLR bits.
+    gic.write(0x0000, MemAccessSize::U32, 0x12).unwrap();
+    assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 0x12);
+    gic.write(0x0104, MemAccessSize::U32, 1).unwrap(); // enable SPI 32
+    gic.write(0x0420, MemAccessSize::U8, 0x40).unwrap(); // priority
+    for cpu in 0..2 {
+        gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
+        gic.giccs.write().unwrap()[cpu].set_pmr(0xFF);
+    }
+
+    let router = 0x6000 + 32 * 8;
+    // Affinity is bits[63:32]: route SPI 32 to CPU 1.
+    gic.write(router, MemAccessSize::U64, 1u64 << 32).unwrap();
+    assert_eq!(gic.gicd.read().unwrap().spi_target(32), 1);
+    assert_eq!(gic.read(router, MemAccessSize::U64).unwrap(), 1u64 << 32);
+    // 32-bit accesses address the low (IRM) and high (affinity) halves.
+    gic.write(router + 4, MemAccessSize::U32, 1).unwrap();
+    assert_eq!(gic.gicd.read().unwrap().spi_target(32), 1);
+    assert_eq!(gic.read(router + 4, MemAccessSize::U32).unwrap(), 1);
+
+    gic.raise(32).unwrap();
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.pending_irq(1), Some(32));
+    assert_eq!(gic.acknowledge(0), 1023);
+    assert_eq!(gic.acknowledge(1), 32);
+    gic.lower(32).unwrap();
+    gic.eoi(1, 32);
+    assert_eq!(gic.pending_irq(1), None);
+}
+
+#[test]
+fn gicd_ctlr_preserves_are_and_masks_reserved_bits() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    gic.write(0x0000, MemAccessSize::U32, 0x56).unwrap();
+    assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 0x56);
+    assert!(gic.gicd.read().unwrap().is_enabled());
+
+    // Bit 3 is reserved; all writable control bits round-trip.
+    gic.write(0x0000, MemAccessSize::U32, 0xFF).unwrap();
+    assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 0xF7);
+
+    // ARE alone does not enable any interrupt group.
+    gic.write(0x0000, MemAccessSize::U32, 0x10).unwrap();
+    assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 0x10);
+    assert!(!gic.gicd.read().unwrap().is_enabled());
+}
+
+#[test]
+fn cross_redistributor_and_distributor_priority_orders_globally() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    gic.gicd.write().unwrap().set_enabled(true);
+    gic.giccs.write().unwrap()[0].set_group1_enabled(true);
+    gic.giccs.write().unwrap()[0].set_pmr(0xFF);
+    gic.gicrs[0].set_enable(0, true);
+    gic.gicrs[0].set_priority(0, 0x80);
+    gic.gicd.read().unwrap().set_spi_enable(32, true);
+    gic.gicd.read().unwrap().set_spi_priority(32, 0x20);
+    gic.gicd.read().unwrap().set_spi_target(32, 0);
+
+    // SPI 32 (0x20) outranks SGI 0 (0x80) even though GICR is checked too.
+    gic.send_sgi(0, 0);
+    gic.pulse(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.eoi(0, 32);
+    assert_eq!(gic.acknowledge(0), 0);
+    gic.eoi(0, 0);
+
+    // Reverse priorities: the redistributor SGI now wins.
+    gic.gicrs[0].set_priority(0, 0x20);
+    gic.gicd.read().unwrap().set_spi_priority(32, 0x80);
+    gic.send_sgi(0, 0);
+    gic.pulse(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 0);
+    gic.eoi(0, 0);
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.eoi(0, 32);
+}
+
+#[test]
+fn level_spi_repends_after_eoi_and_withdraws_before_eoi() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    gic.configure_spi(32, 0x40, 0);
+    gic.giccs.write().unwrap()[0].set_group1_enabled(true);
+    gic.giccs.write().unwrap()[0].set_pmr(0xFF);
+
+    gic.raise(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.eoi(0, 32);
+    assert_eq!(
+        gic.pending_irq(0),
+        Some(32),
+        "level still asserted re-pends"
+    );
+    gic.lower(32).unwrap();
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.acknowledge(0), 1023);
+
+    // Deasserting the line while active prevents the EOI re-pend.
+    gic.raise(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.lower(32).unwrap();
+    gic.eoi(0, 32);
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.acknowledge(0), 1023);
+}
+
+#[test]
+fn edge_pulse_on_gic_latches_pending_and_self_clears() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    gic.configure_spi(32, 0x40, 0);
+    gic.giccs.write().unwrap()[0].set_group1_enabled(true);
+    gic.giccs.write().unwrap()[0].set_pmr(0xFF);
+
+    gic.pulse(32).unwrap();
+    assert_eq!(gic.pending_irq(0), Some(32));
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.eoi(0, 32);
+    assert_eq!(gic.pending_irq(0), None);
+    // A later pulse is deliverable again.
+    gic.pulse(32).unwrap();
+    assert_eq!(gic.pending_irq(0), Some(32));
+}
+
+#[test]
+fn gicv3_validates_configuration_without_assertions() {
+    assert!(Gicv3::try_new("gic0", 0, 64, 0x0800_0000).is_err());
+    assert!(Gicv3::try_new("gic0", 257, 64, 0x0800_0000).is_err());
+    assert!(Gicv3::try_new("gic0", 1, 989, 0x0800_0000).is_err());
+    assert!(Gicv3::try_new("gic0", 1, 64, u64::MAX - 8).is_err());
+    assert!(Gicv3::try_new("gic0", 1, 64, 0x0800_0000).is_ok());
+
+    // Compatibility constructor clamps instead of asserting.
+    let gic = Gicv3::new("gic0", 0, 989, 0);
+    assert_eq!(gic.pending_irq(0), None);
 }
