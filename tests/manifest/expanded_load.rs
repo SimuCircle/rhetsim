@@ -58,10 +58,19 @@ fn detects_flat_author_toml_and_json() {
 }
 
 #[test]
-fn layered_manifest_still_requires_a_path() {
-    let error = load_document_from_str("name = \"layered\"\nboard = \"board.toml\"\n")
-        .expect_err("layered string must be rejected");
-    assert!(error.to_string().contains("must be loaded from a path"));
+fn inline_layered_manifest_loads_from_string() {
+    let loaded = load_document_from_str(
+        r#"
+name = "inline-layered"
+arch = "x86_64"
+
+[boot]
+route = "platform"
+"#,
+    )
+    .expect("inline layered TOML");
+    assert!(matches!(loaded.document, ManifestDocument::Author(_)));
+    assert_eq!(loaded.document.name(), "inline-layered");
 }
 
 #[test]

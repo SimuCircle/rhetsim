@@ -202,8 +202,10 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
 `canmv-k230`, `visionfive2`, `c908`) and `platforms/cpu/server/`
 (`riscv-virt-advanced`, `x86-kvm`). Device project board/SoC layers live under
-`platforms/device/` (GPGPU `hetero`); host machine combinations such as
-`x86-kvm-gpgpu` live in dev-platform instances.
+`platforms/device/` (GPGPU `hetero`, DPU `sapphire`); host machine
+combinations such as `x86-kvm-dpu` live in dev-platform instances and compose
+the embedded CPU platform and device project by logical name (or inline
+layers).
 Each layered machine directory keeps its SoC profile under `soc/`. The
 `dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only
 manifests live under `tests/fixtures/manifests/` as validation fixtures

@@ -25,7 +25,9 @@ pub use expanded::{
 pub use expander::{expand_companions, Expander};
 
 pub use layers::{
-    is_layered_toml, load_layered, load_layered_from_strs, LayerDef, MachineDef, ResolvedLayers,
+    default_platform_for_arch, device_names, is_layered_toml, load_layered, load_layered_from_str,
+    load_layered_from_strs, normalize_arch, platform_arch, platform_names, supported_arches,
+    LayerDef, LayerRef, MachineDef, ResolvedLayers,
 };
 pub use loader::{
     load_document_from_file, load_document_from_str, load_from_file, load_from_file_with_report,

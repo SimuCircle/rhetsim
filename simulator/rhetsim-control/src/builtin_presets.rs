@@ -113,6 +113,10 @@ impl MachineProvider for RiscvQuickProvider {
         self.description
     }
 
+    fn arch(&self) -> Option<&'static str> {
+        Some("riscv64")
+    }
+
     fn default_cpu(&self) -> Option<&'static str> {
         Some(self.default_cpu)
     }
@@ -158,6 +162,10 @@ impl MachineProvider for X86QuickProvider {
 
     fn description(&self) -> &'static str {
         "x86-64 KVM virtual machine (flat payload or Linux bzImage)"
+    }
+
+    fn arch(&self) -> Option<&'static str> {
+        Some("x86_64")
     }
 
     fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
@@ -223,9 +231,39 @@ fn provider_for(machine: &str) -> Result<&'static RiscvQuickProvider, String> {
         })
 }
 
-/// Default quick machine reference when no `-machine` is given.
+/// Default RISC-V quick machine reference used by programmatic defaults.
 pub fn default_machine() -> MachineRef {
     MachineRef::new("virt")
+}
+
+/// Normalize a user-facing architecture name.
+pub fn normalize_arch(arch: &str) -> Result<&'static str, String> {
+    rhetsim_manifest::normalize_arch(arch).ok_or_else(|| {
+        format!(
+            "unknown architecture '{arch}' (supported: {})",
+            rhetsim_manifest::supported_arches().join(", ")
+        )
+    })
+}
+
+/// Default built-in machine for an architecture.
+pub fn default_machine_for_arch(arch: &str) -> Option<&'static str> {
+    match rhetsim_manifest::normalize_arch(arch)? {
+        "riscv64" => Some("riscv-virt"),
+        "x86_64" => Some("x86-kvm"),
+        _ => None,
+    }
+}
+
+/// Architecture served by a quick machine name or alias.
+pub fn machine_arch(machine: &str) -> Option<&'static str> {
+    if provider_for(machine).is_ok() {
+        Some("riscv64")
+    } else if machine == "x86-kvm" || machine == "x86" {
+        Some("x86_64")
+    } else {
+        None
+    }
 }
 
 /// Canonical provider name for a quick machine alias.

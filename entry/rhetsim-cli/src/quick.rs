@@ -18,6 +18,7 @@ pub const DEFAULT_BOOTARGS: &str = "earlycon=sbi console=ttyS0 printk.time=1";
 #[derive(Debug, Clone)]
 pub struct QuickConfig {
     pub machine: String,
+    pub arch: Option<String>,
     pub cpu: Option<String>,
     pub memory: Option<u64>,
     pub smp: Option<usize>,
@@ -58,6 +59,7 @@ impl Default for QuickConfig {
             machine: rhetsim_control::builtin_presets::default_machine()
                 .as_str()
                 .to_string(),
+            arch: None,
             cpu: None,
             memory: None,
             smp: None,
@@ -115,8 +117,36 @@ fn parse_parsed(parsed: &ParsedArgs) -> Result<QuickConfig, String> {
         return Err(format!("unexpected argument '{other}' in quick mode"));
     }
     let mut config = QuickConfig::default();
-    if let Some(value) = parsed.str_last("-machine") {
-        config.machine = value;
+    let arch_arg = parsed.str_last("--arch");
+    if let Some(arch) = arch_arg {
+        let canonical = rhetsim_control::builtin_presets::normalize_arch(&arch)?;
+        config.arch = Some(canonical.to_string());
+    }
+    match parsed.str_last("-machine") {
+        Some(machine) => {
+            if let Some(arch) = config.arch.as_deref() {
+                if let Some(machine_arch) = rhetsim_control::builtin_presets::machine_arch(&machine)
+                {
+                    if machine_arch != arch {
+                        return Err(format!(
+                            "architecture '{arch}' does not match machine '{machine}' ({machine_arch})"
+                        ));
+                    }
+                }
+            }
+            config.machine = machine;
+        }
+        None => {
+            let Some(arch) = config.arch.as_deref() else {
+                return Err(
+                    "missing architecture: specify --arch <riscv64|x86_64> or -machine <name>"
+                        .to_string(),
+                );
+            };
+            config.machine = rhetsim_control::builtin_presets::default_machine_for_arch(arch)
+                .ok_or_else(|| format!("no default machine for architecture '{arch}'"))?
+                .to_string();
+        }
     }
     if let Some(value) = parsed.str_last("-cpu") {
         config.cpu = Some(value);

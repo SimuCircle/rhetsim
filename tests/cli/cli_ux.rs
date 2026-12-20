@@ -252,6 +252,7 @@ fn list_machines_reports_registry_metadata() {
         .find(|machine| machine["name"] == "riscv-virt")
         .expect("riscv-virt machine");
     assert_eq!(virt["aliases"], serde_json::json!(["virt"]));
+    assert_eq!(virt["arch"], "riscv64");
     assert_eq!(virt["default_cpu"], "virt");
     assert_eq!(virt["default"], true);
     assert!(virt["description"]
@@ -262,8 +263,9 @@ fn list_machines_reports_registry_metadata() {
         .find(|machine| machine["name"] == "x86-kvm")
         .expect("x86-kvm machine");
     assert_eq!(x86["aliases"], serde_json::json!(["x86"]));
+    assert_eq!(x86["arch"], "x86_64");
     assert!(x86["default_cpu"].is_null());
-    assert_eq!(x86["default"], false);
+    assert_eq!(x86["default"], true);
 }
 
 #[test]
@@ -330,6 +332,11 @@ fn usage_and_runtime_errors_use_distinct_streams_and_exit_codes() {
     );
     assert!(quick_usage.stdout.is_empty());
     assert!(stderr(&quick_usage).contains("requires -kernel"));
+
+    let missing_arch = run(&["-m", "64M"]);
+    assert_eq!(missing_arch.status.code(), Some(2));
+    assert!(missing_arch.stdout.is_empty());
+    assert!(stderr(&missing_arch).contains("missing architecture"));
 
     let quick_runtime = run(&[
         "-machine",

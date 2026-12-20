@@ -63,20 +63,32 @@ directories under `cpu/` (`riscv-virt`, `canmv-k230`, `c908`,
 `visionfive2`, `riscv-virt-advanced`, `x86-kvm`):
 
 - `machine.toml` is the physical host: it selects the board and owns the boot
-  description (firmware, kernel, initrd, DTB, bootargs).
-- `board.toml` is the motherboard: DRAM, external devices and board-side
-  address windows. It names the SoC it contains with `soc = "soc/<profile>.toml"`.
-- `soc/<profile>.toml` is the chip: CPUs, interrupt controllers and the chip
-  address map. The adjacent `.dts`/`.dtb` describe the same SoC profile.
+  description (firmware, kernel, initrd, DTB, bootargs). It may also declare
+  `arch`, `devices` and inline `[board]`/`[soc]` layers.
+- `board.toml` (or an inline `[board]` table) is the motherboard: host units,
+  DRAM, external devices and board-side address windows. It names the SoC it
+  contains with `soc = ...` (a path, an embedded logical name, or an inline
+  `[board.soc]` table).
+- `soc/<profile>.toml` (or an inline SoC table) is the chip: CPUs, interrupt
+  controllers and the chip address map. The adjacent `.dts`/`.dtb` describe the
+  same SoC profile.
+
+Layer roles are determined by TOML fields, not by filenames. A layer reference
+may be a relative path, an embedded logical name (for example `"x86-kvm"` or
+`"sapphire"`), or an inline table; configuration files can be complete
+(authoritative) or partial (combined with the architecture's embedded instance
+by unit/bus `id`).
 
 Device projects under `device/` declare only the **board and SoC** layers
 (for example `device/gpgpu/hetero/board.toml` and `soc/hetero.toml`, SoC name
 `hetero`; `device/dpu/sapphire/board.toml` and `soc/sapphire.toml`, SoC name
-`sapphire`); they do not carry a machine layer. A host machine combination such
-as `x86-kvm-gpgpu` lives outside this repository (in a dev-platform instance)
-and references the project's board. The `hetero` SoC declares the x86 KVM
-machine core plus the `rhetsim-gpgpu-hetero` unit; the `sapphire` SoC declares
-the x86 KVM machine core plus the `rhetsim-dpu-sapphire` endpoint.
+`sapphire`); they do not carry a machine layer or host units. A host machine
+combination such as `x86-kvm-dpu` lives outside this repository (in a
+dev-platform instance) and references the embedded CPU platform (`x86-kvm`) and
+device project (`sapphire`) by logical name. The `hetero` project declares the
+`rhetsim-gpgpu-hetero` device; the `sapphire` project declares the
+`rhetsim-dpu-sapphire` endpoint. (The GPGPU project still carries a duplicated
+x86 host core from the earlier layout and is scheduled for the same split.)
 
 Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
 `riscv-virt-advanced` and `x86-kvm`; SoC names include `riscv-virt`,
@@ -84,9 +96,11 @@ Machine names include `riscv-virt`, `c908`, `canmv-k230`, `visionfive2`,
 `sapphire`.
 `x86-kvm` is the host-driven KVM machine preset: its `[boot]` description
 declares route, memory, boot assets and boot options, while
-`soc/x86-kvm.toml` declares the `rhetsim-cpu-x86` machine core
-(`backend = "kvm"`). x86 virtio peripherals are separate virtio-pci units
-declared by the manifest/provider. `canmv-k230` is the K230 CanMV board with
+`board.toml` declares the `rhetsim-cpu-x86` machine core (`backend = "kvm"`)
+and the host units (`kvm-service0`, `pci0`, `com1`, `cmos0`, `pm-timer0`,
+`smi0`, `s5`, `reset0`, `fw-cfg0`); `soc/x86-kvm.toml` is a minimal SoC layer
+identity. x86 virtio peripherals are separate virtio-pci units declared by the
+manifest/provider. `canmv-k230` is the K230 CanMV board with
 the real K230 map (DRAM at 0x0, PLIC/CLINT above 4 GiB, UART0/UART3); K1 boots
 Linux on CPU0. `cpu_profile` in the SoC layer is the default for CPUs without
 their own `cpu_type`; the K230 big core overrides it with `c908v`
@@ -110,7 +124,10 @@ rhetsim-cli platforms/cpu/embedded/riscv-virt/machine.toml \
 ```
 
 The layered machine can also be passed to the simulator directly; the loader
-merges machine, board and SoC into the same flat manifest.
+merges machine, board, SoC and device layers into the same flat manifest.
+Embedded logical references resolve against `platforms/cpu` and
+`platforms/device` compiled into the simulator; `arch = "riscv64"`/`"x86_64"`
+selects the default embedded platform when a machine omits a board.
 
 The schema-v2 domain reference manifests (`em2-mcu-soc`, `dc2-ap-scp`,
 `dc3-cxl`, `chiplet-d2d`) now live under `tests/fixtures/manifests/` as

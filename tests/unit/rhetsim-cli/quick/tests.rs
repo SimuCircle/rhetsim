@@ -335,6 +335,8 @@ fn parses_smp_with_sockets() {
 fn assigns_sockets_in_manifest() {
     let config = parse(&[
         "rhetsim".to_string(),
+        "--arch".to_string(),
+        "riscv64".to_string(),
         "-smp".to_string(),
         "4,sockets=2".to_string(),
     ])
@@ -358,4 +360,67 @@ fn default_manifest_has_no_socket_config() {
         .iter()
         .filter(|unit| unit.kind == "rhetsim-cpu-riscv")
         .all(|unit| unit.config.get("socket").is_none()));
+}
+
+#[test]
+fn quick_parse_requires_arch_or_machine() {
+    let error = parse(&["rhetsim".to_string(), "-m".to_string(), "64M".to_string()])
+        .expect_err("missing arch");
+    assert!(error.contains("missing architecture"), "{error}");
+}
+
+#[test]
+fn arch_selects_default_machine_and_checks_compatibility() {
+    let riscv = parse(&[
+        "rhetsim".to_string(),
+        "--arch".to_string(),
+        "riscv64".to_string(),
+    ])
+    .expect("riscv arch");
+    assert_eq!(riscv.machine, "riscv-virt");
+    assert_eq!(riscv.arch.as_deref(), Some("riscv64"));
+
+    let alias = parse(&[
+        "rhetsim".to_string(),
+        "--arch".to_string(),
+        "rv64".to_string(),
+    ])
+    .expect("rv64 alias");
+    assert_eq!(alias.machine, "riscv-virt");
+
+    let x86 = parse(&[
+        "rhetsim".to_string(),
+        "--arch".to_string(),
+        "x86_64".to_string(),
+    ])
+    .expect("x86 arch");
+    assert_eq!(x86.machine, "x86-kvm");
+    assert_eq!(x86.arch.as_deref(), Some("x86_64"));
+
+    let explicit = parse(&[
+        "rhetsim".to_string(),
+        "-machine".to_string(),
+        "virt".to_string(),
+    ])
+    .expect("explicit machine");
+    assert_eq!(explicit.machine, "virt");
+    assert!(explicit.arch.is_none());
+
+    let error = parse(&[
+        "rhetsim".to_string(),
+        "--arch".to_string(),
+        "x86_64".to_string(),
+        "-machine".to_string(),
+        "virt".to_string(),
+    ])
+    .expect_err("arch mismatch");
+    assert!(error.contains("does not match machine"), "{error}");
+
+    let error = parse(&[
+        "rhetsim".to_string(),
+        "--arch".to_string(),
+        "mips64".to_string(),
+    ])
+    .expect_err("unknown arch");
+    assert!(error.contains("unknown architecture"), "{error}");
 }

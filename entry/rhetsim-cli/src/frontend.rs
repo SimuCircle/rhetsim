@@ -17,9 +17,12 @@ use tracing::{info, warn};
 /// Handle the machine-provider discovery flag `--list-machines`.
 pub(crate) fn list_machines(parsed: &ParsedArgs) -> Result<(), CliError> {
     let registry: MachineRegistry = rhetsim_control::builtin_presets::default_registry();
-    let default_name = registry
-        .get(rhetsim_control::builtin_presets::default_machine().as_str())
-        .map(|provider| provider.name());
+    let is_arch_default = |provider: &std::sync::Arc<dyn rhetsim_control::MachineProvider>| {
+        provider
+            .arch()
+            .and_then(rhetsim_control::builtin_presets::default_machine_for_arch)
+            .is_some_and(|name| name == provider.name())
+    };
     let providers = registry.providers();
     if parsed.flag("--json") {
         let entries: Vec<_> = providers
@@ -28,9 +31,10 @@ pub(crate) fn list_machines(parsed: &ParsedArgs) -> Result<(), CliError> {
                 serde_json::json!({
                     "name": provider.name(),
                     "aliases": provider.aliases(),
+                    "arch": provider.arch(),
                     "default_cpu": provider.default_cpu(),
                     "description": provider.description(),
-                    "default": Some(provider.name()) == default_name,
+                    "default": is_arch_default(provider),
                 })
             })
             .collect();
@@ -48,14 +52,16 @@ pub(crate) fn list_machines(parsed: &ParsedArgs) -> Result<(), CliError> {
             provider.aliases().join(",")
         };
         let cpu = provider.default_cpu().unwrap_or("-");
-        let marker = if Some(provider.name()) == default_name {
+        let arch = provider.arch().unwrap_or("-");
+        let marker = if is_arch_default(&provider) {
             " (default)"
         } else {
             ""
         };
         println!(
-            "  {:<20} cpu={:<22} aliases={:<10} {}{}",
+            "  {:<20} arch={:<8} cpu={:<22} aliases={:<10} {}{}",
             provider.name(),
+            arch,
             cpu,
             aliases,
             provider.description(),

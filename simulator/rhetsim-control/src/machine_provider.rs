@@ -23,6 +23,11 @@ pub trait MachineProvider: Send + Sync {
         ""
     }
 
+    /// Architecture served by this machine, when known.
+    fn arch(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Default CPU profile for this machine, if it has one.
     fn default_cpu(&self) -> Option<&'static str> {
         None

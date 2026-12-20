@@ -92,7 +92,7 @@ fn classify_toml(value: &toml::Value) -> OmniResult<DocumentKind> {
     let layered = layers::is_layered_toml(value);
     if expanded && layered {
         return Err(OmniError::InvalidConfig(
-            "manifest mixes expanded top-level keys (schema_version/domains) with layered keys (soc/board)"
+            "manifest mixes expanded top-level keys (schema_version/domains) with layered keys (soc/board/devices/arch)"
                 .into(),
         ));
     }
@@ -124,16 +124,19 @@ fn classify_toml(value: &toml::Value) -> OmniResult<DocumentKind> {
 
 fn classify_json(value: &serde_json::Value) -> OmniResult<DocumentKind> {
     let expanded = value.get("schema_version").is_some() || value.get("domains").is_some();
-    let layered = value.get("soc").is_some() || value.get("board").is_some();
+    let layered = value.get("soc").is_some()
+        || value.get("board").is_some()
+        || value.get("devices").is_some()
+        || value.get("arch").is_some();
     if expanded && layered {
         return Err(OmniError::InvalidConfig(
-            "manifest mixes expanded top-level keys (schema_version/domains) with layered keys (soc/board)"
+            "manifest mixes expanded top-level keys (schema_version/domains) with layered keys (soc/board/devices/arch)"
                 .into(),
         ));
     }
     if layered {
         return Err(OmniError::InvalidConfig(
-            "layered manifests reference files and must be TOML loaded from a path".into(),
+            "layered manifests must be TOML documents".into(),
         ));
     }
     if expanded {
@@ -258,6 +261,12 @@ pub fn load_document_from_str(s: &str) -> OmniResult<LoadedDocument> {
     match toml::from_str::<toml::Value>(s) {
         Ok(value) => {
             let kind = classify_toml(&value)?;
+            if kind == DocumentKind::Layered {
+                let validator = Validator::new();
+                let resolved = layers::load_layered_from_str(s)?;
+                let report = validator.validate_layered(&resolved)?;
+                return ensure_document_valid(report, ManifestDocument::Author(resolved.manifest));
+            }
             let (document, report) = expand_toml_document(s, kind)?;
             ensure_document_valid(report, document)
         }

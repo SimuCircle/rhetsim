@@ -18,7 +18,8 @@ rhetsim -machine virt -cpu virt -m 64M -smp 2 \
 
 | 参数 | 含义 |
 |---|---|
-| `-machine <virt\|advanced\|canmv-k230\|visionfive2>` | 预设（默认 `virt`） |
+| `--arch <riscv64\|x86_64>` | 未指定 `-machine` 时必填；选择架构默认 machine（`riscv64` → `riscv-virt`，`x86_64` → `x86-kvm`） |
+| `-machine <virt\|advanced\|canmv-k230\|visionfive2\|x86-kvm>` | 预设；未指定 `--arch` 时必填 |
 | `-cpu <profile>` | CPU 配置档；覆盖预设 |
 | `-m <size>` | DRAM 大小（`64M`、`128M`、`1G`…；默认 64M） |
 | `-smp <n>[,sockets=<n>]` | hart 数量（默认 2）；`sockets=S` 生成 S 个 socket 的 cpu-map |

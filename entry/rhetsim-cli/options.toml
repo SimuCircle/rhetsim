@@ -238,13 +238,22 @@ help_section = "boot"
 help = "Override DTB load address"
 
 [[option]]
+name = "--arch"
+aliases = ["-arch"]
+arg = "<arch>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Architecture: riscv64 (alias rv64) or x86_64 (alias x86); selects the default machine when -machine is omitted"
+
+[[option]]
 name = "-machine"
 aliases = ["--machine"]
 arg = "<name>"
 selects_quick = true
 audience = "user"
 help_section = "boot"
-help = "Board/SoC preset: virt (default), advanced, canmv-k230, visionfive2 or x86-kvm (alias: --machine)"
+help = "Board/SoC preset: virt, advanced, canmv-k230, visionfive2 or x86-kvm; required unless --arch is given (alias: --machine)"
 
 [[option]]
 name = "-cpu"

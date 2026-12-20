@@ -1,9 +1,9 @@
 # Manifest 组合与优先级（B2 / `B2-MC1`）
 
-> 状态：冻结契约 · 2026-12-18
+> 状态：当前契约 · 2026-12-20
 >
 > 本文是 RhetSim manifest 多层组合的唯一优先级事实源：文档形式、分层
-> `machine → board → soc`、embedded provider 预设、scenario 包装与 CLI
+> `machine → board → soc/device`、embedded provider 预设、scenario 包装与 CLI
 > 覆盖如何合并，以及 validator 在每层的拒绝规则。作者面概念见
 > `docs/architecture/platform-model.md` §2；场景 schema/判定语义见同文
 > §2.1 与 `docs/design/control-plane.md` §8。
@@ -14,8 +14,8 @@
 
 | 输入特征 | 形式 | 处理 | 拒绝规则 |
 |---|---|---|---|
-| 有 `schema_version` 或 `domains` | **expanded v2** | 直接解析/校验 `ExpandedManifest` | 同时出现 `units`/`templates` 顶层；与 `soc`/`board` 混用；边界/电源 grant 只允许在此形式 |
-| 有 `soc` 或 `board`（TOML） | **layered** | 读取 machine/board/soc 三文件后合并为 flat `Manifest` | 字符串/JSON 形式拒绝；machine 与 board 同时/都未指定 soc 拒绝 |
+| 有 `schema_version` 或 `domains` | **expanded v2** | 直接解析/校验 `ExpandedManifest` | 同时出现 `units`/`templates` 顶层；与 `soc`/`board`/`devices`/`arch` 混用；边界/电源 grant 只允许在此形式 |
+| 有 `soc`、`board`、`devices` 或 `arch`（TOML） | **layered** | 按字段解析 machine/board/SoC/device 组合并合并为 flat `Manifest`；支持文件、逻辑引用和内联表 | JSON 拒绝；machine 与 board 同时/都未指定 soc 拒绝（`arch` 可提供默认 CPU 平台） |
 | 其余顶层 `units`/`buses`/`boot` | **flat author** | 直接校验 `Manifest` | 声明 `boundaries`/`power_grants` 提示需要 expanded v2 |
 
 - 判定顺序：expanded 优先；expanded 与 layered 同时出现报错；
@@ -25,21 +25,31 @@
   `expand_with_catalog` 再展开组件声明的 composite 子域。
 - 手写 expanded v2 按原样使用；不重新进行 machine/board/soc 分层合并。
 
-## 2. 分层 `machine → board → soc`（layered）优先级
+## 2. 分层 `machine → board → soc/device`（layered）优先级
 
-声明位置由 `simulator/rhetsim-manifest/src/data/layers.rs` 固定：
+声明位置由 `simulator/rhetsim-manifest/src/data/layers.rs` 固定。层由字段 role
+决定而不是文件名：`board`/`soc`/`devices` 可写逻辑名、相对路径或内联 TOML
+表；`arch` 用于选择内嵌 CPU 平台默认值。
 
 | 字段/对象 | 生效来源与优先级 | 合并/拒绝规则 |
 |---|---|---|
-| `name` | **machine.name**（最高） | board/soc 的 `name` 只作各自层元数据，不覆盖输出 manifest name |
-| `boot` | **仅 machine `[boot]`** | board/soc 层使用 `deny_unknown_fields`，不能声明 boot；boot 资产路径相对 machine 文件解析 |
+| `name` | **machine.name**（最高） | board/soc/device 的 `name` 只作各自层元数据，不覆盖输出 manifest name |
+| `arch` | machine 可选；`riscv64` / `x86_64` | 与解析出的平台/CPU 单元架构不一致报错；无 `board` 时用架构默认内嵌平台（`riscv64 → riscv-virt`，`x86_64 → x86-kvm`） |
+| `board` / `soc` | 逻辑引用、相对路径或内联表 | `machine` 与 `board` 不能同时命名 SoC；内联 board 无 `soc` 时按 `arch` 叠加到内嵌 board 默认值 |
+| `devices` | machine/board 列表：逻辑名或内联 device 表 | 设备层并入 manifest；`id` 相同项覆盖、新项追加 |
+| `boot` | **仅 machine `[boot]`** | board/soc/device 层使用 `deny_unknown_fields`，不能声明 boot；boot 资产路径相对 machine 文件解析 |
 | `profile` / `profile_file` | **仅 machine** | `profile_file` 需要同时有 `profile` selector；profile 文件 `name` 必须等于 selector；机器选择 profile 后 profile 数据嵌入 flat/expanded manifest |
 | `scenario` | **仅 machine**（TOML 顶层 `[scenario]`） | board/soc 不接受 `scenario`；由 `rhetsim-control::ScenarioProvider` 读取，layered loader 忽略 |
 | `isa` / `cpu_profile`（层元数据） | soc 与 board 都可声明；**必须一致** | 一方缺省用另一方；双方不同报错 `SoC and board layers disagree on '<field>'`；仅作兼容元数据保留，不注入 CPU unit，也不被平台解释或与 DTB 交叉校验 |
 | CPU 单元 `cpu_type`/`isa` | **单元显式 config** | 原样保留，层 `cpu_profile` 不改写单元 config；profile 名称由 CPU 组件 class 的 `validate_config` 校验 |
-| `units` / `templates` | **soc 在前，board 追加在后**（保持顺序） | 同 id 跨层重复由 validator 报 `duplicate unit id`；machine 无 units/templates |
-| `slots` | **machine → soc → board** 串联 | 重复 slot/template id 由 validator 拒绝 |
-| `buses` | **soc 在前，board 同 id 合并** | 见 §2.1；不同类型同 id 报错 |
+| `units` / `templates` | **soc 在前，board 追加，device 最后**（保持首次出现顺序） | 同 `id` 后出现项覆盖先出现项（配置文件/board 覆盖内嵌默认值；新 `id` 追加）；machine 无 units/templates |
+| `slots` | **machine → soc → board → device** 串联 | 重复 slot/template id 由 validator 拒绝 |
+| `buses` | **soc 在前，board 同 id 合并** | 见 §2.1；不同类型同 id 报错；内联 overlay 的同 id bus 直接覆盖 |
+| 外部全量配置 | 外部 machine/board 已给出完整定义时以外部配置为准 | 不再用架构默认内嵌实例注入未声明单元；仅在缺项时按 `id` 补齐 |
+
+合并优先级：**CLI 覆盖 > 外部配置文件（显式字段/同 id 项）> 对应架构的内嵌实例默认值**。
+内嵌逻辑名来自 `simulator/rhetsim-manifest/src/data/embedded_platforms.rs`
+（`platforms/cpu` 与 `platforms/device` 的编译期内容）。
 
 ### 2.1 Bus 同 id 合并规则
 
@@ -74,7 +84,9 @@
 内置 `MachineProvider`（`riscv-virt`、`canmv-k230`、`x86-kvm` 等）把
 `platforms/cpu/.../{machine,board,soc}.toml` 通过 `include_str!` 编译
 进二进制，并由 `load_layered_from_strs` 走与文件 layered 完全相同的合并
-规则。优先级：
+规则。quick 模式没有全局无参数默认值：必须给出 `--arch`
+（`riscv64`/`x86_64`，可映射到该架构默认 machine）或显式 `-machine`。
+优先级：
 
 1. **embedded machine/board/soc 层**：先按 §2 合并成相对完整的预设；
 2. **provider 自身的构建/预设逻辑**（如 x86 bzImage 默认内存、composite
@@ -120,8 +132,9 @@ Manifest/CLI 覆盖顺序（`entry/rhetsim-cli`）：
 ## 5. 失败即显式（不静默回退）
 
 - 同一 bus id 跨层不同类型、interconnect `addr_mode` 冲突、soc/board
-  声明冲突、重复 unit/slot/bus id、expanded/layered 混用均在加载/校验
-  阶段报错；
+  声明冲突、未知/不匹配的 arch 或逻辑引用、重复 unit/slot/bus id、
+  expanded/layered 混用均在加载/校验阶段报错；配置与内嵌默认值中的
+  同 id unit 按后者覆盖合并，不报重复；
 - 显式 fidelity level（非 preset）不在 class 支持列表时直接报错；preset
   (`fast`/`balanced`/`accurate`) 可降级到最近支持级别并记录 warning
   （`rhetsim-realizer::resolve_fidelity`）；

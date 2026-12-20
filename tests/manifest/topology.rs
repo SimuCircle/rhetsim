@@ -83,18 +83,20 @@ fn all_reference_machines_still_load() {
 
 #[test]
 fn device_project_board_and_soc_load() {
-    for (project, soc_name, machine_name, device_kind) in [
+    for (project, soc_name, machine_name, device_kind, host_cpus) in [
         (
             "gpgpu/hetero",
             "hetero",
             "x86-kvm-gpgpu",
             "rhetsim-gpgpu-hetero",
+            1,
         ),
         (
             "dpu/sapphire",
             "sapphire",
             "x86-kvm-dpu",
             "rhetsim-dpu-sapphire",
+            0,
         ),
     ] {
         let root = repo_root().join("platforms/device").join(project);
@@ -120,10 +122,50 @@ fn device_project_board_and_soc_load() {
                 .iter()
                 .filter(|unit| unit.kind == "rhetsim-cpu-x86")
                 .count(),
-            1,
+            host_cpus,
             "{project}"
         );
     }
+}
+
+#[test]
+fn x86_kvm_host_units_live_on_the_cpu_board() {
+    let root = repo_root().join("platforms/cpu/server/x86-kvm");
+    let board: rhetsim_manifest::LayerDef =
+        toml::from_str(&std::fs::read_to_string(root.join("board.toml")).expect("x86 board"))
+            .expect("parse x86 board");
+    let soc: rhetsim_manifest::LayerDef =
+        toml::from_str(&std::fs::read_to_string(root.join("soc/x86-kvm.toml")).expect("x86 soc"))
+            .expect("parse x86 soc");
+    let board_ids: BTreeSet<&str> = board.units.iter().map(|unit| unit.id.as_str()).collect();
+    assert!(soc.units.is_empty(), "SoC layer must not carry host units");
+    for id in [
+        "cpu0",
+        "kvm-service0",
+        "pci0",
+        "pm-timer0",
+        "smi0",
+        "s5",
+        "com1",
+        "cmos0",
+        "reset0",
+        "fw-cfg0",
+    ] {
+        assert!(
+            board_ids.contains(id),
+            "x86 board is missing host unit {id}"
+        );
+    }
+    let manifest = load_from_file(&machine("x86-kvm")).expect("x86-kvm machine");
+    assert_eq!(
+        manifest
+            .units
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-cpu-x86")
+            .count(),
+        1
+    );
+    assert_eq!(manifest.units.len(), 10);
 }
 
 #[test]
@@ -302,7 +344,7 @@ fn layered_manifest_defers_unknown_cpu_profile_to_component() {
 }
 
 #[test]
-fn layered_manifest_rejects_duplicate_unit_across_layers() {
+fn layered_manifest_merges_units_by_id_with_board_override() {
     let dir = temp_dir("duplicate-unit");
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
@@ -311,7 +353,9 @@ fn layered_manifest_rejects_duplicate_unit_across_layers() {
         name = "dup-soc"
         [[units]]
         id = "dram0"
-        kind = "rhetsim-mem-dram"
+        kind = "rhetsim-io-uart"
+        [units.config]
+        tag = "soc"
         "#,
     )
     .expect("soc");
@@ -321,7 +365,9 @@ fn layered_manifest_rejects_duplicate_unit_across_layers() {
         name = "dup-board"
         [[units]]
         id = "dram0"
-        kind = "rhetsim-mem-dram"
+        kind = "rhetsim-io-uart"
+        [units.config]
+        tag = "board"
         "#,
     )
     .expect("board");
@@ -335,9 +381,277 @@ fn layered_manifest_rejects_duplicate_unit_across_layers() {
     )
     .expect("machine");
 
-    let error = load_from_file(&dir.join("machine.toml")).expect_err("duplicate");
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("merge by id");
+    assert_eq!(manifest.units.len(), 1);
+    assert_eq!(manifest.units[0].id, "dram0");
+    assert_eq!(manifest.units[0].config["tag"], "board");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn machine_logical_board_and_device_references_load() {
+    let dir = temp_dir("logical-refs");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "x86-kvm-dpu"
+arch = "x86_64"
+board = "x86-kvm"
+devices = ["sapphire"]
+
+[boot]
+route = "platform"
+memory = { size = 67108864 }
+console = true
+acpi = true
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("logical machine");
+    assert_eq!(manifest.name, "x86-kvm-dpu");
+    assert_eq!(manifest.units.len(), 11);
+    assert_eq!(
+        manifest
+            .units
+            .iter()
+            .filter(|unit| unit.kind == "rhetsim-cpu-x86")
+            .count(),
+        1
+    );
+    let dpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "dpu0")
+        .expect("embedded sapphire device unit");
+    assert_eq!(dpu.kind, "rhetsim-dpu-sapphire");
+    assert_eq!(dpu.config["host"], "cpu0");
+    assert_eq!(
+        manifest.boot.memory.map(|memory| memory.size),
+        Some(67108864)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn board_layer_may_reference_embedded_device() {
+    let dir = temp_dir("board-device-ref");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "x86-kvm-dpu"
+arch = "x86_64"
+
+[boot]
+route = "platform"
+
+[board]
+name = "x86-host-board"
+devices = ["sapphire"]
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("board device ref");
+    assert_eq!(manifest.units.len(), 11);
+    assert!(manifest
+        .units
+        .iter()
+        .any(|unit| unit.kind == "rhetsim-dpu-sapphire"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn inline_board_and_soc_are_authoritative_when_complete() {
+    let dir = temp_dir("inline-board");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "inline-machine"
+arch = "x86_64"
+
+[boot]
+route = "platform"
+
+[board]
+name = "inline-board"
+
+[board.soc]
+name = "inline-soc"
+
+[[board.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+
+[board.units.config]
+harts = 2
+
+[[board.units]]
+id = "custom0"
+kind = "rhetsim-io-uart"
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("inline layers");
+    assert_eq!(manifest.name, "inline-machine");
+    let ids: Vec<&str> = manifest.units.iter().map(|unit| unit.id.as_str()).collect();
+    assert_eq!(ids, vec!["cpu0", "custom0"]);
+    let cpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "cpu0")
+        .expect("cpu0");
+    assert_eq!(cpu.config["harts"], 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn arch_only_machine_selects_embedded_default_platform() {
+    for (arch, expected_cpu_kind, expected_cpus) in [
+        ("riscv64", "rhetsim-cpu-riscv", 2),
+        ("x86_64", "rhetsim-cpu-x86", 1),
+    ] {
+        let dir = temp_dir(&format!("arch-default-{arch}"));
+        std::fs::write(
+            dir.join("machine.toml"),
+            format!(
+                r#"
+name = "arch-default-{arch}"
+arch = "{arch}"
+
+[boot]
+route = "platform"
+"#
+            ),
+        )
+        .expect("machine");
+        let manifest = load_from_file(&dir.join("machine.toml")).expect("default platform");
+        assert_eq!(manifest.name, format!("arch-default-{arch}"));
+        assert_eq!(
+            manifest
+                .units
+                .iter()
+                .filter(|unit| unit.kind == expected_cpu_kind)
+                .count(),
+            expected_cpus
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn partial_inline_board_overlays_embedded_default_by_id() {
+    let dir = temp_dir("partial-board");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "x86-kvm-partial"
+arch = "x86_64"
+
+[boot]
+route = "platform"
+
+[board]
+name = "partial-x86-board"
+
+[[board.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-x86"
+
+[board.units.config]
+harts = 4
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("partial overlay");
+    assert_eq!(
+        manifest.units.len(),
+        10,
+        "same-id override must not duplicate"
+    );
+    let cpu = manifest
+        .units
+        .iter()
+        .find(|unit| unit.id == "cpu0")
+        .expect("cpu0");
+    assert_eq!(cpu.config["harts"], 4);
+    assert!(manifest.units.iter().any(|unit| unit.id == "pci0"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn inline_device_layer_is_supported() {
+    let dir = temp_dir("inline-device");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "inline-device-machine"
+arch = "x86_64"
+board = "x86-kvm"
+devices = [{ name = "demo-device", units = [{ id = "demo0", kind = "rhetsim-io-uart" }] }]
+
+[boot]
+route = "platform"
+"#,
+    )
+    .expect("machine");
+
+    let manifest = load_from_file(&dir.join("machine.toml")).expect("inline device");
+    assert!(manifest.units.iter().any(|unit| unit.id == "demo0"));
+    assert!(manifest.units.iter().any(|unit| unit.id == "cpu0"));
+    assert_eq!(manifest.units.len(), 11);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn machine_requires_board_or_arch_and_rejects_bad_arch() {
+    let dir = temp_dir("missing-board-arch");
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "no-board"
+devices = []
+
+[boot]
+route = "platform"
+"#,
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("missing board/arch");
     assert!(
-        format!("{error}").contains("duplicate unit id 'dram0'"),
+        format!("{error}").contains("board or arch is required"),
+        "{error}"
+    );
+
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "bad-arch"
+arch = "mips64"
+board = "x86-kvm"
+"#,
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("bad arch");
+    assert!(
+        format!("{error}").contains("unsupported architecture 'mips64'"),
+        "{error}"
+    );
+
+    std::fs::write(
+        dir.join("machine.toml"),
+        r#"
+name = "arch-mismatch"
+arch = "riscv64"
+board = "x86-kvm"
+"#,
+    )
+    .expect("machine");
+    let error = load_from_file(&dir.join("machine.toml")).expect_err("arch mismatch");
+    assert!(
+        format!("{error}").contains("does not match platform 'x86-kvm'"),
         "{error}"
     );
     std::fs::remove_dir_all(&dir).ok();
