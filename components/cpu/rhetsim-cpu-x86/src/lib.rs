@@ -115,6 +115,7 @@ fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
         .with_companions(x86_companions())
         .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
             formats: vec![rhetsim_kit::system_desc::SystemDescFormat::Acpi],
+            interrupt_spec: None,
         })
         .with_boot(BootBehavior {
             description: Some(rhetsim_kit::system_desc::SystemDescriptionRequirement {

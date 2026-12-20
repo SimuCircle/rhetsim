@@ -39,6 +39,14 @@ pub struct PciHostConfig {
     /// PCI MMIO window size.
     #[serde(default = "default_mmio_size")]
     pub mmio_size: u64,
+    /// Optional 64-bit prefetchable MMIO window base. Must be paired with
+    /// `mmio64_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmio64_base: Option<u64>,
+    /// Optional 64-bit prefetchable MMIO window size. Must be paired with
+    /// `mmio64_base`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmio64_size: Option<u64>,
     /// Optional machine-host unit id; when set, publish this host for the
     /// machine core and attach the legacy CF8/CFC config ports to its PIO bus.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +67,8 @@ impl Default for PciHostConfig {
             ecam_size: DEFAULT_ECAM_SIZE,
             mmio_base: DEFAULT_MMIO_BASE,
             mmio_size: DEFAULT_MMIO_SIZE,
+            mmio64_base: None,
+            mmio64_size: None,
             host: None,
             intx_irq_base: default_intx_irq_base(),
             x86_lpc: false,
@@ -98,6 +108,26 @@ fn validate_pci_host_config(config: &PciHostConfig) -> Result<(), String> {
     if config.ecam_base < mmio_end && config.mmio_base < ecam_end {
         return Err("PCI ECAM and MMIO windows overlap".to_string());
     }
+    match (config.mmio64_base, config.mmio64_size) {
+        (None, None) => {}
+        (Some(base), Some(size)) => {
+            if size == 0 {
+                return Err("PCI 64-bit MMIO window must be non-zero".to_string());
+            }
+            let end = base
+                .checked_add(size)
+                .ok_or_else(|| "PCI 64-bit MMIO window overflows u64".to_string())?;
+            if base < ecam_end && config.ecam_base < end {
+                return Err("PCI 64-bit MMIO window overlaps the ECAM window".to_string());
+            }
+            if base < mmio_end && config.mmio_base < end {
+                return Err("PCI 64-bit MMIO window overlaps the MMIO window".to_string());
+            }
+        }
+        _ => {
+            return Err("PCI mmio64_base and mmio64_size must be configured together".to_string());
+        }
+    }
     Ok(())
 }
 
@@ -111,6 +141,8 @@ pub struct PciHostUnit {
     ecam_size: u64,
     mmio_base: u64,
     mmio_size: u64,
+    mmio64_base: Option<u64>,
+    mmio64_size: Option<u64>,
     host_id: Option<String>,
     services: SharedServices,
 }
@@ -120,8 +152,13 @@ impl PciHostUnit {
     pub fn new(id: &str, config: &PciHostConfig) -> Self {
         let ecam_end = config.ecam_base + config.ecam_size;
         let mmio_end = config.mmio_base + config.mmio_size;
-        let base = config.ecam_base.min(config.mmio_base);
-        let size = ecam_end.max(mmio_end) - base;
+        let mut base = config.ecam_base.min(config.mmio_base);
+        let mut end = ecam_end.max(mmio_end);
+        if let (Some(mmio64_base), Some(mmio64_size)) = (config.mmio64_base, config.mmio64_size) {
+            base = base.min(mmio64_base);
+            end = end.max(mmio64_base + mmio64_size);
+        }
+        let size = end - base;
         let mut pci_host = PciHost::with_ecam_base(config.ecam_base);
         if config.x86_lpc {
             pci_host.enable_x86_lpc();
@@ -136,6 +173,8 @@ impl PciHostUnit {
             ecam_size: config.ecam_size,
             mmio_base: config.mmio_base,
             mmio_size: config.mmio_size,
+            mmio64_base: config.mmio64_base,
+            mmio64_size: config.mmio64_size,
             host_id: None,
             services: SharedServices::default(),
         }
@@ -159,6 +198,15 @@ impl PciHostUnit {
     /// Shared host handle for boot slot services.
     pub fn host(&self) -> Arc<Mutex<PciHost>> {
         Arc::clone(&self.host)
+    }
+
+    fn is_mmio_addr(&self, addr: u64) -> bool {
+        if (self.mmio_base..self.mmio_base + self.mmio_size).contains(&addr) {
+            return true;
+        }
+        self.mmio64_base
+            .zip(self.mmio64_size)
+            .is_some_and(|(base, size)| (base..base + size).contains(&addr))
     }
 
     fn access_len(size: MemAccessSize) -> OmniResult<usize> {
@@ -251,7 +299,7 @@ impl MemTarget for PciHostUnit {
         let mut host = self.host.lock_or_recover();
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_read(addr, &mut data[..len])
-        } else if (self.mmio_base..self.mmio_base + self.mmio_size).contains(&addr) {
+        } else if self.is_mmio_addr(addr) {
             host.mmio_read(addr, &mut data[..len])
         } else {
             return Err(OmniError::AddressNotMapped(addr));
@@ -269,7 +317,7 @@ impl MemTarget for PciHostUnit {
         let mut host = self.host.lock_or_recover();
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_write(addr, &bytes[..len])
-        } else if (self.mmio_base..self.mmio_base + self.mmio_size).contains(&addr) {
+        } else if self.is_mmio_addr(addr) {
             host.mmio_write(addr, &bytes[..len])
         } else {
             return Err(OmniError::AddressNotMapped(addr));
@@ -313,6 +361,7 @@ pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
                 .with_attach(rhetsim_kit::behavior::AttachRole::PciHost)
                 .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
                     formats: crate::system_desc::behavior_formats(),
+                    interrupt_spec: None,
                 }),
         )
         .caps(UnitCaps::ADDRESSABLE)

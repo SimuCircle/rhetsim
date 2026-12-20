@@ -52,14 +52,30 @@ fn firmware_acpi_adds_viot_when_requested() {
     };
     assert_eq!(&acpi.tables[offset..offset + 4], b"VIOT");
     assert_eq!(acpi.tables[offset + 9], 0); // loader fills the checksum
-                                            // 1 Allocate + 5 XSDT pointers + 1 X_DSDT pointer + 5 checksums.
-    assert_eq!(acpi.loader.len(), 12 * LOADER_ENTRY_SIZE);
-    let pointers = (0..12)
-        .filter(|index| {
-            let start = index * LOADER_ENTRY_SIZE;
-            u32::from_le_bytes(acpi.loader[start..start + 4].try_into().unwrap())
-                == LOADER_ADD_POINTER
-        })
+                                            // 1 Allocate + 5 XSDT pointers + 2 FADT pointers
+                                            // + 1 XSDT checksum + 5 table checksums.
+    assert_eq!(acpi.loader.len(), 14 * LOADER_ENTRY_SIZE);
+    let commands = acpi.loader.as_chunks::<LOADER_ENTRY_SIZE>().0;
+    let command =
+        |entry: &[u8; LOADER_ENTRY_SIZE]| u32::from_le_bytes(entry[0..4].try_into().unwrap());
+    let pointers = commands
+        .iter()
+        .filter(|entry| command(entry) == LOADER_ADD_POINTER)
         .count();
-    assert_eq!(pointers, 6);
+    assert_eq!(pointers, 7);
+    let checksums = commands
+        .iter()
+        .filter(|entry| command(entry) == LOADER_ADD_CHECKSUM)
+        .collect::<Vec<_>>();
+    assert_eq!(checksums.len(), 6);
+    assert!(checksums.iter().any(|entry| {
+        u32::from_le_bytes(entry[60..64].try_into().unwrap()) == 9
+            && u32::from_le_bytes(entry[68..72].try_into().unwrap()) == 36 + 8 * 5
+    }));
+    let facs = acpi
+        .tables
+        .windows(4)
+        .position(|window| window == b"FACS")
+        .expect("FACS bytes in firmware ACPI blob");
+    assert!(facs > 36 + 8 * 5);
 }

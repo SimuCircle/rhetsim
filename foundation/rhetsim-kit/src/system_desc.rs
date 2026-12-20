@@ -71,6 +71,46 @@ impl SystemDescFormat {
     }
 }
 
+/// Encoding of one interrupt specifier in a device-tree `interrupts` /
+/// `interrupt-map` property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptSpecEncoding {
+    /// One cell carrying the raw line/INTID number (for example PLIC).
+    #[default]
+    Linear,
+    /// Three cells `[type, number, flags]` for ARM GICv3: SPI type 0 with
+    /// INTIDs from 32, PPI type 1 from 16, SGI type 2, level-high flag 4.
+    ArmGicV3,
+}
+
+impl InterruptSpecEncoding {
+    /// Number of cells in a parent interrupt specifier.
+    pub const fn cells(self) -> u32 {
+        match self {
+            Self::Linear => 1,
+            Self::ArmGicV3 => 3,
+        }
+    }
+
+    /// Encode a controller line/INTID as the parent interrupt specifier.
+    pub fn encode(self, irq: u32) -> Vec<u32> {
+        match self {
+            Self::Linear => vec![irq],
+            Self::ArmGicV3 => {
+                let (kind, number) = if irq >= 32 {
+                    (0, irq - 32)
+                } else if irq >= 16 {
+                    (1, irq - 16)
+                } else {
+                    (2, irq)
+                };
+                vec![kind, number, 4]
+            }
+        }
+    }
+}
+
 /// Declarative description capabilities of a component class.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +118,10 @@ pub struct SystemDescriptionBehavior {
     /// Formats the component can contribute.
     #[serde(default)]
     pub formats: Vec<SystemDescFormat>,
+    /// Interrupt specifier encoding when this class is an interrupt
+    /// controller referenced by other DT nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt_spec: Option<InterruptSpecEncoding>,
 }
 
 /// Boot-flow requirement for a generated system description format.
@@ -200,6 +244,8 @@ pub struct SystemDescUnit {
     pub irq: Option<u32>,
     /// Interrupt controller unit id routing this unit's IRQ, when known.
     pub irq_parent: Option<String>,
+    /// Declared interrupt specifier encoding for controller units.
+    pub interrupt_spec: Option<InterruptSpecEncoding>,
     /// Hart index for machine-core units (executable boot cores).
     pub hart_index: Option<usize>,
 }
@@ -250,6 +296,13 @@ impl<'a> SystemDescCtx<'a> {
             .iter()
             .filter(|unit| unit.has_role(role))
             .collect()
+    }
+
+    /// Interrupt specifier encoding declared by a provider unit.
+    pub fn interrupt_spec_for(&self, provider_id: &str) -> InterruptSpecEncoding {
+        self.unit(provider_id)
+            .and_then(|unit| unit.interrupt_spec)
+            .unwrap_or_default()
     }
 
     /// Primary interrupt controller unit: the first `IrqProvider` that is not

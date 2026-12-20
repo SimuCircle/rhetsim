@@ -260,6 +260,7 @@ fn unsupported_description_format_is_rejected_by_catalog_and_conformance() {
     let behavior = ComponentBehavior::new()
         .with_system_description(SystemDescriptionBehavior {
             formats: vec![SystemDescFormat::Dtb],
+            interrupt_spec: None,
         })
         .with_boot(BootBehavior {
             description: Some(SystemDescriptionRequirement {

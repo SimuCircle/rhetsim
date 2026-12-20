@@ -701,3 +701,122 @@ enable_method = "psci"
     assert_eq!(cpu.string("enable-method"), Some("psci"));
     assert!(cpu.cells("cpu-release-addr").is_none());
 }
+
+#[test]
+fn pci_dt_plic_interrupt_map_mask_and_ranges() {
+    let mut manifest =
+        load_from_file(&reference("embedded/riscv-virt/machine.toml")).expect("load manifest");
+    manifest.units.push(UnitDesc {
+        id: "pci0".to_string(),
+        kind: "rhetsim-bus-pci".to_string(),
+        template: None,
+        backend: Default::default(),
+        timing: Default::default(),
+        fidelity: None,
+        config: serde_json::json!({
+            "ecam_base": 0x3000_0000u64,
+            "ecam_size": 0x0100_0000u64,
+            "mmio_base": 0x4000_0000u64,
+            "mmio_size": 0x1000_0000u64,
+            "intx_irq_base": 32,
+        }),
+        sub_units: Vec::new(),
+        count: None,
+        execution: None,
+        depends_on: Vec::new(),
+    });
+    let fdt = generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,pci-plic")).expect("tree");
+    let plic = fdt.find("/soc/interrupt-controller@c000000").expect("plic");
+    let phandle = plic.cells("phandle").expect("plic phandle")[0];
+    let pci = fdt.find("/pci@30000000").expect("PCI node");
+    assert_eq!(pci.cells("#interrupt-cells"), Some(vec![1]));
+    assert_eq!(pci.cells("interrupt-map-mask"), Some(vec![0xf800, 0, 0, 7]));
+    let ranges = pci.cells("ranges").expect("ranges");
+    assert_eq!(
+        ranges,
+        vec![0x0200_0000, 0, 0x4000_0000, 0, 0x4000_0000, 0, 0x1000_0000]
+    );
+    let map = pci.cells("interrupt-map").expect("interrupt-map");
+    // 7 root ports x 4 INTx pins x (3 addr + 1 pin + 1 phandle + 1 PLIC cell).
+    assert_eq!(map.len(), 7 * 4 * 6);
+    assert_eq!(&map[0..6], &[0x2000, 0, 0, 1, phandle, 32]);
+    assert_eq!(&map[6..12], &[0x2000, 0, 0, 2, phandle, 33]);
+    assert_eq!(&map[24..30], &[0x4000, 0, 0, 1, phandle, 36]);
+}
+
+#[test]
+fn pci_dt_gicv3_interrupt_specifiers_and_64bit_range() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-pci-dt"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+base = 0x80000000
+size_mb = 16
+
+[[units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[units.config]
+base = 0x08000000
+num_cpus = 1
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+
+[[units]]
+id = "pci0"
+kind = "rhetsim-bus-pci"
+[units.config]
+ecam_base = 0x30000000
+ecam_size = 0x01000000
+mmio_base = 0x40000000
+mmio_size = 0x10000000
+mmio64_base = 0x100000000
+mmio64_size = 0x20000000
+intx_irq_base = 32
+"#,
+    )
+    .expect("ARM PCI manifest");
+    let fdt = generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,arm-pci")).expect("tree");
+    let gic = fdt
+        .find("/soc/interrupt-controller@8000000")
+        .expect("GIC node");
+    let phandle = gic.cells("phandle").expect("GIC phandle")[0];
+    let pci = fdt.find("/pci@30000000").expect("PCI node");
+    assert_eq!(pci.cells("#interrupt-cells"), Some(vec![1]));
+    assert_eq!(pci.cells("interrupt-map-mask"), Some(vec![0xf800, 0, 0, 7]));
+    let ranges = pci.cells("ranges").expect("ranges");
+    assert_eq!(
+        ranges,
+        vec![
+            0x0200_0000,
+            0,
+            0x4000_0000,
+            0,
+            0x4000_0000,
+            0,
+            0x1000_0000,
+            0x4300_0000,
+            1,
+            0,
+            1,
+            0,
+            0,
+            0x2000_0000,
+        ]
+    );
+    let map = pci.cells("interrupt-map").expect("interrupt-map");
+    // 7 root ports x 4 pins x (3 addr + 1 pin + 1 phandle + 3 GIC cells).
+    assert_eq!(map.len(), 7 * 4 * 8);
+    // INTID 32 -> SPI 0 (type 0, number 0, level-high 4).
+    assert_eq!(&map[0..8], &[0x2000, 0, 0, 1, phandle, 0, 0, 4]);
+    // INTID 33 -> SPI 1.
+    assert_eq!(&map[8..16], &[0x2000, 0, 0, 2, phandle, 0, 1, 4]);
+}
