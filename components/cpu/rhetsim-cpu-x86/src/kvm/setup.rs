@@ -198,12 +198,22 @@ impl KvmCpu {
             // The speaker stub makes KVM emulate port 0x61 in sync with PIT
             // channel 2. Linux's TSC calibration polls 0x61 for the channel-2
             // output; without this it spins forever before bringing up APs.
-            vm.create_pit2(kvm_pit_config {
+            match vm.create_pit2(kvm_pit_config {
                 flags: KVM_PIT_SPEAKER_DUMMY,
                 pad: [0; 15],
-            })
-            .is_ok()
+            }) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(target: "x86-kvm", "KVM_CREATE_PIT2 failed: {error}");
+                    false
+                }
+            }
         } else {
+            tracing::warn!(
+                target: "x86-kvm",
+                "in-kernel PIT unavailable: irqchip={irqchip} with_pit={with_pit} cap_pit2={}",
+                kvm.check_extension(Cap::Pit2)
+            );
             false
         };
 
