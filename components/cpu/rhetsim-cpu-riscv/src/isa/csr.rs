@@ -37,6 +37,17 @@ pub const STIMECMP: u16 = 0x14D;
 pub const STOPI: u16 = 0xDB0;
 pub const MTOPI: u16 = 0xFB0;
 
+// Sdtrig debug trigger CSRs. The trigger module is not implemented, so per
+// the privileged spec these must be read-only zero (reads return 0, writes
+// are ignored). Guests such as riscv-tests rv64mi-p-breakpoint probe the
+// readback and take their no-trigger path; trapping here would be wrong.
+pub const TSELECT: u16 = 0x7A0;
+pub const TDATA1: u16 = 0x7A1;
+pub const TDATA2: u16 = 0x7A2;
+pub const TDATA3: u16 = 0x7A3;
+pub const TINFO: u16 = 0x7A4;
+pub const TCONTROL: u16 = 0x7A5;
+
 // M-mode
 pub const MSTATUS: u16 = 0x300;
 pub const MISA: u16 = 0x301;
@@ -412,6 +423,7 @@ impl CsrFile {
             // Unsupported AIA CSRs must trap (illegal instruction) so
             // OpenSBI does not detect SMAIA/SSAIA.
             MTOPI | STOPI => None,
+            TSELECT | TDATA1 | TDATA2 | TDATA3 | TINFO | TCONTROL => Some(0),
             CYCLE => Some(self.mcycle),
             TIME => Some(insn_count),
             INSTRET => Some(self.minstret),
@@ -481,6 +493,8 @@ impl CsrFile {
             }
             MSECCFGH => {}
             PMPCFG1 | PMPCFG3 => {}
+            // Sdtrig CSRs are read-only zero without the trigger module.
+            TSELECT | TDATA1 | TDATA2 | TDATA3 | TINFO | TCONTROL => {}
             SSTATUS => {
                 let mut val = val;
                 if !self.has_vector {
