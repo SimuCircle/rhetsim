@@ -3,10 +3,7 @@
 use super::cmos::{Cmos, CmosPort};
 use super::com1::Com1Port;
 use super::fw_cfg::FwCfgPort;
-use super::pm_timer::PmTimerPort;
-use super::reset::ResetPort;
-use super::s5::S5Port;
-use super::smi::SmiPort;
+use super::power::{PmTimerPort, ResetPort, S5Port, SmiPort};
 use super::*;
 
 /// Legacy CF8/CFC PCI config decoder used by standalone KvmCpu instances.

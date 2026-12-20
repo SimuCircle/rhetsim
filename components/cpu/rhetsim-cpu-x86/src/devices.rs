@@ -36,11 +36,7 @@ mod cmos;
 mod com1;
 mod common;
 mod fw_cfg;
-mod kvm_service;
-mod pm_timer;
-mod reset;
-mod s5;
-mod smi;
+mod power;
 mod standalone;
 
 pub(crate) use common::{
@@ -50,16 +46,13 @@ pub(crate) use standalone::install_standalone_devices;
 
 rhetsim_kit::register_component!(com1::build_com1_class, X86_COM1_CLASS_REGISTRATION);
 rhetsim_kit::register_component!(cmos::build_cmos_class, X86_CMOS_CLASS_REGISTRATION);
-rhetsim_kit::register_component!(
-    pm_timer::build_pm_timer_class,
-    X86_PM_TIMER_CLASS_REGISTRATION
-);
-rhetsim_kit::register_component!(smi::build_smi_class, X86_SMI_CLASS_REGISTRATION);
-rhetsim_kit::register_component!(s5::build_s5_class, X86_S5_CLASS_REGISTRATION);
-rhetsim_kit::register_component!(reset::build_reset_class, X86_RESET_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(power::build_pm_timer_class, X86_PM_TIMER_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(power::build_smi_class, X86_SMI_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(power::build_s5_class, X86_S5_CLASS_REGISTRATION);
+rhetsim_kit::register_component!(power::build_reset_class, X86_RESET_CLASS_REGISTRATION);
 rhetsim_kit::register_component!(fw_cfg::build_fw_cfg_class, X86_FW_CFG_CLASS_REGISTRATION);
 rhetsim_kit::register_component!(
-    kvm_service::build_kvm_service_class,
+    common::build_kvm_service_class,
     X86_KVM_SERVICE_CLASS_REGISTRATION
 );
 
