@@ -536,7 +536,6 @@ name = "rhetsim-accel-dpu"
 version = "0.1.0"
 dependencies = [
  "libc",
- "rhetsim-fdt",
  "rhetsim-kit",
  "rhetsim-pci",
  "rhetsim-virtio",

@@ -38,6 +38,12 @@ pub const PCIE_PORT_SUFFIX: &str = "pf";
 /// Child-domain unit id used as the PCIe function side view.
 pub const CHILD_VIEW_ID: &str = "soc0";
 
+/// Files in an inner OS bundle directory.
+const INNER_OS_FW_FILE: &str = "fw_jump.bin";
+const INNER_OS_KERNEL_FILE: &str = "Image";
+const INNER_OS_DTB_FILE: &str = "inner.dtb";
+const INNER_OS_INITRD_FILE: &str = "initramfs.cpio";
+
 /// Typed manifest configuration for the PCIe endpoint owner.
 #[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
 #[serde(deny_unknown_fields)]
@@ -132,13 +138,13 @@ fn boot_assets_json(config: &DpuConfig) -> OmniResult<serde_json::Value> {
         let dir = Path::new(dir);
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         return Ok(serde_json::json!({
-            "firmware": path("fw_jump.bin"),
+            "firmware": path(INNER_OS_FW_FILE),
             "firmware_addr": INNER_OS_FW_ADDR,
-            "kernel": path("Image"),
+            "kernel": path(INNER_OS_KERNEL_FILE),
             "kernel_addr": INNER_OS_KERNEL_ADDR,
-            "dtb": path("inner.dtb"),
+            "dtb": path(INNER_OS_DTB_FILE),
             "dtb_addr": INNER_OS_DTB_ADDR,
-            "initrd": path("initramfs.cpio"),
+            "initrd": path(INNER_OS_INITRD_FILE),
             "initrd_addr": INNER_OS_INITRD_ADDR,
         }));
     }

@@ -3,9 +3,10 @@
 use super::bridge::DpuBridge;
 use super::dma::{DmaContext, DmaRegs};
 use super::memory::DpuMemory;
-use super::options::{load_inner_os_images, RiscvSocOptions};
+use super::options::RiscvSocOptions;
 use super::regs::*;
 use super::virtio_service::VirtioService;
+use rhetsim_kit::boot::{AssetKind, BootContext};
 use rhetsim_kit::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_kit::function_reset::FunctionResetSink;
 use rhetsim_kit::iommu::{Iommu, IrqRemapTable};
@@ -102,8 +103,8 @@ impl RiscvSocDevice {
             VIRTIO_SRAM_BASE,
             VIRTIO_SRAM_SIZE,
         ));
-        if let Some(bundle) = options.inner_os.as_deref() {
-            load_inner_os_images(&inner_mem, bundle)?;
+        if let Some(ctx) = options.inner_os.as_deref() {
+            load_inner_os_images(&inner_mem, ctx)?;
         } else if let Some(firmware) = options.firmware.as_deref() {
             inner_mem.write_bytes(0, firmware)?;
         } else if !os_mode {
@@ -359,4 +360,69 @@ impl Drop for RiscvSocDevice {
             let _ = worker.join();
         }
     }
+}
+
+fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::error::OmniResult<()> {
+    let mut images = Vec::with_capacity(4);
+    for (name, kind) in [
+        ("firmware", AssetKind::FIRMWARE),
+        ("kernel", AssetKind::KERNEL),
+        ("DTB", AssetKind::DTB),
+        ("initrd", AssetKind::INITRD),
+    ] {
+        let asset = ctx.asset(kind).ok_or_else(|| {
+            rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                "inner OS {name} boot asset is missing"
+            ))
+        })?;
+        images.push((name, asset.addr, asset.data.as_slice()));
+    }
+    let dram_end = INNER_DRAM_BASE + INNER_OS_DRAM_SIZE as u64;
+    let window_end = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
+    for (name, addr, data) in &images {
+        if data.is_empty() {
+            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                "inner OS {name} image is empty"
+            )));
+        }
+        let end = addr.checked_add(data.len() as u64).ok_or_else(|| {
+            rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                "inner OS {name} image range overflows"
+            ))
+        })?;
+        if *addr < INNER_DRAM_BASE || end > dram_end {
+            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                "inner OS {name} image {addr:#x}..{end:#x} is outside inner DRAM"
+            )));
+        }
+        if ranges_overlap(*addr, end, SHARED_WINDOW_BASE, window_end) {
+            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                "inner OS {name} image overlaps the shared window"
+            )));
+        }
+    }
+    for (index, (first_name, first_addr, first)) in images.iter().enumerate() {
+        let first_end = *first_addr + first.len() as u64;
+        for (second_name, second_addr, second) in images.iter().skip(index + 1) {
+            let second_end = *second_addr + second.len() as u64;
+            if ranges_overlap(*first_addr, first_end, *second_addr, second_end) {
+                return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                    "inner OS images {first_name} and {second_name} overlap"
+                )));
+            }
+        }
+    }
+    for (name, addr, data) in images {
+        dram.write_bytes(addr - INNER_DRAM_BASE, data)
+            .map_err(|error| {
+                rhetsim_kit::error::OmniError::Internal(format!(
+                    "load inner OS {name} image into DRAM: {error}"
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+fn ranges_overlap(first_start: u64, first_end: u64, second_start: u64, second_end: u64) -> bool {
+    first_start < second_end && second_start < first_end
 }

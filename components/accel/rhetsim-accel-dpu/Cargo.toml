@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 libc = { workspace = true }
 rhetsim-kit = { workspace = true }
-rhetsim-fdt = { workspace = true }
 rhetsim-pci = { workspace = true }
 rhetsim-virtio-api = { workspace = true }
 serde = { workspace = true }
