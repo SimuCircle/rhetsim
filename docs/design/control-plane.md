@@ -108,11 +108,21 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
 - `stop`：在 step 边界冻结，保留内存/设备/时间线；命令仍可处理；
   `run` 恢复。
 - `shutdown`：
-  - running 时先请求 guest poweroff（按架构走 SBI SRST / ACPI /
-    PSCI 等），在**确定性 step timeout** 内等 guest 停；
-  - 超时则 force stop；
-  - 然后落 evidence、释放资源、`Destroyed`；
-  - stopped 时跳过 guest poweroff，直接 evidence/destroy。
+  - running 时先通过 `SessionRuntime::request_guest_poweroff` 请求 guest
+    poweroff（架构无 host 发起路径时返回 `false` 直接 force），在
+    **确定性 step timeout**（`SHUTDOWN_TIMEOUT_STEPS = 100` 个 step）内
+    等待 guest 退出；guest `PowerOff`/`Failure` 通过
+    `SessionRuntime::take_exit_request` 暴露并结束会话；
+  - 超时则记录 `mode=force reason=timeout` 并 force stop；随后调用
+    `SessionRuntime::finish` 收尾平台 hooks（boot 统计、profile、dump），
+    停止并释放 runtime；
+  - 然后落 evidence、`Destroyed`；stopped 时跳过 guest poweroff，直接
+    finish/evidence/destroy；
+  - guest 失败或 checker fail 设置非零 exit code；start/stop/finish 失败
+    回传调用方，启动失败保持原状态而非切换为 `Running`；
+  - session/monitor 路径在写 evidence 前调用 boot `RunPreparation::finish`
+    （记录 `boot.exit`、dump 与 verdict），guest poweroff/failure 在交互
+    会话中自动结束。
 - 幂等：重复 `stop`/`shutdown` 返回当前状态，不报错；`shutdown` 只落
   一次证据。
 - Session 状态机与产品层实例生命周期一致（`../architecture/platform-model.md`
@@ -125,7 +135,8 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
   `[scenario.run]` 默认 `run_time_ns`/`quantum_ns`/`max_reboots`；
 - `ScenarioProvider` 已在 `rhetsim-control` 实现（`src/scenario.rs`），
   产出 `ManifestDocument` + `ScenarioMeta`；CLI 在解析后应用显式覆盖；
-- `markers` 判定：guest console 按行匹配，去掉行尾 ``/`
+- `markers` 判定：guest console 按行匹配，去掉行尾 `
+`/`
 ` 后整行精确
   字节比较；跨 chunk 拼接、末尾无换行行在 flush 时匹配；每个 marker 首次
   命中写 canonical `boot.marker` 事件（correlation `boot`，detail
@@ -189,7 +200,7 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 
 - 产品 Session 使用独立 run dir：默认 `./rhetsim-runs/<session-id>/`
   （或 scenario 名），`--run-dir` 可覆盖。
-- 内含 `logs/`、`timeline/`、`evidence/`、`checker/`（按 A6 扩展）。
+- 内含 `evidence.json`、`timeline.jsonl`、`metrics.json`、`checker.json`、`logs/`、`report.md`（按 A6 扩展）；批处理运行同样使用 run dir（默认相同命名）。
 - `shutdown` 在这里落 evidence；目录保留用于 post-mortem/replay。
 - monitor 的 `evidence`/`logs` 命令读这个目录。
 - dev-platform 的 `workspace/instances` 继续只做构建环境，不混。

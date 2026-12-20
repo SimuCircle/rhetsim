@@ -841,4 +841,9 @@ impl PlatformHooks for BootPlatformHooks {
             })
         ) && !shared.reset_exhausted
     }
+
+    fn exit_request(&self) -> Option<ExitRequest> {
+        let shared = self.shared.lock_or_recover();
+        shared.pending_exit.or(shared.last_request)
+    }
 }

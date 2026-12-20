@@ -1,7 +1,9 @@
 //! Manifest document execution: time budget, run context/summary, and run loop bridge.
 
 use crate::{boot, cli, interactive_enabled, monitor, report, report_checker};
+use rhetsim_control::{BuiltPlatform, RunDir, Session};
 use rhetsim_core::checker::{CheckerMode, MemChecker};
+use rhetsim_core::time::TimelineHandle;
 use rhetsim_manifest::ManifestDocument;
 use std::cell::RefCell;
 use std::path::Path;
@@ -354,11 +356,6 @@ fn run_document_inner(
         stdio_monitor = true;
     }
     let session_mode = stdio_monitor || dev_monitor.is_some() || qmp_monitor.is_some();
-    if parsed.flag("--run-dir") && !session_mode {
-        return Err(cli::CliError::usage(
-            "--run-dir requires --monitor stdio, --dev-monitor or --qmp",
-        ));
-    }
     if parsed.flag("--monitor-json") && !stdio_monitor {
         return Err(cli::CliError::usage(
             "--monitor-json requires --monitor stdio",
@@ -414,6 +411,23 @@ fn run_document_inner(
     // the built-in free-running instruction guard.
     let unbounded_free_running = !parsed.flag("--batch")
         && (session_mode || interactive_enabled(parsed) || budget.monitor_time_limit.is_some());
+    let batch_evidence = !session_mode && context.cross_model.is_none();
+    let timeline: Option<TimelineHandle> = if session_mode {
+        timeline_output
+            .as_ref()
+            .map(|output| Arc::clone(&output.handle))
+    } else if batch_evidence {
+        Some(
+            timeline_output
+                .as_ref()
+                .map(|output| Arc::clone(&output.handle))
+                .unwrap_or_else(|| rhetsim_core::time::Timeline::handle(parsed.num("--seed", 0))),
+        )
+    } else {
+        timeline_output
+            .as_ref()
+            .map(|output| Arc::clone(&output.handle))
+    };
     let options = rhetsim_control::execute::RunOptions {
         run_time_ns: budget.run_time_ns,
         quantum_ns: budget.quantum_ns,
@@ -421,9 +435,7 @@ fn run_document_inner(
         free_running_max_steps: unbounded_free_running.then_some(u64::MAX),
         max_reboots,
         checker_mode,
-        timeline: timeline_output
-            .as_ref()
-            .map(|output| Arc::clone(&output.handle)),
+        timeline: timeline.clone(),
     };
     if session_mode {
         match monitor::run(monitor::MonitorRequest {
@@ -460,8 +472,12 @@ fn run_document_inner(
         return Ok(());
     }
     let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
-    let build = |checker_mode, timeline| preparation.build_platform(checker_mode, timeline);
-    let result = rhetsim_control::execute::execute(&options, build, &mut on_checker);
+    let result = execute_batch(&preparation, &options, &mut on_checker);
+    let run_dir = if batch_evidence {
+        Some(batch_run_dir(document, parsed))
+    } else {
+        None
+    };
     match result {
         Ok(report) => {
             summary.executed = report.executed;
@@ -469,21 +485,85 @@ fn run_document_inner(
                 let catalog = crate::catalog().map_err(cli::CliError::runtime)?;
                 crate::cross_model::record_pass(pass, &report.built, &catalog);
             }
-            let finish_result = preparation.finish(timeline_output.as_ref());
+            let finish_result = preparation.finish(timeline.as_ref());
+            let checker_bundle = report.built.checker_bundle();
+            let checker_failed = checker_bundle.failed();
+            let exit_code = i32::from(checker_failed || finish_result.is_err());
+            let evidence_result = match &run_dir {
+                Some(run_dir) if batch_evidence => finalize_batch_evidence(
+                    document,
+                    source,
+                    parsed,
+                    None,
+                    checker_mode,
+                    timeline.as_ref(),
+                    run_dir,
+                    Some(&report.built),
+                    parsed.num("--seed", 0),
+                    budget.run_time_ns,
+                    budget.quantum_ns,
+                    report.simulated_ns,
+                    exit_code,
+                    true,
+                ),
+                _ => Ok(()),
+            };
             if report.executed {
                 if let Some(output) = &timeline_output {
                     report::timeline::finish(output);
                 }
             }
-            finish_result
+            finish_result?;
+            evidence_result?;
+            if checker_failed {
+                return Err(cli::CliError::runtime(format!(
+                    "checker failed: {} violation(s) in {} mode",
+                    checker_bundle.total(),
+                    checker_bundle.mode_name()
+                )));
+            }
+            Ok(())
         }
         Err(rhetsim_control::execute::ExecuteError::Build(error)) => {
+            record_partial_batch_evidence(
+                document,
+                source,
+                parsed,
+                checker_mode,
+                timeline.as_ref(),
+                run_dir.as_ref(),
+                parsed.num("--seed", 0),
+                budget.run_time_ns,
+                budget.quantum_ns,
+            );
             Err(cli::CliError::runtime(error))
         }
         Err(rhetsim_control::execute::ExecuteError::StartScope(error)) => {
+            record_partial_batch_evidence(
+                document,
+                source,
+                parsed,
+                checker_mode,
+                timeline.as_ref(),
+                run_dir.as_ref(),
+                parsed.num("--seed", 0),
+                budget.run_time_ns,
+                budget.quantum_ns,
+            );
             Err(cli::CliError::runtime(error))
         }
         Err(rhetsim_control::execute::ExecuteError::Run(error)) => {
+            record_partial_batch_evidence(
+                document,
+                source,
+                parsed,
+                checker_mode,
+                timeline.as_ref(),
+                run_dir.as_ref(),
+                parsed.num("--seed", 0),
+                budget.run_time_ns,
+                budget.quantum_ns,
+            );
             if let Some(output) = &timeline_output {
                 report::timeline::finish(output);
             }
@@ -493,7 +573,207 @@ fn run_document_inner(
             Err(cli::CliError::usage(error))
         }
         Err(rhetsim_control::execute::ExecuteError::Boot(error)) => {
+            record_partial_batch_evidence(
+                document,
+                source,
+                parsed,
+                checker_mode,
+                timeline.as_ref(),
+                run_dir.as_ref(),
+                parsed.num("--seed", 0),
+                budget.run_time_ns,
+                budget.quantum_ns,
+            );
             Err(cli::CliError::runtime(error))
         }
+    }
+}
+
+fn execute_batch(
+    preparation: &boot::platform::RunPreparation,
+    options: &rhetsim_control::execute::RunOptions,
+    on_checker: &mut dyn FnMut(Option<&Arc<MemChecker>>),
+) -> Result<rhetsim_control::execute::ExecuteReport, rhetsim_control::execute::ExecuteError> {
+    let build = |checker_mode, timeline| preparation.build_platform(checker_mode, timeline);
+    rhetsim_control::execute::execute(options, build, on_checker)
+}
+
+fn batch_run_dir(document: &ManifestDocument, parsed: &crate::cli::args::ParsedArgs) -> RunDir {
+    match parsed.str("--run-dir") {
+        Some(path) => RunDir::new(path),
+        None => RunDir::for_session(&format!("{}-{}", document.name(), std::process::id())),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_batch_evidence(
+    document: &ManifestDocument,
+    source: &rhetsim_control::ManifestSource,
+    _parsed: &crate::cli::args::ParsedArgs,
+    source_override: Option<&str>,
+    checker_mode: CheckerMode,
+    timeline: Option<&TimelineHandle>,
+    run_dir: &RunDir,
+    built: Option<&BuiltPlatform>,
+    seed: u64,
+    run_time_ns: u64,
+    quantum_ns: u64,
+    simulated_ns: u64,
+    exit_code: i32,
+    complete: bool,
+) -> Result<(), cli::CliError> {
+    let metadata = match built {
+        Some(built) => monitor::evidence_metadata(
+            document,
+            built,
+            checker_mode,
+            source_override.or(Some(source_kind(source))),
+            seed,
+            Some(run_time_ns),
+            Some(quantum_ns),
+        ),
+        None => monitor::evidence_metadata_with_replayable(
+            document,
+            checker_mode,
+            source_override.or(Some(source_kind(source))),
+            seed,
+            Some(run_time_ns),
+            Some(quantum_ns),
+            false,
+        ),
+    };
+    let mut session = Session::with_builtins();
+    session.set_label(document.name());
+    if let Some(timeline) = timeline {
+        session.attach_timeline(Arc::clone(timeline));
+    }
+    session.set_evidence_metadata(metadata.clone());
+    session.set_run_dir(run_dir.clone()).map_err(|error| {
+        cli::CliError::runtime(format!(
+            "create run directory '{}': {error}",
+            run_dir.root().display()
+        ))
+    })?;
+    session.set_auto_finalize_evidence(false);
+    if let Some(built) = built {
+        session.set_evidence_snapshots(Some(built.metrics_bundle()), Some(built.checker_bundle()));
+        monitor::record_start_and_topology(&mut session, document, &metadata, built);
+        session.record_event_correlated("session.mode", "run", "mode=batch");
+    }
+    session.run().map_err(cli::CliError::runtime)?;
+    session.set_evidence_progress(0, Some(simulated_ns));
+    session.set_exit_code(exit_code);
+    session.shutdown().map_err(cli::CliError::runtime)?;
+    let result = if complete {
+        session.finalize_evidence()
+    } else {
+        session.finalize_partial_evidence()
+    };
+    result.map(|_| ()).map_err(cli::CliError::runtime)
+}
+
+/// Re-execute a deterministic batch run for `--replay` using the recorded
+/// budget/seed and write its evidence bundle to `run_dir`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay_batch_run(
+    preparation: &boot::platform::RunPreparation,
+    source: &rhetsim_control::ManifestSource,
+    parsed: &crate::cli::args::ParsedArgs,
+    source_override: Option<&str>,
+    checker_mode: CheckerMode,
+    seed: u64,
+    run_time_ns: u64,
+    quantum_ns: u64,
+    run_dir: &RunDir,
+) -> Result<(), cli::CliError> {
+    let document = &preparation.document;
+    let timeline = rhetsim_core::time::Timeline::handle(seed);
+    let options = rhetsim_control::execute::RunOptions {
+        run_time_ns,
+        quantum_ns,
+        steps: preparation.boot_steps(),
+        free_running_max_steps: None,
+        max_reboots: 0,
+        checker_mode,
+        timeline: Some(timeline.clone()),
+    };
+    let mut on_checker = |checker: Option<&Arc<MemChecker>>| report_checker(checker);
+    let report = match execute_batch(preparation, &options, &mut on_checker) {
+        Ok(report) => report,
+        Err(rhetsim_control::execute::ExecuteError::Build(error))
+        | Err(rhetsim_control::execute::ExecuteError::StartScope(error))
+        | Err(rhetsim_control::execute::ExecuteError::Boot(error)) => {
+            return Err(cli::CliError::runtime(error))
+        }
+        Err(rhetsim_control::execute::ExecuteError::Run(error)) => {
+            return Err(cli::CliError::runtime(error))
+        }
+        Err(rhetsim_control::execute::ExecuteError::InvalidInput(error)) => {
+            return Err(cli::CliError::usage(error))
+        }
+    };
+    let finish_result = preparation.finish(Some(&timeline));
+    let checker_bundle = report.built.checker_bundle();
+    let checker_failed = checker_bundle.failed();
+    let exit_code = i32::from(checker_failed || finish_result.is_err());
+    finalize_batch_evidence(
+        document,
+        source,
+        parsed,
+        source_override,
+        checker_mode,
+        Some(&timeline),
+        run_dir,
+        Some(&report.built),
+        seed,
+        run_time_ns,
+        quantum_ns,
+        report.simulated_ns,
+        exit_code,
+        true,
+    )?;
+    finish_result?;
+    if checker_failed {
+        return Err(cli::CliError::runtime(format!(
+            "checker failed: {} violation(s) in {} mode",
+            checker_bundle.total(),
+            checker_bundle.mode_name()
+        )));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_partial_batch_evidence(
+    document: &ManifestDocument,
+    source: &rhetsim_control::ManifestSource,
+    parsed: &crate::cli::args::ParsedArgs,
+    checker_mode: CheckerMode,
+    timeline: Option<&TimelineHandle>,
+    run_dir: Option<&RunDir>,
+    seed: u64,
+    run_time_ns: u64,
+    quantum_ns: u64,
+) {
+    let Some(run_dir) = run_dir else {
+        return;
+    };
+    if let Err(error) = finalize_batch_evidence(
+        document,
+        source,
+        parsed,
+        None,
+        checker_mode,
+        timeline,
+        run_dir,
+        None,
+        seed,
+        run_time_ns,
+        quantum_ns,
+        0,
+        1,
+        false,
+    ) {
+        tracing::warn!(target: "evidence", "failed to write partial batch evidence: {error}");
     }
 }

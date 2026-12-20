@@ -195,3 +195,116 @@ fn run_rejects_invalid_time_budgets_as_usage() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn batch_run_writes_evidence_bundle_and_accepts_run_dir() {
+    let dir = temp_dir("batch-evidence");
+    let scenario = write_scenario(&dir, "");
+    let run_dir = dir.join("run-out");
+    let output = run_in(
+        Some(&dir),
+        &[
+            "run",
+            scenario.to_str().unwrap(),
+            "--batch",
+            "--time",
+            "1000",
+            "--run-dir",
+            run_dir.to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("evidence.json"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["replayable"], true);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["exit_status"], "ok");
+    assert_eq!(evidence["replay"]["run_time_ns"], 1000);
+    assert_eq!(evidence["replay"]["seed"], 0);
+    for name in [
+        "timeline.jsonl",
+        "metrics.json",
+        "checker.json",
+        "report.md",
+    ] {
+        assert!(run_dir.join(name).is_file(), "missing {name}");
+    }
+    let paths: Vec<&str> = evidence["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|artifact| artifact["path"].as_str())
+        .collect();
+    assert!(paths.contains(&"report.md"));
+    assert!(paths.contains(&"timeline.jsonl"));
+    let show = run_in(
+        Some(&dir),
+        &[
+            "--error-json",
+            "evidence",
+            "show",
+            run_dir.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let replay = run_in(
+        Some(&dir),
+        &[
+            "run",
+            scenario.to_str().unwrap(),
+            "--replay",
+            run_dir.join("evidence.json").to_str().unwrap(),
+        ],
+    );
+    assert!(
+        replay.status.success(),
+        "batch replay failed: {}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&replay.stdout).contains("replay: matched"),
+        "{}",
+        String::from_utf8_lossy(&replay.stdout)
+    );
+
+    // Default batch run directory is ./rhetsim-runs/<name>-<pid>.
+    let default_cwd = dir.join("default-cwd");
+    std::fs::create_dir_all(&default_cwd).unwrap();
+    let output = run_in(
+        Some(&default_cwd),
+        &[
+            "run",
+            scenario.to_str().unwrap(),
+            "--batch",
+            "--time",
+            "1000",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let runs = default_cwd.join("rhetsim-runs");
+    let mut entries: Vec<_> = std::fs::read_dir(&runs)
+        .expect("default rhetsim-runs")
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(entries.len(), 1);
+    let default_run = entries.pop().unwrap().path();
+    assert!(default_run.join("evidence.json").is_file());
+    let evidence: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(default_run.join("evidence.json")).unwrap())
+            .unwrap();
+    assert_eq!(evidence["complete"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}

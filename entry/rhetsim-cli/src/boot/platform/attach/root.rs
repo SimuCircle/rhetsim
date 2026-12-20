@@ -471,6 +471,7 @@ pub(super) fn attach_root(
             units,
         )?;
         built.free_running.push((root_scope, root_spec));
+        built.has_free_running = true;
     }
 
     Ok(RootAttachment {

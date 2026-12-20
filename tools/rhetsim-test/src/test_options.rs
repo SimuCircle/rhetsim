@@ -25,16 +25,6 @@ pub const EXTRA_OPTIONS: &[OptDef] = &[
         help_section: "general",
     },
     OptDef {
-        name: "--replay",
-        aliases: &[],
-        arg: "<evidence.json>",
-        takes_value: true,
-        selects_quick: false,
-        audience: "dev",
-        help: "Replay a complete deterministic evidence bundle and compare canonical digest/timeline",
-        help_section: "test",
-    },
-    OptDef {
         name: "--kpu-perf-report",
         aliases: &["--k230-perf-report"],
         arg: "<dir>",

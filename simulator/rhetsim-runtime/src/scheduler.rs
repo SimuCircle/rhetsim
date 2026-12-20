@@ -1,6 +1,7 @@
 //! Scheduler — scope-gated round-robin execution driver for executable Units,
 //! with an event-driven mode for timed participants.
 
+use crate::clock::SimClock;
 use crate::mttcg::{MttcgConfig, MttcgMode, MttcgTuning};
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::bus::sync_bus::SyncBus;
@@ -139,7 +140,7 @@ pub struct Scheduler {
     units: Vec<ScopedUnit>,
     state: SchedulerState,
     quantum_ns: u64,
-    now_ns: u64,
+    clock: SimClock,
     sync_buses: Vec<ScopedSyncBus>,
     auto_sync_buses: BTreeMap<u32, SyncBus>,
     timeline: Option<TimelineHandle>,
@@ -152,11 +153,16 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(quantum_ns: u64) -> Self {
+        Self::with_clock(quantum_ns, SimClock::new())
+    }
+
+    /// Create a scheduler driven by an existing shared simulation clock.
+    pub fn with_clock(quantum_ns: u64, clock: SimClock) -> Self {
         Self {
             units: Vec::new(),
             state: SchedulerState::Idle,
             quantum_ns,
-            now_ns: 0,
+            clock,
             sync_buses: Vec::new(),
             auto_sync_buses: BTreeMap::new(),
             timeline: None,
@@ -164,5 +170,10 @@ impl Scheduler {
             free_running: BTreeMap::new(),
             lifecycles: BTreeMap::new(),
         }
+    }
+
+    /// The scheduler's authoritative simulation clock.
+    pub fn clock(&self) -> &SimClock {
+        &self.clock
     }
 }

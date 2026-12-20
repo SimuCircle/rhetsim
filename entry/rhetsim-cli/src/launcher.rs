@@ -143,6 +143,44 @@ pub fn dispatch(parsed: &ParsedArgs, diag: &cli::logging::Options) -> Result<(),
     if parsed.flag("--list-observability") {
         return frontend::list_observability(parsed);
     }
+    if let Some(evidence_path) = parsed.str("--replay") {
+        if evidence_path.trim().is_empty() {
+            return Err(cli::usage_error("--replay requires a non-empty path"));
+        }
+        let first = parsed.positionals().first().map(String::as_str);
+        if let Some(
+            command @ ("inspect" | "validate" | "evidence" | "completion" | "component"
+            | "conformance" | "ip"),
+        ) = first
+        {
+            return Err(cli::usage_error(format!(
+                "--replay cannot be combined with {command}"
+            )));
+        }
+        if parsed.is_quick_mode() || parsed.positionals().is_empty() {
+            return Err(crate::replay::unsupported_source_error());
+        }
+        let resolved = frontend::resolve_source(parsed)?;
+        if let Some(scenario) = &resolved.scenario {
+            composition::plugins::verify_required_ips(&scenario.ips).map_err(cli::runtime_error)?;
+        }
+        let markers = resolved
+            .scenario
+            .as_ref()
+            .map(|scenario| scenario.markers.clone())
+            .unwrap_or_default();
+        let run = crate::replay::run(
+            &resolved.document,
+            &resolved.manifest_dir,
+            &resolved.source,
+            parsed,
+            diag,
+            std::path::Path::new(&evidence_path),
+            &markers,
+        );
+        crate::replay::print_summary(&run);
+        return run.result;
+    }
 
     match parsed.positionals().first().map(String::as_str) {
         Some("run") => return frontend::run_command(parsed, diag),

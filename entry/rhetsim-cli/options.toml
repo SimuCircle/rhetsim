@@ -108,7 +108,14 @@ name = "--run-dir"
 arg = "<path>"
 audience = "user"
 help_section = "general"
-help = "Session run directory for logs, timeline and evidence (default: ./rhetsim-runs/<name>-<pid>)"
+help = "Run directory for logs, timeline and evidence (monitor sessions and batch runs; default: ./rhetsim-runs/<name>-<pid>)"
+
+[[option]]
+name = "--replay"
+arg = "<evidence.json>"
+audience = "user"
+help_section = "general"
+help = "Replay a complete deterministic evidence bundle and compare canonical digest/timeline"
 
 [[option]]
 name = "--dev-monitor"

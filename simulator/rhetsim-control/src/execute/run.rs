@@ -11,7 +11,7 @@ use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
 use rhetsim_kit::{ExecutionScopeState, ScopeId};
 use rhetsim_realizer::Platform;
-use rhetsim_runtime::Scheduler;
+use rhetsim_runtime::{Scheduler, SimClock};
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -69,7 +69,10 @@ where
             });
         }
 
-        let mut scheduler = Scheduler::new(options.quantum_ns);
+        let mut scheduler = Scheduler::with_clock(
+            options.quantum_ns,
+            SimClock::from_clock(built.clock.clone()),
+        );
         if let Some(timeline) = &options.timeline {
             scheduler.attach_timeline(Arc::clone(timeline));
         }

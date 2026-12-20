@@ -10,7 +10,7 @@ use crate::evidence::{canonical_json, canonical_sha256};
 use rhetsim_core::digest::sha256_prefixed;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Replay evidence schema version.
 pub const REPLAY_SCHEMA_VERSION: u32 = 1;
@@ -112,7 +112,7 @@ impl ReplayEvent {
 }
 
 /// One control command recorded in the canonical timeline.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReplayCommand {
     /// Step at which the command was applied.
     pub step: u64,
@@ -122,6 +122,54 @@ pub struct ReplayCommand {
     pub name: String,
     /// Audience channel that submitted the command.
     pub audience: Audience,
+    /// Recorded JSON command arguments.
+    pub args: Value,
+}
+
+/// Percent-encode canonical JSON command arguments for the canonical
+/// `control.command` timeline detail token.
+pub fn encode_command_args(args: &Value) -> String {
+    let json = canonical_json(args);
+    let mut encoded = String::with_capacity(json.len());
+    for byte in json.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// Decode a percent-encoded command-argument token back to JSON.
+pub fn decode_command_args(encoded: &str) -> Result<Value, ReplayError> {
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let hex = bytes
+                    .get(index + 1..index + 3)
+                    .ok_or_else(|| ReplayError::Parse("truncated command args escape".into()))?;
+                let text = std::str::from_utf8(hex)
+                    .map_err(|_| ReplayError::Parse("invalid command args escape".into()))?;
+                let value = u8::from_str_radix(text, 16)
+                    .map_err(|_| ReplayError::Parse("invalid command args escape".into()))?;
+                decoded.push(value);
+                index += 3;
+            }
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    let text = String::from_utf8(decoded)
+        .map_err(|_| ReplayError::Parse("command args are not valid UTF-8".into()))?;
+    serde_json::from_str(&text)
+        .map_err(|error| ReplayError::Parse(format!("parse command args JSON: {error}")))
 }
 
 /// Parsed replay input from an evidence bundle.
@@ -216,6 +264,8 @@ impl ReplayEvidence {
                 "evidence canonical digest mismatch: recorded {evidence_digest}, computed {computed}"
             )));
         }
+
+        verify_artifacts(&document, path)?;
 
         let complete = object
             .get("complete")
@@ -511,14 +561,112 @@ fn parse_commands(events: &[ReplayEvent]) -> Result<Vec<ReplayCommand>, ReplayEr
                 )))
             }
         };
+        let args = match fields.get("args") {
+            Some(encoded) => decode_command_args(encoded)?,
+            None => Value::Null,
+        };
         commands.push(ReplayCommand {
             step: event.step,
             request_id,
             name,
             audience,
+            args,
         });
     }
     Ok(commands)
+}
+
+fn safe_artifact_path(relative: &str) -> Result<&Path, ReplayError> {
+    let path = Path::new(relative);
+    if relative.is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(ReplayError::Integrity(format!(
+            "evidence artifact path '{relative}' escapes the bundle"
+        )));
+    }
+    Ok(path)
+}
+
+fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<(), ReplayError> {
+    let root = evidence_path.parent().unwrap_or_else(|| Path::new("."));
+    let observed = document
+        .get("observed")
+        .and_then(|observed| observed.get("artifacts"))
+        .and_then(Value::as_array);
+    if let Some(entries) = observed {
+        for entry in entries {
+            let relative = entry
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ReplayError::Parse("observed artifact is missing path".into()))?;
+            let relative_path = safe_artifact_path(relative)?;
+            let bytes = entry.get("bytes").and_then(Value::as_u64).ok_or_else(|| {
+                ReplayError::Parse(format!("observed artifact '{relative}' is missing bytes"))
+            })?;
+            let sha = entry.get("sha256").and_then(Value::as_str).ok_or_else(|| {
+                ReplayError::Parse(format!("observed artifact '{relative}' is missing sha256"))
+            })?;
+            let data = std::fs::read(root.join(relative_path)).map_err(|error| {
+                ReplayError::Integrity(format!("observed artifact '{relative}': {error}"))
+            })?;
+            if data.len() as u64 != bytes || sha256_prefixed(&data) != sha {
+                return Err(ReplayError::Integrity(format!(
+                    "observed artifact '{relative}' size/sha256 mismatch"
+                )));
+            }
+        }
+    }
+    let agents = document
+        .get("artifacts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ReplayError::Parse("evidence is missing artifacts list".into()))?;
+    for artifact in agents {
+        let relative = artifact
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ReplayError::Parse("evidence artifact is missing path".into()))?;
+        let relative_path = safe_artifact_path(relative)?;
+        let bytes = artifact
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                ReplayError::Parse(format!("evidence artifact '{relative}' is missing bytes"))
+            })?;
+        let sha = artifact
+            .get("sha256")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ReplayError::Parse(format!("evidence artifact '{relative}' is missing sha256"))
+            })?;
+        let data = std::fs::read(root.join(relative_path)).map_err(|error| {
+            ReplayError::Integrity(format!("evidence artifact '{relative}': {error}"))
+        })?;
+        let raw_matches = data.len() as u64 == bytes && sha256_prefixed(&data) == sha;
+        if raw_matches {
+            continue;
+        }
+        let canonical = match relative {
+            "timeline.jsonl" => crate::run_dir::canonical_timeline_artifact(&data),
+            "metrics.json" => serde_json::from_slice::<Value>(&data)
+                .ok()
+                .filter(crate::metrics::has_observed_samples)
+                .and_then(|value| crate::metrics::canonical_artifact_bytes(&value)),
+            _ => None,
+        };
+        if let Some((canonical_bytes, canonical_sha)) = canonical {
+            if canonical_bytes == bytes && canonical_sha == sha {
+                continue;
+            }
+        }
+        return Err(ReplayError::Integrity(format!(
+            "evidence artifact '{relative}' size/sha256 mismatch"
+        )));
+    }
+    Ok(())
 }
 
 /// First canonical divergence between expected and actual replay output.

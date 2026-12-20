@@ -233,3 +233,137 @@ fn boot_platform_consumes_generic_poweroff_and_reset_endpoints() {
     assert_eq!(output.stdout, expected);
     assert!(stderr.contains("guest reset: rebooting"), "{stderr}");
 }
+
+#[test]
+fn session_boot_services_surface_guest_poweroff_and_record_boot_exit() {
+    let dir = temp_dir().join("session-boot-poweroff");
+    let marker = b"SESSION_POWEROFF\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0x5555));
+    let manifest = dir.join("manifest.toml");
+    let run_dir = dir.join("run");
+    let socket = dir.join("dev.sock");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--dev-monitor",
+        &format!("unix:{}", socket.display()),
+        "--run-dir",
+        run_dir.to_str().expect("run dir"),
+        "--steps",
+        "1000000",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("guest poweroff requested"), "{stderr}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["exit_status"], "ok");
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    let events: Vec<serde_json::Value> = timeline
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    assert!(events
+        .iter()
+        .any(|event| event["kind"] == "session.guest_exit"
+            && event["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("kind=poweroff"))));
+    assert!(events.iter().any(|event| event["kind"] == "boot.exit"
+        && event["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("poweroff=true"))));
+}
+
+#[test]
+fn session_boot_services_surface_guest_failure_with_failed_evidence() {
+    let dir = temp_dir().join("session-boot-failure");
+    let marker = b"SESSION_FAILURE\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0x3333));
+    let manifest = dir.join("manifest.toml");
+    let run_dir = dir.join("run");
+    let socket = dir.join("dev.sock");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--dev-monitor",
+        &format!("unix:{}", socket.display()),
+        "--run-dir",
+        run_dir.to_str().expect("run dir"),
+        "--steps",
+        "1000000",
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("guest reported failure"), "{stderr}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["exit_code"], 1);
+    assert_eq!(evidence["session"]["exit_status"], "failed");
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    let events: Vec<serde_json::Value> = timeline
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    assert!(events
+        .iter()
+        .any(|event| event["kind"] == "session.guest_exit"
+            && event["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("kind=failure"))));
+    assert!(events.iter().any(|event| event["kind"] == "boot.exit"
+        && event["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("failure=true"))));
+}
+
+#[test]
+fn batch_boot_poweroff_evidence_replays_via_cli() {
+    let dir = temp_dir().join("batch-replay-poweroff");
+    let marker = b"REPLAY_POWEROFF\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0x5555));
+    let manifest = dir.join("manifest.toml");
+    let run_dir = dir.join("run");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--run-dir",
+        run_dir.to_str().expect("run dir"),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(
+        evidence["replayable"], false,
+        "free-running batch evidence must not claim replayability"
+    );
+    let replay = run(&[
+        "run",
+        manifest.to_str().expect("manifest path"),
+        "--replay",
+        run_dir
+            .join("evidence.json")
+            .to_str()
+            .expect("evidence path"),
+    ]);
+    let stderr = String::from_utf8_lossy(&replay.stderr);
+    assert_eq!(replay.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("replayable=false"), "{stderr}");
+}

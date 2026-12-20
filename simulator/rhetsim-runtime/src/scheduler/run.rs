@@ -157,12 +157,14 @@ impl Scheduler {
         }
 
         stats.quanta_executed = 1;
-        self.now_ns = self.now_ns.saturating_add(quantum_ns);
+        self.clock.advance_by(quantum_ns);
         self.record_observed(
             "scheduler.quantum",
             format!(
                 "budget={} consumed={} now={}",
-                quantum_ns, stats.total_ns_elapsed, self.now_ns
+                quantum_ns,
+                stats.total_ns_elapsed,
+                self.now_ns()
             ),
         );
         Ok(stats)
@@ -218,7 +220,7 @@ impl Scheduler {
                 total_ns,
                 quantum_ns,
                 self.units.len(),
-                self.now_ns
+                self.now_ns()
             ),
         );
 
@@ -234,7 +236,10 @@ impl Scheduler {
                 "scheduler.stop",
                 format!(
                     "mode={} elapsed={} quanta={} now={}",
-                    mode, stats.total_ns_elapsed, stats.quanta_executed, self.now_ns
+                    mode,
+                    stats.total_ns_elapsed,
+                    stats.quanta_executed,
+                    self.now_ns()
                 ),
             ),
             Err(error) => {

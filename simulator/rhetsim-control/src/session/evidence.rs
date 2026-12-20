@@ -123,6 +123,7 @@ impl Session {
             .map(|command| EvidenceCommandRecord {
                 request_id: command.request_id.0,
                 name: command.name,
+                args: command.args.clone(),
                 ok: command.ok,
             })
             .collect();

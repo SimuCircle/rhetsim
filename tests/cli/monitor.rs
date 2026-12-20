@@ -25,6 +25,17 @@ fn com1_payload(message: &[u8]) -> Vec<u8> {
     code
 }
 
+fn com1_poweroff_payload(message: &[u8]) -> Vec<u8> {
+    let mut code = com1_payload(message);
+    code.pop(); // drop hlt
+                // mov dx, 0x604; mov ax, 0x2000 (SLP_EN); out dx, ax; hlt
+    code.extend_from_slice(&[0xba, 0x04, 0x06]);
+    code.extend_from_slice(&[0xb8, 0x00, 0x20]);
+    code.push(0xef);
+    code.push(0xf4);
+    code
+}
+
 #[test]
 fn monitor_applies_commands_and_writes_evidence() {
     if !support::require_kvm("monitor CLI test") {
@@ -102,7 +113,7 @@ fn monitor_applies_commands_and_writes_evidence() {
         .unwrap()
         .starts_with("sha256:"));
     assert_eq!(evidence["manifest"]["source"], "quick");
-    assert!(evidence["artifacts"]
+    assert!(evidence["observed"]["artifacts"]
         .as_array()
         .unwrap()
         .iter()
@@ -763,4 +774,60 @@ size = 1048576
     );
     assert_eq!(evidence["complete"], true);
     assert_eq!(evidence["replayable"], false);
+}
+
+#[test]
+fn monitor_surfaces_guest_poweroff_and_finishes_session() {
+    if !support::require_kvm("monitor guest poweroff CLI test") {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rhetsim-monitor-poweroff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let payload = dir.join("poweroff.bin");
+    std::fs::write(&payload, com1_poweroff_payload(b"RHETSIM_POWEROFF\n")).expect("write payload");
+    let run_dir = dir.join("run");
+    let socket = dir.join("dev.sock");
+    let output = Command::new(support::cli_bin())
+        .arg("-machine")
+        .arg("x86-kvm")
+        .arg("-kernel")
+        .arg(&payload)
+        .arg("--dev-monitor")
+        .arg(format!("unix:{}", socket.display()))
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run rhetsim monitor poweroff");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "rhetsim failed: {stderr}");
+    assert!(stderr.contains("guest poweroff requested"), "{stderr}");
+    let evidence: Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence.json"),
+    )
+    .expect("parse evidence.json");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["exit_status"], "ok");
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    let events: Vec<Value> = timeline
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    assert!(events
+        .iter()
+        .any(|event| event["kind"] == "session.guest_exit"
+            && event["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("kind=poweroff"))));
+    assert!(events.iter().any(|event| event["kind"] == "session.state"
+        && event["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("state=shutting_down"))));
+    let _ = std::fs::remove_dir_all(&dir);
 }

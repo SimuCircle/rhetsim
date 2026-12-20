@@ -61,7 +61,7 @@ impl TypedCommand for StopCommand {
     }
 
     fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
-        session.stop();
+        session.stop().map_err(CommandError::Handler)?;
         Ok(state_name(session.state()).to_string())
     }
 }
@@ -85,7 +85,7 @@ impl TypedCommand for RunCommand {
     }
 
     fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
-        session.run();
+        session.run().map_err(CommandError::Handler)?;
         Ok(state_name(session.state()).to_string())
     }
 }
@@ -109,7 +109,7 @@ impl TypedCommand for ShutdownCommand {
     }
 
     fn run(&self, session: &mut Session, _args: ()) -> Result<Self::Output, CommandError> {
-        session.shutdown();
+        session.shutdown().map_err(CommandError::Handler)?;
         Ok(state_name(session.state()).to_string())
     }
 }

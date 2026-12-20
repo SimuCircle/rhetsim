@@ -38,6 +38,7 @@ fn input<'a>(metadata: &'a EvidenceMetadata) -> EvidenceInput<'a> {
         commands: vec![EvidenceCommand {
             request_id: 0,
             name: "status",
+            args: Value::Null,
             ok: true,
         }],
         complete: true,

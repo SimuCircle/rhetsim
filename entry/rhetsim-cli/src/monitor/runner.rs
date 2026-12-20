@@ -5,6 +5,7 @@ use crate::dev_monitor::DevMonitor;
 use crate::qmp_monitor::QmpMonitor;
 use rhetsim_control::{Audience, RunDir, RunOptions, SchedulerRuntime, Session, SessionState};
 use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::host::ExitKind;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::Timeline;
 use rhetsim_realizer::Platform;
@@ -169,14 +170,24 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     }
 
     session.set_console_available(console.is_some());
+    session.set_auto_finalize_evidence(false);
     session.attach_runtime(Box::new(SchedulerRuntime::new(built, &runtime_options, 0)));
-    session.run();
+    if let Err(error) = session.run() {
+        if let Some(dev) = &dev {
+            dev.close();
+        }
+        if let Some(qmp) = &qmp {
+            qmp.close();
+        }
+        return Err(format!("failed to start session: {error}"));
+    }
 
     let budget = options.quantum_ns.clamp(1, MONITOR_QUANTUM_NS);
     let mut last_mode = current_mode(&shared);
     let mut prompt_due = stdio && last_mode == InputMode::Monitor;
 
     let mut failure: Option<String> = None;
+    let mut aborted = false;
     let mut dev_pending: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
     let mut qmp_pending: BTreeMap<u64, QmpPending> = BTreeMap::new();
     let mut marker_scanner = MarkerScanner::default();
@@ -246,7 +257,8 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
                 }
                 failure = Some(format!("simulation failed: {error}"));
                 session.set_exit_code(1);
-                session.shutdown();
+                aborted = true;
+                shutdown_session(&mut session, &mut failure, true);
                 break;
             }
         };
@@ -304,16 +316,62 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         let events = session.take_events();
         dispatch_events(&events, dev.as_ref(), qmp.as_ref(), stdio && json);
 
+        let lifecycle_error = outcomes
+            .iter()
+            .find(|outcome| {
+                matches!(outcome.name, "shutdown" | "stop" | "run") && outcome.result.is_err()
+            })
+            .and_then(|outcome| outcome.result.as_ref().err().map(ToString::to_string));
+        if let Some(error) = lifecycle_error {
+            if failure.is_none() {
+                failure = Some(error);
+            }
+            if session.exit_code() == 0 {
+                session.set_exit_code(1);
+            }
+            if session.state() != SessionState::Destroyed {
+                aborted = true;
+                shutdown_session(&mut session, &mut failure, true);
+            }
+            break;
+        }
         if session.state() == SessionState::Destroyed {
             break;
         }
+        if let Some(request) = session.take_exit_request() {
+            match request.kind {
+                ExitKind::PowerOff => {
+                    info!(target: "monitor", "guest poweroff requested");
+                    shutdown_session(&mut session, &mut failure, false);
+                }
+                ExitKind::Failure => {
+                    let message = match request.code {
+                        Some(code) => format!("guest reported failure (code {code})"),
+                        None => "guest reported failure".to_string(),
+                    };
+                    if failure.is_none() {
+                        failure = Some(message);
+                    }
+                    session.set_exit_code(1);
+                    shutdown_session(&mut session, &mut failure, false);
+                }
+                ExitKind::Reset => {
+                    warn!(
+                        target: "monitor",
+                        "guest reset requested; interactive reboots are not supported, shutting down"
+                    );
+                    shutdown_session(&mut session, &mut failure, false);
+                }
+            }
+            break;
+        }
         if quit || (stdio && eof) {
-            session.shutdown();
+            shutdown_session(&mut session, &mut failure, false);
             break;
         }
         if let Some(limit) = time_limit {
             if session.last_sim_ns().unwrap_or(0) >= limit {
-                session.shutdown();
+                shutdown_session(&mut session, &mut failure, false);
                 break;
             }
         }
@@ -322,7 +380,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
                 target: "monitor",
                 "guest reset requested; interactive reboots are not supported, shutting down"
             );
-            session.shutdown();
+            shutdown_session(&mut session, &mut failure, false);
             break;
         }
 
@@ -353,8 +411,15 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let console_bytes = drain_console(console.as_ref(), &mut console_log, !json);
     marker_scanner.feed(&console_bytes, markers, &mut session);
     marker_scanner.flush(markers, &mut session);
-    let aborted = failure.is_some();
-    session.shutdown();
+    shutdown_session(&mut session, &mut failure, false);
+    if let Err(error) = preparation.finish(Some(&timeline)) {
+        if failure.is_none() {
+            failure = Some(error.message().to_string());
+        }
+        if session.exit_code() == 0 {
+            session.set_exit_code(1);
+        }
+    }
     if session.checker_failed() {
         session.set_exit_code(1);
         if failure.is_none() {
@@ -394,6 +459,23 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     match failure {
         Some(error) => Err(error),
         None => Ok(executed),
+    }
+}
+
+fn shutdown_session(session: &mut Session, failure: &mut Option<String>, force: bool) {
+    let result = if force {
+        session.shutdown_force()
+    } else {
+        session.shutdown()
+    };
+    if let Err(error) = result {
+        match failure {
+            Some(existing) => existing.push_str(&format!("; shutdown failed: {error}")),
+            None => *failure = Some(format!("shutdown failed: {error}")),
+        }
+        if session.exit_code() == 0 {
+            session.set_exit_code(1);
+        }
     }
 }
 

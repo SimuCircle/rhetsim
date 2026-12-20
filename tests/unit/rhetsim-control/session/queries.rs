@@ -49,7 +49,7 @@ fn list_reports_attached_runtime() {
 #[test]
 fn console_requires_an_attached_console() {
     let mut session = Session::with_builtins();
-    session.run();
+    session.run().unwrap();
     session
         .submit(Audience::User, "console", Value::Null)
         .unwrap();
@@ -65,7 +65,7 @@ fn console_requires_an_attached_console() {
         outcomes[0].result.as_ref().unwrap(),
         &json!("switched to guest console (Ctrl-A c returns to monitor)")
     );
-    session.stop();
+    session.stop().unwrap();
     session
         .submit(Audience::User, "console", Value::Null)
         .unwrap();
@@ -103,7 +103,7 @@ fn metrics_command_is_dev_only_and_caches_snapshot() {
         checker: None,
         now: 0,
     }));
-    session.run();
+    session.run().unwrap();
     assert!(matches!(
         session.submit(Audience::User, "metrics", Value::Null),
         Err(CommandError::AudienceDenied {
@@ -134,7 +134,7 @@ fn metrics_command_is_dev_only_and_caches_snapshot() {
     let outcomes = session.drain_commands();
     assert_eq!(outcomes[0].result.as_ref().unwrap(), metrics.document());
     assert!(run_dir.metrics_path().is_file());
-    session.shutdown();
+    session.shutdown().unwrap();
     session
         .submit(Audience::Dev, "metrics", Value::Null)
         .unwrap();

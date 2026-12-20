@@ -273,9 +273,9 @@ pub(crate) fn finalized_evidence(
     let run_dir = RunDir::new(temp.path().join("session"));
     session.set_run_dir(run_dir.clone()).unwrap();
     session.attach_runtime(Box::new(runtime));
-    session.run();
+    session.run().unwrap();
     session.tick(10).unwrap();
-    session.shutdown();
+    session.shutdown().unwrap();
     session.finalize_evidence().unwrap();
     let evidence: Value =
         serde_json::from_str(&std::fs::read_to_string(run_dir.evidence_path()).unwrap()).unwrap();
@@ -291,4 +291,133 @@ pub(crate) fn read_timeline(run_dir: &RunDir) -> (Value, Vec<Value>) {
         .map(|line| serde_json::from_str(line).expect("timeline event"))
         .collect();
     (header, events)
+}
+
+#[derive(Default)]
+pub(crate) struct ScriptedState {
+    pub(crate) steps: u64,
+    pub(crate) grace_steps: u64,
+    pub(crate) poweroff_requests: u64,
+    pub(crate) finished: bool,
+    pub(crate) stopped: u64,
+}
+
+pub(crate) struct ScriptedRuntime {
+    pub(crate) state: std::sync::Arc<std::sync::Mutex<ScriptedState>>,
+    pub(crate) start_error: Option<String>,
+    pub(crate) stop_error: Option<String>,
+    pub(crate) finish_error: Option<String>,
+    pub(crate) poweroff_supported: bool,
+    pub(crate) exit_after_grace_steps: Option<(u64, rhetsim_core::host::ExitRequest)>,
+    pub(crate) pending_exit: Option<rhetsim_core::host::ExitRequest>,
+    pub(crate) now: u64,
+    in_grace: bool,
+    grace_remaining: Option<(u64, rhetsim_core::host::ExitRequest)>,
+}
+
+impl ScriptedRuntime {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: std::sync::Arc::new(std::sync::Mutex::new(ScriptedState::default())),
+            start_error: None,
+            stop_error: None,
+            finish_error: None,
+            poweroff_supported: false,
+            exit_after_grace_steps: None,
+            pending_exit: None,
+            now: 0,
+            in_grace: false,
+            grace_remaining: None,
+        }
+    }
+}
+
+impl SessionRuntime for ScriptedRuntime {
+    fn start(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.start_error {
+            return Err(error.clone());
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.stop_error {
+            return Err(error.clone());
+        }
+        self.state.lock().unwrap().stopped += 1;
+        Ok(())
+    }
+
+    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.steps += 1;
+            if self.in_grace {
+                state.grace_steps += 1;
+            }
+        }
+        if let Some((remaining, request)) = self.grace_remaining.as_mut() {
+            *remaining = remaining.saturating_sub(1);
+            if *remaining == 0 {
+                self.pending_exit = Some(*request);
+                self.grace_remaining = None;
+                self.in_grace = false;
+            }
+        }
+        self.now += budget_ns;
+        Ok(budget_ns)
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.now
+    }
+
+    fn reset_requested(&mut self) -> bool {
+        false
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.finish_error {
+            return Err(error.clone());
+        }
+        self.state.lock().unwrap().finished = true;
+        Ok(())
+    }
+
+    fn take_exit_request(&mut self) -> Option<rhetsim_core::host::ExitRequest> {
+        self.pending_exit
+    }
+
+    fn request_guest_poweroff(&mut self) -> Result<bool, String> {
+        self.state.lock().unwrap().poweroff_requests += 1;
+        if !self.poweroff_supported {
+            return Ok(false);
+        }
+        self.grace_remaining = self.exit_after_grace_steps;
+        self.in_grace = true;
+        Ok(true)
+    }
+}
+
+pub(crate) struct EchoArgs;
+
+impl TypedCommand for EchoArgs {
+    type Args = Value;
+    type Output = Value;
+
+    fn name(&self) -> &'static str {
+        "echo"
+    }
+
+    fn audience(&self) -> Audience {
+        Audience::User
+    }
+
+    fn class(&self) -> CommandClass {
+        CommandClass::Query
+    }
+
+    fn run(&self, _session: &mut Session, args: Self::Args) -> Result<Self::Output, CommandError> {
+        Ok(args)
+    }
 }

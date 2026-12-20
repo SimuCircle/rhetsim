@@ -365,7 +365,7 @@ rhetsim/
 ├── simulator/               # 模拟器产品机制
 │   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
 │   ├── rhetsim-realizer/    # Realizer/Platform、boot 准备、DTB/电源运行时
-│   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
+│   ├── rhetsim-runtime/     # 调度器、SimClock、BootSequencer
 │   ├── rhetsim-hotplug/     # 热插拔控制器、slot 与生命周期
 │   ├── rhetsim-dtb/         # 通用 DTB 容器（DtbWriter/DtbOverlay）
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
