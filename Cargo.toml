@@ -1,58 +1,119 @@
 [workspace]
 resolver = "2"
+exclude = ["templates/timer"]
 members = [
-    "crates/rhetsim-core",
-    "crates/rhetsim-fdt",
-    "crates/rhetsim-manifest",
-    "crates/rhetsim-dtb",
-    "crates/rhetsim-runtime",
-    "crates/rhetsim-tcg",
-    "crates/rhetsim-compat",
+    "foundation/rhetsim-core",
+    "foundation/rhetsim-kit",
+    "foundation/rhetsim-kit-macros",
+    "foundation/rhetsim-plugin",
+    "foundation/rhetsim-plugin-abi",
+    "foundation/rhetsim-plugin-host",
+    "entry/rhetsim-builtin",
+    "foundation/rhetsim-fdt",
+    "foundation/rhetsim-acpi",
+    "foundation/rhetsim-riscv-isa",
+    "foundation/rhetsim-pci",
+    "foundation/rhetsim-virtio-api",
+    "simulator/rhetsim-manifest",
+    "simulator/rhetsim-realizer",
+    "simulator/rhetsim-dtb",
+    "simulator/rhetsim-runtime",
+    "simulator/rhetsim-control",
+    "foundation/rhetsim-tcg",
+    "simulator/rhetsim-qemu-adapter",
+    "simulator/rhetsim-component-conformance",
+    "simulator/rhetsim-ip",
+    "simulator/rhetsim-hotplug",
+    "components/accel/rhetsim-ai2d-k230-model-api",
+    "components/accel/rhetsim-kpu-k230-model-api",
+    "components/accel/rhetsim-kpu-k230-perf",
+    "components/accel/rhetsim-ai2d-k230-perf",
     "components/cpu/rhetsim-cpu-arm",
     "components/cpu/rhetsim-cpu-riscv",
     "components/cpu/rhetsim-cpu-x86",
-    "components/cpu/rhetsim-cpu-mock",
+    "tests/fixtures/mock_cpu",
+    "tests/fixtures/virtual_cpu",
+    "tests/fixtures/hotplug-virtio-pci",
+    "tests/fixtures/hotplug-fixture-cli",
+    "tests/fixtures/cross_model",
+    "tests/fixtures/plugin-timer",
+    "tests/fixtures/plugin-high-fidelity",
     "components/intc/rhetsim-intc-gicv3",
     "components/intc/rhetsim-intc-plic",
     "components/intc/rhetsim-intc-clint",
-    "components/cache/rhetsim-cache",
     "components/memory/rhetsim-mem-dram",
     "components/memory/rhetsim-mem-sram",
     "components/memory/rhetsim-mem-gddr",
     "components/io/rhetsim-io-uart",
+    "components/io/rhetsim-io-rng",
+    "components/io/rhetsim-io-i2c-dw",
+    "components/io/rhetsim-io-k230-media",
+    "components/misc/rhetsim-misc-k230",
+    "components/misc/rhetsim-misc-composite-npu",
+    "components/misc/rhetsim-misc-hotplug-endpoint",
     "components/bus/rhetsim-bus-pci",
     "components/virtio/rhetsim-virtio",
     "components/net/rhetsim-virtio-net",
     "components/storage/rhetsim-virtio-blk",
     "components/storage/rhetsim-disk-image",
+    "components/storage/rhetsim-io-sdhci",
     "components/char/rhetsim-virtio-console",
     "components/char/rhetsim-virtio-rng",
     "components/io/rhetsim-io-dma",
     "components/io/rhetsim-io-mailbox",
     "components/misc/rhetsim-misc-sifive-test",
-    "components/accel/rhetsim-accel-gpgpu",
-    "components/accel/rhetsim-accel-riscv-soc",
-    "tools/rhetsim-cli",
+    "components/accel/rhetsim-gpgpu-hetero",
+    "components/accel/rhetsim-npu-selfdef",
+    "components/accel/rhetsim-kpu-k230",
+    "components/accel/rhetsim-k230-ai2d",
+    "components/accel/rhetsim-dpu-sapphire",
+    "entry/rhetsim-cli",
+    "tests",
     "tools/rhetsim-dbg",
+    "tools/rhetsim-kpu-vm-run",
+    "tools/rhetsim-test",
 ]
 
 [workspace.dependencies]
-rhetsim-core     = { path = "crates/rhetsim-core" }
-rhetsim-fdt      = { path = "crates/rhetsim-fdt" }
-rhetsim-manifest = { path = "crates/rhetsim-manifest" }
-rhetsim-dtb      = { path = "crates/rhetsim-dtb" }
-rhetsim-runtime  = { path = "crates/rhetsim-runtime" }
-rhetsim-tcg      = { path = "crates/rhetsim-tcg" }
+rhetsim-core     = { path = "foundation/rhetsim-core" }
+rhetsim-kit = { path = "foundation/rhetsim-kit" }
+rhetsim-kit-macros = { path = "foundation/rhetsim-kit-macros" }
+rhetsim-component-conformance = { path = "simulator/rhetsim-component-conformance" }
+rhetsim-builtin = { path = "entry/rhetsim-builtin" }
+rhetsim-fdt      = { path = "foundation/rhetsim-fdt" }
+rhetsim-acpi     = { path = "foundation/rhetsim-acpi" }
+rhetsim-riscv-isa = { path = "foundation/rhetsim-riscv-isa" }
+rhetsim-pci      = { path = "foundation/rhetsim-pci" }
+rhetsim-virtio-api = { path = "foundation/rhetsim-virtio-api" }
+rhetsim-manifest = { path = "simulator/rhetsim-manifest" }
+rhetsim-realizer = { path = "simulator/rhetsim-realizer" }
+rhetsim-control  = { path = "simulator/rhetsim-control" }
+rhetsim-ip       = { path = "simulator/rhetsim-ip" }
+rhetsim-hotplug  = { path = "simulator/rhetsim-hotplug" }
+rhetsim-io-uart = { path = "components/io/rhetsim-io-uart" }
+rhetsim-mem-dram = { path = "components/memory/rhetsim-mem-dram" }
+rhetsim-npu-selfdef = { path = "components/accel/rhetsim-npu-selfdef" }
+rhetsim-misc-composite-npu = { path = "components/misc/rhetsim-misc-composite-npu" }
+rhetsim-mem-sram = { path = "components/memory/rhetsim-mem-sram" }
+rhetsim-dtb      = { path = "simulator/rhetsim-dtb" }
+rhetsim-runtime  = { path = "simulator/rhetsim-runtime" }
+rhetsim-tcg      = { path = "foundation/rhetsim-tcg" }
+rhetsim-ai2d-k230-model-api = { path = "components/accel/rhetsim-ai2d-k230-model-api" }
+rhetsim-kpu-k230-model-api = { path = "components/accel/rhetsim-kpu-k230-model-api" }
+rhetsim-kpu-k230-perf = { path = "components/accel/rhetsim-kpu-k230-perf" }
+rhetsim-ai2d-k230-perf = { path = "components/accel/rhetsim-ai2d-k230-perf" }
 serde            = { version = "1", features = ["derive"] }
-serde_json       = "1"
+serde_json       = "1.0.157"
 thiserror        = "1"
 bitflags         = "2"
-log              = "0.4"
+linkme           = "0.3"
+proc-macro2      = "1"
+quote            = "1"
+syn              = { version = "2", features = ["full"] }
 tracing          = "0.1"
 goblin           = "0.9"
-tokio            = { version = "1", features = ["full"] }
-kvm-ioctls       = "0.16"
-kvm-bindings     = "0.7"
+kvm-ioctls       = "0.19.1"
+kvm-bindings     = "0.10"
 libc             = "0.2"
 flate2           = "1"
 

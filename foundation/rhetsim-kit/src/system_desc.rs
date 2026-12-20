@@ -1,0 +1,315 @@
+//! System description contract (device tree / ACPI).
+//!
+//! The platform owns the generic containers (FDT/ACPI serialization, root and
+//! chosen nodes, memory placement) while components contribute architecture
+//! and device content through [`SystemDescriber`]. The context exposes only
+//! generic unit metadata (ids, roles, config, address windows, IRQ lines and
+//! board parameters); no concrete `Unit` type is visible here.
+
+use crate::class::ComponentRole;
+use rhetsim_core::error::{OmniError, OmniResult};
+
+/// Formats a component can contribute to a generated system description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SystemDescFormats(u32);
+
+impl SystemDescFormats {
+    /// No format.
+    pub const NONE: Self = Self(0);
+    /// Flattened device tree (DTB).
+    pub const DTB: Self = Self(1 << 0);
+    /// ACPI tables.
+    pub const ACPI: Self = Self(1 << 1);
+
+    /// Raw bit mask.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Combined formats.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// True when every bit of `other` is present.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// True when no format is selected.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// One system description format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemDescFormat {
+    /// Flattened device tree.
+    Dtb,
+    /// ACPI tables.
+    Acpi,
+}
+
+impl SystemDescFormat {
+    /// Stable format name for diagnostics and descriptors.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Dtb => "dtb",
+            Self::Acpi => "acpi",
+        }
+    }
+
+    /// Format bit for this format.
+    pub const fn formats(self) -> SystemDescFormats {
+        match self {
+            Self::Dtb => SystemDescFormats::DTB,
+            Self::Acpi => SystemDescFormats::ACPI,
+        }
+    }
+}
+
+/// Declarative description capabilities of a component class.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SystemDescriptionBehavior {
+    /// Formats the component can contribute.
+    #[serde(default)]
+    pub formats: Vec<SystemDescFormat>,
+}
+
+/// Boot-flow requirement for a generated system description format.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SystemDescriptionRequirement {
+    /// Format the boot core expects to be generated.
+    pub format: SystemDescFormat,
+}
+
+/// Symbolic phandle reference resolved by the platform container.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PhandleRef {
+    /// The primary node contributed by `unit_id`.
+    Unit(String),
+    /// A named child node contributed by `unit_id` (for example its
+    /// `interrupt-controller` node).
+    Node {
+        /// Owning unit id.
+        unit: String,
+        /// Child node name.
+        name: String,
+    },
+}
+
+impl PhandleRef {
+    /// Reference the primary node of a unit.
+    pub fn unit(unit: impl Into<String>) -> Self {
+        Self::Unit(unit.into())
+    }
+
+    /// Reference a named child node of a unit.
+    pub fn node(unit: impl Into<String>, name: impl Into<String>) -> Self {
+        Self::Node {
+            unit: unit.into(),
+            name: name.into(),
+        }
+    }
+}
+
+/// One 32-bit cell that may reference a phandle symbolically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CellValue {
+    /// Plain numeric cell.
+    Cell(u32),
+    /// Symbolic phandle reference.
+    Phandle(PhandleRef),
+}
+
+/// One device-tree property value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PropValue {
+    /// Empty (boolean) property.
+    Empty,
+    /// Big-endian 32-bit cells.
+    Cells(Vec<u32>),
+    /// Cells mixing plain values and symbolic phandle references.
+    CellRefs(Vec<CellValue>),
+    /// Single string.
+    String(String),
+    /// String list.
+    Strings(Vec<String>),
+    /// Raw bytes.
+    Bytes(Vec<u8>),
+}
+
+impl PropValue {
+    /// Empty property.
+    pub fn empty() -> Self {
+        Self::Empty
+    }
+
+    /// Numeric cells.
+    pub fn cells(values: &[u32]) -> Self {
+        Self::Cells(values.to_vec())
+    }
+
+    /// Cells with symbolic references.
+    pub fn cell_refs(values: Vec<CellValue>) -> Self {
+        Self::CellRefs(values)
+    }
+
+    /// Single string.
+    pub fn string(value: impl Into<String>) -> Self {
+        Self::String(value.into())
+    }
+
+    /// String list.
+    pub fn strings(values: &[&str]) -> Self {
+        Self::Strings(values.iter().map(|value| (*value).to_string()).collect())
+    }
+
+    /// Raw bytes.
+    pub fn bytes(value: Vec<u8>) -> Self {
+        Self::Bytes(value)
+    }
+}
+
+/// Memory window of one unit (from the domain memory bus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemDescWindow {
+    /// Window base address.
+    pub base: u64,
+    /// Window size in bytes, when declared by the bus target.
+    pub size: Option<u64>,
+}
+
+/// Generic view of one unit for system description.
+#[derive(Debug, Clone)]
+pub struct SystemDescUnit {
+    /// Domain-local unit id.
+    pub id: String,
+    /// Catalog roles declared for the unit's class.
+    pub roles: Vec<ComponentRole>,
+    /// Raw manifest configuration object.
+    pub config: serde_json::Value,
+    /// Memory-bus target window, when the unit is addressable.
+    pub window: Option<SystemDescWindow>,
+    /// Primary IRQ line connected to this unit, when routed.
+    pub irq: Option<u32>,
+    /// Interrupt controller unit id routing this unit's IRQ, when known.
+    pub irq_parent: Option<String>,
+    /// Hart index for machine-core units (executable boot cores).
+    pub hart_index: Option<usize>,
+}
+
+impl SystemDescUnit {
+    /// Whether the unit's class declares `role`.
+    pub fn has_role(&self, role: ComponentRole) -> bool {
+        self.roles.contains(&role)
+    }
+}
+
+/// Board-level parameters provided by the platform.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemDescBoard<'a> {
+    /// Board model string (for example `rhetsim,riscv-virt`).
+    pub model: Option<&'a str>,
+}
+
+/// Context passed to each [`SystemDescriber::describe`] call.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemDescCtx<'a> {
+    /// Every unit in the described domain, in declaration order.
+    pub units: &'a [SystemDescUnit],
+    /// Board-level parameters.
+    pub board: SystemDescBoard<'a>,
+}
+
+impl<'a> SystemDescCtx<'a> {
+    /// Find a unit by its domain-local id.
+    pub fn unit(&self, id: &str) -> Option<&SystemDescUnit> {
+        self.units.iter().find(|unit| unit.id == id)
+    }
+
+    /// Machine-core units ordered by hart index.
+    pub fn harts(&self) -> Vec<&SystemDescUnit> {
+        let mut harts: Vec<&SystemDescUnit> = self
+            .units
+            .iter()
+            .filter(|unit| unit.hart_index.is_some())
+            .collect();
+        harts.sort_by_key(|unit| unit.hart_index.unwrap_or(usize::MAX));
+        harts
+    }
+
+    /// Units declaring `role`, in declaration order.
+    pub fn units_with_role(&self, role: ComponentRole) -> Vec<&SystemDescUnit> {
+        self.units
+            .iter()
+            .filter(|unit| unit.has_role(role))
+            .collect()
+    }
+
+    /// Primary interrupt controller unit: the first `IrqProvider` that is not
+    /// also a `TimerSource` (an external interrupt controller such as a PLIC),
+    /// falling back to the first `IrqProvider`.
+    pub fn primary_irq_provider(&self) -> Option<&SystemDescUnit> {
+        self.units
+            .iter()
+            .find(|unit| {
+                unit.has_role(ComponentRole::IrqProvider)
+                    && !unit.has_role(ComponentRole::TimerSource)
+            })
+            .or_else(|| {
+                self.units
+                    .iter()
+                    .find(|unit| unit.has_role(ComponentRole::IrqProvider))
+            })
+    }
+}
+
+/// Sink receiving component contributions.
+pub trait SystemDescSink {
+    /// Create a node at `path` (for example `/soc/serial@10000000`),
+    /// creating missing ancestors as needed.
+    fn add_node(&mut self, path: &str) -> OmniResult<()>;
+
+    /// Set a property on an existing node.
+    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> OmniResult<()>;
+
+    /// Add one ACPI table. The platform container owns RSDP/XSDT and checksum
+    /// assembly.
+    fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> OmniResult<()>;
+
+    /// Bind the primary device-tree node path contributed for `unit_id`.
+    ///
+    /// Overlay sinks use this to resolve symbolic phandle references to
+    /// existing nodes without knowing component kinds.
+    fn bind_unit(&mut self, _unit_id: &str, _path: &str) {}
+
+    /// Bind a named child device-tree node path contributed for `unit_id`.
+    fn bind_node(&mut self, _unit_id: &str, _name: &str, _path: &str) {}
+}
+
+/// Component-side system description contributor.
+pub trait SystemDescriber: Send {
+    /// Formats this describer produces.
+    fn supported_formats(&self) -> SystemDescFormats;
+
+    /// Contribute nodes/properties/tables through `out`.
+    fn describe(&mut self, ctx: &SystemDescCtx<'_>, out: &mut dyn SystemDescSink)
+        -> OmniResult<()>;
+}
+
+/// Factory that builds a describer for one unit.
+pub type SystemDescriberFactory =
+    std::sync::Arc<dyn Fn(&SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> + Send + Sync>;
+
+/// Helper returning a standard unsupported-format error.
+pub fn unsupported_format(format: &str) -> OmniError {
+    OmniError::InvalidConfig(format!(
+        "system description format '{format}' is not supported"
+    ))
+}

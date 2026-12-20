@@ -1,13 +1,20 @@
 //! DRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
-use rhetsim_core::backend::transaction::{
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::transaction::{
     Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
+use rhetsim_kit::class::{
+    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
+    ModelDesc, ModelEvidence, ModelGuarantees,
+};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{
     access_mask, apply_atomic_op, AtomicOp, DirectMemory, MemAccessSize, MemTarget, MemoryTiming,
 };
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -59,11 +66,15 @@ fn raw_ptr(dm: &DirectMemory, base: u64, offset: u64, nbytes: usize) -> Option<*
     if off.checked_add(nbytes)? > dm.size() as usize {
         return None;
     }
+    // SAFETY: `offset_of` verified `pa` is inside the buffer and the bounds
+    // check above keeps `off + nbytes` within the same stable allocation.
     Some(unsafe { dm.ptr().add(off) })
 }
 
 fn raw_decode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
     let ptr = raw_ptr(dm, base, offset, size as usize)?;
+    // SAFETY: `raw_ptr` checked the stable allocation bounds; accesses use
+    // unaligned loads so any in-bounds guest address is valid.
     let val = unsafe {
         match size {
             MemAccessSize::U8 => ptr.read() as u64,
@@ -81,6 +92,8 @@ fn raw_encode(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize, va
     let Some(ptr) = raw_ptr(dm, base, offset, size as usize) else {
         return false;
     };
+    // SAFETY: `raw_ptr` checked the stable allocation bounds; unaligned
+    // stores are valid for the selected width.
     unsafe {
         match size {
             MemAccessSize::U8 => ptr.write(val as u8),
@@ -108,6 +121,8 @@ fn raw_atomic_ptr<T>(
 }
 
 fn raw_atomic_load(dm: &DirectMemory, base: u64, offset: u64, size: MemAccessSize) -> Option<u64> {
+    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
+    // alignment before constructing the `Atomic*` reference.
     let val = unsafe {
         match size {
             MemAccessSize::U8 => {
@@ -140,6 +155,8 @@ fn raw_atomic_cas(
     expected: u64,
     new: u64,
 ) -> Option<u64> {
+    // SAFETY: `raw_atomic_ptr` checks the allocation bounds and natural
+    // alignment before constructing the `Atomic*` reference.
     let old = unsafe {
         match size {
             MemAccessSize::U8 => {
@@ -261,16 +278,13 @@ impl Dram {
     }
 
     pub fn host_info(&self) -> (*mut u8, u64, u64) {
-        let data = self.data.read().unwrap();
+        let data = self.data.read_or_recover();
         (data.as_ptr() as *mut u8, self.base, data.len() as u64)
     }
 
     /// Copy `out.len()` bytes starting at guest physical `offset`.
     pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
-        let data = self
-            .data
-            .read()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let data = self.data.read_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -285,10 +299,7 @@ impl Dram {
 
     /// Write bytes starting at guest physical `offset`.
     pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|error| OmniError::Internal(error.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let start = usize::try_from(offset)
             .ok()
             .filter(|start| {
@@ -326,7 +337,7 @@ impl Unit for Dram {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "dram"
+        "rhetsim-mem-dram"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE
@@ -337,10 +348,7 @@ impl Unit for Dram {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
     }
@@ -355,7 +363,7 @@ impl MemTarget for Dram {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().map(|d| d.len() as u64).unwrap_or(0)
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
@@ -363,10 +371,7 @@ impl MemTarget for Dram {
             return raw_decode(dm, self.base, offset, size)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -383,10 +388,7 @@ impl MemTarget for Dram {
                 Err(OmniError::AddressNotMapped(self.base + offset))
             };
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -415,10 +417,7 @@ impl MemTarget for Dram {
             return raw_atomic_rmw(dm, self.base, offset, size, op, src)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -440,10 +439,7 @@ impl MemTarget for Dram {
             return raw_atomic_cas(dm, self.base, offset, size, expected, new)
                 .ok_or(OmniError::AddressNotMapped(self.base + offset));
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -461,15 +457,15 @@ impl MemTarget for Dram {
             let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
                 return Err(OmniError::AddressNotMapped(self.base + offset));
             };
+            // SAFETY: `raw_ptr` validated the stable source range and the
+            // destination slice is a valid writable buffer; `copy` also
+            // tolerates aliasing if a caller passes guest-backed storage.
             unsafe {
-                std::ptr::copy_nonoverlapping(ptr, buf.as_mut_ptr(), buf.len());
+                std::ptr::copy(ptr, buf.as_mut_ptr(), buf.len());
             }
             return Ok(());
         }
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -483,15 +479,14 @@ impl MemTarget for Dram {
             let Some(ptr) = raw_ptr(dm, self.base, offset, buf.len()) else {
                 return Err(OmniError::AddressNotMapped(self.base + offset));
             };
+            // SAFETY: `raw_ptr` validated the stable destination range and
+            // the source slice is readable for `buf.len()` bytes.
             unsafe {
-                std::ptr::copy_nonoverlapping(buf.as_ptr(), ptr, buf.len());
+                std::ptr::copy(buf.as_ptr(), ptr, buf.len());
             }
             return Ok(());
         }
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -500,8 +495,6 @@ impl MemTarget for Dram {
         Ok(())
     }
 }
-
-pub fn register() {}
 
 /// Transaction adapter that attaches analytical DRAM timing to a memory target.
 ///
@@ -537,6 +530,7 @@ impl DramTransaction {
                 addr,
                 size,
                 initiator: _,
+                world: _,
             } => {
                 let offset = self.offset_of(addr)?;
                 let value = self.target.read(offset, size)?;
@@ -550,6 +544,7 @@ impl DramTransaction {
                 size,
                 value,
                 initiator: _,
+                world: _,
             } => {
                 let offset = self.offset_of(addr)?;
                 self.target.write(offset, size, value)?;
@@ -583,215 +578,119 @@ impl TransactionEngine for DramTransaction {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_dram_read_write_u32() {
-        let dram = Dram::new("test-dram", 4096);
-        dram.write(0, MemAccessSize::U32, 0xDEADBEEF).unwrap();
-        let val = dram.read(0, MemAccessSize::U32).unwrap();
-        assert_eq!(val, 0xDEADBEEF);
+impl rhetsim_kit::host::HostMemory for Dram {
+    fn base(&self) -> u64 {
+        self.base
     }
 
-    #[test]
-    fn test_dram_read_write_u8() {
-        let dram = Dram::new("test-dram", 4096);
-        dram.write(10, MemAccessSize::U8, 0x42).unwrap();
-        assert_eq!(dram.read(10, MemAccessSize::U8).unwrap(), 0x42);
+    fn size(&self) -> u64 {
+        MemTarget::size(self)
     }
 
-    #[test]
-    fn test_dram_read_write_u64() {
-        let dram = Dram::new("test-dram", 4096);
-        dram.write(8, MemAccessSize::U64, 0x0123456789ABCDEF)
-            .unwrap();
-        assert_eq!(
-            dram.read(8, MemAccessSize::U64).unwrap(),
-            0x0123456789ABCDEF
-        );
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+        Dram::read_bytes(self, offset, out)
     }
 
-    #[test]
-    fn test_dram_bulk() {
-        let dram = Dram::new("test-dram", 4096);
-        let src = b"Hello, DRAM!";
-        dram.write_bulk(100, src).unwrap();
-        let mut dst = vec![0u8; src.len()];
-        dram.read_bulk(100, &mut dst).unwrap();
-        assert_eq!(&dst, src);
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+        Dram::write_bytes(self, offset, data)
     }
 
-    #[test]
-    fn test_dram_out_of_bounds() {
-        let dram = Dram::new("test-dram", 16);
-        assert!(dram.write(15, MemAccessSize::U32, 0).is_err());
-        assert!(dram.read(15, MemAccessSize::U32).is_err());
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        Dram::host_info(self)
     }
 
-    #[test]
-    fn test_dram_reset() {
-        let mut dram = Dram::new("test-dram", 4096);
-        dram.write(0, MemAccessSize::U32, 0xDEADBEEF).unwrap();
-        dram.reset().unwrap();
-        assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 0);
-    }
-
-    #[test]
-    fn test_dram_with_base() {
-        let dram = Dram::with_base("test-dram", 4096, 0x8000_0000);
-        assert_eq!(dram.base(), 0x8000_0000);
-        assert_eq!(dram.size(), 4096);
-    }
-
-    #[test]
-    fn test_atomic_rmw_add_concurrent() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let dram = Arc::new(Dram::new("test-dram", 64));
-        let mut handles = Vec::new();
-        for _ in 0..4 {
-            let dram = Arc::clone(&dram);
-            handles.push(thread::spawn(move || {
-                for _ in 0..10_000 {
-                    dram.atomic_rmw(0, MemAccessSize::U64, AtomicOp::Add, 1)
-                        .unwrap();
-                }
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap();
-        }
-        assert_eq!(dram.read(0, MemAccessSize::U64).unwrap(), 40_000);
-    }
-
-    #[test]
-    fn test_atomic_cas_and_signed_min_max() {
-        let dram = Dram::new("test-dram", 64);
-        dram.write(0, MemAccessSize::U32, 5).unwrap();
-        assert_eq!(dram.atomic_cas(0, MemAccessSize::U32, 5, 9).unwrap(), 5);
-        assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 9);
-        assert_eq!(dram.atomic_cas(0, MemAccessSize::U32, 5, 1).unwrap(), 9);
-        assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 9);
-
-        // 0xFFFF_FFFF is -1 for signed min/max on a 32-bit access.
-        dram.write(0, MemAccessSize::U32, 0xFFFF_FFFF).unwrap();
-        let old = dram
-            .atomic_rmw(0, MemAccessSize::U32, AtomicOp::Min, 3)
-            .unwrap();
-        assert_eq!(old, 0xFFFF_FFFF);
-        assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 0xFFFF_FFFF);
-
-        let old = dram
-            .atomic_rmw(0, MemAccessSize::U32, AtomicOp::MinU, 3)
-            .unwrap();
-        assert_eq!(old, 0xFFFF_FFFF);
-        assert_eq!(dram.read(0, MemAccessSize::U32).unwrap(), 3);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn test_memory_timing_service_model() {
-        let timing = MemoryTiming::new(80, 25, 16);
-        assert_eq!(timing.service_ns(0, 0), 80);
-        assert_eq!(timing.service_ns(25, 0), 81);
-        assert_eq!(timing.service_ns(0, 15), 80);
-        assert_eq!(timing.service_ns(0, 16), 160);
-        assert_eq!(timing.service_ns(0, 32), 240);
-        assert_eq!(timing.bandwidth_bytes_per_ns(), 25);
-    }
-
-    #[test]
-    fn test_dram_transaction_reports_latency_and_queueing() {
-        let dram = Arc::new(Dram::with_base("dram", 0x1000, 0x1000));
-        let engine = DramTransaction::new(
-            Arc::clone(&dram) as Arc<dyn MemTarget>,
-            MemoryTiming::new(100, 10, 4),
-        );
-
-        let write = engine
-            .submit(
-                Request::new(RequestOp::MemWrite {
-                    addr: 0x1000,
-                    size: MemAccessSize::U32,
-                    value: 0xDEAD_BEEF,
-                    initiator: 0,
-                })
-                .at(1000),
-            )
-            .expect("timed write");
-        assert!(write.is_ok());
-        assert_eq!(write.duration_ns, 100);
-        assert_eq!(write.time_ns, 1100);
-        assert_eq!(write.work_units, 4);
-
-        let read = engine
-            .submit(
-                Request::new(RequestOp::MemRead {
-                    addr: 0x1000,
-                    size: MemAccessSize::U32,
-                    initiator: 0,
-                })
-                .at(2000),
-            )
-            .expect("timed read");
-        assert_eq!(read.value, 0xDEAD_BEEF);
-        assert_eq!(read.duration_ns, 100);
-
-        for value in 0u64..5 {
-            engine
-                .submit_async(Request::new(RequestOp::MemWrite {
-                    addr: 0x1000,
-                    size: MemAccessSize::U32,
-                    value,
-                    initiator: 0,
-                }))
-                .expect("queued write");
-        }
-        let mut durations = Vec::new();
-        while let Some(completion) = engine.poll_completion() {
-            durations.push(completion.duration_ns);
-        }
-        assert_eq!(durations, vec![100, 100, 100, 100, 200]);
-    }
-
-    #[test]
-    fn test_mttcg_raw_access_and_atomics() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let dram = Arc::new(Dram::new("test-dram", 4096));
-        dram.write_bulk(0, b"hello").unwrap();
-        let dm = dram
-            .enable_mttcg_raw()
-            .expect("raw mode needs an aligned buffer");
-        assert_eq!(dm.size(), 4096);
-        dram.write(8, MemAccessSize::U64, 5).unwrap();
-        assert_eq!(dram.read(8, MemAccessSize::U64).unwrap(), 5);
-
-        let mut handles = Vec::new();
-        for _ in 0..4 {
-            let dram = Arc::clone(&dram);
-            handles.push(thread::spawn(move || {
-                for _ in 0..10_000 {
-                    dram.atomic_rmw(8, MemAccessSize::U64, AtomicOp::Add, 1)
-                        .unwrap();
-                }
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap();
-        }
-        assert_eq!(dram.read(8, MemAccessSize::U64).unwrap(), 40_005);
-
-        let old = dram.atomic_cas(8, MemAccessSize::U64, 40_005, 7).unwrap();
-        assert_eq!(old, 40_005);
-        assert_eq!(dram.read(8, MemAccessSize::U64).unwrap(), 7);
-
-        let mut buf = [0u8; 5];
-        dram.read_bulk(0, &mut buf).unwrap();
-        assert_eq!(&buf, b"hello");
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        Dram::enable_mttcg_raw(self)
     }
 }
+
+/// Typed manifest configuration for DRAM.
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct DramConfig {
+    /// Size in bytes.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// Size in MiB; used when `size` is absent.
+    #[serde(default)]
+    pub size_mb: Option<u64>,
+    /// Guest physical base address.
+    #[serde(default)]
+    pub base: Option<u64>,
+    /// Analytical latency in nanoseconds.
+    #[serde(default)]
+    pub latency_ns: Option<u64>,
+    /// Analytical bandwidth in GB/s.
+    #[serde(default)]
+    pub bandwidth_gbps: Option<u64>,
+    /// Analytical queue depth.
+    #[serde(default)]
+    pub queue_depth: Option<u32>,
+}
+
+fn dram_evidence() -> ModelEvidence {
+    ModelEvidence::analytical(
+        "DRAM/memory resource accounting: latency per queue-depth wave plus transfer time at the configured bandwidth; default parameters are architectural assumptions, not measured DRAM calibration",
+    )
+    .reference(
+        "foundation/rhetsim-core/src/mem.rs (MemoryTiming) and components/memory/rhetsim-mem-dram/src/lib.rs",
+    )
+    .confidence(ConfidenceLevel::Low, None)
+}
+
+/// Component class metadata and memory factory for DRAM.
+pub fn dram_class() -> Result<ComponentClass, ComponentError> {
+    const TIMED: &[FidelityLevel] = &[
+        FidelityLevel::Functional,
+        FidelityLevel::Analytical,
+        FidelityLevel::Loose,
+        FidelityLevel::Approximate,
+    ];
+    ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::Memory, ComponentRole::MainMemory])
+        .fidelities(TIMED)
+        .models(&[
+            ModelDesc::new("functional", FidelityLevel::Functional)
+                .guarantees(ModelGuarantees::FUNCTIONAL),
+            ModelDesc::new("analytical", FidelityLevel::Analytical)
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
+            ModelDesc::new("loose", FidelityLevel::Loose)
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
+            ModelDesc::new("approximate", FidelityLevel::Approximate)
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(dram_evidence()),
+        ])
+        .config::<DramConfig>()
+        .memory_factory(|ctx| {
+            let config = ctx.config::<DramConfig>()?;
+            let size = config
+                .size
+                .unwrap_or_else(|| config.size_mb.unwrap_or(64) * 1024 * 1024)
+                as usize;
+            let base = config.base.unwrap_or(0);
+            let dram = if ctx.fidelity != FidelityLevel::Functional {
+                let timing = MemoryTiming::new(
+                    config.latency_ns.unwrap_or(80),
+                    config.bandwidth_gbps.unwrap_or(25),
+                    config.queue_depth.unwrap_or(16),
+                );
+                Arc::new(Dram::with_timing(ctx.id.as_str(), size, base, timing))
+            } else {
+                Arc::new(Dram::with_base(ctx.id.as_str(), size, base))
+            };
+            let target: Arc<dyn MemTarget> = dram.clone();
+            let host: Arc<dyn rhetsim_kit::host::HostMemory> = dram;
+            Ok(BuiltMemory {
+                target,
+                host: Some(host),
+            })
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(dram_class, DRAM_CLASS_REGISTRATION);

@@ -1,0 +1,116 @@
+//! Interpreter instruction fetch and step loop for the RISC-V CPU.
+
+use crate::decode::{decode, decode_compressed};
+use crate::isa::arch::priv_name;
+use crate::isa::memory::MemoryOps;
+use crate::isa::mmu;
+use crate::isa::pmp;
+use crate::machine::state::RiscvCpu;
+use rhetsim_kit::diag::trace as trace_cat;
+
+impl RiscvCpu {
+    /// Re-fetch the instruction word at `pc` without taking traps.
+    /// Used when translated code exits with an illegal-instruction trap so
+    /// `mtval` carries the faulting encoding exactly as the interpreter does.
+    pub(crate) fn fetch_raw_insn(&mut self) -> Option<u32> {
+        let (arch, mut ops) = self.split_for_isa();
+        let pc = arch.pc;
+        let pa = ops.translate(arch, pc, mmu::AccessType::Fetch, 2).ok()?;
+        let half = ops.phys_read(arch, pa, 2) as u16;
+        if half & 0x3 != 0x3 {
+            return Some(half as u32);
+        }
+        let hi_pa = if pc & 0xfff == 0xffe {
+            ops.translate(arch, pc + 2, mmu::AccessType::Fetch, 2)
+                .ok()?
+        } else {
+            pa + 2
+        };
+        Some(((ops.phys_read(arch, hi_pa, 2) as u32) << 16) | half as u32)
+    }
+
+    pub(crate) fn step_one_interp(&mut self) {
+        let (arch, mut ops) = self.split_for_isa();
+        let pc = arch.pc;
+        let fetch_pa = match ops.translate(arch, pc, mmu::AccessType::Fetch, 2) {
+            Ok(pa) => pa,
+            Err(fault) => {
+                let _ = arch.take_trap(fault.cause, fault.tval);
+                return;
+            }
+        };
+
+        let half = ops.phys_read(arch, fetch_pa, 2) as u16;
+
+        let (raw_insn, insn) = if half & 0x3 != 0x3 {
+            if !arch.cpu_type.has_compressed() {
+                arch.cur_raw = half as u32;
+                let _ = arch.illegal_insn();
+                return;
+            }
+            arch.insn_size = 2;
+            (half as u32, decode_compressed(half))
+        } else {
+            arch.insn_size = 4;
+            let mode = arch.effective_priv(mmu::AccessType::Fetch);
+            // A 32-bit instruction crossing a page boundary needs its own
+            // translation for the second halfword; physical pages are not
+            // guaranteed to be contiguous.
+            let hi_pa = if pc & 0xfff == 0xffe {
+                match ops.translate(arch, pc + 2, mmu::AccessType::Fetch, 2) {
+                    Ok(pa) => pa,
+                    Err(fault) => {
+                        let _ = arch.take_trap(fault.cause, fault.tval);
+                        return;
+                    }
+                }
+            } else {
+                fetch_pa + 2
+            };
+            if !pmp::check(&arch.csr, mode, fetch_pa, 2, mmu::AccessType::Fetch)
+                || !pmp::check(&arch.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
+            {
+                let _ = arch.take_trap(1, pc);
+                return;
+            }
+            let raw = (ops.phys_read(arch, hi_pa, 2) as u32) << 16 | half as u32;
+            (raw, decode(raw))
+        };
+
+        arch.cur_raw = raw_insn;
+        tracing::trace!(
+            target: trace_cat::EXEC,
+            step = arch.insn_count,
+            hart = arch.csr.mhartid,
+            pc = format_args!("0x{:08X}", arch.pc),
+            priv = %priv_name(arch.priv_mode),
+            insn = format_args!("0x{:08X}", raw_insn),
+            decoded = ?insn,
+            "exec"
+        );
+
+        arch.execute(&mut ops, insn);
+        arch.regs[0] = 0;
+        arch.insn_count += 1;
+
+        if tracing::enabled!(target: trace_cat::CPU, tracing::Level::TRACE) {
+            use std::fmt::Write as _;
+            let mut regs = String::with_capacity(32 * 18);
+            for (idx, value) in arch.regs.iter().enumerate().skip(1) {
+                if idx > 1 {
+                    regs.push(' ');
+                }
+                let _ = write!(regs, "x{idx}=0x{value:016X}");
+            }
+            tracing::trace!(
+                target: trace_cat::CPU,
+                step = arch.insn_count,
+                hart = arch.csr.mhartid,
+                pc = format_args!("0x{:08X}", arch.pc),
+                priv = %priv_name(arch.priv_mode),
+                regs = %regs,
+                "cpu"
+            );
+        }
+    }
+}

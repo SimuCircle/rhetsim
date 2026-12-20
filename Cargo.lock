@@ -48,12 +48,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bytes"
-version = "1.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
-
-[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -246,16 +240,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
-name = "errno"
-version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -340,18 +324,18 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kvm-bindings"
-version = "0.7.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "081fbd8164229a990fbf24a1f35d287740db110c2b5d42addf460165f1b0e032"
+checksum = "fa4933174d0cc4b77b958578cd45784071cc5ae212c2d78fbd755aaaa6dfa71a"
 dependencies = [
  "vmm-sys-util",
 ]
 
 [[package]]
 name = "kvm-ioctls"
-version = "0.16.0"
+version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9002dff009755414f22b962ec6ae6980b07d6d8b06e5297b1062019d72bd6a8c"
+checksum = "e013ae7fcd2c6a8f384104d16afe7ea02969301ea2bb2a56e44b011ebc907cab"
 dependencies = [
  "bitflags 2.13.2",
  "kvm-bindings",
@@ -387,12 +371,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "lock_api"
-version = "0.4.14"
+name = "linkme"
+version = "0.3.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+checksum = "10a4e12fd3f6b22d5bc28beccac0f53bb35db4a897c6ddb709c4a0161f72eb6e"
 dependencies = [
- "scopeguard",
+ "linkme-impl",
+]
+
+[[package]]
+name = "linkme-impl"
+version = "0.3.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22cd04c256b1cd686a45898c8fd150c79b801d96a3eb7bae1075f9eb3b4b85c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -442,17 +437,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mio"
-version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
-dependencies = [
- "libc",
- "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -475,29 +459,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "parking_lot"
-version = "0.12.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
-dependencies = [
- "lock_api",
- "parking_lot_core",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
-dependencies = [
- "cfg-if",
- "libc",
- "redox_syscall",
- "smallvec",
- "windows-link",
-]
 
 [[package]]
 name = "pin-project-lite"
@@ -536,15 +497,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.5.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
-dependencies = [
- "bitflags 2.13.2",
-]
-
-[[package]]
 name = "regalloc2"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -571,83 +523,136 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-accel-gpgpu"
+name = "rhetsim-acpi"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
- "rhetsim-cpu-riscv",
+ "rhetsim-kit",
 ]
 
 [[package]]
-name = "rhetsim-accel-riscv-soc"
+name = "rhetsim-ai2d-k230-model-api"
 version = "0.1.0"
 dependencies = [
- "libc",
+ "rhetsim-kit",
+ "serde",
+]
+
+[[package]]
+name = "rhetsim-ai2d-k230-perf"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-ai2d-k230-model-api",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-builtin"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-ai2d-k230-perf",
  "rhetsim-bus-pci",
  "rhetsim-core",
+ "rhetsim-cpu-arm",
  "rhetsim-cpu-riscv",
- "rhetsim-fdt",
+ "rhetsim-cpu-x86",
+ "rhetsim-dpu-sapphire",
+ "rhetsim-gpgpu-hetero",
  "rhetsim-intc-clint",
+ "rhetsim-intc-gicv3",
  "rhetsim-intc-plic",
+ "rhetsim-io-dma",
+ "rhetsim-io-i2c-dw",
+ "rhetsim-io-k230-media",
+ "rhetsim-io-mailbox",
+ "rhetsim-io-rng",
+ "rhetsim-io-sdhci",
  "rhetsim-io-uart",
+ "rhetsim-k230-ai2d",
+ "rhetsim-kit",
+ "rhetsim-kpu-k230",
+ "rhetsim-kpu-k230-perf",
  "rhetsim-mem-dram",
+ "rhetsim-mem-gddr",
+ "rhetsim-mem-sram",
+ "rhetsim-misc-composite-npu",
+ "rhetsim-misc-hotplug-endpoint",
+ "rhetsim-misc-k230",
+ "rhetsim-misc-sifive-test",
+ "rhetsim-npu-selfdef",
+ "rhetsim-virtio",
+ "rhetsim-virtio-blk",
+ "rhetsim-virtio-console",
+ "rhetsim-virtio-net",
+ "rhetsim-virtio-rng",
+ "serde_json",
 ]
 
 [[package]]
 name = "rhetsim-bus-pci"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
  "rhetsim-mem-dram",
+ "rhetsim-pci",
+ "serde",
+ "serde_json",
 ]
-
-[[package]]
-name = "rhetsim-cache"
-version = "0.1.0"
 
 [[package]]
 name = "rhetsim-cli"
 version = "0.1.0"
 dependencies = [
- "goblin",
  "libc",
- "rhetsim-accel-gpgpu",
- "rhetsim-bus-pci",
+ "rhetsim-builtin",
+ "rhetsim-control",
  "rhetsim-core",
- "rhetsim-cpu-arm",
- "rhetsim-cpu-mock",
- "rhetsim-cpu-riscv",
- "rhetsim-cpu-x86",
  "rhetsim-dtb",
  "rhetsim-fdt",
- "rhetsim-intc-clint",
- "rhetsim-intc-gicv3",
- "rhetsim-intc-plic",
- "rhetsim-io-uart",
+ "rhetsim-hotplug",
+ "rhetsim-ip",
+ "rhetsim-kit",
  "rhetsim-manifest",
- "rhetsim-mem-dram",
- "rhetsim-mem-gddr",
- "rhetsim-mem-sram",
- "rhetsim-misc-sifive-test",
+ "rhetsim-pci",
+ "rhetsim-plugin-host",
+ "rhetsim-qemu-adapter",
+ "rhetsim-realizer",
  "rhetsim-runtime",
- "rhetsim-virtio",
- "rhetsim-virtio-blk",
- "rhetsim-virtio-console",
- "rhetsim-virtio-net",
+ "rhetsim-virtio-api",
  "serde_json",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "rhetsim-compat"
+name = "rhetsim-component-conformance"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-manifest",
+ "rhetsim-realizer",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-control"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
+ "rhetsim-hotplug",
+ "rhetsim-ip",
+ "rhetsim-kit",
  "rhetsim-manifest",
+ "rhetsim-pci",
+ "rhetsim-realizer",
+ "rhetsim-runtime",
+ "rhetsim-virtio-api",
  "serde",
  "serde_json",
- "tokio",
+ "toml",
  "tracing",
 ]
 
@@ -657,6 +662,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -664,10 +670,15 @@ dependencies = [
 name = "rhetsim-cpu-arm"
 version = "0.1.0"
 dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "goblin",
  "rhetsim-core",
- "rhetsim-intc-gicv3",
+ "rhetsim-kit",
  "rhetsim-mem-dram",
  "rhetsim-tcg",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -675,16 +686,23 @@ name = "rhetsim-cpu-mock"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
+ "rhetsim-kit",
 ]
 
 [[package]]
 name = "rhetsim-cpu-riscv"
 version = "0.1.0"
 dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "goblin",
  "object",
- "rhetsim-core",
+ "rhetsim-kit",
  "rhetsim-mem-dram",
+ "rhetsim-riscv-isa",
  "rhetsim-tcg",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 
@@ -695,15 +713,13 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
- "rhetsim-accel-riscv-soc",
- "rhetsim-bus-pci",
- "rhetsim-core",
- "rhetsim-mem-dram",
- "rhetsim-virtio",
- "rhetsim-virtio-blk",
- "rhetsim-virtio-console",
- "rhetsim-virtio-net",
- "rhetsim-virtio-rng",
+ "rhetsim-acpi",
+ "rhetsim-kit",
+ "rhetsim-pci",
+ "rhetsim-virtio-api",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -722,13 +738,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-dpu-sapphire"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rhetsim-kit",
+ "rhetsim-pci",
+ "rhetsim-virtio",
+ "rhetsim-virtio-api",
+ "rhetsim-virtio-net",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rhetsim-dtb"
 version = "0.1.0"
 dependencies = [
- "rhetsim-cpu-riscv",
  "rhetsim-fdt",
- "rhetsim-manifest",
- "serde_json",
+ "rhetsim-kit",
  "thiserror",
 ]
 
@@ -740,10 +768,54 @@ dependencies = [
 ]
 
 [[package]]
-name = "rhetsim-intc-clint"
+name = "rhetsim-fixture-cross-model"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-cli",
+ "rhetsim-core",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-fixture-vcpu"
 version = "0.1.0"
 dependencies = [
  "rhetsim-core",
+ "rhetsim-kit",
+]
+
+[[package]]
+name = "rhetsim-gpgpu-hetero"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-riscv-isa",
+ "serde",
+]
+
+[[package]]
+name = "rhetsim-hotplug"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "serde",
+]
+
+[[package]]
+name = "rhetsim-hotplug-fixture-cli"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-cli",
+ "rhetsim-misc-hotplug-virtio-pci",
+]
+
+[[package]]
+name = "rhetsim-intc-clint"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
  "tracing",
 ]
 
@@ -751,35 +823,155 @@ dependencies = [
 name = "rhetsim-intc-gicv3"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
 ]
 
 [[package]]
 name = "rhetsim-intc-plic"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
- "tracing",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "rhetsim-io-dma"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
  "rhetsim-mem-dram",
+]
+
+[[package]]
+name = "rhetsim-io-i2c-dw"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-io-k230-media"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "tracing",
 ]
 
 [[package]]
 name = "rhetsim-io-mailbox"
 version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+]
+
+[[package]]
+name = "rhetsim-io-rng"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+]
+
+[[package]]
+name = "rhetsim-io-sdhci"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-disk-image",
+ "rhetsim-kit",
+ "serde",
+]
 
 [[package]]
 name = "rhetsim-io-uart"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "rhetsim-ip"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-component-conformance",
+ "rhetsim-core",
+ "rhetsim-kit",
+ "rhetsim-plugin-host",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "rhetsim-k230-ai2d"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-ai2d-k230-model-api",
+ "rhetsim-kit",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kit"
+version = "0.1.0"
+dependencies = [
+ "linkme",
+ "rhetsim-core",
+ "rhetsim-kit-macros",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kit-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "rhetsim-kpu-k230"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-kpu-k230-model-api",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kpu-k230-model-api"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "serde",
+]
+
+[[package]]
+name = "rhetsim-kpu-k230-perf"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-kpu-k230-model-api",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-kpu-vm-run"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-kpu-k230",
 ]
 
 [[package]]
@@ -791,65 +983,180 @@ dependencies = [
  "rhetsim-fdt",
  "rhetsim-intc-plic",
  "rhetsim-io-uart",
+ "rhetsim-kit",
  "rhetsim-mem-dram",
+ "rhetsim-mem-sram",
+ "rhetsim-misc-composite-npu",
+ "rhetsim-npu-selfdef",
  "serde",
  "serde_json",
  "thiserror",
  "toml",
+ "tracing",
 ]
 
 [[package]]
 name = "rhetsim-mem-dram"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "rhetsim-mem-gddr"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
 ]
 
 [[package]]
 name = "rhetsim-mem-sram"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-misc-composite-npu"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-mem-sram",
+ "rhetsim-npu-selfdef",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-misc-hotplug-endpoint"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-misc-hotplug-virtio-pci"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-pci",
+ "rhetsim-virtio",
+ "rhetsim-virtio-blk",
+ "rhetsim-virtio-net",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-misc-k230"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
 ]
 
 [[package]]
 name = "rhetsim-misc-sifive-test"
 version = "0.1.0"
 dependencies = [
+ "rhetsim-kit",
+]
+
+[[package]]
+name = "rhetsim-npu-selfdef"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-mem-dram",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-pci"
+version = "0.1.0"
+dependencies = [
  "rhetsim-core",
 ]
+
+[[package]]
+name = "rhetsim-plugin"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-plugin-abi",
+]
+
+[[package]]
+name = "rhetsim-plugin-abi"
+version = "0.1.0"
+
+[[package]]
+name = "rhetsim-plugin-high-fidelity-fixture"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-plugin",
+]
+
+[[package]]
+name = "rhetsim-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rhetsim-core",
+ "rhetsim-kit",
+ "rhetsim-plugin-abi",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-plugin-timer-fixture"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-kit",
+ "rhetsim-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-qemu-adapter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-realizer"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-core",
+ "rhetsim-dtb",
+ "rhetsim-fdt",
+ "rhetsim-kit",
+ "rhetsim-manifest",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-riscv-isa"
+version = "0.1.0"
 
 [[package]]
 name = "rhetsim-runtime"
 version = "0.1.0"
 dependencies = [
- "log",
- "rhetsim-accel-gpgpu",
- "rhetsim-bus-pci",
  "rhetsim-core",
- "rhetsim-cpu-arm",
- "rhetsim-cpu-mock",
- "rhetsim-cpu-riscv",
- "rhetsim-intc-clint",
- "rhetsim-intc-gicv3",
- "rhetsim-intc-plic",
- "rhetsim-io-dma",
- "rhetsim-io-uart",
- "rhetsim-manifest",
- "rhetsim-mem-dram",
- "rhetsim-mem-gddr",
- "rhetsim-mem-sram",
- "rhetsim-virtio",
- "rhetsim-virtio-console",
+ "rhetsim-kit",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -863,28 +1170,130 @@ dependencies = [
 ]
 
 [[package]]
+name = "rhetsim-test"
+version = "0.1.0"
+dependencies = [
+ "rhetsim-cli",
+ "rhetsim-control",
+ "rhetsim-core",
+ "rhetsim-manifest",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rhetsim-tests"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "object",
+ "rhetsim-acpi",
+ "rhetsim-ai2d-k230-model-api",
+ "rhetsim-ai2d-k230-perf",
+ "rhetsim-builtin",
+ "rhetsim-bus-pci",
+ "rhetsim-cli",
+ "rhetsim-component-conformance",
+ "rhetsim-control",
+ "rhetsim-core",
+ "rhetsim-cpu-arm",
+ "rhetsim-cpu-mock",
+ "rhetsim-cpu-riscv",
+ "rhetsim-cpu-x86",
+ "rhetsim-dbg",
+ "rhetsim-disk-image",
+ "rhetsim-dpu-sapphire",
+ "rhetsim-dtb",
+ "rhetsim-fdt",
+ "rhetsim-fixture-cross-model",
+ "rhetsim-fixture-vcpu",
+ "rhetsim-gpgpu-hetero",
+ "rhetsim-hotplug",
+ "rhetsim-intc-clint",
+ "rhetsim-intc-gicv3",
+ "rhetsim-intc-plic",
+ "rhetsim-io-dma",
+ "rhetsim-io-i2c-dw",
+ "rhetsim-io-k230-media",
+ "rhetsim-io-mailbox",
+ "rhetsim-io-rng",
+ "rhetsim-io-sdhci",
+ "rhetsim-io-uart",
+ "rhetsim-ip",
+ "rhetsim-k230-ai2d",
+ "rhetsim-kit",
+ "rhetsim-kpu-k230",
+ "rhetsim-kpu-k230-model-api",
+ "rhetsim-kpu-k230-perf",
+ "rhetsim-manifest",
+ "rhetsim-mem-dram",
+ "rhetsim-mem-gddr",
+ "rhetsim-mem-sram",
+ "rhetsim-misc-composite-npu",
+ "rhetsim-misc-hotplug-endpoint",
+ "rhetsim-misc-k230",
+ "rhetsim-misc-sifive-test",
+ "rhetsim-npu-selfdef",
+ "rhetsim-pci",
+ "rhetsim-plugin",
+ "rhetsim-plugin-abi",
+ "rhetsim-plugin-host",
+ "rhetsim-plugin-timer-fixture",
+ "rhetsim-realizer",
+ "rhetsim-riscv-isa",
+ "rhetsim-runtime",
+ "rhetsim-test",
+ "rhetsim-virtio",
+ "rhetsim-virtio-api",
+ "rhetsim-virtio-blk",
+ "rhetsim-virtio-console",
+ "rhetsim-virtio-net",
+ "rhetsim-virtio-rng",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "rhetsim-virtio"
 version = "0.1.0"
 dependencies = [
- "rhetsim-bus-pci",
+ "rhetsim-kit",
+ "rhetsim-pci",
+ "rhetsim-virtio-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rhetsim-virtio-api"
+version = "0.1.0"
+dependencies = [
+ "linkme",
  "rhetsim-core",
+ "rhetsim-pci",
 ]
 
 [[package]]
 name = "rhetsim-virtio-blk"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
  "rhetsim-disk-image",
+ "rhetsim-kit",
  "rhetsim-virtio",
+ "rhetsim-virtio-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "rhetsim-virtio-console"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
- "rhetsim-virtio",
+ "rhetsim-kit",
+ "rhetsim-virtio-api",
+ "serde",
 ]
 
 [[package]]
@@ -893,16 +1302,20 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "libslirp-sys",
- "rhetsim-core",
+ "rhetsim-kit",
  "rhetsim-virtio",
+ "rhetsim-virtio-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "rhetsim-virtio-rng"
 version = "0.1.0"
 dependencies = [
- "rhetsim-core",
- "rhetsim-virtio",
+ "rhetsim-kit",
+ "rhetsim-virtio-api",
+ "serde",
 ]
 
 [[package]]
@@ -910,12 +1323,6 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
-
-[[package]]
-name = "scopeguard"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scroll"
@@ -969,9 +1376,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -999,16 +1406,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "signal-hook-registry"
-version = "1.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
-dependencies = [
- "errno",
- "libc",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1019,16 +1416,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "socket2"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "stable_deref_trait"
@@ -1091,34 +1478,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "tokio"
-version = "1.54.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
-dependencies = [
- "bytes",
- "libc",
- "mio",
- "parking_lot",
- "pin-project-lite",
- "signal-hook-registry",
- "socket2",
- "tokio-macros",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tokio-macros"
-version = "2.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -1240,12 +1599,6 @@ dependencies = [
  "bitflags 1.3.2",
  "libc",
 ]
-
-[[package]]
-name = "wasi"
-version = "0.11.1+wasi-snapshot-preview1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasmtime-internal-core"

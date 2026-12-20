@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-pci = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }

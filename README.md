@@ -2,13 +2,13 @@
 
 ---
 
-# RHetSim
+# RhetSim
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)](./Cargo.toml)
 [![CI](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml)
 
-RHetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
+RhetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
 
 ## Features
 
@@ -16,7 +16,7 @@ RHetSim is an open-source heterogeneous hardware simulation framework written in
 - **Declarative platform description** — Define complete hardware topologies in JSON/TOML Manifest files; no code changes required to swap components
 - **Pluggable execution backends** — Functional interpreter, Cranelift JIT, opt-in MTTCG and KVM acceleration today; Timing and RTL co-simulation interfaces are on the roadmap
 - **Eight bus types** — Memory, IRQ, PCIe, Sync, Data, Reset, Power, and Interconnect buses as first-class citizens
-- **QEMU-style interface** — QEMU-compatible command line plus a minimal QMP lifecycle server; not yet a drop-in libvirt/virt-manager replacement
+- **QEMU-style interface** — QEMU-compatible command line plus a minimal local QMP compatibility frontend; not yet a drop-in libvirt/virt-manager replacement
 - **Open and extensible** — Component crates self-register; adding a new hardware model requires no changes to the framework core
 
 ## Current status
@@ -26,13 +26,12 @@ The `dev` line is exercised end to end by
 
 - **RISC-V** — OpenSBI + Linux boots with 1, 2, 4 or 8 harts on the interpreter
   or JIT; 4/8-hart configurations use opt-in MTTCG with a divided virtual
-  clock. CPU profiles cover `rhetsim-rv64imac`, `rhetsim-rv64-advanced`,
-  SiFive U74 and T-Head C908, and layered SoC/Board/Machine manifests are
-  supported.
+  clock. CPU profiles cover `virt`, `u74`, `c908` and `c908v` (T-Head C908 with
+  RVV), and layered SoC/Board/Machine manifests are supported.
 - **x86-64** — The KVM backend boots a Linux bzImage or flat payload with ACPI,
   a PCIe root complex and modern virtio-pci (blk, net, console, rng), MSI-X/INTx,
   raw/qcow2 disks and socket/TAP networking.
-- **Heterogeneous SoC** — A PCIe endpoint (`1b36:5256`) embeds a 4-hart RISC-V
+- **Heterogeneous SoC** — A PCIe endpoint (`1af4:5256`) embeds a 4-hart RISC-V
   SoC that can boot its own OpenSBI/Linux and serve virtio-blk through an inner
   Linux dataplane. virtio-iommu + ACPI VIOT provide IOVA translation, and host
   Linux can drive the function through the vDPA subsystem (`vp_vdpa` +
@@ -54,7 +53,7 @@ rustup update stable
 **Build**
 
 ```bash
-git clone https://github.com/openfuntech/rhetsim.git
+git clone https://github.com/hetworld/rhetsim.git
 cd rhetsim
 cargo build --workspace
 ```
@@ -112,19 +111,52 @@ You can also override default paths via environment variables:
 RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 ```
 
+**Scenario / manifest run path**
+
+`rhetsim` is the unified CLI entry. It runs a scenario or manifest directly:
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo                        # ./scenarios/demo.toml or $RHETSIM_SCENARIOS/demo.toml
+rhetsim run ./scenario.toml --dry-run   # validate and print the boot plan
+```
+
+- A scenario file is a regular manifest TOML (flat, layered or expanded v2)
+  with an optional `[scenario]` table. It carries demo metadata
+  (`description`, `markers`) and optional default run options:
+
+  ```toml
+  [scenario]
+  schema_version = 1
+  description = "demo scenario"
+
+  [scenario.run]
+  run_time_ns = 1000000
+  quantum_ns = 100000
+  ```
+
+- On a terminal `run` defaults to interactive execution; pipes and CI default
+  to batch. Override with `--batch` or `--monitor stdio`. Platform sessions on
+  a terminal use the stdio user monitor (`status`, `list`, `run`, `stop`,
+  `shutdown`, `console`, `evidence`, `logs`, `help`); `Ctrl-A c` switches
+  between the guest console and the monitor, and `--dev-monitor unix:<path>`
+  exposes the developer socket. Firmware-boot manifests keep the existing
+  interactive guest console and batch behavior.
+- `--dry-run` only resolves/validates the source and prints the boot plan.
+
 **Quick mode (QEMU-style)**
 
 For the common "boot a Linux image" case, the CLI builds the platform from
 QEMU-style flags and generates a matching DTB from the manifest:
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` presets: `virt` (default, `rhetsim-rv64imac`), `advanced`,
-  `k230` (C908) and `visionfive2` (U74).
+- `-machine` presets: `virt` (default, CPU `virt`), `k230` (CPU `c908` /
+  `c908v`) and `visionfive2` (CPU `u74`).
 - `-cpu`, `-m` and `-smp` override the preset. `-smp` must match the kernel's
   `CONFIG_NR_CPUS` (the provided kernel boots two harts).
 - The DTB is generated from the resulting manifest. Use `--print-dtb` to inspect
@@ -132,12 +164,21 @@ rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
   DTB instead; `-append` patches its `/chosen/bootargs`.
 - `--print-manifest` prints the flat TOML when you want to move to
   manifest/topology mode. Manifest mode is unchanged:
-  `rhetsim-cli <manifest.toml> [options]`.
+  `rhetsim <manifest.toml> [options]`.
+- `-nographic` is currently equivalent to `--batch` (non-interactive UART
+  output); this differs from QEMU, where it only disables the graphical
+  display. Use `--batch` as the normative non-interactive flag for scripts and
+  CI. See [docs/guides/quick-mode.md](./docs/guides/quick-mode.md).
+- Run `rhetsim --help` for user options, `--help-all` for developer and
+  test hooks, or `--help <topic>` for one section. `--version` prints the
+  version, build commit and simulator pin, and `--list-machines [--json]` lists
+  the quick machines with aliases, default CPUs and descriptions. Help and
+  version write to stdout; usage errors exit 2 and runtime failures exit 1.
 
 x86-64 guests use the KVM backend instead:
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
@@ -145,7 +186,7 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
 
 `-machine x86-kvm` requires an x86_64 host with `/dev/kvm`; it boots Linux
 bzImages or flat real/protected/long-mode payloads and models ACPI, a PCIe root
-complex and virtio-pci devices. See [docs/quick-mode.md](./docs/quick-mode.md).
+complex and virtio-pci devices. See [docs/guides/quick-mode.md](./docs/guides/quick-mode.md).
 
 **CPU profiles**
 
@@ -153,18 +194,25 @@ RISC-V CPU units select a profile with `cpu_type` in the platform manifest:
 
 | `cpu_type` | Extensions | Use |
 |---|---|---|
-| `rhetsim-rv64imac` (default) | I/M/A/C + S/U + Zicsr/Zifencei/Sstc | Stable Linux profile; matches the `rv64imac` kernel and lp64 soft-float userland |
-| `rhetsim-rv64-advanced` | every implemented standard extension, including F/D | Complete standard profile; grows as new extensions are implemented |
-| `sifive-u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 alignment |
-| `thead-c908` | RV64GC + B, CMO/vmem, Sstc, Sscofpmf | T-Head C908 base |
-| `thead-c908-full` | C908 + Smepmp + XThead vendor extensions | T-Head C908 full |
+| `virt` (default) | every implemented standard extension, including F/D | Generic standard profile; grows with new extensions; works with the `rv64imac` soft-float and lp64d FP userlands given a matching kernel config |
+| `u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 alignment |
+| `c908` | RV64GC + B, CMO/vmem, Sstc, Sscofpmf, Smepmp, XThead vendor extensions | T-Head C908 (aligned with QEMU `thead-c908`) |
+| `c908v` | `c908` + RVV 1.0 (128-bit) | K230 big core; partial vector subset, unsupported encodings trap (QEMU `thead-c908v`) |
 
-Reference machines live under `platforms/reference/embedded/` (`riscv-virt`,
-`k230`, `visionfive2`) and `platforms/reference/server/`
-(`riscv-virt-advanced`); each machine directory keeps its SoC profile under
-`soc/`. `rhetsim-rv64-advanced` advertises F/D, but the reference kernel
-config sets `CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland
-to run floating-point code.
+Reference machines live under `platforms/cpu/embedded/` (`riscv-virt`,
+`canmv-k230`, `visionfive2`, `c908`) and `platforms/cpu/server/` (`x86-kvm`).
+Device project board/SoC layers live under
+`platforms/device/` (GPGPU `hetero`, DPU `sapphire`); host machine
+combinations such as `x86-kvm-dpu` live in dev-platform instances and compose
+the embedded CPU platform and device project by logical name (or inline
+layers).
+Each layered machine directory keeps its SoC profile under `soc/`. The
+`dc2-ap-scp`, `dc3-cxl`, `chiplet-d2d` and `em2-mcu-soc` declaration-only
+manifests live under `tests/fixtures/manifests/` as validation fixtures
+(validated and listed, not booted as full machines).
+`virt` advertises F/D, but the reference kernel config sets
+`CONFIG_FPU=n`; enable FPU in the kernel and use an lp64d userland to run
+floating-point code.
 
 **Layered topology**
 
@@ -172,7 +220,7 @@ Flat manifests keep working, and a machine directory can instead compose a
 board (which contains its SoC) with a boot description:
 
 ```toml
-# platforms/reference/embedded/riscv-virt/machine.toml
+# platforms/cpu/embedded/riscv-virt/machine.toml
 name = "riscv-virt"
 board = "board.toml"
 
@@ -183,19 +231,22 @@ dtb = "soc/riscv-virt.dtb"
 `board.toml` names the SoC it contains (`soc = "soc/riscv-virt.toml"`); the
 loader merges machine, board and SoC into the same flat manifest and validates
 duplicate ids, dangling bus references, overlapping memory maps, the SoC CPU
-profile and the DTB `riscv,isa` string. Reference machines live in
-`platforms/reference/{embedded,server,hetero}/<machine>/`; each has its own
-board and `soc/` directory. Generate a flat manifest from a machine with
-`rhetsim-cli <machine.toml> --flatten`.
+profile and the DTB `riscv,isa` string. Layered reference machines live in
+`platforms/cpu/{embedded,server}/<machine>/`; each has its own board and
+`soc/` directory. Device projects under `platforms/device/<project>/` declare
+board and `soc/` layers without a machine layer. Generate a flat manifest from
+a machine with
+`rhetsim <machine.toml> --flatten`. Schema-v2 domain reference manifests
+are listed in [`platforms/README.md`](./platforms/README.md).
 
 **Heterogeneous RISC-V PCIe endpoint**
 
-The x86 KVM machine can attach a PCIe endpoint (`1b36:5256`) containing a
+The x86 KVM machine can attach a PCIe endpoint (`1af4:5256`) containing a
 4-hart RISC-V SoC. With a prepared inner OS bundle it boots OpenSBI/Linux
 inside the endpoint and exposes a virtio-blk function to the outer x86 Linux:
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \
@@ -218,14 +269,21 @@ host writes; `--inner-uart-log` mirrors its output. Manifest mode uses the
 matching `riscv_soc`, `riscv_soc_inner_os`, `riscv_soc_inner_uart_log`,
 `riscv_soc_inner_uart_input`, `riscv_soc_virtio_blk`, `riscv_soc_virtio_inner`,
 `riscv_soc_iommu` and `riscv_soc_vdpa` keys. See
-[docs/quick-mode.md](./docs/quick-mode.md) for constraints and the vDPA setup.
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md) for constraints and the vDPA setup.
 
 CLI options:
 
 | Option | Description |
 |--------|-------------|
-| `--batch` | Non-interactive mode (UART output goes to stdout) |
-| `--steps <n>` | Max instruction steps in batch mode (default: 100000000) |
+| `--batch` | Normative non-interactive mode (UART output goes to stdout) |
+| `--steps <n>` | Max instruction steps for a non-interactive firmware boot (default: 100000000) |
+| `--run-time <ns>` | Platform/manifest simulation budget in nanoseconds (alias `--time`; default 10000, or 10000000000 for x86 bzImage) |
+| `--quantum <ns>` | Scheduler/monitor quantum in nanoseconds (default 1000000, or 100000000 for x86 bzImage) |
+| `--boot-timeout <s>` | x86 KVM boot deadline in seconds; mapped to `--run-time` |
+| `--dry-run` | Validate a `rhetsim run` source and print its boot plan |
+| `--help`, `--help-all [topic]` | User help, or all help including developer/test hooks |
+| `--version` | Version, build commit and simulator pin |
+| `--list-machines [--json]` | List quick machines (aliases, default CPU, description) |
 | `--firmware <path>` | Override firmware binary path |
 | `--kernel <path>` | Override kernel image path |
 | `--dtb <path>` | Override device tree blob path |
@@ -237,6 +295,37 @@ CLI options:
 | `--list-units` | List available hardware unit kinds |
 
 Both ELF and raw binary formats are auto-detected. ELF files are loaded by their PT_LOAD segments with the entry point extracted automatically.
+
+Time budgets use explicit units and route-specific modes: `--steps <n>` bounds
+non-interactive firmware boots (instructions, default `100000000`); Platform
+runs use `--run-time <ns>` (alias `--time`, default `10000` ns = 10 µs, or
+`10000000000` ns = 10 s for x86 Linux bzImage manifests) and `--quantum <ns>`
+(default `1000000` ns = 1 ms, or `100000000` ns = 100 ms for x86 bzImage);
+x86 KVM runs accept `--boot-timeout <s>` as a seconds-based alias for
+`--run-time`. Scenario `[scenario.run]` values supply defaults and CLI flags
+override them; interactive monitors have no time limit unless set. See
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md#time-budgets-and-exit-codes).
+
+Exit codes: `0` success, `1` runtime/startup failure, `2` usage/argument error.
+Errors go to stderr with a `rhetsim: error:` prefix.
+
+**Test frontend (`rhetsim-test`)**
+
+The `rhetsim-test` binary (`tools/rhetsim-test`) is built from the same shared
+frontend library and option table as `rhetsim`; it is not part of the SDK
+release assets. Test-only options are exposed by `rhetsim-test` only; `rhetsim` rejects them.
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+`--report-json <path>` (alias `--report`) and `--report-md <path>` write
+deterministic reports with an FNV-1a64 digest (no absolute paths or host
+timestamps). Test exit codes are `0` pass, `1` fail/runtime, `2` usage and `3`
+reserved for skip/partial. `rhetsim-test --help` includes its test hooks by
+default. See
+[docs/guides/quick-mode.md](./docs/guides/quick-mode.md#test-frontend-rhetsim-test).
 
 ### Output channels
 
@@ -260,45 +349,69 @@ Output is split into three independent channels, similar to QEMU:
 
 ## Documentation
 
-Full documentation is maintained in [`docs/`](./docs/INDEX.md). Each document is available in English and Chinese.
+Simulator documentation lives in [`docs/`](./docs/INDEX.md): architecture and
+contracts under `docs/architecture/`, subsystem design decisions under
+`docs/design/`, and guides under `docs/guides/`. Legacy design drafts are
+archived under `docs/archive/legacy/`.
 
-| # | Topic | English | Chinese |
-|---|-------|---------|---------|
-| 01 | Architecture Design | [01-architecture.md](./docs/01-architecture.md) | [zh-CN](./docs/01-architecture.zh-CN.md) |
-| 02 | Interface Specification | [02-interface-spec.md](./docs/02-interface-spec.md) | [zh-CN](./docs/02-interface-spec.zh-CN.md) |
-| 03 | Component Development Guide | [03-component-dev-guide.md](./docs/03-component-dev-guide.md) | [zh-CN](./docs/03-component-dev-guide.zh-CN.md) |
-| 04 | Use Case Handbook | [04-use-case-handbook.md](./docs/04-use-case-handbook.md) | [zh-CN](./docs/04-use-case-handbook.zh-CN.md) |
-| 05 | Roadmap | [05-roadmap.md](./docs/05-roadmap.md) | [zh-CN](./docs/05-roadmap.zh-CN.md) |
-| 06 | Quick Mode and DTB Generation | [quick-mode.md](./docs/quick-mode.md) | [zh-CN](./docs/quick-mode.zh-CN.md) |
+| Area | Document |
+|---|---|
+| Architecture overview | [`docs/architecture/overview.md`](./docs/architecture/overview.md) |
+| Layering and dependencies | [`docs/architecture/layering.md`](./docs/architecture/layering.md) |
+| Domain/ExecutionScope/Boundary contract | [`docs/architecture/domain-execution-boundary-contract.md`](./docs/architecture/domain-execution-boundary-contract.md) |
+| Component/IP model and ABI | [`docs/architecture/ip-model.md`](./docs/architecture/ip-model.md), [`docs/architecture/component-kit-abi.md`](./docs/architecture/component-kit-abi.md) |
+| Subsystem design | [`docs/design/`](./docs/design/) |
+| Guides (including quick mode) | [`docs/guides/`](./docs/guides/) |
+| Plans, live status, closeouts and history | `rhetsim-dev-platform:docs/README.md` |
 
 ## Project Structure
 
 ```
 rhetsim/
-├── crates/                  # Framework core (strictly layered)
-│   ├── rhetsim-core/        # L1+L2: traits and abstractions, zero business deps
-│   ├── rhetsim-manifest/    # L3: declarative platform description and realizer
-│   ├── rhetsim-runtime/     # Scheduler, UnitThread, SimClock, BootSequencer
-│   ├── rhetsim-dtb/         # DTB builder from platform manifests
+├── foundation/              # Stable contracts and reusable mechanisms
+│   ├── rhetsim-core/        # traits and abstractions, zero business deps
+│   ├── rhetsim-kit/         # component model, boundaries, scope, power
+│   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT tree, DTS printer and /chosen patcher
-│   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache, Cranelift RISC-V/ARM frontends
-│   └── rhetsim-compat/      # L4: QEMU CLI parser and QMP server
+│   ├── rhetsim-tcg/         # TCG engine: frontend/backend traits, TB cache
+│   ├── rhetsim-acpi/        # generic ACPI table container
+│   ├── rhetsim-pci/         # PCI/PCIe contracts and root-complex support
+│   ├── rhetsim-virtio-api/  # virtio backend/host/IOMMU contracts
+│   ├── rhetsim-riscv-isa/   # shared RV64 instruction decoder (architecture-exclusive)
+│   ├── rhetsim-plugin-abi/  # plugin C ABI v1 headers/types
+│   ├── rhetsim-plugin-host/ # dlopen plugin loader and host adapter
+│   └── rhetsim-plugin/      # Rust plugin author SDK
+├── simulator/               # Simulator product mechanisms
+│   ├── rhetsim-manifest/    # declarative platform description, expander, validator
+│   ├── rhetsim-realizer/    # Realizer/Platform, boot preparation, DTB/power runtime
+│   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
+│   ├── rhetsim-hotplug/     # hotplug controller, slots and lifecycle
+│   ├── rhetsim-dtb/         # generic DTB container (DtbWriter/DtbOverlay)
+│   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
+│   ├── rhetsim-ip/          # local IP packages, library and conformance gate
+│   ├── rhetsim-component-conformance/ # component conformance harness
+│   └── rhetsim-qemu-adapter/ # QMP wire types (local frontend in entry/rhetsim-cli)
 ├── components/              # Hardware component library
-│   ├── cpu/                 # ARM, RISC-V, x86 KVM, Mock
+│   ├── cpu/                 # ARM, RISC-V, x86 KVM
 │   ├── intc/                # GICv3, PLIC, CLINT
 │   ├── memory/              # DRAM, SRAM, GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
-│   ├── io/                  # UART, DMA, Mailbox
+│   ├── io/                  # UART, DMA, Mailbox, I2C, media helpers
 │   ├── virtio/              # virtio transport
 │   ├── char/ net/ storage/  # virtio-console/rng, virtio-net/blk, disk images
-│   ├── cache/ misc/         # cache model, SiFive test finisher
-│   └── accel/               # GPGPU, heterogeneous RISC-V SoC
-├── platforms/                # Reference machines (embedded/server/hetero)
-├── tools/                   # product entry points: rhetsim-cli, rhetsim-dbg (GDB stub)
+│   ├── misc/                # composite accelerators, hotplug endpoint, K230/SiFive helpers
+│   └── accel/               # AI2D, DPU, GPGPU, KPU, NPU and perf models
+├── entry/                   # Product entry points
+│   ├── rhetsim-cli/         # CLI entry (rhetsim)
+│   └── rhetsim-builtin/     # built-in component registry
+├── tests/                   # Unit/integration tests and fixtures (rhetsim-tests)
+├── platforms/               # Reference platforms (cpu/device)
+├── templates/               # component and plugin author templates
+├── tools/                   # Test front-end, KPU VM runner and debug surface (rhetsim-test, rhetsim-kpu-vm-run, rhetsim-dbg)
 └── docs/                    # Technical documentation
 ```
 
-Here `tools/` holds the simulator's product entry points; the dev-platform
+Here `tools/` holds the simulator's debug and test front-ends; the dev-platform
 repository's `tools/` is optional maintainer tooling instead.
 
 ## Contributing
@@ -310,3 +423,6 @@ We welcome issues, discussions, and pull requests. The project follows standard 
 ## License
 
 RhetSim is licensed under the [Apache License 2.0](./LICENSE).
+
+Copyright 2026 OpenFunTech. RhetSim is developed in the
+[HetWorld Community](https://github.com/hetworld); see [NOTICE](./NOTICE).

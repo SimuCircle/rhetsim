@@ -1,0 +1,18 @@
+[package]
+name = "rhetsim-plugin-timer-rs"
+version = "0.1.0"
+edition = "2021"
+description = "External-author dynamic plugin template: Rust ABI v1 timer"
+
+# Independent workspace: copy this directory or build it directly with
+# `cargo build --manifest-path templates/plugin-timer-rs/Cargo.toml`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+rhetsim-plugin = { path = "../../foundation/rhetsim-plugin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

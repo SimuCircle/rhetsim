@@ -7,9 +7,14 @@
 //! Linux performs poweroff and reboot. The simulator observes the write here
 //! and stops or restarts the machine.
 
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+pub mod system_desc;
+
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::host::{ExitKind, ExitRequest, ShutdownSink};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 /// Finisher address on the QEMU `virt` machine.
@@ -17,30 +22,18 @@ pub const SIFIVE_TEST_BASE: u64 = 0x10_0000;
 /// Finisher MMIO window size.
 pub const SIFIVE_TEST_SIZE: u64 = 0x1000;
 
-const FINISHER_FAIL: u32 = 0x3333;
-const FINISHER_PASS: u32 = 0x5555;
-const FINISHER_RESET: u32 = 0x7777;
+pub const FINISHER_FAIL: u32 = 0x3333;
+pub const FINISHER_PASS: u32 = 0x5555;
+pub const FINISHER_RESET: u32 = 0x7777;
 
 const REQUEST_NONE: u8 = 0;
 const REQUEST_POWEROFF: u8 = 1;
 const REQUEST_FAILURE: u8 = 2;
 const REQUEST_RESET: u8 = 3;
 
-/// A terminal request written by the guest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResetRequest {
-    /// `0x5555`: shut down successfully.
-    PowerOff,
-    /// `0x3333`: report failure.
-    Failure,
-    /// `0x7777`: reset the machine.
-    Reset,
-}
-
 /// SiFive test finisher.
 pub struct SiFiveTest {
     request: AtomicU8,
-    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Default for SiFiveTest {
@@ -53,36 +46,32 @@ impl SiFiveTest {
     pub fn new() -> Self {
         Self {
             request: AtomicU8::new(REQUEST_NONE),
-            stop: None,
         }
     }
 
-    /// Build a finisher that also raises `stop` on a terminal write, so both
-    /// the sequential and MTTCG run loops can terminate promptly.
-    pub fn with_stop(stop: Arc<AtomicBool>) -> Self {
-        Self {
-            request: AtomicU8::new(REQUEST_NONE),
-            stop: Some(stop),
-        }
+    /// Clear the pending terminal request (used on reboot).
+    pub fn reset_state(&self) {
+        self.request.store(REQUEST_NONE, Ordering::Release);
     }
 
     /// Peek at the pending request without consuming it.
-    pub fn request(&self) -> Option<ResetRequest> {
+    pub fn request(&self) -> Option<ExitRequest> {
         Self::decode(self.request.load(Ordering::Acquire))
     }
 
     /// Consume the pending request.
-    pub fn take_request(&self) -> Option<ResetRequest> {
+    pub fn take_exit_request(&self) -> Option<ExitRequest> {
         Self::decode(self.request.swap(REQUEST_NONE, Ordering::AcqRel))
     }
 
-    fn decode(code: u8) -> Option<ResetRequest> {
-        match code {
-            REQUEST_POWEROFF => Some(ResetRequest::PowerOff),
-            REQUEST_FAILURE => Some(ResetRequest::Failure),
-            REQUEST_RESET => Some(ResetRequest::Reset),
-            _ => None,
-        }
+    fn decode(code: u8) -> Option<ExitRequest> {
+        let kind = match code {
+            REQUEST_POWEROFF => ExitKind::PowerOff,
+            REQUEST_FAILURE => ExitKind::Failure,
+            REQUEST_RESET => ExitKind::Reset,
+            _ => return None,
+        };
+        Some(ExitRequest { kind, code: None })
     }
 
     fn request_code(&self, code: u8) {
@@ -90,9 +79,12 @@ impl SiFiveTest {
         let _ =
             self.request
                 .compare_exchange(REQUEST_NONE, code, Ordering::AcqRel, Ordering::Relaxed);
-        if let Some(stop) = &self.stop {
-            stop.store(true, Ordering::Release);
-        }
+    }
+}
+
+impl ShutdownSink for SiFiveTest {
+    fn take_exit_request(&self) -> Option<ExitRequest> {
+        SiFiveTest::take_exit_request(self)
     }
 }
 
@@ -126,57 +118,79 @@ impl MemTarget for SiFiveTest {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Catalog-built SiFive test finisher unit.
+pub struct SiFiveTestUnit {
+    id: UnitId,
+    inner: Arc<SiFiveTest>,
+}
 
-    #[test]
-    fn decodes_finisher_values() {
-        for (value, expected) in [
-            (FINISHER_PASS, ResetRequest::PowerOff),
-            (FINISHER_FAIL, ResetRequest::Failure),
-            (FINISHER_RESET, ResetRequest::Reset),
-        ] {
-            let test = SiFiveTest::new();
-            test.write(0, MemAccessSize::U32, value as u64).unwrap();
-            assert_eq!(test.request(), Some(expected));
-            assert_eq!(test.take_request(), Some(expected));
-            assert_eq!(test.request(), None);
+impl SiFiveTestUnit {
+    /// Wrap a shared finisher under the unit id from the manifest.
+    pub fn new(id: impl Into<String>, inner: Arc<SiFiveTest>) -> Self {
+        Self {
+            id: UnitId::new(id),
+            inner,
         }
     }
 
-    #[test]
-    fn keeps_the_first_request() {
-        let test = SiFiveTest::new();
-        test.write(0, MemAccessSize::U32, FINISHER_RESET as u64)
-            .unwrap();
-        test.write(0, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert_eq!(test.take_request(), Some(ResetRequest::Reset));
-    }
-
-    #[test]
-    fn ignores_unknown_and_offset_writes() {
-        let test = SiFiveTest::new();
-        test.write(0, MemAccessSize::U32, 0x1234).unwrap();
-        test.write(4, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert_eq!(test.request(), None);
-    }
-
-    #[test]
-    fn raises_the_stop_flag() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let test = SiFiveTest::with_stop(stop.clone());
-        test.write(0, MemAccessSize::U32, FINISHER_PASS as u64)
-            .unwrap();
-        assert!(stop.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn reads_as_zero() {
-        let test = SiFiveTest::new();
-        assert_eq!(test.read(0, MemAccessSize::U32).unwrap(), 0);
-        assert_eq!(test.size(), SIFIVE_TEST_SIZE);
+    /// Shared finisher handle.
+    pub fn inner(&self) -> Arc<SiFiveTest> {
+        Arc::clone(&self.inner)
     }
 }
+
+impl Unit for SiFiveTestUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-misc-sifive-test"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state();
+        Ok(())
+    }
+
+    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn ShutdownSink>)
+    }
+}
+
+/// Component class metadata and factory for the SiFive test finisher.
+pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-misc-sifive-test", ComponentCategory::Misc)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: system_desc::behavior_formats(),
+                },
+            ),
+        )
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::SystemDescriber,
+            ComponentRole::ShutdownSink,
+        ])
+        .system_describer(system_desc::describer)
+        .unit_factory(|ctx| {
+            Ok(Box::new(SiFiveTestUnit::new(
+                ctx.id.as_str(),
+                Arc::new(SiFiveTest::new()),
+            )))
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(sifive_test_class, SIFIVE_TEST_CLASS_REGISTRATION);

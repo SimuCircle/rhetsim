@@ -5,11 +5,19 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
-use rhetsim_bus_pci::{PciConfig, PciFunction};
-use rhetsim_core::error::OmniResult;
-use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
-use rhetsim_core::mem::GuestMem;
-use std::sync::Arc;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
+use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiSender};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
+pub use rhetsim_virtio_api::{
+    BackendStats, VirtioBackend, VirtioBackendFactory, VirtioDesc, VirtioPciFunction,
+    VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC,
+};
+use std::sync::{Arc, Mutex};
 
 const VIRTIO_VENDOR_ID: u16 = 0x1af4;
 const VIRTIO_PCI_DEVICE_BASE: u16 = 0x1040;
@@ -17,52 +25,14 @@ const VIRTIO_PCI_DEVICE_BASE: u16 = 0x1040;
 const BAR_SIZE: u32 = 0x4000;
 const COMMON_OFFSET: u64 = 0x0000;
 const NOTIFY_OFFSET: u64 = 0x1000;
-const ISR_OFFSET: u64 = 0x2000;
+pub const ISR_OFFSET: u64 = 0x2000;
 const DEVICE_OFFSET: u64 = 0x2100;
-const MSIX_TABLE_OFFSET: u64 = 0x3000;
-const MSIX_PBA_OFFSET: u64 = 0x3800;
+pub const MSIX_TABLE_OFFSET: u64 = 0x3000;
+pub const MSIX_PBA_OFFSET: u64 = 0x3800;
 const MSIX_TABLE_ENTRIES: usize = 4;
 
-pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
-pub const VIRTIO_NET_F_MAC: u64 = 1 << 5;
-
-const VIRTIO_MSI_NO_VECTOR: u16 = 0xffff;
+pub const VIRTIO_MSI_NO_VECTOR: u16 = 0xffff;
 const QUEUE_SIZE: u16 = 128;
-
-#[derive(Clone, Copy)]
-pub struct VirtioDesc {
-    pub addr: u64,
-    pub len: u32,
-    pub flags: u16,
-}
-
-pub trait VirtioBackend: Send {
-    fn device_type(&self) -> u16;
-    fn class_code(&self) -> u32;
-    fn features(&self) -> u64;
-    fn num_queues(&self) -> u16;
-    fn config_read(&self, offset: u64) -> u8;
-    fn handles_queue(&self, _queue: u16) -> bool {
-        true
-    }
-
-    /// Queue that receives host-side packets, if this device has one.
-    fn rx_queue(&self) -> Option<u16> {
-        None
-    }
-    /// Process one available descriptor chain.
-    ///
-    /// `Some(len)` consumes the chain and reports the number of bytes written
-    /// to the used ring; `None` leaves it available (for example an RX queue
-    /// with no packet ready).
-    fn handle(
-        &mut self,
-        queue: u16,
-        chain: &[VirtioDesc],
-        mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>>;
-    fn reset(&mut self);
-}
 
 struct Queue {
     size: u16,
@@ -97,23 +67,17 @@ struct CommonCfg {
     queue_select: u16,
 }
 
-#[derive(Clone, Copy, Default)]
-struct MsixEntry {
-    address: u64,
-    data: u32,
-    control: u32,
-}
-
 pub struct VirtioPci {
     bdf: (u8, u8, u8),
     config: PciConfig,
     backend: Box<dyn VirtioBackend>,
+    /// MSI-X table/PBA state; offsets are BAR-relative.
+    msix: MsixTable,
     mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
     common: CommonCfg,
     queues: Vec<Queue>,
     isr: u8,
-    msix_table: [MsixEntry; MSIX_TABLE_ENTRIES],
     /// GSI currently asserted through the legacy INTx line.
     intx_line: Option<u32>,
     /// Direct level-triggered INTx line (RISC-V PLIC, tests).
@@ -129,6 +93,7 @@ impl VirtioPci {
     ) -> Self {
         let device_id = VIRTIO_PCI_DEVICE_BASE + backend.device_type();
         // Modern virtio-pci devices use a 64-bit memory BAR.
+        let msix = MsixTable::new(MSIX_TABLE_ENTRIES, MSIX_TABLE_OFFSET, MSIX_PBA_OFFSET);
         let mut config = PciConfig::new_64(
             VIRTIO_VENDOR_ID,
             device_id,
@@ -146,13 +111,6 @@ impl VirtioPci {
                                // device type (0x40 + type). UEFI's Virtio10 driver requires it.
             data[0x2c..0x2e].copy_from_slice(&VIRTIO_VENDOR_ID.to_le_bytes());
             data[0x2e..0x30].copy_from_slice(&(0x40u16 + backend.device_type()).to_le_bytes());
-            // MSI-X capability (0x40): four vectors, table in BAR0.
-            data[0x40] = 0x11;
-            data[0x41] = 0x50;
-            data[0x42] = (MSIX_TABLE_ENTRIES as u8).wrapping_sub(1); // table size - 1
-            data[0x43] = 0x00;
-            data[0x44..0x48].copy_from_slice(&((MSIX_TABLE_OFFSET as u32) & !0x7).to_le_bytes());
-            data[0x48..0x4c].copy_from_slice(&((MSIX_PBA_OFFSET as u32) & !0x7).to_le_bytes());
             // Vendor capabilities: common, notify, ISR, device config.
             vendor_cap(data, 0x50, 0x60, 1, COMMON_OFFSET, 0x38);
             notify_cap(data, 0x60, 0x74);
@@ -165,6 +123,7 @@ impl VirtioPci {
             data[0xac..0xb0].copy_from_slice(&0x12u32.to_le_bytes());
             data[0xb2..0xb4].copy_from_slice(&0x2012u16.to_le_bytes());
         }
+        msix.write_capability(&mut config, 0x40, 0x50);
         let num_queues = backend.num_queues();
         Self {
             bdf,
@@ -182,7 +141,7 @@ impl VirtioPci {
             },
             queues: (0..num_queues).map(|_| Queue::new()).collect(),
             isr: 0,
-            msix_table: [MsixEntry::default(); MSIX_TABLE_ENTRIES],
+            msix,
             intx_line: None,
             intx: None,
         }
@@ -204,11 +163,42 @@ impl VirtioPci {
         self.config.set_multifunction();
     }
 
+    /// Reset device state after a PCI function-level reset (FLR).
+    ///
+    /// Queues, negotiated features and the ISR return to their power-on
+    /// state; configuration space (including the MSI-X table in BAR0) is
+    /// kept for the driver to reprogram.
+    pub fn reset_vf(&mut self) {
+        self.reset_device();
+    }
+
+    /// Reset device and guest-visible config state across a slot power cycle.
+    pub fn reset_slot(&mut self) {
+        self.reset_device();
+        self.config.reset_for_slot();
+        self.msix.reset();
+        self.common = CommonCfg {
+            device_feature_select: 0,
+            driver_feature_select: 0,
+            driver_features: 0,
+            msix_config: VIRTIO_MSI_NO_VECTOR,
+            status: 0,
+            queue_select: 0,
+        };
+        self.isr = 0;
+    }
+
+    /// Data-plane counters reported by the backend, if it exposes any.
+    pub fn backend_stats(&self) -> Option<BackendStats> {
+        self.backend.stats()
+    }
+
     fn reset_device(&mut self) {
         self.clear_intx();
         for queue in &mut self.queues {
             *queue = Queue::new();
         }
+        self.common.status = 0;
         self.common.driver_features = 0;
         self.isr = 0;
         self.backend.reset();
@@ -218,7 +208,7 @@ impl VirtioPci {
         self.queues.get(self.common.queue_select as usize)
     }
 
-    fn common_read_byte(&self, offset: u64) -> u8 {
+    pub fn common_read_byte(&self, offset: u64) -> u8 {
         let features = self.backend.features();
         let queue = self.selected_queue();
         match offset {
@@ -256,7 +246,7 @@ impl VirtioPci {
         }
     }
 
-    fn common_write_byte(&mut self, offset: u64, byte: u8) {
+    pub fn common_write_byte(&mut self, offset: u64, byte: u8) {
         match offset {
             0x00..=0x03 => set_u32(&mut self.common.device_feature_select, offset, 0, byte),
             0x08..=0x0b => set_u32(&mut self.common.driver_feature_select, offset, 8, byte),
@@ -341,11 +331,13 @@ impl VirtioPci {
         let (last, processed) = crate::virtqueue::process_available(
             self.backend.as_mut(),
             self.mem.as_ref(),
-            index,
-            size,
-            desc,
-            avail,
-            used,
+            crate::virtqueue::VirtQueueRings {
+                queue_index: index,
+                size,
+                desc,
+                avail,
+                used,
+            },
             last,
         );
         if let Some(queue) = self.queues.get_mut(index as usize) {
@@ -362,7 +354,7 @@ impl VirtioPci {
         }
     }
 
-    fn signal_vector(&mut self, vector: u16) {
+    pub fn signal_vector(&mut self, vector: u16) {
         if !self.config.msix_enabled() {
             self.assert_intx();
             return;
@@ -373,18 +365,43 @@ impl VirtioPci {
             // back to vector 0: that is the config vector.
             return;
         }
-        let entry = match self.msix_table.get(vector as usize) {
-            Some(entry) => *entry,
-            None => return,
+        let Some(entry) = self.msix.entry(vector as usize) else {
+            return;
         };
-        if entry.control & 1 != 0 || entry.address == 0 {
+        if entry.masked() || entry.address == 0 {
+            // Masked or unaddressed: hold the interrupt as pending instead of
+            // dropping it; unmasking replays it.
+            self.msix.set_pending(vector as usize);
             return;
         }
-        let _ = self.msi.send_msi(&MsiDesc {
-            addr: entry.address,
-            data: entry.data,
-            vector: 0,
-        });
+        if self
+            .msi
+            .send_msi(&entry.descriptor(u32::from(vector)))
+            .is_err()
+        {
+            self.msix.set_pending(vector as usize);
+        }
+    }
+
+    /// Replay every pending MSI-X interrupt whose entry is unmasked and
+    /// addressed. Callers invoke this after a table write or PBA write.
+    fn replay_msix_pending(&mut self) {
+        let pending = self.msix.pending();
+        for index in 0..self.msix.vectors() {
+            let bit = 1u64 << index;
+            if pending & bit == 0 {
+                continue;
+            }
+            let Some(entry) = self.msix.entry(index) else {
+                continue;
+            };
+            if entry.masked() || entry.address == 0 {
+                continue;
+            }
+            if self.msi.send_msi(&entry.descriptor(index as u32)).is_ok() {
+                self.msix.clear_pending(index);
+            }
+        }
     }
 
     /// Assert the legacy INTx line using the GSI the guest programmed into the
@@ -427,35 +444,23 @@ impl VirtioPci {
             let _ = self.msi.set_irq_line(gsi, false);
         }
     }
+}
 
-    fn msix_read_byte(&self, offset: u64) -> u8 {
-        let index = (offset / 16) as usize;
-        if index >= self.msix_table.len() {
-            return 0;
-        }
-        let field = (offset % 16) as usize;
-        let mut bytes = [0u8; 16];
-        bytes[0..8].copy_from_slice(&self.msix_table[index].address.to_le_bytes());
-        bytes[8..12].copy_from_slice(&self.msix_table[index].data.to_le_bytes());
-        bytes[12..16].copy_from_slice(&self.msix_table[index].control.to_le_bytes());
-        bytes[field]
+impl VirtioPciFunction for VirtioPci {
+    fn set_multifunction(&mut self) {
+        VirtioPci::set_multifunction(self);
     }
 
-    fn msix_write_byte(&mut self, offset: u64, byte: u8) {
-        let index = (offset / 16) as usize;
-        if index >= self.msix_table.len() {
-            return;
-        }
-        let field = (offset % 16) as usize;
-        let entry = &mut self.msix_table[index];
-        let mut bytes = [0u8; 16];
-        bytes[0..8].copy_from_slice(&entry.address.to_le_bytes());
-        bytes[8..12].copy_from_slice(&entry.data.to_le_bytes());
-        bytes[12..16].copy_from_slice(&entry.control.to_le_bytes());
-        bytes[field] = byte;
-        entry.address = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
-        entry.data = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-        entry.control = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+    fn set_interrupt_line(&mut self, line: u8) {
+        VirtioPci::set_interrupt_line(self, line);
+    }
+
+    fn reset_vf(&mut self) {
+        VirtioPci::reset_vf(self);
+    }
+
+    fn backend_stats(&self) -> Option<BackendStats> {
+        VirtioPci::backend_stats(self)
     }
 }
 
@@ -496,7 +501,9 @@ impl PciFunction for VirtioPci {
             } else if (DEVICE_OFFSET..DEVICE_OFFSET + 0x100).contains(&address) {
                 self.backend.config_read(address - DEVICE_OFFSET)
             } else if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&address) {
-                self.msix_read_byte(address - MSIX_TABLE_OFFSET)
+                self.msix.read_table_byte(address - MSIX_TABLE_OFFSET)
+            } else if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&address) {
+                self.msix.read_pba_byte(address - MSIX_PBA_OFFSET)
             } else {
                 0
             };
@@ -524,9 +531,17 @@ impl PciFunction for VirtioPci {
             return true;
         }
         if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&offset) {
+            self.msix
+                .write_table_bytes(offset - MSIX_TABLE_OFFSET, data);
+            self.replay_msix_pending();
+            return true;
+        }
+        if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&offset) {
             for (index, byte) in data.iter().enumerate() {
-                self.msix_write_byte(offset + index as u64 - MSIX_TABLE_OFFSET, *byte);
+                self.msix
+                    .write_pba_byte(offset + index as u64 - MSIX_PBA_OFFSET, *byte);
             }
+            self.replay_msix_pending();
             return true;
         }
         if offset < NOTIFY_OFFSET {
@@ -539,7 +554,7 @@ impl PciFunction for VirtioPci {
 }
 
 fn vendor_cap(
-    data: &mut [u8; 256],
+    data: &mut [u8],
     offset: usize,
     next: u8,
     cfg_type: u8,
@@ -555,7 +570,7 @@ fn vendor_cap(
     data[offset + 12..offset + 16].copy_from_slice(&length.to_le_bytes());
 }
 
-fn notify_cap(data: &mut [u8; 256], offset: usize, next: u8) {
+fn notify_cap(data: &mut [u8], offset: usize, next: u8) {
     vendor_cap(data, offset, next, 2, NOTIFY_OFFSET, 0x100);
     data[offset + 2] = 20; // includes notify_off_multiplier
     data[offset + 16..offset + 20].copy_from_slice(&4u32.to_le_bytes());
@@ -591,170 +606,171 @@ fn set_u64(field: &mut u64, offset: u64, base: u64, byte: u8) {
     *field = (*field & mask) | ((byte as u64) << shift);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_bus_pci::PciHost;
-    use rhetsim_core::error::OmniError;
-    use std::sync::Mutex;
+/// Catalog-built virtio-pci function attaching to a host bridge unit.
+///
+/// The component class supplies the backend; `Unit::realize` resolves the
+/// host bridge handle, guest memory bus and INTx line from the generic
+/// `RealizeCtx`, allocates the next BDF and attaches the function.
+type LazyVirtioBackend = VirtioBackendFactory;
 
-    struct TestMem {
-        data: Mutex<Vec<u8>>,
-    }
+pub struct VirtioPciUnit {
+    id: UnitId,
+    kind: &'static str,
+    host_id: String,
+    backend: Mutex<Option<Box<dyn VirtioBackend>>>,
+    lazy_backend: Mutex<Option<LazyVirtioBackend>>,
+    iommu: Option<String>,
+}
 
-    impl TestMem {
-        fn new(size: usize) -> Self {
-            Self {
-                data: Mutex::new(vec![0; size]),
-            }
+impl VirtioPciUnit {
+    /// Create a function unit bound to `host_id`.
+    pub fn new(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        backend: Box<dyn VirtioBackend>,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(Some(backend)),
+            lazy_backend: Mutex::new(None),
+            iommu: None,
         }
     }
 
-    impl GuestMem for TestMem {
-        fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-            let data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(len)
-                .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
-            data.get(start..end)
-                .map(|slice| slice.to_vec())
-                .ok_or(OmniError::AddressNotMapped(addr))
-        }
-
-        fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
-            let mut data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(bytes.len())
-                .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
-            let slice = data
-                .get_mut(start..end)
-                .ok_or(OmniError::AddressNotMapped(addr))?;
-            slice.copy_from_slice(bytes);
-            Ok(())
+    /// Create a function unit whose backend is built at realize time with the
+    /// host's RX kicker (network backends need the live wake-up callback).
+    pub fn new_lazy(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        factory: impl FnOnce(Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>>
+            + Send
+            + 'static,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(None),
+            lazy_backend: Mutex::new(Some(Box::new(factory))),
+            iommu: None,
         }
     }
 
-    struct NoMsi;
-
-    impl MsiSender for NoMsi {
-        fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-            Ok(())
+    /// Create a lazy-backend unit from an already boxed factory.
+    pub fn new_lazy_boxed(
+        id: &str,
+        kind: &'static str,
+        host_id: impl Into<String>,
+        factory: VirtioBackendFactory,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            host_id: host_id.into(),
+            backend: Mutex::new(None),
+            lazy_backend: Mutex::new(Some(factory)),
+            iommu: None,
         }
     }
 
-    struct TestBackend;
-
-    impl VirtioBackend for TestBackend {
-        fn device_type(&self) -> u16 {
-            2
-        }
-
-        fn class_code(&self) -> u32 {
-            0x0001_0000
-        }
-
-        fn features(&self) -> u64 {
-            VIRTIO_F_VERSION_1
-        }
-
-        fn num_queues(&self) -> u16 {
-            1
-        }
-
-        fn config_read(&self, _offset: u64) -> u8 {
-            0
-        }
-
-        fn handle(
-            &mut self,
-            _queue: u16,
-            _chain: &[VirtioDesc],
-            _mem: &dyn GuestMem,
-        ) -> OmniResult<Option<u32>> {
-            Ok(Some(0))
-        }
-
-        fn reset(&mut self) {}
+    /// Route DMA through the named virtio-iommu unit when the host supports it.
+    pub fn with_iommu(mut self, iommu: Option<String>) -> Self {
+        self.iommu = iommu;
+        self
     }
 
-    fn make_device() -> VirtioPci {
-        let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
-        let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
-        VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem, msi)
+    fn take_backend(&self, kicker: Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> {
+        if let Some(backend) = self.backend.lock_or_recover().take() {
+            return Ok(backend);
+        }
+        let factory =
+            self.lazy_backend.lock_or_recover().take().ok_or_else(|| {
+                OmniError::InvalidState("virtio-pci backend already consumed".into())
+            })?;
+        factory(kicker)
+    }
+}
+
+impl Unit for VirtioPciUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
     }
 
-    #[test]
-    fn version_one_feature_select() {
-        let mut dev = make_device();
-        dev.common_write_byte(0x00, 1);
-        assert_eq!(dev.common_read_byte(0x04), 1);
-        assert_eq!(dev.common_read_byte(0x05), 0);
+    fn kind(&self) -> &'static str {
+        self.kind
     }
 
-    #[test]
-    fn queue_size_is_writable_before_enable() {
-        let mut dev = make_device();
-        dev.common_write_byte(0x16, 0); // queue_select = 0
-        dev.common_write_byte(0x18, 0x00);
-        dev.common_write_byte(0x19, 0x01); // 256 entries
-        assert_eq!(dev.common_read_byte(0x18), 0x00);
-        assert_eq!(dev.common_read_byte(0x19), 0x01);
-
-        dev.common_write_byte(0x1c, 1); // queue_enable
-        dev.common_write_byte(0x19, 0); // ignored once the queue is active
-        assert_eq!(dev.common_read_byte(0x19), 0x01);
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::empty()
     }
 
-    #[test]
-    fn pci_config_scan_finds_virtio_function() {
-        let mut bus = PciHost::new();
-        let bdf = bus.next_bdf().unwrap();
-        let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
-        let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
-        bus.add_device(Box::new(VirtioPci::new(
-            bdf,
-            Box::new(TestBackend),
-            mem,
-            msi,
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        let handle = {
+            let host_unit = ctx
+                .registry
+                .get(&UnitId::new(self.host_id.clone()))
+                .ok_or_else(|| {
+                    OmniError::UnitNotFound(format!(
+                        "virtio-pci host unit '{}' for '{}'",
+                        self.host_id, self.id
+                    ))
+                })?;
+            let guard = host_unit.lock_or_recover();
+            guard.shared_handle().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "virtio-pci host unit '{}' does not expose a PCI host handle",
+                    self.host_id
+                ))
+            })?
+        };
+        if let Ok(virtio_host) = handle.clone().downcast::<crate::VirtioPciHostHandle>() {
+            virtio_host.0.prepare_host_io();
+            let kicker = virtio_host.0.rx_kicker();
+            let backend = self.take_backend(kicker)?;
+            let line = ctx.irq_router.get_line(self.id(), "irq")?;
+            let dma_port = if self.iommu.is_some() {
+                let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                    OmniError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': iommu requires a boundary DmaPort",
+                        self.id
+                    ))
+                })?;
+                Some(DmaPortGuestMem::new(
+                    lookup,
+                    format!("{}.dma", self.id),
+                    SecurityWorld::Normal,
+                ))
+            } else {
+                None
+            };
+            virtio_host.0.attach_virtio_pci(
+                self.id.as_str(),
+                backend,
+                &crate::VirtioPciAttach {
+                    gsi: Some(line.irq_num),
+                    iommu: self.iommu.clone(),
+                    dma_port,
+                },
+            )?;
+            return Ok(());
+        }
+        // A generic rhetsim-pci PciHost has no MSI-X routing and no IOMMU
+        // translation path: attaching a virtio-pci function here would
+        // silently drop every completion interrupt (NullMsiSender) and bypass
+        // the translation domain. Refuse instead of degrading silently.
+        if handle.clone().downcast::<Mutex<PciHost>>().is_ok() {
+            return Err(OmniError::InvalidConfig(format!(
+                "virtio-pci unit '{}': host '{}' is a generic PciHost with no MSI-X                  routing or IOMMU translation; use a VirtioPciHost host (x86-kvm) or                  virtio-mmio",
+                self.id, self.host_id
+            )));
+        }
+        Err(OmniError::InvalidConfig(format!(
+            "virtio-pci host unit '{}' is neither a VirtioPciHost nor a PCI host bridge",
+            self.host_id
         )))
-        .unwrap();
-        assert!(bus.io_write(0xcf8, &0x8001_0000u32.to_le_bytes()));
-        let mut data = [0u8; 4];
-        assert!(bus.io_read(0xcfc, &mut data));
-        assert_eq!(u32::from_le_bytes(data), 0x1042_1af4);
-    }
-
-    #[derive(Default)]
-    struct RecordingMsi {
-        lines: Mutex<Vec<(u32, bool)>>,
-    }
-
-    impl MsiSender for RecordingMsi {
-        fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
-            Ok(())
-        }
-
-        fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
-            self.lines.lock().unwrap().push((gsi, level));
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn intx_asserts_until_the_isr_is_read() {
-        let recorder = Arc::new(RecordingMsi::default());
-        let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
-        let mut dev = VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem, recorder.clone());
-        assert_eq!(dev.config_read(0x3d, 1), 1); // INTA#
-        dev.config_write(0x3c, 1, 17); // Interrupt Line = GSI 17
-        dev.signal_vector(VIRTIO_MSI_NO_VECTOR);
-        dev.signal_vector(VIRTIO_MSI_NO_VECTOR);
-        assert_eq!(&*recorder.lines.lock().unwrap(), &[(17, true)]);
-
-        let mut isr = [0u8; 1];
-        assert!(dev.mmio_read(ISR_OFFSET, &mut isr));
-        assert_eq!(&*recorder.lines.lock().unwrap(), &[(17, true), (17, false)]);
     }
 }

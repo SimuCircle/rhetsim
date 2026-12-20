@@ -13,23 +13,55 @@
 use crate::gicc::Gicc;
 use crate::gicd::Gicd;
 use crate::gicr::Gicr;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqSink;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::irq::{
+    IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
+};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-const GICD_SIZE: u64 = 0x10000;
+pub const GICD_SIZE: u64 = 0x10000;
 const GICR_FRAME_SIZE: u64 = 0x20000; // RD_base + SGI_base, each 64 KiB
+const LINE_IRQ: &str = "irq";
+
+fn access_bytes(size: MemAccessSize) -> usize {
+    match size {
+        MemAccessSize::U8 => 1,
+        MemAccessSize::U16 => 2,
+        MemAccessSize::U32 => 4,
+        MemAccessSize::U64 => 8,
+        MemAccessSize::U128 => 16,
+    }
+}
 
 pub struct Gicv3 {
     id: UnitId,
     base: u64,
     num_cpus: usize,
     num_spis: usize,
-    gicd: Arc<RwLock<Gicd>>,
-    gicrs: Vec<Gicr>,
-    giccs: RwLock<Vec<Gicc>>,
+    pub gicd: Arc<RwLock<Gicd>>,
+    pub gicrs: Arc<Vec<Gicr>>,
+    pub giccs: Arc<RwLock<Vec<Gicc>>>,
+    /// Platform system-counter ticks consumed by the ARM Generic Timer.
+    clock: Arc<AtomicU64>,
+}
+
+impl Clone for Gicv3 {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            base: self.base,
+            num_cpus: self.num_cpus,
+            num_spis: self.num_spis,
+            gicd: Arc::clone(&self.gicd),
+            gicrs: Arc::clone(&self.gicrs),
+            giccs: Arc::clone(&self.giccs),
+            clock: Arc::clone(&self.clock),
+        }
+    }
 }
 
 impl Gicv3 {
@@ -43,8 +75,9 @@ impl Gicv3 {
             num_cpus,
             num_spis,
             gicd: Arc::new(RwLock::new(Gicd::new(num_spis))),
-            gicrs,
-            giccs: RwLock::new(giccs),
+            gicrs: Arc::new(gicrs),
+            giccs: Arc::new(RwLock::new(giccs)),
+            clock: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -58,7 +91,7 @@ impl Gicv3 {
         if cpu >= self.num_cpus {
             return None;
         }
-        let giccs = self.giccs.read().unwrap();
+        let giccs = self.giccs.read_or_recover();
         if !giccs[cpu].group1_enabled() {
             return None;
         }
@@ -71,7 +104,7 @@ impl Gicv3 {
             }
         }
         // Then check distributor (SPI)
-        let gicd = self.gicd.read().unwrap();
+        let gicd = self.gicd.read_or_recover();
         if let Some((intid, prio)) = gicd.highest_pending_spi(cpu as u8) {
             if prio < pmr {
                 return Some(intid as u32);
@@ -85,7 +118,7 @@ impl Gicv3 {
         if cpu >= self.num_cpus {
             return 1023;
         } // spurious
-        let giccs = self.giccs.read().unwrap();
+        let giccs = self.giccs.read_or_recover();
         if !giccs[cpu].group1_enabled() {
             return 1023;
         }
@@ -101,7 +134,7 @@ impl Gicv3 {
             }
         }
         // SPI
-        let gicd = self.gicd.read().unwrap();
+        let gicd = self.gicd.read_or_recover();
         if let Some((intid, prio)) = gicd.highest_pending_spi(cpu as u8) {
             if prio < pmr {
                 gicd.set_spi_pending(intid, false);
@@ -120,7 +153,7 @@ impl Gicv3 {
                 self.gicrs[cpu].set_active(intid, false);
             }
         } else if intid < 1020 {
-            self.gicd.read().unwrap().set_spi_active(intid, false);
+            self.gicd.read_or_recover().set_spi_active(intid, false);
         }
     }
 
@@ -132,11 +165,11 @@ impl Gicv3 {
         }
         match reg {
             0xC660 => self.acknowledge(cpu) as u64, // ICC_IAR1_EL1
-            0xC230 => self.giccs.read().unwrap()[cpu].pmr() as u64, // ICC_PMR_EL1
-            0xC663 => self.giccs.read().unwrap()[cpu].bpr() as u64, // ICC_BPR1_EL1
+            0xC230 => self.giccs.read_or_recover()[cpu].pmr() as u64, // ICC_PMR_EL1
+            0xC663 => self.giccs.read_or_recover()[cpu].bpr() as u64, // ICC_BPR1_EL1
             0xC667 => {
                 // ICC_IGRPEN1_EL1
-                if self.giccs.read().unwrap()[cpu].group1_enabled() {
+                if self.giccs.read_or_recover()[cpu].group1_enabled() {
                     1
                 } else {
                     0
@@ -152,19 +185,19 @@ impl Gicv3 {
             return;
         }
         match reg {
-            0xC230 => self.giccs.write().unwrap()[cpu].set_pmr(val as u8),
-            0xC663 => self.giccs.write().unwrap()[cpu].set_bpr(val as u8),
+            0xC230 => self.giccs.write_or_recover()[cpu].set_pmr(val as u8),
+            0xC663 => self.giccs.write_or_recover()[cpu].set_bpr(val as u8),
             0xC661 => self.eoi(cpu, val as u32), // ICC_EOIR1_EL1
             0xC667 => {
                 // ICC_IGRPEN1_EL1
-                self.giccs.write().unwrap()[cpu].set_group1_enabled(val & 1 != 0);
+                self.giccs.write_or_recover()[cpu].set_group1_enabled(val & 1 != 0);
             }
             _ => {}
         }
     }
 
     pub fn configure_spi(&self, intid: usize, priority: u8, target_cpu: u8) {
-        let mut gicd = self.gicd.write().unwrap();
+        let mut gicd = self.gicd.write_or_recover();
         gicd.set_enabled(true);
         gicd.set_spi_enable(intid, true);
         gicd.set_spi_priority(intid, priority);
@@ -198,23 +231,166 @@ impl Unit for Gicv3 {
         Some(Arc::new(self.sink_handle()))
     }
 
+    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
+        Some(Arc::new(self.clone()))
+    }
+
+    fn as_irq_controller(&self) -> Option<Arc<dyn IrqController>> {
+        Some(Arc::new(self.clone()))
+    }
+
+    fn as_timer_source(&self) -> Option<Arc<dyn TimerSource>> {
+        Some(Arc::new(self.clone()))
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
-        self.gicd
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?
-            .reset();
-        for r in &self.gicrs {
+        self.gicd.write_or_recover().reset();
+        for r in self.gicrs.iter() {
             r.reset();
         }
-        for c in self
-            .giccs
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?
-            .iter_mut()
-        {
+        for c in self.giccs.write_or_recover().iter_mut() {
             c.reset();
         }
+        self.clock.store(0, Ordering::Release);
         Ok(())
+    }
+}
+
+impl TimerSource for Gicv3 {
+    fn time_ticks(&self) -> u64 {
+        self.clock.load(Ordering::Acquire)
+    }
+
+    fn tick(&self, steps: u64) {
+        self.clock.fetch_add(steps, Ordering::AcqRel);
+    }
+
+    fn shared_clock(&self) -> Option<Arc<AtomicU64>> {
+        Some(Arc::clone(&self.clock))
+    }
+}
+
+/// Per-hart IRQ line backed by the GICv3 pending state.
+struct GicIrqLine {
+    gic: Gicv3,
+    hart: usize,
+}
+
+impl IrqLineSource for GicIrqLine {
+    fn is_asserted(&self) -> bool {
+        self.gic.pending_irq(self.hart).is_some()
+    }
+}
+
+impl IrqProvider for Gicv3 {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        use std::sync::OnceLock;
+        static LINES: OnceLock<Vec<IrqLineDesc>> = OnceLock::new();
+        LINES.get_or_init(|| {
+            vec![IrqLineDesc {
+                id: IrqLineId(LINE_IRQ.to_string()),
+            }]
+        })
+    }
+
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
+        if id.0.as_str() != LINE_IRQ || hart as usize >= self.num_cpus {
+            return None;
+        }
+        Some(Arc::new(GicIrqLine {
+            gic: self.clone(),
+            hart: hart as usize,
+        }))
+    }
+}
+
+impl IrqController for Gicv3 {
+    fn pending_irq(&self, hart: u32) -> Option<u32> {
+        Gicv3::pending_irq(self, hart as usize)
+    }
+
+    fn acknowledge(&self, hart: u32) -> Option<u32> {
+        let intid = Gicv3::acknowledge(self, hart as usize);
+        (intid != 1023).then_some(intid)
+    }
+
+    fn end_of_interrupt(&self, hart: u32, intid: u32) {
+        Gicv3::eoi(self, hart as usize, intid);
+    }
+
+    fn priority_mask(&self, hart: u32) -> u8 {
+        let hart = hart as usize;
+        if hart >= self.num_cpus {
+            return 0;
+        }
+        self.giccs.read_or_recover()[hart].pmr()
+    }
+
+    fn set_priority_mask(&self, hart: u32, value: u8) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_pmr(value);
+        }
+    }
+
+    fn binary_point(&self, hart: u32) -> u8 {
+        let hart = hart as usize;
+        if hart >= self.num_cpus {
+            return 0;
+        }
+        self.giccs.read_or_recover()[hart].bpr()
+    }
+
+    fn set_binary_point(&self, hart: u32, value: u8) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_bpr(value);
+        }
+    }
+
+    fn group_enabled(&self, hart: u32) -> bool {
+        let hart = hart as usize;
+        hart < self.num_cpus && self.giccs.read_or_recover()[hart].group1_enabled()
+    }
+
+    fn set_group_enabled(&self, hart: u32, enabled: bool) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_group1_enabled(enabled);
+        }
+    }
+
+    fn set_private_irq(&self, hart: u32, intid: u32, pending: bool) {
+        let hart = hart as usize;
+        if hart < self.num_cpus && (intid as usize) < 32 {
+            self.gicrs[hart].set_pending(intid as usize, pending);
+        }
+    }
+
+    fn send_private_irq(
+        &self,
+        source_hart: u32,
+        target_affinity: u64,
+        broadcast: bool,
+        intid: u32,
+    ) {
+        let intid = intid as usize;
+        if intid >= 16 {
+            return;
+        }
+        if broadcast {
+            for (index, gicr) in self.gicrs.iter().enumerate() {
+                if index as u32 != source_hart {
+                    gicr.set_pending(intid, true);
+                }
+            }
+        } else {
+            for gicr in self.gicrs.iter() {
+                if gicr.affinity() == target_affinity {
+                    gicr.set_pending(intid, true);
+                }
+            }
+        }
     }
 }
 
@@ -229,13 +405,21 @@ impl MemTarget for Gicv3 {
         self.total_size()
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let bytes = access_bytes(size);
         if offset < GICD_SIZE {
-            return Ok(self
-                .gicd
-                .read()
-                .map_err(|e| OmniError::Internal(e.to_string()))?
-                .read_reg(offset));
+            let gicd = self.gicd.read_or_recover();
+            if (0x0400..0x0800).contains(&offset) && bytes > 1 {
+                let mut value = 0u64;
+                for i in 0..bytes {
+                    if offset + i as u64 >= 0x0800 {
+                        break;
+                    }
+                    value |= (gicd.read_reg(offset + i as u64) & 0xFF) << (8 * i);
+                }
+                return Ok(value);
+            }
+            return Ok(gicd.read_reg(offset));
         }
         let gicr_offset = offset - GICD_SIZE;
         let cpu = (gicr_offset / GICR_FRAME_SIZE) as usize;
@@ -244,39 +428,81 @@ impl MemTarget for Gicv3 {
             if frame_offset < 0x10000 {
                 // RD_base frame
                 match frame_offset {
-                    0x0014 => {
-                        // GICR_TYPER: last bit indicates if this is the last redistributor
+                    0x0008 => {
                         let last = if cpu == self.num_cpus - 1 {
                             1u64 << 4
                         } else {
                             0
                         };
-                        return Ok(last | ((cpu as u64) << 8));
+                        let typer = (self.gicrs[cpu].affinity() << 32) | last;
+                        if bytes <= 4 {
+                            return Ok(typer & 0xFFFF_FFFF);
+                        }
+                        return Ok(typer);
                     }
+                    0x000C => {
+                        return Ok((cpu as u64) & 0xFFFF_FFFF);
+                    }
+                    0x0014 => return Ok(u64::from(self.gicrs[cpu].waker())),
+                    0xFFE8 => return Ok(0x30), // GICR_PIDR2: GICv3 architecture
                     _ => return Ok(0),
                 }
             } else {
                 // SGI_base frame
                 let sgi_offset = frame_offset - 0x10000;
+                if (0x0400..0x0420).contains(&sgi_offset) && bytes > 1 {
+                    let mut value = 0u64;
+                    for i in 0..bytes {
+                        if sgi_offset + i as u64 >= 0x0420 {
+                            break;
+                        }
+                        value |=
+                            (self.gicrs[cpu].read_sgi_reg(sgi_offset + i as u64) & 0xFF) << (8 * i);
+                    }
+                    return Ok(value);
+                }
                 return Ok(self.gicrs[cpu].read_sgi_reg(sgi_offset));
             }
         }
         Ok(0)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let bytes = access_bytes(size);
         if offset < GICD_SIZE {
-            self.gicd
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?
-                .write_reg(offset, val);
+            if (0x0400..0x0800).contains(&offset) && bytes > 1 {
+                let mut gicd = self.gicd.write_or_recover();
+                for i in 0..bytes {
+                    if offset + i as u64 >= 0x0800 {
+                        break;
+                    }
+                    gicd.write_reg(offset + i as u64, (val >> (8 * i)) & 0xFF);
+                }
+                return Ok(());
+            }
+            self.gicd.write_or_recover().write_reg(offset, val);
             return Ok(());
         }
         let gicr_offset = offset - GICD_SIZE;
         let cpu = (gicr_offset / GICR_FRAME_SIZE) as usize;
         let frame_offset = gicr_offset % GICR_FRAME_SIZE;
-        if cpu < self.num_cpus && frame_offset >= 0x10000 {
+        if cpu < self.num_cpus {
+            if frame_offset < 0x10000 {
+                if frame_offset == 0x0014 {
+                    self.gicrs[cpu].set_waker(val as u32);
+                }
+                return Ok(());
+            }
             let sgi_offset = frame_offset - 0x10000;
+            if (0x0400..0x0420).contains(&sgi_offset) && bytes > 1 {
+                for i in 0..bytes {
+                    if sgi_offset + i as u64 >= 0x0420 {
+                        break;
+                    }
+                    self.gicrs[cpu].write_sgi_reg(sgi_offset + i as u64, (val >> (8 * i)) & 0xFF);
+                }
+                return Ok(());
+            }
             self.gicrs[cpu].write_sgi_reg(sgi_offset, val);
         }
         Ok(())
@@ -327,10 +553,7 @@ impl IrqSink for GicSink {
                 intid
             )));
         }
-        self.gicd
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?
-            .set_spi_pending(intid, true);
+        self.gicd.read_or_recover().set_spi_pending(intid, true);
         Ok(())
     }
 
@@ -342,138 +565,11 @@ impl IrqSink for GicSink {
                 intid
             )));
         }
-        self.gicd
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?
-            .set_spi_pending(intid, false);
+        self.gicd.read_or_recover().set_spi_pending(intid, false);
         Ok(())
     }
 
     fn irq_count(&self) -> u32 {
         self.num_spis as u32
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spi_raise_and_acknowledge() {
-        let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
-        // Enable distributor
-        gic.gicd.write().unwrap().set_enabled(true);
-        // Enable SPI 32, priority 0x40, routed to CPU 0
-        gic.gicd.read().unwrap().set_spi_enable(32, true);
-        gic.gicd.read().unwrap().set_spi_priority(32, 0x40);
-        gic.gicd.read().unwrap().set_spi_target(32, 0);
-        // Enable CPU interface, PMR = 0xFF
-        gic.giccs.write().unwrap()[0].set_group1_enabled(true);
-        gic.giccs.write().unwrap()[0].set_pmr(0xFF);
-        // Raise SPI 32
-        gic.raise(32).unwrap();
-        // Should be pending
-        assert_eq!(gic.pending_irq(0), Some(32));
-        // Acknowledge
-        assert_eq!(gic.acknowledge(0), 32);
-        // Now active, not pending
-        assert_eq!(gic.pending_irq(0), None);
-        // EOI
-        gic.eoi(0, 32);
-        // Should be fully cleared
-        assert_eq!(gic.pending_irq(0), None);
-    }
-
-    #[test]
-    fn sgi_pending_and_ack() {
-        let gic = Gicv3::new("gic0", 2, 32, 0x0800_0000);
-        gic.giccs.write().unwrap()[0].set_group1_enabled(true);
-        gic.giccs.write().unwrap()[0].set_pmr(0xFF);
-        // Enable SGI 5 on CPU 0
-        gic.gicrs[0].set_enable(5, true);
-        gic.gicrs[0].set_priority(5, 0x20);
-        // Send SGI
-        gic.send_sgi(0, 5);
-        assert_eq!(gic.pending_irq(0), Some(5));
-        assert_eq!(gic.acknowledge(0), 5);
-        assert_eq!(gic.pending_irq(0), None);
-        gic.eoi(0, 5);
-    }
-
-    #[test]
-    fn priority_ordering() {
-        let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
-        gic.gicd.write().unwrap().set_enabled(true);
-        gic.giccs.write().unwrap()[0].set_group1_enabled(true);
-        gic.giccs.write().unwrap()[0].set_pmr(0xFF);
-        // SPI 32 prio 0x80, SPI 33 prio 0x20
-        for intid in [32, 33] {
-            gic.gicd.read().unwrap().set_spi_enable(intid, true);
-            gic.gicd.read().unwrap().set_spi_target(intid, 0);
-        }
-        gic.gicd.read().unwrap().set_spi_priority(32, 0x80);
-        gic.gicd.read().unwrap().set_spi_priority(33, 0x20);
-        gic.raise(32).unwrap();
-        gic.raise(33).unwrap();
-        // SPI 33 has lower priority value → higher priority
-        assert_eq!(gic.acknowledge(0), 33);
-        gic.eoi(0, 33);
-        assert_eq!(gic.acknowledge(0), 32);
-        gic.eoi(0, 32);
-    }
-
-    #[test]
-    fn pmr_masks_low_priority() {
-        let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-        gic.gicd.write().unwrap().set_enabled(true);
-        gic.giccs.write().unwrap()[0].set_group1_enabled(true);
-        gic.giccs.write().unwrap()[0].set_pmr(0x40);
-        gic.gicd.read().unwrap().set_spi_enable(32, true);
-        gic.gicd.read().unwrap().set_spi_priority(32, 0x80);
-        gic.gicd.read().unwrap().set_spi_target(32, 0);
-        gic.raise(32).unwrap();
-        // Priority 0x80 >= PMR 0x40 → masked
-        assert_eq!(gic.pending_irq(0), None);
-        assert_eq!(gic.acknowledge(0), 1023);
-        // Lower priority value (higher priority)
-        gic.gicd.read().unwrap().set_spi_priority(32, 0x20);
-        assert_eq!(gic.pending_irq(0), Some(32));
-    }
-
-    #[test]
-    fn mem_mapped_gicd_enable() {
-        let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-        // Write GICD_CTLR to enable
-        gic.write(0x0000, MemAccessSize::U32, 1).unwrap();
-        assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 1);
-        // Write GICD_ISENABLER1 (SPI 32..63)
-        gic.write(0x0104, MemAccessSize::U32, 0x1).unwrap(); // enable SPI 32
-        assert!(gic.gicd.read().unwrap().is_spi_enabled(32));
-    }
-
-    #[test]
-    fn mem_mapped_gicr_sgi() {
-        let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-        // GICR PE0 SGI_base = GICD_SIZE + 0x10000
-        let sgi_base = GICD_SIZE + 0x10000;
-        // Enable SGI 3 via GICR_ISENABLER0
-        gic.write(sgi_base + 0x0100, MemAccessSize::U32, 1 << 3)
-            .unwrap();
-        assert!(gic.gicrs[0].is_enabled(3));
-        // Set priority for SGI 3
-        gic.write(sgi_base + 0x0400 + 3, MemAccessSize::U8, 0x30)
-            .unwrap();
-        assert_eq!(gic.gicrs[0].priority(3), 0x30);
-    }
-
-    #[test]
-    fn icc_sysreg_read_write() {
-        let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-        // Write ICC_PMR_EL1
-        gic.write_icc_reg(0, 0xC230, 0xF0);
-        assert_eq!(gic.read_icc_reg(0, 0xC230), 0xF0);
-        // Write ICC_IGRPEN1_EL1
-        gic.write_icc_reg(0, 0xC667, 1);
-        assert_eq!(gic.read_icc_reg(0, 0xC667), 1);
     }
 }

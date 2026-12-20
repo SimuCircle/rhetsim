@@ -1,0 +1,161 @@
+//! Interpreter loop and JIT step driver for the AArch64 CPU.
+
+use crate::engine::jit::{ArmHelperContext, ArmJitState, EXIT_SVC};
+use crate::isa::arch::ExceptionLevel;
+use crate::isa::decode::{decode, Instruction};
+use crate::isa::memory::MemoryOps;
+use crate::machine::state::ArmCpu;
+use rhetsim_kit::error::OmniResult;
+
+impl ArmCpu {
+    fn step(&mut self) {
+        if self.check_interrupt() {
+            self.arch.insn_count += 1;
+            return;
+        }
+        let before_esr = self.arch.sysregs.esr_el1;
+        let was_halted = self.arch.halted;
+        self.execute_one_instruction();
+        if self.arch.sysregs.esr_el1 != before_esr || (!was_halted && self.arch.halted) {
+            self.exceptions += 1;
+        }
+    }
+
+    pub(crate) fn execute_one_instruction(&mut self) {
+        let pc = self.arch.pc;
+        let raw = {
+            let (state, mut ops) = self.split_for_isa();
+            match ops.instruction_fetch(state, pc) {
+                Ok(raw) => raw,
+                Err(fault) => {
+                    state.take_access_fault(fault);
+                    state.insn_count += 1;
+                    return;
+                }
+            }
+        };
+        if raw == 0 {
+            // Legacy bare-metal halt word (also keeps existing hand-written
+            // test images terminating when execution falls off their end).
+            self.arch.halted = true;
+            return;
+        }
+        let insn = decode(raw);
+        self.arch.cur_raw = raw;
+        let (state, mut ops) = self.split_for_isa();
+        state.execute(&mut ops, insn);
+        state.insn_count += 1;
+    }
+
+    fn jit_load(cpu_ptr: *mut u8, addr: u64, size: usize, _fault: *mut u64) -> u64 {
+        // SAFETY: generated code passes the live `cpu_ptr` from the shared
+        // `HelperContext`; `jit_step` moves the engine out of the CPU so no
+        // other reference to the CPU is live across the call.
+        let cpu = unsafe { &*(cpu_ptr as *const ArmCpu) };
+        cpu.mem_read(addr, size)
+    }
+
+    fn jit_store(cpu_ptr: *mut u8, addr: u64, size: usize, value: u64, _fault: *mut u64) -> u64 {
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
+        let cpu = unsafe { &mut *(cpu_ptr as *mut ArmCpu) };
+        cpu.mem_write(addr, size, value);
+        0
+    }
+
+    fn jit_allowed(&self) -> bool {
+        self.jit.is_some()
+            && self.arch.pstate.el == ExceptionLevel::El1
+            && self.arch.sysregs.sctlr_el1 & 1 == 0
+            && self.arch.sysregs.cntp_ctl_el0 & 1 == 0
+            && self.arch.sysregs.cntv_ctl_el0 & 1 == 0
+            && self.arch.exclusive.is_none()
+    }
+
+    fn jit_step(&mut self) -> bool {
+        if !self.jit_allowed() {
+            return false;
+        }
+        // Move the engine out of the CPU so generated-code helpers can
+        // reconstruct `&mut ArmCpu` without aliasing `&mut ArmJitEngine`.
+        let mut jit = match self.jit.take() {
+            Some(jit) => jit,
+            None => return false,
+        };
+        let mut state = ArmJitState {
+            regs: self.arch.x,
+            sp: self.arch.sp(),
+            pc: self.arch.pc,
+            nzcv: self.arch.pstate.nzcv as u64,
+            daif: self.arch.pstate.daif as u64,
+            vbar_el1: self.arch.sysregs.vbar_el1,
+            elr_el1: self.arch.sysregs.elr_el1,
+            spsr_el1: self.arch.sysregs.spsr_el1,
+            eret_applied: 0,
+            exit_reason: 0,
+            exit_pc: 0,
+            insn_count: 0,
+        };
+        // SAFETY: `self` outlives `jit.execute`; the engine is a local and no
+        // `&mut ArmCpu` is live while this pointer is formed. Generated-code
+        // helpers dereference it sequentially.
+        let self_ptr = self as *mut ArmCpu as *mut u8;
+        let mut context = ArmHelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        let fetch = |pc: u64| -> Result<u64, (u64, u64)> {
+            // SAFETY: called synchronously while compiling a block; the
+            // engine is a local variable and no CPU reference aliases it.
+            let cpu = unsafe { &*(self_ptr as *const ArmCpu) };
+            Ok(cpu.mem_read(pc, 4))
+        };
+        let ok = jit.execute(&mut state, &mut context, &fetch);
+        self.jit = Some(jit);
+        if !ok {
+            return false;
+        }
+        self.arch.x = state.regs;
+        self.arch.set_active_sp(state.sp);
+        self.arch.pc = state.pc;
+        self.arch.pstate.nzcv = state.nzcv as u32;
+        self.arch.pstate.daif = state.daif as u32;
+        self.arch.sysregs.vbar_el1 = state.vbar_el1;
+        self.arch.sysregs.elr_el1 = state.elr_el1;
+        self.arch.sysregs.spsr_el1 = state.spsr_el1;
+        self.arch.insn_count += state.insn_count;
+        if state.eret_applied != 0 {
+            self.arch.apply_spsr_mode();
+        }
+        if state.exit_reason == EXIT_SVC {
+            self.exceptions += 1;
+            if self.arch.sysregs.vbar_el1 == 0 {
+                self.arch.halted = true;
+            } else {
+                let raw = self.mem_read(self.arch.pc, 4) as u32;
+                match decode(raw) {
+                    Instruction::Svc { imm } => self.arch.take_svc(imm),
+                    _ => self.arch.take_undefined_instruction(),
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn exec_budget(&mut self, budget_ns: u64) -> OmniResult<u64> {
+        let mut executed = 0u64;
+        while executed < budget_ns && !self.halted {
+            if !self.poll_spin_table_release() {
+                return Ok(executed);
+            }
+            if self.check_interrupt() {
+                executed += 1;
+                continue;
+            }
+            let before = self.arch.insn_count;
+            let used_jit = self.jit_step();
+            if !used_jit {
+                self.step();
+            }
+            let ran = self.arch.insn_count - before;
+            executed += ran.max(1);
+        }
+        Ok(executed)
+    }
+}

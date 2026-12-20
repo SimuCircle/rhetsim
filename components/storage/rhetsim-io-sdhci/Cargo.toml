@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-io-sdhci"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-kit = { workspace = true }
+serde = { workspace = true }
+rhetsim-disk-image = { path = "../rhetsim-disk-image" }

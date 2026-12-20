@@ -1,0 +1,14 @@
+[package]
+name = "rhetsim-realizer"
+version = "0.1.0"
+edition = "2021"
+description = "Expanded manifest to runtime platform: realizer, platform, plans and boundary runtimes"
+
+[dependencies]
+rhetsim-core = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-manifest = { workspace = true }
+rhetsim-fdt = { workspace = true }
+rhetsim-dtb = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

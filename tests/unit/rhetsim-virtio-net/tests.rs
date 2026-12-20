@@ -1,0 +1,213 @@
+use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_virtio_api::VirtioBackend;
+use rhetsim_virtio_api::VirtioDesc;
+use rhetsim_virtio_api::VIRTIO_NET_F_MAC;
+use rhetsim_virtio_net::*;
+use std::io::Write;
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+struct TestMem {
+    data: Mutex<Vec<u8>>,
+}
+
+impl TestMem {
+    fn new(size: usize) -> Self {
+        Self {
+            data: Mutex::new(vec![0; size]),
+        }
+    }
+}
+
+impl GuestMem for TestMem {
+    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+        let data = self.data.lock().unwrap();
+        let start = addr as usize;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
+        data.get(start..end)
+            .map(|slice| slice.to_vec())
+            .ok_or(OmniError::AddressNotMapped(addr))
+    }
+
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+        let mut data = self.data.lock().unwrap();
+        let start = addr as usize;
+        let end = start
+            .checked_add(bytes.len())
+            .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
+        let slice = data
+            .get_mut(start..end)
+            .ok_or(OmniError::AddressNotMapped(addr))?;
+        slice.copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn descriptor(addr: u64, len: u32, writable: bool) -> VirtioDesc {
+    VirtioDesc {
+        addr,
+        len,
+        flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
+    }
+}
+
+fn null_kicker() -> Arc<dyn RxKicker> {
+    Arc::new(NullKicker)
+}
+
+#[test]
+fn loopback_delivers_tx_frames_to_rx() {
+    let mem = TestMem::new(0x4000);
+    let frame = b"RHETSIM_VIRTIO_NET_RX_OK";
+    let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
+    packet.extend_from_slice(frame);
+    mem.write_guest(0x1000, &packet).unwrap();
+
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Loopback,
+        null_kicker(),
+    )
+    .unwrap();
+    let tx = [descriptor(0x1000, packet.len() as u32, false)];
+    assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
+
+    let rx = [descriptor(0x2000, 2048, true)];
+    assert_eq!(
+        net.handle(0, &rx, &mem).unwrap(),
+        Some((VIRTIO_NET_HDR_LEN + frame.len()) as u32)
+    );
+    let received = mem
+        .read_guest(0x2000, VIRTIO_NET_HDR_LEN + frame.len())
+        .unwrap();
+    assert_eq!(&received[..VIRTIO_NET_HDR_LEN], &[0u8; VIRTIO_NET_HDR_LEN]);
+    assert_eq!(&received[VIRTIO_NET_HDR_LEN..], frame);
+    let stats = net.stats();
+    assert_eq!(stats.frames_tx, 1);
+    assert_eq!(stats.bytes_tx, frame.len() as u64);
+    assert_eq!(stats.frames_rx, 1);
+    assert_eq!(stats.bytes_rx, frame.len() as u64);
+}
+
+#[test]
+fn rx_without_a_frame_leaves_the_buffer_available() {
+    let mem = TestMem::new(0x4000);
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Null,
+        null_kicker(),
+    )
+    .unwrap();
+    let rx = [descriptor(0x2000, 2048, true)];
+    assert_eq!(net.handle(0, &rx, &mem).unwrap(), None);
+}
+
+#[test]
+fn tx_frame_can_span_descriptors() {
+    let mem = TestMem::new(0x4000);
+    let frame = b"split frame";
+    let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
+    packet.extend_from_slice(frame);
+    mem.write_guest(0x1000, &packet[..5]).unwrap();
+    mem.write_guest(0x1100, &packet[5..]).unwrap();
+
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Loopback,
+        null_kicker(),
+    )
+    .unwrap();
+    let tx = [
+        descriptor(0x1000, 5, false),
+        descriptor(0x1100, (packet.len() - 5) as u32, false),
+    ];
+    assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
+
+    let rx = [descriptor(0x2000, 8, true), descriptor(0x2100, 2048, true)];
+    assert_eq!(
+        net.handle(0, &rx, &mem).unwrap(),
+        Some((VIRTIO_NET_HDR_LEN + frame.len()) as u32)
+    );
+    let first = mem.read_guest(0x2000, 8).unwrap();
+    assert_eq!(first, [0u8; 8]);
+    let second = mem
+        .read_guest(0x2100, VIRTIO_NET_HDR_LEN + frame.len() - 8)
+        .unwrap();
+    assert_eq!(&second[VIRTIO_NET_HDR_LEN - 8..], frame);
+}
+
+#[test]
+fn parses_backend_descriptions() {
+    assert_eq!(NetBackendKind::parse("null"), Some(NetBackendKind::Null));
+    assert_eq!(
+        NetBackendKind::parse("loopback"),
+        Some(NetBackendKind::Loopback)
+    );
+    assert_eq!(
+        NetBackendKind::parse("socket-connect:127.0.0.1:4444"),
+        Some(NetBackendKind::SocketConnect("127.0.0.1:4444".into()))
+    );
+    assert_eq!(
+        NetBackendKind::parse("socket-listen:127.0.0.1:4444"),
+        Some(NetBackendKind::SocketListen("127.0.0.1:4444".into()))
+    );
+    assert_eq!(
+        NetBackendKind::parse("tap:rhet0"),
+        Some(NetBackendKind::Tap(Some("rhet0".into())))
+    );
+    assert_eq!(
+        NetBackendKind::parse("tap"),
+        Some(NetBackendKind::Tap(None))
+    );
+    assert_eq!(NetBackendKind::parse("user"), Some(NetBackendKind::User));
+    assert_eq!(NetBackendKind::parse("slirp"), Some(NetBackendKind::User));
+    assert_eq!(NetBackendKind::parse("bogus"), None);
+}
+
+#[test]
+fn socket_connect_exchanges_frames() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let echo = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let frame = read_frame(&mut stream).unwrap().unwrap();
+        let mut packet = Vec::new();
+        packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+        packet.extend_from_slice(&frame);
+        stream.write_all(&packet).unwrap();
+    });
+
+    let mut backend = NetBackendKind::SocketConnect(address)
+        .build(Arc::new(NullKicker))
+        .unwrap();
+    let frame = b"RHETSIM_SOCKET_FRAME";
+    backend.transmit(frame);
+    let mut received = None;
+    for _ in 0..200 {
+        if let Some(frame) = backend.receive() {
+            received = Some(frame);
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(received.as_deref(), Some(frame.as_slice()));
+    drop(backend);
+    echo.join().unwrap();
+}
+
+#[test]
+fn exposes_mac_and_one_queue_pair() {
+    let net = VirtioNet::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    assert_eq!(net.device_type(), 1);
+    assert_eq!(net.num_queues(), 2);
+    assert_ne!(net.features() & VIRTIO_NET_F_MAC, 0);
+    assert_eq!(net.config_read(0), 0x52);
+    assert_eq!(net.config_read(9), 0);
+}

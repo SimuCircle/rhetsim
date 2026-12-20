@@ -4,8 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rhetsim-core = { workspace = true }
+goblin = { workspace = true }
+rhetsim-kit = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rhetsim-riscv-isa = { workspace = true }
 rhetsim-tcg = { workspace = true }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
 tracing = { workspace = true }
 
 [dev-dependencies]

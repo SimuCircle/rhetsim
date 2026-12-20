@@ -1,0 +1,281 @@
+//! Scheduler-backed session runtime for incremental execution.
+
+use super::run::drain_platform_qos;
+use super::{
+    apply_free_running_budget, BuiltPlatform, RunOptions, RuntimeContext, SchedulerRuntime,
+};
+use crate::checker::CheckerBundle;
+use crate::metrics::{collect_metrics, MetricsBundle};
+use crate::session::{DomainSummary, RuntimeSummary, ScopeSummary, SessionRuntime};
+use rhetsim_core::checker::Checker;
+use rhetsim_core::host::{ExitKind, ExitRequest};
+use rhetsim_hotplug::{
+    HotplugController, HotplugSnapshot, SlotCompletion, SlotRequest, SlotSubmit,
+};
+use rhetsim_kit::ExecutionScopeState;
+use rhetsim_realizer::Platform;
+use rhetsim_runtime::Scheduler;
+use std::sync::Arc;
+
+/// Register the platform's authoritative execution scope handles on a
+/// scheduler. Scope lifecycle state then has one owner: the ExecutionScope.
+pub(super) fn attach_platform_scopes(scheduler: &mut Scheduler, platform: &Platform) {
+    let scopes: Vec<_> = platform.scopes().to_vec();
+    for scope in scopes {
+        scheduler.add_execution_scope(scope);
+    }
+}
+
+impl SchedulerRuntime {
+    /// Set up the scheduler for `built`, starting from `sim_now`.
+    pub fn new(mut built: BuiltPlatform, options: &RunOptions, sim_now: u64) -> Self {
+        apply_free_running_budget(&mut built, options);
+        let mut scheduler = Scheduler::new(options.quantum_ns);
+        if let Some(timeline) = &options.timeline {
+            scheduler.attach_timeline(Arc::clone(timeline));
+        }
+        attach_platform_scopes(&mut scheduler, &built.platform);
+        for scope in &mut built.scopes {
+            if scheduler.scope_state(scope.id).is_none() {
+                scheduler.add_scope(scope.id);
+            }
+            for unit in &scope.units {
+                scheduler.add_unit_in_scope(scope.id, Arc::clone(unit));
+            }
+            for bus in std::mem::take(&mut scope.sync_buses) {
+                scheduler.attach_sync_bus_in_scope(scope.id, bus);
+            }
+        }
+        for (scope, spec) in std::mem::take(&mut built.free_running) {
+            if scheduler.scope_state(scope).is_none() {
+                scheduler.add_scope(scope);
+            }
+            scheduler.attach_free_running(scope, spec);
+        }
+        for (scope, lifecycle) in std::mem::take(&mut built.free_running_lifecycles) {
+            scheduler.attach_lifecycle(scope, lifecycle);
+        }
+        let hooks = built.hooks.take();
+        scheduler.set_now_ns(sim_now);
+        let scope_ids = built.scopes.iter().map(|scope| scope.id).collect();
+        Self {
+            built,
+            scheduler,
+            scope_ids,
+            started: false,
+            hooks,
+        }
+    }
+
+    /// The realized platform.
+    pub fn built(&self) -> &BuiltPlatform {
+        &self.built
+    }
+
+    /// Mutable access to the realized platform.
+    pub fn built_mut(&mut self) -> &mut BuiltPlatform {
+        &mut self.built
+    }
+
+    /// The scheduler driving the platform.
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.scheduler
+    }
+
+    /// Consume the runtime, returning the realized platform.
+    pub fn into_built(self) -> BuiltPlatform {
+        self.built
+    }
+}
+
+impl SessionRuntime for SchedulerRuntime {
+    fn start(&mut self) -> Result<(), String> {
+        if !self.started {
+            if let Some(hooks) = self.hooks.as_mut() {
+                let mut ctx = RuntimeContext {
+                    built: &mut self.built,
+                    scheduler: &mut self.scheduler,
+                };
+                hooks.start(&mut ctx)?;
+            } else {
+                let scope_ids = self.scope_ids.clone();
+                for id in scope_ids {
+                    match self.scheduler.scope_state(id) {
+                        Some(ExecutionScopeState::Created) => {
+                            self.scheduler
+                                .start_scope(id)
+                                .map_err(|error| format!("start scope {id}: {error}"))?;
+                        }
+                        Some(ExecutionScopeState::Paused) => {
+                            self.scheduler
+                                .resume_scope(id)
+                                .map_err(|error| format!("resume scope {id}: {error}"))?;
+                        }
+                        Some(ExecutionScopeState::Stopped) => {
+                            self.scheduler
+                                .restart_scope(id)
+                                .map_err(|error| format!("start scope {id}: {error}"))?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.started = true;
+        } else {
+            let scope_ids = self.scope_ids.clone();
+            for id in scope_ids {
+                match self.scheduler.scope_state(id) {
+                    Some(ExecutionScopeState::Paused) => {
+                        self.scheduler
+                            .resume_scope(id)
+                            .map_err(|error| format!("resume scope {id}: {error}"))?;
+                    }
+                    Some(ExecutionScopeState::Created) => {
+                        self.scheduler
+                            .start_scope(id)
+                            .map_err(|error| format!("start scope {id}: {error}"))?;
+                    }
+                    Some(ExecutionScopeState::Stopped) => {
+                        self.scheduler
+                            .restart_scope(id)
+                            .map_err(|error| format!("resume scope {id}: {error}"))?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if self.started {
+            let scope_ids = self.scope_ids.clone();
+            for id in scope_ids {
+                if self.scheduler.scope_state(id) == Some(ExecutionScopeState::Running) {
+                    self.scheduler
+                        .pause_scope(id)
+                        .map_err(|error| format!("pause scope {id}: {error}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+        let before = self.scheduler.now_ns();
+        if self.scheduler.has_free_running() {
+            if self.scheduler.has_active_free_running() {
+                self.scheduler
+                    .run_quantum(budget_ns.max(1))
+                    .map_err(|error| error.to_string())?;
+            }
+        } else {
+            self.scheduler
+                .run_default(budget_ns)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(hooks) = self.hooks.as_mut() {
+            let mut ctx = RuntimeContext {
+                built: &mut self.built,
+                scheduler: &mut self.scheduler,
+            };
+            hooks.after_quantum(&mut ctx)?;
+        }
+        drain_platform_qos(&self.built.platform, self.scheduler.timeline());
+        Ok(self.scheduler.now_ns().saturating_sub(before))
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.scheduler.now_ns()
+    }
+
+    fn reset_requested(&mut self) -> bool {
+        if let Some(hooks) = self.hooks.as_mut() {
+            if hooks.reset_requested(&self.built) {
+                return true;
+            }
+        }
+        matches!(
+            self.built.take_exit_request(),
+            Some(ExitRequest {
+                kind: ExitKind::Reset,
+                ..
+            })
+        )
+    }
+
+    fn metrics_snapshot(&self) -> Option<MetricsBundle> {
+        Some(collect_metrics(
+            &self.built.platform,
+            &self.built.unit_models,
+        ))
+    }
+
+    fn checker_snapshot(&self) -> Option<CheckerBundle> {
+        let violations = self
+            .built
+            .checker
+            .as_ref()
+            .map(|checker| checker.violations())
+            .unwrap_or_default();
+        Some(CheckerBundle::from_violations(
+            self.built.checker_mode,
+            violations,
+        ))
+    }
+
+    fn hotplug_submit(&mut self, request: SlotRequest) -> Result<SlotSubmit, String> {
+        let controller = self
+            .built
+            .hotplug
+            .as_mut()
+            .ok_or_else(|| "no hotplug slots are declared by this manifest".to_string())?;
+        Ok(controller.submit(request))
+    }
+
+    fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
+        self.built.hotplug_step()
+    }
+
+    fn hotplug_snapshot(&self) -> Option<HotplugSnapshot> {
+        self.built.hotplug.as_ref().map(HotplugController::snapshot)
+    }
+
+    fn summary(&self) -> Option<RuntimeSummary> {
+        let domains = self
+            .built
+            .platform
+            .domains
+            .iter()
+            .map(|domain| DomainSummary {
+                path: domain.path.as_str().to_string(),
+                units: domain.units.inner().all_units().len(),
+            })
+            .collect();
+        let units = self
+            .built
+            .platform
+            .domains
+            .iter()
+            .map(|domain| domain.units.inner().all_units().len())
+            .sum();
+        let scopes = self
+            .built
+            .scopes
+            .iter()
+            .map(|scope| ScopeSummary {
+                id: scope.id,
+                mode: scope.mode.name().to_string(),
+                units: scope.units.len(),
+                exec_units: scope.exec_units,
+            })
+            .collect();
+        Some(RuntimeSummary {
+            domains,
+            units,
+            executable_units: self.built.exec_units.len(),
+            scopes,
+            boundaries: self.built.platform.boundaries().len(),
+        })
+    }
+}

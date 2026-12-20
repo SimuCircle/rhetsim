@@ -1,0 +1,797 @@
+# rhetsim option metadata (single source of truth).
+#
+# build.rs generates the OPTIONS table, audience-aware --help / --help-all
+# text, --version metadata, quick-mode flag detection and unknown-option
+# validation from this file. args::ParsedArgs parses argv against the same
+# table and canonicalizes aliases for the runtime's typed accessors.
+
+[usage]
+lines = [
+    "Usage:",
+    "  rhetsim run <scenario|manifest> [options]   Scenario / manifest main path",
+    "  rhetsim inspect <source> [options]          Inspect domains, boundaries, power and boot plan",
+    "  rhetsim validate <source> [--json]          Validate a manifest or scenario",
+    "  rhetsim evidence show <run-dir> [--json]    Show and verify an evidence bundle",
+    "  rhetsim completion <shell>                  Generate shell completion (bash|zsh|fish)",
+    "  rhetsim component new <name> [--dir <path>] Create a component crate from the timer template",
+    "  rhetsim conformance <path> [--json]         Run a component crate's conformance test",
+    "  rhetsim ip install <dir> [--json]           Install a conformance-gated IP package",
+    "  rhetsim ip remove <name[@version]> [--json] Remove an installed IP package",
+    "  rhetsim ip list [--json]                    List installed IP packages",
+    "  rhetsim <manifest.toml> [options]       Manifest / topology mode",
+    "  rhetsim -machine virt -cpu virt ... Quick mode (QEMU-style)",
+    "  rhetsim --help [<topic>] | --help-all | --version",
+    "  rhetsim --list-machines | --list-units [--json] | --print-models",
+    "",
+]
+
+[[help_section]]
+id = "general"
+title = "General options"
+
+[[option]]
+name = "--help"
+aliases = ["-h"]
+audience = "user"
+help_section = "general"
+help = "Print user help and exit; optional topic: --help <topic>"
+
+[[option]]
+name = "--help-all"
+audience = "user"
+help_section = "general"
+help = "Print help including developer options and exit"
+
+[[option]]
+name = "--version"
+audience = "user"
+help_section = "general"
+help = "Print version, build commit and simulator pin, then exit"
+
+[[option]]
+name = "--list-machines"
+audience = "user"
+help_section = "general"
+help = "List quick machines (name, aliases, default CPU, description) and exit"
+
+[[option]]
+name = "--list-units"
+audience = "user"
+help_section = "general"
+help = "List available unit kinds and exit"
+
+[[option]]
+name = "--print-models"
+audience = "user"
+help_section = "general"
+help = "Print component model families (fidelity, guarantees, metrics) and exit"
+
+[[option]]
+name = "--json"
+audience = "user"
+help_section = "general"
+help = "Machine-readable JSON output for --list-machines, --list-units and --print-models"
+
+[[option]]
+name = "--error-json"
+audience = "user"
+help_section = "general"
+help = "Emit CLI errors as a JSON object on stderr"
+
+[[option]]
+name = "--schema"
+audience = "user"
+help_section = "general"
+help = "Include config JSON schemas in --list-units --json output"
+
+[[option]]
+name = "--dry-run"
+audience = "user"
+help_section = "general"
+help = "Validate a run source and print its boot plan without executing"
+
+[[option]]
+name = "--monitor"
+arg = "stdio"
+audience = "user"
+help_section = "general"
+help = "Enable the interactive control monitor on stdin/stdout (Ctrl-A c toggles the guest console)"
+
+[[option]]
+name = "--monitor-json"
+audience = "user"
+help_section = "general"
+help = "Render monitor responses and events as JSON lines"
+
+[[option]]
+name = "--run-dir"
+arg = "<path>"
+audience = "user"
+help_section = "general"
+help = "Session run directory for logs, timeline and evidence (default: ./rhetsim-runs/<name>-<pid>)"
+
+[[option]]
+name = "--dev-monitor"
+arg = "<unix:path>"
+audience = "dev"
+help_section = "general"
+help = "Expose the developer monitor on a local unix socket (JSON lines, 0600)"
+
+[[option]]
+name = "--plugin"
+arg = "<path>"
+audience = "dev"
+help_section = "general"
+help = "Load a dynamic component plugin library (repeatable)"
+
+[[option]]
+name = "--ip"
+arg = "<name[@version]>"
+audience = "dev"
+help_section = "general"
+help = "Load an installed IP package from the local IP library (repeatable)"
+
+[[option]]
+name = "--qmp"
+arg = "<unix:path>"
+audience = "dev"
+help_section = "general"
+help = "Expose a local QMP compatibility frontend on a unix socket (0600)"
+
+[[option]]
+name = "--dir"
+arg = "<path>"
+audience = "dev"
+help_section = "general"
+help = "Target directory for component new (default: ./<name>)"
+
+
+[[help_section]]
+id = "boot"
+title = "Boot and machine"
+
+[[option]]
+name = "--run-time"
+aliases = ["--time"]
+arg = "<ns>"
+audience = "user"
+help_section = "boot"
+help = "Platform/manifest simulation budget in nanoseconds (alias: --time; default: 10000, or 10000000000 for x86 bzImage; scenario defaults may apply; interactive monitors have no limit unless set)"
+
+[[option]]
+name = "--quantum"
+arg = "<ns>"
+audience = "user"
+help_section = "boot"
+help = "Scheduler/monitor quantum in nanoseconds (default: 1000000, or 100000000 for x86 bzImage; scenario defaults may apply)"
+
+[[option]]
+name = "--steps"
+arg = "<n>"
+audience = "user"
+help_section = "boot"
+help = "Max instruction steps for a non-interactive firmware boot (default: 100000000; interactive firmware boot has no step limit)"
+
+[[option]]
+name = "--max-reboots"
+arg = "<n>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Reboot the guest up to N times on a SiFive test reset (default: 0)"
+
+[[option]]
+name = "--firmware"
+aliases = ["-firmware", "-bios", "--bios"]
+arg = "<path>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Override firmware binary path (aliases: -firmware, -bios, --bios)"
+
+[[option]]
+name = "--kernel"
+aliases = ["-kernel"]
+arg = "<path>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Override kernel image path (alias: -kernel)"
+
+[[option]]
+name = "--initrd"
+aliases = ["-initrd"]
+arg = "<path>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Override initrd/initramfs path (alias: -initrd)"
+
+[[option]]
+name = "--initrd-addr"
+arg = "<addr>"
+audience = "user"
+help_section = "boot"
+help = "Override initrd load address"
+
+[[option]]
+name = "--kernel-addr"
+arg = "<addr>"
+audience = "user"
+help_section = "boot"
+help = "Override kernel load address"
+
+[[option]]
+name = "--dtb"
+aliases = ["-dtb"]
+arg = "<path>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Override device tree blob path (alias: -dtb)"
+
+[[option]]
+name = "--dtb-addr"
+arg = "<addr>"
+audience = "user"
+help_section = "boot"
+help = "Override DTB load address"
+
+[[option]]
+name = "--arch"
+aliases = ["-arch"]
+arg = "<arch>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Architecture: riscv64 (alias rv64) or x86_64 (alias x86); selects the default machine when -machine is omitted"
+
+[[option]]
+name = "-machine"
+aliases = ["--machine"]
+arg = "<name>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Board/SoC preset: virt, canmv-k230, visionfive2 or x86-kvm; required unless --arch is given (alias: --machine)"
+
+[[option]]
+name = "-cpu"
+aliases = ["--cpu"]
+arg = "<profile>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "CPU profile override (default: from -machine; alias: --cpu)"
+
+[[option]]
+name = "-m"
+aliases = ["--memory"]
+arg = "<size>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Memory size, e.g. 64M, 128M, 1G (alias: --memory)"
+
+[[option]]
+name = "-smp"
+aliases = ["--smp"]
+arg = "<n>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Number of CPUs/harts or <n>[,sockets=<n>] (default: 2; alias: --smp)"
+
+[[option]]
+name = "-append"
+aliases = ["--append"]
+arg = "<args>"
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Kernel command line (alias: --append)"
+
+[[option]]
+name = "-nographic"
+aliases = ["--nographic"]
+selects_quick = true
+audience = "user"
+help_section = "boot"
+help = "Non-interactive UART output; currently equivalent to --batch (alias: --nographic; see Quick mode notes)"
+
+[[option]]
+name = "--batch"
+audience = "user"
+help_section = "boot"
+help = "Normative non-interactive mode (UART output goes to stdout)"
+
+[[option]]
+name = "--dtb-out"
+arg = "<path>"
+audience = "user"
+help_section = "boot"
+help = "Write the generated DTB to a file"
+
+[[option]]
+name = "--print-manifest"
+audience = "user"
+help_section = "boot"
+help = "Print the flat manifest and exit"
+
+[[option]]
+name = "--print-dtb"
+audience = "user"
+help_section = "boot"
+help = "Print the generated DTS and exit"
+
+
+[[help_section]]
+id = "devices"
+title = "Devices and networking"
+
+[[option]]
+name = "--virtio-net"
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-mmio NIC (default backend: user)"
+
+[[option]]
+name = "--net-backend"
+arg = "<spec>"
+audience = "user"
+help_section = "devices"
+help = "virtio-net backend: null, loopback, user (slirp), socket-*, tap[:NAME]"
+
+[[option]]
+name = "--pci-virtio-net"
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-pci NIC behind a PCIe root port"
+
+[[option]]
+name = "--pci-net-backend"
+arg = "<spec>"
+audience = "user"
+help_section = "devices"
+help = "Backend for the PCIe NIC (default: --net-backend or user)"
+
+[[option]]
+name = "--pci-virtio-blk"
+arg = "<disk>"
+repeatable = true
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-pci disk, repeatable (raw/qcow2)"
+
+[[option]]
+name = "--virtio-blk"
+arg = "<disk>"
+repeatable = true
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-mmio disk, repeatable (raw/qcow2)"
+
+[[option]]
+name = "--virtio-console"
+selects_quick = true
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-console device (hvc0, stdin/stdout)"
+
+[[option]]
+name = "--virtio-rng"
+selects_quick = true
+audience = "user"
+help_section = "devices"
+help = "Attach a virtio-rng device (/dev/hwrng)"
+
+[[option]]
+name = "--uart-log"
+arg = "<path>"
+audience = "user"
+help_section = "devices"
+help = "Write UART output to file instead of stdout (batch mode)"
+
+[[option]]
+name = "--aux-uart-log"
+arg = "<path>"
+audience = "user"
+help_section = "devices"
+help = "Write a second UART's output to a file (batch mode)"
+
+[[option]]
+name = "--aux-uart"
+arg = "<id>"
+audience = "user"
+help_section = "devices"
+help = "UART unit used by --aux-uart-log (default: from the machine profile)"
+
+
+[[help_section]]
+id = "debug"
+title = "Debug and trace"
+
+[[option]]
+name = "--log-level"
+arg = "<level>"
+audience = "user"
+help_section = "debug"
+help = "Simulator log level: error|warn|info|debug|trace (default: info)"
+
+[[option]]
+name = "--log-file"
+arg = "<path>"
+audience = "user"
+help_section = "debug"
+help = "Write simulator logs to file (default: stderr)"
+
+[[option]]
+name = "--trace"
+arg = "<items>"
+audience = "user"
+help_section = "debug"
+help = "Execution trace categories: exec,cpu,jit,int,plic,clint,uart,loader,all"
+
+[[option]]
+name = "--trace-file"
+arg = "<path>"
+audience = "user"
+help_section = "debug"
+help = "Write execution trace to file (default: stderr)"
+
+[[option]]
+name = "--timeline"
+arg = "<path>"
+audience = "user"
+help_section = "debug"
+help = "Write the deterministic E2 event timeline (JSONL)"
+
+[[option]]
+name = "--seed"
+arg = "<n>"
+audience = "user"
+help_section = "debug"
+help = "Replay seed recorded in the timeline (default: 0)"
+
+[[option]]
+name = "--no-jit"
+audience = "user"
+help_section = "debug"
+help = "Disable the JIT (interpreter only; useful for debugging)"
+
+[[option]]
+name = "--mttcg"
+audience = "user"
+help_section = "debug"
+help = "Enable MTTCG (free-running hart threads; boot path only)"
+
+[[option]]
+name = "--mttcg-mode"
+arg = "<m>"
+audience = "user"
+help_section = "debug"
+help = "MTTCG memory mode: safe|fast (default: fast on x86-64 with JIT)"
+
+[[option]]
+name = "--mttcg-slice"
+arg = "<n>"
+audience = "user"
+help_section = "debug"
+help = "Instructions per hart scheduling slice (default: 1024)"
+
+[[option]]
+name = "--mttcg-clock"
+arg = "<mode>"
+audience = "user"
+help_section = "debug"
+help = "Virtual clock: div (default) or aggregate"
+
+
+[[help_section]]
+id = "fidelity"
+title = "Fidelity and performance"
+
+[[option]]
+name = "--fidelity"
+arg = "<name>"
+audience = "user"
+help_section = "fidelity"
+help = "Model fidelity: fast|balanced|accurate (or a level name)"
+
+[[option]]
+name = "--fidelity-for"
+arg = "<kind>=<name>[,...]"
+audience = "user"
+help_section = "fidelity"
+help = "Per-kind fidelity override, applied after --fidelity"
+
+[[option]]
+name = "--checker"
+arg = "<mode>"
+audience = "user"
+help_section = "fidelity"
+help = "Access checker: off|warn|fail"
+
+[[option]]
+name = "--cross-model"
+audience = "user"
+help_section = "fidelity"
+help = "Run each multi-fidelity component once per fidelity level and compare the cross-model observations (requires --checker warn|fail)"
+
+
+[[help_section]]
+id = "platform"
+title = "Platform devices"
+
+[[option]]
+name = "--sd-image"
+arg = "<path>"
+audience = "user"
+help_section = "platform"
+help = "SD card image for a guest SDHCI controller"
+
+[[option]]
+name = "--kpu-model"
+aliases = ["--k230-kpu-model"]
+arg = "<model>"
+audience = "user"
+help_section = "platform"
+help = "KPU implementation: functional or performance (alias: --k230-kpu-model)"
+
+[[option]]
+name = "--ai2d-model"
+aliases = ["--k230-ai2d-model"]
+arg = "<model>"
+audience = "user"
+help_section = "platform"
+help = "AI2D implementation: functional or performance (alias: --k230-ai2d-model)"
+
+[[option]]
+name = "--big-core-firmware"
+arg = "<path>"
+audience = "user"
+help_section = "platform"
+help = "Firmware run by hart 1 (e.g. big-core OpenSBI + RT-Smart)"
+
+[[option]]
+name = "--big-core-addr"
+arg = "<addr>"
+audience = "user"
+help_section = "platform"
+help = "Load/entry address for --big-core-firmware (default: 0x200000)"
+
+[[help_section]]
+id = "x86"
+title = "x86 and heterogeneous"
+
+[[option]]
+name = "--riscv-soc"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Attach the heterogeneous PCIe endpoint with a 4-hart RISC-V SoC"
+
+[[option]]
+name = "--riscv-soc-firmware"
+arg = "<path>"
+audience = "user"
+help_section = "x86"
+help = "Bare-metal inner SoC firmware path (default: $RHETSIM_RISCV_SOC_FIRMWARE)"
+
+[[option]]
+name = "--inner-os"
+arg = "<dir>"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Boot OpenSBI/Linux inside the SoC (fw_jump.bin, Image, inner.dtb, initramfs.cpio)"
+
+[[option]]
+name = "--inner-uart-log"
+arg = "<path>"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Write the inner SoC UART to a file (default: stdout)"
+
+[[option]]
+name = "--inner-uart-input"
+arg = "<fifo>"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Feed host keyboard bytes from a FIFO to the inner SoC UART"
+
+[[option]]
+name = "--riscv-soc-virtio-blk"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Attach the endpoint virtio-blk function backed by SoC SRAM"
+
+[[option]]
+name = "--riscv-soc-virtio-inner"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Back endpoint virtio-blk with the inner Linux service"
+
+[[option]]
+name = "--riscv-soc-iommu"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Attach virtio-iommu + ACPI VIOT and translate endpoint DMA"
+
+[[option]]
+name = "--riscv-soc-vdpa"
+selects_quick = true
+audience = "user"
+help_section = "x86"
+help = "Give the endpoint to host vDPA (implies --riscv-soc-virtio-inner and --riscv-soc-iommu)"
+
+[[option]]
+name = "--boot-timeout"
+arg = "<s>"
+audience = "user"
+help_section = "x86"
+help = "x86 KVM boot deadline in seconds (mapped to --run-time; cannot combine with --run-time; default follows --run-time)"
+
+[[option]]
+name = "--max-exits"
+arg = "<n>"
+audience = "user"
+help_section = "x86"
+help = "x86 KVM exit guard (default: 1000000)"
+
+[[option]]
+name = "--mode"
+arg = "<mode>"
+audience = "user"
+help_section = "x86"
+help = "x86 flat payload mode: real16 (default), protected32 or long64"
+
+[[option]]
+name = "--load-addr"
+arg = "<hex>"
+audience = "user"
+help_section = "x86"
+help = "x86 flat payload load address (default: 0x1000)"
+
+[[option]]
+name = "--entry"
+arg = "<hex>"
+audience = "user"
+help_section = "x86"
+help = "x86 flat payload entry address (default: load address)"
+
+[[option]]
+name = "--stack"
+arg = "<hex>"
+audience = "user"
+help_section = "x86"
+help = "x86 real-mode stack pointer (default: 0x8000)"
+
+
+[[help_section]]
+id = "inspection"
+title = "Manifest inspection"
+
+[[option]]
+name = "--print-expanded"
+audience = "dev"
+help_section = "inspection"
+help = "Print the canonical expanded v2 manifest and exit"
+
+[[option]]
+name = "--list-domains"
+audience = "dev"
+help_section = "inspection"
+help = "List the expanded domain tree (id, parent, execution, boot role, scope, unit/bus counts) and exit"
+
+[[option]]
+name = "--tree"
+audience = "dev"
+help_section = "inspection"
+help = "Render --list-domains as a hierarchical tree"
+
+[[option]]
+name = "--list-observability"
+audience = "dev"
+help_section = "inspection"
+help = "List PMU/RAS/error-injection observability declarations and exit"
+
+[[option]]
+name = "--list-scopes"
+audience = "dev"
+help_section = "inspection"
+help = "List allocated execution scopes (id, mode, origin, domains, unit/bus counts, state) and exit"
+
+[[option]]
+name = "--list-boundaries"
+audience = "dev"
+help_section = "inspection"
+help = "List declared boundaries (id, kind, sides, windows, IRQ routes, capabilities) and exit"
+
+[[option]]
+name = "--list-power"
+audience = "dev"
+help_section = "inspection"
+help = "List domain power metadata (always_on, initial scope) and power grants, then exit"
+
+[[option]]
+name = "--print-boot-plan"
+audience = "dev"
+help_section = "inspection"
+help = "Print per-domain boot assets, roles, resolved paths/addresses and runnable state, then exit"
+
+[[option]]
+name = "--flatten"
+audience = "dev"
+help_section = "inspection"
+help = "Print the resolved flat manifest (single-domain only) and exit"
+
+[[option]]
+name = "--manifest-out"
+arg = "<path>"
+audience = "dev"
+help_section = "inspection"
+help = "Write the flattened manifest instead of printing it"
+
+
+# --- Static help sections -----------------------------------------------
+
+[[static_section]]
+audience = "user"
+title = "Subcommands"
+lines = [
+    "  rhetsim run <scenario|manifest> [options]   Run a scenario or manifest",
+    "  rhetsim inspect <source> [--json] [flags]   Inspect domains, boundaries, power and boot plan",
+    "  rhetsim validate <source> [--json]          Validate and expand a manifest or scenario",
+    "  rhetsim evidence show <run-dir> [--json]    Verify and summarize an evidence bundle",
+    "  rhetsim completion <shell>                  Generate shell completion (bash|zsh|fish)",
+    "  rhetsim component new <name> [--dir <path>] Create a component crate from the timer template",
+    "  rhetsim conformance <path> [--json]         Run a component crate's conformance test",
+]
+
+[[static_section]]
+audience = "user"
+title = "Quick mode"
+lines = [
+    "  Quick mode builds a flat manifest and DTB from QEMU-style flags, e.g.:",
+    "    rhetsim -machine virt -cpu virt -m 64M -smp 2 \\",
+    "      -bios fw_jump.bin -kernel Image -initrd initramfs.cpio -append \"console=ttyS0\" -nographic",
+    "  -nographic is currently equivalent to --batch (non-interactive UART output).",
+    "  --batch is the normative non-interactive flag for scripts and CI; this differs",
+    "  from QEMU's meaning of -nographic. See README and docs/guides/quick-mode.md.",
+]
+
+[[static_section]]
+audience = "dev"
+title = "x86 manifest boot (kind = \"rhetsim-cpu-x86\", backend = \"kvm\")"
+lines = [
+    "  [boot] route        \"platform\" (host-driven KVM scheduler path)",
+    "  boot.kernel          Flat image or Linux bzImage",
+    "  boot.firmware        Firmware flash image (OVMF.fd) at the 4 GiB reset vector",
+    "  boot.memory          Guest memory declaration: { size = <bytes> }",
+    "  boot.max_exits       KVM exit guard (0 disables it; default: 1000000)",
+    "  boot.append          Kernel command line (alias: cmdline)",
+    "  boot.initrd          Initrd path for bzImage boot",
+    "  boot.acpi            Install ACPI tables (default: on for bzImage)",
+    "  boot.mode            Flat payload mode: real16, protected32 or long64",
+    "  boot.load_addr / boot.entry / boot.stack  Flat payload addresses",
+    "  boot.console         Mirror COM1 to stdout (default: on)",
+    "  units.config.harts   vCPUs for bzImage/firmware boot (1-64, default: 1)",
+    "  units.config.cpu     Host CPU selector (only \"host\" or omitted)",
+    "  Peripheral devices are separate units: kind = \"rhetsim-io-virtio-*-pci\"",
+    "    blk: host, backend(file/auto/raw/qcow2/memory), path/disk, size",
+    "    net: host, backend(null, loopback, user, socket-*, tap[:NAME]), mac",
+    "    console/rng/iommu: host; non-disk devices may name iommu = \"<iommu unit id>\"",
+    "    IRQ routes: [[buses]] kind = \"irq\" connections from device to cpu0",
+    "      port = \"irq\", irq = 16 + <PCIe root-port index> (declaration order)",
+    "  PCIe endpoint unit: kind = \"rhetsim-dpu-sapphire\" (composite; expands child domain + <id>.pf boundary)",
+    "    config: host, firmware, inner_os, inner_uart_log, inner_uart_input,",
+    "            virtio_blk, virtio_inner, vdpa, iommu = \"<iommu unit id>\", vf_net",
+    "    vdpa implies inner+blk and requires iommu; virtio_inner requires inner_os; iommu needs a block backend",
+    "  bzImage manifests default to --run-time 10000000000 --quantum 100000000",
+]

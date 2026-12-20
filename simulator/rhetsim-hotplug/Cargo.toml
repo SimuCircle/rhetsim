@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-hotplug"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic container-owned slot lifecycle and hotplug controller for RhetSim"
+
+[dependencies]
+rhetsim-core = { workspace = true, features = ["serde"] }
+serde = { workspace = true }

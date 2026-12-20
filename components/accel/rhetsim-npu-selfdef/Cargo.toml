@@ -1,0 +1,12 @@
+[package]
+name = "rhetsim-npu-selfdef"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-kit = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+rhetsim-mem-dram = { path = "../../memory/rhetsim-mem-dram" }
+serde_json = { workspace = true }

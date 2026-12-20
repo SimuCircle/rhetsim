@@ -5,7 +5,7 @@
 //! qcow2 image is served read-only through a persisted [`CowDisk`] overlay.
 //! [`open_disk`] selects the backend from the image magic.
 
-mod qcow2;
+pub mod qcow2;
 
 pub use qcow2::{cow_overlay_path, CowDisk, Qcow2Disk};
 
@@ -162,29 +162,5 @@ pub fn open_disk(path: &Path) -> OmniResult<Box<dyn BlockDevice>> {
         Ok(Box::new(CowDisk::open(base, &cow_overlay_path(path))?))
     } else {
         Ok(Box::new(RawFileDisk::open(path)?))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn raw_file_disk_round_trip() {
-        let dir = std::env::temp_dir().join(format!("rhetsim-disk-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("disk.img");
-        std::fs::write(&path, vec![0u8; 4096]).unwrap();
-        let mut disk = RawFileDisk::open(&path).unwrap();
-        assert_eq!(disk.sector_count(), 8);
-        let data = [0x5au8; SECTOR_SIZE];
-        disk.write_at(SECTOR_SIZE as u64, &data).unwrap();
-        disk.flush().unwrap();
-        let mut read_back = [0u8; SECTOR_SIZE];
-        disk.read_at(SECTOR_SIZE as u64, &mut read_back).unwrap();
-        assert_eq!(read_back, data);
-        drop(disk);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -16,7 +16,7 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 - **声明式平台描述** — 用 JSON/TOML Manifest 文件定义完整硬件拓扑，替换组件无需修改代码
 - **可插拔执行后端** — 当前提供 Functional 解释器、Cranelift JIT、可选 MTTCG 与 KVM 加速；Timing/RTL 协仿真接口在路线图中
 - **八种总线类型** — Memory、IRQ、PCIe、Sync、Data、Reset、Power、Interconnect 总线均为一等公民
-- **QEMU 风格接口** — 兼容 QEMU 命令行，并提供最小 QMP 生命周期服务；尚不能直接替换 libvirt/virt-manager
+- **QEMU 风格接口** — 兼容 QEMU 命令行，并提供最小本地 QMP 兼容前端；尚不能直接替换 libvirt/virt-manager
 - **开放可扩展** — 组件 crate 自注册，新增硬件模型无需改动框架核心
 
 ## 当前状态
@@ -25,13 +25,12 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 端到端验证：
 
 - **RISC-V** — OpenSBI + Linux 在解释器或 JIT 下支持 1、2、4、8 hart 启动；
-  4/8 hart 配置使用可选 MTTCG 与分频虚拟时钟。CPU 配置档覆盖
-  `rhetsim-rv64imac`、`rhetsim-rv64-advanced`、SiFive U74 和玄铁 C908，
-  并支持 SoC/Board/Machine 分层 manifest。
+  4/8 hart 配置使用可选 MTTCG 与分频虚拟时钟。CPU 配置档覆盖 `virt`、`u74`、`c908` 和 `c908v`（带 RVV 的玄铁
+  C908），并支持 SoC/Board/Machine 分层 manifest。
 - **x86-64** — KVM 后端可启动 Linux bzImage 或扁平负载，带 ACPI、PCIe root
   complex 与现代 virtio-pci（blk、net、console、rng）、MSI-X/INTx、
   raw/qcow2 磁盘和 socket/TAP 网络。
-- **异构 SoC** — PCIe endpoint（`1b36:5256`）内嵌 4-hart RISC-V SoC，可运行
+- **异构 SoC** — PCIe endpoint（`1af4:5256`）内嵌 4-hart RISC-V SoC，可运行
   自带 OpenSBI/Linux，并通过内层 Linux 数据面提供 virtio-blk。virtio-iommu +
   ACPI VIOT 提供 IOVA 翻译，宿主 Linux 可通过 vDPA（`vp_vdpa` +
   `virtio_vdpa`）驱动该 function。内层 UART 接受宿主键盘输入。
@@ -51,7 +50,7 @@ rustup update stable
 **构建**
 
 ```bash
-git clone https://github.com/openfuntech/rhetsim.git
+git clone https://github.com/hetworld/rhetsim.git
 cd rhetsim
 cargo build --workspace
 ```
@@ -109,29 +108,68 @@ cd -
 RHETSIM_FIRMWARE=/path/to/fw_jump.bin RHETSIM_KERNEL=/path/to/Image ./run.sh
 ```
 
+**场景 / manifest 运行主路径**
+
+`rhetsim` 是统一 CLI 入口，可直接运行场景或 manifest：
+
+```bash
+rhetsim run ./manifest.toml
+rhetsim run demo                        # ./scenarios/demo.toml 或 $RHETSIM_SCENARIOS/demo.toml
+rhetsim run ./scenario.toml --dry-run   # 只校验并打印 boot plan
+```
+
+- 场景文件就是普通 manifest TOML（flat、layered 或 expanded v2），可附带
+  可选 `[scenario]` 表，保存 demo 元数据（`description`、`markers`）和默认
+  运行参数：
+
+  ```toml
+  [scenario]
+  schema_version = 1
+  description = "demo scenario"
+
+  [scenario.run]
+  run_time_ns = 1000000
+  quantum_ns = 100000
+  ```
+
+- 在终端上 `run` 默认交互执行；管道/CI 默认 batch。可用 `--batch` 或
+  `--monitor stdio` 显式覆盖。终端的 Platform 会话默认启用 stdio 用户
+  monitor（`status`、`list`、`run`、`stop`、`shutdown`、`console`、
+  `evidence`、`logs`、`help`）；`Ctrl-A c` 在 guest 控制台与 monitor 间切换，
+  `--dev-monitor unix:<path>` 暴露开发者 socket。FirmwareBoot manifest 保持
+  原有的交互 guest 控制台和 batch 行为。
+- `--dry-run` 只解析/校验运行来源并打印 boot plan，不执行 guest。
+
 **快速模式（QEMU 风格）**
 
 最常见的“启动一个 Linux 镜像”场景可以直接用 QEMU 风格参数，CLI 会从 manifest 生成匹配的 DTB：
 
 ```bash
-rhetsim-cli -machine virt -cpu rv64imac -m 64M -smp 2 \
+rhetsim -machine virt -cpu virt -m 64M -smp 2 \
   -bios fw_jump.bin -kernel Image -initrd initramfs.cpio \
   -append "console=ttyS0 earlycon=sbi" -nographic
 ```
 
-- `-machine` 预设：`virt`（默认，`rhetsim-rv64imac`）、`advanced`、`k230`（C908）、
-  `visionfive2`（U74）。
+- `-machine` 预设：`virt`（默认，CPU `virt`）、`k230`（CPU `c908` / `c908v`）、
+  `visionfive2`（CPU `u74`）。
 - `-cpu`、`-m`、`-smp` 覆盖预设；`-smp` 需要与内核的 `CONFIG_NR_CPUS` 一致
   （仓库提供的内核启动 2 个 hart）。
 - DTB 由 manifest 生成。`--print-dtb` 查看 DTS，`--dtb-out <path>` 写出，
   `-dtb <path>` 使用外部 DTB；`-append` 会 patch 其 `/chosen/bootargs`。
 - `--print-manifest` 输出扁平 TOML，便于过渡到 manifest/拓扑模式。
-  Manifest 模式不变：`rhetsim-cli <manifest.toml> [options]`。
+  Manifest 模式不变：`rhetsim <manifest.toml> [options]`。
+- `-nographic` 当前等价于 `--batch`（非交互 UART 输出），与 QEMU 仅关闭图形
+  显示的语义不同；脚本和 CI 的规范非交互参数是 `--batch`。详见
+  [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
+- `rhetsim --help` 显示用户选项，`--help-all` 包含开发者/测试开关，
+  `--help <topic>` 只显示一个分组。`--version` 输出版本、构建 commit 和模拟器
+  pin；`--list-machines` 列出快速机器及别名、默认 CPU 和描述。help/version
+  输出到 stdout；用法错误退出码 2，运行失败退出码 1。
 
 x86-64 客户机改用 KVM 后端：
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
   -m 512M -smp 2 --boot-timeout 30 \
   -append "console=ttyS0 earlycon=uart8250,io,0x3f8,115200n8 nokaslr" \
   -nographic
@@ -139,7 +177,7 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd initramfs.cpio \
 
 `-machine x86-kvm` 需要 x86_64 宿主机和 `/dev/kvm`；支持 Linux bzImage 以及
 扁平 real/protected/long 模式负载，并建模 ACPI、PCIe root complex 和
-virtio-pci 设备。详见 [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+virtio-pci 设备。详见 [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
 
 **CPU 配置档**
 
@@ -147,16 +185,21 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 
 | `cpu_type` | 扩展 | 用途 |
 |---|---|---|
-| `rhetsim-rv64imac`（默认） | I/M/A/C + S/U + Zicsr/Zifencei/Sstc | 稳定 Linux 档；匹配 `rv64imac` 内核与 lp64 软浮点用户态 |
-| `rhetsim-rv64-advanced` | 全部已实现的标准扩展（含 F/D） | 完整标准档；随新扩展实现而增长 |
-| `sifive-u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 对齐 |
-| `thead-c908` | RV64GC + B、CMO/vmem、Sstc、Sscofpmf | 玄铁 C908 基础档 |
-| `thead-c908-full` | C908 + Smepmp + XThead 厂商扩展 | 玄铁 C908 完整档 |
+| `virt`（默认） | 全部已实现的标准扩展（含 F/D） | 通用标准档；随新扩展实现而增长；配合对应内核配置可用于 `rv64imac` 软浮点与 lp64d FP 用户态 |
+| `u74` | RV64GC + Zba/Zbb + Sscofpmf | SiFive U74 对齐 |
+| `c908` | RV64GC + B、CMO/vmem、Sstc、Sscofpmf、Smepmp、XThead 厂商扩展 | 玄铁 C908（对齐 QEMU `thead-c908`） |
+| `c908v` | `c908` + RVV 1.0（128 位） | K230 大核；向量子集，未支持编码 trap（QEMU `thead-c908v`） |
 
-参考机器位于 `platforms/reference/embedded/`（`riscv-virt`、`k230`、
-`visionfive2`）和 `platforms/reference/server/`（`riscv-virt-advanced`）；每个
-机器目录在 `soc/` 下保存对应的 SoC 配置档。
-`rhetsim-rv64-advanced` 声明了 F/D，但参考内核配置设置 `CONFIG_FPU=n`；要运行
+参考机器位于 `platforms/cpu/embedded/`（`riscv-virt`、`canmv-k230`、
+`visionfive2`、`c908`）和 `platforms/cpu/server/`（`x86-kvm`）。
+设备项目的 board/SoC 层位于
+`platforms/device/`（GPGPU 的 `hetero`、DPU 的 `sapphire`）；`x86-kvm-dpu`
+这类主机 machine 组合放在 dev-platform 实例中，通过逻辑名（或内联层）组合
+内嵌 CPU 平台和设备项目。每个分层机器目录在 `soc/` 下保存对应的 SoC 配置档；
+`dc2-ap-scp`、`dc3-cxl`、`chiplet-d2d`、`em2-mcu-soc` 四个仅声明
+manifest 已移至 `tests/fixtures/manifests/` 作为校验夹具（只校验与列出，
+不作为完整机器启动）。
+`virt` 声明了 F/D，但参考内核配置设置 `CONFIG_FPU=n`；要运行
 浮点代码，需在内核中启用 FPU 并使用 lp64d 用户态。
 
 **分层拓扑**
@@ -165,7 +208,7 @@ RISC-V CPU 单元通过平台 manifest 的 `cpu_type` 选择配置档：
 启动描述：
 
 ```toml
-# platforms/reference/embedded/riscv-virt/machine.toml
+# platforms/cpu/embedded/riscv-virt/machine.toml
 name = "riscv-virt"
 board = "board.toml"
 
@@ -175,19 +218,21 @@ dtb = "soc/riscv-virt.dtb"
 
 `board.toml` 通过 `soc = "soc/riscv-virt.toml"` 指定它包含的 SoC；加载器把
 machine、board、SoC 三层合并成同一个扁平 manifest，并校验重复 ID、悬空总线
-引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。参考机器位于
-`platforms/reference/{embedded,server,hetero}/<machine>/`，每个机器有自己的
-board 和 `soc/` 目录。可用 `rhetsim-cli <machine.toml> --flatten` 生成扁平
-manifest。
+引用、地址重叠、SoC CPU 配置档以及 DTB 的 `riscv,isa`。分层参考机器位于
+`platforms/cpu/{embedded,server}/<machine>/`，每个分层机器有自己的
+board 和 `soc/` 目录；`platforms/device/<project>/` 下的设备项目只声明
+board 和 `soc/` 层，不含 machine 层。可用 `rhetsim <machine.toml> --flatten` 生成扁平
+manifest；schema v2 域参考 manifest 见
+[`platforms/README.md`](./platforms/README.md)。
 
 **异构 RISC-V PCIe endpoint**
 
 x86 KVM 机器可以挂载一个内嵌 4-hart RISC-V SoC 的 PCIe endpoint
-（`1b36:5256`）。准备好内层 OS bundle 后，endpoint 内会启动
+（`1af4:5256`）。准备好内层 OS bundle 后，endpoint 内会启动
 OpenSBI/Linux，并把 virtio-blk function 暴露给外层 x86 Linux：
 
 ```bash
-rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
+rhetsim -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
   -m 512M -smp 2 --riscv-soc --inner-os /path/to/m5d-bundle \
   --riscv-soc-virtio-inner --riscv-soc-iommu \
   --inner-uart-log inner-uart.log --inner-uart-input inner-uart.in \
@@ -210,14 +255,21 @@ rhetsim-cli -machine x86-kvm -kernel vmlinuz -initrd rootfs.cpio \
 `riscv_soc_inner_os`、`riscv_soc_inner_uart_log`、
 `riscv_soc_inner_uart_input`、`riscv_soc_virtio_blk`、
 `riscv_soc_virtio_inner`、`riscv_soc_iommu` 和 `riscv_soc_vdpa` 键。
-约束与 vDPA 配置见 [docs/quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md)。
+约束与 vDPA 配置见 [docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md)。
 
 CLI 选项：
 
 | 选项 | 说明 |
 |------|------|
-| `--batch` | 非交互模式（UART 输出到 stdout） |
-| `--steps <n>` | 批处理模式下最大指令步数（默认 100000000） |
+| `--batch` | 规范非交互模式（UART 输出到 stdout） |
+| `--steps <n>` | 非交互固件启动的最大指令步数（默认 100000000） |
+| `--run-time <ns>` | Platform/manifest 模拟预算（纳秒；别名 `--time`；默认 10000，x86 bzImage 为 10000000000） |
+| `--quantum <ns>` | 调度器/monitor 时间片（纳秒；默认 1000000，x86 bzImage 为 100000000） |
+| `--boot-timeout <s>` | x86 KVM 启动时限（秒；换算为 `--run-time`） |
+| `--dry-run` | 校验 `rhetsim run` 来源并打印 boot plan |
+| `--help`、`--help-all [topic]` | 用户帮助，或包含开发者/测试开关的全部帮助 |
+| `--version` | 版本、构建 commit 和模拟器 pin |
+| `--list-machines [--json]` | 列出快速机器（别名、默认 CPU、描述） |
 | `--firmware <path>` | 覆盖固件路径 |
 | `--kernel <path>` | 覆盖内核镜像路径 |
 | `--dtb <path>` | 覆盖设备树路径 |
@@ -229,6 +281,35 @@ CLI 选项：
 | `--list-units` | 列出可用的硬件单元类型 |
 
 ELF 和 raw binary 格式自动检测。ELF 文件按 PT_LOAD 段加载，入口点自动提取。
+
+时间预算按执行路径使用明确的单位和默认值：`--steps <n>` 限制非交互固件启动
+（指令条数，默认 `100000000`）；Platform 运行使用 `--run-time <ns>`（别名
+`--time`，默认 `10000` ns = 10 µs，x86 Linux bzImage manifest 为
+`10000000000` ns = 10 s）和 `--quantum <ns>`（默认 `1000000` ns = 1 ms，
+x86 bzImage 为 `100000000` ns = 100 ms）；x86 KVM 运行可传
+`--boot-timeout <s>`，按秒换算为 `--run-time`。场景 `[scenario.run]` 提供
+默认值，CLI 参数优先；交互式 monitor 未显式设置时不限制时间。详见
+[docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md#时间预算与退出码)。
+
+退出码：`0` 成功，`1` 运行/启动失败，`2` 用法/参数错误。错误输出到 stderr，
+并带有 `rhetsim: error:` 前缀。
+
+**测试前端（`rhetsim-test`）**
+
+`rhetsim-test` 二进制（`tools/rhetsim-test`）与 `rhetsim` 共用同一个
+frontend 库和选项表，不进入 SDK release 资产。测试专用选项只在
+`rhetsim-test` 暴露，`rhetsim` 会拒绝。
+
+```bash
+rhetsim-test run ./manifest.toml --batch \
+  --report-json out/report.json --report-md out/report.md
+```
+
+`--report-json <path>`（别名 `--report`）与 `--report-md <path>` 输出带
+FNV-1a64 digest 的确定性报告（不含绝对路径或宿主时间戳）。测试退出码：`0`
+pass，`1` fail/runtime，`2` usage，`3` 保留给 skip/partial。
+`rhetsim-test --help` 默认包含 test hooks。详见
+[docs/guides/quick-mode.zh-CN.md](./docs/guides/quick-mode.zh-CN.md#测试前端rhetsim-test)。
 
 ### 输出通道
 
@@ -252,45 +333,66 @@ ELF 和 raw binary 格式自动检测。ELF 文件按 PT_LOAD 段加载，入口
 
 ## 文档
 
-完整文档位于 [`docs/`](./docs/INDEX.zh-CN.md)，每份文档均提供中英文版本。
+模拟器文档位于 [`docs/`](./docs/INDEX.zh-CN.md)：架构与核心契约在 `docs/architecture/`，子系统设计决策在 `docs/design/`，开发与使用指南在 `docs/guides/`；早期设计稿归档在 `docs/archive/legacy/`。
 
-| # | 主题 | 中文版 | 英文版 |
-|---|------|--------|--------|
-| 01 | 架构设计 | [01-architecture.zh-CN.md](./docs/01-architecture.zh-CN.md) | [EN](./docs/01-architecture.md) |
-| 02 | 接口规范 | [02-interface-spec.zh-CN.md](./docs/02-interface-spec.zh-CN.md) | [EN](./docs/02-interface-spec.md) |
-| 03 | 组件开发指南 | [03-component-dev-guide.zh-CN.md](./docs/03-component-dev-guide.zh-CN.md) | [EN](./docs/03-component-dev-guide.md) |
-| 04 | 应用场景手册 | [04-use-case-handbook.zh-CN.md](./docs/04-use-case-handbook.zh-CN.md) | [EN](./docs/04-use-case-handbook.md) |
-| 05 | 路线图 | [05-roadmap.zh-CN.md](./docs/05-roadmap.zh-CN.md) | [EN](./docs/05-roadmap.md) |
-| 06 | 快速模式与 DTB 生成 | [quick-mode.zh-CN.md](./docs/quick-mode.zh-CN.md) | [EN](./docs/quick-mode.md) |
+| 类别 | 文档 |
+|---|---|
+| 架构总览 | [`docs/architecture/overview.md`](./docs/architecture/overview.md) |
+| 分层与依赖 | [`docs/architecture/layering.md`](./docs/architecture/layering.md) |
+| Domain/ExecutionScope/Boundary 契约 | [`docs/architecture/domain-execution-boundary-contract.md`](./docs/architecture/domain-execution-boundary-contract.md) |
+| 组件/IP 模型与 ABI | [`docs/architecture/ip-model.md`](./docs/architecture/ip-model.md)、[`docs/architecture/component-kit-abi.md`](./docs/architecture/component-kit-abi.md) |
+| 子系统设计 | [`docs/design/`](./docs/design/) |
+| 指南（含 quick mode） | [`docs/guides/`](./docs/guides/) |
+| 计划、live 状态、收口与历史 | `rhetsim-dev-platform:docs/README.md` |
 
 ## 工程结构
 
 ```
 rhetsim/
-├── crates/                  # 框架核心（严格分层）
-│   ├── rhetsim-core/        # L1+L2：trait 与抽象，零业务依赖
-│   ├── rhetsim-manifest/    # L3：声明式平台描述与 Realizer
-│   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
-│   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
+├── foundation/              # 稳定契约与可复用机制
+│   ├── rhetsim-core/        # trait 与抽象，零业务依赖
+│   ├── rhetsim-kit/         # 组件模型、boundary、scope、power
+│   ├── rhetsim-kit-macros/
 │   ├── rhetsim-fdt/         # FDT 树、DTS 打印与 /chosen patch
-│   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache、Cranelift RISC-V/ARM 前端
-│   └── rhetsim-compat/      # L4：QEMU CLI 解析器与 QMP Server
+│   ├── rhetsim-tcg/         # TCG 引擎：前后端 trait、TB cache
+│   ├── rhetsim-acpi/        # 通用 ACPI 表容器
+│   ├── rhetsim-pci/         # PCI/PCIe 契约与 root-complex 支持
+│   ├── rhetsim-virtio-api/  # virtio backend/host/IOMMU 契约
+│   ├── rhetsim-riscv-isa/   # 共享 RV64 指令解码器（架构专用）
+│   ├── rhetsim-plugin-abi/  # 插件 C ABI v1 头文件/类型
+│   ├── rhetsim-plugin-host/ # dlopen 插件 loader 与 host 适配
+│   └── rhetsim-plugin/      # Rust 插件作者 SDK
+├── simulator/               # 模拟器产品机制
+│   ├── rhetsim-manifest/    # 声明式平台描述、expander、validator
+│   ├── rhetsim-realizer/    # Realizer/Platform、boot 准备、DTB/电源运行时
+│   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
+│   ├── rhetsim-hotplug/     # 热插拔控制器、slot 与生命周期
+│   ├── rhetsim-dtb/         # 通用 DTB 容器（DtbWriter/DtbOverlay）
+│   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
+│   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
+│   ├── rhetsim-component-conformance/ # 组件 conformance harness
+│   └── rhetsim-qemu-adapter/ # QMP 消息类型（本地前端在 entry/rhetsim-cli）
 ├── components/              # 硬件组件库
-│   ├── cpu/                 # ARM、RISC-V、x86 KVM、Mock
+│   ├── cpu/                 # ARM、RISC-V、x86 KVM
 │   ├── intc/                # GICv3、PLIC、CLINT
 │   ├── memory/              # DRAM、SRAM、GDDR
 │   ├── bus/                 # PCIe host bridge / ECAM
-│   ├── io/                  # UART、DMA、Mailbox
+│   ├── io/                  # UART、DMA、Mailbox、I2C、媒体辅助
 │   ├── virtio/              # virtio 传输层
 │   ├── char/ net/ storage/  # virtio-console/rng、virtio-net/blk、磁盘镜像
-│   ├── cache/ misc/         # 缓存模型、SiFive test finisher
-│   └── accel/               # GPGPU、异构 RISC-V SoC
-├── platforms/                # 参考机器（embedded/server/hetero）
-├── tools/                   # 产品入口：rhetsim-cli、rhetsim-dbg（GDB stub）
+│   ├── misc/                # composite 加速器、hotplug endpoint、K230/SiFive 辅助
+│   └── accel/               # AI2D、DPU、GPGPU、KPU、NPU 与性能模型
+├── entry/                   # 产品入口
+│   ├── rhetsim-cli/         # CLI 入口（rhetsim）
+│   └── rhetsim-builtin/     # 内置组件注册表
+├── tests/                   # 单元/集成测试与 fixtures（rhetsim-tests）
+├── platforms/               # 参考平台（cpu/device）
+├── templates/               # 组件与插件作者模板
+├── tools/                   # 测试前端、KPU VM runner 与调试接口（rhetsim-test、rhetsim-kpu-vm-run、rhetsim-dbg）
 └── docs/                    # 技术文档
 ```
 
-这里的 `tools/` 是模拟器产品入口；dev-platform 仓库的 `tools/` 则是可选的
+这里的 `tools/` 是调试与测试前端；dev-platform 仓库的 `tools/` 则是可选的
 维护工具。
 
 ## 参与贡献

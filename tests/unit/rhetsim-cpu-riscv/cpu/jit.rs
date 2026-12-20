@@ -1,0 +1,768 @@
+//! Cold FENCE.I and JIT/interpreter parity tests.
+
+use super::*;
+use crate::helpers::*;
+
+fn i_type(opcode: u32, rd: u32, funct3: u32, rs1: u32, imm: i32) -> u32 {
+    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn b_type(opcode: u32, funct3: u32, rs1: u32, rs2: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 12 & 1) << 31)
+        | ((imm >> 5 & 0x3F) << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (funct3 << 12)
+        | ((imm >> 1 & 0xF) << 8)
+        | ((imm >> 11 & 1) << 7)
+        | opcode
+}
+
+fn j_type(opcode: u32, rd: u32, offset: i32) -> u32 {
+    let imm = offset as u32;
+    ((imm >> 20 & 1) << 31)
+        | ((imm >> 1 & 0x3FF) << 21)
+        | ((imm >> 11 & 1) << 20)
+        | ((imm >> 12 & 0xFF) << 12)
+        | (rd << 7)
+        | opcode
+}
+
+/// With the default `hot_threshold=64`: phase 1 makes the target hot
+/// (compiled), the host patches it, and phase 2 executes one cold FENCE.I
+/// before re-entering the target. The patched code must run afterwards.
+#[test]
+fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
+    // Phase 1 program:
+    // 0x00: li t0, 100
+    // 0x04: li a0, 0
+    // 0x08: lui t2, 1               (t2 = 0x1000)
+    // 0x0C: jal ra, 0x40
+    // 0x10: addi t0, t0, -1
+    // 0x14: bnez t0, 0x0C
+    // 0x18: jal x0, 0x40            (one more verification call)
+    // 0x1C: ecall
+    // 0x40: addi a0, a0, 1          <- patched to addi a0, a0, 2 by the host
+    // 0x44: sw a0, 0(t2)
+    // 0x48: jalr x0, ra, 0
+    //
+    // Phase 2 program (cold, entered once):
+    // 0x200: fence.i
+    // 0x204: jal ra, 0x40
+    // 0x208: ecall
+    let mut cpu = cpu_with_ram("cold-fence-i", 65536, 0);
+    cpu.set_jit_enabled(true);
+    // Default hot_threshold (64) is left untouched.
+    let load = |cpu: &mut RiscvCpu, addr: u64, insn: u32| {
+        cpu.load_binary(&insn.to_le_bytes(), addr)
+            .expect("load binary");
+    };
+    load(&mut cpu, 0x00, i_type(0x13, 5, 0, 0, 100));
+    load(&mut cpu, 0x04, i_type(0x13, 10, 0, 0, 0));
+    load(&mut cpu, 0x08, (1 << 12) | (7 << 7) | 0x37); // lui t2, 1
+    load(&mut cpu, 0x0C, j_type(0x6F, 1, 0x40 - 0x0C));
+    load(&mut cpu, 0x10, i_type(0x13, 5, 0, 5, -1));
+    load(&mut cpu, 0x14, b_type(0x63, 1, 5, 0, 0x0C - 0x14));
+    load(&mut cpu, 0x18, j_type(0x6F, 1, 0x40 - 0x18)); // jal ra, 0x40
+    load(&mut cpu, 0x1C, 0x0000_0073); // ecall
+    load(&mut cpu, 0x40, i_type(0x13, 10, 0, 10, 1)); // addi a0, a0, 1
+    load(&mut cpu, 0x44, (2 << 12) | (7 << 15) | (10 << 20) | 0x23); // sw a0, 0(t2)
+    load(&mut cpu, 0x48, 0x0000_8067); // jalr x0, ra, 0
+
+    cpu.exec(100_000).unwrap();
+    assert!(cpu.is_halted(), "phase 1 must halt (pc=0x{:X})", cpu.pc());
+    assert_eq!(
+        cpu.phys_read(0x1000, 4),
+        101,
+        "100 loop + 1 verification call"
+    );
+
+    // The host patches the compiled target: addi a0, a0, 2.
+    load(&mut cpu, 0x40, i_type(0x13, 10, 0, 10, 2));
+    // Cold phase: one interpreted FENCE.I, then re-enter the target.
+    load(&mut cpu, 0x200, 0x0000_100F); // fence.i
+    load(&mut cpu, 0x204, j_type(0x6F, 1, 0x40 - 0x204));
+    load(&mut cpu, 0x208, 0x0000_0073); // ecall
+    cpu.halted = false;
+    cpu.set_pc(0x200);
+    cpu.exec(100_000).unwrap();
+    assert!(cpu.is_halted(), "phase 2 must halt (pc=0x{:X})", cpu.pc());
+
+    // 103 means the patched (+2) code ran after the cold FENCE.I; 102 would
+    // mean the stale compiled block (+1) survived.
+    let counter = cpu.phys_read(0x1000, 4);
+    assert_eq!(
+        counter,
+        103,
+        "cold FENCE.I must invalidate the compiled target (pc=0x{:X}, a0={})",
+        cpu.pc(),
+        cpu.reg(10)
+    );
+}
+
+fn run_jit_parity_program(insns: &[u32], jit_enabled: bool) -> RiscvCpu {
+    run_jit_parity_program_setup(insns, jit_enabled, |_| {})
+}
+
+fn run_jit_parity_program_setup(
+    insns: &[u32],
+    jit_enabled: bool,
+    setup: impl FnOnce(&mut RiscvCpu),
+) -> RiscvCpu {
+    let mut cpu = cpu_with_ram("parity", 8192, 0);
+    cpu.set_jit_enabled(jit_enabled);
+    // Keep the parity tests exercising compilation.
+    cpu.set_jit_hot_threshold(1);
+    for (i, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load binary");
+    }
+    cpu.set_pc(0);
+    setup(&mut cpu);
+    cpu.exec(100_000).unwrap();
+    cpu
+}
+
+fn assert_jit_parity(jit_cpu: &RiscvCpu, interp_cpu: &RiscvCpu) {
+    for i in 0..32 {
+        assert_eq!(jit_cpu.reg(i), interp_cpu.reg(i), "x{i} differs");
+        assert_eq!(jit_cpu.fregs[i], interp_cpu.fregs[i], "f{i} differs");
+    }
+    assert_eq!(jit_cpu.pc(), interp_cpu.pc(), "pc differs");
+    assert_eq!(
+        jit_cpu.is_halted(),
+        interp_cpu.is_halted(),
+        "halted differs"
+    );
+    assert_eq!(
+        jit_cpu.csr().mscratch,
+        interp_cpu.csr().mscratch,
+        "mscratch differs"
+    );
+    assert_eq!(jit_cpu.csr().mie, interp_cpu.csr().mie, "mie differs");
+    assert_eq!(jit_cpu.csr().fcsr, interp_cpu.csr().fcsr, "fcsr differs");
+    assert_eq!(
+        jit_cpu.csr().mstatus & csr::MSTATUS_FS_MASK,
+        interp_cpu.csr().mstatus & csr::MSTATUS_FS_MASK,
+        "mstatus.FS differs"
+    );
+}
+
+fn assert_jit_lowered(cpu: &RiscvCpu) {
+    let jit = cpu.jit.as_ref().expect("JIT engine");
+    assert_eq!(jit.fallback_count(), 0, "JIT fell back to the interpreter");
+    assert!(jit.stats().0 > 0, "JIT compiled no blocks");
+}
+
+#[test]
+fn jit_interpreter_parity_loop_mem() {
+    let insns = [
+        0x1000_0113, // addi x2, x0, 0x100
+        0x02A0_0193, // addi x3, x0, 42
+        0x0031_2023, // sw   x3, 0(x2)
+        0x0001_2203, // lw   x4, 0(x2)
+        0x3E80_0093, // addi x1, x0, 1000
+        0xFFF0_8093, // addi x1, x1, -1
+        0xFE00_9EE3, // bne  x1, x0, -4
+        0x0012_0293, // addi x5, x4, 1
+        0x0000_0073, // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+
+    assert_eq!(jit_cpu.reg(1), 0);
+    assert_eq!(jit_cpu.reg(2), 0x100);
+    assert_eq!(jit_cpu.reg(3), 42);
+    assert_eq!(jit_cpu.reg(4), 42);
+    assert_eq!(jit_cpu.reg(5), 43);
+    assert!(jit_cpu.is_halted());
+
+    let (_, compiles, _) = jit_cpu.jit.as_ref().expect("JIT engine").stats();
+    assert!(
+        compiles > 0,
+        "JIT compiled no blocks; parity test did not exercise JIT"
+    );
+
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+}
+
+#[test]
+fn jit_interpreter_parity_jal() {
+    let insns = [
+        0x0080_00EF, // jal  x1, +8
+        0x0010_0113, // addi x2, x0, 1 (skipped)
+        0x0020_0193, // addi x3, x0, 2
+        0x0000_0073, // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+
+    assert_eq!(jit_cpu.reg(1), 4);
+    assert_eq!(jit_cpu.reg(2), 0);
+    assert_eq!(jit_cpu.reg(3), 2);
+
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+}
+
+#[test]
+fn jit_interpreter_parity_csr() {
+    let csrrw = (0x340u32 << 20) | (2 << 15) | (1 << 12) | (1 << 7) | 0x73;
+    let insns = [
+        0x0640_0113, // addi x2, x0, 100
+        csrrw,       // csrrw x1, mscratch, x2
+        0x0000_0073, // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+
+    assert_eq!(jit_cpu.reg(1), 0);
+    assert_eq!(jit_cpu.csr().mscratch, 100);
+
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+}
+
+#[test]
+fn fp_double_arithmetic() {
+    let mut cpu = cpu_with(&[
+        fp_op(0x01, 0, 3, 1, 2), // FADD.D f3, f1, f2
+        fp_op(0x09, 0, 4, 3, 2), // FMUL.D f4, f3, f2
+        0x0000_0073,             // ECALL
+    ]);
+    cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+    cpu.set_fp64(1, 1.5);
+    cpu.set_fp64(2, 2.25);
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.fp64(3), 3.75);
+    assert_eq!(cpu.fp64(4), 8.4375);
+    assert_ne!(cpu.csr().mstatus & csr::MSTATUS_FS_MASK, 0);
+}
+
+#[test]
+fn fp_convert_and_classify() {
+    let mut cpu = cpu_with(&[
+        0x02A0_0093,             // ADDI x1, x0, 42
+        fp_op(0x69, 0, 2, 1, 0), // FCVT.D.W f2, x1
+        fp_op(0x71, 1, 3, 2, 0), // FCLASS.D x3, f2
+        0x0000_0073,             // ECALL
+    ]);
+    cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.fp64(2), 42.0);
+    assert_eq!(cpu.reg(3), 1 << 6); // positive normal
+}
+
+#[test]
+fn fp_fused_multiply_add() {
+    let mut cpu = cpu_with(&[
+        fp_fma(0x43, 0x01, 3, 1, 2, 4), // FMADD.D f3, f1, f2, f4
+        0x0000_0073,
+    ]);
+    cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+    cpu.set_fp64(1, 2.0);
+    cpu.set_fp64(2, 3.0);
+    cpu.set_fp64(4, 4.0);
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.fp64(3), 10.0);
+}
+
+#[test]
+fn bitmanip_zba_zbb() {
+    let mut cpu = cpu_with(&[
+        0x00A0_0093,                   // ADDI x1, x0, 10
+        0x0140_0113,                   // ADDI x2, x0, 20
+        bm_op(0x33, 0x10, 2, 3, 1, 2), // SH1ADD x3, x1, x2
+        bm_op(0x33, 0x20, 7, 4, 1, 2), // ANDN x4, x1, x2
+        bm_op(0x33, 0x05, 4, 5, 1, 2), // MIN x5, x1, x2
+        bm_imm(0x13, 1, 6, 1, 0x600),  // CLZ x6, x1
+        bm_imm(0x13, 5, 7, 1, 0x601),  // RORI x7, x1, 1
+        0x0000_0073,                   // ECALL
+    ]);
+    cpu.exec(20).unwrap();
+
+    assert_eq!(cpu.reg(3), 40);
+    assert_eq!(cpu.reg(4), 10);
+    assert_eq!(cpu.reg(5), 10);
+    assert_eq!(cpu.reg(6), 60);
+    assert_eq!(cpu.reg(7), 5);
+}
+
+#[test]
+fn bitmanip_word_ops() {
+    let mut cpu = cpu_with(&[
+        bm_op(0x3B, 0x04, 0, 3, 1, 2), // ADD.UW x3, x1, x2
+        bm_imm(0x1B, 1, 4, 1, 0x600),  // CLZW x4, x1
+        0x0000_0073,
+    ]);
+    cpu.set_reg(1, 0xFFFF_FFFF_0000_0001);
+    cpu.set_reg(2, 2);
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.reg(3), 3);
+    assert_eq!(cpu.reg(4), 31);
+}
+
+#[test]
+fn bitmanip_zbc_zbs() {
+    let mut cpu = cpu_with(&[
+        0x0030_0093,                      // ADDI x1, x0, 3
+        0x0050_0113,                      // ADDI x2, x0, 5
+        bm_op(0x33, 0x05, 1, 3, 1, 2),    // CLMUL x3, x1, x2
+        bm_op(0x33, 0x14, 1, 4, 0, 2),    // BSET x4, x0, x2
+        bm_op(0x33, 0x24, 1, 5, 4, 2),    // BCLR x5, x4, x2
+        bm_op(0x33, 0x34, 1, 6, 4, 2),    // BINV x6, x4, x2
+        bm_op(0x33, 0x24, 5, 7, 4, 2),    // BEXT x7, x4, x2
+        bm_imm(0x13, 1, 8, 0, 0x280 | 7), // BSETI x8, x0, 7
+        bm_imm(0x13, 5, 9, 8, 0x480 | 7), // BEXTI x9, x8, 7
+        0x0000_0073,
+    ]);
+    cpu.exec(20).unwrap();
+
+    assert_eq!(cpu.reg(3), 0xF); // 0b11 * 0b101 without carries
+    assert_eq!(cpu.reg(4), 1 << 5);
+    assert_eq!(cpu.reg(5), 0);
+    assert_eq!(cpu.reg(6), 0); // BINV toggles the bit set by BSET
+    assert_eq!(cpu.reg(7), 1);
+    assert_eq!(cpu.reg(8), 1 << 7);
+    assert_eq!(cpu.reg(9), 1);
+}
+
+#[test]
+fn thead_sync_is_a_noop() {
+    let mut cpu = cpu_with(&[0x0180_000B, 0x0000_0073]);
+    cpu.exec(10).unwrap();
+    assert!(cpu.is_halted());
+}
+
+#[test]
+fn compressed_instruction_traps_without_c_extension() {
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::RhetSimRv64Ima);
+    cpu.load_binary(&0x0001u16.to_le_bytes(), 0)
+        .expect("load binary"); // C.NOP
+    cpu.set_pc(0);
+    cpu.set_jit_enabled(false);
+    cpu.exec(1).unwrap();
+
+    assert_eq!(cpu.csr().mcause, 2); // illegal instruction
+    assert_eq!(cpu.csr().misa & (1 << 2), 0); // C is not advertised
+}
+
+#[test]
+fn compressed_fp_load_store_execute() {
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::Virt);
+    cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+    cpu.set_fp64(8, -42.5);
+
+    // addi x9, x0, 0x100 ; c.fsd f8, 0(x9) ; c.fld f9, 0(x9) ; ecall
+    let insns: [u8; 12] = [
+        0x93, 0x04, 0x00, 0x10, // addi x9, x0, 0x100
+        0x80, 0xA0, // c.fsd f8, 0(x9)
+        0x84, 0x20, // c.fld f9, 0(x9)
+        0x73, 0x00, 0x00, 0x00, // ecall
+    ];
+    cpu.load_binary(&insns, 0).expect("load binary");
+    cpu.set_pc(0);
+    cpu.set_jit_enabled(false);
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.fp64(9), -42.5);
+}
+
+#[test]
+fn compressed_fp_load_store_sp_execute() {
+    let mut cpu = cpu_with_ram_type("test", 4096, 0, RiscvCpuType::Virt);
+    cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+    cpu.set_reg(2, 0x200); // sp
+    cpu.set_fp64(8, 3.25);
+
+    // c.fsdsp f8, 0(sp) ; c.fldsp f9, 0(sp) ; ecall
+    let insns: [u8; 8] = [
+        0x22, 0xA0, // c.fsdsp f8, 0(sp)
+        0x82, 0x24, // c.fldsp f9, 0(sp)
+        0x73, 0x00, 0x00, 0x00, // ecall
+    ];
+    cpu.load_binary(&insns, 0).expect("load binary");
+    cpu.set_pc(0);
+    cpu.set_jit_enabled(false);
+    cpu.exec(10).unwrap();
+
+    assert_eq!(cpu.fp64(9), 3.25);
+}
+
+fn fp_load(funct3: u32, rd: u32, rs1: u32, offset: i32) -> u32 {
+    ((offset as u32) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x07
+}
+
+fn fp_store(funct3: u32, rs1: u32, rs2: u32, offset: i32) -> u32 {
+    let off = offset as u32;
+    ((off >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | ((off & 0x1F) << 7) | 0x27
+}
+
+fn cbo(op: u32, rs1: u32) -> u32 {
+    (op << 20) | (rs1 << 15) | (2 << 12) | 0x0F
+}
+
+#[test]
+fn jit_interpreter_parity_fp_arith() {
+    let insns = [
+        fp_op(0x01, 0, 3, 1, 2),    // fadd.d f3, f1, f2
+        fp_op(0x05, 0, 4, 3, 2),    // fsub.d f4, f3, f2
+        fp_op(0x09, 0, 5, 4, 2),    // fmul.d f5, f4, f2
+        fp_op(0x0D, 0, 6, 5, 2),    // fdiv.d f6, f5, f2
+        fp_op(0x0D, 0, 7, 6, 0),    // fdiv.d f7, f6, f0 (DZ)
+        fp_op(0x0D, 0, 26, 0, 0),   // fdiv.d f26, f0, f0 (NV)
+        fp_op(0x2D, 0, 8, 6, 0),    // fsqrt.d f8, f6
+        fp_op(0x2D, 0, 28, 27, 0),  // fsqrt.d f28, f27 (negative, NV)
+        fp_op(0x15, 1, 9, 1, 2),    // fmax.d f9, f1, f2
+        fp_op(0x15, 0, 10, 1, 2),   // fmin.d f10, f1, f2
+        fp_op(0x15, 1, 21, 21, 22), // fmax.d f21, NaN, NaN
+        fp_op(0x15, 0, 25, 23, 24), // fmin.d f25, 1.0, NaN
+        fp_op(0x11, 0, 11, 1, 2),   // fsgnj.d f11, f1, f2
+        fp_op(0x11, 1, 12, 1, 2),   // fsgnjn.d f12, f1, f2
+        fp_op(0x11, 2, 13, 1, 2),   // fsgnjx.d f13, f1, f2
+        fp_op(0x51, 2, 14, 1, 2),   // feq.d x14, f1, f2
+        fp_op(0x51, 1, 15, 1, 2),   // flt.d x15, f1, f2
+        fp_op(0x51, 0, 16, 1, 2),   // fle.d x16, f1, f2
+        fp_op(0x21, 0, 19, 18, 0),  // fcvt.d.s f19, f18
+        fp_op(0x20, 0, 20, 19, 0),  // fcvt.s.d f20, f19
+        0x0000_0073,                // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp64(1, 1.5);
+        cpu.set_fp64(2, 2.75);
+        cpu.set_fp64(21, f64::NAN);
+        cpu.set_fp64(22, f64::NAN);
+        cpu.set_fp64(23, 1.0);
+        cpu.set_fp64(24, f64::NAN);
+        cpu.set_fp64(27, -4.0);
+        cpu.set_fp32(18, -2.5);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.fp64(3), 4.25);
+    assert_eq!(jit_cpu.fp64(9), 2.75);
+    assert_eq!(jit_cpu.fp64(10), 1.5);
+    assert_eq!(jit_cpu.reg(14), 0);
+    assert_eq!(jit_cpu.reg(15), 1);
+    assert_eq!(jit_cpu.reg(16), 1);
+    assert_eq!(jit_cpu.fp64(19), -2.5);
+    assert_eq!(jit_cpu.fp32(20), -2.5);
+    assert_eq!(jit_cpu.fp64(21).to_bits(), 0x7FF8_0000_0000_0000);
+    assert_eq!(jit_cpu.fp64(25), 1.0);
+    assert!(jit_cpu.fp64(7).is_infinite());
+    assert!(jit_cpu.fp64(26).is_nan());
+    assert!(jit_cpu.fp64(28).is_nan());
+    assert_ne!(jit_cpu.csr().fcsr & (1 << 3), 0, "DZ flag missing");
+    assert_ne!(jit_cpu.csr().fcsr & (1 << 4), 0, "NV flag missing");
+}
+
+#[test]
+fn jit_interpreter_parity_fp_convert() {
+    let insns = [
+        0xFF60_0093,               // addi x1, x0, -10
+        fp_op(0x69, 0, 2, 1, 0),   // fcvt.d.w f2, x1
+        fp_op(0x68, 0, 3, 1, 0),   // fcvt.s.w f3, x1
+        fp_op(0x61, 0, 4, 2, 0),   // fcvt.w.d x4, f2
+        fp_op(0x61, 0, 5, 2, 1),   // fcvt.wu.d x5, f2
+        fp_op(0x61, 0, 6, 2, 2),   // fcvt.l.d x6, f2
+        fp_op(0x61, 0, 7, 2, 3),   // fcvt.lu.d x7, f2
+        fp_op(0x71, 0, 8, 2, 0),   // fmv.x.d x8, f2
+        fp_op(0x71, 1, 9, 2, 0),   // fclass.d x9, f2
+        fp_op(0x79, 0, 10, 8, 0),  // fmv.d.x f10, x8
+        fp_op(0x70, 1, 11, 3, 0),  // fclass.s x11, f3
+        fp_op(0x70, 0, 12, 3, 0),  // fmv.x.w x12, f3
+        fp_op(0x78, 0, 13, 1, 0),  // fmv.w.x f13, x1
+        fp_op(0x61, 0, 14, 21, 0), // fcvt.w.d x14, f21 (NaN)
+        fp_op(0x71, 1, 15, 21, 0), // fclass.d x15, f21
+        fp_op(0x61, 0, 16, 20, 0), // fcvt.w.d 3e9 (saturate)
+        fp_op(0x61, 0, 17, 20, 1), // fcvt.wu.d 3e9 (saturate)
+        fp_op(0x61, 0, 18, 23, 2), // fcvt.l.d 1e300 (saturate)
+        fp_op(0x61, 0, 19, 23, 3), // fcvt.lu.d 1e300 (saturate)
+        fp_op(0x61, 0, 24, 22, 1), // fcvt.wu.d 5e9 (saturate)
+        0x0000_0073,               // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp64(21, f64::NAN);
+        cpu.set_fp64(20, 3.0e9);
+        cpu.set_fp64(22, 5.0e9);
+        cpu.set_fp64(23, 1.0e300);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.fp64(2), -10.0);
+    assert_eq!(jit_cpu.fp32(3), -10.0);
+    assert_eq!(jit_cpu.reg(4) as i64, -10);
+    assert_eq!(jit_cpu.reg(5), 0);
+    assert_eq!(jit_cpu.reg(6) as i64, -10);
+    assert_eq!(jit_cpu.reg(7), 0);
+    assert_eq!(jit_cpu.reg(8), (-10.0f64).to_bits());
+    assert_eq!(jit_cpu.reg(9), 1 << 1); // negative normal
+    assert_eq!(jit_cpu.fp64(10).to_bits(), (-10.0f64).to_bits());
+    assert_eq!(jit_cpu.reg(11), 1 << 1);
+    assert_eq!(jit_cpu.reg(12), 0xFFFF_FFFF_C120_0000);
+    assert_eq!(jit_cpu.fregs[13], 0xFFFF_FFFF_FFFF_FFF6);
+    assert_eq!(jit_cpu.reg(14), i32::MAX as u64);
+    assert_eq!(jit_cpu.reg(15), 1 << 9); // quiet NaN
+    assert_eq!(jit_cpu.reg(16), i32::MAX as u64);
+    assert_eq!(jit_cpu.reg(17), 0xFFFF_FFFF_B2D0_5E00);
+    assert_eq!(jit_cpu.reg(18), i64::MAX as u64);
+    assert_eq!(jit_cpu.reg(19), u64::MAX);
+    assert_eq!(jit_cpu.reg(24), u64::MAX);
+    assert_ne!(jit_cpu.csr().fcsr & (1 << 4), 0, "NV flag missing");
+}
+
+#[test]
+fn negative_load_offset() {
+    // ld a5, -1970(a5); ecall
+    let mut cpu = cpu_with(&[0x84E7_B783, 0x0000_0073]);
+    cpu.load_binary(&0x1122_3344_5566_7788u64.to_le_bytes(), 0x100)
+        .expect("load binary");
+    cpu.set_reg(15, 0x8000_0000 + 0x100 + 1970);
+    cpu.set_pc(0x8000_0000);
+    cpu.set_jit_enabled(false);
+    cpu.exec(10).unwrap();
+    assert_eq!(cpu.reg(15), 0x1122_3344_5566_7788);
+}
+
+#[test]
+fn jit_interpreter_parity_fp_mem() {
+    let insns = [
+        0x1000_0093,           // addi x1, x0, 0x100
+        fp_store(3, 1, 2, 0),  // fsd f2, 0(x1)
+        fp_load(3, 3, 1, 0),   // fld f3, 0(x1)
+        fp_store(2, 1, 5, 8),  // fsw f5, 8(x1)
+        fp_load(2, 4, 1, 8),   // flw f4, 8(x1)
+        fp_store(3, 1, 6, 16), // fsd f6, 16(x1)
+        fp_load(3, 7, 1, 16),  // fld f7, 16(x1)
+        0x0000_B203,           // ld x4, 0(x1)
+        0x0080_B183,           // ld x3, 8(x1)
+        0x0000_0073,           // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp64(2, -123.456);
+        cpu.set_fp32(5, 3.5);
+        cpu.set_fp64(6, 1.0e300);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.fp64(3), -123.456);
+    assert_eq!(jit_cpu.fp32(4), 3.5);
+    assert_eq!(jit_cpu.fp64(7), 1.0e300);
+    assert_eq!(jit_cpu.reg(4), (-123.456f64).to_bits());
+    assert_eq!(jit_cpu.reg(3) as u32, 3.5f32.to_bits());
+}
+
+#[test]
+fn jit_interpreter_parity_fp_fma() {
+    let insns = [
+        fp_fma(0x43, 0x01, 3, 1, 2, 4),    // fmadd.d
+        fp_fma(0x47, 0x01, 5, 1, 2, 4),    // fmsub.d
+        fp_fma(0x4B, 0x01, 6, 1, 2, 4),    // fnmsub.d
+        fp_fma(0x4F, 0x01, 7, 1, 2, 4),    // fnmadd.d
+        fp_fma(0x43, 0x00, 8, 11, 12, 14), // fmadd.s
+        0x0000_0073,                       // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_DIRTY;
+        cpu.set_fp64(1, 2.0);
+        cpu.set_fp64(2, 3.0);
+        cpu.set_fp64(4, 4.0);
+        cpu.set_fp32(11, 2.0);
+        cpu.set_fp32(12, 3.0);
+        cpu.set_fp32(14, 4.0);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.fp64(3), 10.0);
+    assert_eq!(jit_cpu.fp64(5), 2.0);
+    assert_eq!(jit_cpu.fp64(6), -2.0);
+    assert_eq!(jit_cpu.fp64(7), -10.0);
+    assert_eq!(jit_cpu.fp32(8), 10.0);
+}
+
+#[test]
+fn jit_interpreter_parity_bitmanip() {
+    let insns = [
+        bm_op(0x33, 0x10, 2, 10, 1, 2), // sh1add
+        bm_op(0x33, 0x10, 4, 11, 1, 2), // sh2add
+        bm_op(0x33, 0x10, 6, 12, 1, 2), // sh3add
+        bm_op(0x33, 0x20, 4, 13, 1, 2), // xnor
+        bm_op(0x33, 0x20, 6, 14, 1, 2), // orn
+        bm_op(0x33, 0x20, 7, 15, 1, 2), // andn
+        bm_op(0x33, 0x05, 4, 16, 1, 2), // min
+        bm_op(0x33, 0x05, 5, 17, 1, 2), // minu
+        bm_op(0x33, 0x05, 6, 18, 1, 2), // max
+        bm_op(0x33, 0x05, 7, 19, 1, 2), // maxu
+        bm_op(0x33, 0x14, 1, 20, 1, 2), // bset
+        bm_op(0x33, 0x24, 1, 21, 1, 2), // bclr
+        bm_op(0x33, 0x24, 5, 22, 1, 2), // bext
+        bm_op(0x33, 0x34, 1, 23, 1, 2), // binv
+        bm_op(0x33, 0x30, 1, 24, 1, 2), // rol
+        bm_op(0x33, 0x30, 5, 25, 1, 2), // ror
+        bm_op(0x33, 0x05, 1, 26, 1, 2), // clmul
+        bm_op(0x33, 0x05, 2, 27, 1, 2), // clmulr
+        bm_op(0x33, 0x05, 3, 28, 1, 2), // clmulh
+        bm_op(0x3B, 0x04, 0, 29, 1, 2), // add.uw
+        bm_op(0x3B, 0x04, 4, 30, 1, 2), // zext.h
+        bm_op(0x3B, 0x10, 2, 31, 1, 2), // sh1add.uw
+        bm_op(0x3B, 0x30, 1, 5, 1, 3),  // rolw
+        bm_op(0x3B, 0x30, 5, 6, 1, 3),  // rorw
+        bm_imm(0x13, 1, 7, 1, 0x600),   // clz
+        bm_imm(0x13, 1, 8, 1, 0x601),   // ctz
+        bm_imm(0x13, 1, 9, 1, 0x602),   // cpop
+        bm_imm(0x13, 1, 10, 1, 0x604),  // sext.b
+        bm_imm(0x13, 1, 11, 1, 0x605),  // sext.h
+        bm_imm(0x13, 5, 12, 1, 0x6B8),  // rev8
+        bm_imm(0x13, 5, 13, 1, 0x287),  // orc.b
+        bm_imm(0x13, 5, 14, 1, 0x603),  // rori 3
+        bm_imm(0x13, 5, 15, 1, 0x485),  // bexti 5
+        bm_imm(0x13, 1, 16, 1, 0x282),  // bseti 2
+        bm_imm(0x13, 1, 17, 1, 0x485),  // bclri 5
+        bm_imm(0x13, 1, 18, 1, 0x683),  // binvi 3
+        bm_imm(0x1B, 1, 19, 4, 0x600),  // clzw
+        bm_imm(0x1B, 1, 20, 4, 0x601),  // ctzw
+        bm_imm(0x1B, 1, 21, 4, 0x602),  // cpopw
+        bm_imm(0x1B, 5, 22, 4, 0x603),  // roriw 3
+        bm_imm(0x1B, 1, 23, 4, 0x087),  // slli.uw 7
+        0x0000_0073,                    // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.set_reg(1, 0x0123_4567_89AB_CDEF);
+        cpu.set_reg(2, 0xF0F0_0F0F_AAAA_5555);
+        cpu.set_reg(3, 37);
+        cpu.set_reg(4, 1);
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    let a = 0x0123_4567_89AB_CDEFu64;
+    let b = 0xF0F0_0F0F_AAAA_5555u64;
+    assert_eq!(jit_cpu.reg(24), a.rotate_left((b & 63) as u32));
+    assert_eq!(jit_cpu.reg(25), a.rotate_right((b & 63) as u32));
+    let (lo, hi) = RiscvCpu::clmul(a, b);
+    assert_eq!(jit_cpu.reg(26), lo);
+    assert_eq!(jit_cpu.reg(27), (lo >> 63) | (hi << 1));
+    assert_eq!(jit_cpu.reg(28), hi);
+    assert_eq!(jit_cpu.reg(12), a.swap_bytes());
+    assert_eq!(jit_cpu.reg(19), 31); // clzw 1
+    assert_eq!(jit_cpu.reg(20), 0); // ctzw 1
+    assert_eq!(jit_cpu.reg(21), 1); // cpopw 1
+    assert_eq!(jit_cpu.reg(22), 0x2000_0000); // roriw 3
+    assert_eq!(jit_cpu.reg(23), 0x80); // slli.uw 7
+    assert_eq!(jit_cpu.reg(29), (a as u32 as u64).wrapping_add(b));
+    assert_eq!(jit_cpu.reg(30), a & 0xFFFF);
+    assert_eq!(
+        jit_cpu.reg(31),
+        (a as u32 as u64).wrapping_shl(1).wrapping_add(b)
+    );
+}
+
+#[test]
+fn jit_interpreter_parity_div_overflow() {
+    let rtype = |opcode: u32, f3: u32, rd: u32, rs1: u32, rs2: u32| {
+        (0x01u32 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | opcode
+    };
+    let insns = [
+        rtype(0x33, 4, 3, 1, 2), // div   x3, x1, x2  (MIN / -1)
+        rtype(0x33, 6, 4, 1, 2), // rem   x4, x1, x2
+        rtype(0x3B, 4, 5, 9, 2), // divw  x5, x9, x2  (MIN32 / -1)
+        rtype(0x3B, 6, 6, 9, 2), // remw  x6, x9, x2
+        rtype(0x33, 4, 7, 1, 0), // div   x7, x1, x0  (divide by zero)
+        rtype(0x33, 6, 8, 1, 0), // rem   x8, x1, x0
+        0x0000_0073,             // ecall
+    ];
+    let setup = |cpu: &mut RiscvCpu| {
+        cpu.set_reg(1, i64::MIN as u64);
+        cpu.set_reg(2, u64::MAX); // -1
+        cpu.set_reg(9, 0xFFFF_FFFF_8000_0000); // i32::MIN, zero-extended
+    };
+    let jit_cpu = run_jit_parity_program_setup(&insns, true, setup);
+    let interp_cpu = run_jit_parity_program_setup(&insns, false, setup);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.reg(3), i64::MIN as u64);
+    assert_eq!(jit_cpu.reg(4), 0);
+    assert_eq!(jit_cpu.reg(5), 0xFFFF_FFFF_8000_0000);
+    assert_eq!(jit_cpu.reg(6), 0);
+    assert_eq!(jit_cpu.reg(7), u64::MAX);
+    assert_eq!(jit_cpu.reg(8), i64::MIN as u64);
+}
+
+#[test]
+fn jit_interpreter_parity_minstret_write() {
+    let insns = [
+        (0xB02u32 << 20) | (5 << 12) | 0x73, // csrwi minstret, 0
+        (0xB02u32 << 20) | (2 << 12) | (10 << 7) | 0x73, // csrr a0, minstret
+        0x0000_0073,                         // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+    assert_eq!(
+        jit_cpu.reg(10),
+        0,
+        "minstret write must suppress its own increment"
+    );
+    assert_eq!(interp_cpu.reg(10), 0);
+}
+
+#[test]
+fn jit_interpreter_parity_cbo() {
+    let insns = [
+        0x1000_0093, // addi x1, x0, 0x100
+        0x05A0_0113, // addi x2, x0, 0x5A
+        0x0020_B023, // sd x2, 0(x1)
+        cbo(4, 1),   // cbo.zero x1
+        0x0000_B183, // ld x3, 0(x1)
+        0x0380_B203, // ld x4, 56(x1)
+        cbo(1, 1),   // cbo.clean (no-op)
+        cbo(2, 1),   // cbo.flush (no-op)
+        cbo(0, 1),   // cbo.inval (no-op)
+        0x0000_0073, // ecall
+    ];
+    let jit_cpu = run_jit_parity_program(&insns, true);
+    let interp_cpu = run_jit_parity_program(&insns, false);
+    assert_jit_lowered(&jit_cpu);
+    assert_jit_parity(&jit_cpu, &interp_cpu);
+
+    assert_eq!(jit_cpu.reg(3), 0);
+    assert_eq!(jit_cpu.reg(4), 0);
+}
+
+fn fp_op(funct7: u32, funct3: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+    (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x53
+}
+
+fn fp_fma(opcode: u32, funct7: u32, rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
+    (rs3 << 27) | (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (rd << 7) | opcode
+}
+
+fn bm_op(opcode: u32, funct7: u32, funct3: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+    (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}
+
+fn bm_imm(opcode: u32, funct3: u32, rd: u32, rs1: u32, funct12: u32) -> u32 {
+    (funct12 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode
+}

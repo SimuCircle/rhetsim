@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-runtime"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-core     = { workspace = true }
+rhetsim-kit = { workspace = true }
+tracing          = { workspace = true }

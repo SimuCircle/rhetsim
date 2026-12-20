@@ -1,0 +1,1178 @@
+[package]
+name = "rhetsim-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+
+[features]
+default = ["kvm"]
+kvm = []
+
+[dev-dependencies]
+flate2 = { workspace = true }
+rhetsim-core = { path = "../foundation/rhetsim-core", features = ["serde"] }
+rhetsim-kit = { path = "../foundation/rhetsim-kit" }
+rhetsim-component-conformance = { path = "../simulator/rhetsim-component-conformance" }
+rhetsim-manifest = { path = "../simulator/rhetsim-manifest" }
+rhetsim-realizer = { path = "../simulator/rhetsim-realizer" }
+rhetsim-runtime = { path = "../simulator/rhetsim-runtime" }
+rhetsim-control = { path = "../simulator/rhetsim-control" }
+rhetsim-fdt = { path = "../foundation/rhetsim-fdt" }
+rhetsim-acpi = { path = "../foundation/rhetsim-acpi" }
+rhetsim-cpu-mock = { path = "fixtures/mock_cpu" }
+rhetsim-fixture-vcpu = { path = "fixtures/virtual_cpu" }
+rhetsim-cpu-riscv = { path = "../components/cpu/rhetsim-cpu-riscv" }
+rhetsim-cpu-arm = { path = "../components/cpu/rhetsim-cpu-arm" }
+rhetsim-mem-dram = { path = "../components/memory/rhetsim-mem-dram" }
+rhetsim-mem-sram = { path = "../components/memory/rhetsim-mem-sram" }
+rhetsim-mem-gddr = { path = "../components/memory/rhetsim-mem-gddr" }
+rhetsim-io-uart = { path = "../components/io/rhetsim-io-uart" }
+rhetsim-io-dma = { path = "../components/io/rhetsim-io-dma" }
+rhetsim-intc-clint = { path = "../components/intc/rhetsim-intc-clint" }
+rhetsim-intc-plic = { path = "../components/intc/rhetsim-intc-plic" }
+rhetsim-intc-gicv3 = { path = "../components/intc/rhetsim-intc-gicv3" }
+rhetsim-npu-selfdef = { path = "../components/accel/rhetsim-npu-selfdef" }
+rhetsim-kpu-k230 = { path = "../components/accel/rhetsim-kpu-k230" }
+rhetsim-k230-ai2d = { path = "../components/accel/rhetsim-k230-ai2d" }
+rhetsim-gpgpu-hetero = { path = "../components/accel/rhetsim-gpgpu-hetero" }
+rhetsim-dpu-sapphire = { path = "../components/accel/rhetsim-dpu-sapphire" }
+rhetsim-kpu-k230-perf = { path = "../components/accel/rhetsim-kpu-k230-perf" }
+rhetsim-ai2d-k230-perf = { path = "../components/accel/rhetsim-ai2d-k230-perf" }
+rhetsim-virtio-api = { workspace = true }
+rhetsim-virtio = { path = "../components/virtio/rhetsim-virtio" }
+rhetsim-virtio-net = { path = "../components/net/rhetsim-virtio-net" }
+rhetsim-virtio-console = { path = "../components/char/rhetsim-virtio-console" }
+rhetsim-pci = { workspace = true }
+rhetsim-bus-pci = { path = "../components/bus/rhetsim-bus-pci" }
+rhetsim-misc-composite-npu = { path = "../components/misc/rhetsim-misc-composite-npu" }
+rhetsim-plugin-timer-fixture = { path = "fixtures/plugin-timer" }
+rhetsim-plugin-host = { path = "../foundation/rhetsim-plugin-host" }
+rhetsim-ip = { path = "../simulator/rhetsim-ip" }
+rhetsim-hotplug = { path = "../simulator/rhetsim-hotplug" }
+rhetsim-misc-hotplug-endpoint = { path = "../components/misc/rhetsim-misc-hotplug-endpoint" }
+rhetsim-plugin-abi = { path = "../foundation/rhetsim-plugin-abi" }
+rhetsim-fixture-cross-model = { path = "fixtures/cross_model" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "0.8"
+tracing = { workspace = true }
+object = { version = "0.36", default-features = false, features = ["read_core", "elf"] }
+rhetsim-plugin = { path = "../foundation/rhetsim-plugin" }
+rhetsim-riscv-isa = { path = "../foundation/rhetsim-riscv-isa" }
+rhetsim-dtb = { path = "../simulator/rhetsim-dtb" }
+rhetsim-ai2d-k230-model-api = { path = "../components/accel/rhetsim-ai2d-k230-model-api" }
+rhetsim-kpu-k230-model-api = { path = "../components/accel/rhetsim-kpu-k230-model-api" }
+rhetsim-virtio-rng = { path = "../components/char/rhetsim-virtio-rng" }
+rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86" }
+rhetsim-io-i2c-dw = { path = "../components/io/rhetsim-io-i2c-dw" }
+rhetsim-io-k230-media = { path = "../components/io/rhetsim-io-k230-media" }
+rhetsim-io-mailbox = { path = "../components/io/rhetsim-io-mailbox" }
+rhetsim-io-rng = { path = "../components/io/rhetsim-io-rng" }
+rhetsim-misc-k230 = { path = "../components/misc/rhetsim-misc-k230" }
+rhetsim-misc-sifive-test = { path = "../components/misc/rhetsim-misc-sifive-test" }
+rhetsim-disk-image = { path = "../components/storage/rhetsim-disk-image" }
+rhetsim-io-sdhci = { path = "../components/storage/rhetsim-io-sdhci" }
+rhetsim-virtio-blk = { path = "../components/storage/rhetsim-virtio-blk" }
+rhetsim-builtin = { path = "../entry/rhetsim-builtin" }
+rhetsim-cli = { path = "../entry/rhetsim-cli" }
+rhetsim-dbg = { path = "../tools/rhetsim-dbg" }
+rhetsim-test = { path = "../tools/rhetsim-test" }
+
+[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
+rhetsim-cpu-x86 = { path = "../components/cpu/rhetsim-cpu-x86", features = ["kvm"] }
+
+[[test]]
+name = "cli-cli_ux"
+path = "cli/cli_ux.rs"
+
+[[test]]
+name = "cli-domains"
+path = "cli/domains.rs"
+
+[[test]]
+name = "cli-arm_boot"
+path = "cli/arm_boot.rs"
+
+[[test]]
+name = "cli-arm_linux_boot"
+path = "cli/arm_linux_boot.rs"
+
+[[test]]
+name = "cli-x86_kvm"
+path = "cli/x86_kvm.rs"
+
+[[test]]
+name = "cli-monitor"
+path = "cli/monitor.rs"
+
+[[test]]
+name = "cli-qmp"
+path = "cli/qmp.rs"
+
+[[test]]
+name = "cli-plugin"
+path = "cli/plugin.rs"
+
+[[test]]
+name = "cli-ip"
+path = "cli/ip.rs"
+
+[[test]]
+name = "cli-slots"
+path = "cli/slots.rs"
+
+[[test]]
+name = "cli-hotplug"
+path = "cli/hotplug.rs"
+
+[[test]]
+name = "cli-interop"
+path = "cli/interop.rs"
+
+[[test]]
+name = "ip-package"
+path = "ip/package.rs"
+
+[[test]]
+name = "cli-run"
+path = "cli/run.rs"
+
+[[test]]
+name = "cli-cross_model"
+path = "cli/cross_model.rs"
+
+[[test]]
+name = "cli-test"
+path = "cli/test.rs"
+
+[[test]]
+name = "cli-test_driver"
+path = "cli/test_driver.rs"
+
+[[test]]
+name = "cli-subcommands"
+path = "cli/subcommands.rs"
+
+[[test]]
+name = "components-accel-ai2d-functional"
+path = "components/accel-ai2d/functional.rs"
+
+[[test]]
+name = "components-accel-kpu-functional"
+path = "components/accel-kpu/functional.rs"
+
+[[test]]
+name = "components-accel-npu-conformance"
+path = "components/accel-npu/conformance.rs"
+
+[[test]]
+name = "components-accel-npu-dma_port"
+path = "components/accel-npu/dma_port.rs"
+
+[[test]]
+name = "components-accel-npu-functional"
+path = "components/accel-npu/functional.rs"
+
+[[test]]
+name = "components-cpu-arm-arm_boot"
+path = "components/cpu-arm/arm_boot.rs"
+
+[[test]]
+name = "components-cpu-arm-conformance"
+path = "components/cpu-arm/conformance.rs"
+
+
+[[test]]
+name = "components-cpu-riscv-cross_page"
+path = "components/cpu-riscv/cross_page.rs"
+[[test]]
+name = "components-cpu-riscv-conformance"
+path = "components/cpu-riscv/conformance.rs"
+
+[[test]]
+name = "components-cpu-riscv-isa_compliance"
+path = "components/cpu-riscv/isa_compliance.rs"
+
+[[test]]
+name = "components-cpu-riscv-jit_difftest"
+path = "components/cpu-riscv/jit_difftest.rs"
+
+[[test]]
+name = "components-cpu-riscv-mttcg_atomics"
+path = "components/cpu-riscv/mttcg_atomics.rs"
+
+[[test]]
+name = "components-cpu-riscv-spike_difftest"
+path = "components/cpu-riscv/spike_difftest.rs"
+
+[[test]]
+name = "components-cpu-x86-bzimage_boot"
+path = "components/cpu-x86/bzimage_boot.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-kvm_smoke"
+path = "components/cpu-x86/kvm_smoke.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-long_mode_irq"
+path = "components/cpu-x86/long_mode_irq.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-pit_timer"
+path = "components/cpu-x86/pit_timer.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-poweroff"
+path = "components/cpu-x86/poweroff.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-protected_mmio"
+path = "components/cpu-x86/protected_mmio.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-cpu-x86-uart_irq"
+path = "components/cpu-x86/uart_irq.rs"
+required-features = ["kvm"]
+
+[[test]]
+name = "components-intc-gicv3-integ_test"
+path = "components/intc-gicv3/integ_test.rs"
+
+[[test]]
+name = "components-intc-gicv3-unit_test"
+path = "components/intc-gicv3/unit_test.rs"
+
+[[test]]
+name = "components-intc-plic-conformance"
+path = "components/intc-plic/conformance.rs"
+
+[[test]]
+name = "components-io-dma-conformance"
+path = "components/io-dma/conformance.rs"
+
+[[test]]
+name = "components-io-uart-conformance"
+path = "components/io-uart/conformance.rs"
+
+[[test]]
+name = "components-perf-ai2d-conformance"
+path = "components/perf-ai2d/conformance.rs"
+
+[[test]]
+name = "components-perf-kpu-conformance"
+path = "components/perf-kpu/conformance.rs"
+
+[[test]]
+name = "plugin-abi"
+path = "plugin/abi.rs"
+
+[[test]]
+name = "fdt-roundtrip"
+path = "fdt/roundtrip.rs"
+
+[[test]]
+name = "manifest-boot_desc"
+path = "manifest/boot_desc.rs"
+
+[[test]]
+name = "manifest-boot_plan"
+path = "manifest/boot_plan.rs"
+
+[[test]]
+name = "manifest-boot_sequence"
+path = "manifest/boot_sequence.rs"
+
+[[test]]
+name = "manifest-boundaries"
+path = "manifest/boundaries.rs"
+
+[[test]]
+name = "manifest-boundary_runtime"
+path = "manifest/boundary_runtime.rs"
+
+[[test]]
+name = "manifest-child_domains"
+path = "manifest/child_domains.rs"
+
+[[test]]
+name = "manifest-composite"
+path = "manifest/composite.rs"
+
+[[test]]
+name = "manifest-cross_cutting"
+path = "manifest/cross_cutting.rs"
+
+[[test]]
+name = "manifest-dma_port"
+path = "manifest/dma_port.rs"
+
+[[test]]
+name = "manifest-domains"
+path = "manifest/domains.rs"
+
+[[test]]
+name = "manifest-expanded"
+path = "manifest/expanded.rs"
+
+[[test]]
+name = "manifest-slots"
+path = "manifest/slots.rs"
+
+[[test]]
+name = "manifest-interop"
+path = "manifest/interop.rs"
+
+[[test]]
+name = "manifest-expanded_load"
+path = "manifest/expanded_load.rs"
+
+[[test]]
+name = "manifest-expanded_validation"
+path = "manifest/expanded_validation.rs"
+
+[[test]]
+name = "manifest-power"
+path = "manifest/power.rs"
+
+[[test]]
+name = "manifest-power_runtime"
+path = "manifest/power_runtime.rs"
+
+[[test]]
+name = "manifest-profile"
+path = "manifest/profile.rs"
+
+[[test]]
+name = "manifest-realize"
+path = "manifest/realize.rs"
+
+[[test]]
+name = "manifest-scopes"
+path = "manifest/scopes.rs"
+
+[[test]]
+name = "manifest-topology"
+path = "manifest/topology.rs"
+
+[[test]]
+name = "manifest-view"
+path = "manifest/view.rs"
+
+[[test]]
+name = "runtime-arm_gicv3_irq"
+path = "runtime/arm_gicv3_irq.rs"
+
+[[test]]
+name = "runtime-arm_soc"
+path = "runtime/arm_soc.rs"
+
+[[test]]
+name = "runtime-boot_sequence"
+path = "runtime/boot_sequence.rs"
+
+[[test]]
+name = "runtime-boot_slot_pci"
+path = "runtime/boot_slot_pci.rs"
+
+[[test]]
+name = "runtime-checker_v1"
+path = "runtime/checker_v1.rs"
+
+[[test]]
+name = "runtime-composition"
+path = "runtime/composition.rs"
+
+[[test]]
+name = "runtime-dpu_benchmark"
+path = "runtime/dpu_benchmark.rs"
+
+[[test]]
+name = "runtime-dpu_child"
+path = "runtime/dpu_child.rs"
+
+[[test]]
+name = "runtime-cpu_as_unit"
+path = "runtime/cpu_as_unit.rs"
+
+[[test]]
+name = "runtime-cpu_profiles"
+path = "runtime/cpu_profiles.rs"
+
+[[test]]
+name = "runtime-end_to_end"
+path = "runtime/end_to_end.rs"
+
+[[test]]
+name = "runtime-gpgpu_kernel_dispatch"
+path = "runtime/gpgpu_kernel_dispatch.rs"
+
+[[test]]
+name = "runtime-hello_riscv"
+path = "runtime/hello_riscv.rs"
+
+[[test]]
+name = "runtime-hetero_arm_riscv"
+path = "runtime/hetero_arm_riscv.rs"
+
+[[test]]
+name = "runtime-hetero_arm_rv_gpgpu"
+path = "runtime/hetero_arm_rv_gpgpu.rs"
+
+[[test]]
+name = "runtime-hetero_cpu_gpgpu"
+path = "runtime/hetero_cpu_gpgpu.rs"
+
+[[test]]
+name = "runtime-k3_accel_platform"
+path = "runtime/k3_accel_platform.rs"
+
+[[test]]
+name = "runtime-linux_boot"
+path = "runtime/linux_boot.rs"
+
+[[test]]
+name = "runtime-npu_benchmark"
+path = "runtime/npu_benchmark.rs"
+
+[[test]]
+name = "runtime-npu_platform"
+path = "runtime/npu_platform.rs"
+
+[[test]]
+name = "runtime-opensbi_boot"
+path = "runtime/opensbi_boot.rs"
+
+[[test]]
+name = "runtime-pcie_device_access"
+path = "runtime/pcie_device_access.rs"
+
+[[test]]
+name = "runtime-riscv_sv39"
+path = "runtime/riscv_sv39.rs"
+
+[[test]]
+name = "runtime-qos_runtime"
+path = "runtime/qos_runtime.rs"
+
+[[test]]
+name = "runtime-scoped_scheduling"
+path = "runtime/scoped_scheduling.rs"
+
+[[test]]
+name = "runtime-shared_free_running"
+path = "runtime/shared_free_running.rs"
+
+[[test]]
+name = "runtime-timer_interrupt"
+path = "runtime/timer_interrupt.rs"
+
+[[test]]
+name = "runtime-timing_sync"
+path = "runtime/timing_sync.rs"
+
+[[test]]
+name = "runtime-transaction_completion"
+path = "runtime/transaction_completion.rs"
+
+[[test]]
+name = "runtime-vertical_slice"
+path = "runtime/vertical_slice.rs"
+
+[[test]]
+name = "unit-rhetsim-fdt-tests"
+path = "unit/rhetsim-fdt/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-checker-tests"
+path = "unit/rhetsim-core/checker/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-diag-tests"
+path = "unit/rhetsim-core/diag/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-digest-tests"
+path = "unit/rhetsim-core/digest/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-iommu-tests"
+path = "unit/rhetsim-core/iommu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-mem_handle-tests"
+path = "unit/rhetsim-core/mem_handle/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-memory_model-tests"
+path = "unit/rhetsim-core/memory_model/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-metrics-tests"
+path = "unit/rhetsim-core/metrics/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-observability-tests"
+path = "unit/rhetsim-core/observability/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-pio-tests"
+path = "unit/rhetsim-core/pio/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-qos-tests"
+path = "unit/rhetsim-core/qos/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-sync-tests"
+path = "unit/rhetsim-core/sync/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-time-tests"
+path = "unit/rhetsim-core/time/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-mem_bus-tests"
+path = "unit/rhetsim-core/bus/mem_bus/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-sync_bus-tests"
+path = "unit/rhetsim-core/bus/sync_bus/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-bus-timing_coordinator-tests"
+path = "unit/rhetsim-core/bus/timing_coordinator/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-core-backend-transaction-tests"
+path = "unit/rhetsim-core/backend/transaction/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-behavior-tests"
+path = "unit/rhetsim-kit/behavior/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-boundary-tests"
+path = "unit/rhetsim-kit/boundary/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-catalog-tests"
+path = "unit/rhetsim-kit/catalog/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-class-tests"
+path = "unit/rhetsim-kit/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-clock-tests"
+path = "unit/rhetsim-kit/clock/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-config-tests"
+path = "unit/rhetsim-kit/config/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-conformance-tests"
+path = "unit/rhetsim-kit/conformance/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-dma-tests"
+path = "unit/rhetsim-kit/dma/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-dma_port-tests"
+path = "unit/rhetsim-kit/dma_port/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-execution-tests"
+path = "unit/rhetsim-kit/execution/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-irq-tests"
+path = "unit/rhetsim-kit/irq/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-power-tests"
+path = "unit/rhetsim-kit/power/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-registry-tests"
+path = "unit/rhetsim-kit/registry/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-regs-tests"
+path = "unit/rhetsim-kit/regs/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-scope-tests"
+path = "unit/rhetsim-kit/scope/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kit-trace-tests"
+path = "unit/rhetsim-kit/trace/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-pci-tests"
+path = "unit/rhetsim-pci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-plugin-tests"
+path = "unit/rhetsim-plugin/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-plugin-abi-tests"
+path = "unit/rhetsim-plugin-abi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-riscv-isa-tests"
+path = "unit/rhetsim-riscv-isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-api-iommu-tests"
+path = "unit/rhetsim-virtio-api/iommu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-session-tests"
+path = "unit/rhetsim-control/session/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-component-conformance-conformance-tests"
+path = "unit/rhetsim-component-conformance/conformance/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-checker-tests"
+path = "unit/rhetsim-control/checker/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-command-tests"
+path = "unit/rhetsim-control/command/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-cross_model-tests"
+path = "unit/rhetsim-control/cross_model/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-evidence-tests"
+path = "unit/rhetsim-control/evidence/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-execute-tests"
+path = "unit/rhetsim-control/execute/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-free_running-tests"
+path = "unit/rhetsim-control/free_running/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-manifest_overrides-tests"
+path = "unit/rhetsim-control/manifest_overrides/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-metrics-tests"
+path = "unit/rhetsim-control/metrics/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-provider-tests"
+path = "unit/rhetsim-control/provider/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-builtin_presets-tests"
+path = "unit/rhetsim-control/builtin_presets/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-replay-tests"
+path = "unit/rhetsim-control/replay/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-request-tests"
+path = "unit/rhetsim-control/request/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-run_dir-tests"
+path = "unit/rhetsim-control/run_dir/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-control-scenario-tests"
+path = "unit/rhetsim-control/scenario/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dtb-tests"
+path = "unit/rhetsim-dtb/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-acpi-tests"
+path = "unit/rhetsim-acpi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-hotplug-tests"
+path = "unit/rhetsim-hotplug/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ip-tests"
+path = "unit/rhetsim-ip/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-manifest-plans-dtb-tests"
+path = "unit/rhetsim-manifest/plans/dtb/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-manifest-pipeline-validator-tests"
+path = "unit/rhetsim-manifest/pipeline/validator/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-system_desc-tests"
+path = "unit/rhetsim-realizer/system_desc/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boot-tests"
+path = "unit/rhetsim-realizer/boot/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boot_prepare-tests"
+path = "unit/rhetsim-realizer/boot_prepare/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boundary_channel-tests"
+path = "unit/rhetsim-realizer/boundary_channel/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-boundary_ext-tests"
+path = "unit/rhetsim-realizer/boundary_ext/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-dma_port-tests"
+path = "unit/rhetsim-realizer/dma_port/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-fidelity-tests"
+path = "unit/rhetsim-realizer/fidelity/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-power_manager-tests"
+path = "unit/rhetsim-realizer/power_manager/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-realizer-power_runtime-tests"
+path = "unit/rhetsim-realizer/power_runtime/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-runtime-mttcg-tests"
+path = "unit/rhetsim-runtime/mttcg/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-isa-tests"
+path = "unit/rhetsim-cpu-riscv/isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-contracts-tests"
+path = "unit/rhetsim-cpu-riscv/contracts/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-cpu-tests"
+path = "unit/rhetsim-cpu-riscv/cpu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-k230-ai2d-tests"
+path = "unit/rhetsim-k230-ai2d/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dpu-sapphire-class-tests"
+path = "unit/rhetsim-dpu-sapphire/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dpu-sapphire-tests"
+path = "unit/rhetsim-dpu-sapphire/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dpu-sapphire-virtio_service-tests"
+path = "unit/rhetsim-dpu-sapphire/virtio_service/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-gpgpu-hetero-tests"
+path = "unit/rhetsim-gpgpu-hetero/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-gpgpu-hetero-sm-tests"
+path = "unit/rhetsim-gpgpu-hetero/sm/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-tests"
+path = "unit/rhetsim-kpu-k230/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-interpreter-tests"
+path = "unit/rhetsim-kpu-k230/interpreter/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-npu-selfdef-desc-tests"
+path = "unit/rhetsim-npu-selfdef/desc/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-npu-selfdef-class-tests"
+path = "unit/rhetsim-npu-selfdef/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-npu-selfdef-timing-tests"
+path = "unit/rhetsim-npu-selfdef/timing/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-model-api-job-tests"
+path = "unit/rhetsim-ai2d-k230-model-api/job/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-model-api-work_counters-tests"
+path = "unit/rhetsim-ai2d-k230-model-api/work_counters/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-model-api-isa-tests"
+path = "unit/rhetsim-kpu-k230-model-api/isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-perf-device-tests"
+path = "unit/rhetsim-ai2d-k230-perf/device/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-perf-report-tests"
+path = "unit/rhetsim-ai2d-k230-perf/report/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-perf-timing-tests"
+path = "unit/rhetsim-ai2d-k230-perf/timing/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-ai2d-k230-perf-prepare-tests"
+path = "unit/rhetsim-ai2d-k230-perf/prepare/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-perf-analyze-tests"
+path = "unit/rhetsim-kpu-k230-perf/analyze/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-perf-device-tests"
+path = "unit/rhetsim-kpu-k230-perf/device/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-perf-report-tests"
+path = "unit/rhetsim-kpu-k230-perf/report/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-kpu-k230-perf-timing-tests"
+path = "unit/rhetsim-kpu-k230-perf/timing/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-bus-pci-class-tests"
+path = "unit/rhetsim-bus-pci/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-bus-pci-tests"
+path = "unit/rhetsim-bus-pci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-console-tests"
+path = "unit/rhetsim-virtio-console/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-rng-tests"
+path = "unit/rhetsim-virtio-rng/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-config-tests"
+path = "unit/rhetsim-cpu-arm/config/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-profile-tests"
+path = "unit/rhetsim-cpu-arm/profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-boot-tests"
+path = "unit/rhetsim-cpu-arm/boot/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-contracts-tests"
+path = "unit/rhetsim-cpu-arm/contracts/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-fp_lse-tests"
+path = "unit/rhetsim-cpu-arm/fp_lse/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-cpu-tests"
+path = "unit/rhetsim-cpu-arm/cpu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-frontend-decode-tests"
+path = "unit/rhetsim-cpu-arm/frontend/decode/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-frontend-jit-tests"
+path = "unit/rhetsim-cpu-arm/frontend/jit/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-isa-tests"
+path = "unit/rhetsim-cpu-arm/isa/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-exception-tests"
+path = "unit/rhetsim-cpu-arm/exception/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-arm-mmu-tests"
+path = "unit/rhetsim-cpu-arm/mmu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-config-tests"
+path = "unit/rhetsim-cpu-riscv/config/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-csr-tests"
+path = "unit/rhetsim-cpu-riscv/csr/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-mmu-tests"
+path = "unit/rhetsim-cpu-riscv/mmu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-pmp-tests"
+path = "unit/rhetsim-cpu-riscv/pmp/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-rvv_census-tests"
+path = "unit/rhetsim-cpu-riscv/rvv_census/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-frontend-fp-tests"
+path = "unit/rhetsim-cpu-riscv/frontend/fp/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-riscv-profile-tests"
+path = "unit/rhetsim-cpu-riscv/profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-acpi-tests"
+path = "unit/rhetsim-cpu-x86/acpi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-console-tests"
+path = "unit/rhetsim-cpu-x86/console/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-fwcfg-tests"
+path = "unit/rhetsim-cpu-x86/fwcfg/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-kvm-tests"
+path = "unit/rhetsim-cpu-x86/kvm/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-tests"
+path = "unit/rhetsim-cpu-x86/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cpu-x86-uart-tests"
+path = "unit/rhetsim-cpu-x86/uart/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-intc-clint-tests"
+path = "unit/rhetsim-intc-clint/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-intc-gicv3-gicv3-tests"
+path = "unit/rhetsim-intc-gicv3/gicv3/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-intc-plic-class-tests"
+path = "unit/rhetsim-intc-plic/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-intc-plic-tests"
+path = "unit/rhetsim-intc-plic/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-dma-tests"
+path = "unit/rhetsim-io-dma/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-i2c-dw-device-tests"
+path = "unit/rhetsim-io-i2c-dw/device/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-i2c-dw-tests"
+path = "unit/rhetsim-io-i2c-dw/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-csi-tests"
+path = "unit/rhetsim-io-k230-media/csi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-dsi-tests"
+path = "unit/rhetsim-io-k230-media/dsi/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-frame-tests"
+path = "unit/rhetsim-io-k230-media/frame/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-isp-tests"
+path = "unit/rhetsim-io-k230-media/isp/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-regfile-tests"
+path = "unit/rhetsim-io-k230-media/regfile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-k230-media-vse-tests"
+path = "unit/rhetsim-io-k230-media/vse/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-mailbox-tests"
+path = "unit/rhetsim-io-mailbox/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-rng-tests"
+path = "unit/rhetsim-io-rng/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-uart-tests"
+path = "unit/rhetsim-io-uart/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-uart-class-tests"
+path = "unit/rhetsim-io-uart/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-mem-dram-tests"
+path = "unit/rhetsim-mem-dram/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-mem-dram-class-tests"
+path = "unit/rhetsim-mem-dram/class/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-mem-gddr-tests"
+path = "unit/rhetsim-mem-gddr/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-mem-sram-tests"
+path = "unit/rhetsim-mem-sram/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-composite-npu-tests"
+path = "unit/rhetsim-misc-composite-npu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-hotplug-endpoint-tests"
+path = "unit/rhetsim-misc-hotplug-endpoint/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-k230-gpio-tests"
+path = "unit/rhetsim-misc-k230/gpio/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-k230-regs-tests"
+path = "unit/rhetsim-misc-k230/regs/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-k230-sysctl-tests"
+path = "unit/rhetsim-misc-k230/sysctl/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-misc-sifive-test-tests"
+path = "unit/rhetsim-misc-sifive-test/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-net-tests"
+path = "unit/rhetsim-virtio-net/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-net-timing-tests"
+path = "unit/rhetsim-virtio-net/timing/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-net-user-tests"
+path = "unit/rhetsim-virtio-net/user/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-disk-image-tests"
+path = "unit/rhetsim-disk-image/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-disk-image-qcow2-tests"
+path = "unit/rhetsim-disk-image/qcow2/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-io-sdhci-tests"
+path = "unit/rhetsim-io-sdhci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-blk-tests"
+path = "unit/rhetsim-virtio-blk/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-iommu-tests"
+path = "unit/rhetsim-virtio/iommu/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-mmio-tests"
+path = "unit/rhetsim-virtio/mmio/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-virtio-pci-tests"
+path = "unit/rhetsim-virtio/pci/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-tests"
+path = "unit/rhetsim-builtin/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-pipeline-tests"
+path = "unit/rhetsim-builtin/pipeline/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-builtin-profile-tests"
+path = "unit/rhetsim-builtin/profile/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-monitor-tests"
+path = "unit/rhetsim-cli/monitor/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-quick-tests"
+path = "unit/rhetsim-cli/quick/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-profiles-tests"
+path = "unit/rhetsim-cli/profiles/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-test-report-tests"
+path = "unit/rhetsim-test/report/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-cli-logging-tests"
+path = "unit/rhetsim-cli/cli/logging/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-cli-tests"
+path = "unit/rhetsim-cli/cli/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-boot_plan-tests"
+path = "unit/rhetsim-cli/boot_plan/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-built_platform-tests"
+path = "unit/rhetsim-cli/built_platform/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-cli-options-tests"
+path = "unit/rhetsim-cli/options/tests.rs"
+
+[[test]]
+name = "unit-rhetsim-dbg-debugger-tests"
+path = "unit/rhetsim-dbg/debugger/tests.rs"

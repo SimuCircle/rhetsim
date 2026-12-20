@@ -1,0 +1,68 @@
+# Chiplet die-to-die reference topology (A7.3b): two dies connected by a
+# declarative coherent d2d boundary with QoS declaration. Link windows,
+# coherency and QoS are declarations/interfaces only; the runtime boundary
+# is a deterministic test double. This document is validated and listed,
+# not booted as a full machine in A7.3b.
+schema_version = 2
+name = "chiplet-d2d"
+
+[[domains]]
+id = "root"
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-riscv"
+
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+size = 16777216
+base = 0x80000000
+
+[[domains.buses]]
+kind = "mem"
+id = "die0-sys"
+initiators = ["cpu0"]
+targets = [{ unit = "dram0", base = 0x80000000 }]
+
+[[domains]]
+id = "die1"
+parent = "root"
+execution = "passive"
+
+[[domains.units]]
+id = "sram0"
+kind = "rhetsim-mem-sram"
+[domains.units.config]
+size = 1048576
+base = 0
+
+[[boundaries]]
+id = "d2d0"
+kind = "chiplet"
+owner = "platform"
+
+[[boundaries.sides]]
+domain = "root"
+window_base = 0
+window_size = 0
+
+[[boundaries.sides]]
+domain = "die1"
+window_base = 0
+window_size = 0
+
+[boundaries.chiplet]
+protocol = "ucie"
+coherency = true
+
+[boundaries.chiplet.qos]
+bandwidth_gbps = 64
+latency_ns = 80
+
+[[boundaries.chiplet.links]]
+side = "a"
+base = 0x6000000000
+size = 0x10000000
+target_base = 0

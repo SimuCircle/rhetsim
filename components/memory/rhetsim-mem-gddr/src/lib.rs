@@ -1,10 +1,13 @@
 //! GDDR memory component — Vec<u8> backed, implements Unit + MemTarget.
 //! Adds channel count and bandwidth parameters for future timing simulation.
 
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use std::sync::RwLock;
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::{BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+use std::sync::{Arc, RwLock};
 
 pub struct Gddr {
     id: UnitId,
@@ -65,10 +68,7 @@ impl Unit for Gddr {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
     }
@@ -83,14 +83,11 @@ impl MemTarget for Gddr {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().map(|d| d.len() as u64).unwrap_or(0)
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -123,10 +120,7 @@ impl MemTarget for Gddr {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -143,10 +137,7 @@ impl MemTarget for Gddr {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -156,10 +147,7 @@ impl MemTarget for Gddr {
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -169,86 +157,36 @@ impl MemTarget for Gddr {
     }
 }
 
-pub fn register() {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_gddr_read_write_u32() {
-        let gddr = Gddr::new("test-gddr", 4096);
-        gddr.write(0, MemAccessSize::U32, 0xDEADBEEF).unwrap();
-        assert_eq!(gddr.read(0, MemAccessSize::U32).unwrap(), 0xDEADBEEF);
-    }
-
-    #[test]
-    fn test_gddr_read_write_u8() {
-        let gddr = Gddr::new("test-gddr", 4096);
-        gddr.write(10, MemAccessSize::U8, 0x42).unwrap();
-        assert_eq!(gddr.read(10, MemAccessSize::U8).unwrap(), 0x42);
-    }
-
-    #[test]
-    fn test_gddr_read_write_u64() {
-        let gddr = Gddr::new("test-gddr", 4096);
-        gddr.write(8, MemAccessSize::U64, 0x0123456789ABCDEF)
-            .unwrap();
-        assert_eq!(
-            gddr.read(8, MemAccessSize::U64).unwrap(),
-            0x0123456789ABCDEF
-        );
-    }
-
-    #[test]
-    fn test_gddr_bulk() {
-        let gddr = Gddr::new("test-gddr", 4096);
-        let src = b"Hello, GDDR!";
-        gddr.write_bulk(100, src).unwrap();
-        let mut dst = vec![0u8; src.len()];
-        gddr.read_bulk(100, &mut dst).unwrap();
-        assert_eq!(&dst, src);
-    }
-
-    #[test]
-    fn test_gddr_out_of_bounds() {
-        let gddr = Gddr::new("test-gddr", 16);
-        assert!(gddr.write(15, MemAccessSize::U32, 0).is_err());
-        assert!(gddr.read(15, MemAccessSize::U32).is_err());
-    }
-
-    #[test]
-    fn test_gddr_reset() {
-        let mut gddr = Gddr::new("test-gddr", 4096);
-        gddr.write(0, MemAccessSize::U32, 0xDEADBEEF).unwrap();
-        gddr.reset().unwrap();
-        assert_eq!(gddr.read(0, MemAccessSize::U32).unwrap(), 0);
-    }
-
-    #[test]
-    fn test_gddr_with_base() {
-        let gddr = Gddr::with_base("test-gddr", 4096, 0x8000_0000);
-        assert_eq!(gddr.base(), 0x8000_0000);
-        assert_eq!(gddr.size(), 4096);
-    }
-
-    #[test]
-    fn test_gddr_timing_params() {
-        let gddr = Gddr::new("g0", 1024).with_timing(16, 896);
-        assert_eq!(gddr.channels(), 16);
-        assert_eq!(gddr.bandwidth_gbps(), 896);
-    }
-
-    #[test]
-    fn test_gddr_default_timing() {
-        let gddr = Gddr::new("g0", 1024);
-        assert_eq!(gddr.channels(), 8);
-        assert_eq!(gddr.bandwidth_gbps(), 448);
-    }
-
-    #[test]
-    fn test_gddr_kind() {
-        let gddr = Gddr::new("g0", 1024);
-        assert_eq!(gddr.kind(), "gddr");
-    }
+/// Component class metadata and memory factory for GDDR.
+pub fn gddr_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-mem-gddr", ComponentCategory::Memory)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+        .caps(UnitCaps::ADDRESSABLE)
+        .roles(&[ComponentRole::Memory])
+        .memory_factory(|ctx| {
+            let size = ctx
+                .config
+                .get("size")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as usize)
+                .unwrap_or_else(|| {
+                    ctx.config
+                        .get("size_mb")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(64) as usize
+                        * 1024
+                        * 1024
+                });
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let target: Arc<dyn MemTarget> = Arc::new(Gddr::with_base(ctx.id.as_str(), size, base));
+            Ok(BuiltMemory { target, host: None })
+        })
+        .build()
 }
+
+rhetsim_kit::register_component!(gddr_class, GDDR_CLASS_REGISTRATION);

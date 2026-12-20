@@ -6,8 +6,8 @@
 //! backend and publishes completions through the used ring.
 
 use crate::pci::{VirtioBackend, VirtioDesc};
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::GuestMem;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
 use std::sync::atomic::{fence, Ordering};
 
 pub const VIRTQ_DESC_F_NEXT: u16 = 1;
@@ -42,22 +42,34 @@ pub fn read_chain(mem: &dyn GuestMem, desc: u64, head: u16) -> OmniResult<Vec<Vi
     ))
 }
 
+/// Split-virtqueue ring geometry and guest addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtQueueRings {
+    pub queue_index: u16,
+    pub size: u16,
+    pub desc: u64,
+    pub avail: u64,
+    pub used: u64,
+}
+
 /// Drain the available ring of one queue.
 ///
 /// Returns the updated `last_avail` index and whether any descriptor chain was
 /// completed. Guest-memory or backend errors stop the walk; the transport can
 /// retry on the next notification.
-#[allow(clippy::too_many_arguments)]
 pub fn process_available(
     backend: &mut dyn VirtioBackend,
     mem: &dyn GuestMem,
-    queue_index: u16,
-    size: u16,
-    desc: u64,
-    avail: u64,
-    used: u64,
+    rings: VirtQueueRings,
     mut last_avail: u16,
 ) -> (u16, bool) {
+    let VirtQueueRings {
+        queue_index,
+        size,
+        desc,
+        avail,
+        used,
+    } = rings;
     if desc == 0 || avail == 0 || used == 0 {
         return (last_avail, false);
     }

@@ -1,0 +1,454 @@
+//! K230 AI2D functional model.
+//!
+//! The runtime writes nine 128-bit registers through `/dev/mem` (four 32-bit
+//! stores per register, low to high) and starts a job by setting bit 31 of the
+//! last word at `0x8C`. Completion raises PLIC source 191; the kernel driver
+//! acknowledges by writing `1,0,0,0` at `0xA0`.
+//!
+//! K3.0 modelled the register file, the trigger/ack handshake and the
+//! interrupt; K3.2 adds the functional resize/pad pipeline (see `job`): a
+//! trigger runs the programmed tile synchronously, exactly like the KPU
+//! enable path, and unsupported configurations report `intr_num = 2`
+//! instead of hanging.
+
+use rhetsim_kit::sync::RwLockExt;
+pub mod class;
+
+pub use class::ai2d_class;
+pub use rhetsim_ai2d_k230_model_api::{decode, execute, measure};
+pub use rhetsim_ai2d_k230_model_api::{
+    job, metrics, work_counters, Ai2dConfig, Ai2dWorkCounters, Outcome, TileConfig, INTR_EXCEPTION,
+    INTR_OK, INTR_TIMEOUT, KIND, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
+    REG_STOP_BUSY, REG_WCD,
+};
+
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::diag::trace;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
+use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::Trace;
+use std::any::Any;
+use std::sync::{Arc, OnceLock, RwLock};
+
+#[derive(Debug, Clone)]
+struct Ai2dState {
+    /// Byte image of the register file.
+    regs: Vec<u8>,
+    intr_num: u16,
+    irq_raised: bool,
+    /// Successfully completed jobs.
+    jobs: u64,
+    /// Unsupported-configuration jobs.
+    failed_jobs: u64,
+    /// Accumulated work of the completed jobs.
+    work: Ai2dWorkCounters,
+    last_calc_word: u32,
+}
+
+impl Default for Ai2dState {
+    fn default() -> Self {
+        Self {
+            regs: vec![0u8; MMIO_SIZE as usize],
+            intr_num: INTR_OK,
+            irq_raised: false,
+            jobs: 0,
+            failed_jobs: 0,
+            work: Ai2dWorkCounters::default(),
+            last_calc_word: 0,
+        }
+    }
+}
+
+impl Ai2dState {
+    fn read_u32(&self, offset: u64) -> u32 {
+        read_u32(&self.regs, offset)
+    }
+
+    fn refresh_intr(&mut self) {
+        let start = REG_INTR_NUM as usize;
+        if let Some(slot) = self.regs.get_mut(start..start + 2) {
+            slot.copy_from_slice(&self.intr_num.to_le_bytes());
+        }
+    }
+}
+
+fn read_u32(regs: &[u8], offset: u64) -> u32 {
+    let start = offset as usize;
+    let mut value = 0u32;
+    for i in 0..4 {
+        if let Some(byte) = regs.get(start + i) {
+            value |= u32::from(*byte) << (i * 8);
+        }
+    }
+    value
+}
+
+fn overlaps(start: usize, end: usize, reg: u64, len: u64) -> bool {
+    let reg_start = reg as usize;
+    let reg_end = reg_start + len as usize;
+    start < reg_end && reg_start < end
+}
+
+/// Functional K230 AI2D model.
+pub struct Ai2d {
+    id: UnitId,
+    base: u64,
+    bus: RwLock<Option<Arc<MemBus>>>,
+    initiator: u32,
+    world: SecurityWorld,
+    state: RwLock<Ai2dState>,
+    irq_line: Option<IrqLine>,
+    trace: Trace,
+}
+
+impl Ai2d {
+    /// Create an AI2D at `base`; the DMA bus is injected by `realize`.
+    pub fn new(id: &str, base: u64) -> Self {
+        Self::with_parts(id, base, None)
+    }
+
+    /// Create an AI2D with a pre-attached DMA bus (unit tests).
+    pub fn with_bus(id: &str, base: u64, bus: Arc<MemBus>) -> Self {
+        Self::with_parts(id, base, Some(bus))
+    }
+
+    fn with_parts(id: &str, base: u64, bus: Option<Arc<MemBus>>) -> Self {
+        Self {
+            id: UnitId::new(id),
+            base,
+            bus: RwLock::new(bus),
+            initiator: 3,
+            world: SecurityWorld::Normal,
+            state: RwLock::new(Ai2dState::default()),
+            irq_line: None,
+            trace: Trace::new("rhetsim-k230-ai2d"),
+        }
+    }
+
+    /// Bus initiator id used for DMA (hart 0/1 keep 0/1).
+    pub fn initiator(&self) -> u32 {
+        self.initiator
+    }
+
+    /// Set the bus initiator id (boot path / manifest).
+    pub fn set_initiator(&mut self, initiator: u32) {
+        self.initiator = initiator;
+    }
+
+    /// Attach the DMA bus after the platform bus is built.
+    pub fn set_bus(&self, bus: Arc<MemBus>) {
+        *self.bus.write_or_recover() = Some(bus);
+    }
+
+    /// Attach the completion interrupt line.
+    pub fn attach_irq(&mut self, line: IrqLine) {
+        self.irq_line = Some(line);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&mut self, trace: Trace) {
+        self.trace = trace;
+    }
+
+    /// Completed job count (successful triggers only).
+    pub fn jobs(&self) -> u64 {
+        self.state.read_or_recover().jobs
+    }
+
+    /// Unsupported-configuration job count.
+    pub fn failed_jobs(&self) -> u64 {
+        self.state.read_or_recover().failed_jobs
+    }
+
+    /// Accumulated work of the completed jobs.
+    pub fn work(&self) -> Ai2dWorkCounters {
+        self.state.read_or_recover().work
+    }
+}
+
+impl Unit for Ai2d {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-k230-ai2d"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+        DESCS.get_or_init(|| {
+            vec![IrqSourceDesc {
+                name: "irq".to_string(),
+                kind: IrqKind::LevelSensitive,
+            }]
+        })
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
+        }
+        self.world = ctx.world;
+        if self.irq_line.is_none() {
+            if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
+                self.irq_line = Some(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        *self.state.write_or_recover() = Ai2dState::default();
+        if let Some(line) = &self.irq_line {
+            let _ = line.lower();
+        }
+        Ok(())
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
+    }
+
+    fn profile_hook(&self) -> Option<&dyn ProfileHook> {
+        Some(self)
+    }
+}
+
+impl ProfileHook for Ai2d {
+    fn profile_key(&self) -> &'static str {
+        "ai2d"
+    }
+
+    fn profile_label(&self) -> &'static str {
+        "AI2D"
+    }
+
+    fn model_name(&self) -> &'static str {
+        "functional"
+    }
+
+    fn jobs(&self) -> u64 {
+        Ai2d::jobs(self)
+    }
+
+    fn summary(&self) -> String {
+        let work = self.work();
+        format!(
+            "model=functional jobs={} failed_jobs={} output_pixels={} pad_pixels={} taps={} \
+             src_bytes={} dst_bytes={} dma_reads={} dma_writes={} last_duration_ns=0",
+            Ai2d::jobs(self),
+            self.failed_jobs(),
+            work.output_pixels,
+            work.pad_pixels,
+            work.taps,
+            work.src_bytes,
+            work.dst_bytes,
+            work.dma_reads,
+            work.dma_writes
+        )
+    }
+
+    fn supports_report(&self) -> bool {
+        false
+    }
+
+    fn write_report(&self, _request: &ProfileReportRequest<'_>) -> Result<(), String> {
+        Err("the functional AI2D model has no performance report".to_string())
+    }
+
+    fn report_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
+}
+
+impl MetricsSource for Ai2d {
+    fn metric_descs(&self) -> &[MetricDesc] {
+        metrics::AI2D_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        let work = self.work();
+        vec![
+            MetricSample {
+                name: "jobs",
+                value: self.jobs(),
+            },
+            MetricSample {
+                name: "failed_jobs",
+                value: self.failed_jobs(),
+            },
+            MetricSample {
+                name: "output_pixels",
+                value: work.output_pixels,
+            },
+            MetricSample {
+                name: "pad_pixels",
+                value: work.pad_pixels,
+            },
+            MetricSample {
+                name: "taps",
+                value: work.taps,
+            },
+            MetricSample {
+                name: "src_bytes",
+                value: work.src_bytes,
+            },
+            MetricSample {
+                name: "dst_bytes",
+                value: work.dst_bytes,
+            },
+            MetricSample {
+                name: "dma_reads",
+                value: work.dma_reads,
+            },
+            MetricSample {
+                name: "dma_writes",
+                value: work.dma_writes,
+            },
+            MetricSample {
+                name: "last_duration_ns",
+                value: 0,
+            },
+        ]
+    }
+}
+
+impl MemTarget for Ai2d {
+    fn target_id(&self) -> u32 {
+        0
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        MMIO_SIZE
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let state = self.state.read_or_recover();
+        let count = (size as usize).min(8);
+        let mut value = 0u64;
+        for i in 0..count {
+            if let Some(byte) = state.regs.get(offset as usize + i) {
+                value |= u64::from(*byte) << (i * 8);
+            }
+        }
+        Ok(value)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let n = (size as usize).min(8);
+        let start = offset as usize;
+        let end = start + n;
+        let raise;
+        let lower;
+        {
+            let mut state = self.state.write_or_recover();
+            for i in 0..n {
+                if let Some(byte) = state.regs.get_mut(start + i) {
+                    *byte = (val >> (i * 8)) as u8;
+                }
+            }
+
+            let mut trigger = false;
+            if overlaps(start, end, REG_CALC_ENABLE_WORD, 4) {
+                let word = state.read_u32(REG_CALC_ENABLE_WORD);
+                state.last_calc_word = word;
+                trigger = word & 0x8000_0000 != 0;
+            }
+            if trigger {
+                state.intr_num = INTR_OK;
+                state.irq_raised = true;
+                let bus = self.bus.read_or_recover().clone();
+                let mut completed_jobs = None;
+                if let Some(bus) = bus {
+                    let mut words = [0u32; 36];
+                    for (index, word) in words.iter_mut().enumerate() {
+                        *word = state.read_u32(index as u64 * 4);
+                    }
+                    match job::execute(&words, &bus, self.initiator, self.world) {
+                        Ok(outcome) => {
+                            state.jobs = state.jobs.saturating_add(1);
+                            state.work.accumulate(&outcome.work);
+                            state.intr_num = INTR_OK;
+                            completed_jobs = Some(state.jobs);
+                            if outcome.cmd_id || outcome.intr_mask {
+                                // cmd_id polls the status instead of taking the
+                                // CPU interrupt; intr_mask suppresses intermediate
+                                // batch-tile completion IRQs.
+                                state.irq_raised = false;
+                            }
+                        }
+                        Err(reason) => {
+                            state.failed_jobs = state.failed_jobs.saturating_add(1);
+                            state.intr_num = INTR_EXCEPTION;
+                            tracing::warn!(
+                                target: "rhetsim_k230_ai2d",
+                                reason,
+                                "ai2d: unsupported configuration"
+                            );
+                        }
+                    }
+                } else {
+                    // No DMA bus (register-only unit tests): keep the
+                    // handshake and count one completed job with no work.
+                    state.jobs = state.jobs.saturating_add(1);
+                    state.work.accumulate(&Ai2dWorkCounters {
+                        jobs: 1,
+                        ..Ai2dWorkCounters::default()
+                    });
+                    completed_jobs = Some(state.jobs);
+                }
+                if let Some(jobs) = completed_jobs {
+                    self.trace.event("dma", format!("complete job={jobs}"));
+                }
+                tracing::trace!(
+                    target: trace::MMIO,
+                    unit = "ai2d",
+                    jobs = state.jobs,
+                    failed_jobs = state.failed_jobs,
+                    intr = state.intr_num,
+                    "ai2d: trigger"
+                );
+            }
+
+            if overlaps(start, end, REG_INTR_CLEAR, 4) && state.read_u32(REG_INTR_CLEAR) & 1 != 0 {
+                state.irq_raised = false;
+                let clear = state.read_u32(REG_INTR_CLEAR) & !1;
+                let clear_start = REG_INTR_CLEAR as usize;
+                if let Some(slot) = state.regs.get_mut(clear_start..clear_start + 4) {
+                    slot.copy_from_slice(&clear.to_le_bytes());
+                }
+            }
+            state.refresh_intr();
+            raise = state.irq_raised;
+            lower = !raise;
+        }
+        if let Some(line) = &self.irq_line {
+            if raise {
+                let _ = line.raise();
+            } else if lower {
+                let _ = line.lower();
+            }
+        }
+        Ok(())
+    }
+}
+
+rhetsim_kit::register_component!(class::ai2d_class, AI2D_CLASS_REGISTRATION);

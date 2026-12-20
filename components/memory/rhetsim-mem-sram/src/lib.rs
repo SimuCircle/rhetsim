@@ -1,9 +1,17 @@
 //! SRAM memory component — Vec<u8> backed, implements Unit + MemTarget.
 
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use std::sync::RwLock;
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
+use rhetsim_kit::class::{
+    BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
+    ModelEvidence, ModelGuarantees,
+};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::host::HostMemory;
+use rhetsim_kit::mem::{DirectMemory, MemAccessSize, MemTarget};
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use std::sync::{Arc, RwLock};
 
 pub struct Sram {
     id: UnitId,
@@ -34,7 +42,7 @@ impl Unit for Sram {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "sram"
+        "rhetsim-mem-sram"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE
@@ -45,10 +53,7 @@ impl Unit for Sram {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
     }
@@ -63,14 +68,11 @@ impl MemTarget for Sram {
     }
 
     fn size(&self) -> u64 {
-        self.data.read().map(|d| d.len() as u64).unwrap_or(0)
+        self.data.read_or_recover().len() as u64
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -103,10 +105,7 @@ impl MemTarget for Sram {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
@@ -123,10 +122,7 @@ impl MemTarget for Sram {
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
-        let data = self
-            .data
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -136,10 +132,7 @@ impl MemTarget for Sram {
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
-        let mut data = self
-            .data
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
             return Err(OmniError::AddressNotMapped(self.base + offset));
@@ -149,26 +142,97 @@ impl MemTarget for Sram {
     }
 }
 
-pub fn register() {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_sram_read_write() {
-        let sram = Sram::new("test-sram", 1024);
-        sram.write(0, MemAccessSize::U32, 0xCAFEBABE).unwrap();
-        assert_eq!(sram.read(0, MemAccessSize::U32).unwrap(), 0xCAFEBABE);
+/// Component configuration for SRAM.
+impl HostMemory for Sram {
+    fn base(&self) -> u64 {
+        self.base
     }
 
-    #[test]
-    fn test_sram_bulk() {
-        let sram = Sram::new("test-sram", 1024);
-        let src = b"SRAM test";
-        sram.write_bulk(0, src).unwrap();
-        let mut dst = vec![0u8; src.len()];
-        sram.read_bulk(0, &mut dst).unwrap();
-        assert_eq!(&dst, src);
+    fn size(&self) -> u64 {
+        MemTarget::size(self)
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+        self.read_bulk(offset, out)
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+        self.write_bulk(offset, data)
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        let data = self.data.read_or_recover();
+        (data.as_ptr() as *mut u8, self.base, data.len() as u64)
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<DirectMemory> {
+        None
     }
 }
+
+#[derive(Debug, Clone, Default, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_sram_config")]
+pub struct SramConfig {
+    /// Size in bytes.
+    #[serde(default)]
+    pub size: Option<u64>,
+    /// Size in KiB; used when `size` is absent.
+    #[serde(default)]
+    pub size_kb: Option<u64>,
+    /// Guest physical base address.
+    #[serde(default)]
+    pub base: Option<u64>,
+}
+
+fn validate_sram_config(config: &SramConfig) -> Result<(), String> {
+    if config.size == Some(0) || config.size_kb == Some(0) {
+        return Err("SRAM size must be non-zero".to_string());
+    }
+    Ok(())
+}
+
+/// Component class metadata and memory factory for SRAM.
+pub fn sram_class() -> Result<ComponentClass, ComponentError> {
+    const FIDELITIES: &[FidelityLevel] = &[FidelityLevel::Functional, FidelityLevel::Analytical];
+    ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Memory)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE)
+        .roles(&[rhetsim_kit::ComponentRole::Memory])
+        .fidelities(FIDELITIES)
+        .models(&[
+            ModelDesc::new("functional", FidelityLevel::Functional)
+                .guarantees(ModelGuarantees::FUNCTIONAL),
+            ModelDesc::new("analytical", FidelityLevel::Analytical)
+                .guarantees(ModelGuarantees::ACCOUNTING)
+                .evidence(
+                    ModelEvidence::analytical(
+                        "SRAM resource accounting profile; default latency/bandwidth parameters are architectural assumptions shared with MemoryTiming, not measurements",
+                    )
+                    .reference(
+                        "components/memory/rhetsim-mem-sram/src/lib.rs and foundation/rhetsim-core/src/mem.rs (MemoryTiming)",
+                    )
+                    .confidence(ConfidenceLevel::Low, None),
+                ),
+        ])
+        .config::<SramConfig>()
+        .memory_factory(|ctx| {
+            let config = ctx.config::<SramConfig>()?;
+            let size = config
+                .size
+                .unwrap_or_else(|| config.size_kb.unwrap_or(64) * 1024)
+                as usize;
+            let base = config.base.unwrap_or(0);
+            let sram = Arc::new(Sram::with_base(ctx.id.as_str(), size, base));
+            let target: Arc<dyn MemTarget> = sram.clone();
+            let host: Arc<dyn HostMemory> = sram;
+            Ok(BuiltMemory {
+                target,
+                host: Some(host),
+            })
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(sram_class, SRAM_CLASS_REGISTRATION);

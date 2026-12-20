@@ -1,0 +1,13 @@
+[package]
+name = "rhetsim-ai2d-k230-perf"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-ai2d-k230-model-api = { workspace = true }
+rhetsim-kit = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]

@@ -1,0 +1,16 @@
+[package]
+name = "rhetsim-fixture-cross-model"
+version = "0.1.0"
+edition = "2021"
+description = "Multi-fidelity test fixture for cross-model runtime wiring tests"
+
+[[bin]]
+name = "rhetsim-cross-model-fixture-cli"
+path = "src/main.rs"
+
+[dependencies]
+rhetsim-kit = { workspace = true }
+rhetsim-core = { workspace = true }
+rhetsim-cli = { path = "../../../entry/rhetsim-cli" }
+serde = { workspace = true }
+serde_json = { workspace = true }

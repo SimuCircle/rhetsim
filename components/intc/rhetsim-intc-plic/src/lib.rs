@@ -10,12 +10,23 @@
 //!
 //! Total size: 0x400000 (4 MiB)
 
-use rhetsim_core::diag::trace as trace_cat;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::{IrqLineSource, IrqSink};
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
-use rhetsim_core::wake::WakeHook;
+pub mod system_desc;
+
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::behavior::ComponentBehavior;
+use rhetsim_kit::class::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
+};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
+use rhetsim_kit::rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink};
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::system_desc::SystemDescriptionBehavior;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::wake::WakeHook;
+use rhetsim_kit::Trace;
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -25,11 +36,11 @@ const MAX_CONTEXTS: usize = 15872; // spec max
                                    // Reserved for priority-register range checks.
 #[allow(dead_code)]
 const PRIORITY_BASE: u64 = 0x0;
-const PENDING_BASE: u64 = 0x1000;
-const ENABLE_BASE: u64 = 0x2000;
-const ENABLE_STRIDE: u64 = 0x80;
-const CONTEXT_BASE: u64 = 0x20_0000;
-const CONTEXT_STRIDE: u64 = 0x1000;
+pub const PENDING_BASE: u64 = 0x1000;
+pub const ENABLE_BASE: u64 = 0x2000;
+pub const ENABLE_STRIDE: u64 = 0x80;
+pub const CONTEXT_BASE: u64 = 0x20_0000;
+pub const CONTEXT_STRIDE: u64 = 0x1000;
 
 struct PlicState {
     priority: Vec<u32>,
@@ -49,7 +60,15 @@ pub struct Plic {
     num_contexts: usize,
     state: Arc<RwLock<PlicState>>,
     smp_claim: AtomicBool,
+    /// K230-style claim: a claim read returns the pending source without
+    /// gating further interrupts until a completion write. The vendor
+    /// RT-Smart PLIC handler claims in a loop and never writes completion.
+    auto_complete_claims: AtomicBool,
+    /// K230-style local-core view: each core accesses the local M/S contexts
+    /// 0/1; the SoC routes them to that core's context pair.
+    local_core_view: AtomicBool,
     wake_hook: Arc<Mutex<Option<WakeHook>>>,
+    trace: Arc<Mutex<Trace>>,
 }
 
 impl Plic {
@@ -74,7 +93,10 @@ impl Plic {
                 owner: vec![0u32; num_sources + 1],
             })),
             smp_claim: AtomicBool::new(false),
+            auto_complete_claims: AtomicBool::new(false),
+            local_core_view: AtomicBool::new(false),
             wake_hook: Arc::new(Mutex::new(None)),
+            trace: Arc::new(Mutex::new(Trace::new("rhetsim-intc-plic"))),
         }
     }
 
@@ -84,15 +106,83 @@ impl Plic {
         self.smp_claim.store(enabled, Ordering::Relaxed);
     }
 
+    /// Model a PLIC that auto-completes a claim: the claim read returns the
+    /// pending source but does not block the next claim of the same source
+    /// until a completion write. The K230 vendor RT-Smart handler claims in a
+    /// loop and never completes, so the level line must keep re-arming.
+    pub fn set_auto_complete_claims(&self, enabled: bool) {
+        self.auto_complete_claims.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Enable the K230 per-core local view: accesses from core `i` to
+    /// contexts 0/1 (its local M/S contexts) are routed to the model's
+    /// context pair `2*i`/`2*i+1`.
+    pub fn set_local_core_view(&self, enabled: bool) {
+        self.local_core_view.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Install the Component API trace handle.
+    pub fn set_trace(&self, trace: Trace) {
+        *self.trace.lock_or_recover() = trace;
+    }
+
+    fn trace_event(&self, category: &str, message: impl Into<String>) {
+        let trace = self.trace.lock_or_recover();
+        if trace.enabled() {
+            trace.event(category, message.into());
+        }
+    }
+
+    /// Translate a guest offset for the accessing core's local PLIC view.
+    fn local_offset(&self, offset: u64, initiator: u32) -> u64 {
+        let shift = 2 * initiator as usize;
+        if !self.local_core_view.load(Ordering::Relaxed) || initiator == 0 {
+            return offset;
+        }
+        if (ENABLE_BASE..CONTEXT_BASE).contains(&offset) {
+            let rel = offset - ENABLE_BASE;
+            let ctx = (rel / ENABLE_STRIDE) as usize;
+            if ctx < 2 {
+                return ENABLE_BASE + ((ctx + shift) as u64) * ENABLE_STRIDE + rel % ENABLE_STRIDE;
+            }
+        }
+        if offset >= CONTEXT_BASE {
+            let rel = offset - CONTEXT_BASE;
+            let ctx = (rel / CONTEXT_STRIDE) as usize;
+            if ctx < 2 {
+                return CONTEXT_BASE
+                    + ((ctx + shift) as u64) * CONTEXT_STRIDE
+                    + rel % CONTEXT_STRIDE;
+            }
+        }
+        offset
+    }
+
+    /// Clear all PLIC state using interior mutability.
+    pub fn reset_state(&self) -> OmniResult<()> {
+        let mut state = self.state.write_or_recover();
+        state.priority.fill(0);
+        state.pending.fill(0);
+        state.threshold.fill(0);
+        for v in &mut state.enable {
+            v.fill(0);
+        }
+        for v in &mut state.claimed {
+            v.fill(0);
+        }
+        state.owner.fill(0);
+        Ok(())
+    }
+
     /// Install (or clear) the MTTCG wake hint. Unset in the default runtime.
     pub fn set_wake_hook(&self, hook: Option<WakeHook>) {
-        let mut slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.wake_hook.lock_or_recover();
         *slot = hook;
     }
 
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -101,11 +191,12 @@ impl Plic {
     }
 
     pub fn pending_irq(&self, context: usize) -> Option<u32> {
-        let state = self.state.read().unwrap();
+        let state = self.state.read_or_recover();
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed);
+        let smp = self.smp_claim.load(Ordering::Relaxed)
+            && !self.auto_complete_claims.load(Ordering::Relaxed);
         let threshold = state.threshold[context];
         let words = self.num_sources.div_ceil(32);
         let mut best_irq: Option<u32> = None;
@@ -147,8 +238,9 @@ impl Plic {
         if context >= self.num_contexts {
             return None;
         }
-        let smp = self.smp_claim.load(Ordering::Relaxed);
-        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let smp = self.smp_claim.load(Ordering::Relaxed)
+            && !self.auto_complete_claims.load(Ordering::Relaxed);
+        let mut state = self.state.write_or_recover();
         let threshold = state.threshold[context];
         let words = self.num_sources.div_ceil(32);
         let mut best_irq: Option<u32> = None;
@@ -181,9 +273,11 @@ impl Plic {
             }
         }
         if let Some(irq) = best_irq {
-            let w = irq as usize / 32;
-            let b = irq as usize % 32;
-            state.claimed[context][w] |= 1 << b;
+            if !self.auto_complete_claims.load(Ordering::Relaxed) {
+                let w = irq as usize / 32;
+                let b = irq as usize % 32;
+                state.claimed[context][w] |= 1 << b;
+            }
             if smp {
                 state.owner[irq as usize] = context as u32 + 1;
             }
@@ -197,7 +291,7 @@ impl Unit for Plic {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "riscv-plic"
+        "rhetsim-intc-plic"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
@@ -212,21 +306,7 @@ impl Unit for Plic {
     }
 
     fn reset(&mut self) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .write()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
-        state.priority.fill(0);
-        state.pending.fill(0);
-        state.threshold.fill(0);
-        for v in &mut state.enable {
-            v.fill(0);
-        }
-        for v in &mut state.claimed {
-            v.fill(0);
-        }
-        state.owner.fill(0);
-        Ok(())
+        self.reset_state()
     }
 }
 
@@ -241,11 +321,22 @@ impl MemTarget for Plic {
         PLIC_SIZE
     }
 
+    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
+        self.read(self.local_offset(offset, initiator), size)
+    }
+
+    fn write_from(
+        &self,
+        offset: u64,
+        size: MemAccessSize,
+        val: u64,
+        initiator: u32,
+    ) -> OmniResult<()> {
+        self.write(self.local_offset(offset, initiator), size, val)
+    }
+
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let state = self
-            .state
-            .read()
-            .map_err(|e| OmniError::Internal(e.to_string()))?;
+        let state = self.state.read_or_recover();
 
         // Priority registers
         if offset < PENDING_BASE {
@@ -289,7 +380,7 @@ impl MemTarget for Plic {
                         // highest-priority pending+enabled IRQ.
                         drop(state);
                         if let Some(irq) = self.claim(ctx) {
-                            tracing::trace!(target: trace_cat::PLIC, context = ctx, irq, "claim");
+                            self.trace_event("plic", format!("claim context={ctx} irq={irq}"));
                             return Ok(irq as u64);
                         }
                         return Ok(0);
@@ -304,17 +395,14 @@ impl MemTarget for Plic {
 
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
         let changed = {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
 
             // Priority
             if offset < PENDING_BASE {
                 let idx = (offset / 4) as usize;
                 if idx > 0 && idx <= self.num_sources {
                     state.priority[idx] = val as u32;
-                    tracing::trace!(target: trace_cat::PLIC, source = idx, priority = val, "priority");
+                    self.trace_event("plic", format!("priority source={idx} value={val}"));
                     true
                 } else {
                     false
@@ -329,12 +417,9 @@ impl MemTarget for Plic {
                 let word = ((rel % ENABLE_STRIDE) / 4) as usize;
                 if ctx < self.num_contexts && word < state.enable[ctx].len() {
                     state.enable[ctx][word] = val as u32;
-                    tracing::trace!(
-                        target: trace_cat::PLIC,
-                        context = ctx,
-                        word,
-                        value = format_args!("0x{:08X}", val),
-                        "enable"
+                    self.trace_event(
+                        "plic",
+                        format!("enable context={ctx} word={word} value=0x{val:08X}"),
                     );
                     true
                 } else {
@@ -351,7 +436,10 @@ impl MemTarget for Plic {
                     match reg {
                         0 => {
                             state.threshold[ctx] = val as u32;
-                            tracing::trace!(target: trace_cat::PLIC, context = ctx, threshold = val, "threshold");
+                            self.trace_event(
+                                "plic",
+                                format!("threshold context={ctx} value={val}"),
+                            );
                             true
                         }
                         4 => {
@@ -367,7 +455,10 @@ impl MemTarget for Plic {
                                 if state.owner[irq as usize] == ctx as u32 + 1 {
                                     state.owner[irq as usize] = 0;
                                 }
-                                tracing::trace!(target: trace_cat::PLIC, context = ctx, irq, "complete");
+                                self.trace_event(
+                                    "plic",
+                                    format!("complete context={ctx} irq={irq}"),
+                                );
                                 true
                             } else {
                                 false
@@ -394,6 +485,7 @@ impl Plic {
             state: Arc::clone(&self.state),
             num_sources: self.num_sources,
             wake_hook: Arc::clone(&self.wake_hook),
+            trace: Arc::clone(&self.trace),
         }
     }
 }
@@ -417,12 +509,20 @@ struct PlicSink {
     state: Arc<RwLock<PlicState>>,
     num_sources: usize,
     wake_hook: Arc<Mutex<Option<WakeHook>>>,
+    trace: Arc<Mutex<Trace>>,
 }
 
 impl PlicSink {
+    fn trace_event(&self, category: &str, message: impl Into<String>) {
+        let trace = self.trace.lock_or_recover();
+        if trace.enabled() {
+            trace.event(category, message.into());
+        }
+    }
+
     fn notify_wake(&self) {
         let hook = {
-            let slot = self.wake_hook.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = self.wake_hook.lock_or_recover();
             slot.clone()
         };
         if let Some(hook) = hook {
@@ -440,15 +540,12 @@ impl IrqSink for PlicSink {
             )));
         }
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
             let w = irq_num as usize / 32;
             let b = irq_num as usize % 32;
             state.pending[w] |= 1 << b;
         }
-        tracing::trace!(target: trace_cat::PLIC, source = irq_num, "raise");
+        self.trace_event("plic", format!("raise source={irq_num}"));
         self.notify_wake();
         Ok(())
     }
@@ -461,15 +558,12 @@ impl IrqSink for PlicSink {
             )));
         }
         {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|e| OmniError::Internal(e.to_string()))?;
+            let mut state = self.state.write_or_recover();
             let w = irq_num as usize / 32;
             let b = irq_num as usize % 32;
             state.pending[w] &= !(1 << b);
         }
-        tracing::trace!(target: trace_cat::PLIC, source = irq_num, "lower");
+        self.trace_event("plic", format!("lower source={irq_num}"));
         self.notify_wake();
         Ok(())
     }
@@ -497,222 +591,250 @@ impl IrqLineSource for PlicContextLine {
     }
 }
 
-pub fn register() {}
+/// Catalog-built PLIC unit holding a shared `Arc<Plic>`.
+///
+/// The wrapper lets the Realizer own the unit while architecture boot code
+/// takes the concrete PLIC handle for context-line and MTTCG wiring.
+pub struct PlicUnit {
+    inner: Arc<Plic>,
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_priority_read_write() {
-        let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
-        plic.write(4, MemAccessSize::U32, 7).unwrap(); // source 1 priority = 7
-        assert_eq!(plic.read(4, MemAccessSize::U32).unwrap(), 7);
+impl PlicUnit {
+    /// Wrap a shared PLIC.
+    pub fn new(inner: Arc<Plic>) -> Self {
+        Self { inner }
     }
 
-    #[test]
-    fn test_raise_pending() {
-        let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
-        plic.raise(1).unwrap();
-        let pending = plic.read(PENDING_BASE, MemAccessSize::U32).unwrap();
-        assert_eq!(pending & 0x2, 0x2); // bit 1 set
-    }
-
-    #[test]
-    fn test_claim_complete() {
-        let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
-
-        // Set priority for source 1
-        plic.write(4, MemAccessSize::U32, 5).unwrap();
-        // Enable source 1 for context 0
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap(); // bit 1
-                                                                   // Set threshold to 0 for context 0
-        plic.write(CONTEXT_BASE, MemAccessSize::U32, 0).unwrap();
-
-        // Raise source 1
-        plic.raise(1).unwrap();
-
-        // Check pending_irq
-        assert_eq!(plic.pending_irq(0), Some(1));
-
-        // Claim
-        let claimed = plic.read(CONTEXT_BASE + 4, MemAccessSize::U32).unwrap();
-        assert_eq!(claimed, 1);
-
-        // After claim, should not be claimable again
-        assert_eq!(plic.pending_irq(0), None);
-
-        // Source deasserts while the interrupt is claimed, then complete.
-        plic.lower(1).unwrap();
-        plic.write(CONTEXT_BASE + 4, MemAccessSize::U32, 1).unwrap();
-
-        // Pending should be cleared
-        let pending = plic.read(PENDING_BASE, MemAccessSize::U32).unwrap();
-        assert_eq!(pending & 0x2, 0);
-    }
-
-    #[test]
-    fn test_level_reattach_after_complete() {
-        let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
-        plic.write(4, MemAccessSize::U32, 1).unwrap();
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap();
-        plic.raise(1).unwrap();
-
-        // Claim + complete while the source line is still asserted.
-        assert_eq!(plic.read(CONTEXT_BASE + 4, MemAccessSize::U32).unwrap(), 1);
-        plic.write(CONTEXT_BASE + 4, MemAccessSize::U32, 1).unwrap();
-
-        // Level is still high, so the PLIC must present it again.
-        assert_eq!(plic.pending_irq(0), Some(1));
-
-        // Deasserting the source clears it.
-        plic.lower(1).unwrap();
-        assert_eq!(plic.pending_irq(0), None);
-    }
-
-    #[test]
-    fn test_context_line() {
-        let plic = Arc::new(Plic::new("plic0", 32, 2, 0x0C00_0000));
-        // Enable source 1 for context 1 only.
-        plic.write(4, MemAccessSize::U32, 1).unwrap();
-        plic.write(ENABLE_BASE + ENABLE_STRIDE, MemAccessSize::U32, 0x2)
-            .unwrap();
-        plic.raise(1).unwrap();
-
-        let s_line = PlicContextLine::new(plic.clone(), 1);
-        assert!(s_line.is_asserted());
-
-        let m_line = PlicContextLine::new(plic, 0);
-        assert!(!m_line.is_asserted());
-    }
-
-    #[test]
-    fn test_priority_ordering() {
-        let plic = Plic::new("plic0", 32, 1, 0x0C00_0000);
-
-        // Source 1 priority 3, source 2 priority 7
-        plic.write(4, MemAccessSize::U32, 3).unwrap();
-        plic.write(8, MemAccessSize::U32, 7).unwrap();
-
-        // Enable both for context 0
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x6).unwrap(); // bits 1,2
-
-        // Raise both
-        plic.raise(1).unwrap();
-        plic.raise(2).unwrap();
-
-        // Should claim source 2 (higher priority)
-        assert_eq!(plic.pending_irq(0), Some(2));
-    }
-
-    #[test]
-    fn test_threshold() {
-        let plic = Plic::new("plic0", 32, 1, 0x0C00_0000);
-
-        plic.write(4, MemAccessSize::U32, 3).unwrap(); // source 1 prio 3
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap();
-        plic.raise(1).unwrap();
-
-        // Threshold = 3 → source 1 (prio 3) should NOT fire (must be > threshold)
-        plic.write(CONTEXT_BASE, MemAccessSize::U32, 3).unwrap();
-        assert_eq!(plic.pending_irq(0), None);
-
-        // Threshold = 2 → should fire
-        plic.write(CONTEXT_BASE, MemAccessSize::U32, 2).unwrap();
-        assert_eq!(plic.pending_irq(0), Some(1));
-    }
-
-    #[test]
-    fn test_irq_source_zero_reserved() {
-        let plic = Plic::new("plic0", 32, 1, 0x0C00_0000);
-        assert!(plic.raise(0).is_err());
-    }
-
-    #[test]
-    fn test_reset() {
-        let mut plic = Plic::new("plic0", 32, 1, 0x0C00_0000);
-        plic.write(4, MemAccessSize::U32, 7).unwrap();
-        plic.raise(1).unwrap();
-        plic.reset().unwrap();
-        assert_eq!(plic.read(4, MemAccessSize::U32).unwrap(), 0);
-        assert_eq!(plic.pending_irq(0), None);
-    }
-
-    #[test]
-    fn test_smp_claim_owner() {
-        let plic = Plic::new("plic0", 32, 2, 0x0C00_0000);
-        plic.set_smp_claim(true);
-        plic.write(4, MemAccessSize::U32, 1).unwrap();
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap();
-        plic.write(ENABLE_BASE + ENABLE_STRIDE, MemAccessSize::U32, 0x2)
-            .unwrap();
-        plic.raise(1).unwrap();
-
-        // Context 0 claims the source; context 1 must not see it until the
-        // completing context releases it.
-        assert_eq!(plic.read(CONTEXT_BASE + 4, MemAccessSize::U32).unwrap(), 1);
-        assert_eq!(plic.pending_irq(0), None);
-        assert_eq!(plic.pending_irq(1), None);
-
-        plic.write(CONTEXT_BASE + 4, MemAccessSize::U32, 1).unwrap();
-        assert_eq!(
-            plic.read(CONTEXT_BASE + CONTEXT_STRIDE + 4, MemAccessSize::U32)
-                .unwrap(),
-            1
-        );
-    }
-
-    #[test]
-    fn test_smp_claim_concurrent() {
-        use std::thread;
-
-        let plic = Arc::new(Plic::new("plic0", 32, 2, 0x0C00_0000));
-        plic.set_smp_claim(true);
-        plic.write(4, MemAccessSize::U32, 1).unwrap();
-        plic.write(ENABLE_BASE, MemAccessSize::U32, 0x2).unwrap();
-        plic.write(ENABLE_BASE + ENABLE_STRIDE, MemAccessSize::U32, 0x2)
-            .unwrap();
-        plic.raise(1).unwrap();
-
-        let mut handles = Vec::new();
-        for ctx in 0..2usize {
-            let plic = Arc::clone(&plic);
-            handles.push(thread::spawn(move || {
-                plic.read(
-                    CONTEXT_BASE + ctx as u64 * CONTEXT_STRIDE + 4,
-                    MemAccessSize::U32,
-                )
-                .unwrap()
-            }));
-        }
-        let results: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        assert_eq!(results.iter().filter(|&&v| v == 1).count(), 1);
-    }
-
-    #[test]
-    fn test_wake_hook_fires() {
-        use std::sync::atomic::AtomicUsize;
-
-        let plic = Plic::new("plic0", 32, 1, 0x0C00_0000);
-        let count = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&count);
-        plic.set_wake_hook(Some(Arc::new(move || {
-            counter.fetch_add(1, Ordering::Relaxed);
-        })));
-        plic.raise(1).unwrap();
-        plic.write(4, MemAccessSize::U32, 1).unwrap();
-        assert!(count.load(Ordering::Relaxed) >= 2);
-        plic.set_wake_hook(None);
-    }
-    #[test]
-    fn sink_handle_shares_pending_state() {
-        let plic = Plic::new("plic0", 64, 2, 0x0C00_0000);
-        let sink = Unit::as_irq_sink(&plic).expect("sink");
-        sink.raise(10).unwrap();
-        let pending = plic.read(PENDING_BASE, MemAccessSize::U32).unwrap();
-        assert_eq!(pending & (1 << 10), 1 << 10);
-        sink.lower(10).unwrap();
-        let pending = plic.read(PENDING_BASE, MemAccessSize::U32).unwrap();
-        assert_eq!(pending & (1 << 10), 0);
+    /// Shared PLIC handle.
+    pub fn inner(&self) -> Arc<Plic> {
+        Arc::clone(&self.inner)
     }
 }
+
+impl Unit for PlicUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-intc-plic"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref() as &dyn MemTarget)
+    }
+
+    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
+    }
+
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
+        Some(Arc::new(PlicProvider {
+            plic: Arc::clone(&self.inner),
+        }))
+    }
+}
+
+/// Per-hart external lines backed by one PLIC (context 2*hart/2*hart+1),
+/// exposed through the foundation contract.
+struct PlicProvider {
+    plic: Arc<Plic>,
+}
+
+/// Line ids agreed between the RISC-V core and the PLIC.
+const LINE_EXTERNAL: &str = "external";
+const LINE_SUPERVISOR_EXTERNAL: &str = "supervisor_external";
+
+impl IrqProvider for PlicProvider {
+    fn irq_lines(&self) -> &[IrqLineDesc] {
+        use std::sync::OnceLock;
+        static LINES_CACHED: OnceLock<Vec<IrqLineDesc>> = OnceLock::new();
+        LINES_CACHED.get_or_init(|| {
+            vec![
+                IrqLineDesc {
+                    id: IrqLineId(LINE_EXTERNAL.to_string()),
+                },
+                IrqLineDesc {
+                    id: IrqLineId(LINE_SUPERVISOR_EXTERNAL.to_string()),
+                },
+            ]
+        })
+    }
+
+    fn line(&self, hart: u32, id: &IrqLineId) -> Option<Arc<dyn IrqLineSource>> {
+        let hart = hart as usize;
+        match id.0.as_str() {
+            LINE_EXTERNAL => Some(Arc::new(PlicContextLine::new(
+                Arc::clone(&self.plic),
+                hart * 2,
+            ))),
+            LINE_SUPERVISOR_EXTERNAL => Some(Arc::new(PlicContextLine::new(
+                Arc::clone(&self.plic),
+                hart * 2 + 1,
+            ))),
+            _ => None,
+        }
+    }
+
+    fn set_smp_claim(&self, enabled: bool) {
+        self.plic.set_smp_claim(enabled);
+    }
+
+    fn set_wake_hook(&self, hook: Option<crate::WakeHook>) {
+        self.plic.set_wake_hook(hook);
+    }
+}
+
+/// Typed manifest configuration for the PLIC.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_plic_config")]
+pub struct PlicConfig {
+    /// Number of interrupt sources (IDs 1..=num_sources).
+    #[serde(default = "default_sources")]
+    pub num_sources: usize,
+    /// Number of contexts (usually 2 per hart).
+    #[serde(default = "default_contexts")]
+    pub num_contexts: usize,
+    /// MMIO base address.
+    #[serde(default = "default_base")]
+    pub base: u64,
+    /// K230-style claim without completion writes.
+    #[serde(default)]
+    pub auto_complete_claims: bool,
+    /// K230 per-core local M/S context view.
+    #[serde(default)]
+    pub local_core_view: bool,
+}
+
+fn default_sources() -> usize {
+    64
+}
+
+fn default_contexts() -> usize {
+    2
+}
+
+fn default_base() -> u64 {
+    0x0C00_0000
+}
+
+fn validate_plic_config(config: &PlicConfig) -> Result<(), String> {
+    if config.num_sources == 0 || config.num_sources > MAX_SOURCES {
+        return Err(format!(
+            "num_sources {} is outside 1..={MAX_SOURCES}",
+            config.num_sources
+        ));
+    }
+    if config.num_contexts == 0 || config.num_contexts > MAX_CONTEXTS {
+        return Err(format!(
+            "num_contexts {} is outside 1..={MAX_CONTEXTS}",
+            config.num_contexts
+        ));
+    }
+    Ok(())
+}
+
+fn plic_register_map() -> RegisterMap {
+    RegisterMap {
+        registers: vec![
+            RegSpec::new(0x0000, "PRIORITY", 4, Access::Rw, 0),
+            RegSpec::new(0x1000, "PENDING", 4, Access::Ro, 0),
+            RegSpec::new(0x2000, "ENABLE", 4, Access::Rw, 0),
+            RegSpec::new(0x20_0000, "CONTEXT", 4, Access::Rw, 0),
+        ],
+        arrays: vec![
+            RegisterArray {
+                name: "priority",
+                base: 0,
+                stride: 4,
+                count: 64,
+                width: 4,
+                access: Access::Rw,
+                reset: 0,
+            },
+            RegisterArray {
+                name: "pending",
+                base: 0x1000,
+                stride: 4,
+                count: 32,
+                width: 4,
+                access: Access::Ro,
+                reset: 0,
+            },
+            RegisterArray {
+                name: "enable",
+                base: 0x2000,
+                stride: ENABLE_STRIDE,
+                count: 2,
+                width: 4,
+                access: Access::Rw,
+                reset: 0,
+            },
+            RegisterArray {
+                name: "context",
+                base: CONTEXT_BASE,
+                stride: CONTEXT_STRIDE,
+                count: 2,
+                width: 4,
+                access: Access::Rw,
+                reset: 0,
+            },
+        ],
+    }
+}
+
+/// Component class metadata and factory for the PLIC.
+pub fn plic_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-intc-plic", ComponentCategory::InterruptController)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            ComponentBehavior::new().with_system_description(SystemDescriptionBehavior {
+                formats: system_desc::behavior_formats(),
+            }),
+        )
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSink,
+            ComponentRole::IrqProvider,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(system_desc::describer)
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("plic", FidelityLevel::Functional)])
+        .config::<PlicConfig>()
+        .registers(plic_register_map())
+        .unit_factory(|ctx| {
+            let config = ctx.config::<PlicConfig>()?;
+            let plic = Arc::new(Plic::new(
+                ctx.id.as_str(),
+                config.num_sources,
+                config.num_contexts,
+                config.base,
+            ));
+            plic.set_auto_complete_claims(config.auto_complete_claims);
+            plic.set_local_core_view(config.local_core_view);
+            plic.set_trace(ctx.trace("rhetsim-intc-plic"));
+            Ok(Box::new(PlicUnit::new(plic)))
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(plic_class, PLIC_CLASS_REGISTRATION);

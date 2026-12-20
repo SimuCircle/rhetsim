@@ -1,0 +1,10 @@
+# Sapphire DPU device SoC layer: the device itself. The host platform units
+# live in the CPU platform board (for example platforms/cpu/server/x86-kvm).
+name = "sapphire"
+
+[[units]]
+id = "dpu"
+kind = "rhetsim-dpu-sapphire"
+
+[units.config]
+host = "cpu0"

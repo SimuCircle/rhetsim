@@ -5,22 +5,21 @@
 //! [`GuestMem`]. Completions assert a level-triggered interrupt line until the
 //! guest acknowledges them through `InterruptACK`.
 
-use crate::pci::VirtioBackend;
 use crate::virtqueue;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqLine;
-use rhetsim_core::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemTarget};
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 const MAGIC: u32 = 0x7472_6976; // "virt"
 const VERSION: u32 = 2;
 const VENDOR_ID: u32 = 0;
 const CONFIG_SPACE: u64 = 0x100;
 const DEFAULT_QUEUE_SIZE: u16 = 128;
-
-/// Standard virtio-mmio window size.
-pub const VIRTIO_MMIO_SIZE: u64 = 0x1000;
 
 struct Queue {
     num_max: u16,
@@ -273,11 +272,13 @@ impl VirtioMmio {
         let (last, processed) = virtqueue::process_available(
             state.backend.as_mut(),
             self.mem.as_ref(),
-            index,
-            size,
-            desc,
-            avail,
-            used,
+            virtqueue::VirtQueueRings {
+                queue_index: index,
+                size,
+                desc,
+                avail,
+                used,
+            },
             last,
         );
         if let Some(queue) = state.queues.get_mut(index as usize) {
@@ -297,10 +298,7 @@ impl VirtioMmio {
     /// Host frames are delivered when the run loop polls; the MMIO transport
     /// has no vCPU kicker, so a no-op [`crate::RxKicker`] is sufficient.
     pub fn poll_rx(&self) {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(_) => return,
-        };
+        let mut state = self.state.lock_or_recover();
         let Some(index) = state.backend.rx_queue() else {
             return;
         };
@@ -323,6 +321,152 @@ impl VirtioMmio {
     }
 }
 
+impl VirtioMmio {
+    /// Reset queues, status, interrupt state and backend state.
+    pub fn reset_state(&self) {
+        let mut state = self.state.lock_or_recover();
+        self.reset_device(&mut state);
+    }
+}
+
+/// Catalog-built modern virtio-mmio transport unit.
+///
+/// The backend is supplied by the device class; the transport binds guest
+/// memory and its interrupt line from the domain's `MemBus` and `IrqRouter`
+/// during `Unit::realize`.
+pub struct VirtioMmioUnit {
+    id: UnitId,
+    kind: &'static str,
+    base: u64,
+    size: u64,
+    backend: Mutex<Option<Box<dyn VirtioBackend>>>,
+    mmio: RwLock<Option<Arc<VirtioMmio>>>,
+}
+
+impl VirtioMmioUnit {
+    /// Create a deferring MMIO transport over `backend`.
+    pub fn new(
+        id: &str,
+        kind: &'static str,
+        base: u64,
+        size: u64,
+        backend: Box<dyn VirtioBackend>,
+    ) -> Self {
+        Self {
+            id: UnitId::new(id),
+            kind,
+            base,
+            size,
+            backend: Mutex::new(Some(backend)),
+            mmio: RwLock::new(None),
+        }
+    }
+}
+
+impl Unit for VirtioMmioUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+        DESCS.get_or_init(|| {
+            vec![IrqSourceDesc {
+                name: "irq".to_string(),
+                kind: IrqKind::LevelSensitive,
+            }]
+        })
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.mmio.read_or_recover().is_some() {
+            return Ok(());
+        }
+        let backend = self
+            .backend
+            .lock_or_recover()
+            .take()
+            .ok_or_else(|| OmniError::InvalidState("virtio backend already consumed".into()))?;
+        let bus = ctx.mem_bus.clone().ok_or_else(|| {
+            OmniError::InvalidConfig(format!(
+                "virtio unit '{}' requires a memory bus for DMA",
+                self.id
+            ))
+        })?;
+        let line = ctx.irq_router.get_line(self.id(), "irq")?;
+        let mmio = VirtioMmio::new(
+            self.base,
+            self.size,
+            backend,
+            Arc::new(
+                rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::from_mem_bus(bus, ctx.world),
+            ),
+            line,
+        );
+        *self.mmio.write_or_recover() = Some(Arc::new(mmio));
+        Ok(())
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        if let Some(mmio) = self.mmio.read_or_recover().clone() {
+            mmio.reset_state();
+        }
+        Ok(())
+    }
+
+    fn poll_host(&self) {
+        if let Some(mmio) = self.mmio.read_or_recover().clone() {
+            mmio.poll_rx();
+        }
+    }
+
+    fn needs_host_poll(&self) -> bool {
+        true
+    }
+}
+
+impl MemTarget for VirtioMmioUnit {
+    fn target_id(&self) -> u32 {
+        0
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let mmio =
+            self.mmio.read_or_recover().clone().ok_or_else(|| {
+                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+            })?;
+        mmio.read(offset, size)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+        let mmio =
+            self.mmio.read_or_recover().clone().ok_or_else(|| {
+                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+            })?;
+        mmio.write(offset, size, val)
+    }
+}
+
 impl MemTarget for VirtioMmio {
     fn target_id(&self) -> u32 {
         self.target_id.load(Ordering::Relaxed)
@@ -337,10 +481,7 @@ impl MemTarget for VirtioMmio {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|err| OmniError::Internal(err.to_string()))?;
+        let state = self.state.lock_or_recover();
         let value = match size {
             MemAccessSize::U8 => {
                 let aligned = offset & !3;
@@ -368,10 +509,7 @@ impl MemTarget for VirtioMmio {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|err| OmniError::Internal(err.to_string()))?;
+        let mut state = self.state.lock_or_recover();
         if offset >= CONFIG_SPACE {
             // Device configuration is read-only for the block device.
             return Ok(());
@@ -398,221 +536,5 @@ impl MemTarget for VirtioMmio {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::pci::VirtioDesc;
-    use rhetsim_core::irq::IrqSink;
-    use rhetsim_core::mem::MemTarget;
-    use std::sync::atomic::AtomicUsize;
-
-    struct TestMem {
-        data: Mutex<Vec<u8>>,
-    }
-
-    impl TestMem {
-        fn new(size: usize) -> Self {
-            Self {
-                data: Mutex::new(vec![0u8; size]),
-            }
-        }
-    }
-
-    impl GuestMem for TestMem {
-        fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-            let data = self.data.lock().unwrap();
-            let start = usize::try_from(addr)
-                .ok()
-                .filter(|start| start.checked_add(len).is_some_and(|end| end <= data.len()))
-                .ok_or(OmniError::AddressNotMapped(addr))?;
-            Ok(data[start..start + len].to_vec())
-        }
-
-        fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
-            let mut data = self.data.lock().unwrap();
-            let start = usize::try_from(addr)
-                .ok()
-                .filter(|start| {
-                    start
-                        .checked_add(bytes.len())
-                        .is_some_and(|end| end <= data.len())
-                })
-                .ok_or(OmniError::AddressNotMapped(addr))?;
-            data[start..start + bytes.len()].copy_from_slice(bytes);
-            Ok(())
-        }
-    }
-
-    struct RecordingBackend {
-        calls: Arc<AtomicUsize>,
-        sectors: u64,
-    }
-
-    impl VirtioBackend for RecordingBackend {
-        fn device_type(&self) -> u16 {
-            2
-        }
-        fn class_code(&self) -> u32 {
-            0
-        }
-        fn features(&self) -> u64 {
-            crate::pci::VIRTIO_F_VERSION_1
-        }
-        fn num_queues(&self) -> u16 {
-            1
-        }
-        fn config_read(&self, offset: u64) -> u8 {
-            if offset < 8 {
-                (self.sectors >> (offset * 8)) as u8
-            } else {
-                0
-            }
-        }
-        fn handle(
-            &mut self,
-            _queue: u16,
-            chain: &[VirtioDesc],
-            mem: &dyn GuestMem,
-        ) -> OmniResult<Option<u32>> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if let Some(status) = chain.iter().find(|desc| desc.flags & 2 != 0) {
-                mem.write_guest(status.addr, &[0u8])?;
-            }
-            Ok(Some(1))
-        }
-        fn reset(&mut self) {}
-    }
-
-    #[derive(Default)]
-    struct RecordingSink {
-        lines: Mutex<Vec<(u32, bool)>>,
-    }
-
-    impl IrqSink for RecordingSink {
-        fn raise(&self, irq_num: u32) -> OmniResult<()> {
-            self.lines.lock().unwrap().push((irq_num, true));
-            Ok(())
-        }
-        fn lower(&self, irq_num: u32) -> OmniResult<()> {
-            self.lines.lock().unwrap().push((irq_num, false));
-            Ok(())
-        }
-        fn irq_count(&self) -> u32 {
-            32
-        }
-    }
-
-    fn make_device(mem: Arc<TestMem>, sink: Arc<RecordingSink>) -> (VirtioMmio, Arc<AtomicUsize>) {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let backend = RecordingBackend {
-            calls: calls.clone(),
-            sectors: 0x1234_5678_9abc_def0,
-        };
-        let guest_mem: Arc<dyn GuestMem> = mem;
-        let irq = IrqLine::new(sink, 1);
-        (
-            VirtioMmio::new(
-                0x1000_1000,
-                VIRTIO_MMIO_SIZE,
-                Box::new(backend),
-                guest_mem,
-                irq,
-            ),
-            calls,
-        )
-    }
-
-    fn read32(dev: &VirtioMmio, offset: u64) -> u32 {
-        dev.read(offset, MemAccessSize::U32).unwrap() as u32
-    }
-
-    fn write32(dev: &VirtioMmio, offset: u64, value: u32) {
-        dev.write(offset, MemAccessSize::U32, u64::from(value))
-            .unwrap();
-    }
-
-    #[test]
-    fn identifies_device_and_config() {
-        let mem = Arc::new(TestMem::new(0x1000));
-        let sink = Arc::new(RecordingSink::default());
-        let (dev, _calls) = make_device(mem, sink);
-
-        assert_eq!(read32(&dev, 0x000), 0x7472_6976);
-        assert_eq!(read32(&dev, 0x004), 2);
-        assert_eq!(read32(&dev, 0x008), 2);
-        assert_eq!(read32(&dev, 0x00c), 0);
-        write32(&dev, 0x014, 0);
-        assert_eq!(read32(&dev, 0x010), 0);
-        write32(&dev, 0x014, 1);
-        assert_eq!(read32(&dev, 0x010), 1); // VIRTIO_F_VERSION_1
-
-        let capacity = dev.read(0x100, MemAccessSize::U64).unwrap();
-        assert_eq!(capacity, 0x1234_5678_9abc_def0);
-    }
-
-    #[test]
-    fn queue_notify_completes_request_and_asserts_irq() {
-        let mem = Arc::new(TestMem::new(0x1000));
-        let sink = Arc::new(RecordingSink::default());
-        let (dev, calls) = make_device(mem.clone(), sink.clone());
-
-        // Descriptor 0: device-readable request; descriptor 1: writable status.
-        let mut desc = Vec::new();
-        desc.extend_from_slice(&0x400u64.to_le_bytes());
-        desc.extend_from_slice(&16u32.to_le_bytes());
-        desc.extend_from_slice(&1u16.to_le_bytes()); // VIRTQ_DESC_F_NEXT
-        desc.extend_from_slice(&1u16.to_le_bytes()); // next = 1
-        mem.write_guest(0x100, &desc).unwrap();
-        let mut desc = Vec::new();
-        desc.extend_from_slice(&0x500u64.to_le_bytes());
-        desc.extend_from_slice(&1u32.to_le_bytes());
-        desc.extend_from_slice(&2u16.to_le_bytes()); // VIRTQ_DESC_F_WRITE
-        desc.extend_from_slice(&0u16.to_le_bytes());
-        mem.write_guest(0x110, &desc).unwrap();
-
-        mem.write_guest(0x200, &[0u8; 2]).unwrap(); // avail flags
-        mem.write_guest(0x202, &1u16.to_le_bytes()).unwrap(); // avail idx
-        mem.write_guest(0x204, &0u16.to_le_bytes()).unwrap(); // ring[0] = head 0
-
-        write32(&dev, 0x070, 1 | 2); // ACKNOWLEDGE | DRIVER
-        write32(&dev, 0x030, 0); // queue select
-        write32(&dev, 0x038, 8); // queue size
-        write32(&dev, 0x080, 0x100); // desc
-        write32(&dev, 0x090, 0x200); // driver (avail)
-        write32(&dev, 0x0a0, 0x300); // device (used)
-        write32(&dev, 0x044, 1); // ready
-        write32(&dev, 0x070, 1 | 2 | 4 | 8); // FEATURES_OK | DRIVER_OK
-
-        write32(&dev, 0x050, 0); // notify queue 0
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let used = mem.read_guest(0x300, 6).unwrap();
-        assert_eq!(u16::from_le_bytes([used[2], used[3]]), 1); // used idx
-        assert_eq!(u16::from_le_bytes([used[4], used[5]]), 0); // head id
-        assert_eq!(mem.read_guest(0x500, 1).unwrap(), vec![0u8]);
-        assert_eq!(read32(&dev, 0x060), 1); // interrupt status
-        assert_eq!(&*sink.lines.lock().unwrap(), &[(1, true)]);
-
-        write32(&dev, 0x064, 1); // ACK
-        assert_eq!(read32(&dev, 0x060), 0);
-        assert_eq!(&*sink.lines.lock().unwrap(), &[(1, true), (1, false)]);
-    }
-
-    #[test]
-    fn status_reset_clears_queue_and_irq() {
-        let mem = Arc::new(TestMem::new(0x1000));
-        let sink = Arc::new(RecordingSink::default());
-        let (dev, _calls) = make_device(mem, sink.clone());
-
-        write32(&dev, 0x030, 0);
-        write32(&dev, 0x044, 1);
-        assert_eq!(read32(&dev, 0x044), 1);
-        write32(&dev, 0x070, 0); // reset
-        assert_eq!(read32(&dev, 0x044), 0);
-        assert_eq!(read32(&dev, 0x060), 0);
-        assert_eq!(&*sink.lines.lock().unwrap(), &[(1, false)]);
     }
 }

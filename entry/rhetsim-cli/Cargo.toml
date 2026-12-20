@@ -1,0 +1,39 @@
+[package]
+name = "rhetsim-cli"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "rhetsim_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rhetsim"
+path = "src/main.rs"
+
+[build-dependencies]
+toml = "0.8"
+
+[dependencies]
+rhetsim-core     = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-builtin = { workspace = true }
+rhetsim-fdt      = { workspace = true }
+rhetsim-manifest = { workspace = true }
+rhetsim-realizer = { workspace = true }
+rhetsim-control  = { workspace = true }
+rhetsim-hotplug  = { workspace = true }
+rhetsim-ip       = { workspace = true }
+rhetsim-qemu-adapter = { path = "../../simulator/rhetsim-qemu-adapter" }
+rhetsim-plugin-host = { path = "../../foundation/rhetsim-plugin-host" }
+rhetsim-dtb      = { workspace = true }
+rhetsim-runtime  = { workspace = true }
+rhetsim-pci          = { workspace = true }
+rhetsim-virtio-api   = { workspace = true }
+serde_json         = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = "0.3"
+libc               = "0.2"
+
+[dev-dependencies]
+serde_json = { workspace = true }

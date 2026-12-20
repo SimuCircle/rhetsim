@@ -1,0 +1,93 @@
+//! Command-line interface: parsed arguments, logging and command dispatch.
+
+pub mod args;
+pub mod help;
+pub mod logging;
+
+use std::fmt;
+
+// Stable CLI exit codes:
+//
+// | Code | Meaning |
+// |-----:|---------|
+// | 0 | success |
+// | 1 | runtime or startup failure (`CliError::Runtime`) |
+// | 2 | usage or argument error (`CliError::Usage`) |
+// | 3 | test-frontend skip/partial (`CliError::Skip`)
+
+/// Runtime or startup failure.
+pub const EXIT_RUNTIME: i32 = 1;
+/// Usage or argument error.
+pub const EXIT_USAGE: i32 = 2;
+/// Test-frontend skip/partial exit code.
+pub const EXIT_SKIP_PARTIAL: i32 = 3;
+
+/// Stable CLI error carrying its exit-code class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliError {
+    /// Usage or argument error (exit 2).
+    Usage(String),
+    /// Runtime or startup failure (exit 1).
+    Runtime(String),
+    /// Test-frontend skip/partial (exit 3).
+    Skip(String),
+}
+
+impl CliError {
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::Usage(message.into())
+    }
+
+    pub fn runtime(message: impl Into<String>) -> Self {
+        Self::Runtime(message.into())
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Usage(_) => EXIT_USAGE,
+            Self::Runtime(_) => EXIT_RUNTIME,
+            Self::Skip(_) => EXIT_SKIP_PARTIAL,
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Usage(message) | Self::Runtime(message) | Self::Skip(message) => message,
+        }
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self::Runtime(message)
+    }
+}
+
+impl From<&str> for CliError {
+    fn from(message: &str) -> Self {
+        Self::Runtime(message.to_string())
+    }
+}
+
+/// Construct a usage error (exit 2).
+pub fn usage_error(message: impl Into<String>) -> CliError {
+    CliError::usage(message)
+}
+
+/// Construct a runtime error (exit 1).
+pub fn runtime_error(message: impl Into<String>) -> CliError {
+    CliError::runtime(message)
+}
+
+/// Construct a test-frontend skip/partial error (exit 3).
+pub fn skip_error(message: impl Into<String>) -> CliError {
+    CliError::Skip(message.into())
+}

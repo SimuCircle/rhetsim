@@ -1,0 +1,13 @@
+[package]
+name = "rhetsim-hotplug-fixture-cli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rhetsim-hotplug-fixture-cli"
+path = "src/main.rs"
+
+[dependencies]
+rhetsim-cli = { path = "../../../entry/rhetsim-cli" }
+rhetsim-misc-hotplug-virtio-pci = { path = "../hotplug-virtio-pci" }

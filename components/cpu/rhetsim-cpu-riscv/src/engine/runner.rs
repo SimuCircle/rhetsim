@@ -1,0 +1,505 @@
+//! JIT runner, fetch/execute loop and execution-backend implementation.
+
+use crate::csr::{self, CsrFile};
+use crate::engine::jit::{FastTlbEntry, HelperContext, JitCpuState, FAST_TLB_SIZE};
+use crate::isa::arch::priv_name;
+use crate::isa::fp_math;
+use crate::isa::mmu;
+use crate::isa::pmp;
+use crate::machine::ops::fence_i_impl;
+use crate::machine::state::RiscvCpu;
+use rhetsim_kit::backend::execution::ExecutionBackend;
+use rhetsim_kit::diag::trace as trace_cat;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::unit::Unit;
+use std::sync::atomic::Ordering;
+
+impl RiscvCpu {
+    /// Drop local translated code after a FENCE.I and publish the change so
+    /// other harts invalidate their caches at the next interrupt poll.
+    pub(crate) fn fence_i(&mut self) {
+        fence_i_impl(&mut self.mttcg, &mut self.jit);
+    }
+
+    /// A remote FENCE.I bumps the shared epoch; drop this hart's cached blocks
+    /// when the epoch changed since the last interrupt poll.
+    fn maybe_invalidate_remote_code(&mut self) {
+        let current = match &self.mttcg {
+            Some(ctx) => ctx.fence_epoch.load(Ordering::Acquire),
+            None => return,
+        };
+        let stale = match &self.mttcg {
+            Some(ctx) => current != ctx.last_fence_epoch,
+            None => false,
+        };
+        if !stale {
+            return;
+        }
+        if let Some(ctx) = &mut self.mttcg {
+            ctx.last_fence_epoch = current;
+        }
+        if let Some(jit) = self.jit.as_mut() {
+            jit.invalidate_all();
+        }
+    }
+
+    // ── JIT helpers ────────────────────────────────────────────
+
+    fn fill_fast_tlb(
+        tlb: &mut [FastTlbEntry; FAST_TLB_SIZE],
+        va: u64,
+        pa: u64,
+        dram: Option<(*mut u8, u64, u64)>,
+    ) {
+        if let Some((host_ptr, base, dram_size)) = dram {
+            if pa >= base && pa < base + dram_size {
+                let va_page = va >> 12;
+                let idx = (va_page as usize) & (FAST_TLB_SIZE - 1);
+                let addend = (host_ptr as u64)
+                    .wrapping_sub(base)
+                    .wrapping_add(pa & !0xFFF)
+                    .wrapping_sub(va & !0xFFF);
+                tlb[idx] = FastTlbEntry {
+                    tag: va_page,
+                    addend,
+                };
+            }
+        }
+    }
+
+    fn jit_load(cpu_ptr: *mut u8, va: u64, size: usize, fault_out: *mut u64) -> u64 {
+        // SAFETY: generated code passes the live `cpu_ptr` from the
+        // `HelperContext`; `jit_step` moves the engine out of the CPU and
+        // keeps FP state in a local array, so no other Rust reference to the
+        // CPU is live across this helper call. `fault_out` points to the
+        // host-owned fault slot.
+        let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
+        cpu.slow_loads += 1;
+        let segments = match cpu.translate_segments(va, mmu::AccessType::Load, size as u64) {
+            Ok(segments) => segments,
+            Err(f) => {
+                cpu.jit_fault = Some((f.cause, f.tval));
+                // SAFETY: `fault_out` is the host-owned fault slot (see the
+                // jit_load/jit_store pointer contract).
+                unsafe {
+                    *fault_out = 1;
+                }
+                return 0;
+            }
+        };
+        let value = cpu.read_segments(&segments);
+        if segments.len() == 1 {
+            if let Some(pa) = segments.first_pa() {
+                let dram = cpu.dram_host_ptr;
+                Self::fill_fast_tlb(&mut cpu.read_fast_tlb, va, pa, dram);
+            }
+        }
+        value
+    }
+
+    fn jit_store(cpu_ptr: *mut u8, va: u64, size: usize, val: u64, fault_out: *mut u64) -> u64 {
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
+        let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
+        cpu.slow_stores += 1;
+        let segments = match cpu.translate_segments(va, mmu::AccessType::Store, size as u64) {
+            Ok(segments) => segments,
+            Err(f) => {
+                cpu.jit_fault = Some((f.cause, f.tval));
+                // SAFETY: `fault_out` is the host-owned fault slot (see the
+                // jit_load/jit_store pointer contract).
+                unsafe {
+                    *fault_out = 1;
+                }
+                return 1;
+            }
+        };
+        cpu.write_segments(&segments, val);
+        if segments.len() == 1 {
+            if let Some(pa) = segments.first_pa() {
+                let dram = cpu.dram_host_ptr;
+                Self::fill_fast_tlb(&mut cpu.write_fast_tlb, va, pa, dram);
+            }
+        }
+        0
+    }
+
+    fn jit_cbo_zero(cpu_ptr: *mut u8, base: u64, fault_out: *mut u64) -> u64 {
+        // SAFETY: same pointer/lifetime contract as `jit_load`.
+        let cpu = unsafe { &mut *(cpu_ptr as *mut RiscvCpu) };
+        let base = base & !0x3F;
+        for offset in (0..64).step_by(8) {
+            let va = base + offset;
+            let pa = match cpu.translate(va, mmu::AccessType::Store, 8) {
+                Ok(pa) => pa,
+                Err(f) => {
+                    cpu.jit_fault = Some((f.cause, f.tval));
+                    // SAFETY: `fault_out` is the host-owned fault slot from
+                    // the helper context.
+                    unsafe {
+                        *fault_out = 1;
+                    }
+                    return 1;
+                }
+            };
+            cpu.phys_write(pa, 8, 0);
+        }
+        0
+    }
+
+    fn jit_step(&mut self) -> bool {
+        // Move the engine out of the CPU so generated-code helpers can
+        // reconstruct `&mut RiscvCpu` without aliasing `&mut JitEngine`.
+        let mut jit = match self.jit.take() {
+            Some(jit) => jit,
+            None => return false,
+        };
+
+        // FP registers live in a local array during block execution so the
+        // `fregs` raw pointer never aliases a reconstructed `&mut RiscvCpu`.
+        let mut fregs = self.fregs;
+        let mut state = JitCpuState {
+            regs: self.regs,
+            pc: self.pc,
+            exit_reason: 0,
+            exit_pc: 0,
+            _pad: 0,
+            insn_count: 0,
+            raw_insn: 0,
+            fregs: fregs.as_mut_ptr(),
+            fcsr: self.csr.fcsr as u64,
+            fp_dirty: 0,
+            fs: self.csr.mstatus & csr::MSTATUS_FS_MASK,
+        };
+
+        // SAFETY: `self` outlives `jit.execute`; the engine has been moved
+        // into a local variable and no `&mut RiscvCpu` is live while the raw
+        // pointer is formed. Helpers only dereference it sequentially.
+        let self_ptr = self as *mut RiscvCpu as *mut u8;
+        let mut helper_ctx = HelperContext::new(self_ptr, Self::jit_load, Self::jit_store);
+        helper_ctx.read_tlb = self.read_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+        helper_ctx.write_tlb = self.write_fast_tlb.as_mut_ptr() as *mut std::ffi::c_void;
+        helper_ctx.cbo_zero_fn = Self::jit_cbo_zero;
+        self.jit_fault = None;
+
+        let priv_mode = self.priv_mode;
+        let satp = self.csr.satp;
+
+        let fetch_fn = |pc: u64| -> Result<u64, (u64, u64)> {
+            // SAFETY: called synchronously by `jit.execute` while compiling a
+            // block; the engine is a local variable and no other CPU
+            // reference is live.
+            let cpu = unsafe { &mut *(self_ptr as *mut RiscvCpu) };
+            let pa = match cpu.translate(pc, mmu::AccessType::Fetch, 2) {
+                Ok(pa) => pa,
+                Err(fault) => return Err((fault.cause, fault.tval)),
+            };
+            let lo = cpu.phys_read(pa, 2) as u16;
+            if lo & 0x3 != 0x3 {
+                Ok(lo as u64)
+            } else {
+                // A 32-bit instruction crossing a page boundary needs its own
+                // translation for the second halfword; physical pages are not
+                // guaranteed to be contiguous.
+                let hi_pa = if pc & 0xfff == 0xffe {
+                    match cpu.translate(pc + 2, mmu::AccessType::Fetch, 2) {
+                        Ok(hi_pa) => hi_pa,
+                        Err(fault) => return Err((fault.cause, fault.tval)),
+                    }
+                } else {
+                    pa + 2
+                };
+                let mode = cpu.effective_priv(mmu::AccessType::Fetch);
+                if !pmp::check(&cpu.csr, mode, pa, 2, mmu::AccessType::Fetch)
+                    || !pmp::check(&cpu.csr, mode, hi_pa, 2, mmu::AccessType::Fetch)
+                {
+                    return Err((1, pc));
+                }
+                let hi = cpu.phys_read(hi_pa, 2) as u16;
+                Ok(((hi as u64) << 16) | lo as u64)
+            }
+        };
+
+        let ok = jit.execute(&mut state, &mut helper_ctx, priv_mode, satp, &fetch_fn);
+        self.jit = Some(jit);
+        if !ok {
+            return false;
+        }
+
+        // FP registers were updated in place through `state.fregs`; the
+        // control/status register travels by value.
+        self.fregs = fregs;
+        self.csr.fcsr = state.fcsr as u32;
+        if state.fp_dirty != 0 {
+            self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+            // Translation blocks leave round-to-nearest set per operation; a
+            // stray host flag (from min/max/compare) must not leak.
+            fp_math::reset_host();
+        }
+        self.regs = state.regs;
+        self.regs[0] = 0;
+        self.insn_count += state.insn_count;
+
+        match state.exit_reason {
+            3 => {
+                // BLOCK_END: normal exit, pc already set
+                self.pc = state.pc;
+            }
+            1 => {
+                // ECALL
+                self.pc = state.exit_pc;
+                let cause = match self.priv_mode {
+                    0 => 8,
+                    1 => 9,
+                    3 => 11,
+                    _ => 8,
+                };
+                self.take_trap(cause, 0);
+            }
+            2 => {
+                // TRAP (unknown instruction): re-fetch the encoding so the
+                // illegal-instruction trap reports mtval the same way the
+                // interpreter does.
+                self.pc = state.exit_pc;
+                if let Some(raw) = self.fetch_raw_insn() {
+                    self.cur_raw = raw;
+                }
+                self.illegal_insn();
+            }
+            4 => {
+                // CSR — fall back to interpreter for this instruction
+                self.pc = state.exit_pc;
+                self.step_one_interp();
+            }
+            5 => {
+                // MRET
+                self.pc = state.exit_pc;
+                self.insn_count += 1;
+                if self.priv_mode != csr::PRV_M {
+                    self.cur_raw = state.raw_insn as u32;
+                    self.illegal_insn();
+                } else {
+                    let (pc, mode) = self.csr.mret();
+                    self.trace_trap_return("mret", pc, mode);
+                    self.pc = pc;
+                    self.enter_priv(mode);
+                }
+            }
+            6 => {
+                // SRET
+                self.pc = state.exit_pc;
+                self.insn_count += 1;
+                if self.priv_mode < csr::PRV_S
+                    || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TSR != 0)
+                {
+                    self.cur_raw = state.raw_insn as u32;
+                    self.illegal_insn();
+                } else {
+                    let (pc, mode) = self.csr.sret();
+                    self.trace_trap_return("sret", pc, mode);
+                    self.pc = pc;
+                    self.enter_priv(mode);
+                }
+            }
+            7 => {
+                // WFI
+                self.pc = state.exit_pc;
+                self.insn_count += 1;
+                if self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TW != 0 {
+                    self.cur_raw = state.raw_insn as u32;
+                    self.illegal_insn();
+                } else {
+                    self.wfi = true;
+                    self.wfi_pulse = true;
+                    self.pc += 4; // WFI is always 4 bytes
+                }
+            }
+            8 => {
+                // SFENCE — flush translation caches only. Translated blocks do
+                // not embed translations (they use the runtime TLB), so the
+                // native code stays valid; instruction-memory changes are
+                // handled by FENCE.I instead.
+                self.pc = state.exit_pc;
+                self.insn_count += 1;
+                if self.priv_mode < csr::PRV_S
+                    || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TVM != 0)
+                {
+                    self.cur_raw = state.raw_insn as u32;
+                    self.illegal_insn();
+                } else {
+                    self.pc += 4;
+                    self.sfence_count += 1;
+                    self.tlb.flush();
+                    self.flush_fast_tlb();
+                }
+            }
+            9 => {
+                // AMO — fall back to interpreter
+                self.pc = state.exit_pc;
+                self.step_one_interp();
+            }
+            10 => {
+                // FENCE.I
+                self.pc = state.exit_pc;
+                self.pc += 4;
+                self.insn_count += 1;
+                self.fence_i();
+            }
+            11 => {
+                // EBREAK
+                self.pc = state.exit_pc;
+                let pc = self.pc;
+                let _ = self.take_trap(3, pc);
+            }
+            12 => {
+                // JIT data-access fault: re-deliver the pending page fault
+                // (epc is the faulting instruction, set by the block exit).
+                self.pc = state.exit_pc;
+                if let Some((cause, tval)) = self.jit_fault.take() {
+                    self.take_trap(cause, tval);
+                }
+            }
+            13 => {
+                // FENCE — emitted as an exit only in MTTCG mode so the guest
+                // barrier becomes a host SeqCst fence.
+                self.pc = state.exit_pc;
+                self.insn_count += 1;
+                self.pc += 4;
+                std::sync::atomic::fence(Ordering::SeqCst);
+            }
+            _ => {
+                self.pc = state.pc;
+            }
+        }
+
+        true
+    }
+}
+
+impl ExecutionBackend for RiscvCpu {
+    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+        let mut executed = 0u64;
+        // Irq-line syncing is not free; a block only runs a handful of
+        // instructions, so poll every 1024 instructions instead of per block.
+        let mut next_irq_check = 0u64;
+        while executed < budget_ns && !self.halted {
+            if executed >= next_irq_check {
+                self.maybe_invalidate_remote_code();
+                self.check_interrupt();
+                if self.halted {
+                    break;
+                }
+                next_irq_check = executed + 1024;
+            }
+
+            let before = self.insn_count;
+            let enter_pc = self.pc;
+            let enter_priv = self.priv_mode;
+            self.wfi_pulse = false;
+            let used_jit = self.jit_step();
+            if !used_jit {
+                self.step_one_interp();
+            }
+            let ran = self.insn_count - before;
+            // A write to minstret suppresses that instruction's own increment.
+            let minstret_ran = if self.suppress_instret {
+                self.suppress_instret = false;
+                ran.saturating_sub(1)
+            } else {
+                ran
+            };
+            self.csr.advance_counters_split(ran, minstret_ran);
+            if used_jit {
+                tracing::trace!(
+                    target: trace_cat::JIT,
+                    hart = self.csr.mhartid,
+                    pc = format_args!("0x{:08X}", enter_pc),
+                    priv = %priv_name(enter_priv),
+                    insns = ran,
+                    next_pc = format_args!("0x{:08X}", self.pc),
+                    "block"
+                );
+            }
+            executed += ran.max(1);
+            // Stop at the WFI boundary: the guest must not execute past WFI
+            // (and disable interrupts again) before the wake event is taken.
+            if self.wfi_pulse {
+                break;
+            }
+        }
+        Ok(executed)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        Unit::reset(self)
+    }
+
+    fn supports_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn resume(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn save_state(&self) -> OmniResult<Vec<u8>> {
+        let csr_data = self.csr.save();
+        let mut state = Vec::with_capacity(32 * 8 + 8 + 1 + 1 + csr_data.len() + 32 * 8);
+        for r in &self.regs {
+            state.extend_from_slice(&r.to_le_bytes());
+        }
+        state.extend_from_slice(&self.pc.to_le_bytes());
+        state.push(self.halted as u8);
+        state.push(self.priv_mode);
+        state.extend_from_slice(&csr_data);
+        for r in &self.fregs {
+            state.extend_from_slice(&r.to_le_bytes());
+        }
+        Ok(state)
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> OmniResult<()> {
+        let min_size = 32 * 8 + 8 + 1;
+        if data.len() < min_size {
+            return Err(OmniError::SnapshotError("riscv state too short".into()));
+        }
+        for (i, reg) in self.regs.iter_mut().enumerate() {
+            let off = i * 8;
+            let mut buf = [0u8; 8];
+            buf.copy_from_slice(&data[off..off + 8]);
+            *reg = u64::from_le_bytes(buf);
+        }
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&data[256..264]);
+        self.pc = u64::from_le_bytes(buf);
+        self.halted = data[264] != 0;
+        if data.len() > 265 {
+            self.priv_mode = data[265];
+        }
+        let csr_offset = 266;
+        if data.len() >= csr_offset + CsrFile::state_size() {
+            self.csr.load(&data[csr_offset..]);
+        } else if data.len() >= min_size + 1 + 8 * 8 {
+            // Legacy format
+            self.csr.load(&data[min_size + 1..]);
+        }
+
+        let fp_offset = csr_offset + CsrFile::state_size();
+        if data.len() >= fp_offset + 32 * 8 {
+            for (i, reg) in self.fregs.iter_mut().enumerate() {
+                let off = fp_offset + i * 8;
+                let mut buf = [0u8; 8];
+                buf.copy_from_slice(&data[off..off + 8]);
+                *reg = u64::from_le_bytes(buf);
+            }
+        }
+        Ok(())
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "rv64imac-interp"
+    }
+}

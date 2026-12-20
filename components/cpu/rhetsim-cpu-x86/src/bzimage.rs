@@ -9,8 +9,8 @@
 //! handles the transition to long mode and the kernel proper.
 
 use crate::KvmCpu;
-use rhetsim_bus_pci::{ECAM_BASE, ECAM_SIZE};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_pci::{ECAM_BASE, ECAM_SIZE};
 
 /// Conventional boot-params (zero page) address.
 pub const BOOT_PARAMS_ADDR: u64 = 0x10000;

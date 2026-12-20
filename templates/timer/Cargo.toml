@@ -1,0 +1,19 @@
+[package]
+name = "component-timer"
+version = "0.1.0"
+edition = "2021"
+description = "External-author Component Kit template: a memory-mapped timer"
+
+# Independent workspace: this crate is copied out of the simulator tree or
+# built directly with `cargo test --manifest-path templates/timer/Cargo.toml`.
+[workspace]
+
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+rhetsim-component-conformance = { path = "../../simulator/rhetsim-component-conformance" }
+rhetsim-manifest = { path = "../../simulator/rhetsim-manifest" }
+rhetsim-realizer = { path = "../../simulator/rhetsim-realizer" }

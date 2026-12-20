@@ -1,0 +1,12 @@
+[package]
+name = "rhetsim-kpu-vm-run"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "kpu-vm-run"
+path = "src/main.rs"
+
+[dependencies]
+rhetsim-kpu-k230 = { path = "../../components/accel/rhetsim-kpu-k230" }
+rhetsim-kit = { workspace = true }

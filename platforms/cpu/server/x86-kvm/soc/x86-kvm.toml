@@ -1,0 +1,3 @@
+# x86 KVM SoC layer identity. The host platform units belong to the board
+# layer; boot assets, memory and boot options live in the machine [boot].
+name = "x86-kvm-soc"

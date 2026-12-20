@@ -1,0 +1,483 @@
+//! K230 DeWarp/VSE output model with synthetic frame injection.
+//!
+//! The kernel VICAP driver programs the VSE output-channel MI registers with
+//! the VB buffer addresses/sizes.  This model writes a deterministic frame
+//! into the programmed buffers when a channel is enabled, sets the channel's
+//! status bit and raises the frame-done interrupt; the kernel ISR enqueues the
+//! buffer and posts the channel semaphore that wakes `kd_mpi_vicap_dump_frame`.
+//!
+//! MI layout (offsets within the 4 KiB VSE window):
+//!   `0x800`      global control, bit `1 << channel` enables an output
+//!   `0x810/0x8B0/0x950`  per-channel block: control, plane addresses/sizes
+//!   `0xA40`      interrupt mask (bits [2:0])
+//!   `0xA50`      interrupt status (bits [2:0])
+//!   `0xA58`      interrupt clear (write the status bits to clear)
+
+use crate::frame::{fnv1a_update, pattern};
+use crate::regfile::{extract, merge};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::diag::trace;
+use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::host::BootLimit;
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
+use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+pub const MI_CONTROL: u64 = 0x800;
+pub const MI_BLOCKS: [u64; 3] = [0x810, 0x8B0, 0x950];
+pub const MI_MASK: u64 = 0xA40;
+pub const MI_STATUS: u64 = 0xA50;
+pub const MI_CLEAR: u64 = 0xA58;
+
+const CHANNELS: usize = 3;
+const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+const DRAM_BASE: u64 = 0;
+const DRAM_SIZE: u64 = 0x2000_0000;
+const FNV_OFFSET: u32 = 0x811c_9dc5;
+
+#[derive(Clone, Copy, Default)]
+struct Plane {
+    address: u64,
+    size: u64,
+}
+
+struct VseState {
+    registers: HashMap<u64, u32>,
+    enabled: u32,
+    mask: u32,
+    status: u32,
+    buffers: [[Plane; CHANNELS]; CHANNELS],
+    pending: [bool; CHANNELS],
+}
+
+pub struct K230Vse {
+    id: UnitId,
+    base: u64,
+    state: Mutex<VseState>,
+    bus: RwLock<Option<Arc<MemBus>>>,
+    initiator: AtomicU32,
+    world: RwLock<SecurityWorld>,
+    irq: Mutex<Option<IrqLine>>,
+    dwe: Mutex<Option<IrqLine>>,
+    irq_asserted: AtomicBool,
+    frame_limit: AtomicU64,
+    frames: AtomicU64,
+    first_sum: AtomicU32,
+}
+
+impl K230Vse {
+    pub fn new(id: &str, base: u64) -> Self {
+        Self {
+            id: UnitId::new(id),
+            base,
+            state: Mutex::new(VseState {
+                registers: HashMap::new(),
+                enabled: 0,
+                mask: 0,
+                status: 0,
+                buffers: [[Plane::default(); CHANNELS]; CHANNELS],
+                pending: [false; CHANNELS],
+            }),
+            bus: RwLock::new(None),
+            initiator: AtomicU32::new(4),
+            world: RwLock::new(SecurityWorld::Normal),
+            irq: Mutex::new(None),
+            dwe: Mutex::new(None),
+            irq_asserted: AtomicBool::new(false),
+            frame_limit: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
+            first_sum: AtomicU32::new(0),
+        }
+    }
+
+    pub fn set_bus(&self, bus: Arc<MemBus>) {
+        *self.bus.write_or_recover() = Some(bus);
+    }
+
+    pub fn set_initiator(&self, initiator: u32) {
+        self.initiator.store(initiator, Ordering::Relaxed);
+    }
+
+    pub fn attach_irq(&self, line: IrqLine) {
+        *self.irq.lock_or_recover() = Some(line);
+    }
+
+    fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read_or_recover().is_none() {
+            *self.bus.write_or_recover() = ctx.mem_bus.clone();
+        }
+        *self.world.write_or_recover() = ctx.world;
+        for (name, slot) in [("dwe", &self.dwe), ("irq", &self.irq)] {
+            if let Ok(line) = ctx.irq_router.get_line(self.id(), name) {
+                *slot.lock_or_recover() = Some(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_state(&self) -> OmniResult<()> {
+        let mut state = self.state.lock_or_recover();
+        let was_asserted = self.irq_asserted.swap(false, Ordering::Relaxed);
+        if was_asserted {
+            if let Some(line) = self.irq.lock_or_recover().as_ref() {
+                let _ = line.lower();
+            }
+        }
+        *state = VseState {
+            registers: HashMap::new(),
+            enabled: 0,
+            mask: 0,
+            status: 0,
+            buffers: [[Plane::default(); CHANNELS]; CHANNELS],
+            pending: [false; CHANNELS],
+        };
+        self.frames.store(0, Ordering::Relaxed);
+        self.first_sum.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Attach one interrupt port (`irq` or `dwe`).
+    pub fn attach_irq_port(&self, port: &str, line: IrqLine) {
+        if port == "dwe" {
+            *self.dwe.lock_or_recover() = Some(line);
+        } else {
+            *self.irq.lock_or_recover() = Some(line);
+        }
+    }
+
+    /// Stop injecting after `limit` frames (0 = unlimited).
+    pub fn set_frame_limit(&self, limit: u64) {
+        self.frame_limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// Injected frame count.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
+    /// Checksum of the first injected frame.
+    pub fn first_checksum(&self) -> u32 {
+        self.first_sum.load(Ordering::Relaxed)
+    }
+
+    fn read_register(state: &VseState, offset: u64) -> u32 {
+        match offset {
+            MI_STATUS => state.status,
+            _ => state.registers.get(&offset).copied().unwrap_or(0),
+        }
+    }
+
+    fn update_irq(&self, state: &VseState) {
+        let should = state.status & state.mask & 0x7 != 0;
+        if should == self.irq_asserted.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(line) = self.irq.lock_or_recover().as_ref() {
+            let _ = if should { line.raise() } else { line.lower() };
+            self.irq_asserted.store(should, Ordering::Relaxed);
+        }
+    }
+
+    fn try_inject(&self, state: &mut VseState, channel: usize) {
+        if state.enabled & (1 << channel) == 0 || state.pending[channel] {
+            return;
+        }
+        let frames = self.frames.load(Ordering::Relaxed);
+        let limit = self.frame_limit.load(Ordering::Relaxed);
+        if limit != 0 && frames >= limit {
+            return;
+        }
+        let Some(bus) = self.bus.read_or_recover().clone() else {
+            return;
+        };
+        let mut sum = FNV_OFFSET;
+        let mut wrote = false;
+        for (plane_index, plane) in state.buffers[channel].iter().enumerate() {
+            let plane = *plane;
+            if plane.address == 0 || plane.size == 0 {
+                continue;
+            }
+            let size = plane.size.min(MAX_FRAME_BYTES);
+            if plane.address.saturating_add(size) > DRAM_BASE + DRAM_SIZE {
+                tracing::warn!(
+                    target: "rhetsim_io_k230_media",
+                    channel,
+                    address = plane.address,
+                    "vse: buffer outside DRAM"
+                );
+                continue;
+            }
+            let data = pattern(channel, frames, plane_index, size as usize);
+            if bus
+                .write_bytes(
+                    plane.address,
+                    &data,
+                    self.initiator.load(Ordering::Relaxed),
+                    *self.world.read_or_recover(),
+                )
+                .is_err()
+            {
+                tracing::warn!(
+                    target: "rhetsim_io_k230_media",
+                    channel,
+                    address = plane.address,
+                    "vse: buffer write failed"
+                );
+                continue;
+            }
+            sum = fnv1a_update(sum, &data);
+            wrote = true;
+        }
+        if !wrote {
+            return;
+        }
+        state.status |= 1 << channel;
+        state.pending[channel] = true;
+        let count = self.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        if count == 1 {
+            self.first_sum.store(sum, Ordering::Relaxed);
+        }
+        tracing::info!(
+            target: "rhetsim_io_k230_media",
+            channel,
+            frame = count,
+            checksum = sum,
+            "vse: frame injected"
+        );
+        self.update_irq(state);
+    }
+
+    fn write_register(&self, state: &mut VseState, offset: u64, size: MemAccessSize, value: u64) {
+        let (register, merged) = merge(&state.registers, offset, size, value);
+        match register {
+            MI_CONTROL => {
+                state.enabled = merged & 0x7;
+                state.registers.insert(register, merged);
+                for channel in 0..CHANNELS {
+                    self.try_inject(state, channel);
+                }
+            }
+            MI_MASK => {
+                state.mask = merged;
+                state.registers.insert(register, merged);
+                self.update_irq(state);
+            }
+            MI_STATUS => {}
+            MI_CLEAR => {
+                state.status &= !(merged & 0x7);
+                for (channel, pending) in state.pending.iter_mut().enumerate() {
+                    if merged & (1 << channel) != 0 {
+                        *pending = false;
+                    }
+                }
+                self.update_irq(state);
+            }
+            _ => {
+                state.registers.insert(register, merged);
+                if let Some((channel, plane_index, is_size)) = decode_mi(register) {
+                    {
+                        let plane = &mut state.buffers[channel][plane_index];
+                        if is_size {
+                            plane.size = u64::from(merged);
+                        } else {
+                            plane.address = u64::from(merged);
+                        }
+                    }
+                    self.try_inject(state, channel);
+                }
+            }
+        }
+    }
+}
+
+fn decode_mi(register: u64) -> Option<(usize, usize, bool)> {
+    for (channel, base) in MI_BLOCKS.iter().enumerate() {
+        match register.wrapping_sub(*base) {
+            0x14 => return Some((channel, 0, false)),
+            0x18 => return Some((channel, 0, true)),
+            0x30 => return Some((channel, 1, false)),
+            0x34 => return Some((channel, 1, true)),
+            0x3C => return Some((channel, 2, false)),
+            0x40 => return Some((channel, 2, true)),
+            _ => {}
+        }
+    }
+    None
+}
+
+static MEDIA_METRICS: &[MetricDesc] = &[
+    MetricDesc {
+        name: "frames",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Counter,
+        invariant: true,
+        description: "synthetic frames produced",
+    },
+    MetricDesc {
+        name: "first_checksum",
+        unit: MetricUnit::Count,
+        kind: MetricKind::Gauge,
+        invariant: true,
+        description: "checksum of the first produced frame",
+    },
+];
+
+impl MetricsSource for K230Vse {
+    fn metric_descs(&self) -> &[MetricDesc] {
+        MEDIA_METRICS
+    }
+
+    fn sample_metrics(&self) -> Vec<MetricSample> {
+        vec![
+            MetricSample {
+                name: "frames",
+                value: self.frames(),
+            },
+            MetricSample {
+                name: "first_checksum",
+                value: u64::from(self.first_checksum()),
+            },
+        ]
+    }
+}
+
+impl BootLimit for K230Vse {
+    fn set_limit(&self, limit: u64) {
+        self.set_frame_limit(limit);
+    }
+}
+
+impl Unit for K230Vse {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-io-k230-vse"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self)
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+        DESCS.get_or_init(|| {
+            ["dwe", "irq"]
+                .iter()
+                .map(|name| IrqSourceDesc {
+                    name: (*name).to_string(),
+                    kind: IrqKind::LevelSensitive,
+                })
+                .collect()
+        })
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        self.realize_self(ctx)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.reset_state()
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self)
+    }
+}
+
+impl MemTarget for K230Vse {
+    fn target_id(&self) -> u32 {
+        0
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        0x1000
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+        let state = self.state.lock_or_recover();
+        let value = extract(Self::read_register(&state, offset & !0x3), offset, size);
+        tracing::trace!(target: trace::MMIO, unit = "vse", offset, value, "vse read");
+        Ok(value)
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+        tracing::trace!(target: trace::MMIO, unit = "vse", offset, value, "vse write");
+        let mut state = self.state.lock_or_recover();
+        self.write_register(&mut state, offset, size, value);
+        Ok(())
+    }
+}
+
+/// Catalog-built VSE unit holding a shared `Arc<K230Vse>`.
+pub struct K230VseUnit {
+    inner: Arc<K230Vse>,
+}
+
+impl K230VseUnit {
+    pub fn new(inner: Arc<K230Vse>) -> Self {
+        Self { inner }
+    }
+
+    pub fn inner(&self) -> Arc<K230Vse> {
+        Arc::clone(&self.inner)
+    }
+}
+
+impl Unit for K230VseUnit {
+    fn id(&self) -> &UnitId {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> &'static str {
+        "rhetsim-io-k230-vse"
+    }
+
+    fn caps(&self) -> UnitCaps {
+        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
+    }
+
+    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
+        Some(self.inner.as_ref())
+    }
+
+    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
+        self.inner.irq_source_descs()
+    }
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        self.inner.realize_self(ctx)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.inner.reset_state()
+    }
+
+    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn boot_limit(&self) -> Option<Arc<dyn BootLimit>> {
+        Some(Arc::clone(&self.inner) as Arc<dyn BootLimit>)
+    }
+
+    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
+        Some(self.inner.as_ref())
+    }
+}

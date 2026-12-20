@@ -1,0 +1,56 @@
+use rhetsim_cpu_x86::kvm::memory::GuestMemory;
+use rhetsim_kit::host::HostMemory;
+
+#[test]
+fn guest_memory_host_view_round_trips() {
+    let memory = GuestMemory::new(4096).expect("guest memory");
+    assert_eq!(memory.base(), 0);
+    assert_eq!(memory.size(), 4096);
+    memory.write_bytes(0x20, &[1, 2, 3, 4]).expect("write");
+    let mut out = [0u8; 4];
+    memory.read_bytes(0x20, &mut out).expect("read");
+    assert_eq!(out, [1, 2, 3, 4]);
+    assert!(memory.read_bytes(4094, &mut out).is_err());
+    let (ptr, base, size) = memory.host_info();
+    assert!(!ptr.is_null());
+    assert_eq!((base, size), (0, 4096));
+}
+
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+#[test]
+fn wake_latch_retries_after_timeout_between_check_and_run() {
+    use rhetsim_cpu_x86::kvm::WakeLatch;
+
+    let latch = WakeLatch::new();
+
+    // Worker checks the latched request immediately before KVM_RUN.
+    assert!(!latch.is_requested());
+    assert!(!latch.needs_kick());
+
+    // The slice deadline fires after that check but before the KVM_RUN ioctl.
+    // Its first SIGUSR1 is consumed by the no-op handler before KVM_RUN enters
+    // the guest, so the request must remain latched and keep needing a kick.
+    latch.request();
+    assert!(latch.is_requested());
+    assert!(latch.needs_kick());
+
+    // The kicker re-delivers SIGUSR1; the worker wakes, observes the latched
+    // request, leaves the run loop and acknowledges it.
+    assert!(latch.is_requested());
+    latch.acknowledge();
+    assert!(!latch.needs_kick());
+}
+
+#[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+#[test]
+fn wake_latch_does_not_kick_after_worker_acknowledges() {
+    use rhetsim_cpu_x86::kvm::WakeLatch;
+
+    let latch = WakeLatch::new();
+    latch.acknowledge();
+    // Late timeout request after the worker already left the run loop is still
+    // recorded, but needs no further signals.
+    latch.request();
+    assert!(latch.is_requested());
+    assert!(!latch.needs_kick());
+}

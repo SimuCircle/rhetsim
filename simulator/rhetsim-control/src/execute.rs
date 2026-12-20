@@ -1,0 +1,303 @@
+//! Generic manifest realization and execution.
+//!
+//! This module owns the realizer call, checker wiring, executable-unit scan,
+//! scope grouping, the scheduler run loop, the document route dispatcher
+//! shared by quick and manifest sources, and the scheduler-backed
+//! [`crate::session::SessionRuntime`] used by incremental session execution.
+
+use crate::metrics::UnitModelInfo;
+use rhetsim_core::bus::irq_bus::IrqRouter;
+use rhetsim_core::bus::sync_bus::SyncBus;
+use rhetsim_core::checker::{CheckerMode, MemChecker};
+use rhetsim_core::host::{ExitRequest, ShutdownSink};
+use rhetsim_core::registry::UnitRegistry;
+use rhetsim_core::sync::MutexExt;
+use rhetsim_core::time::TimelineHandle;
+use rhetsim_core::unit::Unit;
+use rhetsim_hotplug::{HotplugController, SlotCompletion, SlotRealizeEnv};
+use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
+use rhetsim_pci::PciHost;
+use rhetsim_realizer::Platform;
+use rhetsim_runtime::{FreeRunningLifecycle, FreeRunningScope, Scheduler};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+mod build;
+mod hotplug;
+mod run;
+mod runtime;
+
+pub use build::build_platform;
+pub use run::execute;
+
+/// Shared handle to a realized unit.
+pub type UnitArc = Arc<Mutex<Box<dyn Unit>>>;
+
+/// One execution scope with the units and sync buses attached to it.
+pub struct BuiltScope {
+    /// Scope id.
+    pub id: ScopeId,
+    /// Execution mode.
+    pub mode: ExecutionScopeKind,
+    /// Units in the scope.
+    pub units: Vec<UnitArc>,
+    /// Sync buses owned by the scope.
+    pub sync_buses: Vec<SyncBus>,
+    /// Number of executable units in the scope.
+    pub exec_units: usize,
+}
+
+pub fn replayable_from_parts(
+    scope_modes: impl Iterator<Item = ExecutionScopeKind>,
+    has_free_running: bool,
+    has_kvm_backend: bool,
+    has_non_deterministic_model: bool,
+) -> bool {
+    let all_deterministic = scope_modes
+        .into_iter()
+        .all(|mode| mode == ExecutionScopeKind::Deterministic);
+    all_deterministic && !has_free_running && !has_kvm_backend && !has_non_deterministic_model
+}
+impl BuiltPlatform {
+    /// Shutdown sinks discovered in `path` before execution units were
+    /// consumed by scopes/adapters.
+    pub fn shutdown_sinks_for(&self, path: &DomainPath) -> &[Arc<dyn ShutdownSink>] {
+        self.exit_sinks
+            .iter()
+            .find(|(domain, _)| domain == path)
+            .map(|(_, sinks)| sinks.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Poll all domain shutdown sinks and consume the first pending request.
+    pub fn take_exit_request(&self) -> Option<ExitRequest> {
+        for (_, sinks) in &self.exit_sinks {
+            for sink in sinks {
+                if let Some(request) = sink.take_exit_request() {
+                    return Some(request);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether this realized platform can be replayed deterministically.
+    ///
+    /// A run is replayable only when every realized scope is deterministic,
+    /// no free-running/MTTCG scope was attached by the boot path, no unit
+    /// selected the KVM backend, and no declared model reports itself as
+    /// non-deterministic.
+    pub fn is_replayable(&self) -> bool {
+        let kvm_backend = self
+            .platform
+            .expanded
+            .domains
+            .iter()
+            .flat_map(|domain| domain.units.iter())
+            .any(|unit| unit.backend == rhetsim_core::backend::execution::BackendKind::Kvm);
+        let non_deterministic_model = self
+            .unit_models
+            .values()
+            .any(|info| info.model.is_some() && !info.deterministic);
+        replayable_from_parts(
+            self.scopes.iter().map(|scope| scope.mode),
+            !self.free_running.is_empty(),
+            kvm_backend,
+            non_deterministic_model,
+        )
+    }
+
+    /// Mediate guest slot-control requests and advance the hotplug
+    /// controller by one deterministic step.
+    pub fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
+        let BuiltPlatform {
+            hotplug,
+            hotplug_host,
+            platform,
+            ..
+        } = self;
+        let Some(controller) = hotplug.as_mut() else {
+            return Vec::new();
+        };
+        let mut host_guard = hotplug_host.as_ref().map(|host| host.lock_or_recover());
+        let mut irq_router = IrqRouter::new();
+        let registry = UnitRegistry::new();
+        let completions = {
+            let mut env = SlotRealizeEnv {
+                irq_router: &mut irq_router,
+                registry: &registry,
+                host: host_guard
+                    .as_deref_mut()
+                    .map(|guard| guard as &mut dyn std::any::Any),
+                world_map: platform
+                    .world_map
+                    .iter()
+                    .map(|(path, world)| (path.as_str().to_string(), *world))
+                    .collect(),
+            };
+            controller.step(&mut env)
+        };
+        if let Some(host) = host_guard.as_deref_mut() {
+            for request in host.take_guest_slot_requests() {
+                let Some(slot) = controller.slot_for_bdf(request.bdf).map(str::to_string) else {
+                    continue;
+                };
+                let action = match request.action {
+                    rhetsim_pci::GuestSlotAction::PowerOn => rhetsim_hotplug::SlotAction::PowerOn,
+                    rhetsim_pci::GuestSlotAction::PowerOff => rhetsim_hotplug::SlotAction::PowerOff,
+                    rhetsim_pci::GuestSlotAction::Attention { asserted } => {
+                        rhetsim_hotplug::SlotAction::Attention { asserted }
+                    }
+                };
+                let _ = controller.submit_guest(&slot, action);
+            }
+        }
+        completions
+    }
+}
+/// Runtime context handed to platform hooks between quanta.
+pub struct RuntimeContext<'a> {
+    /// The realized platform being driven.
+    pub built: &'a mut BuiltPlatform,
+    /// The scheduler driving it.
+    pub scheduler: &'a mut Scheduler,
+}
+
+/// Platform-level run hooks invoked by the scheduler loop.
+///
+/// The composition root installs one for boot platforms (console, scripted
+/// input, power control, boot sequence, hotplug slots); plain platform runs
+/// leave it unset and keep the generic scheduler behavior.
+pub trait PlatformHooks {
+    /// Start the run: apply initial power states and run any boot sequence.
+    fn start(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Service platform work at a scheduler step boundary.
+    fn after_quantum(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Finalize the run (summaries, reports, dumps) after the last quantum.
+    fn finish(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the platform requested a guest reboot.
+    fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
+        false
+    }
+}
+
+/// A realized platform plus the lookup/grouping data the scheduler needs.
+pub struct BuiltPlatform {
+    /// Realized platform graph.
+    pub platform: Platform,
+    /// Container-owned hotplug slots, when the manifest declares any.
+    pub hotplug: Option<HotplugController>,
+    /// Shared PCI host backing domain-bound slots, when declared.
+    pub hotplug_host: Option<Arc<Mutex<PciHost>>>,
+    /// Executable units, keyed by id and kind.
+    pub exec_units: Vec<(String, String, UnitArc)>,
+    /// Execution scopes in id order.
+    pub scopes: Vec<BuiltScope>,
+    /// Active memory checker, if any.
+    pub checker: Option<Arc<MemChecker>>,
+    /// Effective checker mode used to build the platform.
+    pub checker_mode: CheckerMode,
+    /// Resolved model metadata keyed by qualified unit id.
+    pub unit_models: BTreeMap<String, UnitModelInfo>,
+    /// Free-running scope specs to attach to the scheduler, keyed by scope.
+    pub free_running: Vec<(ScopeId, FreeRunningScope)>,
+    /// Power lifecycle hooks for free-running scopes.
+    pub free_running_lifecycles: BTreeMap<ScopeId, Arc<dyn FreeRunningLifecycle>>,
+    /// Shutdown sinks per domain, snapshotted before units are consumed.
+    pub exit_sinks: Vec<(DomainPath, Vec<Arc<dyn ShutdownSink>>)>,
+    /// Optional platform run hooks (boot services).
+    pub hooks: Option<Box<dyn PlatformHooks>>,
+}
+/// Options for the scheduler/run loop.
+#[derive(Clone)]
+pub struct RunOptions {
+    /// Simulated time to run, in ns.
+    pub run_time_ns: u64,
+    /// Scheduler quantum, in ns.
+    pub quantum_ns: u64,
+    /// Instruction/step budget for firmware and free-running runs;
+    /// `None` means the mode default applies.
+    pub steps: Option<u64>,
+    /// Override the instruction budget of free-running scopes built for this
+    /// run. `None` keeps each scope's built-in limit; `Some(u64::MAX)` makes
+    /// the run budget (time or interactive lifetime) the only stop condition.
+    pub free_running_max_steps: Option<u64>,
+    /// Maximum guest reboot count.
+    pub max_reboots: u64,
+    /// Checker mode used by the platform builder.
+    pub checker_mode: CheckerMode,
+    /// Optional timeline sink.
+    pub timeline: Option<TimelineHandle>,
+}
+
+/// Apply the per-run free-running instruction budget to realized scopes.
+pub(crate) fn apply_free_running_budget(built: &mut BuiltPlatform, options: &RunOptions) {
+    let Some(max_steps) = options.free_running_max_steps else {
+        return;
+    };
+    for (_, spec) in &mut built.free_running {
+        spec.max_steps = max_steps;
+    }
+}
+
+/// Result of a completed run.
+pub struct ExecuteReport {
+    /// Last realized platform.
+    pub built: BuiltPlatform,
+    /// Guest reboots performed.
+    pub reboots: u64,
+    /// Final simulated time.
+    pub simulated_ns: u64,
+    /// Whether the platform had executable units and ran.
+    pub executed: bool,
+}
+
+/// Scheduler-backed [`crate::session::SessionRuntime`].
+///
+/// The entry crate builds a [`BuiltPlatform`], wraps it here and attaches it to
+/// the [`crate::Session`]. The session then drives the simulator step by step
+/// instead of one blocking run.
+pub struct SchedulerRuntime {
+    built: BuiltPlatform,
+    scheduler: Scheduler,
+    scope_ids: Vec<ScopeId>,
+    started: bool,
+    hooks: Option<Box<dyn PlatformHooks>>,
+}
+/// Failure while realizing or running a platform.
+#[derive(Debug)]
+pub enum ExecuteError {
+    /// Platform realization failed.
+    Build(String),
+    /// Starting an execution scope failed.
+    StartScope(String),
+    /// The scheduler run failed.
+    Run(String),
+    /// Boot input/arguments were invalid.
+    InvalidInput(String),
+    /// The firmware boot path failed.
+    Boot(String),
+}
+
+impl std::fmt::Display for ExecuteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ExecuteError::Build(error) => write!(formatter, "platform build failed: {error}"),
+            ExecuteError::StartScope(error) => write!(formatter, "scope start failed: {error}"),
+            ExecuteError::Run(error) => write!(formatter, "simulation failed: {error}"),
+            ExecuteError::InvalidInput(error) => write!(formatter, "invalid input: {error}"),
+            ExecuteError::Boot(error) => write!(formatter, "boot failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ExecuteError {}

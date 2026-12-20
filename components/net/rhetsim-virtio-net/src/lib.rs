@@ -17,9 +17,17 @@
 //! stay queued otherwise. Socket/TAP readers call an [`RxKicker`] so a vCPU
 //! thread can process the queue and inject the MSI-X interrupt.
 
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::mem::GuestMem;
-use rhetsim_virtio::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_NET_F_MAC};
+pub mod system_desc;
+
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::UnitCaps;
+use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
+pub use rhetsim_virtio_api::NetBackendKind;
+use rhetsim_virtio_api::{
+    BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE, VIRTIO_NET_F_MAC,
+};
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{Error as IoError, ErrorKind, Read, Write};
@@ -30,18 +38,21 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const VIRTQ_DESC_F_WRITE: u16 = 2;
+pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 // VIRTIO_F_VERSION_1 always uses the 12-byte mergeable header, even when
 // VIRTIO_NET_F_MRG_RXBUF is not negotiated (Linux does the same).
-const VIRTIO_NET_HDR_LEN: usize = 12;
+pub const VIRTIO_NET_HDR_LEN: usize = 12;
 const MAX_FRAME_LEN: usize = 65535;
 const LOOPBACK_QUEUE_LEN: usize = 256;
 const SOCKET_SLEEP: Duration = Duration::from_millis(20);
 
-pub use rhetsim_virtio::{NullKicker, RxKicker};
+pub use rhetsim_virtio_api::{NullKicker, RxKicker};
 
-mod user;
+pub mod user;
 pub use user::UserBackend;
+
+pub mod timing;
+pub use timing::NetTiming;
 
 /// Packet backend for the virtio-net device.
 pub trait NetBackend: Send {
@@ -51,48 +62,13 @@ pub trait NetBackend: Send {
     fn receive(&mut self) -> Option<Vec<u8>>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetBackendKind {
-    Null,
-    Loopback,
-    SocketConnect(String),
-    SocketListen(String),
-    Tap(Option<String>),
-    User,
+/// Build the concrete packet backend for a [`NetBackendKind`].
+pub trait NetBackendBuild {
+    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>>;
 }
 
-impl NetBackendKind {
-    /// Parse a backend description such as `null`, `loopback`,
-    /// `socket-connect:127.0.0.1:4444`, `socket-listen:127.0.0.1:4444` or
-    /// `tap:rhet0` (`tap` uses `rhet0`).
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "null" => Some(Self::Null),
-            "loopback" => Some(Self::Loopback),
-            "user" | "slirp" => Some(Self::User),
-            "tap" => Some(Self::Tap(None)),
-            _ => {
-                if let Some(address) = value.strip_prefix("socket-connect:") {
-                    (!address.is_empty()).then(|| Self::SocketConnect(address.to_string()))
-                } else if let Some(address) = value.strip_prefix("socket-listen:") {
-                    (!address.is_empty()).then(|| Self::SocketListen(address.to_string()))
-                } else if let Some(name) = value.strip_prefix("tap:") {
-                    (!name.is_empty()).then(|| Self::Tap(Some(name.to_string())))
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
-    pub fn needs_kick(&self) -> bool {
-        matches!(
-            self,
-            Self::SocketConnect(_) | Self::SocketListen(_) | Self::Tap(_) | Self::User
-        )
-    }
-
-    pub fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>> {
+impl NetBackendBuild for NetBackendKind {
+    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>> {
         match self {
             Self::Null => Ok(Box::new(NullBackend)),
             Self::Loopback => Ok(Box::new(LoopbackBackend::default())),
@@ -103,6 +79,24 @@ impl NetBackendKind {
         }
     }
 }
+
+fn create_net_backend(
+    mac: [u8; 6],
+    kind: &NetBackendKind,
+    kicker: Arc<dyn RxKicker>,
+) -> OmniResult<Box<dyn VirtioBackend>> {
+    Ok(Box::new(VirtioNet::with_kind(mac, kind.clone(), kicker)?))
+}
+
+static NET_OPS: rhetsim_virtio_api::VirtioNetOps = rhetsim_virtio_api::VirtioNetOps {
+    create_backend: create_net_backend,
+};
+
+fn net_ops() -> &'static rhetsim_virtio_api::VirtioNetOps {
+    &NET_OPS
+}
+
+rhetsim_virtio_api::register_virtio_net_provider!(net_ops, VIRTIO_NET_PROVIDER_REGISTRATION);
 
 /// Drops transmitted frames and never produces received ones.
 pub struct NullBackend;
@@ -168,7 +162,8 @@ impl SocketBackend {
                     Ok(None) | Err(_) => break,
                 }
             }
-            if let Ok(mut writer) = thread_writer.lock() {
+            {
+                let mut writer = thread_writer.lock_or_recover();
                 *writer = None;
             }
         });
@@ -214,7 +209,8 @@ impl SocketBackend {
                 let Ok(mut reader_stream) = stream.try_clone() else {
                     continue;
                 };
-                if let Ok(mut writer) = thread_writer.lock() {
+                {
+                    let mut writer = thread_writer.lock_or_recover();
                     *writer = Some(stream);
                 }
                 while thread_running.load(Ordering::Relaxed) {
@@ -229,7 +225,8 @@ impl SocketBackend {
                         Ok(None) | Err(_) => break,
                     }
                 }
-                if let Ok(mut writer) = thread_writer.lock() {
+                {
+                    let mut writer = thread_writer.lock_or_recover();
                     *writer = None;
                 }
             }
@@ -243,9 +240,7 @@ impl SocketBackend {
     }
 
     fn transmit_frame(&mut self, frame: &[u8]) {
-        let Ok(mut writer) = self.writer.lock() else {
-            return;
-        };
+        let mut writer = self.writer.lock_or_recover();
         let Some(stream) = writer.as_mut() else {
             if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
                 eprintln!("virtio-net socket-tx: no writer");
@@ -272,14 +267,15 @@ impl NetBackend for SocketBackend {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        self.frames.lock().ok()?.pop_front()
+        self.frames.lock_or_recover().pop_front()
     }
 }
 
 impl Drop for SocketBackend {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Relaxed);
-        if let Ok(mut writer) = self.writer.lock() {
+        {
+            let mut writer = self.writer.lock_or_recover();
             if let Some(stream) = writer.take() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
@@ -385,7 +381,7 @@ impl NetBackend for TapBackend {
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {
-        self.frames.lock().ok()?.pop_front()
+        self.frames.lock_or_recover().pop_front()
     }
 }
 
@@ -398,7 +394,7 @@ impl Drop for TapBackend {
     }
 }
 
-fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
+pub fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
     let mut length = [0u8; 4];
     match stream.read_exact(&mut length) {
         Ok(()) => {}
@@ -415,7 +411,8 @@ fn read_frame(stream: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn push_frame(frames: &FrameQueue, frame: Vec<u8>) {
-    if let Ok(mut frames) = frames.lock() {
+    {
+        let mut frames = frames.lock_or_recover();
         frames.push_back(frame);
     }
 }
@@ -423,6 +420,7 @@ fn push_frame(frames: &FrameQueue, frame: Vec<u8>) {
 pub struct VirtioNet {
     mac: [u8; 6],
     backend: Box<dyn NetBackend>,
+    stats: BackendStats,
 }
 
 impl VirtioNet {
@@ -431,6 +429,7 @@ impl VirtioNet {
         Self {
             mac,
             backend: Box::new(NullBackend),
+            stats: BackendStats::default(),
         }
     }
 
@@ -442,14 +441,28 @@ impl VirtioNet {
         Ok(Self {
             mac,
             backend: kind.build(kicker)?,
+            stats: BackendStats::default(),
         })
     }
 
     pub fn with_backend(mac: [u8; 6], backend: Box<dyn NetBackend>) -> Self {
-        Self { mac, backend }
+        Self {
+            mac,
+            backend,
+            stats: BackendStats::default(),
+        }
     }
 
-    fn transmit_packet(&mut self, chain: &[VirtioDesc], mem: &dyn GuestMem) -> OmniResult<()> {
+    /// Data-plane counters since the last device reset.
+    pub fn stats(&self) -> BackendStats {
+        self.stats
+    }
+
+    fn transmit_packet(
+        &mut self,
+        chain: &[VirtioDesc],
+        mem: &dyn GuestMem,
+    ) -> OmniResult<Option<usize>> {
         let mut packet = Vec::new();
         for desc in chain {
             if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
@@ -469,9 +482,11 @@ impl VirtioNet {
             );
         }
         if packet.len() > VIRTIO_NET_HDR_LEN && packet[1] == 0 {
-            self.backend.transmit(&packet[VIRTIO_NET_HDR_LEN..]);
+            let frame = &packet[VIRTIO_NET_HDR_LEN..];
+            self.backend.transmit(frame);
+            return Ok(Some(frame.len()));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn receive_packet(
@@ -550,215 +565,190 @@ impl VirtioBackend for VirtioNet {
         mem: &dyn GuestMem,
     ) -> OmniResult<Option<u32>> {
         match queue {
-            0 => self.receive_packet(chain, mem),
+            0 => {
+                let written = self.receive_packet(chain, mem)?;
+                if let Some(written) = written {
+                    self.stats.frames_rx += 1;
+                    self.stats.bytes_rx +=
+                        u64::from(written.saturating_sub(VIRTIO_NET_HDR_LEN as u32));
+                }
+                Ok(written)
+            }
             1 => {
-                self.transmit_packet(chain, mem)?;
+                if let Some(bytes) = self.transmit_packet(chain, mem)? {
+                    self.stats.frames_tx += 1;
+                    self.stats.bytes_tx += bytes as u64;
+                }
                 Ok(Some(0))
             }
             _ => Ok(Some(0)),
         }
     }
 
-    fn reset(&mut self) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    struct TestMem {
-        data: Mutex<Vec<u8>>,
+    fn reset(&mut self) {
+        self.stats = BackendStats::default();
     }
 
-    impl TestMem {
-        fn new(size: usize) -> Self {
-            Self {
-                data: Mutex::new(vec![0; size]),
-            }
-        }
-    }
-
-    impl GuestMem for TestMem {
-        fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
-            let data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(len)
-                .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
-            data.get(start..end)
-                .map(|slice| slice.to_vec())
-                .ok_or(OmniError::AddressNotMapped(addr))
-        }
-
-        fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
-            let mut data = self.data.lock().unwrap();
-            let start = addr as usize;
-            let end = start
-                .checked_add(bytes.len())
-                .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
-            let slice = data
-                .get_mut(start..end)
-                .ok_or(OmniError::AddressNotMapped(addr))?;
-            slice.copy_from_slice(bytes);
-            Ok(())
-        }
-    }
-
-    fn descriptor(addr: u64, len: u32, writable: bool) -> VirtioDesc {
-        VirtioDesc {
-            addr,
-            len,
-            flags: if writable { VIRTQ_DESC_F_WRITE } else { 0 },
-        }
-    }
-
-    fn null_kicker() -> Arc<dyn RxKicker> {
-        Arc::new(NullKicker)
-    }
-
-    #[test]
-    fn loopback_delivers_tx_frames_to_rx() {
-        let mem = TestMem::new(0x4000);
-        let frame = b"RHETSIM_VIRTIO_NET_RX_OK";
-        let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
-        packet.extend_from_slice(frame);
-        mem.write_guest(0x1000, &packet).unwrap();
-
-        let mut net = VirtioNet::with_kind(
-            [0x52, 0x54, 0, 0x12, 0x34, 0x56],
-            NetBackendKind::Loopback,
-            null_kicker(),
-        )
-        .unwrap();
-        let tx = [descriptor(0x1000, packet.len() as u32, false)];
-        assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
-
-        let rx = [descriptor(0x2000, 2048, true)];
-        assert_eq!(
-            net.handle(0, &rx, &mem).unwrap(),
-            Some((VIRTIO_NET_HDR_LEN + frame.len()) as u32)
-        );
-        let received = mem
-            .read_guest(0x2000, VIRTIO_NET_HDR_LEN + frame.len())
-            .unwrap();
-        assert_eq!(&received[..VIRTIO_NET_HDR_LEN], &[0u8; VIRTIO_NET_HDR_LEN]);
-        assert_eq!(&received[VIRTIO_NET_HDR_LEN..], frame);
-    }
-
-    #[test]
-    fn rx_without_a_frame_leaves_the_buffer_available() {
-        let mem = TestMem::new(0x4000);
-        let mut net = VirtioNet::with_kind(
-            [0x52, 0x54, 0, 0x12, 0x34, 0x56],
-            NetBackendKind::Null,
-            null_kicker(),
-        )
-        .unwrap();
-        let rx = [descriptor(0x2000, 2048, true)];
-        assert_eq!(net.handle(0, &rx, &mem).unwrap(), None);
-    }
-
-    #[test]
-    fn tx_frame_can_span_descriptors() {
-        let mem = TestMem::new(0x4000);
-        let frame = b"split frame";
-        let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
-        packet.extend_from_slice(frame);
-        mem.write_guest(0x1000, &packet[..5]).unwrap();
-        mem.write_guest(0x1100, &packet[5..]).unwrap();
-
-        let mut net = VirtioNet::with_kind(
-            [0x52, 0x54, 0, 0x12, 0x34, 0x56],
-            NetBackendKind::Loopback,
-            null_kicker(),
-        )
-        .unwrap();
-        let tx = [
-            descriptor(0x1000, 5, false),
-            descriptor(0x1100, (packet.len() - 5) as u32, false),
-        ];
-        assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
-
-        let rx = [descriptor(0x2000, 8, true), descriptor(0x2100, 2048, true)];
-        assert_eq!(
-            net.handle(0, &rx, &mem).unwrap(),
-            Some((VIRTIO_NET_HDR_LEN + frame.len()) as u32)
-        );
-        let first = mem.read_guest(0x2000, 8).unwrap();
-        assert_eq!(first, [0u8; 8]);
-        let second = mem
-            .read_guest(0x2100, VIRTIO_NET_HDR_LEN + frame.len() - 8)
-            .unwrap();
-        assert_eq!(&second[VIRTIO_NET_HDR_LEN - 8..], frame);
-    }
-
-    #[test]
-    fn parses_backend_descriptions() {
-        assert_eq!(NetBackendKind::parse("null"), Some(NetBackendKind::Null));
-        assert_eq!(
-            NetBackendKind::parse("loopback"),
-            Some(NetBackendKind::Loopback)
-        );
-        assert_eq!(
-            NetBackendKind::parse("socket-connect:127.0.0.1:4444"),
-            Some(NetBackendKind::SocketConnect("127.0.0.1:4444".into()))
-        );
-        assert_eq!(
-            NetBackendKind::parse("socket-listen:127.0.0.1:4444"),
-            Some(NetBackendKind::SocketListen("127.0.0.1:4444".into()))
-        );
-        assert_eq!(
-            NetBackendKind::parse("tap:rhet0"),
-            Some(NetBackendKind::Tap(Some("rhet0".into())))
-        );
-        assert_eq!(
-            NetBackendKind::parse("tap"),
-            Some(NetBackendKind::Tap(None))
-        );
-        assert_eq!(NetBackendKind::parse("user"), Some(NetBackendKind::User));
-        assert_eq!(NetBackendKind::parse("slirp"), Some(NetBackendKind::User));
-        assert_eq!(NetBackendKind::parse("bogus"), None);
-    }
-
-    #[test]
-    fn socket_connect_exchanges_frames() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let echo = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let frame = read_frame(&mut stream).unwrap().unwrap();
-            let mut packet = Vec::new();
-            packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
-            packet.extend_from_slice(&frame);
-            stream.write_all(&packet).unwrap();
-        });
-
-        let mut backend = NetBackendKind::SocketConnect(address)
-            .build(Arc::new(NullKicker))
-            .unwrap();
-        let frame = b"RHETSIM_SOCKET_FRAME";
-        backend.transmit(frame);
-        let mut received = None;
-        for _ in 0..200 {
-            if let Some(frame) = backend.receive() {
-                received = Some(frame);
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(received.as_deref(), Some(frame.as_slice()));
-        drop(backend);
-        echo.join().unwrap();
-    }
-
-    #[test]
-    fn exposes_mac_and_one_queue_pair() {
-        let net = VirtioNet::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
-        assert_eq!(net.device_type(), 1);
-        assert_eq!(net.num_queues(), 2);
-        assert_ne!(net.features() & VIRTIO_NET_F_MAC, 0);
-        assert_eq!(net.config_read(0), 0x52);
-        assert_eq!(net.config_read(9), 0);
+    fn stats(&self) -> Option<BackendStats> {
+        Some(self.stats)
     }
 }
+
+/// Typed manifest configuration for the virtio-net over MMIO component.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_net_config")]
+pub struct VirtioNetConfig {
+    /// Network backend (null, loopback, user/slirp, socket-*, tap).
+    #[serde(default = "default_virtio_net_backend")]
+    pub backend: String,
+    /// Optional MAC address in `xx:xx:xx:xx:xx:xx` form.
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+fn default_virtio_net_backend() -> String {
+    "user".to_string()
+}
+
+fn validate_virtio_net_config(config: &VirtioNetConfig) -> Result<(), String> {
+    if NetBackendKind::parse(&config.backend).is_none() {
+        return Err(format!(
+            "unknown virtio-net backend '{}' (expected null, loopback, user/slirp, \
+             socket-connect:HOST:PORT, socket-listen:HOST:PORT or tap[:NAME])",
+            config.backend
+        ));
+    }
+    if let Some(mac) = &config.mac {
+        parse_mac(mac)?;
+    }
+    Ok(())
+}
+
+fn parse_mac(text: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6 {
+        return Err(format!("invalid MAC address '{text}'"));
+    }
+    let mut mac = [0u8; 6];
+    for (index, part) in parts.iter().enumerate() {
+        mac[index] =
+            u8::from_str_radix(part, 16).map_err(|_| format!("invalid MAC address '{text}'"))?;
+    }
+    Ok(mac)
+}
+
+/// Component class metadata and factory for virtio-net over virtio-mmio.
+pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-net", ComponentCategory::Net)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_system_description(rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: system_desc::behavior_formats(),
+                })
+                .with_attach(rhetsim_kit::behavior::AttachRole::NetMmio),
+        )
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .roles(&[
+            ComponentRole::MmioDevice,
+            ComponentRole::IrqSource,
+            ComponentRole::SystemDescriber,
+        ])
+        .system_describer(system_desc::describer)
+        .config::<VirtioNetConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioNetConfig>()?;
+            let kind = NetBackendKind::parse(&config.backend).ok_or_else(|| {
+                OmniError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
+            })?;
+            let mac = match config.mac.as_deref() {
+                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+            };
+            let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
+            rhetsim_virtio_api::mmio_unit(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-net",
+                0,
+                VIRTIO_MMIO_SIZE,
+                Box::new(net),
+            )
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(virtio_net_class, VIRTIO_NET_CLASS_REGISTRATION);
+
+/// Typed manifest configuration for a virtio-net PCI function.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_virtio_net_pci_config")]
+pub struct VirtioNetPciConfig {
+    /// PCI host bridge unit id.
+    #[serde(default = "default_pci_bridge_host")]
+    pub host: String,
+    /// Network backend.
+    #[serde(default = "default_virtio_net_backend")]
+    pub backend: String,
+    /// Optional MAC address.
+    #[serde(default)]
+    pub mac: Option<String>,
+    /// Optional virtio-iommu unit id for DMA translation.
+    #[serde(default)]
+    pub iommu: Option<String>,
+}
+
+fn default_pci_bridge_host() -> String {
+    "pci0".to_string()
+}
+
+fn validate_virtio_net_pci_config(config: &VirtioNetPciConfig) -> Result<(), String> {
+    if config.host.is_empty() {
+        return Err("virtio-net PCI requires a non-empty host".to_string());
+    }
+    if config.iommu.as_deref().is_some_and(str::is_empty) {
+        return Err("virtio-net PCI iommu must not be empty".to_string());
+    }
+    validate_virtio_net_config(&VirtioNetConfig {
+        backend: config.backend.clone(),
+        mac: config.mac.clone(),
+    })
+}
+
+/// Component class metadata and factory for a virtio-net PCI function.
+pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-virtio-net-pci", ComponentCategory::Net)
+        .version(env!("CARGO_PKG_VERSION"))
+        .behavior(
+            rhetsim_kit::behavior::ComponentBehavior::new()
+                .with_attach(rhetsim_kit::behavior::AttachRole::NetPci),
+        )
+        .caps(UnitCaps::empty())
+        .roles(&[ComponentRole::MmioDevice])
+        .config::<VirtioNetPciConfig>()
+        .unit_factory(|ctx| {
+            let config = ctx.config::<VirtioNetPciConfig>()?;
+            let mac = match config.mac.as_deref() {
+                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+            };
+            let backend = config.backend.clone();
+            rhetsim_virtio_api::pci_unit_lazy(
+                ctx.id.as_str(),
+                "rhetsim-io-virtio-net-pci",
+                config.host,
+                Box::new(move |kicker| {
+                    let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
+                        OmniError::InvalidConfig(format!("unknown virtio-net backend '{backend}'"))
+                    })?;
+                    Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
+                        as Box<dyn VirtioBackend>)
+                }),
+                config.iommu,
+            )
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(virtio_net_pci_class, VIRTIO_NET_PCI_CLASS_REGISTRATION);

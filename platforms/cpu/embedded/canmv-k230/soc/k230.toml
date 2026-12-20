@@ -1,0 +1,286 @@
+# K230 SoC layer: dual T-Head C908, PLIC/CLINT and the chip-side address map.
+# CPU0 is the Linux core (C908-full, no vector unit); CPU1 is the big core
+# with RVV 1.0 and runs RT-Smart. The SoC `isa` is the common guest baseline
+# (rv64imac); each hart's DTB entry describes its own profile. CLINT is at
+# 0xF_0400_0000 (above 4 GiB), matching the official K230 device tree.
+name = "k230"
+isa = "rv64imac"
+cpu_profile = "c908"
+
+[[units]]
+id   = "clint0"
+kind = "rhetsim-intc-clint"
+[units.config]
+num_harts = 2
+base      = 0xf04000000
+# The two K230 core subsystems have separate hart-id namespaces (each sees
+# local hart 0) and their own CLINT/PLIC views at the same addresses.
+local_core_view = true
+
+[[units]]
+id   = "plic0"
+kind = "rhetsim-intc-plic"
+[units.config]
+num_sources  = 223
+num_contexts = 4
+base         = 0xf00000000
+# The K230 PLIC re-arms a claimed source without a completion write; the
+# vendor RT-Smart handler claims in a loop and never completes.
+auto_complete_claims = true
+local_core_view      = true
+
+[[units]]
+id   = "rv-core0"
+kind = "rhetsim-cpu-riscv"
+[units.config]
+mem_base = 0x0
+cpu_type = "c908"
+
+[[units]]
+id   = "rv-core1"
+kind = "rhetsim-cpu-riscv"
+[units.config]
+mem_base = 0x0
+cpu_type = "c908v"
+
+# KPU L2 (2 MiB) and the shared SRAM window (2 MiB). The nncase K230 runtime
+# maps the L2 through /dev/mem and the KPU uses both as work memory.
+[[units]]
+id   = "kpu-l2"
+kind = "rhetsim-mem-sram"
+[units.config]
+size = 0x200000
+base = 0x80000000
+
+[[units]]
+id   = "sram0"
+kind = "rhetsim-mem-sram"
+[units.config]
+size = 0x200000
+base = 0x80200000
+
+# K230 KPU ("gnne") configuration window and AI2D engine. The vendor kernel
+# drivers are IRQ/poll shims; user space programs the registers through
+# /dev/mem MMIO. `fidelity` selects the model family behind the same MMIO
+# contract: "functional" is the golden model, "loose"/"approximate" select
+# the delayed-completion performance model (no functional outputs).
+[[units]]
+id       = "kpu0"
+kind     = "rhetsim-kpu-k230"
+fidelity = "functional"
+[units.config]
+base         = 0x80400000
+initiator_id = 2
+
+[[units]]
+id       = "ai2d0"
+kind     = "rhetsim-k230-ai2d"
+# Same MMIO/IRQ 191 contract; `fidelity = "loose"` selects the performance
+# model with delayed completion and no output writes.
+fidelity = "functional"
+[units.config]
+base         = 0x80400C00
+initiator_id = 3
+
+# Media pipeline: CSI/VI, ISP and the DeWarp/VSE frame writer. The VSE writes
+# synthetic frames into the VB buffers the kernel programs and raises the
+# frame-done interrupt (PLIC 204).
+[[units]]
+id   = "csi0"
+kind = "rhetsim-io-k230-csi"
+[units.config]
+base = 0x90009000
+
+[[units]]
+id   = "isp0"
+kind = "rhetsim-io-k230-isp"
+[units.config]
+base         = 0x90000000
+initiator_id = 5
+
+[[units]]
+id   = "vse0"
+kind = "rhetsim-io-k230-vse"
+[units.config]
+base         = 0x90008000
+initiator_id = 4
+
+# MIPI DSI host. The display thread polls the DSI PHY lock bit before the
+# demo joins it and enters its inference loop.
+[[units]]
+id   = "dsi0"
+kind = "rhetsim-io-k230-dsi"
+[units.config]
+base = 0x90850000
+
+[[buses]]
+kind       = "mem"
+id         = "sys-bus"
+initiators = ["rv-core0", "rv-core1", "kpu0", "ai2d0", "isp0", "vse0"]
+
+[[buses.targets]]
+unit = "clint0"
+base = 0xf04000000
+size = 0x4000000
+
+[[buses.targets]]
+unit = "plic0"
+base = 0xf00000000
+size = 0x4000000
+
+[[buses.targets]]
+unit = "kpu-l2"
+base = 0x80000000
+size = 0x200000
+
+[[buses.targets]]
+unit = "sram0"
+base = 0x80200000
+size = 0x200000
+
+[[buses.targets]]
+unit = "kpu0"
+base = 0x80400000
+size = 0xC00
+
+[[buses.targets]]
+unit = "ai2d0"
+base = 0x80400C00
+size = 0x400
+
+[[buses.targets]]
+unit = "csi0"
+base = 0x90009000
+size = 0x7000
+
+[[buses.targets]]
+unit = "isp0"
+base = 0x90000000
+size = 0x8000
+
+[[buses.targets]]
+unit = "vse0"
+base = 0x90008000
+size = 0x1000
+
+[[buses.targets]]
+unit = "dsi0"
+base = 0x90850000
+size = 0x1000
+
+[[buses]]
+kind = "irq"
+id = "plic-irq"
+[[buses.connections]]
+from = "uart0"
+to = "plic0"
+port = "irq"
+irq = 16
+
+[[buses.connections]]
+from = "uart3"
+to = "plic0"
+port = "irq"
+irq = 19
+
+[[buses.connections]]
+from = "sdhci0"
+to = "plic0"
+port = "irq"
+irq = 142
+
+[[buses.connections]]
+from = "mb0"
+to = "plic0"
+port = "irq0"
+irq = 109
+
+[[buses.connections]]
+from = "mb0"
+to = "plic0"
+port = "irq1"
+irq = 110
+
+[[buses.connections]]
+from = "mb0"
+to = "plic0"
+port = "irq2"
+irq = 111
+
+[[buses.connections]]
+from = "mb0"
+to = "plic0"
+port = "irq3"
+irq = 112
+
+[[buses.connections]]
+from = "kpu0"
+to = "plic0"
+port = "irq"
+irq = 189
+
+[[buses.connections]]
+from = "ai2d0"
+to = "plic0"
+port = "irq"
+irq = 191
+
+[[buses.connections]]
+from = "isp0"
+to = "plic0"
+port = "mi"
+irq = 127
+
+[[buses.connections]]
+from = "isp0"
+to = "plic0"
+port = "fe"
+irq = 128
+
+[[buses.connections]]
+from = "isp0"
+to = "plic0"
+port = "irq"
+irq = 129
+
+[[buses.connections]]
+from = "vse0"
+to = "plic0"
+port = "dwe"
+irq = 130
+
+[[buses.connections]]
+from = "vse0"
+to = "plic0"
+port = "irq"
+irq = 204
+
+[[buses.connections]]
+from = "i2c0"
+to = "plic0"
+port = "irq"
+irq = 21
+
+[[buses.connections]]
+from = "i2c1"
+to = "plic0"
+port = "irq"
+irq = 22
+
+[[buses.connections]]
+from = "i2c2"
+to = "plic0"
+port = "irq"
+irq = 23
+
+[[buses.connections]]
+from = "i2c3"
+to = "plic0"
+port = "irq"
+irq = 24
+
+[[buses.connections]]
+from = "i2c4"
+to = "plic0"
+port = "irq"
+irq = 25

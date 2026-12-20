@@ -1,0 +1,301 @@
+# Board layer: CanMV-K230 DRAM and board-side devices.
+# K230 DRAM starts at 0x0 (SDK CONFIG_MEM_TOTAL_SIZE=0x20000000).
+# UART0 is the small-core (Linux) console; UART3 is the big-core console.
+name = "canmv-k230"
+soc = "soc/k230.toml"
+
+[[units]]
+id   = "dram0"
+kind = "rhetsim-mem-dram"
+[units.config]
+size_mb = 512
+base    = 0x0
+
+[[units]]
+id   = "uart0"
+kind = "rhetsim-io-uart"
+[units.config]
+# DesignWare APB UART: 32-bit registers (reg-shift=2, reg-io-width=4).
+reg_shift = 2
+
+[[units]]
+id   = "uart3"
+kind = "rhetsim-io-uart"
+[units.config]
+reg_shift = 2
+
+[[units]]
+id   = "sdhci0"
+kind = "rhetsim-io-sdhci"
+
+[[units]]
+id   = "trng0"
+kind = "rhetsim-io-rng"
+
+[[units]]
+id   = "mb0"
+kind = "rhetsim-io-mailbox"
+
+# DesignWare I2C controllers. The CANMV media path probes the OV5647 sensor on
+# i2c3 (0x36) and the LT9611 HDMI bridge on i2c4 (0x3b); transfers run
+# synchronously against register-file stubs.
+[[units]]
+id   = "i2c0"
+kind = "rhetsim-io-i2c-dw"
+
+[[units]]
+id   = "i2c1"
+kind = "rhetsim-io-i2c-dw"
+
+[[units]]
+id   = "i2c2"
+kind = "rhetsim-io-i2c-dw"
+
+[[units]]
+id   = "i2c3"
+kind = "rhetsim-io-i2c-dw"
+[units.config]
+devices = [{ address = 0x36, model = "ov5647", stream_unit = "isp0" }]
+
+[[units]]
+id   = "i2c4"
+kind = "rhetsim-io-i2c-dw"
+[units.config]
+devices = [{ address = 0x3B, model = "lt9611" }]
+
+# GPIO banks (sensor reset on GPIO0 bit 0, LT9611 reset on GPIO1 bit 10) and
+# the CMU/RMU/SYSCTL window used for media clocks, resets and power domains.
+[[units]]
+id   = "gpio0"
+kind = "rhetsim-io-gpio-k230"
+
+[[units]]
+id   = "gpio1"
+kind = "rhetsim-io-gpio-k230"
+
+[[units]]
+id   = "sysctl0"
+kind = "rhetsim-misc-k230-sysctl"
+
+# K230 register windows that the device tree declares and the drivers probe
+# but that have no functional consumer in the acceptance workloads.  They are
+# mapped explicitly so the address map is complete and the unmapped-MMIO
+# trace stays quiet; reads return zero unless a window sets `readback = true`.
+[[units]]
+id   = "vo0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x90840000
+size = 0x10000
+
+[[units]]
+id   = "pdma0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x80800000
+size = 0x8000
+
+[[units]]
+id   = "wdt0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91106000
+size = 0x1000
+
+[[units]]
+id   = "tsensor0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91107000
+size = 0x1000
+
+[[units]]
+id   = "timer0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91108000
+size = 0x1000
+
+[[units]]
+id   = "puf0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91210000
+size = 0x1000
+
+[[units]]
+id   = "rsa0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91211000
+size = 0x1000
+
+[[units]]
+id   = "noc0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91302000
+size = 0x1000
+
+[[units]]
+id   = "adc0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x9140D000
+size = 0x1000
+
+[[units]]
+id   = "usb0"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91500000
+size = 0x1000
+
+[[units]]
+id   = "usb1"
+kind = "rhetsim-misc-k230-regs"
+[units.config]
+base = 0x91540000
+size = 0x1000
+
+[[units]]
+id   = "test0"
+kind = "rhetsim-misc-sifive-test"
+
+[[buses]]
+kind       = "mem"
+id         = "sys-bus"
+initiators = []
+
+[[buses.targets]]
+unit = "dram0"
+base = 0x0
+size = 0x20000000
+
+[[buses.targets]]
+unit = "uart0"
+base = 0x91400000
+size = 0x1000
+
+[[buses.targets]]
+unit = "uart3"
+base = 0x91403000
+size = 0x1000
+
+[[buses.targets]]
+unit = "sdhci0"
+# SDHCI registers plus the DesignWare high-system-config window at 0x91585000.
+base = 0x91580000
+size = 0x5400
+
+[[buses.targets]]
+unit = "trng0"
+# TRNG/PUF window; the driver reads the data register at 0x912132a0.
+base = 0x91213000
+size = 0x1000
+
+[[buses.targets]]
+unit = "mb0"
+# Mailbox / IPCM doorbell block (CPU0 <-> CPU1).
+base = 0x91104000
+size = 0x1000
+
+[[buses.targets]]
+unit = "i2c0"
+base = 0x91405000
+size = 0x1000
+
+[[buses.targets]]
+unit = "i2c1"
+base = 0x91406000
+size = 0x1000
+
+[[buses.targets]]
+unit = "i2c2"
+base = 0x91407000
+size = 0x1000
+
+[[buses.targets]]
+unit = "i2c3"
+base = 0x91408000
+size = 0x1000
+
+[[buses.targets]]
+unit = "i2c4"
+base = 0x91409000
+size = 0x1000
+
+[[buses.targets]]
+unit = "gpio0"
+base = 0x9140B000
+size = 0x1000
+
+[[buses.targets]]
+unit = "gpio1"
+base = 0x9140C000
+size = 0x1000
+
+[[buses.targets]]
+unit = "sysctl0"
+base = 0x91100000
+size = 0x4000
+
+[[buses.targets]]
+unit = "vo0"
+base = 0x90840000
+size = 0x10000
+
+[[buses.targets]]
+unit = "pdma0"
+base = 0x80800000
+size = 0x8000
+
+[[buses.targets]]
+unit = "wdt0"
+base = 0x91106000
+size = 0x1000
+
+[[buses.targets]]
+unit = "tsensor0"
+base = 0x91107000
+size = 0x1000
+
+[[buses.targets]]
+unit = "timer0"
+base = 0x91108000
+size = 0x1000
+
+[[buses.targets]]
+unit = "puf0"
+base = 0x91210000
+size = 0x1000
+
+[[buses.targets]]
+unit = "rsa0"
+base = 0x91211000
+size = 0x1000
+
+[[buses.targets]]
+unit = "noc0"
+base = 0x91302000
+size = 0x1000
+
+[[buses.targets]]
+unit = "adc0"
+base = 0x9140D000
+size = 0x1000
+
+[[buses.targets]]
+unit = "usb0"
+base = 0x91500000
+size = 0x1000
+
+[[buses.targets]]
+unit = "usb1"
+base = 0x91540000
+size = 0x1000
+
+[[buses.targets]]
+unit = "test0"
+base = 0x91200000
+size = 0x1000

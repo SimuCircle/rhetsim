@@ -10,6 +10,7 @@
 //!   0x0280  GICR_ICPENDR0    — clear-pending
 //!   0x0400  GICR_IPRIORITYR  — priority (1 byte per INTID, INTIDs 0..31)
 
+use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
 pub struct Gicr {
@@ -18,6 +19,8 @@ pub struct Gicr {
     pending: RwLock<u32>,
     active: RwLock<u32>,
     priority: RwLock<[u8; 32]>,
+    group: RwLock<u32>,
+    waker: RwLock<u32>,
 }
 
 impl Gicr {
@@ -28,6 +31,8 @@ impl Gicr {
             pending: RwLock::new(0),
             active: RwLock::new(0),
             priority: RwLock::new([0xFF; 32]),
+            group: RwLock::new(0),
+            waker: RwLock::new(0),
         }
     }
 
@@ -35,11 +40,16 @@ impl Gicr {
         self.cpu_id
     }
 
+    /// Affinity value advertised in this PE's GICR_TYPER.
+    pub fn affinity(&self) -> u64 {
+        u64::from(self.cpu_id)
+    }
+
     pub fn set_enable(&self, intid: usize, en: bool) {
         if intid >= 32 {
             return;
         }
-        let mut v = self.enable.write().unwrap();
+        let mut v = self.enable.write_or_recover();
         if en {
             *v |= 1 << intid;
         } else {
@@ -51,14 +61,14 @@ impl Gicr {
         if intid >= 32 {
             return false;
         }
-        (*self.enable.read().unwrap() >> intid) & 1 != 0
+        (*self.enable.read_or_recover() >> intid) & 1 != 0
     }
 
     pub fn set_pending(&self, intid: usize, pend: bool) {
         if intid >= 32 {
             return;
         }
-        let mut v = self.pending.write().unwrap();
+        let mut v = self.pending.write_or_recover();
         if pend {
             *v |= 1 << intid;
         } else {
@@ -70,14 +80,14 @@ impl Gicr {
         if intid >= 32 {
             return false;
         }
-        (*self.pending.read().unwrap() >> intid) & 1 != 0
+        (*self.pending.read_or_recover() >> intid) & 1 != 0
     }
 
     pub fn set_active(&self, intid: usize, act: bool) {
         if intid >= 32 {
             return;
         }
-        let mut v = self.active.write().unwrap();
+        let mut v = self.active.write_or_recover();
         if act {
             *v |= 1 << intid;
         } else {
@@ -89,22 +99,22 @@ impl Gicr {
         if intid >= 32 {
             return;
         }
-        self.priority.write().unwrap()[intid] = prio;
+        self.priority.write_or_recover()[intid] = prio;
     }
 
     pub fn priority(&self, intid: usize) -> u8 {
         if intid >= 32 {
             return 0xFF;
         }
-        self.priority.read().unwrap()[intid]
+        self.priority.read_or_recover()[intid]
     }
 
     /// Find highest-priority pending+enabled SGI/PPI on this PE.
     pub fn highest_pending(&self) -> Option<(usize, u8)> {
-        let enable = *self.enable.read().unwrap();
-        let pending = *self.pending.read().unwrap();
-        let active = *self.active.read().unwrap();
-        let prio = self.priority.read().unwrap();
+        let enable = *self.enable.read_or_recover();
+        let pending = *self.pending.read_or_recover();
+        let active = *self.active.read_or_recover();
+        let prio = self.priority.read_or_recover();
 
         let candidates = enable & pending & !active;
         if candidates == 0 {
@@ -127,12 +137,14 @@ impl Gicr {
     /// Read SGI_base register (offset within the SGI frame, i.e., second 64K frame)
     pub fn read_sgi_reg(&self, offset: u64) -> u64 {
         match offset {
-            0x0100 => *self.enable.read().unwrap() as u64,
-            0x0200 => *self.pending.read().unwrap() as u64,
+            0x0080 => *self.group.read_or_recover() as u64,
+            0x0100 => *self.enable.read_or_recover() as u64,
+            0x0200 => *self.pending.read_or_recover() as u64,
+            0x0300 => *self.active.read_or_recover() as u64,
             o if (0x0400..0x0420).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
                 if idx < 32 {
-                    self.priority.read().unwrap()[idx] as u64
+                    self.priority.read_or_recover()[idx] as u64
                 } else {
                     0xFF
                 }
@@ -144,24 +156,41 @@ impl Gicr {
     /// Write SGI_base register
     pub fn write_sgi_reg(&self, offset: u64, val: u64) {
         match offset {
-            0x0100 => *self.enable.write().unwrap() |= val as u32,
-            0x0180 => *self.enable.write().unwrap() &= !(val as u32),
-            0x0200 => *self.pending.write().unwrap() |= val as u32,
-            0x0280 => *self.pending.write().unwrap() &= !(val as u32),
+            0x0080 => *self.group.write_or_recover() = val as u32,
+            0x0100 => *self.enable.write_or_recover() |= val as u32,
+            0x0180 => *self.enable.write_or_recover() &= !(val as u32),
+            0x0200 => *self.pending.write_or_recover() |= val as u32,
+            0x0280 => *self.pending.write_or_recover() &= !(val as u32),
+            0x0300 => *self.active.write_or_recover() |= val as u32,
+            0x0380 => *self.active.write_or_recover() &= !(val as u32),
             o if (0x0400..0x0420).contains(&o) => {
                 let idx = (o - 0x0400) as usize;
                 if idx < 32 {
-                    self.priority.write().unwrap()[idx] = val as u8;
+                    self.priority.write_or_recover()[idx] = val as u8;
                 }
             }
             _ => {}
         }
     }
 
+    pub fn waker(&self) -> u32 {
+        *self.waker.read_or_recover()
+    }
+
+    pub fn set_waker(&self, value: u32) {
+        *self.waker.write_or_recover() = value;
+    }
+
+    pub fn set_group(&self, value: u32) {
+        *self.group.write_or_recover() = value;
+    }
+
     pub fn reset(&self) {
-        *self.enable.write().unwrap() = 0;
-        *self.pending.write().unwrap() = 0;
-        *self.active.write().unwrap() = 0;
-        self.priority.write().unwrap().fill(0xFF);
+        *self.enable.write_or_recover() = 0;
+        *self.pending.write_or_recover() = 0;
+        *self.active.write_or_recover() = 0;
+        self.priority.write_or_recover().fill(0xFF);
+        *self.group.write_or_recover() = 0;
+        *self.waker.write_or_recover() = 0;
     }
 }

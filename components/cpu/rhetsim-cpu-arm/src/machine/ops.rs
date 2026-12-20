@@ -1,0 +1,363 @@
+//! Machine-side implementation of the AArch64 ISA memory/environment contract.
+
+use crate::engine::jit::ArmJitEngine;
+use crate::isa::arch::{ArchState, ExclusiveAccess, StepOutcome};
+use crate::isa::decode::{AtomicOp, BarrierKind};
+use crate::isa::memory::MemoryOps;
+use crate::isa::mmu::{AccessFault, AccessType, ArmMmu, TlbInvalidation};
+use crate::isa::sysreg::{
+    SysRegFile, SYSREG_ICC_AP1R0_EL1, SYSREG_ICC_BPR1, SYSREG_ICC_CTLR_EL1, SYSREG_ICC_DIR_EL1,
+    SYSREG_ICC_EOIR1, SYSREG_ICC_IAR1, SYSREG_ICC_IGRPEN1, SYSREG_ICC_PMR, SYSREG_ICC_RPR_EL1,
+    SYSREG_ICC_SGI1R_EL1, SYSREG_ICC_SRE_EL1,
+};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::rhetsim_core::irq::{IrqController, TimerSource};
+use rhetsim_kit::security::SecurityWorld;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Serializes atomic read-modify-write operations across harts in one
+/// process so LSE atomics behave atomically on shared memory.
+pub(crate) fn lse_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) struct MachineOps<'a> {
+    pub(crate) bus: &'a MemBus,
+    pub(crate) mmu: &'a ArmMmu,
+    pub(crate) jit: &'a mut Option<ArmJitEngine>,
+    pub(crate) irq_controller: &'a Option<Arc<dyn IrqController>>,
+    pub(crate) time_source: &'a Option<Arc<dyn TimerSource>>,
+    pub(crate) hart_id: u32,
+    pub(crate) tlb_invalidations: &'a mut u64,
+}
+
+fn access_size(size: usize) -> MemAccessSize {
+    match size {
+        1 => MemAccessSize::U8,
+        2 => MemAccessSize::U16,
+        4 => MemAccessSize::U32,
+        8 => MemAccessSize::U64,
+        _ => MemAccessSize::U8,
+    }
+}
+
+fn value_mask(size: usize) -> u64 {
+    if size >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (size * 8)) - 1
+    }
+}
+
+fn mmu_enabled(state: &ArchState) -> bool {
+    state.sysregs.sctlr_el1 & 1 != 0
+}
+
+impl MachineOps<'_> {
+    fn translate_atomic(&self, state: &ArchState, va: u64) -> Result<u64, AccessFault> {
+        if !mmu_enabled(state) {
+            return Ok(va);
+        }
+        self.mmu
+            .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)
+    }
+
+    fn read_phys(&self, addr: u64, size: usize) -> u64 {
+        self.bus
+            .read(addr, access_size(size), 0, SecurityWorld::Normal)
+            .unwrap_or(0)
+            & value_mask(size)
+    }
+
+    fn write_phys(&self, addr: u64, size: usize, value: u64) {
+        let _ = self
+            .bus
+            .write(addr, access_size(size), value, 0, SecurityWorld::Normal);
+    }
+
+    fn clear_overlapping_reservation(state: &mut ArchState, addr: u64, size: usize) {
+        if let Some(reservation) = state.exclusive {
+            let res_end = reservation.addr.saturating_add(u64::from(reservation.size));
+            let end = addr.saturating_add(size as u64);
+            if addr < res_end && reservation.addr < end {
+                state.exclusive = None;
+            }
+        }
+    }
+}
+
+impl MemoryOps for MachineOps<'_> {
+    fn instruction_fetch(&mut self, state: &mut ArchState, va: u64) -> Result<u32, AccessFault> {
+        let pa =
+            self.mmu
+                .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Fetch)?;
+        Ok(self.read_phys(pa, 4) as u32)
+    }
+
+    fn load(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        _access: AccessType,
+    ) -> Result<u64, AccessFault> {
+        if !mmu_enabled(state) {
+            return Ok(self.read_phys(va, size));
+        }
+        let page_offset = (va & 0xFFF) as usize;
+        if page_offset + size <= 0x1000 {
+            let pa =
+                self.mmu
+                    .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Load)?;
+            return Ok(self.read_phys(pa, size));
+        }
+        let mut value = 0u64;
+        for i in 0..size {
+            let byte_va = va.wrapping_add(i as u64);
+            let pa = self
+                .mmu
+                .translate_state(&state.sysregs, state.pstate.el, byte_va, AccessType::Load)
+                .map_err(|mut fault| {
+                    fault.va = byte_va;
+                    fault
+                })?;
+            value |= (self.read_phys(pa, 1) & 0xFF) << (i * 8);
+        }
+        Ok(value)
+    }
+
+    fn store(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        value: u64,
+    ) -> Result<(), AccessFault> {
+        Self::clear_overlapping_reservation(state, va, size);
+        if !mmu_enabled(state) {
+            self.write_phys(va, size, value);
+            return Ok(());
+        }
+        let page_offset = (va & 0xFFF) as usize;
+        if page_offset + size <= 0x1000 {
+            let pa =
+                self.mmu
+                    .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)?;
+            self.write_phys(pa, size, value);
+            return Ok(());
+        }
+        for i in 0..size {
+            let byte_va = va.wrapping_add(i as u64);
+            let pa = self
+                .mmu
+                .translate_state(&state.sysregs, state.pstate.el, byte_va, AccessType::Store)
+                .map_err(|mut fault| {
+                    fault.va = byte_va;
+                    fault
+                })?;
+            self.write_phys(pa, 1, (value >> (i * 8)) & 0xFF);
+        }
+        Ok(())
+    }
+
+    fn read_sysreg(&mut self, _state: &ArchState, encoding: u16) -> Option<u64> {
+        if !SysRegFile::is_icc(encoding) {
+            return None;
+        }
+        let Some(controller) = self.irq_controller.as_ref() else {
+            return Some(0);
+        };
+        Some(match encoding {
+            SYSREG_ICC_IAR1 => controller
+                .acknowledge(self.hart_id)
+                .map(u64::from)
+                .unwrap_or(1023),
+            SYSREG_ICC_PMR => u64::from(controller.priority_mask(self.hart_id)),
+            SYSREG_ICC_BPR1 => u64::from(controller.binary_point(self.hart_id)),
+            SYSREG_ICC_IGRPEN1 => u64::from(controller.group_enabled(self.hart_id)),
+            SYSREG_ICC_SRE_EL1 => 1,
+            SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1 | SYSREG_ICC_DIR_EL1
+            | SYSREG_ICC_RPR_EL1 | SYSREG_ICC_SGI1R_EL1 => 0,
+            _ => 0,
+        })
+    }
+
+    fn write_sysreg(&mut self, _state: &mut ArchState, encoding: u16, value: u64) -> bool {
+        if !SysRegFile::is_icc(encoding) {
+            return false;
+        }
+        let Some(controller) = self.irq_controller.as_ref() else {
+            return true;
+        };
+        match encoding {
+            SYSREG_ICC_PMR => controller.set_priority_mask(self.hart_id, value as u8),
+            SYSREG_ICC_EOIR1 => controller.end_of_interrupt(self.hart_id, value as u32),
+            SYSREG_ICC_BPR1 => controller.set_binary_point(self.hart_id, value as u8),
+            SYSREG_ICC_IGRPEN1 => controller.set_group_enabled(self.hart_id, value & 1 != 0),
+            SYSREG_ICC_DIR_EL1 => controller.end_of_interrupt(self.hart_id, value as u32),
+            SYSREG_ICC_SGI1R_EL1 => {
+                let intid = ((value >> 24) & 0xF) as u32;
+                let broadcast = (value >> 40) & 1 != 0;
+                if broadcast {
+                    controller.send_private_irq(self.hart_id, 0, true, intid);
+                } else {
+                    let affinity = (u64::from((value >> 48) as u8) << 24)
+                        | (u64::from((value >> 32) as u8) << 16)
+                        | (u64::from((value >> 16) as u8) << 8);
+                    let target_list = value & 0xFFFF;
+                    for target in 0..16u32 {
+                        if target_list & (1 << target) != 0 {
+                            controller.send_private_irq(
+                                self.hart_id,
+                                affinity | u64::from(target),
+                                false,
+                                intid,
+                            );
+                        }
+                    }
+                }
+            }
+            SYSREG_ICC_SRE_EL1 | SYSREG_ICC_CTLR_EL1 | SYSREG_ICC_AP1R0_EL1 => {}
+            _ => {}
+        }
+        true
+    }
+
+    fn timer_ticks(&self, state: &ArchState) -> u64 {
+        self.time_source
+            .as_ref()
+            .map(|timer| timer.time_ticks())
+            .unwrap_or(state.insn_count)
+    }
+
+    fn barrier(&mut self, _state: &mut ArchState, kind: BarrierKind) {
+        if matches!(kind, BarrierKind::Isb) {
+            if let Some(jit) = self.jit.as_mut() {
+                jit.invalidate_all();
+            }
+        }
+    }
+
+    fn wfi(&mut self, _state: &mut ArchState) -> StepOutcome {
+        StepOutcome::Wfi
+    }
+
+    fn exclusive_load(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        _acquire: bool,
+    ) -> Result<u64, AccessFault> {
+        let value = self.load(state, va, size, AccessType::Load)?;
+        let masked = value & value_mask(size);
+        state.exclusive = Some(ExclusiveAccess {
+            addr: va,
+            size: size as u8,
+            value: masked,
+        });
+        Ok(masked)
+    }
+
+    fn exclusive_store(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        value: u64,
+        _release: bool,
+    ) -> Result<bool, AccessFault> {
+        let reservation = state.exclusive.take();
+        let Some(reservation) = reservation else {
+            return Ok(false);
+        };
+        if reservation.addr != va || reservation.size != size as u8 {
+            return Ok(false);
+        }
+        let pa = if !mmu_enabled(state) {
+            va
+        } else {
+            self.mmu
+                .translate_state(&state.sysregs, state.pstate.el, va, AccessType::Store)?
+        };
+        let mask = value_mask(size);
+        let expected = reservation.value & mask;
+        match self.bus.atomic_cas(
+            pa,
+            access_size(size),
+            expected,
+            value & mask,
+            0,
+            SecurityWorld::Normal,
+        ) {
+            Ok(old) => Ok((old & mask) == expected),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn atomic_rmw(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        operand: u64,
+        op: AtomicOp,
+    ) -> Result<u64, AccessFault> {
+        let pa = self.translate_atomic(state, va)?;
+        let access = access_size(size);
+        let mask = value_mask(size);
+        loop {
+            let old = self
+                .bus
+                .atomic_load(pa, access, 0, SecurityWorld::Normal)
+                .unwrap_or(0)
+                & mask;
+            let new = crate::isa::atomic::apply_atomic(op, old, operand, size as u8) & mask;
+            match self
+                .bus
+                .atomic_cas(pa, access, old, new, 0, SecurityWorld::Normal)
+            {
+                Ok(observed) if (observed & mask) == old => return Ok(old),
+                Ok(_) => continue,
+                Err(_) => return Ok(old),
+            }
+        }
+    }
+
+    fn compare_and_swap(
+        &mut self,
+        state: &mut ArchState,
+        va: u64,
+        size: usize,
+        expected: u64,
+        new: u64,
+    ) -> Result<u64, AccessFault> {
+        let pa = self.translate_atomic(state, va)?;
+        let mask = value_mask(size);
+        let old = self
+            .bus
+            .atomic_cas(
+                pa,
+                access_size(size),
+                expected & mask,
+                new & mask,
+                0,
+                SecurityWorld::Normal,
+            )
+            .unwrap_or(0);
+        Ok(old & mask)
+    }
+
+    fn invalidate_icache(&mut self, _state: &mut ArchState, _va: Option<u64>) {
+        if let Some(jit) = self.jit.as_mut() {
+            jit.invalidate_all();
+        }
+    }
+
+    fn invalidate_tlb(&mut self, state: &mut ArchState, op: TlbInvalidation) {
+        *self.tlb_invalidations += 1;
+        self.mmu.invalidate(&state.sysregs, op);
+    }
+}

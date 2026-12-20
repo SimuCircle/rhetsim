@@ -1,0 +1,394 @@
+# 分层与 crate 边界
+
+> 状态：定稿 · 2026-12-11
+>
+> 本文是**分层与依赖决策记录**，只记录顶层分层、依赖方向、crate 落点、
+> 测试布局和架构决策索引；具体 API/实现不在此文。
+>
+> 相关文档：`docs/architecture/overview.md`、`docs/design/cpu.md`、
+> `docs/design/hotplug.md`、`docs/design/simulator-control-flow.md`、
+> `docs/architecture/domain-execution-boundary-contract.md`、
+> `docs/architecture/ip-model.md`、`docs/architecture/platform-model.md`。
+>
+> 范围：**rhetsim 模拟器仓库**。dev-platform 仓库的 `env/`、`scripts/`、
+> `software/`、`sdk/`、`repos/`、`workspace/` 不在本文内。
+
+## 1. 顶层分层
+
+```text
+rhetsim/
+├── foundation/     # 稳定契约 + 可复用基础/机制
+├── simulator/      # 模拟器产品机制
+├── components/     # IP / 设备模型
+├── entry/          # 入口 / 组合根
+├── tests/          # 集成测试（L0 内联在 src）
+├── tools/          # 维护/调试工具与测试前端
+├── platforms/      # 声明式平台数据（TOML）
+├── scripts/        # 构建/运行脚本
+├── templates/      # 组件与插件作者模板
+└── docs/
+```
+
+含义：
+
+- **foundation**：稳定契约 + 可复用基础/机制；组件、插件、SDK、模拟器
+  机制都可以依赖；**policy-free**，不含设备 IP、模拟器产品策略或入口。
+- **simulator**：模拟器产品机制；设备组件**不可依赖**。
+- **components**：IP / 设备模型。
+- **entry**：入口/组合根，负责 argv、Request、链接具体组件。
+- **tests**：单元/集成测试与 fixtures，统一放在根 `tests/` 包
+  `rhetsim-tests`；生产 crate 不含测试模块。
+- **tools**：测试/CI 前端（`rhetsim-test`）、KPU VM 运行工具
+  （`rhetsim-kpu-vm-run`）与保留的交互调试接口（`rhetsim-dbg`，目前只有
+  帮助输出与 `DebugSession` 基础能力）。
+- **platforms**：声明式 TOML 数据，不是 Rust crate。
+
+## 2. 依赖规则
+
+```text
+entry/       -> simulator/ + components/ -> foundation/
+simulator/   -> foundation/
+components/  -> foundation/
+foundation/  -> 不依赖 simulator/、components/、entry/
+tests/       -> 所有层
+```
+
+约束：
+
+- `simulator/` 通过 `ComponentClass` / `ComponentCatalog` / registry 使用
+  组件，不直接依赖具体设备实现；`rhetsim-control` 使用 foundation
+  `rhetsim-pci` 的 PCI host/slot 契约类型处理 hotplug。
+- `entry/` 负责把具体组件链接进来（`rhetsim-builtin`）；CLI 生产依赖只
+  允许 foundation、simulator 与 `rhetsim-builtin`，不直接依赖组件或测试
+  fixture（`scripts/check-layer-deps.sh` 强制）。
+- `foundation/` 不依赖 simulator/components/entry；`simulator/` 不依赖
+  `components/` 或 `entry/`；`rhetsim-manifest` 不依赖 `rhetsim-realizer`。
+  `scripts/check-layer-deps.sh` 与 `scripts/check-component-deps.sh` 一起
+  构成依赖方向门禁。
+- `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
+  `rhetsim-kit` façade + allowlist foundation（`rhetsim-tcg`/`rhetsim-fdt`/
+  `rhetsim-acpi`/`rhetsim-pci`/`rhetsim-virtio-api`，以及仅允许
+  `rhetsim-cpu-riscv` 与 `rhetsim-gpgpu-hetero` 使用的架构专属
+  `rhetsim-riscv-isa`）+ 模型 API crate（`*-model-api`）+ 共享支持库
+  `rhetsim-disk-image`；禁止直接依赖 `rhetsim-core`、`linkme` 或兄弟组件。
+  模型 crate（`rhetsim-perf-*`）
+  保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
+  class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
+  `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
+- 复合组件 `rhetsim-dpu-sapphire` 通过 Rust composite factory 生成真实
+  child-domain units（cpu0..3、DRAM、CLINT、PLIC、UART、virtio SRAM、
+  service/bridge 等），endpoint 经 `SharedServices` 与子域桥接；不再直接
+  依赖 inner-SoC 兄弟组件，门禁无过渡例外。
+- `foundation/` 保持依赖倒置的底座地位。
+
+## 3. foundation
+
+```text
+foundation/
+├── rhetsim-core/                 # Unit/MemBus/IRQ/ExecutionBackend/TimeSource/Bus/QoS 契约
+├── rhetsim-kit/                  # ComponentClass/registry/context/
+│                                 # lifecycle/scope/power/boundary 契约（Boundary 定义在此）
+├── rhetsim-kit-macros/           # ComponentConfig/register_component 派生
+├── rhetsim-fdt/                  # 通用 FDT 解析/构建
+├── rhetsim-tcg/                  # 公共 IR/优化/codegen
+├── rhetsim-acpi/                 # 通用 ACPI 表容器/布局辅助
+├── rhetsim-pci/                  # PCI/PCIe 契约与通用 root complex 机制
+├── rhetsim-virtio-api/           # virtio backend/host/IOMMU 契约
+├── rhetsim-riscv-isa/            # RISC-V 指令解码基础（架构专用）
+├── rhetsim-plugin-abi/           # C ABI v1 头文件与描述符/回调类型
+├── rhetsim-plugin-host/          # dlopen 插件 loader 与 host 适配
+└── rhetsim-plugin/               # Rust 插件作者 SDK（ABI 封装）
+```
+
+- `rhetsim-tcg` 只留公共 IR/优化/codegen；per-arch frontend（RISC-V/ARM/
+  AArch64）在各自 CPU 组件。
+- CPU profile 表归 CPU 组件所有：RISC-V 在
+  `components/cpu/rhetsim-cpu-riscv/src/isa/profile.rs`，ARM/AArch64 在
+  `components/cpu/rhetsim-cpu-arm/src/isa/profile.rs`。平台不建通用
+  `rhetsim-cpu-profile` crate，也不使用 `CpuArch` 枚举；发现面统一用
+  `rhetsim-kit` 的 `ProfileDescriptor`（class 声明、CLI/插件 ABI 透传）。
+- `rhetsim-core::slot` 只承载 manifest 与 hotplug controller 共用的纯值
+  slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`）；
+  `rhetsim-manifest` 自持声明 schema 并 re-export，不再依赖
+  `rhetsim-hotplug`；`rhetsim-hotplug` 保留运行时 controller/状态机。
+- `rhetsim-pci` 提供 `PciFunction`/`PciConfig`/slot/MSI-X 契约与通用 PCI
+  host bridge 机制；`rhetsim-bus-pci` 组件保留 `PciHostUnit` class/unit
+  适配与注册。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
+  `VirtioPciHost`、IOMMU translation 与 transport provider 契约；virtio-pci/
+  virtio-mmio/virtio-iommu 实现留在 `rhetsim-virtio` 组件，通过
+  `register_virtio_transport!` 绑定。IOMMU translation 状态归
+  `TranslationDomain` boundary（`TranslationState`/core `Iommu`，经
+  `IommuProgram` 运行时编程 API 操作），`rhetsim-virtio-api` 不再持有私有
+  `IovaMap`；设备边界通过 `DmaPortGuestMem` 走 `DmaPort`，realizer 的
+  `DmaPort` 目标支持 `MemBus` 与 host `HostMemory`（KVM guest RAM），并允许
+  requester/target 同域。`rhetsim-pci` 同时提供 `pci.host:<id>` 共享服务
+  helper（`publish_pci_host`/`find_pci_host`），供 `rhetsim-bus-pci` 组件与
+  x86 machine core 共享同一个 `PciHost`。
+- `rhetsim-core::pio` 定义平台 I/O port 契约 `IoPortDevice`/`PioBus`/
+  `PioHost`/`PioPowerAction`；设备单元通过 `PioHost` 注册 PIO decoder、
+  拉 IRQ line 和请求电源动作，CPU/KVM host 只实现 host attach 与 I/O exit
+  分发，不持有具体设备模型。guest RAM/firmware flash 是域内存/启动资源，
+  不是 Unit。
+- `rhetsim-riscv-isa` 只含 RV64 解码器，供 `rhetsim-cpu-riscv` 与
+  `rhetsim-gpgpu-hetero` 共用；GICv3 模型在
+  `components/intc/rhetsim-intc-gicv3`。
+- `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
+  报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
+  `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
+  驱动，不引用具体加速器/性能模型类型。
+- `rhetsim-kit` 的 `register_model_provider!`/`ModelProvider` 是独立
+  模型 crate 接入 class 的契约：`ComponentCatalog::builtin()` 把 provider
+  提供的 `ModelDesc` + factory 合并进已有 `ComponentClass`。
+- 插件三 crate 只依赖 foundation 契约；`rhetsim-plugin-host` 把加载的动态库
+  转成 `ComponentClass`，`rhetsim-plugin` 是作者侧封装。
+
+## 4. simulator
+
+```text
+simulator/
+├── rhetsim-manifest/             # data/expand/validate/loader
+├── rhetsim-realizer/             # 平台实现：Realizer/Platform/boot 准备
+├── rhetsim-runtime/              # 通用执行引擎
+├── rhetsim-hotplug/              # 热插拔控制面
+├── rhetsim-dtb/                  # 通用 DTB 容器（DtbWriter/DtbOverlay）
+├── rhetsim-control/              # Request/MachineProvider/execute/Session
+├── rhetsim-ip/                   # 本地 IP 包、库与 conformance 门禁
+├── rhetsim-component-conformance/ # 组件 conformance harness
+└── rhetsim-qemu-adapter/         # QMP 消息类型（本地 unix 前端在 entry）
+```
+
+### 4.1 manifest / realizer
+
+- `rhetsim-manifest`：flat/expanded schema、expander、validator、loader、
+  view；只负责声明数据，不依赖 realizer 或其他 simulator 实现。
+- `rhetsim-realizer`：已落地的当前 realizer 实现，expanded manifest →
+  units/buses/boundaries/domains/power，以及 boot 资产加载与 DTB 准备
+  （`BootContext`/`BootProtocol`，辅助镜像经 `BootProtocol::load_aux_image`）。
+
+### 4.2 runtime
+
+- `rhetsim-runtime` 只做**通用执行引擎**：scheduler、deterministic /
+  MTTCG backend、BootSequencer、clock/time 协调。
+- 正常依赖只有 foundation；per-arch adapter（`ExecutionBackend`/`MttcgHart`
+  的实现）在各自 CPU 组件里。
+- `ExecutionBackend` / `MttcgHart` 等 trait 必须在 foundation（core/
+  component），不能在 runtime；否则 CPU 组件会反向依赖 simulator。
+
+### 4.3 hotplug
+
+- `rhetsim-hotplug` 独立 crate：`HotplugController` service、确定性队列、
+  accept/deny 策略、completion、slot 状态机。
+- contracts（`HotplugContainer`、`SlotId`、`SlotState` 等）在
+  foundation/component；root complex 组件实现 container。
+- `rhetsim-control` / entry 负责 tick/接线。
+
+### 4.4 dtb / system description
+
+- `rhetsim-dtb`：通用 DTB 容器（`DtbWriter` 与预编译树 overlay
+  `DtbOverlay`），实现 `rhetsim-kit::system_desc::SystemDescSink`；依赖
+  fdt/kit，不感知架构或具体组件。
+- 平台侧 DTB 组装在 `rhetsim-realizer::system_desc`：调用各 class 的
+  `SystemDescriber` 贡献节点/属性，并补 root/chosen/memory；架构/设备内容
+  归组件 describer。预编译 DTB 作为权威板级资产：平台只做通用 `/chosen`/
+  memory override，并以 overlay 增补缺失节点、按 `SystemDescSink` 绑定解析
+  phandle（不覆盖已有板级属性和 phandle）；ACPI 表容器在
+  `foundation/rhetsim-acpi`。
+
+### 4.5 control
+
+- `rhetsim-control`：Request、MachineProvider、ScenarioProvider、execute、
+  Session/monitor 控制面 API、证据/metrics/timeline 编排；`free_running`
+  提供通用 FreeRunning scope 与 `free_running_platform`（foundation
+  `IrqProvider`/`TimerSource`/`ConsoleIo`/`ShutdownSink` 契约），
+  `manifest_overrides` 负责把类型化 `BootOverrides` 应用于已加载 manifest，
+  设备类通过 catalog 的 `ComponentBehavior.attach` 元数据解析，不再匹配
+  具体 kind；x86 默认伴随设备由 `ComponentBehavior.companions` 在
+  `expand_with_catalog` 中通用展开。
+- 控制面端点走通用契约：console 通过 `ComponentRole::Console` +
+  `Unit::console_io()`/`console_writer()` 按 catalog role 与声明顺序发现；
+  guest shutdown/reset 通过 `ShutdownSink`/`ExitRequest` 轮询（SiFiveTest、
+  x86 ACPI S5/reset 等组件实现），平台不依赖具体 finisher 类型或硬编码
+  console id。
+- entry 的公共流程保持薄：argv → Request、Inspect/execute 分发。
+- firmware boot 的 entry adapter（`boot/`）负责启动 preflight、console/
+  脚本输入、hooks、big-core 辅助镜像 handoff 和 free-running scope 配置；
+  CPU 按 catalog 的 `Executable` 角色发现，执行调优/局部核心视图经通用
+  `MachineCoreControl` 契约，时间源走 `TimerSource`，PCI host 经 `Platform`
+  暴露的 `SharedServices` 查找；MTTCG platform 复用 control 的
+  `free_running_platform`，hart adapter 复用组件的 `Unit::into_mttcg_hart`，
+  架构辅助镜像经 `BootProtocol::load_aux_image` 加载，CLI 不再依赖具体 CPU/
+  中断控制器类型或 downcast。
+- MachineProvider 注册表放 control 的模块；不再单独建
+  `rhetsim-machines`。`builtin_presets.rs` 是允许保留 machine 名与 kind 模板数据的
+  provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
+  门禁检查（`ARCH-001..006` / `FOUND-001/002`，带 `--self-test` 与棘轮基线）。
+- 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
+
+### 4.6 ip
+
+- `rhetsim-ip`：本地 IP 包（`ip.toml`）解析、内容 digest、conformance
+  门禁安装、本地库 store 与 Session 级 load/unload 状态。
+- 通过 `rhetsim-plugin-host` 加载动态库；与 control 的 `ip` 命令/session
+  集成；格式见 `docs/architecture/ip-model.md`。
+- 组件 conformance harness 在 simulator 层 `rhetsim-component-conformance`：
+  纯报告/类元数据/模型/配置检查在 foundation `rhetsim-kit::conformance`，
+  需要 `Realizer` 的 realize/fidelity/多实例检查留在 harness；`rhetsim-ip`
+  的安装门禁和组件测试共用同一 harness。
+
+### 4.7 qemu-adapter
+
+- `rhetsim-qemu-adapter`：QMP 兼容层的线协议消息类型（`qmp::types`）。
+- 不承载 QEMU CLI 解析或 QMP 服务端；本地 unix-socket QMP 前端在
+  `entry/rhetsim-cli/src/qmp_monitor.rs`，把请求映射到 control 的
+  Session/typed commands。
+- 仅依赖序列化库（`serde`/`serde_json`），不依赖 simulator 内其他 crate；
+  **不反向依赖 entry**，避免循环。
+
+### 4.8 不建的 crate
+
+- `rhetsim-exec-*`：不建。per-arch 执行适配在 CPU 组件；runtime 保持
+  ISA-agnostic。
+- `rhetsim-platform`：已改名并迁入 `rhetsim-realizer`。
+
+### 4.9 simulator 内部依赖顺序
+
+```text
+manifest ──→ realizer
+   ↑            ↑
+  dtb         control ← runtime
+   ↑            ↑     ← hotplug / ip
+   └────────────┘
+```
+
+- runtime / hotplug 只依赖 foundation；
+- dtb 依赖 fdt + kit（通用 DTB 容器）；系统描述组装在 realizer，ACPI 容器在 foundation/rhetsim-acpi；
+- control 是唯一编排层；
+- qemu-adapter 只提供 QMP 线协议类型，不参与 simulator 内部依赖；
+  entry 的 QMP 前端通过 control Session 接入控制面。
+
+## 5. components
+
+```text
+components/
+├── cpu/      arm / riscv / x86
+├── accel/    ai2d / ai2d-model-api / dpu / gpgpu / kpu / kpu-model-api /
+│             npu / perf-ai2d / perf-kpu
+├── bus/      pci
+├── char/     virtio-console / virtio-rng
+├── intc/     clint / gicv3 / plic
+├── io/       dma / i2c-dw / k230-media / mailbox / rng / uart
+├── memory/   dram / gddr / sram
+├── misc/     composite-npu / hotplug-endpoint / k230 / sifive-test
+├── net/      virtio-net
+├── storage/  disk-image / io-sdhci / virtio-blk
+└── virtio/   rhetsim-virtio
+```
+
+- `rhetsim-cpu-mock`、`rhetsim-misc-hotplug-virtio-pci` 不在 components；
+  在 `tests/fixtures/mock_cpu`、`tests/fixtures/hotplug-virtio-pci`，后者只
+  由 `cli-hotplug` fixture CLI harness 显式注册。
+- `rhetsim-k230-ai2d`/`rhetsim-kpu-k230` 是 IP class crate，注册类与功能
+  模型；共享模型语义在 `*-model-api`；`rhetsim-ai2d-k230-perf`/`rhetsim-kpu-k230-perf`
+  是独立模型 crate，经 model-provider 契约注入性能模型。
+- `rhetsim-disk-image` 是共享支持库（block transport 共用镜像格式），不是 IP
+  class crate。
+- CPU frontend（decode/fp/jit）随 CPU 组件走；RISC-V 通用解码器在
+  foundation `rhetsim-riscv-isa`，TCG 只留公共 IR。
+- x86 machine 内建设备（COM1、CMOS/RTC、PM timer、SMI、S5、reset、
+  fw_cfg、KVM service）作为 `rhetsim-cpu-x86` 注册的 ComponentClass 单元，
+  与 `rhetsim-bus-pci` 一起由 expanded manifest 显式声明、经 PIO 契约挂到
+  KVM machine host；manifest author 语法糖与 reference x86 TOML 展开后同样
+  显式可见，不存在 `builtin_devices` 旁路。
+- 新组件应通过 Component API 注册（见 `docs/guides/component-dev-guide.md`）。
+
+## 6. entry 与 tools
+
+```text
+entry/
+├── rhetsim-cli/                  # rhetsim 二进制的入口（crate 路径名）
+└── rhetsim-builtin/              # 内置组件聚合/link anchor
+```
+
+- `entry/rhetsim-cli`（crate）：`options.toml` + argv → ParsedArgs → Request；Inspect /
+  execute 分发；输出与退出码。公共流程不判断 machine；生产依赖只允许
+  foundation、simulator 与 `rhetsim-builtin`；具体架构 boot adapter 经
+  `rhetsim-builtin::boot` façade 提供，测试 fixture（mock CPU/hotplug
+  fixture）不进入生产 catalog。RISC-V firmware boot adapter 保留在
+  `entry/rhetsim-cli/src/boot/`（`platform.rs` 的 prepare/run、`platform/attach.rs`
+  的 scope 组装、`platform/hooks.rs` 的 hooks/电源生命周期），其共享 MTTCG
+  platform、boot 镜像加载与 manifest override 已迁至 control/foundation。
+- `rhetsim-builtin`：内置组件聚合/link anchor，提供 `builtin_catalog()`；
+  依赖具体组件 + `rhetsim-kit`；由 entry 链接，control/simulator
+  不依赖具体组件。
+- 未来 monitor/GDB 前端也放 entry。
+- `tools/rhetsim-test` 是测试/CI 前端，共享 `rhetsim-control` 与
+  frontend 库；`tools/rhetsim-dbg` 是保留的交互调试客户端接口，当前只输出
+  帮助并包含 `DebugSession` 基础能力，尚未接入 QMP/运行会话。
+
+## 7. tests
+
+### 7.1 分级
+
+| 等级 | 内容 | 位置 |
+|---|---|---|
+| L0 unit | 单 crate 逻辑 | 根 `tests/unit/`（`<package>/<module>/tests.rs`） |
+| 集成测试 | manifest/runtime/fdt/cli/components/ip/plugin | 根 `tests/` 包 `rhetsim-tests` |
+| L3 system | 启动/closeout/bench | Rust 驱动在 `tests/`；脚本在 dev-platform `scripts/tests/` |
+
+### 7.2 目录
+
+```text
+tests/
+├── Cargo.toml            # rhetsim-tests（autotests = false，显式 [[test]]）
+├── README.md
+├── unit/                 # crate 单元测试（<package>/<module>/tests.rs）
+├── support/              # repo_root/cli_bin 等共享 helper
+├── fixtures/             # 横切 fixture（不是测试等级）
+│   ├── cross_model/         # 跨模型 conformance fixture
+│   ├── hotplug-fixture-cli/ # 注册 hotplug fixture class 的 CLI harness
+│   ├── hotplug-virtio-pci/  # slot-owned virtio-pci 测试 fixture
+│   ├── mock_cpu/
+│   ├── plugin-high-fidelity/
+│   ├── plugin-timer/
+│   └── virtual_cpu/
+├── manifest/             # manifest/expander/validator/realizer/domain/boundary
+├── runtime/              # platform/scheduler/boot/CPU/设备 runtime
+├── fdt/                  # 设备树测试
+├── cli/                  # CLI/控制面/热插拔/IP 端到端测试
+├── components/           # 组件/ISA/conformance 测试
+├── ip/                   # IP 包/本地库/会话加载测试
+└── plugin/               # ABI/loader/static-dynamic parity 测试
+```
+
+- target 命名：单元 target 为 `unit-<package>-<module>-tests`（如
+  `unit-rhetsim-core-time-tests`）；集成 target 为相对 `tests/` 的路径把
+  `/` 换成 `-`（如 `manifest-profile`、`cli-x86_kvm`、`plugin-abi`）。
+- 命令：
+  - 全部集成测试：`cargo test -p rhetsim-tests`
+  - 单个 target：`cargo test -p rhetsim-tests --test manifest-profile`
+  - 全 workspace：`cargo test --workspace`（单元 + 集成）
+  - CLI 二进制定位：`support::cli_bin()` / `support::test_bin()`；详见 `tests/README.md`。
+- 平台脚本映射与测试布局背景见 dev-platform `rhetsim-dev-platform:docs/memory/test-layout.md`。
+
+## 8. 后续扩展
+
+- CPU 组件 profile 表是否支持外部 TOML override（future，由组件决定）；
+- QMP 兼容子集扩展（slot/`device_add`/`device_del`）；
+- 是否将 AArch64 从 `rhetsim-cpu-arm` 拆为独立 class（当前 ARM/AArch64
+  profile family 共用 `rhetsim-cpu-arm`）；
+- timing / CPI / cache coherence 模型的落点。
+
+## 9. 决策索引
+
+| ID | 决策 |
+|---|---|
+| LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
+| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
+| LAYER-FOUNDATION | core、kit、kit-macros、fdt、acpi、tcg、pci、virtio-api、riscv-isa、plugin-abi/host/plugin |
+| LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
+| LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
+| LAYER-ENTRY | cli、builtin |
+| LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
+| LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；组件 conformance harness 在 simulator/rhetsim-component-conformance（纯报告/类检查在 foundation/rhetsim-kit::conformance） |
+| LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock→tests/fixtures；component-test→rhetsim-component-conformance |
+| LAYER-OPEN | 第 8 节后续扩展 |

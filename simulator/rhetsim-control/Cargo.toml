@@ -1,0 +1,19 @@
+[package]
+name = "rhetsim-control"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-core = { workspace = true }
+rhetsim-kit = { workspace = true }
+rhetsim-manifest = { workspace = true }
+rhetsim-realizer = { workspace = true }
+rhetsim-runtime = { workspace = true }
+rhetsim-ip = { workspace = true }
+rhetsim-hotplug = { workspace = true }
+rhetsim-pci = { workspace = true }
+rhetsim-virtio-api = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+toml = "0.8"

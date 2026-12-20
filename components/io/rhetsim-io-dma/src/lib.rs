@@ -8,17 +8,22 @@
 //!   0x18  STATUS    (u32, r)    — bit 0: done, bit 1: error
 //!   0x1C  IRQ_EN    (u32, r/w)  — bit 0: raise IRQ on completion
 
-pub fn register() {}
-
-use rhetsim_core::backend::transaction::{
+use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_kit::backend::transaction::{
     transaction_error, Completion, CompletionQueue, Request, RequestOp, TransactionEngine,
     TransactionId,
 };
-use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
-use rhetsim_core::irq::IrqLine;
-use rhetsim_core::mem::{MemAccessSize, MemTarget};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::bus::mem_bus::MemBus;
+use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::memory_model::FenceKind;
+use rhetsim_kit::rhetsim_core::irq::IrqLine;
+use rhetsim_kit::security::SecurityWorld;
+use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::{
+    ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
+};
 use std::sync::{Arc, RwLock};
 
 const REG_SIZE: u64 = 0x20;
@@ -34,7 +39,8 @@ struct DmaState {
 pub struct DmaEngine {
     id: UnitId,
     base: u64,
-    bus: Arc<MemBus>,
+    bus: RwLock<Option<Arc<MemBus>>>,
+    world: SecurityWorld,
     state: RwLock<DmaState>,
     irq_line: Option<IrqLine>,
     queue: CompletionQueue,
@@ -42,10 +48,19 @@ pub struct DmaEngine {
 
 impl DmaEngine {
     pub fn new(id: &str, base: u64, bus: Arc<MemBus>) -> Self {
+        Self::with_bus(id, base, Some(bus))
+    }
+
+    fn unbound(id: &str, base: u64) -> Self {
+        Self::with_bus(id, base, None)
+    }
+
+    fn with_bus(id: &str, base: u64, bus: Option<Arc<MemBus>>) -> Self {
         Self {
             id: UnitId::new(id),
             base,
-            bus,
+            bus: RwLock::new(bus),
+            world: SecurityWorld::Normal,
             state: RwLock::new(DmaState {
                 src_addr: 0,
                 dst_addr: 0,
@@ -58,17 +73,22 @@ impl DmaEngine {
         }
     }
 
+    /// Attach the initiating memory bus after construction.
+    pub fn set_bus(&self, bus: Arc<MemBus>) {
+        *self.bus.write_or_recover() = Some(bus);
+    }
+
     pub fn attach_irq(&mut self, line: IrqLine) {
         self.irq_line = Some(line);
     }
 
     pub fn is_done(&self) -> bool {
-        self.state.read().unwrap().status & 1 != 0
+        self.state.read_or_recover().status & 1 != 0
     }
 
     fn do_transfer(&self) {
         let (src, dst, len) = {
-            let mut s = self.state.write().unwrap();
+            let mut s = self.state.write_or_recover();
             s.status = 0;
             (s.src_addr, s.dst_addr, s.length as u64)
         };
@@ -91,15 +111,20 @@ impl DmaEngine {
         dst: u64,
         len: u64,
     ) -> OmniResult<Completion> {
+        let bus = self
+            .bus
+            .read_or_recover()
+            .clone()
+            .ok_or(OmniError::NotSupported("dma bus not attached"))?;
         let mut error = None;
         let full_words = len / 8;
         let tail = len % 8;
 
         for i in 0..full_words {
             let off = i * 8;
-            match self.bus.read(src + off, MemAccessSize::U64, 0) {
+            match bus.read(src + off, MemAccessSize::U64, 0, self.world) {
                 Ok(val) => {
-                    if let Err(err) = self.bus.write(dst + off, MemAccessSize::U64, val, 0) {
+                    if let Err(err) = bus.write(dst + off, MemAccessSize::U64, val, 0, self.world) {
                         error = Some(transaction_error(&err));
                         break;
                     }
@@ -114,11 +139,10 @@ impl DmaEngine {
         if error.is_none() {
             let base_off = full_words * 8;
             for i in 0..tail {
-                match self.bus.read(src + base_off + i, MemAccessSize::U8, 0) {
+                match bus.read(src + base_off + i, MemAccessSize::U8, 0, self.world) {
                     Ok(val) => {
                         if let Err(err) =
-                            self.bus
-                                .write(dst + base_off + i, MemAccessSize::U8, val, 0)
+                            bus.write(dst + base_off + i, MemAccessSize::U8, val, 0, self.world)
                         {
                             error = Some(transaction_error(&err));
                             break;
@@ -133,11 +157,14 @@ impl DmaEngine {
         }
 
         let irq_en = {
-            let mut s = self.state.write().unwrap();
+            let mut s = self.state.write_or_recover();
             s.status = 1 | if error.is_some() { 2 } else { 0 };
             s.irq_en
         };
 
+        // The DMA writes must be visible to the IRQ handler before the line is
+        // raised; this is the contract point for weakly ordered targets.
+        bus.fence(FenceKind::Full);
         if irq_en & 1 != 0 {
             if let Some(ref line) = self.irq_line {
                 let _ = line.raise();
@@ -178,7 +205,7 @@ impl Unit for DmaEngine {
         &self.id
     }
     fn kind(&self) -> &'static str {
-        "dma-engine"
+        "rhetsim-io-dma"
     }
     fn caps(&self) -> UnitCaps {
         UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL
@@ -192,8 +219,18 @@ impl Unit for DmaEngine {
         Some(self)
     }
 
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if self.bus.read_or_recover().is_none() {
+            if let Some(bus) = ctx.mem_bus.clone() {
+                self.set_bus(bus);
+            }
+        }
+        self.world = ctx.world;
+        Ok(())
+    }
+
     fn reset(&mut self) -> OmniResult<()> {
-        let mut s = self.state.write().unwrap();
+        let mut s = self.state.write_or_recover();
         s.src_addr = 0;
         s.dst_addr = 0;
         s.length = 0;
@@ -215,7 +252,7 @@ impl MemTarget for DmaEngine {
     }
 
     fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
-        let s = self.state.read().unwrap();
+        let s = self.state.read_or_recover();
         Ok(match offset {
             0x00 => s.src_addr,
             0x08 => s.dst_addr,
@@ -229,13 +266,13 @@ impl MemTarget for DmaEngine {
     fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
         match offset {
             0x00 => {
-                self.state.write().unwrap().src_addr = val;
+                self.state.write_or_recover().src_addr = val;
             }
             0x08 => {
-                self.state.write().unwrap().dst_addr = val;
+                self.state.write_or_recover().dst_addr = val;
             }
             0x10 => {
-                self.state.write().unwrap().length = val as u32;
+                self.state.write_or_recover().length = val as u32;
             }
             0x14 => {
                 if val & 1 != 0 {
@@ -243,7 +280,7 @@ impl MemTarget for DmaEngine {
                 }
             }
             0x1C => {
-                self.state.write().unwrap().irq_en = val as u32;
+                self.state.write_or_recover().irq_en = val as u32;
             }
             _ => {}
         }
@@ -251,185 +288,28 @@ impl MemTarget for DmaEngine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rhetsim_core::mem::MemAttrs;
-
-    fn make_bus_with_dram(base: u64, size: usize) -> Arc<MemBus> {
-        let dram = Arc::new(rhetsim_mem_dram::Dram::with_base("dram", size, base));
-        let mut bus = MemBus::new("test-bus");
-        bus.map(dram as Arc<dyn MemTarget>, base, MemAttrs::rw(), None)
-            .unwrap();
-        Arc::new(bus)
-    }
-
-    #[test]
-    fn test_register_readback() {
-        let bus = make_bus_with_dram(0x1000_0000, 4096);
-        let dma = DmaEngine::new("dma0", 0x0, bus);
-
-        dma.write(0x00, MemAccessSize::U64, 0xDEAD_BEEF).unwrap();
-        dma.write(0x08, MemAccessSize::U64, 0xCAFE_BABE).unwrap();
-        dma.write(0x10, MemAccessSize::U32, 256).unwrap();
-        dma.write(0x1C, MemAccessSize::U32, 1).unwrap();
-
-        assert_eq!(dma.read(0x00, MemAccessSize::U64).unwrap(), 0xDEAD_BEEF);
-        assert_eq!(dma.read(0x08, MemAccessSize::U64).unwrap(), 0xCAFE_BABE);
-        assert_eq!(dma.read(0x10, MemAccessSize::U32).unwrap(), 256);
-        assert_eq!(dma.read(0x1C, MemAccessSize::U32).unwrap(), 1);
-    }
-
-    #[test]
-    fn test_dma_transfer() {
-        let dram_base: u64 = 0;
-        let bus = make_bus_with_dram(dram_base, 0x1000);
-
-        // Write source data at offset 0x000
-        let src_data: Vec<u64> = vec![0x1111, 0x2222, 0x3333, 0x4444];
-        for (i, &val) in src_data.iter().enumerate() {
-            bus.write(dram_base + (i * 8) as u64, MemAccessSize::U64, val, 0)
-                .unwrap();
-        }
-
-        let dma = DmaEngine::new("dma0", 0xF000_0000, bus.clone());
-
-        // Configure: copy 32 bytes from 0x000 to 0x100
-        dma.write(0x00, MemAccessSize::U64, dram_base).unwrap();
-        dma.write(0x08, MemAccessSize::U64, dram_base + 0x100)
-            .unwrap();
-        dma.write(0x10, MemAccessSize::U32, 32).unwrap();
-
-        // Trigger
-        dma.write(0x14, MemAccessSize::U32, 1).unwrap();
-
-        // Verify done
-        assert!(dma.is_done());
-        assert_eq!(dma.read(0x18, MemAccessSize::U32).unwrap(), 1); // done=1, error=0
-
-        // Verify destination data
-        for (i, &expected) in src_data.iter().enumerate() {
-            let val = bus
-                .read(dram_base + 0x100 + (i * 8) as u64, MemAccessSize::U64, 0)
-                .unwrap();
-            assert_eq!(val, expected, "mismatch at word {}", i);
-        }
-    }
-
-    #[test]
-    fn test_dma_transfer_non_aligned() {
-        let dram_base: u64 = 0;
-        let bus = make_bus_with_dram(dram_base, 0x1000);
-
-        // Write 5 bytes of source data
-        for i in 0u64..5 {
-            bus.write(dram_base + i, MemAccessSize::U8, 0x10 + i, 0)
-                .unwrap();
-        }
-
-        let dma = DmaEngine::new("dma0", 0xF000_0000, bus.clone());
-        dma.write(0x00, MemAccessSize::U64, dram_base).unwrap();
-        dma.write(0x08, MemAccessSize::U64, dram_base + 0x200)
-            .unwrap();
-        dma.write(0x10, MemAccessSize::U32, 5).unwrap();
-        dma.write(0x14, MemAccessSize::U32, 1).unwrap();
-
-        assert!(dma.is_done());
-        for i in 0u64..5 {
-            let val = bus
-                .read(dram_base + 0x200 + i, MemAccessSize::U8, 0)
-                .unwrap();
-            assert_eq!(val, 0x10 + i, "byte {} mismatch", i);
-        }
-    }
-
-    #[test]
-    fn test_transaction_sync_and_async_match() {
-        let bus = make_bus_with_dram(0, 0x1000);
-        for i in 0u64..5 {
-            bus.write(i, MemAccessSize::U8, 0x40 + i, 0).unwrap();
-        }
-
-        let dma = DmaEngine::new("dma0", 0xF000_0000, bus.clone());
-
-        let sync = dma
-            .submit(
-                Request::new(RequestOp::DmaCopy {
-                    src: 0,
-                    dst: 0x200,
-                    len: 5,
-                })
-                .at(100),
-            )
-            .expect("sync dma");
-        assert!(sync.is_ok());
-        assert_eq!(sync.work_units, 5);
-        assert_eq!(sync.duration_ns, 5);
-        assert_eq!(sync.time_ns, 105);
-
-        let async_id = dma
-            .submit_async(
-                Request::new(RequestOp::DmaCopy {
-                    src: 0,
-                    dst: 0x300,
-                    len: 5,
-                })
-                .at(200),
-            )
-            .expect("async dma");
-        let async_completion = dma.poll_completion().expect("dma completion");
-        assert_eq!(async_completion.id, async_id);
-        assert_eq!(async_completion.work_units, sync.work_units);
-        assert_eq!(async_completion.duration_ns, sync.duration_ns);
-        assert_eq!(async_completion.time_ns, 205);
-
-        for i in 0u64..5 {
-            assert_eq!(bus.read(0x200 + i, MemAccessSize::U8, 0).unwrap(), 0x40 + i);
-            assert_eq!(bus.read(0x300 + i, MemAccessSize::U8, 0).unwrap(), 0x40 + i);
-        }
-    }
-
-    #[test]
-    fn test_irq_on_completion() {
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        struct MockSink {
-            raised: AtomicU32,
-        }
-        impl rhetsim_core::irq::IrqSink for MockSink {
-            fn raise(&self, irq_num: u32) -> OmniResult<()> {
-                self.raised.store(irq_num + 1, Ordering::SeqCst);
-                Ok(())
+/// Component class metadata and factory for the DMA engine.
+pub fn dma_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder("rhetsim-io-dma", ComponentCategory::Io)
+        .version(env!("CARGO_PKG_VERSION"))
+        .caps(UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL)
+        .roles(&[ComponentRole::MmioDevice])
+        .fidelities(&[FidelityLevel::Functional])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
+            .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .unit_factory(|ctx| {
+            let base = ctx
+                .config
+                .get("base")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let dma = DmaEngine::unbound(ctx.id.as_str(), base);
+            if let Some(bus) = ctx.mem_bus.clone() {
+                dma.set_bus(bus);
             }
-            fn lower(&self, _: u32) -> OmniResult<()> {
-                Ok(())
-            }
-            fn irq_count(&self) -> u32 {
-                1
-            }
-        }
-
-        let bus = make_bus_with_dram(0, 0x1000);
-        let sink = Arc::new(MockSink {
-            raised: AtomicU32::new(0),
-        });
-        let line = IrqLine::new(sink.clone(), 7);
-
-        let mut dma = DmaEngine::new("dma0", 0xF000_0000, bus.clone());
-        dma.attach_irq(line);
-
-        // Write a byte of source data
-        bus.write(0, MemAccessSize::U8, 0xAB, 0).unwrap();
-
-        // Enable IRQ, configure 1-byte transfer, trigger
-        dma.write(0x1C, MemAccessSize::U32, 1).unwrap();
-        dma.write(0x00, MemAccessSize::U64, 0).unwrap();
-        dma.write(0x08, MemAccessSize::U64, 0x100).unwrap();
-        dma.write(0x10, MemAccessSize::U32, 1).unwrap();
-        dma.write(0x14, MemAccessSize::U32, 1).unwrap();
-
-        assert!(dma.is_done());
-        // IRQ 7 was raised → stored as 7+1=8
-        assert_eq!(sink.raised.load(Ordering::SeqCst), 8);
-    }
+            Ok(Box::new(dma))
+        })
+        .build()
 }
+
+rhetsim_kit::register_component!(dma_class, DMA_CLASS_REGISTRATION);

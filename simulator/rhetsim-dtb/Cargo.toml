@@ -1,0 +1,9 @@
+[package]
+name = "rhetsim-dtb"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rhetsim-fdt  = { workspace = true }
+rhetsim-kit  = { workspace = true }
+thiserror    = { workspace = true }

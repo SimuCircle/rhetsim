@@ -1,0 +1,808 @@
+//! Cross-cutting boundary kinds (A5).
+//!
+//! These runtimes are deliberately small test doubles for the hardware models
+//! that follow later: a Fabric port keeps a route table plus an optional
+//! deterministic QoS accounting test double (latency/bandwidth/queue and
+//! FIFO/strict-priority scheduling), a TranslationDomain wraps the core
+//! `Iommu`, an IrqDomain wraps `IrqRemapTable`, a SecurityDomain checks side
+//! worlds, and a PcieFunction routes function-level reset. None of them
+//! models SMMU command queues, ITS/LPI/vGIC, a cycle-accurate NoC or
+//! TrustZone world switching.
+
+use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
+use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
+use rhetsim_core::qos::{
+    DeterministicQos, QosCompletion, QosModel, QosProfile, QosRequest, TimedQosAdapter,
+};
+use rhetsim_core::security::MemSecurity;
+use rhetsim_core::sync::MutexExt;
+use rhetsim_kit::{
+    Boundary, BoundaryCapabilities, BoundaryId, BoundaryKind, BoundaryProbe, BoundarySide,
+    BoundarySideId, BoundaryState, DomainPath, DomainPowerState,
+};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn arm_state(state: &mut BoundaryState, id: &BoundaryId) -> OmniResult<()> {
+    match state {
+        BoundaryState::Created | BoundaryState::Quiesced => {
+            *state = BoundaryState::Armed;
+            Ok(())
+        }
+        BoundaryState::Armed => Err(OmniError::InvalidState(format!(
+            "boundary '{}' is already armed",
+            id
+        ))),
+    }
+}
+
+fn quiesce_state(state: &mut BoundaryState, id: &BoundaryId) -> OmniResult<()> {
+    match state {
+        BoundaryState::Armed => {
+            *state = BoundaryState::Quiesced;
+            Ok(())
+        }
+        _ => Err(OmniError::InvalidState(format!(
+            "boundary '{}' is not armed",
+            id
+        ))),
+    }
+}
+
+/// One Fabric/NoC window route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FabricRoute {
+    /// Side that sees the window.
+    pub side: BoundarySideId,
+    /// Window base in that side's domain.
+    pub base: u64,
+    /// Window size in bytes.
+    pub size: u64,
+    /// Target base in the peer domain.
+    pub target_base: u64,
+}
+
+/// Fabric port: a window route table plus optional deterministic QoS
+/// accounting test double.
+pub struct FabricPortBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    routes: Vec<FabricRoute>,
+    capabilities: BoundaryCapabilities,
+    qos_class: Option<String>,
+    qos: Option<Arc<dyn QosModel>>,
+    timed_qos: Option<Arc<TimedQosAdapter>>,
+}
+
+impl FabricPortBoundary {
+    /// Create a Fabric port with `routes`.
+    pub fn new(id: BoundaryId, sides: [BoundarySide; 2], routes: Vec<FabricRoute>) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            routes,
+            capabilities: BoundaryKind::FabricPort.capabilities(),
+            qos_class: None,
+            qos: None,
+            timed_qos: None,
+        }
+    }
+
+    /// Attach a deterministic QoS accounting model from `profile`, plus the
+    /// runtime timed adapter that shapes boundary DMA traffic.
+    pub fn with_qos(self, profile: QosProfile) -> Self {
+        self.with_qos_class(profile, None)
+    }
+
+    /// Attach QoS plus the declarative traffic class label carried into the
+    /// runtime adapter and completion evidence.
+    pub fn with_qos_class(mut self, profile: QosProfile, class: Option<String>) -> Self {
+        self.capabilities |= BoundaryCapabilities::QOS;
+        let model: Arc<dyn QosModel> = Arc::new(DeterministicQos::new(profile));
+        let mut adapter = TimedQosAdapter::from_shared(Arc::clone(&model));
+        if let Some(class) = class.clone() {
+            adapter = adapter.with_traffic_class(class);
+        }
+        self.qos_class = class;
+        self.qos = Some(model);
+        self.timed_qos = Some(Arc::new(adapter));
+        self
+    }
+
+    /// Declarative traffic class label, when configured.
+    pub fn qos_class(&self) -> Option<&str> {
+        self.qos_class.as_deref()
+    }
+
+    /// Runtime timed adapter, when QoS is declared.
+    pub fn timed_qos(&self) -> Option<&Arc<TimedQosAdapter>> {
+        self.timed_qos.as_ref()
+    }
+
+    /// Attached QoS model, when declared.
+    pub fn qos_model(&self) -> Option<&dyn QosModel> {
+        self.qos.as_deref()
+    }
+
+    /// Plan deterministic request completions against the attached QoS model.
+    pub fn plan_qos(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+        match &self.qos {
+            Some(qos) => qos.plan(requests),
+            None => Err(OmniError::NotSupported("fabric QoS is not declared")),
+        }
+    }
+
+    /// Route covering `addr` on `side`, if any.
+    pub fn route_for(&self, side: BoundarySideId, addr: u64) -> Option<&FabricRoute> {
+        self.routes.iter().find(|route| {
+            route.side == side && addr >= route.base && addr < route.base.saturating_add(route.size)
+        })
+    }
+}
+
+impl Boundary for FabricPortBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::FabricPort
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.capabilities
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn qos_profile(&self) -> Option<QosProfile> {
+        self.qos.as_ref().map(|qos| *qos.profile())
+    }
+
+    fn qos_class(&self) -> Option<&str> {
+        self.qos_class.as_deref()
+    }
+
+    fn qos_plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+        self.plan_qos(requests)
+    }
+
+    fn timed_qos(&self) -> Option<Arc<TimedQosAdapter>> {
+        self.timed_qos.clone()
+    }
+}
+
+/// Translation domain boundary (SMMU/MPU test double).
+pub struct TranslationDomainBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    translation: Arc<TranslationState>,
+}
+
+impl TranslationDomainBoundary {
+    /// Create a translation boundary with default-deny state.
+    pub fn new(id: BoundaryId, sides: [BoundarySide; 2]) -> Self {
+        Self::with_state(id, sides, Arc::new(TranslationState::new()))
+    }
+
+    /// Create a translation boundary over shared state.
+    pub fn with_state(
+        id: BoundaryId,
+        sides: [BoundarySide; 2],
+        translation: Arc<TranslationState>,
+    ) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            translation,
+        }
+    }
+
+    /// Shared translation state.
+    pub fn translation(&self) -> &Arc<TranslationState> {
+        &self.translation
+    }
+}
+
+impl Boundary for TranslationDomainBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::TranslationDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.kind().capabilities()
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.translation.clear();
+        Ok(())
+    }
+}
+
+/// One interrupt-domain route.
+#[derive(Clone)]
+pub struct IrqRoute {
+    /// Target INTID.
+    pub intid: u32,
+    /// Optional level line raised on delivery.
+    pub line: Option<IrqLine>,
+}
+
+/// IRQ remap state backed by `IrqRemapTable`.
+pub struct IrqDomainState {
+    remap: IrqRemapTable,
+    intid_base: u32,
+    vectors: u32,
+    routes: Mutex<BTreeMap<(u32, u32), IrqRoute>>,
+}
+
+impl IrqDomainState {
+    /// Create a domain covering `vectors` INTIDs from `intid_base`.
+    pub fn new(intid_base: u32, vectors: u32) -> Self {
+        Self {
+            remap: IrqRemapTable::new(),
+            intid_base,
+            vectors,
+            routes: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn routes(&self) -> std::sync::MutexGuard<'_, BTreeMap<(u32, u32), IrqRoute>> {
+        self.routes.lock_or_recover()
+    }
+
+    /// Program `(stream, vector)` to `intid`, optionally raising `line`.
+    pub fn program(
+        &self,
+        stream: u32,
+        vector: u32,
+        intid: u32,
+        desc: MsiDesc,
+        line: Option<IrqLine>,
+    ) -> OmniResult<()> {
+        if vector >= self.vectors {
+            return Err(OmniError::InvalidConfig(format!(
+                "IRQ domain vector {vector} outside 0..{}",
+                self.vectors
+            )));
+        }
+        let end = self
+            .intid_base
+            .checked_add(self.vectors)
+            .ok_or_else(|| OmniError::InvalidConfig("IRQ domain INTID range overflows".into()))?;
+        if intid < self.intid_base || intid >= end {
+            return Err(OmniError::InvalidConfig(format!(
+                "INTID {intid} outside {:#x}..{end:#x}",
+                self.intid_base
+            )));
+        }
+        self.remap.program(DeviceId(stream), vector, desc)?;
+        self.routes()
+            .insert((stream, vector), IrqRoute { intid, line });
+        Ok(())
+    }
+
+    /// Deliver `(stream, vector)`, returning the routed INTID.
+    pub fn deliver(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+        let desc = self.remap.lookup(DeviceId(stream), vector)?;
+        let route = {
+            let routes = self.routes();
+            routes.get(&(stream, vector)).cloned().ok_or_else(|| {
+                OmniError::InvalidConfig(format!(
+                    "stream {stream:#x} vector {vector} has no IRQ route"
+                ))
+            })?
+        };
+        let _ = desc;
+        if let Some(line) = &route.line {
+            line.raise()?;
+        }
+        Ok(route.intid)
+    }
+
+    /// Invalidate one stream (FLR scope).
+    pub fn reset_stream(&self, stream: u32) {
+        self.remap.invalidate_device(DeviceId(stream));
+        {
+            let mut routes = self.routes.lock_or_recover();
+            routes.retain(|(attached, _), _| *attached != stream);
+        }
+    }
+
+    /// Clear all remap entries and routes.
+    pub fn clear(&self) {
+        self.remap.clear();
+        {
+            let mut routes = self.routes.lock_or_recover();
+            routes.clear();
+        }
+    }
+}
+
+/// `MsiSender` backed by an [`IrqDomainState`].
+pub struct RemapMsiSender {
+    state: Arc<IrqDomainState>,
+    stream: u32,
+}
+
+impl RemapMsiSender {
+    /// Create a sender for `stream`.
+    pub fn new(state: Arc<IrqDomainState>, stream: u32) -> Self {
+        Self { state, stream }
+    }
+}
+
+impl MsiSender for RemapMsiSender {
+    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+        self.state.deliver(self.stream, desc.vector)?;
+        Ok(())
+    }
+}
+
+/// IRQ-domain boundary (ITS/vGIC test double).
+pub struct IrqDomainBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    irq: Arc<IrqDomainState>,
+}
+
+impl IrqDomainBoundary {
+    /// Create an IRQ-domain boundary with `intid_base`/`vectors`.
+    pub fn new(id: BoundaryId, sides: [BoundarySide; 2], intid_base: u32, vectors: u32) -> Self {
+        Self::with_state(
+            id,
+            sides,
+            Arc::new(IrqDomainState::new(intid_base, vectors)),
+        )
+    }
+
+    /// Create an IRQ-domain boundary over shared state.
+    pub fn with_state(id: BoundaryId, sides: [BoundarySide; 2], irq: Arc<IrqDomainState>) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            irq,
+        }
+    }
+
+    /// Shared IRQ-domain state.
+    pub fn irq(&self) -> &Arc<IrqDomainState> {
+        &self.irq
+    }
+}
+
+impl Boundary for IrqDomainBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::IrqDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.kind().capabilities()
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.irq.clear();
+        Ok(())
+    }
+}
+
+/// Security-domain boundary with one world per side.
+pub struct SecurityBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    worlds: [MemSecurity; 2],
+}
+
+impl SecurityBoundary {
+    /// Create a security boundary.
+    pub fn new(id: BoundaryId, sides: [BoundarySide; 2], worlds: [MemSecurity; 2]) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            worlds,
+        }
+    }
+
+    /// Whether `side` may access memory with the `required` attribute.
+    ///
+    /// Mirrors the MemBus world rule: NonSecure memory is open to every
+    /// side, Secure memory needs the Secure side, Realm memory needs the
+    /// Realm side. (Root exists only at the platform level and never
+    /// crosses a boundary, so it has no counterpart here.)
+    pub fn check(&self, side: BoundarySideId, required: MemSecurity) -> OmniResult<()> {
+        let world = self.worlds[side.index()];
+        let allowed = match required {
+            MemSecurity::NonSecure => true,
+            MemSecurity::Secure => world == MemSecurity::Secure,
+            MemSecurity::Realm => world == MemSecurity::Realm,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(OmniError::PermissionDenied(format!(
+                "boundary '{}' side {} ({:?}) cannot access {:?} memory",
+                self.id,
+                side.name(),
+                world,
+                required
+            )))
+        }
+    }
+}
+
+impl Boundary for SecurityBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::SecurityDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.kind().capabilities()
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        Ok(())
+    }
+
+    fn security_world(&self, side: BoundarySideId) -> OmniResult<MemSecurity> {
+        Ok(self.worlds[side.index()])
+    }
+}
+
+impl SecurityBoundary {
+    /// Domain that hosts `side`, for world derivation during realization.
+    pub fn side_domain(&self, side: BoundarySideId) -> &DomainPath {
+        &self.sides[side.index()].domain
+    }
+
+    /// Declared world of `side`.
+    pub fn side_world(&self, side: BoundarySideId) -> MemSecurity {
+        self.worlds[side.index()]
+    }
+}
+
+pub use rhetsim_core::function_reset::FunctionResetSink;
+
+/// Translation/IRQ state owned by one PCIe function.
+pub struct PcieFunctionRouting {
+    translation: Option<Arc<TranslationState>>,
+    irq: Option<Arc<IrqDomainState>>,
+    stream: u32,
+    epoch: AtomicU64,
+}
+
+impl PcieFunctionRouting {
+    /// Create routing state for `stream`.
+    pub fn new(
+        translation: Option<Arc<TranslationState>>,
+        irq: Option<Arc<IrqDomainState>>,
+        stream: u32,
+    ) -> Self {
+        Self {
+            translation,
+            irq,
+            stream,
+            epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Number of function resets performed.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+}
+
+impl FunctionResetSink for PcieFunctionRouting {
+    fn reset_function(&self) -> OmniResult<()> {
+        if let Some(translation) = &self.translation {
+            translation.reset_stream(self.stream);
+        }
+        if let Some(irq) = &self.irq {
+            irq.reset_stream(self.stream);
+        }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+/// PCIe function boundary: function-level reset routing.
+pub struct PcieFunctionBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    routing: Arc<PcieFunctionRouting>,
+    power_states: [DomainPowerState; 2],
+    capabilities: BoundaryCapabilities,
+}
+
+impl PcieFunctionBoundary {
+    /// Create a PCIe-function boundary.
+    pub fn new(
+        id: BoundaryId,
+        sides: [BoundarySide; 2],
+        routing: Arc<PcieFunctionRouting>,
+    ) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            routing,
+            power_states: [DomainPowerState::On; 2],
+            capabilities: BoundaryKind::PcieFunction.capabilities(),
+        }
+    }
+
+    /// Shared function routing state for the adapter device.
+    pub fn routing(&self) -> &Arc<PcieFunctionRouting> {
+        &self.routing
+    }
+
+    /// Add the DMA-port capability when the manifest declares a port.
+    pub fn with_dma_port(mut self) -> Self {
+        self.capabilities |= BoundaryCapabilities::DMA_PORT;
+        self
+    }
+}
+
+impl Boundary for PcieFunctionBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::PcieFunction
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.capabilities
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.power_states = [DomainPowerState::On; 2];
+        self.state = BoundaryState::Created;
+        Ok(())
+    }
+
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+        self.power_states[side.index()] = state;
+        Ok(())
+    }
+
+    fn reset_function(&mut self, _side: BoundarySideId) -> OmniResult<()> {
+        self.routing.reset_function()
+    }
+}
+
+/// Transport seam for an external simulator domain (A7.3b).
+///
+/// v1 ships only a deterministic in-process loopback test double; real
+/// QEMU/SystemC/RTL process adapters implement this trait later.
+pub trait ExternalTransport: Send {
+    /// Stable transport/adapter name.
+    fn name(&self) -> &str;
+    /// Exchange one request/response frame.
+    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>>;
+}
+
+/// Deterministic in-process loopback transport used by tests.
+pub struct LoopbackTransport {
+    name: String,
+}
+
+impl LoopbackTransport {
+    /// Create a loopback transport with a diagnostic name.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl ExternalTransport for LoopbackTransport {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+        Ok(request.to_vec())
+    }
+}
+
+/// Declaration/interface boundary for an external simulator domain.
+pub struct ExternalDomainBoundary {
+    id: BoundaryId,
+    sides: [BoundarySide; 2],
+    state: BoundaryState,
+    power_states: [DomainPowerState; 2],
+    capabilities: BoundaryCapabilities,
+    transport: Box<dyn ExternalTransport>,
+    roundtrips: AtomicU64,
+}
+
+impl ExternalDomainBoundary {
+    /// Create an external-domain boundary with `transport` and `capabilities`.
+    pub fn new(
+        id: BoundaryId,
+        sides: [BoundarySide; 2],
+        capabilities: BoundaryCapabilities,
+        transport: Box<dyn ExternalTransport>,
+    ) -> Self {
+        Self {
+            id,
+            sides,
+            state: BoundaryState::Created,
+            power_states: [DomainPowerState::On; 2],
+            capabilities,
+            transport,
+            roundtrips: AtomicU64::new(0),
+        }
+    }
+
+    /// Transport/adapter name.
+    pub fn transport_name(&self) -> &str {
+        self.transport.name()
+    }
+
+    /// Perform one deterministic request/response exchange with the transport.
+    pub fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+        let response = self.transport.exchange(request)?;
+        self.roundtrips.fetch_add(1, Ordering::AcqRel);
+        Ok(response)
+    }
+
+    /// Completed exchange count.
+    pub fn roundtrips(&self) -> u64 {
+        self.roundtrips.load(Ordering::Acquire)
+    }
+}
+
+impl Boundary for ExternalDomainBoundary {
+    fn id(&self) -> &BoundaryId {
+        &self.id
+    }
+
+    fn kind(&self) -> BoundaryKind {
+        BoundaryKind::ExternalDomain
+    }
+
+    fn capabilities(&self) -> BoundaryCapabilities {
+        self.capabilities
+    }
+
+    fn sides(&self) -> &[BoundarySide; 2] {
+        &self.sides
+    }
+
+    fn state(&self) -> BoundaryState {
+        self.state
+    }
+
+    fn arm(&mut self) -> OmniResult<()> {
+        arm_state(&mut self.state, &self.id)
+    }
+
+    fn quiesce(&mut self) -> OmniResult<()> {
+        quiesce_state(&mut self.state, &self.id)
+    }
+
+    fn reset(&mut self) -> OmniResult<()> {
+        self.power_states = [DomainPowerState::On; 2];
+        self.state = BoundaryState::Created;
+        Ok(())
+    }
+
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+        self.power_states[side.index()] = state;
+        Ok(())
+    }
+
+    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> OmniResult<u64> {
+        match probe {
+            BoundaryProbe::ExternalRoundTrips => Ok(self.roundtrips()),
+            BoundaryProbe::DataRegister { .. } => Err(OmniError::NotSupported(
+                "external_domain boundary has no shared data register",
+            )),
+        }
+    }
+}
