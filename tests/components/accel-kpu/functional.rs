@@ -53,25 +53,30 @@ fn status(kpu: &Kpu) -> u64 {
     kpu.read(REG_STATUS, MemAccessSize::U64).expect("status")
 }
 
+fn end_program() -> Vec<u8> {
+    isa::encode("END", &[("rs", 0)]).expect("encode END")
+}
+
 #[test]
 fn enable_completes_and_raises_irq() {
-    let (kpu, sink) = attach(Kpu::new("kpu0", 0x8040_0000));
-    kpu.write(REG_START_PC, MemAccessSize::U32, 0x1000)
+    let (kpu, sink, _bus) = kpu_bus(&end_program(), None);
+    kpu.write(REG_START_PC, MemAccessSize::U32, 0x100)
         .expect("start pc");
-    kpu.write(REG_END_PC, MemAccessSize::U32, 0x2000)
+    kpu.write(REG_END_PC, MemAccessSize::U32, 0x1000)
         .expect("end pc");
     write_u64(&kpu, REG_CTRL, 0x0000_0009_0000_0009);
     assert_eq!((status(&kpu) >> STATUS_WORK_SHIFT) & 3, WORK_IDLE);
     assert_ne!(status(&kpu) & STATUS_INTR, 0);
     assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
-    assert_eq!(kpu.last_pc_range(), (0x1000, 0x2000));
+    assert_eq!(kpu.last_pc_range(), (0x100, 0x1000));
     assert_eq!(kpu.jobs(), 1);
+    assert_eq!(kpu.kpu_steps(), 1, "END");
 }
 
 #[test]
 fn driver_ack_lowers_irq_and_disable_rearms() {
-    let (kpu, sink) = attach(Kpu::new("kpu0", 0x8040_0000));
-    write_u64(&kpu, REG_CTRL, 0x0000_0009_0000_0009);
+    let (kpu, sink, _bus) = kpu_bus(&end_program(), None);
+    enable(&kpu);
     assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
 
     // The vendor driver acknowledges with 0x400000004 at 0x128.
@@ -88,8 +93,8 @@ fn driver_ack_lowers_irq_and_disable_rearms() {
 
 #[test]
 fn double_enable_without_disable_is_not_a_new_job() {
-    let (kpu, _sink) = attach(Kpu::new("kpu0", 0x8040_0000));
-    write_u64(&kpu, REG_CTRL, 0x0000_0009_0000_0009);
+    let (kpu, _sink, _bus) = kpu_bus(&end_program(), None);
+    enable(&kpu);
     write_u64(&kpu, REG_CTRL, 0x0000_0009_0000_0009);
     assert_eq!(kpu.jobs(), 1);
 }
@@ -186,7 +191,74 @@ fn faulted_program_adds_no_steps() {
     let (kpu, _sink, _bus) = kpu_bus(&program, None);
     enable(&kpu);
     assert_eq!(kpu.jobs(), 0);
+    assert_eq!(kpu.failed_jobs(), 1);
     assert_eq!(kpu.kpu_steps(), 0);
+    assert!(kpu.job_traces().is_empty());
+}
+
+#[test]
+fn end_below_start_fails_the_job() {
+    let (kpu, sink, _bus) = kpu_bus(&end_program(), None);
+    kpu.write(REG_START_PC, MemAccessSize::U32, 0x200)
+        .expect("start pc");
+    kpu.write(REG_END_PC, MemAccessSize::U32, 0x100)
+        .expect("end pc");
+    write_u64(&kpu, REG_CTRL, 0x0000_0009_0000_0009);
+    assert_eq!((status(&kpu) >> STATUS_WORK_SHIFT) & 3, WORK_ERROR);
+    assert_ne!(status(&kpu) & STATUS_INTR, 0);
+    assert_eq!(kpu.jobs(), 0);
+    assert_eq!(kpu.failed_jobs(), 1);
+    assert_eq!(kpu.kpu_steps(), 0);
+    assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
+    assert!(kpu.job_traces().is_empty());
+}
+
+#[test]
+fn completed_jobs_record_traces_for_the_production_oracle_report() {
+    let mut program = isa::encode("ADDI", &[("rd", 1), ("rs", 0), ("imm", 42)]).unwrap();
+    program.extend(isa::encode("END", &[("rs", 0)]).unwrap());
+    let (kpu, _sink, _bus) = kpu_bus(&program, None);
+    enable(&kpu);
+    let traces = kpu.job_traces();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].start_pc, 0x100);
+    assert_eq!(traces[0].end_pc, 0x1000);
+    assert_eq!(traces[0].functional_steps, 2);
+    assert_eq!(traces[0].program.len(), 0x1004 - 0x100);
+    assert_eq!(traces[0].tensor_table.len(), 512);
+    let analysis = rhetsim_kpu_k230_model_api::analyze::analyze(&traces).expect("oracle");
+    assert_eq!(analysis.jobs, 1);
+    assert_eq!(analysis.functional_steps, 2);
+    assert_eq!(analysis.replay_steps, 2);
+    assert_eq!(analysis.work.instructions, 2);
+
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-functional-kpu-report-{}-{}",
+        std::process::id(),
+        kpu.jobs()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let hook = Unit::profile_hook(&kpu).expect("profile hook");
+    assert!(hook.supports_report());
+    hook.write_report(&rhetsim_kit::profile::ProfileReportRequest {
+        dir: &dir,
+        label: "functional-oracle",
+        config_json: "{}",
+    })
+    .expect("write functional report");
+    let payload: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("k230-perf.json")).expect("report json"),
+    )
+    .expect("parse report");
+    assert_eq!(payload["verification"]["source"], "functional");
+    assert_eq!(payload["verification"]["jobs"], 1);
+    assert_eq!(payload["verification"]["functional_steps"], 2);
+    assert_eq!(payload["verification"]["replay_steps"], 2);
+    assert_eq!(payload["verification"]["match"], true);
+    assert_eq!(payload["verification"]["failed_jobs"], 0);
+    assert_eq!(payload["kpu"]["metrics"]["instructions"], 2);
+    assert!(dir.join("k230-perf.md").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

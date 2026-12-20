@@ -174,6 +174,26 @@ fn config_overrides_apply_to_both_levels() {
 }
 
 #[test]
+fn wording_matches_uncalibrated_evidence_metadata() {
+    let config = serde_json::Value::Null;
+    let analysis = sample_analysis();
+    let inputs = sample_inputs(&config, &analysis);
+    let json: serde_json::Value = serde_json::from_str(&build_json(&inputs)).expect("json");
+    let assumptions = json["assumptions"].as_array().expect("assumptions");
+    assert!(assumptions.iter().any(|line| line
+        .as_str()
+        .is_some_and(|text| text.contains("not calibrated"))));
+    assert!(!assumptions.iter().any(|line| line
+        .as_str()
+        .is_some_and(|text| text.contains("at a calibrated utilization"))));
+    let markdown = build_markdown(&inputs);
+    assert!(markdown.contains("not calibrated to silicon"));
+    assert!(markdown.contains("Datasheet target comparison"));
+    assert!(!markdown.contains("Datasheet calibration"));
+    assert!(!markdown.contains("assumptions calibrated to"));
+}
+
+#[test]
 fn markdown_covers_the_sections() {
     let config = serde_json::Value::Null;
     let analysis = sample_analysis();

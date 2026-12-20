@@ -36,12 +36,16 @@ fn valid_words() -> [u32; 36] {
     w
 }
 
-fn run_tile(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
-    for (index, word) in valid_words().iter().enumerate() {
+fn write_words(platform: &TestPlatform, words: &[u32; 36]) -> Result<(), String> {
+    for (index, word) in words.iter().enumerate() {
         platform
             .mmio_write(index as u64 * 4, MemAccessSize::U32, u64::from(*word))
             .map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+fn settle(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
     let model = ai2d_class()
         .model_for(level)
         .cloned()
@@ -53,13 +57,50 @@ fn run_tile(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String>
             .is_some()
         {}
     }
+    Ok(())
+}
+
+fn check_intr(platform: &TestPlatform, expected: u64) -> Result<(), String> {
     let intr = platform
         .mmio_read(0x90, MemAccessSize::U16)
         .map_err(|error| error.to_string())?;
-    if intr != 0 {
-        return Err(format!("AI2D reported interrupt status {intr}"));
+    if intr != expected {
+        return Err(format!(
+            "AI2D reported interrupt status {intr}, expected {expected}"
+        ));
     }
     Ok(())
+}
+
+fn run_tile(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
+    write_words(platform, &valid_words())?;
+    settle(level, platform)?;
+    check_intr(platform, 0)
+}
+
+fn run_masked_batch(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
+    let mut masked = valid_words();
+    masked[31] |= 1 << 30;
+    write_words(platform, &masked)?;
+    settle(level, platform)?;
+    check_intr(platform, 0)?;
+    write_words(platform, &valid_words())?;
+    settle(level, platform)?;
+    check_intr(platform, 0)
+}
+
+fn run_invalid_window(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
+    platform
+        .mmio_write(0x8c, MemAccessSize::U32, 0x8000_0000)
+        .map_err(|error| error.to_string())?;
+    settle(level, platform)?;
+    check_intr(platform, 2)?;
+    platform
+        .mmio_write(0xa0, MemAccessSize::U32, 1)
+        .map_err(|error| error.to_string())?;
+    write_words(platform, &valid_words())?;
+    settle(level, platform)?;
+    check_intr(platform, 0)
 }
 
 #[test]
@@ -82,6 +123,8 @@ fn ai2d_conformance() {
             Ok(())
         })
         .cross_model("run_tile_across_models", run_tile)
+        .cross_model("masked_batch_across_models", run_masked_batch)
+        .cross_model("invalid_window_across_models", run_invalid_window)
         .run()
         .assert_ok();
 }

@@ -4,7 +4,8 @@ use rhetsim_component_conformance::{Conformance, TestPlatform, DUT_BASE};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::prelude::MemAccessSize;
 use rhetsim_kpu_k230::{
-    isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_IDLE,
+    isa, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS, STATUS_WORK_SHIFT, WORK_ERROR,
+    WORK_IDLE,
 };
 
 fn kpu_class() -> rhetsim_kit::ComponentClass {
@@ -63,6 +64,33 @@ fn run_program(level: FidelityLevel, platform: &TestPlatform) -> Result<(), Stri
     Ok(())
 }
 
+fn run_end_below_start(level: FidelityLevel, platform: &TestPlatform) -> Result<(), String> {
+    platform
+        .mmio_write(REG_START_PC, MemAccessSize::U32, 0x200)
+        .map_err(|error| error.to_string())?;
+    platform
+        .mmio_write(REG_END_PC, MemAccessSize::U32, 0x100)
+        .map_err(|error| error.to_string())?;
+    platform
+        .mmio_write(REG_CTRL, MemAccessSize::U64, 0x0000_0009_0000_0009)
+        .map_err(|error| error.to_string())?;
+    let status = platform
+        .mmio_read(REG_STATUS, MemAccessSize::U64)
+        .map_err(|error| error.to_string())?;
+    if (status >> STATUS_WORK_SHIFT) & 3 != WORK_ERROR {
+        return Err(format!("end < start must fail the job, status={status:#x}"));
+    }
+    // Acknowledge the error, disable, then run a valid job so the modeled
+    // latency guarantee is exercised in the same pass.
+    platform
+        .mmio_write(REG_CTRL, MemAccessSize::U64, 0x0000_0004_0000_0004)
+        .map_err(|error| error.to_string())?;
+    platform
+        .mmio_write(REG_CTRL, MemAccessSize::U64, 0x0000_0001_0000_0000)
+        .map_err(|error| error.to_string())?;
+    run_program(level, platform)
+}
+
 #[test]
 fn kpu_conformance() {
     Conformance::new(kpu_class())
@@ -83,6 +111,7 @@ fn kpu_conformance() {
             Ok(())
         })
         .cross_model("run_program_across_models", run_program)
+        .cross_model("end_below_start_across_models", run_end_below_start)
         .run()
         .assert_ok();
 }

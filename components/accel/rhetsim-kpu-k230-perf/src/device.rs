@@ -32,9 +32,9 @@ use rhetsim_kit::Clock;
 use rhetsim_kit::Trace;
 use rhetsim_kpu_k230_model_api::KPU_METRICS;
 use rhetsim_kpu_k230_model_api::{
-    CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, L2_WINDOW_BASE, L2_WINDOW_LEN, MMIO_SIZE, REG_CTRL,
-    REG_END_PC, REG_START_PC, REG_STATUS, REG_TIME_OUT, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT,
-    WORK_ERROR, WORK_IDLE, WORK_RUNNING,
+    CTRL_CPU_INTR_CLEAR, CTRL_ENABLE, DEFAULT_STEP_BUDGET, L2_WINDOW_BASE, L2_WINDOW_LEN,
+    MAX_PROGRAM_BYTES, MAX_STEP_BUDGET, MMIO_SIZE, REG_CTRL, REG_END_PC, REG_START_PC, REG_STATUS,
+    REG_TIME_OUT, STATUS_RESET_SHIFT, STATUS_WORK_SHIFT, WORK_ERROR, WORK_IDLE, WORK_RUNNING,
 };
 use std::any::Any;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -66,13 +66,6 @@ impl DeviceClock {
         Ok(())
     }
 }
-
-/// Instruction budget used when the timeout register is zero.
-const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
-/// Hard cap on the per-job replay budget.
-const MAX_STEP_BUDGET: u64 = 200_000_000;
-/// Upper bound on a snapshot program image.
-const MAX_PROGRAM: u64 = 4 << 20;
 
 /// Immutable snapshot of the device's accumulated work and job accounting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -460,7 +453,7 @@ impl KpuPerf {
             return;
         }
         let len = u64::from(end - start) + 4;
-        if len > MAX_PROGRAM {
+        if len > MAX_PROGRAM_BYTES {
             self.fail_job(state, "program snapshot too large");
             return;
         }

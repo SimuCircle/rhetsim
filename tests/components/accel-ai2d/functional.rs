@@ -125,11 +125,12 @@ fn write_words(ai2d: &Ai2d, words: &[u32; 36]) {
 fn trigger_raises_irq_and_clear_lowers() {
     let (ai2d, sink) = attach(Ai2d::new("ai2d0", 0x8040_0C00));
     // The builder writes the last 128-bit word at 0x8C with calc_enable set.
-    ai2d.write(REG_CALC_ENABLE_WORD, MemAccessSize::U32, 0x8000_0000)
-        .expect("trigger");
+    write_words(&ai2d, &valid_words());
     assert_eq!(sink.raises.load(Ordering::SeqCst), 1);
     assert_eq!(ai2d.jobs(), 1);
     assert_eq!(ai2d.failed_jobs(), 0);
+    assert_eq!(ai2d.work().output_pixels, 8);
+    assert_eq!(ai2d.work().taps, 32);
     assert_eq!(
         ai2d.read(REG_INTR_NUM, MemAccessSize::U16).expect("intr"),
         u64::from(INTR_OK)

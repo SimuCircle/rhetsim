@@ -54,7 +54,7 @@ pub fn kpu_model_provider() -> Result<ModelProvider, ComponentError> {
                 _ => "KPU resource accounting: MAC issue/SRAM/DDR bounds and queue backpressure, compute and memory overlapped; defaults are architectural assumptions, not calibrated",
             };
             let evidence = ModelEvidence::analytical(method)
-                .reference("components/accel/rhetsim-kpu-k230-perf/src/timing.rs (KpuTiming)")
+                .reference("components/accel/rhetsim-kpu-k230-model-api/src/timing.rs (KpuTiming)")
                 .confidence(ConfidenceLevel::Low, None);
             let model = ModelDesc::new(name, level)
                 .guarantees(ModelGuarantees::EVENT_TIMED)

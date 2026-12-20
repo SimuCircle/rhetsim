@@ -288,8 +288,10 @@ components/
   在 `tests/fixtures/mock_cpu`、`tests/fixtures/hotplug-virtio-pci`，后者只
   由 `cli-hotplug` fixture CLI harness 显式注册。
 - `rhetsim-k230-ai2d`/`rhetsim-kpu-k230` 是 IP class crate，注册类与功能
-  模型；共享模型语义在 `*-model-api`；`rhetsim-ai2d-k230-perf`/`rhetsim-kpu-k230-perf`
-  是独立模型 crate，经 model-provider 契约注入性能模型。
+  模型；共享模型语义在 `*-model-api`（KPU 另含 job trace、count-only 重放
+  分析、解析时序与报告模型，供功能与性能两侧共用）；`rhetsim-ai2d-k230-perf`/
+  `rhetsim-kpu-k230-perf` 是独立模型 crate，经 model-provider 契约注入性能
+  模型。
 - `rhetsim-disk-image` 是共享支持库（block transport 共用镜像格式），不是 IP
   class crate。
 - CPU frontend（decode/fp/jit）随 CPU 组件走；RISC-V 通用解码器在
