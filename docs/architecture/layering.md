@@ -150,7 +150,7 @@ simulator/
 ├── rhetsim-realizer/             # 平台实现：Realizer/Platform/boot 准备
 ├── rhetsim-runtime/              # 通用执行引擎
 ├── rhetsim-hotplug/              # 热插拔控制面
-├── rhetsim-dtb/                  # DTB builder
+├── rhetsim-dtb/                  # 通用 DTB 容器（DtbWriter/DtbOverlay）
 ├── rhetsim-control/              # Request/MachineProvider/execute/Session
 ├── rhetsim-ip/                   # 本地 IP 包、库与 conformance 门禁
 ├── rhetsim-component-conformance/ # 组件 conformance harness

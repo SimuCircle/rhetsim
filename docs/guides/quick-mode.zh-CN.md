@@ -143,15 +143,18 @@ rhetsim-test run ./manifest.toml --batch \
 
 1. **machine 参考 DTB（预设默认）** — 每个 quick machine 内嵌其参考
    machine manifest 配置的同一份 DTB。没有 CPU/内存/SMP 覆盖时直接使用
-   该 DTB；`-append` 只 patch `/chosen/bootargs`。
-2. **生成（有拓扑覆盖或 machine 无参考 DTB）** — `DtbBuilder` 从 manifest
-   合成 `/cpus`、`/memory`、`/soc`（CLINT、PLIC、UART 使用 manifest 的
-   IRQ 与 reg-shift）和 `/chosen`。`-cpu`、`-m`、`-smp` 修改 manifest，
-   因此设备树不会和硬件模型脱节。
-3. **外部（`-dtb`）** — 原样加载。快速模式会与 manifest 对齐校验：CPU
-   数量对配置的 CPU、内存大小对配置的 DRAM、使用 `-initrd` 时要求存在
-   `/chosen/linux,initrd-start/end`。`-append` 会 patch
-   `/chosen/bootargs`。
+   该 DTB；启动时平台 patch `/chosen`，并以 overlay 补齐组件描述而板级树
+   中缺失的节点，不覆盖已有板级属性。
+2. **生成（有拓扑覆盖或 machine 无参考 DTB）** — `rhetsim-realizer::system_desc`
+   从 manifest 组装设备树：先添加通用 root、`/memory` 和 `/chosen` 节点，
+   再调用各组件 class 的 `SystemDescriber` 贡献 `/cpus`、`/soc`（CLINT、
+   PLIC、UART 使用 manifest 的 IRQ 与 reg-shift）和 console 属性。
+   `-cpu`、`-m`、`-smp` 修改 manifest，因此设备树不会和硬件模型脱节。
+3. **外部（`-dtb`）** — 作为基础设备树使用。快速模式会与 manifest 对齐校验：
+   CPU 数量对配置的 CPU、内存大小对配置的 DRAM、使用 `-initrd` 时要求存在
+   `/chosen/linux,initrd-start/end`。启动时平台 patch `/chosen`（含
+   `-append`）、应用显式内存覆盖，并通过 `DtbOverlay` 补齐缺失的组件描述
+   节点（不覆盖已有板级属性）。
 4. **内嵌在固件/内核** — 计划中。用 `FW_FDT_PATH` 构建的 OpenSBI，或带
    built-in/appended DTB 的内核，将优先于生成/外部设备树。
 
@@ -161,13 +164,13 @@ rhetsim-test run ./manifest.toml --batch \
 
 | 节点 | 来源 |
 |---|---|
-| `/cpus/cpu@N` | 每个 `rhetsim-cpu-riscv` 一个；`riscv,isa` 来自 CPU 配置档 |
-| `/cpus/cpu-map` | CPU 单元声明 socket 时生成 socketN/cluster0/coreN；否则不生成 |
-| `/memory@base` | `rhetsim-mem-dram` 的 base/size |
-| `/soc/clint@base` | `rhetsim-intc-clint`，每 hart 的软件/定时器中断 |
-| `/soc/interrupt-controller@base` | `rhetsim-intc-plic`，M/S context |
-| `/soc/serial@base` | `rhetsim-io-uart`，IRQ/target 来自 manifest（reg-shift 来自 config） |
-| `/chosen` | bootargs、stdout-path、initrd 占位 |
+| `/cpus/cpu@N` | `rhetsim-cpu-riscv` describer：每个 CPU 一个；`riscv,isa` 来自 CPU 配置档 |
+| `/cpus/cpu-map` | `rhetsim-cpu-riscv` describer：CPU 单元声明 socket 时生成 socketN/cluster0/coreN；否则不生成 |
+| `/memory@base` | 平台通用内存节点：manifest 中 `rhetsim-mem-dram` 的 base/size |
+| `/soc/clint@base` | `rhetsim-intc-clint` describer：每 hart 的软件/定时器中断 |
+| `/soc/interrupt-controller@base` | `rhetsim-intc-plic` describer：M/S context |
+| `/soc/serial@base` | `rhetsim-io-uart` describer：IRQ/target 来自 manifest（reg-shift 来自 config） |
+| `/chosen` | 平台通用骨架（bootargs、initrd 占位）与 console describer（`stdout-path`） |
 
 `--print-dtb` 查看生成的 DTS；`--dtb-out` 写出 DTB，配合
 `--print-manifest` 输出的扁平 manifest 即可在 manifest 模式下启动。
@@ -176,7 +179,7 @@ rhetsim-test run ./manifest.toml --batch \
 
 manifest 模式下，`rhetsim-cpu-riscv` 单元可以在 `[units.config]` 里声明
 `socket = <id>`。要求所有 CPU 都声明或者都不声明，id 从 0 开始连续。声明后
-`DtbBuilder` 会生成标准的 `/cpus/cpu-map`：
+`rhetsim-cpu-riscv` 的 describer 会生成标准的 `/cpus/cpu-map`：
 
 - 多 socket → `cpu-map/socketN/cluster0/coreN`，每个 core 的 `cpu` 属性指向
   对应 `cpu@N` 的 phandle；
@@ -413,8 +416,17 @@ iommu = "virtio-iommu0"       # 需要块后端
 
 - `foundation/rhetsim-fdt` — 通用 FDT 树、解析、序列化、DTS 打印和 `/chosen`
   patch。
-- `simulator/rhetsim-dtb/src/lib.rs` — 按架构分派的 `DtbBuilder` 把
-  `Manifest` 映射成 FDT 树；`riscv.rs` 与 `aarch64.rs` 是各架构的 builder。
+- `simulator/rhetsim-dtb` — 通用 DTB 容器：`DtbWriter` 与板级树 overlay
+  `DtbOverlay`，实现 `rhetsim_kit::system_desc::SystemDescSink`；不感知架构或
+  具体组件。
+- `simulator/rhetsim-realizer/src/system_desc.rs` — 平台侧 DTB 组装：调用各组件
+  class 的 `SystemDescriber`，补通用 root、`/chosen`、`/memory` 节点，并在
+  `boot_prepare.rs` 中对板级树应用 overlay。
+- 组件 describer — 架构/设备节点由组件贡献，如
+  `components/cpu/rhetsim-cpu-riscv/src/system/description.rs`（`/cpus`、
+  cpu-map）、`components/intc/rhetsim-intc-{clint,plic}/src/system_desc.rs`
+  （`/soc` 中断控制器）和 `components/io/rhetsim-io-uart/src/system_desc.rs`
+  （`/soc/serial`、`/chosen/stdout-path`）。
 - `simulator/rhetsim-control/src/builtin_presets.rs` — 内建 `MachineProvider`
   预设（reference machine + overrides），覆盖 RISC-V、K230 与 x86 KVM。
 - `simulator/rhetsim-control/src/execute.rs` — quick/manifest/scenario 共用的

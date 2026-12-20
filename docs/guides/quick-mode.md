@@ -152,17 +152,23 @@ rhetsim-test run ./manifest.toml --batch \
 
 1. **Machine reference DTB (preset default)** — each quick machine embeds
    the same DTB configured by its reference machine manifest. With no CPU,
-   memory or SMP override, quick mode uses that DTB directly; `-append` patches
-   `/chosen/bootargs`.
+   memory or SMP override, quick mode uses that DTB directly; at boot the
+   platform patches `/chosen` and overlays missing component-described nodes
+   without overwriting existing board properties.
 2. **Generated (topology override or machine without a reference DTB)** —
-   `DtbBuilder` synthesizes `/cpus`, `/memory`, `/soc` (CLINT, PLIC, UART with
-   the manifest IRQ and register shift) and `/chosen` from the manifest.
-   `-cpu`, `-m` and `-smp` change the manifest, so the device tree stays in
-   sync.
-3. **External (`-dtb`)** — loaded as-is. Quick mode checks it against the
-   manifest: CPU count vs the configured CPUs, memory size vs the configured
-   DRAM, and the presence of `/chosen/linux,initrd-start/end` when `-initrd`
-   is used. `-append` patches `/chosen/bootargs`.
+   `rhetsim-realizer::system_desc` assembles the tree from the manifest: it
+   adds generic root, `/memory` and `/chosen` nodes, then invokes each
+   component class's `SystemDescriber` to contribute `/cpus`, `/soc` (CLINT,
+   PLIC, UART with the manifest IRQ and register shift) and console
+   properties. `-cpu`, `-m` and `-smp` change the manifest, so the device tree
+   stays in sync.
+3. **External (`-dtb`)** — used as the base tree. Quick mode checks it against
+   the manifest: CPU count vs the configured CPUs, memory size vs the
+   configured DRAM, and the presence of `/chosen/linux,initrd-start/end` when
+   `-initrd` is used. At boot the platform patches `/chosen` (including
+   `-append`), applies explicit memory overrides and overlays missing
+   component-described nodes (`DtbOverlay`) without overwriting board
+   properties.
 4. **Embedded in firmware/kernel** — planned. OpenSBI built with
    `FW_FDT_PATH`, or a kernel with a built-in/appended DTB, will be able to
    take precedence over generated/external trees.
@@ -173,13 +179,13 @@ Precedence: external `-dtb` > machine reference DTB > generated.
 
 | Node | Source |
 |---|---|
-| `/cpus/cpu@N` | one per `rhetsim-cpu-riscv`; `riscv,isa` from the CPU profile |
-| `/cpus/cpu-map` | socketN/cluster0/coreN per socket when the CPU units declare one; absent otherwise |
-| `/memory@base` | `rhetsim-mem-dram` base/size |
-| `/soc/clint@base` | `rhetsim-intc-clint`, per-hart software/timer interrupts |
-| `/soc/interrupt-controller@base` | `rhetsim-intc-plic`, M/S contexts |
-| `/soc/serial@base` | `rhetsim-io-uart`, IRQ/target from the manifest (reg-shift from config) |
-| `/chosen` | bootargs, stdout-path, initrd placeholders |
+| `/cpus/cpu@N` | `rhetsim-cpu-riscv` describer: one per CPU; `riscv,isa` from the CPU profile |
+| `/cpus/cpu-map` | `rhetsim-cpu-riscv` describer: socketN/cluster0/coreN per socket when the CPU units declare one; absent otherwise |
+| `/memory@base` | generic platform memory node from manifest `rhetsim-mem-dram` base/size |
+| `/soc/clint@base` | `rhetsim-intc-clint` describer: per-hart software/timer interrupts |
+| `/soc/interrupt-controller@base` | `rhetsim-intc-plic` describer: M/S contexts |
+| `/soc/serial@base` | `rhetsim-io-uart` describer: IRQ/target from the manifest (reg-shift from config) |
+| `/chosen` | generic platform scaffolding (bootargs, initrd placeholders) plus console describer (`stdout-path`) |
 
 `--print-dtb` shows the generated DTS; `--dtb-out` writes the DTB so that the
 printed manifest (`--print-manifest`) can be booted in manifest mode.
@@ -188,7 +194,8 @@ printed manifest (`--print-manifest`) can be booted in manifest mode.
 
 A `rhetsim-cpu-riscv` unit may declare `socket = <id>` in its `[units.config]`
 (manifest mode). Either every CPU declares one or none does, and ids must be
-contiguous from 0. When present, `DtbBuilder` adds a standard `/cpus/cpu-map`:
+contiguous from 0. When present, the `rhetsim-cpu-riscv` describer adds a
+standard `/cpus/cpu-map`:
 
 - multiple sockets → `cpu-map/socketN/cluster0/coreN`, with each core's `cpu`
   property pointing at its `cpu@N` phandle;
@@ -454,9 +461,19 @@ iommu = "virtio-iommu0"       # requires a block backend
 
 - `foundation/rhetsim-fdt` — generic FDT tree, parser, serializer, DTS printer and
   `/chosen` patcher.
-- `simulator/rhetsim-dtb/src/lib.rs` — architecture-dispatched `DtbBuilder`
-  maps a `Manifest` to an FDT tree; `riscv.rs` and `aarch64.rs` are the
-  per-architecture builders.
+- `simulator/rhetsim-dtb` — generic DTB container: `DtbWriter` and board-tree
+  overlay `DtbOverlay`, implementing
+  `rhetsim_kit::system_desc::SystemDescSink`; no architecture or device
+  knowledge.
+- `simulator/rhetsim-realizer/src/system_desc.rs` — platform-side DTB assembly:
+  invokes each component class's `SystemDescriber`, adds generic root,
+  `/chosen` and `/memory` nodes, and applies board-tree overlays in
+  `boot_prepare.rs`.
+- component describers — architecture/device nodes contributed by components,
+  e.g. `components/cpu/rhetsim-cpu-riscv/src/system/description.rs` (`/cpus`,
+  cpu-map), `components/intc/rhetsim-intc-{clint,plic}/src/system_desc.rs`
+  (`/soc` controllers) and `components/io/rhetsim-io-uart/src/system_desc.rs`
+  (`/soc/serial`, `/chosen/stdout-path`).
 - `simulator/rhetsim-control/src/builtin_presets.rs` — built-in `MachineProvider`
   presets (reference machine + overrides) for RISC-V, K230 and x86 KVM.
 - `simulator/rhetsim-control/src/execute.rs` — unified `Realizer -> Scheduler`

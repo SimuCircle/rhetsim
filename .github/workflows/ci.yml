@@ -48,6 +48,11 @@ jobs:
           python3 scripts/check-arch-contracts.py --self-test
           python3 scripts/check-arch-contracts.py
 
+      - name: Documentation crate gate
+        run: |
+          python3 scripts/check-doc-crates.py --self-test
+          python3 scripts/check-doc-crates.py
+
       - name: Component template
         run: |
           cargo fmt --manifest-path templates/timer/Cargo.toml --all -- --check

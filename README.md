@@ -383,7 +383,7 @@ rhetsim/
 │   ├── rhetsim-realizer/    # Realizer/Platform, boot preparation, DTB/power runtime
 │   ├── rhetsim-runtime/     # scheduler, UnitThread, SimClock, BootSequencer
 │   ├── rhetsim-hotplug/     # hotplug controller, slots and lifecycle
-│   ├── rhetsim-dtb/         # DTB builder from platform manifests
+│   ├── rhetsim-dtb/         # generic DTB container (DtbWriter/DtbOverlay)
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # local IP packages, library and conformance gate
 │   ├── rhetsim-component-conformance/ # component conformance harness

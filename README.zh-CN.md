@@ -366,7 +366,7 @@ rhetsim/
 │   ├── rhetsim-realizer/    # Realizer/Platform、boot 准备、DTB/电源运行时
 │   ├── rhetsim-runtime/     # 调度器、UnitThread、SimClock、BootSequencer
 │   ├── rhetsim-hotplug/     # 热插拔控制器、slot 与生命周期
-│   ├── rhetsim-dtb/         # 从平台 manifest 构建 DTB
+│   ├── rhetsim-dtb/         # 通用 DTB 容器（DtbWriter/DtbOverlay）
 │   ├── rhetsim-control/     # Request/MachineProvider/execute/Session
 │   ├── rhetsim-ip/          # 本地 IP 包、库与 conformance 门禁
 │   ├── rhetsim-component-conformance/ # 组件 conformance harness
