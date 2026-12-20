@@ -11,7 +11,7 @@
 //! analysis, so the report cannot silently mix functional and performance
 //! results from different execution paths.
 
-use crate::work::KpuWork;
+use crate::work_counters::KpuWorkCounters;
 use rhetsim_kpu_model_api::isa::{self, Decoded};
 use rhetsim_kpu_model_api::state::{
     ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides,
@@ -41,7 +41,7 @@ pub struct KpuJobTrace {
 /// Result of analysing one or more job traces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Analysis {
-    pub work: KpuWork,
+    pub work: KpuWorkCounters,
     /// Sum of the functional interpreters' step counts.
     pub functional_steps: u64,
     /// Sum of the independent replay's instruction counts.
@@ -148,7 +148,7 @@ impl std::error::Error for AnalyzeError {}
 /// Result of replaying one job without a functional step oracle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JobReplay {
-    pub work: KpuWork,
+    pub work: KpuWorkCounters,
     pub steps: u64,
 }
 
@@ -191,7 +191,7 @@ pub fn analyze(traces: &[KpuJobTrace]) -> Result<Analysis, AnalyzeError> {
     if traces.is_empty() {
         return Err(AnalyzeError::NoTraces);
     }
-    let mut work = KpuWork::default();
+    let mut work = KpuWorkCounters::default();
     let mut functional_steps = 0u64;
     let mut replay_steps = 0u64;
     for (job, trace) in traces.iter().enumerate() {
@@ -209,7 +209,7 @@ pub fn analyze(traces: &[KpuJobTrace]) -> Result<Analysis, AnalyzeError> {
     })
 }
 
-fn analyze_job(job: usize, trace: &KpuJobTrace) -> Result<(KpuWork, u64), AnalyzeError> {
+fn analyze_job(job: usize, trace: &KpuJobTrace) -> Result<(KpuWorkCounters, u64), AnalyzeError> {
     match replay_job(
         job,
         &trace.program,
@@ -277,7 +277,7 @@ struct Replay<'a> {
     mfu: MfuAct1Config,
     weight_rows: Vec<(u32, u32)>,
     pc: u32,
-    work: KpuWork,
+    work: KpuWorkCounters,
 }
 
 impl<'a> Replay<'a> {
@@ -288,10 +288,10 @@ impl<'a> Replay<'a> {
         }
         // The functional model mirrors the 512-byte tensor table into L2
         // bank 0 before every job; the probe/device input carries that table.
-        let work = KpuWork {
+        let work = KpuWorkCounters {
             ddr_read_bytes: tensor_table.len() as u64,
             l2_write_bytes: tensor_table.len() as u64,
-            ..KpuWork::default()
+            ..KpuWorkCounters::default()
         };
         Self {
             program,

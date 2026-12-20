@@ -14,7 +14,7 @@ use crate::analyze::Analysis;
 use crate::timing::{
     CalibrationNetwork, CalibrationResult, KpuTiming, KpuTimingBreakdown, CALIBRATION_NETWORKS,
 };
-use crate::work::KpuWork;
+use crate::work_counters::KpuWorkCounters;
 use rhetsim_kit::backend::timing::FidelityLevel;
 use std::path::Path;
 
@@ -128,7 +128,7 @@ struct CalibrationRow {
 
 struct Report<'a> {
     label: &'a str,
-    work: KpuWork,
+    work: KpuWorkCounters,
     analysis: &'a Analysis,
     source: ReportSource,
     failed_jobs: u64,
@@ -391,7 +391,7 @@ fn timing_json(timing: &KpuTiming) -> serde_json::Value {
     })
 }
 
-fn metrics_json(work: &KpuWork) -> serde_json::Value {
+fn metrics_json(work: &KpuWorkCounters) -> serde_json::Value {
     serde_json::json!({
         "jobs": work.jobs,
         "instructions": work.instructions,

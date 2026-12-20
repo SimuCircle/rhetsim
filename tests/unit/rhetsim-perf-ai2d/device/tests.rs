@@ -17,9 +17,9 @@ use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::Clock;
 use rhetsim_perf_ai2d::device::*;
+use rhetsim_perf_ai2d::prepare::prepare;
+use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
 use rhetsim_perf_ai2d::timing::Ai2dTiming;
-use rhetsim_perf_ai2d::work::prepare;
-use rhetsim_perf_ai2d::work::Ai2dWork;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -325,7 +325,7 @@ fn reset_clears_jobs_work_and_lowers_the_line() {
     let mut perf = Arc::try_unwrap(perf).ok().expect("sole owner");
     perf.reset().unwrap();
     assert_eq!(perf.jobs(), 0);
-    assert_eq!(perf.work(), Ai2dWork::default());
+    assert_eq!(perf.work(), Ai2dWorkCounters::default());
     assert_eq!(intr_num(&perf), INTR_OK);
     assert!(sink.lowers.load(Ordering::SeqCst) >= 1);
 }

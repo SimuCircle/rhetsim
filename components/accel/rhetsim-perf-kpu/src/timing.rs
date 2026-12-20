@@ -19,7 +19,7 @@
 //! Defaults are architectural assumptions, not measurements; the report
 //! exposes them together with per-network calibration error.
 
-use crate::work::KpuWork;
+use crate::work_counters::KpuWorkCounters;
 use rhetsim_kit::backend::timing::FidelityLevel;
 
 /// One run's modeled breakdown.
@@ -136,7 +136,7 @@ impl KpuTiming {
     }
 
     /// Model one run from its work counters.
-    pub fn account(&self, work: &KpuWork) -> KpuTimingBreakdown {
+    pub fn account(&self, work: &KpuWorkCounters) -> KpuTimingBreakdown {
         let jobs = work.jobs;
         let element_ops = work.element_ops();
         let ops = work.macs.saturating_add(element_ops);
@@ -201,10 +201,10 @@ impl KpuTiming {
     /// intentionally ignores memory traffic so the FPS figure is the
     /// compute-only headroom implied by the assumed array parameters.
     pub fn calibrate(&self, network: &CalibrationNetwork) -> CalibrationResult {
-        let work = KpuWork {
+        let work = KpuWorkCounters {
             jobs: 1,
             macs: network.macs,
-            ..KpuWork::default()
+            ..KpuWorkCounters::default()
         };
         let breakdown = self.account(&work);
         let implied_gmac_s = network.target_fps.saturating_mul(network.macs) / 1_000_000_000;

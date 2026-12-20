@@ -16,7 +16,7 @@
 
 use crate::analyze::{replay_job, AnalyzeError};
 use crate::timing::KpuTiming;
-use crate::work::{KpuInstructionCounts, KpuWork};
+use crate::work_counters::{KpuInstructionCounts, KpuWorkCounters};
 use rhetsim_kit::backend::timing::{TimingKind, TimingModel};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::bus::timing_coordinator::SharedTimingModel;
@@ -77,7 +77,7 @@ const MAX_PROGRAM: u64 = 4 << 20;
 /// Immutable snapshot of the device's accumulated work and job accounting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerfSnapshot {
-    pub work: KpuWork,
+    pub work: KpuWorkCounters,
     pub jobs: u64,
     pub failed_jobs: u64,
     pub replay_steps: u64,
@@ -93,7 +93,7 @@ impl PerfSnapshot {
     pub fn from_metric_samples(samples: &[MetricSample]) -> Option<Self> {
         let get = |name: &str| sample_metric(samples, name).unwrap_or(0);
         Some(Self {
-            work: KpuWork {
+            work: KpuWorkCounters {
                 jobs: sample_metric(samples, "jobs")?,
                 instructions: get("instructions"),
                 instruction_classes: KpuInstructionCounts {
@@ -136,10 +136,10 @@ struct PerfState {
     jobs: u64,
     failed_jobs: u64,
     /// Accumulated work of completed jobs (`work.jobs == jobs`).
-    work: KpuWork,
+    work: KpuWorkCounters,
     /// Accumulated replay instruction count of completed jobs.
     replay_steps: u64,
-    pending_work: Option<KpuWork>,
+    pending_work: Option<KpuWorkCounters>,
     pending_steps: u64,
     deadline_tick: Option<u64>,
     last_duration_ns: u64,
@@ -158,7 +158,7 @@ impl Default for PerfState {
             intr_num: 0,
             jobs: 0,
             failed_jobs: 0,
-            work: KpuWork::default(),
+            work: KpuWorkCounters::default(),
             replay_steps: 0,
             pending_work: None,
             pending_steps: 0,
@@ -367,7 +367,7 @@ impl KpuPerf {
     }
 
     /// Accumulated work of completed jobs.
-    pub fn work(&self) -> KpuWork {
+    pub fn work(&self) -> KpuWorkCounters {
         self.state.read_or_recover().work
     }
 

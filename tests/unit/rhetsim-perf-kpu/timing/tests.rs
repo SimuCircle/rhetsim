@@ -1,6 +1,6 @@
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_perf_kpu::timing::*;
-use rhetsim_perf_kpu::work::KpuWork;
+use rhetsim_perf_kpu::work_counters::KpuWorkCounters;
 
 #[test]
 fn fidelity_presets() {
@@ -30,13 +30,13 @@ fn fidelity_presets() {
 #[test]
 fn breakdown_decomposes_overlapping() {
     let timing = KpuTiming::default();
-    let work = KpuWork {
+    let work = KpuWorkCounters {
         jobs: 2,
         macs: 204_800,
         l2_read_bytes: 200,
         l2_write_bytes: 56,
         ddr_read_bytes: 800,
-        ..KpuWork::default()
+        ..KpuWorkCounters::default()
     };
     let b = timing.account(&work);
     assert_eq!(b.jobs, 2);
@@ -52,21 +52,21 @@ fn breakdown_decomposes_overlapping() {
 
 #[test]
 fn serialized_is_the_upper_bound() {
-    let overlap = KpuTiming::default().account(&KpuWork {
+    let overlap = KpuTiming::default().account(&KpuWorkCounters {
         jobs: 1,
         macs: 204_800,
         ddr_read_bytes: 800,
-        ..KpuWork::default()
+        ..KpuWorkCounters::default()
     });
     let serial = KpuTiming {
         overlap: false,
         ..KpuTiming::default()
     }
-    .account(&KpuWork {
+    .account(&KpuWorkCounters {
         jobs: 1,
         macs: 204_800,
         ddr_read_bytes: 800,
-        ..KpuWork::default()
+        ..KpuWorkCounters::default()
     });
     assert!(serial.duration_ns >= overlap.duration_ns);
     assert_eq!(
@@ -79,9 +79,9 @@ fn serialized_is_the_upper_bound() {
 #[test]
 fn queue_backpressure_beyond_depth() {
     let timing = KpuTiming::default();
-    let b = timing.account(&KpuWork {
+    let b = timing.account(&KpuWorkCounters {
         jobs: 66,
-        ..KpuWork::default()
+        ..KpuWorkCounters::default()
     });
     // memory = 66 * 100 ns latency; core (overlap) = memory.
     assert_eq!(b.memory_ns, 6600);
@@ -92,7 +92,7 @@ fn queue_backpressure_beyond_depth() {
 
 #[test]
 fn zero_work_is_zero_time() {
-    let b = KpuTiming::default().account(&KpuWork::default());
+    let b = KpuTiming::default().account(&KpuWorkCounters::default());
     assert_eq!(b.duration_ns, 0);
 }
 

@@ -2,7 +2,7 @@
 
 /// Instruction-class counts for one analysis.
 ///
-/// The six fields sum to [`KpuWork::instructions`]. They are pure
+/// The six fields sum to [`KpuWorkCounters::instructions`]. They are pure
 /// observability for the report.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KpuInstructionCounts {
@@ -27,7 +27,7 @@ pub struct KpuInstructionCounts {
 /// instruction fetch (I-cache) and is excluded from the DMA estimate of the
 /// analytical timing model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct KpuWork {
+pub struct KpuWorkCounters {
     /// Traced (successfully completed) jobs.
     pub jobs: u64,
     pub instructions: u64,
@@ -43,7 +43,7 @@ pub struct KpuWork {
     pub fetch_bytes: u64,
 }
 
-impl KpuWork {
+impl KpuWorkCounters {
     /// Non-MAC element operations (MFU/PDP/ACT0).
     pub fn element_ops(&self) -> u64 {
         self.mfu_elements
@@ -63,7 +63,7 @@ impl KpuWork {
 
     /// Saturating field-wise accumulation. Job counts are maintained by the
     /// caller/analyzer, not accumulated from a per-job snapshot.
-    pub fn accumulate(&mut self, other: &KpuWork) {
+    pub fn accumulate(&mut self, other: &KpuWorkCounters) {
         self.instructions = self.instructions.saturating_add(other.instructions);
         self.instruction_classes.scalar = self
             .instruction_classes

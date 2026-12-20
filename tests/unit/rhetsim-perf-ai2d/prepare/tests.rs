@@ -1,4 +1,4 @@
-use rhetsim_perf_ai2d::work::*;
+use rhetsim_perf_ai2d::prepare::*;
 
 /// 4x4 two-channel source, scale 2, one 2x2 tile at the origin.
 fn valid_words() -> [u32; 36] {

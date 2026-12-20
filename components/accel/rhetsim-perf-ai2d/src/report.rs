@@ -11,8 +11,8 @@
 //! omitted, matching the platform scripts' canonicalization.
 
 use crate::device::PerfSnapshot;
+use crate::prepare::Ai2dWorkCounters;
 use crate::timing::{Ai2dTiming, Ai2dTimingBreakdown};
-use crate::work::Ai2dWork;
 use rhetsim_kit::backend::timing::FidelityLevel;
 use std::path::Path;
 
@@ -77,7 +77,7 @@ fn timing_with_config(level: FidelityLevel, config: &serde_json::Value) -> Ai2dT
 struct Report<'a> {
     label: &'a str,
     snapshot: &'a PerfSnapshot,
-    work: Ai2dWork,
+    work: Ai2dWorkCounters,
     balanced: Ai2dTiming,
     accurate: Ai2dTiming,
     balanced_breakdown: Ai2dTimingBreakdown,
@@ -214,7 +214,7 @@ impl<'a> Report<'a> {
     }
 }
 
-fn metrics_json(work: &Ai2dWork, failed_jobs: u64) -> serde_json::Value {
+fn metrics_json(work: &Ai2dWorkCounters, failed_jobs: u64) -> serde_json::Value {
     serde_json::json!({
         "jobs": work.jobs,
         "output_pixels": work.output_pixels,

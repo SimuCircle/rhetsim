@@ -21,13 +21,13 @@ pub mod device;
 pub mod provider;
 pub mod report;
 pub mod timing;
-pub mod work;
+pub mod work_counters;
 
 pub use analyze::{analyze, replay_job, Analysis, AnalyzeError, JobReplay, KpuJobTrace};
 pub use device::{KpuPerf, PerfSnapshot};
 pub use provider::kpu_model_provider;
 pub use rhetsim_kpu_model_api::{KpuConfig, KIND, KPU_METRICS};
-pub use work::{KpuInstructionCounts, KpuWork};
+pub use work_counters::{KpuInstructionCounts, KpuWorkCounters};
 
 rhetsim_kit::register_model_provider!(
     provider::kpu_model_provider,

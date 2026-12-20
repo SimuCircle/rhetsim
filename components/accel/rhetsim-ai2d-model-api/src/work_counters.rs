@@ -11,7 +11,7 @@ use crate::job::{plan_tile, Config};
 /// A job is one register-window trigger (one tile).  `jobs` is the number of
 /// completed tiles; the remaining fields are the content and padding work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ai2dWork {
+pub struct Ai2dWorkCounters {
     /// Completed tile jobs.
     pub jobs: u64,
     /// Content pixels written (`channels * tile_w * tile_h`).
@@ -30,7 +30,7 @@ pub struct Ai2dWork {
     pub dma_writes: u64,
 }
 
-impl Ai2dWork {
+impl Ai2dWorkCounters {
     /// Content plus padding pixels.
     pub fn pixels(&self) -> u64 {
         self.output_pixels.saturating_add(self.pad_pixels)
@@ -47,7 +47,7 @@ impl Ai2dWork {
     }
 
     /// Saturating field-wise accumulation.
-    pub fn accumulate(&mut self, other: &Ai2dWork) {
+    pub fn accumulate(&mut self, other: &Ai2dWorkCounters) {
         self.jobs = self.jobs.saturating_add(other.jobs);
         self.output_pixels = self.output_pixels.saturating_add(other.output_pixels);
         self.pad_pixels = self.pad_pixels.saturating_add(other.pad_pixels);
@@ -63,7 +63,7 @@ impl Ai2dWork {
 ///
 /// The functional [`crate::job::execute`] counts the same quantities in its
 /// loops; the two must agree for every supported window.
-pub fn measure(cfg: &Config) -> Ai2dWork {
+pub fn measure(cfg: &Config) -> Ai2dWorkCounters {
     let plan = plan_tile(cfg);
     let channels = cfg.channels as u64;
     let tile_w = cfg.tile_w as u64;
@@ -79,7 +79,7 @@ pub fn measure(cfg: &Config) -> Ai2dWork {
     let taps = output_pixels.saturating_mul(4);
     let dma_reads = channels.saturating_mul(tile_h).saturating_mul(2);
     let dma_writes = channels.saturating_mul(tile_h.saturating_add(pad_rows));
-    Ai2dWork {
+    Ai2dWorkCounters {
         jobs: 1,
         output_pixels,
         pad_pixels,

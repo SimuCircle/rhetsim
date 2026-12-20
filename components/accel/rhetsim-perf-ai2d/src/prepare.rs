@@ -3,13 +3,13 @@
 //! The device snapshot is the 36-word register window; decoding it and
 //! deriving the tile work never touches guest memory.
 
-pub use rhetsim_ai2d_model_api::Ai2dWork;
+pub use rhetsim_ai2d_model_api::Ai2dWorkCounters;
 
 /// A decoded tile ready for the delayed-completion device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedJob {
     /// Analytic work for this tile.
-    pub work: Ai2dWork,
+    pub work: Ai2dWorkCounters,
     /// `cmd_id` suppresses the completion IRQ (KPU-driver poll path).
     pub cmd_id: bool,
     /// Intermediate tiles of a runtime batch mask the completion IRQ.

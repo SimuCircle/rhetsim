@@ -1,10 +1,10 @@
 use rhetsim_perf_ai2d::device::PerfSnapshot;
+use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
 use rhetsim_perf_ai2d::report::*;
-use rhetsim_perf_ai2d::work::Ai2dWork;
 
 fn snapshot() -> PerfSnapshot {
     PerfSnapshot {
-        work: Ai2dWork {
+        work: Ai2dWorkCounters {
             jobs: 15,
             output_pixels: 172_800,
             pad_pixels: 134_400,

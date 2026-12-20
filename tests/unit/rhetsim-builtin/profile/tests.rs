@@ -2,9 +2,9 @@ use rhetsim_builtin::profile::*;
 use rhetsim_builtin::rhetsim_kit::ProfileComposer;
 use rhetsim_core::profile::CompositeReportRequest;
 use rhetsim_core::profile::CompositeStage;
-use rhetsim_perf_ai2d::Ai2dWork;
+use rhetsim_perf_ai2d::Ai2dWorkCounters;
 use rhetsim_perf_kpu::KpuInstructionCounts;
-use rhetsim_perf_kpu::KpuWork;
+use rhetsim_perf_kpu::KpuWorkCounters;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -19,7 +19,7 @@ fn temp_dir() -> std::path::PathBuf {
 
 fn kpu_snapshot() -> rhetsim_perf_kpu::PerfSnapshot {
     rhetsim_perf_kpu::PerfSnapshot {
-        work: KpuWork {
+        work: KpuWorkCounters {
             jobs: 31,
             instructions: 43_547,
             instruction_classes: KpuInstructionCounts {
@@ -50,7 +50,7 @@ fn kpu_snapshot() -> rhetsim_perf_kpu::PerfSnapshot {
 
 fn ai2d_snapshot() -> rhetsim_perf_ai2d::PerfSnapshot {
     rhetsim_perf_ai2d::PerfSnapshot {
-        work: Ai2dWork {
+        work: Ai2dWorkCounters {
             jobs: 15,
             output_pixels: 172_800,
             pad_pixels: 134_400,

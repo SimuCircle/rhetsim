@@ -25,7 +25,7 @@
 //!   34     source tile origin x/y (16 bit each)
 //!   35     destination tile origin x/y, bit31 = calc_enable
 
-use crate::work::Ai2dWork;
+use crate::work_counters::Ai2dWorkCounters;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::security::SecurityWorld;
 
@@ -38,7 +38,7 @@ pub struct Outcome {
     /// without raising the CPU interrupt.
     pub intr_mask: bool,
     /// Work counted by the execution loops.
-    pub work: Ai2dWork,
+    pub work: Ai2dWorkCounters,
 }
 
 pub struct Config {
@@ -264,9 +264,9 @@ pub fn execute(
 ) -> Result<Outcome, &'static str> {
     let cfg = decode(words)?;
     let plan = plan_tile(&cfg);
-    let mut work = Ai2dWork {
+    let mut work = Ai2dWorkCounters {
         jobs: 1,
-        ..Ai2dWork::default()
+        ..Ai2dWorkCounters::default()
     };
     for ch in 0..cfg.channels {
         let src_base = u64::from(cfg.src[ch]);

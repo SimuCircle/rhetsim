@@ -1,11 +1,11 @@
 use rhetsim_builtin::pipeline::*;
-use rhetsim_perf_ai2d::Ai2dWork;
+use rhetsim_perf_ai2d::Ai2dWorkCounters;
 use rhetsim_perf_kpu::KpuInstructionCounts;
-use rhetsim_perf_kpu::KpuWork;
+use rhetsim_perf_kpu::KpuWorkCounters;
 
-fn ai2d_work_n(frames: u64) -> Ai2dWork {
+fn ai2d_work_n(frames: u64) -> Ai2dWorkCounters {
     let f = frames;
-    Ai2dWork {
+    Ai2dWorkCounters {
         jobs: 15 * f,
         output_pixels: 172_800 * f,
         pad_pixels: 134_400 * f,
@@ -17,9 +17,9 @@ fn ai2d_work_n(frames: u64) -> Ai2dWork {
     }
 }
 
-fn kpu_work_n(frames: u64) -> KpuWork {
+fn kpu_work_n(frames: u64) -> KpuWorkCounters {
     let f = frames;
-    KpuWork {
+    KpuWorkCounters {
         jobs: 31 * f,
         instructions: 43_547 * f,
         instruction_classes: KpuInstructionCounts {

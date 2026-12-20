@@ -20,7 +20,7 @@
 //! Defaults are architectural assumptions, not measurements; the report
 //! exposes them alongside the measured work.
 
-use crate::work::Ai2dWork;
+use crate::prepare::Ai2dWorkCounters;
 use rhetsim_kit::backend::timing::FidelityLevel;
 
 /// One run's modeled breakdown.
@@ -127,7 +127,7 @@ impl Ai2dTiming {
     }
 
     /// Model one or more completed tiles.
-    pub fn account(&self, work: &Ai2dWork) -> Ai2dTimingBreakdown {
+    pub fn account(&self, work: &Ai2dWorkCounters) -> Ai2dTimingBreakdown {
         let jobs = work.jobs;
         let pixels = work.output_pixels;
         let bytes = work.src_bytes.saturating_add(work.dst_bytes);

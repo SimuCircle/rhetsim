@@ -20,8 +20,8 @@
 //! decoder rejects fails immediately with `intr_num = 2` and an IRQ (the
 //! probe's empty window), without touching the queue.
 
+use crate::prepare::{prepare, Ai2dWorkCounters};
 use crate::timing::Ai2dTiming;
-use crate::work::{prepare, Ai2dWork};
 use rhetsim_ai2d_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_model_api::{
     INTR_EXCEPTION, INTR_OK, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
@@ -73,7 +73,7 @@ impl DeviceClock {
 /// Immutable snapshot of the device's accumulated work and job accounting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerfSnapshot {
-    pub work: Ai2dWork,
+    pub work: Ai2dWorkCounters,
     pub jobs: u64,
     pub failed_jobs: u64,
     pub last_duration_ns: u64,
@@ -85,7 +85,7 @@ impl PerfSnapshot {
     pub fn from_metric_samples(samples: &[MetricSample]) -> Option<Self> {
         let get = |name: &str| sample_metric(samples, name).unwrap_or(0);
         Some(Self {
-            work: Ai2dWork {
+            work: Ai2dWorkCounters {
                 jobs: sample_metric(samples, "jobs")?,
                 output_pixels: get("output_pixels"),
                 pad_pixels: get("pad_pixels"),
@@ -106,7 +106,7 @@ impl PerfSnapshot {
 /// One tile in the serialized AI2D pipeline.
 #[derive(Debug, Clone, Copy)]
 struct QueuedJob {
-    work: Ai2dWork,
+    work: Ai2dWorkCounters,
     duration_ns: u64,
     cmd_id: bool,
     intr_mask: bool,
@@ -122,7 +122,7 @@ struct PerfState {
     /// Unsupported-configuration triggers.
     failed_jobs: u64,
     /// Accumulated work of completed tiles (`work.jobs == jobs`).
-    work: Ai2dWork,
+    work: Ai2dWorkCounters,
     /// The tile currently executing, if any.
     active: Option<QueuedJob>,
     /// Tiles submitted after the active one, in trigger order.
@@ -139,7 +139,7 @@ impl Default for PerfState {
             irq_raised: false,
             jobs: 0,
             failed_jobs: 0,
-            work: Ai2dWork::default(),
+            work: Ai2dWorkCounters::default(),
             active: None,
             pending: VecDeque::new(),
             deadline_tick: None,
@@ -325,7 +325,7 @@ impl Ai2dPerf {
     }
 
     /// Accumulated work of completed tiles.
-    pub fn work(&self) -> Ai2dWork {
+    pub fn work(&self) -> Ai2dWorkCounters {
         self.state.read_or_recover().work
     }
 

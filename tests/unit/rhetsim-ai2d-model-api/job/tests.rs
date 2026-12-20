@@ -147,7 +147,7 @@ fn measure_matches_execute_on_a_plain_tile() {
         .expect("source");
     let w = config();
     let cfg = decode(&w).expect("config");
-    let expected = rhetsim_ai2d_model_api::work::measure(&cfg);
+    let expected = rhetsim_ai2d_model_api::work_counters::measure(&cfg);
     let outcome = execute(&w, &bus, 2, SecurityWorld::Normal).expect("job");
     assert_eq!(outcome.work, expected);
 }
@@ -177,7 +177,7 @@ fn measure_matches_execute_with_padding() {
     w[34] = 0;
     w[35] = 0x8000_0000 | (1 << 16);
     let cfg = decode(&w).expect("config");
-    let expected = rhetsim_ai2d_model_api::work::measure(&cfg);
+    let expected = rhetsim_ai2d_model_api::work_counters::measure(&cfg);
     let outcome = execute(&w, &bus, 2, SecurityWorld::Normal).expect("job");
     assert_eq!(outcome.work, expected);
     assert_eq!(outcome.work.pad_pixels, 8);

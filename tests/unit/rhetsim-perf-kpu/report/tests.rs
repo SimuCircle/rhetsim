@@ -1,11 +1,11 @@
 use rhetsim_perf_kpu::analyze::Analysis;
 use rhetsim_perf_kpu::report::*;
-use rhetsim_perf_kpu::work::KpuInstructionCounts;
-use rhetsim_perf_kpu::work::KpuWork;
+use rhetsim_perf_kpu::work_counters::KpuInstructionCounts;
+use rhetsim_perf_kpu::work_counters::KpuWorkCounters;
 
 fn sample_analysis() -> Analysis {
     Analysis {
-        work: KpuWork {
+        work: KpuWorkCounters {
             jobs: 12,
             instructions: 10_000,
             instruction_classes: KpuInstructionCounts {

@@ -129,10 +129,10 @@ fn divide_exact(value: u64, frames: u64, field: &str) -> Result<u64, String> {
 }
 
 fn divide_ai2d_work(
-    work: &rhetsim_perf_ai2d::Ai2dWork,
+    work: &rhetsim_perf_ai2d::Ai2dWorkCounters,
     frames: u64,
-) -> Result<rhetsim_perf_ai2d::Ai2dWork, String> {
-    Ok(rhetsim_perf_ai2d::Ai2dWork {
+) -> Result<rhetsim_perf_ai2d::Ai2dWorkCounters, String> {
+    Ok(rhetsim_perf_ai2d::Ai2dWorkCounters {
         jobs: divide_exact(work.jobs, frames, "ai2d.jobs")?,
         output_pixels: divide_exact(work.output_pixels, frames, "ai2d.output_pixels")?,
         pad_pixels: divide_exact(work.pad_pixels, frames, "ai2d.pad_pixels")?,
@@ -145,11 +145,11 @@ fn divide_ai2d_work(
 }
 
 fn divide_kpu_work(
-    work: &rhetsim_perf_kpu::KpuWork,
+    work: &rhetsim_perf_kpu::KpuWorkCounters,
     frames: u64,
-) -> Result<rhetsim_perf_kpu::KpuWork, String> {
+) -> Result<rhetsim_perf_kpu::KpuWorkCounters, String> {
     let classes = &work.instruction_classes;
-    Ok(rhetsim_perf_kpu::KpuWork {
+    Ok(rhetsim_perf_kpu::KpuWorkCounters {
         jobs: divide_exact(work.jobs, frames, "kpu.jobs")?,
         instructions: divide_exact(work.instructions, frames, "kpu.instructions")?,
         instruction_classes: KpuInstructionCounts {
@@ -177,8 +177,8 @@ struct Report<'a> {
     frames: u64,
     ai2d: &'a rhetsim_perf_ai2d::PerfSnapshot,
     kpu: &'a rhetsim_perf_kpu::PerfSnapshot,
-    ai2d_pf_work: rhetsim_perf_ai2d::Ai2dWork,
-    kpu_pf_work: rhetsim_perf_kpu::KpuWork,
+    ai2d_pf_work: rhetsim_perf_ai2d::Ai2dWorkCounters,
+    kpu_pf_work: rhetsim_perf_kpu::KpuWorkCounters,
     ai2d_balanced: Ai2dTiming,
     ai2d_accurate: Ai2dTiming,
     kpu_balanced: KpuTiming,

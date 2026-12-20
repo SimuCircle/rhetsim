@@ -1,5 +1,5 @@
 use rhetsim_ai2d_model_api::job::decode;
-use rhetsim_ai2d_model_api::work::*;
+use rhetsim_ai2d_model_api::work_counters::*;
 
 /// 4x4 two-channel source, scale 2; tile at the origin.
 fn base_words() -> [u32; 36] {
@@ -69,25 +69,25 @@ fn measure_counts_top_and_bottom_padding() {
 
 #[test]
 fn accumulate_sums_jobs_and_saturates() {
-    let one = Ai2dWork {
+    let one = Ai2dWorkCounters {
         jobs: 1,
         output_pixels: 8,
         taps: 32,
-        ..Ai2dWork::default()
+        ..Ai2dWorkCounters::default()
     };
-    let mut total = Ai2dWork::default();
+    let mut total = Ai2dWorkCounters::default();
     total.accumulate(&one);
     total.accumulate(&one);
     assert_eq!(total.jobs, 2);
     assert_eq!(total.output_pixels, 16);
     assert_eq!(total.taps, 64);
-    let mut maxed = Ai2dWork {
+    let mut maxed = Ai2dWorkCounters {
         src_bytes: u64::MAX,
-        ..Ai2dWork::default()
+        ..Ai2dWorkCounters::default()
     };
-    maxed.accumulate(&Ai2dWork {
+    maxed.accumulate(&Ai2dWorkCounters {
         src_bytes: 1,
-        ..Ai2dWork::default()
+        ..Ai2dWorkCounters::default()
     });
     assert_eq!(maxed.src_bytes, u64::MAX);
 }

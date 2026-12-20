@@ -1,9 +1,9 @@
 use rhetsim_kit::backend::timing::FidelityLevel;
+use rhetsim_perf_ai2d::prepare::Ai2dWorkCounters;
 use rhetsim_perf_ai2d::timing::*;
-use rhetsim_perf_ai2d::work::Ai2dWork;
 
-fn workload() -> Ai2dWork {
-    Ai2dWork {
+fn workload() -> Ai2dWorkCounters {
+    Ai2dWorkCounters {
         jobs: 15,
         output_pixels: 172_800,
         pad_pixels: 134_400,

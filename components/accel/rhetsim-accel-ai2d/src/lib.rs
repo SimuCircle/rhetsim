@@ -17,8 +17,8 @@ pub mod class;
 pub use class::ai2d_class;
 pub use rhetsim_ai2d_model_api::{decode, execute, measure};
 pub use rhetsim_ai2d_model_api::{
-    job, metrics, work, Ai2dConfig, Ai2dWork, Config, Outcome, INTR_EXCEPTION, INTR_OK,
-    INTR_TIMEOUT, KIND, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
+    job, metrics, work_counters, Ai2dConfig, Ai2dWorkCounters, Config, Outcome, INTR_EXCEPTION,
+    INTR_OK, INTR_TIMEOUT, KIND, MMIO_SIZE, REG_CALC_ENABLE_WORD, REG_INTR_CLEAR, REG_INTR_NUM,
     REG_STOP_BUSY, REG_WCD,
 };
 
@@ -46,7 +46,7 @@ struct Ai2dState {
     /// Unsupported-configuration jobs.
     failed_jobs: u64,
     /// Accumulated work of the completed jobs.
-    work: Ai2dWork,
+    work: Ai2dWorkCounters,
     last_calc_word: u32,
 }
 
@@ -58,7 +58,7 @@ impl Default for Ai2dState {
             irq_raised: false,
             jobs: 0,
             failed_jobs: 0,
-            work: Ai2dWork::default(),
+            work: Ai2dWorkCounters::default(),
             last_calc_word: 0,
         }
     }
@@ -166,7 +166,7 @@ impl Ai2d {
     }
 
     /// Accumulated work of the completed jobs.
-    pub fn work(&self) -> Ai2dWork {
+    pub fn work(&self) -> Ai2dWorkCounters {
         self.state.read_or_recover().work
     }
 }
@@ -409,9 +409,9 @@ impl MemTarget for Ai2d {
                     // No DMA bus (register-only unit tests): keep the
                     // handshake and count one completed job with no work.
                     state.jobs = state.jobs.saturating_add(1);
-                    state.work.accumulate(&Ai2dWork {
+                    state.work.accumulate(&Ai2dWorkCounters {
                         jobs: 1,
-                        ..Ai2dWork::default()
+                        ..Ai2dWorkCounters::default()
                     });
                     completed_jobs = Some(state.jobs);
                 }

@@ -7,10 +7,10 @@
 
 pub mod job;
 pub mod metrics;
-pub mod work;
+pub mod work_counters;
 
 pub use job::{decode, execute, Config, Outcome};
-pub use work::{measure, Ai2dWork};
+pub use work_counters::{measure, Ai2dWorkCounters};
 
 /// Canonical manifest kind of the AI2D component class.
 pub const KIND: &str = "rhetsim-accel-ai2d";
