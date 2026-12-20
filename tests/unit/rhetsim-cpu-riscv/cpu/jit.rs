@@ -1059,3 +1059,87 @@ fn riscv_cpu_is_auto_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<RiscvCpu>();
 }
+
+#[test]
+fn misa_clear_c_is_ignored_when_next_fetch_would_be_misaligned() {
+    let csrci_misa_4 = csr_enc(7, 0, 4, 0x301);
+    let c_nop = 0x0001u16;
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram_type(
+            &format!("misa-misaligned-{jit}"),
+            0x1000,
+            0x1000,
+            RiscvCpuType::Virt,
+        );
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.load_binary(&csrci_misa_4.to_le_bytes(), 2).unwrap();
+        cpu.load_binary(&c_nop.to_le_bytes(), 6).unwrap();
+        cpu.set_pc(0x1002);
+        cpu.exec(1).unwrap();
+        assert_ne!(cpu.csr().misa & (1 << 2), 0, "jit={jit}");
+        assert!(cpu.csr().has_compressed(), "jit={jit}");
+        assert_eq!(cpu.pc(), 0x1006, "jit={jit}");
+        // The following compressed instruction still fetches and executes.
+        cpu.exec(1).unwrap();
+        assert_eq!(cpu.pc(), 0x1008, "jit={jit}");
+    }
+}
+
+#[test]
+fn misaligned_control_transfer_traps_without_c() {
+    let csrci_misa_4 = csr_enc(7, 0, 4, 0x301);
+    let jal_plus_2 = j_type(0x6F, 1, 2); // 0x1004 + 2 = 0x1006
+    let jalr_to_2 = i_type(0x67, 1, 0, 0, 3); // (0 + 3) & !1 = 2
+    let branch_plus_2 = b_type(0x63, 0, 0, 0, 2); // taken, target 0x1006
+    for (name, insn, tval) in [
+        ("jal", jal_plus_2, 0x1006u64),
+        ("jalr", jalr_to_2, 2u64),
+        ("branch", branch_plus_2, 0x1006u64),
+    ] {
+        for jit in [false, true] {
+            let cpu = run_program_at(
+                &format!("misaligned-{name}-{jit}"),
+                RiscvCpuType::Virt,
+                0x1000,
+                0x1000,
+                &[csrci_misa_4, insn],
+                jit,
+            );
+            assert!(cpu.is_halted(), "{name} jit={jit}");
+            assert_eq!(cpu.csr().mcause, 0, "{name} jit={jit}");
+            assert_eq!(cpu.csr().mtval, tval, "{name} jit={jit}");
+            assert_eq!(cpu.csr().mepc, 0x1004, "{name} jit={jit}");
+            assert_eq!(cpu.reg(1), 0, "{name} jit={jit}: rd must not be written");
+        }
+    }
+}
+
+#[test]
+fn fp_csr_write_marks_fs_dirty_and_updates_sd() {
+    let csrwi_fcsr = csr_enc(5, 0, 0, 0x003);
+    for jit in [false, true] {
+        let mut cpu = cpu_with_ram_type(
+            &format!("fp-csr-dirty-{jit}"),
+            0x1000,
+            0x1000,
+            RiscvCpuType::Virt,
+        );
+        cpu.set_jit_enabled(jit);
+        cpu.set_jit_hot_threshold(1);
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
+        cpu.load_binary(&csrwi_fcsr.to_le_bytes(), 0).unwrap();
+        cpu.set_pc(0x1000);
+        cpu.exec(1).unwrap();
+        assert_eq!(
+            cpu.csr().mstatus & csr::MSTATUS_FS_MASK,
+            csr::MSTATUS_FS_DIRTY,
+            "jit={jit}"
+        );
+        assert_ne!(
+            cpu.csr().read(csr::MSTATUS, 0).unwrap() & (1 << 63),
+            0,
+            "jit={jit}"
+        );
+    }
+}

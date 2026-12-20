@@ -450,6 +450,10 @@ impl ExecutionBackend for RiscvCpu {
                 );
             }
             executed += ran.max(1);
+            if self.irq_check_pending {
+                self.irq_check_pending = false;
+                next_irq_check = executed;
+            }
             // Stop at the WFI boundary: the guest must not execute past WFI
             // (and disable interrupts again) before the wake event is taken.
             if self.wfi_pulse {

@@ -181,6 +181,13 @@ harts = 1
   写只接受 profile 已实现的扩展位，并可动态影响 C/F/D/M/A/V 执行门控与
   `mstatus.FS/VS`。FP、XThead、Zicbom/Zicboz（CBO）与 RVV 指令按 CPU
   profile / 当前 `misa` 门控，非支持 profile 上 trap。
+- CSR/特权合规细节：`mstatus.SD` 为由 FS/VS/XS Dirty 派生的只读位；
+  `mtvec`/`stvec` 清除保留 mode bit1；`medeleg` 按已实现异常掩码（C 启用时
+  bit0 不可委派）；`mepc`/`sepc` 在 IALIGN=32 时读回屏蔽 bit1；关闭
+  `misa.C` 若会导致下一条取指非对齐则按 WARL 忽略；IALIGN=32 下
+  JAL/JALR/taken branch 的非对齐目标触发 instruction-address-misaligned
+  （cause 0，tval 为目标地址）；写 FCSR/FFLAGS/FRM 将 `mstatus.FS` 置
+  Dirty；使能中断的 CSR 写在下一条指令边界轮询生效。
 - 执行后端在预算耗尽、WFI、halt 或 fatal fault 时返回；per-hart 状态
   （Running/WFI/Halted 等）由 CPU 组件内部维护。
 - `PoweredOff` 归 domain power，不是 hart 执行状态。

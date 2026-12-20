@@ -45,11 +45,20 @@ impl ArchState {
                 self.pc += self.insn_size;
             }
             Instruction::Jal { rd, offset } => {
+                let target = self.pc.wrapping_add(offset as u64);
+                if !self.csr.has_compressed() && target & 0x2 != 0 {
+                    let _ = self.take_trap(0, target);
+                    return;
+                }
                 self.set_rd(rd, self.pc + self.insn_size);
-                self.pc = self.pc.wrapping_add(offset as u64);
+                self.pc = target;
             }
             Instruction::Jalr { rd, rs1, offset } => {
                 let target = (self.regs[rs1 as usize].wrapping_add(offset as u64)) & !1;
+                if !self.csr.has_compressed() && target & 0x2 != 0 {
+                    let _ = self.take_trap(0, target);
+                    return;
+                }
                 self.set_rd(rd, self.pc + self.insn_size);
                 self.pc = target;
             }
@@ -71,7 +80,12 @@ impl ArchState {
                     _ => false,
                 };
                 if taken {
-                    self.pc = self.pc.wrapping_add(offset as u64);
+                    let target = self.pc.wrapping_add(offset as u64);
+                    if !self.csr.has_compressed() && target & 0x2 != 0 {
+                        let _ = self.take_trap(0, target);
+                        return;
+                    }
+                    self.pc = target;
                 } else {
                     self.pc += self.insn_size;
                 }
@@ -403,80 +417,68 @@ impl ArchState {
                 };
                 let old_mstatus = self.csr.mstatus;
                 let src = self.regs[rs1 as usize];
-                match funct3 {
-                    1 => {
-                        self.set_rd(rd, old);
-                        self.csr.write(csr, src);
-                    }
-                    2 => {
-                        self.set_rd(rd, old);
-                        if rs1 != 0 {
-                            self.csr.write(csr, old | src);
-                        }
-                    }
-                    3 => {
-                        self.set_rd(rd, old);
-                        if rs1 != 0 {
-                            self.csr.write(csr, old & !src);
-                        }
-                    }
-                    5 => {
-                        self.set_rd(rd, old);
-                        self.csr.write(csr, rs1 as u64);
-                    }
-                    6 => {
-                        self.set_rd(rd, old);
-                        if rs1 != 0 {
-                            self.csr.write(csr, old | rs1 as u64);
-                        }
-                    }
-                    7 => {
-                        self.set_rd(rd, old);
-                        if rs1 != 0 {
-                            self.csr.write(csr, old & !(rs1 as u64));
-                        }
-                    }
-                    _ => {}
-                }
-                let wrote = match funct3 {
-                    1 | 5 => true,
-                    2 | 3 | 6 | 7 => rs1 != 0,
-                    _ => false,
+                let write_value = match funct3 {
+                    1 => Some(src),
+                    2 if rs1 != 0 => Some(old | src),
+                    3 if rs1 != 0 => Some(old & !src),
+                    5 => Some(rs1 as u64),
+                    6 if rs1 != 0 => Some(old | rs1 as u64),
+                    7 if rs1 != 0 => Some(old & !(rs1 as u64)),
+                    _ => None,
                 };
-                if wrote && csr == csr::MINSTRET {
+                self.set_rd(rd, old);
+                let mut applied = false;
+                if let Some(value) = write_value {
+                    // With IALIGN=32 a misaligned next fetch cannot be
+                    // created by clearing misa.C; WARL ignores the write.
+                    let misa_clear_c_blocked = csr == csr::MISA
+                        && self.csr.has_compressed()
+                        && self.pc & 0x2 != 0
+                        && value & (1 << 2) == 0;
+                    if !misa_clear_c_blocked {
+                        self.csr.write(csr, value);
+                        applied = true;
+                        if matches!(csr, csr::FFLAGS | csr::FRM | csr::FCSR) && self.csr.has_fp() {
+                            self.csr.mstatus |= csr::MSTATUS_FS_DIRTY;
+                        }
+                    }
+                }
+                if applied && csr == csr::MINSTRET {
                     self.suppress_instret = true;
                 }
-                match csr {
-                    csr::MISA => {
-                        self.tlb.flush();
-                        self.flush_fast_tlb();
-                        mem.invalidate_code();
-                        mem.note_misa_write(self, self.csr.misa);
-                    }
-                    csr::SATP => {
-                        mem.note_satp_write();
-                        self.tlb.flush();
-                        self.flush_fast_tlb();
-                    }
-                    csr::MSTATUS | csr::SSTATUS => {
-                        // MPRV/MPP change the translation and PMP context and
-                        // SUM/MXR change the effective page permissions of
-                        // subsequent data accesses.
-                        let changed = csr::MSTATUS_MPRV
-                            | csr::MSTATUS_MPP_MASK
-                            | csr::MSTATUS_SUM
-                            | csr::MSTATUS_MXR;
-                        if (old_mstatus ^ self.csr.mstatus) & changed != 0 {
+                if applied {
+                    match csr {
+                        csr::MISA => {
+                            self.tlb.flush();
+                            self.flush_fast_tlb();
+                            mem.invalidate_code();
+                            mem.note_misa_write(self, self.csr.misa);
+                        }
+                        csr::SATP => {
+                            mem.note_satp_write();
                             self.tlb.flush();
                             self.flush_fast_tlb();
                         }
+                        csr::MSTATUS | csr::SSTATUS => {
+                            // MPRV/MPP change the translation and PMP context and
+                            // SUM/MXR change the effective page permissions of
+                            // subsequent data accesses.
+                            let changed = csr::MSTATUS_MPRV
+                                | csr::MSTATUS_MPP_MASK
+                                | csr::MSTATUS_SUM
+                                | csr::MSTATUS_MXR;
+                            if (old_mstatus ^ self.csr.mstatus) & changed != 0 {
+                                self.tlb.flush();
+                                self.flush_fast_tlb();
+                            }
+                        }
+                        csr::PMPCFG0 | csr::PMPCFG2 | csr::MSECCFG | 0x3B0..=0x3BF => {
+                            self.tlb.flush();
+                            self.flush_fast_tlb();
+                            mem.invalidate_code();
+                        }
+                        _ => {}
                     }
-                    csr::PMPCFG0 | csr::PMPCFG2 | csr::MSECCFG | 0x3B0..=0x3BF => {
-                        self.tlb.flush();
-                        self.flush_fast_tlb();
-                        mem.invalidate_code();
-                    }
-                    _ => {}
                 }
                 self.pc += self.insn_size;
                 // Enabling interrupts must be visible at the next instruction
@@ -484,13 +486,13 @@ impl ArchState {
                 // the Linux idle loop is much shorter: `csrsi sstatus,2`
                 // directly followed by its next WFI would otherwise never see
                 // a pending timer interrupt.
-                if wrote
+                if applied
                     && matches!(
                         csr,
                         csr::MSTATUS | csr::SSTATUS | csr::MIE | csr::SIE | csr::MIP | csr::SIP
                     )
                 {
-                    mem.check_interrupt(self);
+                    self.irq_check_pending = true;
                 }
             }
             Instruction::Mret => {

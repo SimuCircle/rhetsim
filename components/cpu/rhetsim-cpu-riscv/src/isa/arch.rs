@@ -45,6 +45,9 @@ pub struct ArchState {
     pub wfi_pulse: bool,
     pub cur_raw: u32,
     pub suppress_instret: bool,
+    /// An interrupt-enabling CSR write requests an interrupt poll before the
+    /// next instruction retires.
+    pub(crate) irq_check_pending: bool,
     pub(crate) tlb: Tlb,
     pub(crate) read_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
     pub(crate) write_fast_tlb: Box<[FastTlbEntry; FAST_TLB_SIZE]>,
@@ -69,6 +72,7 @@ impl ArchState {
             wfi_pulse: false,
             cur_raw: 0,
             suppress_instret: false,
+            irq_check_pending: false,
             tlb: mmu::Tlb::new(),
             read_fast_tlb: Box::new([FastTlbEntry::invalid(); FAST_TLB_SIZE]),
             write_fast_tlb: Box::new([FastTlbEntry::invalid(); FAST_TLB_SIZE]),
@@ -93,6 +97,7 @@ impl ArchState {
         self.tlb.flush();
         self.flush_fast_tlb();
         self.suppress_instret = false;
+        self.irq_check_pending = false;
     }
 
     pub fn cpu_type(&self) -> RiscvCpuType {
