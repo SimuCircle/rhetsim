@@ -445,6 +445,7 @@ struct StepHart {
     executed: u64,
     limit: u64,
     halted: bool,
+    overrun_once: u64,
     direct_memory_cleared: Option<Arc<AtomicBool>>,
 }
 
@@ -454,12 +455,18 @@ impl StepHart {
             executed: 0,
             limit,
             halted: false,
+            overrun_once: 0,
             direct_memory_cleared: None,
         }
     }
 
     fn with_direct_memory_tracker(mut self, cleared: Arc<AtomicBool>) -> Self {
         self.direct_memory_cleared = Some(cleared);
+        self
+    }
+
+    fn with_overrun(mut self, extra: u64) -> Self {
+        self.overrun_once = extra;
         self
     }
 }
@@ -469,7 +476,11 @@ impl MttcgHart for StepHart {
         if self.halted {
             return Ok(0);
         }
-        let steps = slice.min(self.limit.saturating_sub(self.executed));
+        let mut steps = slice.min(self.limit.saturating_sub(self.executed));
+        if self.overrun_once > 0 {
+            steps += self.overrun_once;
+            self.overrun_once = 0;
+        }
         self.executed += steps;
         if self.executed >= self.limit {
             self.halted = true;
@@ -551,6 +562,36 @@ fn free_running_engine_disables_direct_memory_when_shared_policy_is_off() {
         cleared.load(Ordering::Acquire),
         "worker-thread execution must clear raw direct-memory handles even when config.enabled is false"
     );
+}
+
+#[test]
+fn slice_budget_records_backend_overrun() {
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(StepHart::new(100).with_overrun(5))];
+    let mut config = config();
+    config.slice = 10;
+    let (_, result) = run_mttcg_boot(
+        harts,
+        platform,
+        rhetsim_runtime::mttcg::MttcgBootSpec {
+            stop: Arc::new(AtomicBool::new(false)),
+            max_steps: 10,
+            interactive: false,
+            config: &config,
+            mode: MttcgMode::Safe,
+            tuning: &tuning(),
+            console_out: &mut None,
+            all_output: &mut Vec::new(),
+            poll_io: None,
+            device_poll: None,
+            device_next_event: None,
+            timeline: None,
+            fence_epoch: Arc::new(AtomicU64::new(0)),
+        },
+    );
+    let stats = result.expect("overrun run");
+    assert_eq!(stats.steps, 15);
+    assert_eq!(stats.overrun, 5);
 }
 
 #[test]

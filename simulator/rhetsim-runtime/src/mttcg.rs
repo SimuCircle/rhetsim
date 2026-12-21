@@ -15,7 +15,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 /// Instructions a hart executes between scheduling bookkeeping updates.
 pub const DEFAULT_SLICE: u64 = 1024;
@@ -113,6 +113,9 @@ pub struct MttcgStats {
     /// The engine returned early for a platform hook deadline or idle slice;
     /// guest execution can resume in the next scheduler quantum.
     pub paused: bool,
+    /// Instructions reported beyond the reserved slice budget by a backend
+    /// that ignored its exec budget (should be zero for compliant backends).
+    pub overrun: u64,
 }
 
 const HART_RUNNING: u8 = 0;
@@ -357,6 +360,7 @@ struct WorkerContext<'a, P: MttcgPlatform + ?Sized> {
 struct SliceBudgetState {
     remaining: u64,
     in_flight: u64,
+    overrun: u64,
 }
 
 /// Aggregate instruction budget shared by the harts of one MTTCG slice.
@@ -377,6 +381,7 @@ impl SliceBudget {
             state: Mutex::new(SliceBudgetState {
                 remaining,
                 in_flight: 0,
+                overrun: 0,
             }),
             cv: Condvar::new(),
         }
@@ -409,6 +414,9 @@ impl SliceBudget {
     fn commit(&self, reserved: u64, used: u64) {
         let mut state = self.state.lock_or_recover();
         state.in_flight -= 1;
+        if used > reserved {
+            state.overrun = state.overrun.saturating_add(used - reserved);
+        }
         state.remaining += reserved.saturating_sub(used);
         self.cv.notify_all();
     }
@@ -416,6 +424,10 @@ impl SliceBudget {
     fn exhausted(&self) -> bool {
         let state = self.state.lock_or_recover();
         state.remaining == 0 && state.in_flight == 0
+    }
+
+    fn overrun(&self) -> u64 {
+        self.state.lock_or_recover().overrun
     }
 }
 
@@ -1001,16 +1013,24 @@ pub fn run_mttcg_boot(
             .map(|status| status.steps.load(Ordering::Relaxed))
             .sum();
         let final_clock = clock.load(Ordering::Acquire);
+        let overrun = budget.overrun();
+        if overrun > 0 {
+            warn!(
+                target: "boot",
+                "MTTCG slice overran its instruction budget by {overrun} instructions"
+            );
+        }
         record_mttcg_observed(
             &timeline,
             tuning.ticks_to_ns(final_clock),
             "mttcg.stop",
-            format!("steps={steps} idle_ticks={idle_ticks} clock={final_clock}"),
+            format!("steps={steps} idle_ticks={idle_ticks} overrun={overrun} clock={final_clock}"),
         );
         Ok(MttcgStats {
             steps,
             idle_ticks,
             paused: slice_pause,
+            overrun,
         })
     } else {
         Err(result.err().unwrap_or_default())

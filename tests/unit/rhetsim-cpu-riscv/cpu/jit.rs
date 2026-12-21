@@ -101,6 +101,33 @@ fn cold_fence_i_invalidates_compiled_code_at_default_threshold() {
     );
 }
 
+#[test]
+fn jit_exec_respects_small_step_budgets() {
+    let mut cpu = cpu_with_ram("jit-budget", 8192, 0);
+    cpu.set_jit_enabled(true);
+    cpu.set_jit_hot_threshold(1);
+    for index in 0..16u64 {
+        cpu.load_binary(&addi(1, 1, 1).to_le_bytes(), index * 4)
+            .expect("load addi");
+    }
+    cpu.load_binary(&0x0000_0073u32.to_le_bytes(), 16 * 4)
+        .expect("load ecall");
+    cpu.set_pc(0);
+
+    let mut retired = 0u64;
+    for budget in [1u64, 2, 3, 4, 5, 1, 9, 2, 4] {
+        let ran = cpu.exec(budget).expect("budgeted exec");
+        assert!(
+            ran <= budget,
+            "exec({budget}) retired {ran} instructions (block overshoot)"
+        );
+        retired += ran;
+    }
+    assert_eq!(retired, 17, "all 16 addi + ecall must retire once");
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.reg(1), 16);
+}
+
 fn run_jit_parity_program(insns: &[u32], jit_enabled: bool) -> RiscvCpu {
     run_jit_parity_program_setup(insns, jit_enabled, |_| {})
 }

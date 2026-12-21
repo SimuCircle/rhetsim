@@ -207,6 +207,23 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         key: F::Key,
         fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
     ) -> bool {
+        self.execute_bounded(state, context, key, fetch, u64::MAX)
+    }
+
+    /// Run one translation block only when it fits within `max_insns`.
+    ///
+    /// Returns `false` (caller falls back to the interpreter for this step)
+    /// when the block is cold, failed translation, or contains more guest
+    /// instructions than the caller's remaining step budget. This keeps JIT
+    /// execution within exact `ExecutionBackend::exec` pseudo-time budgets.
+    pub fn execute_bounded(
+        &mut self,
+        state: &mut F::State,
+        context: &mut F::Context,
+        key: F::Key,
+        fetch: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+        max_insns: u64,
+    ) -> bool {
         let index = F::cache_index(&key) & (FAST_TB_CACHE_SIZE - 1);
 
         let block = match self.fast_tb_cache[index] {
@@ -271,6 +288,9 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
             }
         };
 
+        if block.insn_count > max_insns {
+            return false;
+        }
         self.executions += 1;
         self.frontend.execute(&block, state, context);
         true

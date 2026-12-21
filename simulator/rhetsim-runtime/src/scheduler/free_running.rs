@@ -36,6 +36,7 @@ pub(super) fn run_free_running_slice(
         steps: stats.steps,
         idle_ticks: stats.idle_ticks,
         paused: stats.paused,
+        overrun: stats.overrun,
     });
     Ok(stats)
 }

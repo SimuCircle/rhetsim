@@ -170,7 +170,7 @@ impl RiscvCpu {
         0
     }
 
-    fn jit_step(&mut self) -> bool {
+    fn jit_step(&mut self, max_insns: u64) -> bool {
         // Move the engine out of the CPU so generated-code helpers can
         // reconstruct `&mut RiscvCpu` without aliasing `&mut JitEngine`.
         let mut jit = match self.jit.take() {
@@ -250,7 +250,14 @@ impl RiscvCpu {
             }
         };
 
-        let ok = jit.execute(&mut state, &mut helper_ctx, priv_mode, satp, &fetch_fn);
+        let ok = jit.execute_bounded(
+            &mut state,
+            &mut helper_ctx,
+            priv_mode,
+            satp,
+            &fetch_fn,
+            max_insns,
+        );
         self.jit = Some(jit);
         if !ok {
             return false;
@@ -428,7 +435,8 @@ impl ExecutionBackend for RiscvCpu {
             let enter_pc = self.pc;
             let enter_priv = self.priv_mode;
             self.wfi_pulse = false;
-            let used_jit = self.jit_step();
+            let remaining = budget_ns.saturating_sub(executed).max(1);
+            let used_jit = self.jit_step(remaining);
             if !used_jit {
                 self.step_one_interp();
             }

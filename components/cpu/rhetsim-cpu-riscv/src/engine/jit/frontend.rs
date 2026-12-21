@@ -422,7 +422,22 @@ impl JitEngine {
         satp: u64,
         fetch_fn: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
     ) -> bool {
+        self.execute_bounded(state, helper_ctx, priv_mode, satp, fetch_fn, u64::MAX)
+    }
+
+    /// Execute one block only if its compiled instruction count fits within
+    /// `max_insns`; otherwise let the caller interpret the remaining budget.
+    pub fn execute_bounded(
+        &mut self,
+        state: &mut JitCpuState,
+        helper_ctx: &mut HelperContext,
+        priv_mode: u8,
+        satp: u64,
+        fetch_fn: &dyn Fn(u64) -> Result<u64, (u64, u64)>,
+        max_insns: u64,
+    ) -> bool {
         let key = TbKey::new(state.pc, priv_mode, satp);
-        self.engine.execute(state, helper_ctx, key, fetch_fn)
+        self.engine
+            .execute_bounded(state, helper_ctx, key, fetch_fn, max_insns)
     }
 }
