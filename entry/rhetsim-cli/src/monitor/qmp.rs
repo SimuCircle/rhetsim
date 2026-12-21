@@ -35,7 +35,6 @@ fn qmp_commands() -> Value {
         "stop",
         "cont",
         "quit",
-        "system_reset",
         "system_powerdown",
     ];
     Value::Array(
@@ -119,10 +118,11 @@ pub(super) fn handle_qmp_request(
             QmpPendingKind::Quit,
             pending,
         ),
-        "system_reset" => {
-            qmp.respond_result(client, json!({}));
-            qmp.broadcast_event("RESET", json!({}));
-        }
+        "system_reset" => qmp.respond_error(
+            client,
+            "CommandNotFound",
+            "QMP command 'system_reset' is not supported: interactive guest reset is not implemented",
+        ),
         other => qmp.respond_error(
             client,
             "CommandNotFound",

@@ -172,6 +172,10 @@ typed command + 单一 `apply`：
 ### 4.4 请求语义（Q1）
 
 异步排队：`request_*` 只是入队；平台在下一个 platform step 边界处理；
+Session tick 与 batch run loop 是唯一推进点，每个 step 只调用一次
+`BuiltPlatform::hotplug_step()`（hooks 只提交定时 slot action），避免
+双步进；completion 同步写入 Session event/timeline 与 `slots.history`，
+batch evidence 从 `BuiltPlatform` 的 initial/current/history 记录；
 EP/port model 在请求后不能再发起新的 DMA/IRQ，但不需要阻塞。平台处理完
 给 completion / quiesce 回调。
 
@@ -303,6 +307,10 @@ quiesce guest 可见的 PCIe function
   H2 v1 覆盖最小 child-domain fixture（ready producer + production
   virtio-pci function）；带可执行 CPU/固件与动态 scheduler scope 的完整
   H2 domain 调度留后续。
+- **CONTROL-REGRESS（2026-12-21）**：slot template validator 要求模板组件
+  声明 `SlotEndpoint` capability（`UnitCaps::SLOT_ENDPOINT`）；session/
+  batch 单步进与 `slots.history` evidence 收口；`HotplugEndpoint` fixture
+  实现真实 `SlotEndpoint`。
 
 后续/开放项：
 

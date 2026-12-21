@@ -80,11 +80,18 @@ impl Validator {
             }
         }
         for template in &manifest.templates {
-            if catalog.get(&template.kind).is_none() {
-                report.errors.push(format!(
+            match catalog.get(&template.kind) {
+                None => report.errors.push(format!(
                     "unknown unit kind '{}' for template '{}'",
                     template.kind, template.id
-                ));
+                )),
+                Some(class) if !class.caps.contains(UnitCaps::SLOT_ENDPOINT) => {
+                    report.errors.push(format!(
+                        "slot template '{}' kind '{}' does not declare SlotEndpoint capability",
+                        template.id, template.kind
+                    ));
+                }
+                Some(_) => {}
             }
         }
         Ok(report)
@@ -382,6 +389,12 @@ impl Validator {
                     template.id, template.kind
                 ));
             }
+            if !class.caps.contains(UnitCaps::SLOT_ENDPOINT) {
+                report.errors.push(format!(
+                    "slot template '{}' kind '{}' does not declare SlotEndpoint capability",
+                    template.id, template.kind
+                ));
+            }
             if let Err(message) = class.validate_config_value(&template.config) {
                 report.errors.push(format!(
                     "slot template '{}' (kind '{}'): invalid config: {message}",
@@ -398,6 +411,14 @@ impl Validator {
                     ));
                     continue;
                 };
+                if unit.id == template.pcie_function
+                    && !class.caps.contains(UnitCaps::SLOT_ENDPOINT)
+                {
+                    report.errors.push(format!(
+                        "domain template '{}' pcie_function '{}' (kind '{}') does not declare SlotEndpoint capability",
+                        template.id, unit.id, unit.kind
+                    ));
+                }
                 if let Err(message) = class.validate_config_value(&unit.config) {
                     report.errors.push(format!(
                         "domain template '{}' unit '{}' (kind '{}'): invalid config: {message}",

@@ -175,6 +175,7 @@ pub(crate) fn test_metadata() -> EvidenceMetadata {
         checker_mode: Some("warn".to_string()),
         run_time_ns: None,
         quantum_ns: None,
+        max_reboots: 0,
         replayable: true,
         component_pins: std::collections::BTreeMap::new(),
         env: std::collections::BTreeMap::new(),

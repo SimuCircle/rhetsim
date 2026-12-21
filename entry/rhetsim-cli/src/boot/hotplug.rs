@@ -6,8 +6,7 @@
 
 use crate::cli;
 use crate::cli::args::ParsedArgs;
-use rhetsim_hotplug::{SlotAction, SlotCompletion, SlotOutcome, SlotSpec};
-use tracing::info;
+use rhetsim_hotplug::{SlotAction, SlotSpec};
 
 /// One deterministic scheduled slot action on the boot path.
 #[derive(Debug, Clone)]
@@ -74,25 +73,4 @@ pub fn parse_slot_actions(
     }
     actions.sort_by_key(|action| (action.at_ticks, action.request_id));
     Ok(actions)
-}
-
-pub(crate) fn log_completion(completion: &SlotCompletion) {
-    let state = &completion.state;
-    info!(
-        target: "boot",
-        "slot.event kind={} slot={} action={} outcome={} forced={} presence={} power={} attention={} state={} detail={}",
-        completion.event_kind(),
-        completion.slot,
-        completion.action,
-        match completion.outcome {
-            SlotOutcome::Completed => "completed",
-            SlotOutcome::Error => "error",
-        },
-        completion.forced,
-        state.presence.name(),
-        state.power.name(),
-        state.attention.name(),
-        state.state.name(),
-        completion.detail
-    );
 }

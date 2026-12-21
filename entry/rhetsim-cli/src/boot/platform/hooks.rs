@@ -418,7 +418,8 @@ impl BootPlatformHooks {
     }
 
     fn service_hotplug(&mut self, built: &mut BuiltPlatform, mtime: u64) {
-        // Scheduled hotplug actions and mediated guest slot requests.
+        // Submit scheduled hotplug actions. The driver advances the controller
+        // exactly once per step via BuiltPlatform::hotplug_step.
         if !self.prep.slot_actions.is_empty() {
             while let Some(action) = self.prep.slot_actions.get(self.slots_next_action) {
                 if action.at_ticks > mtime {
@@ -456,12 +457,6 @@ impl BootPlatformHooks {
                         submit.reason.as_deref().unwrap_or("-")
                     );
                 }
-            }
-        }
-        if built.hotplug.is_some() {
-            let completions = built.hotplug_step();
-            for completion in &completions {
-                crate::boot::hotplug::log_completion(completion);
             }
         }
     }
@@ -845,5 +840,22 @@ impl PlatformHooks for BootPlatformHooks {
     fn exit_request(&self) -> Option<ExitRequest> {
         let shared = self.shared.lock_or_recover();
         shared.pending_exit.or(shared.last_request)
+    }
+
+    fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
+        // Deterministic boot platforms do not expose an ACPI power button;
+        // accept the host poweroff request as a latched platform exit so the
+        // session runs the normal finish/dump/evidence shutdown path instead
+        // of timing out into a forced stop.
+        let mut shared = self.shared.lock_or_recover();
+        if shared.pending_exit.is_none() && shared.last_request.is_none() {
+            shared.pending_exit = Some(ExitRequest {
+                kind: ExitKind::PowerOff,
+                code: None,
+            });
+            info!(target: "boot", "host poweroff requested");
+            self.root_stop.store(true, Ordering::Release);
+        }
+        Ok(true)
     }
 }

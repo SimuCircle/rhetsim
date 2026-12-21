@@ -112,7 +112,10 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
     poweroff（架构无 host 发起路径时返回 `false` 直接 force），在
     **确定性 step timeout**（`SHUTDOWN_TIMEOUT_STEPS = 100` 个 step）内
     等待 guest 退出；guest `PowerOff`/`Failure` 通过
-    `SessionRuntime::take_exit_request` 暴露并结束会话；
+    `SessionRuntime::take_exit_request` 暴露并结束会话；生产
+    `BootPlatformHooks` 接收 host poweroff 请求并以 latch 的
+    `PowerOff` exit 收尾，使 monitor/QMP `shutdown`/`system_powerdown`
+    走正常 finish/dump/evidence 路径而非 force；
   - 超时则记录 `mode=force reason=timeout` 并 force stop；随后调用
     `SessionRuntime::finish` 收尾平台 hooks（boot 统计、profile、dump），
     停止并释放 runtime；
@@ -187,10 +190,12 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 ## 11. QMP 定位（CP-Q1）
 
 - QMP 是**兼容前端**，不是主控制协议。
-- v1 映射子集：`qmp_capabilities`、`query-status`、`stop`、`cont`、
-  `system_powerdown`、`system_reset`；以后再加
+- v1 映射子集：`qmp_capabilities`、`query-version`、`query-status`、
+  `query-commands`、`stop`、`cont`、`quit`、`system_powerdown`；以后再加
   slot/`device_add`/`device_del`。
-- 事件映射：`STOP`/`RESUME`/`SHUTDOWN`/`POWERDOWN`/`RESET`/
+- `system_reset` 不在命令表内；显式调用返回 `CommandNotFound` 错误，
+  不广播 `RESET`（交互式 guest 重启尚未实现）。
+- 事件映射：`STOP`/`RESUME`/`SHUTDOWN`/`POWERDOWN`/
   `DEVICE_DELETED` 等，来源是同一个 `SessionEvent`。
 - QMP 客户端按 dev audience 处理。
 - 已接入为本地 unix-socket 前端（`--qmp unix:<path>`），复用
@@ -201,6 +206,9 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - 产品 Session 使用独立 run dir：默认 `./rhetsim-runs/<session-id>/`
   （或 scenario 名），`--run-dir` 可覆盖。
 - 内含 `evidence.json`、`timeline.jsonl`、`metrics.json`、`checker.json`、`logs/`、`report.md`（按 A6 扩展）；批处理运行同样使用 run dir（默认相同命名）。
+- 复用同一 `--run-dir` 时，`Session::set_run_dir` 先清理旧 bundle 输出
+  （evidence/timeline/metrics/checker/report、`.tmp` 与 `logs/`），再创建
+  新布局；非 bundle 文件保留且仍不进入 digest。
 - `shutdown` 在这里落 evidence；目录保留用于 post-mortem/replay。
 - monitor 的 `evidence`/`logs` 命令读这个目录。
 - dev-platform 的 `workspace/instances` 继续只做构建环境，不混。

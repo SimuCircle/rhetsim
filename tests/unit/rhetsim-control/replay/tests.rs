@@ -46,8 +46,7 @@ fn write_bundle(dir: &Path, seed: u64, detail: &str, complete: bool, replayable:
     let timeline_text = timeline.to_jsonl();
     let timeline_path = dir.join("timeline.jsonl");
     std::fs::write(&timeline_path, &timeline_text).unwrap();
-    let canonical_material = timeline.canonical_material();
-    let timeline_sha = sha256_prefixed(canonical_material.as_bytes());
+    let timeline_sha = sha256_prefixed(timeline_text.as_bytes());
     let mut document = json!({
         "schema_version": 1,
         "complete": complete,
@@ -76,7 +75,7 @@ fn write_bundle(dir: &Path, seed: u64, detail: &str, complete: bool, replayable:
             "exit_status": "ok",
         },
         "commands": [{"request_id": 0, "name": "shutdown", "ok": true}],
-        "artifacts": [{"path": "timeline.jsonl", "bytes": canonical_material.len(), "sha256": timeline_sha}],
+        "artifacts": [{"path": "timeline.jsonl", "bytes": timeline_text.len(), "sha256": timeline_sha}],
         "timeline": {
             "path": "timeline.jsonl",
             "digest": timeline.canonical_sha256(),
@@ -231,5 +230,73 @@ fn rejects_tampered_artifact_bytes() {
     let error = ReplayEvidence::load(&path).expect_err("tampered timeline must fail");
     assert!(error.to_string().contains("artifact"), "{error}");
     assert!(error.to_string().contains("mismatch"), "{error}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn parse_commands_accepts_multi_word_names() {
+    let dir = temp_dir("multi-word");
+    let mut timeline = Timeline::new(0);
+    timeline.set_step(1);
+    timeline.record_correlated(
+        10,
+        ClockDomain::Sim,
+        "control.command",
+        "cmd-0",
+        "request_id=3 name=ip list audience=dev args=%7B%7D",
+    );
+    let timeline_text = timeline.to_jsonl();
+    std::fs::write(dir.join("timeline.jsonl"), &timeline_text).unwrap();
+    let timeline_sha = sha256_prefixed(timeline_text.as_bytes());
+    let mut document = json!({
+        "schema_version": 1,
+        "complete": true,
+        "replayable": true,
+        "manifest": {
+            "name": "demo",
+            "digest": "sha256:manifest",
+            "source": "manifest",
+        },
+        "replay": {
+            "backend": "platform",
+            "seed": 0,
+            "checker_mode": "off",
+            "run_time_ns": 1000,
+            "quantum_ns": 100,
+            "component_pins": {},
+            "env": {},
+        },
+        "session": {
+            "state": "destroyed",
+            "steps": 1,
+            "simulated_ns": 10,
+            "command_count": 1,
+            "event_count": 1,
+            "exit_code": 0,
+            "exit_status": "ok",
+        },
+        "commands": [{"request_id": 3, "name": "ip list", "args": {}, "ok": true}],
+        "artifacts": [{"path": "timeline.jsonl", "bytes": timeline_text.len(), "sha256": timeline_sha}],
+        "timeline": {
+            "path": "timeline.jsonl",
+            "digest": timeline.canonical_sha256(),
+            "events": timeline.len(),
+            "canonical": timeline.canonical_events().len(),
+            "observed": timeline.observed_events().len(),
+        },
+    });
+    let digest = canonical_sha256(&document);
+    let object = document.as_object_mut().unwrap();
+    object.insert("digest_alg".to_string(), json!("sha256"));
+    object.insert("digest".to_string(), json!(digest));
+    object.insert("observed".to_string(), json!({"host": "x"}));
+    let path = dir.join("evidence.json");
+    std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
+    let expected = ReplayEvidence::load(&path).expect("load evidence with multi-word command");
+    assert_eq!(expected.commands.len(), 1);
+    assert_eq!(expected.commands[0].name, "ip list");
+    assert_eq!(expected.commands[0].request_id, 3);
+    assert_eq!(expected.commands[0].audience, Audience::Dev);
+    assert_eq!(expected.commands[0].args, json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -246,12 +246,17 @@ pub fn build_platform(
         clock.clone(),
         timeline_for_hotplug,
     )?;
+    let hotplug_initial = hotplug
+        .as_ref()
+        .map(|controller| controller.snapshot().slots);
     let has_free_running = !free_running.is_empty();
     Ok(BuiltPlatform {
         clock,
         platform,
         hotplug,
         hotplug_host,
+        hotplug_initial,
+        hotplug_history: Vec::new(),
         exec_units,
         scopes,
         checker,

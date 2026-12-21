@@ -255,6 +255,14 @@ impl RunPreparation {
         self.boot.as_ref().map(|prep| prep.max_steps)
     }
 
+    /// Total instruction steps accumulated by the boot hooks across reboots.
+    pub fn steps_total(&self) -> u64 {
+        self.shared
+            .as_ref()
+            .map(|shared| shared.lock_or_recover().steps_total)
+            .unwrap_or(0)
+    }
+
     /// Build a fresh platform for one boot.
     pub fn build_platform(
         &self,

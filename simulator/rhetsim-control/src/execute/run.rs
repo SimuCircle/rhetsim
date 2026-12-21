@@ -9,6 +9,7 @@ use rhetsim_core::checker::{CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::{ClockDomain, HostTimeBridge, TimelineHandle};
+use rhetsim_hotplug::{SlotCompletion, SlotSnapshot};
 use rhetsim_kit::{ExecutionScopeState, ScopeId};
 use rhetsim_realizer::Platform;
 use rhetsim_runtime::{Scheduler, SimClock};
@@ -40,10 +41,25 @@ where
 {
     let mut reboots = 0u64;
     let mut sim_now = 0u64;
+    let mut total_steps = 0u64;
+    let mut slot_initial: Option<Vec<SlotSnapshot>> = None;
+    let mut slot_history: Vec<SlotCompletion> = Vec::new();
     loop {
         let mut built =
             build(options.checker_mode, options.timeline.clone()).map_err(ExecuteError::Build)?;
         apply_free_running_budget(&mut built, options);
+        if built.hotplug.is_some() {
+            if slot_initial.is_none() {
+                slot_initial = built.hotplug_initial.clone();
+            } else {
+                built.hotplug_initial = slot_initial.clone();
+            }
+            if !slot_history.is_empty() {
+                let mut merged = std::mem::take(&mut slot_history);
+                merged.append(&mut built.hotplug_history);
+                built.hotplug_history = merged;
+            }
+        }
 
         let always_on = built
             .platform
@@ -65,6 +81,7 @@ where
                 built,
                 reboots,
                 simulated_ns: sim_now,
+                steps: total_steps,
                 executed: false,
             });
         }
@@ -165,17 +182,26 @@ where
                 .scopes
                 .iter()
                 .any(|scope| scope.exec_units > 0 && !scheduler.is_free_running(scope.id));
+            let time_limited =
+                has_deterministic_units || options.free_running_max_steps == Some(u64::MAX);
             loop {
                 if !scheduler.has_active_free_running() {
                     break;
                 }
-                if has_deterministic_units
-                    && options.run_time_ns > 0
-                    && scheduler.now_ns().saturating_sub(started_ns) >= options.run_time_ns
-                {
+                let elapsed = scheduler.now_ns().saturating_sub(started_ns);
+                if time_limited && options.run_time_ns > 0 && elapsed >= options.run_time_ns {
                     break;
                 }
-                if let Err(error) = scheduler.run_quantum(options.quantum_ns.max(1)) {
+                let budget = if time_limited && options.run_time_ns > 0 {
+                    options
+                        .run_time_ns
+                        .saturating_sub(elapsed)
+                        .max(1)
+                        .min(options.quantum_ns.max(1))
+                } else {
+                    options.quantum_ns.max(1)
+                };
+                if let Err(error) = scheduler.run_quantum(budget) {
                     on_checker(built.checker.as_ref());
                     return Err(ExecuteError::Run(error.to_string()));
                 }
@@ -190,6 +216,7 @@ where
                         return Err(ExecuteError::Run(error));
                     }
                 }
+                let _ = built.hotplug_step();
                 if pending_exit.is_none() {
                     pending_exit = built.take_exit_request();
                 }
@@ -197,6 +224,7 @@ where
                     break;
                 }
             }
+            total_steps = total_steps.saturating_add(slices);
             info!(target: "sched", "Simulation complete:");
             info!(target: "sched", "  Slices executed: {slices}");
             info!(target: "sched", "  Total ns elapsed: {}", scheduler.now_ns().saturating_sub(sim_now));
@@ -213,6 +241,7 @@ where
             });
             match result {
                 Ok(stats) => {
+                    total_steps = total_steps.saturating_add(stats.quanta_executed);
                     info!(target: "sched", "Simulation complete:");
                     info!(target: "sched", "  Quanta executed: {}", stats.quanta_executed);
                     info!(target: "sched", "  Total ns elapsed: {}", stats.total_ns_elapsed);
@@ -279,6 +308,7 @@ where
                 built,
                 reboots,
                 simulated_ns: sim_now,
+                steps: total_steps,
                 executed: true,
             });
         }
@@ -292,6 +322,7 @@ where
                 built,
                 reboots,
                 simulated_ns: sim_now,
+                steps: total_steps,
                 executed: true,
             });
         }
@@ -312,6 +343,8 @@ where
                 );
             }
         }
+        slot_initial = built.hotplug_initial.clone().or(slot_initial);
+        slot_history = std::mem::take(&mut built.hotplug_history);
         drop(scheduler);
     }
 }

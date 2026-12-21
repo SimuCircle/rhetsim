@@ -380,3 +380,30 @@ fn canonical_artifacts_exclude_logs_and_unknown_run_dir_files() {
         .any(|artifact| artifact["path"] == "unrelated.txt"));
     assert!(run_dir_a.logs_dir().join("guest.log").is_file());
 }
+
+#[test]
+fn replay_load_rejects_deleted_observed_artifact() {
+    let temp = TempPath::new("observed-delete");
+    let mut session = Session::with_builtins();
+    session.set_label("observed delete");
+    session.set_evidence_metadata(test_metadata());
+    let run_dir = RunDir::new(temp.path().join("session"));
+    session.set_run_dir(run_dir.clone()).unwrap();
+    std::fs::write(run_dir.logs_dir().join("guest.log"), b"hello").unwrap();
+    session.attach_runtime(Box::new(SnapshotRuntime {
+        metrics: Some(MetricsBundle::empty()),
+        checker: Some(CheckerBundle::off()),
+        now: 0,
+    }));
+    session.run().unwrap();
+    session.tick(10).unwrap();
+    session.shutdown().unwrap();
+    session.finalize_evidence().unwrap();
+
+    std::fs::remove_file(run_dir.logs_dir().join("guest.log")).unwrap();
+    let error = rhetsim_control::ReplayEvidence::load(&run_dir.evidence_path())
+        .expect_err("deleted observed log must fail verification");
+    let message = error.to_string();
+    assert!(message.contains("observed artifact"), "{message}");
+    assert!(message.contains("guest.log"), "{message}");
+}

@@ -62,6 +62,8 @@ bitflags! {
         const TIMED = 1 << 8;
         /// Exposes per-hart interrupt lines (implements IrqProvider).
         const IRQ_PROVIDER = 1 << 9;
+        /// Supports container-owned hotplug slots (implements SlotEndpoint).
+        const SLOT_ENDPOINT = 1 << 10;
     }
 }
 

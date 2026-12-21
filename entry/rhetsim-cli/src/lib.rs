@@ -26,6 +26,7 @@ pub mod quick;
 pub mod replay;
 pub mod report;
 mod run_document;
+mod signals;
 mod subcommands;
 
 pub use boot::console::{parse_child_stop_markers, parse_child_uart_inputs, ChildUartInputSpec};

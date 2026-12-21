@@ -13,6 +13,7 @@ fn metadata() -> EvidenceMetadata {
         checker_mode: Some("off".to_string()),
         run_time_ns: Some(10_000),
         quantum_ns: Some(1_000),
+        max_reboots: 0,
         replayable: true,
         component_pins: BTreeMap::new(),
         env: BTreeMap::new(),

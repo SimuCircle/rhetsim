@@ -367,3 +367,155 @@ fn batch_boot_poweroff_evidence_replays_via_cli() {
     assert_eq!(replay.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("replayable=false"), "{stderr}");
 }
+
+#[test]
+fn batch_free_running_boot_honours_explicit_run_time() {
+    let dir = temp_dir().join("batch-free-running-run-time");
+    let marker = b"as init process\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0));
+    let manifest = dir.join("manifest.toml");
+    let run_dir = dir.join("run");
+    let output = run(&[
+        manifest.to_str().expect("manifest path"),
+        "--batch",
+        "--run-time",
+        "1000",
+        "--steps",
+        "1000000",
+        "--run-dir",
+        run_dir.to_str().expect("run dir"),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Total ns elapsed: 1000"), "{stderr}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["replay"]["run_time_ns"], 1000);
+    assert_eq!(evidence["session"]["simulated_ns"], 1000);
+    let steps = evidence["session"]["steps"].as_u64().expect("steps");
+    assert!(steps > 0, "{evidence}");
+    assert!(
+        steps < 1_000_000,
+        "run-time must stop before --steps: {steps}"
+    );
+}
+
+#[test]
+fn session_shutdown_uses_graceful_host_poweroff() {
+    let dir = temp_dir().join("session-host-poweroff");
+    write_endpoint_manifest(&dir, &endpoint_firmware(b"SHUTDOWN_LOOP\n", 0));
+    let manifest = dir.join("manifest.toml");
+    let run_dir = dir.join("run");
+    let mut child = std::process::Command::new(crate::support::cli_bin())
+        .arg("run")
+        .arg(&manifest)
+        .arg("--monitor")
+        .arg("stdio")
+        .arg("--monitor-json")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .arg("--steps")
+        .arg("1000000")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn rhetsim monitor");
+    {
+        use std::io::Write as _;
+        child
+            .stdin
+            .as_mut()
+            .expect("piped stdin")
+            .write_all(b"shutdown\n")
+            .expect("write shutdown");
+    }
+    drop(child.stdin.take());
+    let output = child.wait_with_output().expect("wait for rhetsim");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "rhetsim failed: {stderr}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["session"]["state"], "destroyed");
+    assert_eq!(evidence["session"]["exit_status"], "ok");
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    let events: Vec<serde_json::Value> = timeline
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    let shutdown = events
+        .iter()
+        .find(|event| event["kind"] == "session.shutdown")
+        .expect("session.shutdown event");
+    let detail = shutdown["detail"].as_str().unwrap_or("");
+    assert!(detail.contains("request=poweroff"), "{shutdown}");
+    assert!(!detail.contains("unsupported"), "{shutdown}");
+    assert!(!detail.contains("mode=force"), "{shutdown}");
+    assert!(events
+        .iter()
+        .any(|event| event["kind"] == "session.guest_exit"
+            && event["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("kind=poweroff"))));
+    assert!(events.iter().any(|event| event["kind"] == "boot.poweroff"));
+}
+
+#[test]
+fn batch_slot_actions_record_history_and_steps_in_evidence() {
+    let dir = temp_dir().join("batch-slot-history");
+    let marker = b"as init process\n";
+    write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0));
+    let manifest = dir.join("manifest.toml");
+    let text = std::fs::read_to_string(&manifest).expect("read manifest");
+    std::fs::write(
+        &manifest,
+        format!(
+            "{text}\n[[templates]]\nid = \"endpoint\"\nkind = \"rhetsim-misc-hotplug-endpoint\"\n\n\
+             [[slots]]\nid = \"slot0\"\ntemplate = \"endpoint\"\nintx = 7\n\n\
+             [slots.bdf]\nbus = 1\ndevice = 0\nfunction = 0\n\n\
+             [slots.window]\nbase = 0x10000000\nsize = 0x1000\n"
+        ),
+    )
+    .expect("write manifest with slot");
+    let run_dir = dir.join("run");
+    let output = std::process::Command::new(crate::support::test_bin())
+        .arg("run")
+        .arg(&manifest)
+        .arg("--batch")
+        .arg("--run-time")
+        .arg("1000")
+        .arg("--steps")
+        .arg("1000000")
+        .arg("--slot-action-at")
+        .arg("0:slot0:plug")
+        .arg("--run-dir")
+        .arg(&run_dir)
+        .output()
+        .expect("run rhetsim-test");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let evidence: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
+    )
+    .expect("parse evidence");
+    assert_eq!(evidence["complete"], true);
+    assert_eq!(evidence["slots"]["initial"].as_array().unwrap().len(), 1);
+    assert_eq!(evidence["slots"]["initial"][0]["presence"], "absent");
+    assert_eq!(evidence["slots"]["current"][0]["presence"], "present");
+    let history = evidence["slots"]["history"].as_array().unwrap();
+    assert!(
+        history.iter().any(|entry| entry["slot"] == "slot0"
+            && entry["action"] == "plug"
+            && entry["outcome"] == "completed"),
+        "{evidence}"
+    );
+    assert!(evidence["session"]["steps"].as_u64().unwrap() > 0);
+}

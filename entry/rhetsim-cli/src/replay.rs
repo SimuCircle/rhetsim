@@ -373,7 +373,7 @@ pub fn run(
         BootPreparationOptions {
             interactive: !batch_replay,
             session_mode: !batch_replay,
-            max_reboots: 0,
+            max_reboots: expected.max_reboots,
         },
         None,
     ) {
@@ -437,6 +437,7 @@ pub fn run(
             expected.source.as_deref(),
             checker_mode,
             expected.seed,
+            expected.max_reboots,
             run_time_ns,
             quantum_ns,
             &run_dir,
@@ -458,7 +459,7 @@ pub fn run(
         quantum_ns,
         steps: preparation.boot_steps(),
         free_running_max_steps: None,
-        max_reboots: 0,
+        max_reboots: expected.max_reboots,
         checker_mode,
         timeline: Some(Arc::clone(&timeline)),
     };
@@ -485,7 +486,20 @@ pub fn run(
     let _cleanup = TempRunDir(replay_dir.clone());
     let run_dir = RunDir::new(&replay_dir);
 
-    let mut session = Session::with_builtins();
+    let (ip_session, preloaded_ips) = match monitor::prepare_ip_session(Some(&built)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let message = format!("replay: prepare IP session: {error}");
+            return ReplayRun::failed(
+                json!({"status": "error", "matched": false, "reason": message}),
+                false,
+                Some(checker_mode),
+                CliError::runtime(message),
+                None,
+            );
+        }
+    };
+    let mut session = Session::with_builtins_and_ip(ip_session);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
     let mut metadata = monitor::evidence_metadata(
@@ -496,6 +510,7 @@ pub fn run(
         expected.seed,
         expected.run_time_ns,
         expected.quantum_ns,
+        expected.max_reboots,
     );
     // The source kind is a metadata label; keep the original bundle's label so
     // replaying a manifest-scoped bundle through the shared `run` command still
@@ -517,6 +532,7 @@ pub fn run(
     }
     info!(target: "monitor", "Replay run directory: {}", run_dir.root().display());
     monitor::record_start_and_topology(&mut session, document, &metadata, &built);
+    monitor::record_preloaded_ips(&mut session, &preloaded_ips);
 
     let catalog = crate::catalog().ok();
     let console = monitor::find_console(&built.platform, catalog.as_ref());

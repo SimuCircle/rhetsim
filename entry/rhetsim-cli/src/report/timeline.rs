@@ -17,14 +17,18 @@ pub(crate) struct TimelineOutput {
 }
 
 /// Build a timeline when `--timeline <path>` is given.
-pub(crate) fn from_args(parsed: &crate::cli::args::ParsedArgs) -> Option<TimelineOutput> {
-    let path = parsed.str("--timeline")?;
-    let seed = parsed.num("--seed", 0);
+pub(crate) fn from_args(
+    parsed: &crate::cli::args::ParsedArgs,
+) -> Result<Option<TimelineOutput>, crate::cli::CliError> {
+    let seed = parsed.opt_num_checked("--seed")?.unwrap_or(0);
+    let Some(path) = parsed.str("--timeline") else {
+        return Ok(None);
+    };
     let handle = Timeline::handle(seed);
-    Some(TimelineOutput {
+    Ok(Some(TimelineOutput {
         handle,
         path: PathBuf::from(path),
-    })
+    }))
 }
 
 /// Write the JSONL timeline and log its summary.

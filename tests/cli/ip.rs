@@ -637,3 +637,133 @@ fn scenario_ip_references_are_gated_and_versions_recorded() {
     assert!(loaded[0]["digest"].as_str().unwrap().starts_with("sha256:"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn replay_preserves_ip_session_commands_and_evidence() {
+    let dir = temp_dir("replay-load");
+    let ip_root = dir.join("ip-root");
+    let package = write_package(&dir, None);
+    let installed = run_cli_env(&ip_root, &["ip", "install", package.to_str().unwrap()]);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(&manifest, SIMPLE_MANIFEST).expect("write manifest");
+    let (child, socket, run_dir) = spawn_monitor(&dir, &manifest, &ip_root, None);
+    let (mut reader, mut writer) = connect(&socket);
+    let mut events = Vec::new();
+    for (id, command, args) in [
+        (1, "ip list", Value::Null),
+        (2, "ip load", json!({"spec": "fixture-plugin-timer@0.1.0"})),
+        (3, "ip list", Value::Null),
+        (
+            4,
+            "ip unload",
+            json!({"spec": "fixture-plugin-timer@0.1.0"}),
+        ),
+        (5, "shutdown", Value::Null),
+    ] {
+        let response = call_args(&mut reader, &mut writer, id, command, args, &mut events);
+        assert!(response.get("error").is_none(), "{command}: {response}");
+    }
+    drop(reader);
+    drop(writer);
+    let output = child.wait_with_output().expect("wait for monitor");
+    assert!(
+        output.status.success(),
+        "monitor failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let evidence_path = run_dir.join("evidence.json");
+    let evidence: Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence_path).expect("read evidence"))
+            .expect("parse evidence");
+    assert_eq!(
+        evidence["ips"]["packages"].as_array().unwrap().len(),
+        1,
+        "{evidence}"
+    );
+    let replay = run_cli_env(
+        &ip_root,
+        &[
+            "run",
+            manifest.to_str().unwrap(),
+            "--replay",
+            evidence_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        replay.status.success(),
+        "replay failed: {}",
+        stderr(&replay)
+    );
+    assert!(
+        stdout(&replay).contains("replay: matched"),
+        "{}",
+        stdout(&replay)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_evidence_records_preloaded_ip_and_replays() {
+    let dir = temp_dir("batch-replay");
+    let ip_root = dir.join("ip-root");
+    let package = write_package(&dir, None);
+    let installed = run_cli_env(&ip_root, &["ip", "install", package.to_str().unwrap()]);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(&manifest, SIMPLE_MANIFEST).expect("write manifest");
+    let run_dir = dir.join("run");
+    let run = run_cli_env(
+        &ip_root,
+        &[
+            "--ip",
+            "fixture-plugin-timer@0.1.0",
+            "run",
+            manifest.to_str().unwrap(),
+            "--batch",
+            "--run-time",
+            "1000",
+            "--run-dir",
+            run_dir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let evidence_path = run_dir.join("evidence.json");
+    let evidence: Value =
+        serde_json::from_str(&std::fs::read_to_string(&evidence_path).expect("read evidence"))
+            .expect("parse evidence");
+    assert_eq!(
+        evidence["ips"]["loaded"].as_array().unwrap().len(),
+        1,
+        "{evidence}"
+    );
+    assert_eq!(
+        evidence["ips"]["packages"][0]["name"],
+        "fixture-plugin-timer"
+    );
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    assert!(timeline.contains("\"ip.loaded\""), "{timeline}");
+    assert!(timeline.contains("origin=startup"), "{timeline}");
+    let replay = run_cli_env(
+        &ip_root,
+        &[
+            "--ip",
+            "fixture-plugin-timer@0.1.0",
+            "run",
+            manifest.to_str().unwrap(),
+            "--replay",
+            evidence_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        replay.status.success(),
+        "replay failed: {}",
+        stderr(&replay)
+    );
+    assert!(
+        stdout(&replay).contains("replay: matched"),
+        "{}",
+        stdout(&replay)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

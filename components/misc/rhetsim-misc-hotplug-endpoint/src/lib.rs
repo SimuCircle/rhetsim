@@ -8,7 +8,8 @@ use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{
-    unit_capabilities, HostPoll, MemTargetCapability, QuiesceStatus, Unit, UnitId, UnitPowerState,
+    unit_capabilities, HostPoll, MemTargetCapability, QuiesceStatus, SlotEndpoint, Unit, UnitId,
+    UnitPowerState,
 };
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
@@ -73,8 +74,38 @@ impl Unit for HotplugEndpoint {
     }
 }
 
+impl SlotEndpoint for HotplugEndpoint {
+    fn attach(
+        &mut self,
+        _host: &mut dyn std::any::Any,
+        _binding: &rhetsim_kit::unit::SlotBinding,
+    ) -> rhetsim_kit::error::RhetResult<()> {
+        Ok(())
+    }
+
+    fn detach(
+        &mut self,
+        _host: &mut dyn std::any::Any,
+        _binding: &rhetsim_kit::unit::SlotBinding,
+    ) -> rhetsim_kit::error::RhetResult<()> {
+        Ok(())
+    }
+
+    fn set_power(
+        &mut self,
+        _host: &mut dyn std::any::Any,
+        _binding: &rhetsim_kit::unit::SlotBinding,
+        _on: bool,
+    ) -> rhetsim_kit::error::RhetResult<()> {
+        Ok(())
+    }
+}
+
 unit_capabilities! {
     HotplugEndpoint {
+        slot_endpoint: |this| {
+            Some(this)
+        },
     }
 }
 

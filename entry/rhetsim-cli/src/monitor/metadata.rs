@@ -1,8 +1,47 @@
 //! Monitor evidence metadata and deterministic topology event recording.
 
-use rhetsim_control::{BuiltPlatform, EvidenceMetadata, Session};
+use rhetsim_control::{Audience, BuiltPlatform, EvidenceMetadata, Session};
 use rhetsim_core::checker::CheckerMode;
+use rhetsim_core::sync::MutexExt;
 use rhetsim_manifest::ManifestDocument;
+use std::collections::BTreeMap;
+
+/// Count live unit kinds in a realized platform for IP unload checks.
+pub fn live_unit_kinds(platform: &rhetsim_realizer::Platform) -> BTreeMap<String, usize> {
+    let mut kinds = BTreeMap::new();
+    for unit in platform.all_units() {
+        {
+            let guard = unit.lock_or_recover();
+            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
+        }
+    }
+    kinds
+}
+
+/// Build the session IP registry from startup-preloaded packages and the
+/// realized platform's live unit kinds.
+pub fn prepare_ip_session(
+    built: Option<&BuiltPlatform>,
+) -> Result<(rhetsim_ip::IpSession, Vec<rhetsim_ip::IpEvidence>), String> {
+    let live_kinds = built
+        .map(|built| live_unit_kinds(&built.platform))
+        .unwrap_or_default();
+    let reserved_kinds = crate::composition::catalog::base_known_kinds()
+        .map_err(|error| format!("build IP reservation set: {error}"))?;
+    let ip_session = crate::composition::plugins::build_ip_session(live_kinds, reserved_kinds)
+        .map_err(|error| format!("open IP library: {error}"))?;
+    let preloaded = ip_session.preloaded_records();
+    Ok((ip_session, preloaded))
+}
+
+/// Record canonical startup events for preloaded IP packages.
+pub fn record_preloaded_ips(session: &mut Session, records: &[rhetsim_ip::IpEvidence]) {
+    for record in records {
+        let detail = format!("{} origin=startup", record.event_detail());
+        session.record_event_correlated("ip.loaded", "ip", detail.clone());
+        session.emit_event("ip.loaded", Audience::Dev, Some(detail));
+    }
+}
 
 /// Record the deterministic run-start and topology timeline events.
 pub fn record_start_and_topology(
@@ -95,6 +134,7 @@ pub fn checker_mode_name(mode: CheckerMode) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn evidence_metadata(
     document: &ManifestDocument,
     built: &BuiltPlatform,
@@ -103,6 +143,7 @@ pub fn evidence_metadata(
     seed: u64,
     run_time_ns: Option<u64>,
     quantum_ns: Option<u64>,
+    max_reboots: u64,
 ) -> EvidenceMetadata {
     evidence_metadata_with_replayable(
         document,
@@ -111,12 +152,14 @@ pub fn evidence_metadata(
         seed,
         run_time_ns,
         quantum_ns,
+        max_reboots,
         built.is_replayable(),
     )
 }
 
 /// Build evidence metadata with an explicit replayability flag (used for
 /// aborted batch runs where no realized platform is available).
+#[allow(clippy::too_many_arguments)]
 pub fn evidence_metadata_with_replayable(
     document: &ManifestDocument,
     checker_mode: CheckerMode,
@@ -124,6 +167,7 @@ pub fn evidence_metadata_with_replayable(
     seed: u64,
     run_time_ns: Option<u64>,
     quantum_ns: Option<u64>,
+    max_reboots: u64,
     replayable: bool,
 ) -> EvidenceMetadata {
     let mut metadata = EvidenceMetadata {
@@ -134,6 +178,7 @@ pub fn evidence_metadata_with_replayable(
         checker_mode: Some(checker_mode_name(checker_mode).to_string()),
         run_time_ns,
         quantum_ns,
+        max_reboots,
         replayable,
         component_pins: std::collections::BTreeMap::new(),
         env: std::collections::BTreeMap::new(),

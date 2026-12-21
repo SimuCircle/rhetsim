@@ -388,3 +388,33 @@ fn rejects_invalid_domain_template_ready_and_duplicate_ids() {
         report.errors
     );
 }
+
+#[test]
+fn rejects_slot_template_without_slot_endpoint_capability() {
+    let text = BASE.replace(
+        "kind = \"rhetsim-misc-hotplug-endpoint\"",
+        "kind = \"rhetsim-io-uart\"",
+    );
+    let manifest = load_from_str(&text).expect("manifest");
+    let mut catalog = ComponentCatalog::new();
+    catalog
+        .insert(rhetsim_misc_hotplug_endpoint::hotplug_endpoint_class().expect("class"))
+        .expect("insert");
+    catalog
+        .insert(rhetsim_io_uart::uart_class().expect("uart class"))
+        .expect("insert");
+    let expanded = Expander::new()
+        .expand_with_catalog(&manifest, &catalog)
+        .expect("expand");
+    let report = Validator::new()
+        .validate_expanded_with_catalog(&expanded, &catalog)
+        .expect("validate");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("SlotEndpoint capability")),
+        "{:?}",
+        report.errors
+    );
+}

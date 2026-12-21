@@ -158,6 +158,8 @@ rhetsim-test run ./manifest.toml --batch \
   stdio 用户 monitor + unix 开发者 monitor；typed registry/audience；
  命令在 step 边界应用；空闲时响应命令。
 - `Ctrl-A c` 在 guest 串口 ↔ 用户 monitor 间切换。
+- SIGINT/SIGTERM（含 Ctrl-C）在 monitor 会话中 latch 成优雅收尾：跳出
+  会话循环、调用 Session shutdown/finish 并落 evidence，不直接杀进程。
 - QMP：按 control-plane `CP-Q1`，作为本地 unix 兼容前端，不扩成主协议。
 - `evidence`/`logs` 命令与 evidence 契约对齐。
 

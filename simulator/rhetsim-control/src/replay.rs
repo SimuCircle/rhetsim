@@ -197,6 +197,8 @@ pub struct ReplayEvidence {
     pub run_time_ns: Option<u64>,
     /// Requested scheduler quantum in ns.
     pub quantum_ns: Option<u64>,
+    /// Requested maximum guest reboot count.
+    pub max_reboots: u64,
     /// Component pins.
     pub component_pins: BTreeMap<String, String>,
     /// Selected environment values.
@@ -308,6 +310,10 @@ impl ReplayEvidence {
         let quantum_ns = replay
             .and_then(|replay| replay.get("quantum_ns"))
             .and_then(Value::as_u64);
+        let max_reboots = replay
+            .and_then(|replay| replay.get("max_reboots"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let component_pins = string_map(replay.and_then(|replay| replay.get("component_pins")));
         let env = string_map(replay.and_then(|replay| replay.get("env")));
         let session = object.get("session").and_then(Value::as_object);
@@ -408,6 +414,7 @@ impl ReplayEvidence {
             checker_mode,
             run_time_ns,
             quantum_ns,
+            max_reboots,
             component_pins,
             env,
             evidence_digest,
@@ -520,40 +527,50 @@ pub fn timeline_sha256(seed: u64, canonical_events: &[ReplayEvent]) -> String {
     sha256_prefixed(material.as_bytes())
 }
 
+fn parse_control_command_fields(detail: &str) -> Option<(&str, &str, &str, Option<&str>)> {
+    // Canonical detail format:
+    //   request_id=<id> name=<name> audience=<aud> args=<encoded>
+    // Command names may contain spaces (``ip list``, ``slot plug``,
+    // ``component add``), so delimit on the following key, not whitespace.
+    let rest = detail.strip_prefix("request_id=")?;
+    let (request_id, rest) = rest.split_once(' ')?;
+    let rest = rest.strip_prefix("name=")?;
+    let (name, rest) = rest.split_once(" audience=")?;
+    let (audience, args) = match rest.split_once(" args=") {
+        Some((audience, args)) => (audience, Some(args)),
+        None => (rest.trim_end(), None),
+    };
+    Some((request_id, name, audience, args))
+}
+
 fn parse_commands(events: &[ReplayEvent]) -> Result<Vec<ReplayCommand>, ReplayError> {
     let mut commands = Vec::new();
     for event in events
         .iter()
         .filter(|event| event.kind == "control.command")
     {
-        let mut fields = BTreeMap::new();
-        for token in event.detail.split_whitespace() {
-            if let Some((key, value)) = token.split_once('=') {
-                fields.insert(key, value);
-            }
-        }
-        let request_id = fields
-            .get("request_id")
-            .and_then(|value| value.parse::<u64>().ok())
+        let (request_id, name, audience, args) = parse_control_command_fields(&event.detail)
             .ok_or_else(|| {
                 ReplayError::Parse(format!(
-                    "control.command event {} is missing request_id",
-                    event.id
+                    "control.command event {} has malformed detail '{}'",
+                    event.id, event.detail
                 ))
             })?;
-        let name = fields
-            .get("name")
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| {
-                ReplayError::Parse(format!(
-                    "control.command event {} is missing name",
-                    event.id
-                ))
-            })?
-            .to_string();
-        let audience = match fields.get("audience").copied() {
-            Some("user") => Audience::User,
-            Some("dev") => Audience::Dev,
+        let request_id = request_id.parse::<u64>().map_err(|_| {
+            ReplayError::Parse(format!(
+                "control.command event {} is missing request_id",
+                event.id
+            ))
+        })?;
+        if name.is_empty() {
+            return Err(ReplayError::Parse(format!(
+                "control.command event {} is missing name",
+                event.id
+            )));
+        }
+        let audience = match audience {
+            "user" => Audience::User,
+            "dev" => Audience::Dev,
             other => {
                 return Err(ReplayError::Parse(format!(
                     "control.command event {} has invalid audience {other:?}",
@@ -561,14 +578,14 @@ fn parse_commands(events: &[ReplayEvent]) -> Result<Vec<ReplayCommand>, ReplayEr
                 )))
             }
         };
-        let args = match fields.get("args") {
+        let args = match args {
             Some(encoded) => decode_command_args(encoded)?,
             None => Value::Null,
         };
         commands.push(ReplayCommand {
             step: event.step,
             request_id,
-            name,
+            name: name.to_string(),
             audience,
             args,
         });
@@ -593,29 +610,55 @@ fn safe_artifact_path(relative: &str) -> Result<&Path, ReplayError> {
 
 fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<(), ReplayError> {
     let root = evidence_path.parent().unwrap_or_else(|| Path::new("."));
-    let observed = document
+    let observed_object = document
         .get("observed")
-        .and_then(|observed| observed.get("artifacts"))
-        .and_then(Value::as_array);
-    if let Some(entries) = observed {
-        for entry in entries {
-            let relative = entry
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ReplayError::Parse("observed artifact is missing path".into()))?;
-            let relative_path = safe_artifact_path(relative)?;
-            let bytes = entry.get("bytes").and_then(Value::as_u64).ok_or_else(|| {
-                ReplayError::Parse(format!("observed artifact '{relative}' is missing bytes"))
-            })?;
-            let sha = entry.get("sha256").and_then(Value::as_str).ok_or_else(|| {
-                ReplayError::Parse(format!("observed artifact '{relative}' is missing sha256"))
-            })?;
-            let data = std::fs::read(root.join(relative_path)).map_err(|error| {
-                ReplayError::Integrity(format!("observed artifact '{relative}': {error}"))
-            })?;
-            if data.len() as u64 != bytes || sha256_prefixed(&data) != sha {
+        .ok_or_else(|| ReplayError::Parse("evidence is missing observed section".into()))?
+        .as_object()
+        .ok_or_else(|| ReplayError::Parse("evidence observed section is not an object".into()))?;
+    let mut observed_paths = BTreeMap::new();
+    match observed_object.get("artifacts") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(entries)) => {
+            for entry in entries {
+                let relative = entry.get("path").and_then(Value::as_str).ok_or_else(|| {
+                    ReplayError::Parse("observed artifact is missing path".into())
+                })?;
+                let relative_path = safe_artifact_path(relative)?;
+                let bytes = entry.get("bytes").and_then(Value::as_u64).ok_or_else(|| {
+                    ReplayError::Parse(format!("observed artifact '{relative}' is missing bytes"))
+                })?;
+                let sha = entry.get("sha256").and_then(Value::as_str).ok_or_else(|| {
+                    ReplayError::Parse(format!("observed artifact '{relative}' is missing sha256"))
+                })?;
+                let data = std::fs::read(root.join(relative_path)).map_err(|error| {
+                    ReplayError::Integrity(format!("observed artifact '{relative}': {error}"))
+                })?;
+                if data.len() as u64 != bytes || sha256_prefixed(&data) != sha {
+                    return Err(ReplayError::Integrity(format!(
+                        "observed artifact '{relative}' size/sha256 mismatch"
+                    )));
+                }
+                observed_paths.insert(relative.to_string(), ());
+            }
+        }
+        Some(_) => {
+            return Err(ReplayError::Parse(
+                "evidence observed.artifacts is not a list".into(),
+            ));
+        }
+    }
+    // Every file under logs/ is an observed bundle artifact and must be
+    // listed in evidence; an unlisted log means the observed section was
+    // stripped or a stale file leaked into the bundle.
+    let logs = root.join("logs");
+    if logs.is_dir() {
+        let mut files = Vec::new();
+        collect_observed_logs(&logs, &logs, &mut files)?;
+        for relative in files {
+            let key = format!("logs/{relative}");
+            if !observed_paths.contains_key(&key) {
                 return Err(ReplayError::Integrity(format!(
-                    "observed artifact '{relative}' size/sha256 mismatch"
+                    "observed artifact '{key}' is not recorded in evidence"
                 )));
             }
         }
@@ -666,6 +709,39 @@ fn verify_artifacts(document: &Value, evidence_path: &Path) -> Result<(), Replay
             "evidence artifact '{relative}' size/sha256 mismatch"
         )));
     }
+    Ok(())
+}
+
+fn collect_observed_logs(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), ReplayError> {
+    let entries = std::fs::read_dir(dir).map_err(|error| {
+        ReplayError::Integrity(format!("read observed logs '{}': {error}", dir.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            ReplayError::Integrity(format!("read observed logs '{}': {error}", dir.display()))
+        })?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|error| {
+            ReplayError::Integrity(format!("stat observed log '{}': {error}", path.display()))
+        })?;
+        if file_type.is_dir() {
+            collect_observed_logs(root, &path, out)?;
+        } else if file_type.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".tmp") {
+                out.push(relative);
+            }
+        }
+    }
+    out.sort();
     Ok(())
 }
 

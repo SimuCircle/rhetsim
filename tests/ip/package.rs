@@ -358,3 +358,19 @@ fn session_load_unload_tracks_live_instances_and_evidence_audit() {
     assert!(error.to_string().contains("conflicts"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rejects_unknown_ip_manifest_fields() {
+    let dir = temp_dir("unknown-field");
+    let package = write_package(&dir, None);
+    let manifest_path = package.join("ip.toml");
+    let manifest = std::fs::read_to_string(&manifest_path).expect("read manifest");
+    let tampered = manifest.replace("license = \"MIT\"", "license = \"MIT\"\nunexpected = true");
+    std::fs::write(&manifest_path, tampered).expect("write bad manifest");
+    let library = IpLibrary::new(library_root(&dir));
+    let error = library.install(&package).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("unknown field `unexpected`"), "{message}");
+    assert!(library.list().expect("list").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

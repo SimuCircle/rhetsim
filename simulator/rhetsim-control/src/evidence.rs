@@ -26,6 +26,8 @@ pub struct EvidenceMetadata {
     pub run_time_ns: Option<u64>,
     /// Requested scheduler quantum in nanoseconds.
     pub quantum_ns: Option<u64>,
+    /// Requested maximum guest reboot count.
+    pub max_reboots: u64,
     /// Whether the backend is deterministic and replayable.
     pub replayable: bool,
     /// Component pins (sorted by name).
@@ -44,6 +46,7 @@ impl Default for EvidenceMetadata {
             checker_mode: None,
             run_time_ns: None,
             quantum_ns: None,
+            max_reboots: 0,
             replayable: true,
             component_pins: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -342,6 +345,7 @@ pub fn evidence_json_with_observed(
             "checker_mode": input.metadata.checker_mode,
             "run_time_ns": input.metadata.run_time_ns,
             "quantum_ns": input.metadata.quantum_ns,
+            "max_reboots": input.metadata.max_reboots,
             "component_pins": input.metadata.component_pins,
             "env": input.metadata.env,
         },

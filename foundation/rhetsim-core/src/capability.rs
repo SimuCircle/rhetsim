@@ -475,6 +475,9 @@ impl CapabilityTable {
         if self.irq_provider.is_some() || self.irq_controller.is_some() {
             caps |= UnitCaps::IRQ_PROVIDER;
         }
+        if self.slot_endpoint.is_some() {
+            caps |= UnitCaps::SLOT_ENDPOINT;
+        }
         caps
     }
 

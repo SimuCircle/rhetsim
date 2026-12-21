@@ -178,7 +178,6 @@ fn qmp_maps_commands_and_events_to_the_session() {
         "stop",
         "cont",
         "quit",
-        "system_reset",
         "system_powerdown",
     ] {
         assert!(
@@ -208,12 +207,14 @@ fn qmp_maps_commands_and_events_to_the_session() {
     assert_eq!(status["return"]["status"], "running");
     assert_eq!(status["return"]["running"], true);
 
-    assert_eq!(
-        client.command("system_reset", Value::Null)["return"],
-        json!({})
+    let reset = client.command("system_reset", Value::Null);
+    assert_eq!(reset["error"]["class"], "CommandNotFound", "{reset}");
+    assert!(
+        reset["error"]["desc"]
+            .as_str()
+            .is_some_and(|desc| desc.contains("system_reset") && desc.contains("not supported")),
+        "{reset}"
     );
-    let reset_event = client.wait_for_event("RESET");
-    assert_event_shape(&reset_event);
 
     assert_eq!(client.command("quit", Value::Null)["return"], json!({}));
     let shutdown_event = client.wait_for_event("SHUTDOWN");

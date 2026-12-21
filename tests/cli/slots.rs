@@ -430,6 +430,21 @@ fn dev_monitor_slot_and_component_commands_emit_events_and_evidence() {
             "timeline missing {kind}:\n{timeline}"
         );
     }
+    let replay = run_cli(&[
+        "run",
+        manifest.to_str().expect("manifest path"),
+        "--replay",
+        run_dir
+            .join("evidence.json")
+            .to_str()
+            .expect("evidence path"),
+    ]);
+    assert_eq!(replay.status.code(), Some(0), "{}", stderr(&replay));
+    assert!(
+        stdout(&replay).contains("replay: matched"),
+        "{}",
+        stdout(&replay)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -475,5 +490,94 @@ size = 1048576
     drop(writer);
     let output = child.wait_with_output().expect("wait for monitor");
     assert!(output.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slot_controller_advances_once_per_session_step() {
+    let dir = temp_dir("single-step");
+    let manifest = dir.join("manifest.toml");
+    std::fs::write(&manifest, MANIFEST).expect("write manifest");
+    let (child, socket, run_dir) = spawn_monitor(&dir, &manifest);
+    let (mut reader, mut writer) = connect(&socket);
+    let mut events = Vec::new();
+
+    let plugged = call_args(
+        &mut reader,
+        &mut writer,
+        1,
+        "slot plug",
+        json!(["slot1", "pending-endpoint"]),
+        &mut events,
+    );
+    assert_eq!(plugged["result"]["accepted"], true, "{plugged}");
+    let unplugged = call_args(
+        &mut reader,
+        &mut writer,
+        2,
+        "slot unplug",
+        json!({"slot": "slot1"}),
+        &mut events,
+    );
+    assert_eq!(unplugged["result"]["accepted"], true, "{unplugged}");
+    std::thread::sleep(Duration::from_millis(100));
+    let status = call_args(
+        &mut reader,
+        &mut writer,
+        3,
+        "slot status",
+        json!(["slot1"]),
+        &mut events,
+    );
+    assert_eq!(status["result"]["presence"], "present", "{status}");
+    let shutdown = call_args(
+        &mut reader,
+        &mut writer,
+        4,
+        "shutdown",
+        Value::Null,
+        &mut events,
+    );
+    assert_eq!(shutdown["result"], "destroyed", "{shutdown}");
+    drop(reader);
+    drop(writer);
+    let output = child.wait_with_output().expect("wait for monitor");
+    assert!(
+        output.status.success(),
+        "monitor failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let timeline = std::fs::read_to_string(run_dir.join("timeline.jsonl")).expect("read timeline");
+    let timeline_events: Vec<Value> = timeline
+        .lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("parse timeline event"))
+        .collect();
+    let unplug_command = timeline_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "control.command"
+                && event["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("name=slot unplug"))
+        })
+        .expect("slot unplug command event");
+    let error = timeline_events
+        .iter()
+        .find(|event| {
+            event["kind"] == "slot.error"
+                && event["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("slot=slot1"))
+        })
+        .expect("slot unplug timeout completion");
+    let command_step = unplug_command["step"].as_u64().unwrap();
+    let error_step = error["step"].as_u64().unwrap();
+    assert_eq!(
+        error_step,
+        command_step + 3,
+        "quiesce timeout of 4 steps must take exactly 4 session steps: {timeline}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

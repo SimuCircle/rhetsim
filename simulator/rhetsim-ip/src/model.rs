@@ -38,6 +38,7 @@ pub enum IpError {
 
 /// One class declared by an IP package.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IpClassSpec {
     /// Component kind exported by the dynamic plugin.
     pub kind: String,
@@ -48,6 +49,7 @@ pub struct IpClassSpec {
 
 /// One library entry for a host platform.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IpLibrarySpec {
     /// Host platform string (`<os>-<arch>`, e.g. `linux-x86_64`).
     pub platform: String,
@@ -57,6 +59,7 @@ pub struct IpLibrarySpec {
 
 /// Parsed `ip.toml` manifest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IpManifest {
     /// Manifest schema version (must be 1).
     pub schema_version: u32,

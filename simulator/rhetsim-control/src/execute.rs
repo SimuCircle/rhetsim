@@ -12,7 +12,9 @@ use rhetsim_core::host::{ExitRequest, ShutdownSink};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::Unit;
-use rhetsim_hotplug::{HotplugController, SlotCompletion, SlotRealizeEnv};
+use rhetsim_hotplug::{
+    HotplugController, SlotCompletion, SlotOutcome, SlotRealizeEnv, SlotSnapshot,
+};
 use rhetsim_kit::{DomainPath, ExecutionScopeKind, ScopeId};
 use rhetsim_pci::PciHost;
 use rhetsim_realizer::Platform;
@@ -121,6 +123,19 @@ impl BuiltPlatform {
         )
     }
 
+    /// Snapshot the initial/current slot state and completion history.
+    pub fn slot_evidence(
+        &self,
+    ) -> Option<(Vec<SlotSnapshot>, Vec<SlotSnapshot>, Vec<SlotCompletion>)> {
+        let controller = self.hotplug.as_ref()?;
+        let current = controller.snapshot().slots;
+        let initial = self
+            .hotplug_initial
+            .clone()
+            .unwrap_or_else(|| current.clone());
+        Some((initial, current, self.hotplug_history.clone()))
+    }
+
     /// Mediate guest slot-control requests and advance the hotplug
     /// controller by one deterministic step.
     pub fn hotplug_step(&mut self) -> Vec<SlotCompletion> {
@@ -128,6 +143,7 @@ impl BuiltPlatform {
             hotplug,
             hotplug_host,
             platform,
+            hotplug_history,
             ..
         } = self;
         let Some(controller) = hotplug.as_mut() else {
@@ -184,8 +200,48 @@ impl BuiltPlatform {
             controller.step(&mut env)
         };
         completions.extend(stepped);
+        for completion in &completions {
+            log_slot_completion(completion);
+        }
+        hotplug_history.extend(completions.iter().cloned());
         completions
     }
+}
+
+pub(crate) fn slot_completion_detail(completion: &SlotCompletion) -> String {
+    format!(
+        "request_id={} slot={} action={} forced={} presence={} power={} attention={} state={} detail={}",
+        completion.request_id,
+        completion.slot,
+        completion.action,
+        completion.forced,
+        completion.state.presence.name(),
+        completion.state.power.name(),
+        completion.state.attention.name(),
+        completion.state.state.name(),
+        completion.detail
+    )
+}
+
+fn log_slot_completion(completion: &SlotCompletion) {
+    let state = &completion.state;
+    tracing::info!(
+        target: "boot",
+        "slot.event kind={} slot={} action={} outcome={} forced={} presence={} power={} attention={} state={} detail={}",
+        completion.event_kind(),
+        completion.slot,
+        completion.action,
+        match completion.outcome {
+            SlotOutcome::Completed => "completed",
+            SlotOutcome::Error => "error",
+        },
+        completion.forced,
+        state.presence.name(),
+        state.power.name(),
+        state.attention.name(),
+        state.state.name(),
+        completion.detail
+    );
 }
 /// Runtime context handed to platform hooks between quanta.
 pub struct RuntimeContext<'a> {
@@ -248,6 +304,10 @@ pub struct BuiltPlatform {
     pub hotplug: Option<HotplugController>,
     /// Shared PCI host backing domain-bound slots, when declared.
     pub hotplug_host: Option<Arc<Mutex<PciHost>>>,
+    /// Initial slot snapshot captured when the controller was built.
+    pub hotplug_initial: Option<Vec<SlotSnapshot>>,
+    /// Completions produced by `hotplug_step` for evidence.
+    pub hotplug_history: Vec<SlotCompletion>,
     /// Executable units, keyed by id and kind.
     pub exec_units: Vec<(String, String, UnitArc)>,
     /// Execution scopes in id order.
@@ -310,6 +370,8 @@ pub struct ExecuteReport {
     pub reboots: u64,
     /// Final simulated time.
     pub simulated_ns: u64,
+    /// Executed scheduler quanta or free-running slices.
+    pub steps: u64,
     /// Whether the platform had executable units and ran.
     pub executed: bool,
 }

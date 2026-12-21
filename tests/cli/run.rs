@@ -168,6 +168,7 @@ fn run_rejects_invalid_time_budgets_as_usage() {
             &["--run-time", "later"][..],
             "invalid number 'later' for --run-time",
         ),
+        (&["--seed", "abc"][..], "invalid number 'abc' for --seed"),
         (
             &["--quantum", "later"][..],
             "invalid number 'later' for --quantum",

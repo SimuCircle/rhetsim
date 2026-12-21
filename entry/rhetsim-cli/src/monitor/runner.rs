@@ -8,7 +8,6 @@ use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::host::ExitKind;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::Timeline;
-use rhetsim_realizer::Platform;
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -35,6 +34,7 @@ pub(crate) struct MonitorRequest<'a> {
     pub(crate) dev_monitor: Option<&'a str>,
     pub(crate) qmp_socket: Option<&'a str>,
     pub(crate) time_limit: Option<u64>,
+    pub(crate) seed: u64,
     pub(crate) source: Option<&'static str>,
     pub(crate) markers: &'a [String],
 }
@@ -54,10 +54,13 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         dev_monitor,
         qmp_socket,
         time_limit,
+        seed,
         source,
         markers,
     } = request;
     let document = &preparation.document;
+    crate::signals::reset_shutdown_signal();
+    crate::signals::install_shutdown_handlers();
     let dev = match dev_monitor {
         Some(spec) => Some(DevMonitor::bind(spec)?),
         None => None,
@@ -79,7 +82,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let timeline = options
         .timeline
         .clone()
-        .unwrap_or_else(|| Timeline::handle(parsed.num("--seed", 0)));
+        .unwrap_or_else(|| Timeline::handle(seed));
     let mut runtime_options = options.clone();
     runtime_options.timeline = Some(Arc::clone(&timeline));
     let built = preparation.build_platform(checker_mode, runtime_options.timeline.clone())?;
@@ -93,12 +96,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         Some(path) => RunDir::new(path),
         None => RunDir::for_session(&session_id),
     };
-    let live_kinds = live_unit_kinds(&built.platform);
-    let reserved_kinds = crate::composition::catalog::base_known_kinds()
-        .map_err(|error| format!("build IP reservation set: {error}"))?;
-    let ip_session = crate::composition::plugins::build_ip_session(live_kinds, reserved_kinds)
-        .map_err(|error| format!("open IP library: {error}"))?;
-    let preloaded_ips = ip_session.preloaded_records();
+    let (ip_session, preloaded_ips) = super::metadata::prepare_ip_session(Some(&built))?;
     let mut session = Session::with_builtins_and_ip(ip_session);
     session.set_label(document.name());
     session.attach_timeline(Arc::clone(&timeline));
@@ -107,9 +105,10 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         &built,
         checker_mode,
         source,
-        parsed.num("--seed", 0),
+        seed,
         Some(options.run_time_ns),
         Some(options.quantum_ns),
+        options.max_reboots,
     );
     session.set_evidence_metadata(metadata.clone());
     session.set_run_dir(run_dir.clone()).map_err(|error| {
@@ -124,11 +123,7 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
         run_dir.root().display()
     );
     record_start_and_topology(&mut session, document, &metadata, &built);
-    for record in &preloaded_ips {
-        let detail = format!("{} origin=startup", record.event_detail());
-        session.record_event_correlated("ip.loaded", "ip", detail.clone());
-        session.emit_event("ip.loaded", Audience::Dev, Some(detail));
-    }
+    super::metadata::record_preloaded_ips(&mut session, &preloaded_ips);
 
     let mut console_log = match std::fs::File::create(run_dir.logs_dir().join("console.log")) {
         Ok(file) => Some(file),
@@ -192,6 +187,16 @@ pub(crate) fn run(request: MonitorRequest<'_>) -> Result<bool, String> {
     let mut qmp_pending: BTreeMap<u64, QmpPending> = BTreeMap::new();
     let mut marker_scanner = MarkerScanner::default();
     loop {
+        if let Some(signal) = crate::signals::take_shutdown_signal() {
+            info!(
+                target: "monitor",
+                "received signal {signal}; shutting down gracefully"
+            );
+            if session.state() != SessionState::Destroyed {
+                shutdown_session(&mut session, &mut failure, false);
+            }
+            break;
+        }
         let (lines, quit, eof) = take_input(&shared);
         for line in &lines {
             submit_line(&mut session, line, json);
@@ -477,15 +482,4 @@ fn shutdown_session(session: &mut Session, failure: &mut Option<String>, force: 
             session.set_exit_code(1);
         }
     }
-}
-
-fn live_unit_kinds(platform: &Platform) -> BTreeMap<String, usize> {
-    let mut kinds = BTreeMap::new();
-    for unit in platform.all_units() {
-        {
-            let guard = unit.lock_or_recover();
-            *kinds.entry(guard.kind().to_string()).or_insert(0) += 1;
-        }
-    }
-    kinds
 }

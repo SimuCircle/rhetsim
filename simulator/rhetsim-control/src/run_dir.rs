@@ -94,6 +94,39 @@ impl RunDir {
         fs::create_dir_all(self.logs_dir())
     }
 
+    /// Prepare a run directory for a new run, removing bundle outputs left by
+    /// a previous run in the same directory before recreating the layout.
+    ///
+    /// Only known bundle files, legacy skeleton directories and `logs/` are
+    /// removed; unrelated user files are left untouched and stay excluded
+    /// from the bundle.
+    pub fn prepare(&self) -> io::Result<()> {
+        if self.root.is_dir() {
+            for relative in [
+                "evidence.json",
+                "timeline.jsonl",
+                "metrics.json",
+                "checker.json",
+                "report.md",
+            ] {
+                let path = self.root.join(relative);
+                if path.is_file() {
+                    fs::remove_file(&path)?;
+                }
+                let tmp = temp_path(&path);
+                if tmp.is_file() {
+                    fs::remove_file(&tmp)?;
+                }
+            }
+            for dir in [self.logs_dir(), self.evidence_dir(), self.timeline_dir()] {
+                if dir.is_dir() {
+                    fs::remove_dir_all(&dir)?;
+                }
+            }
+        }
+        self.ensure()
+    }
+
     /// Atomically write `metrics.json`.
     pub(crate) fn write_metrics(&self, text: &str) -> io::Result<PathBuf> {
         self.write_metrics_named("metrics.json", text)

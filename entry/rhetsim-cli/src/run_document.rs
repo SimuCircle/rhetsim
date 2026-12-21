@@ -307,6 +307,7 @@ fn run_document_inner(
         diag,
         checker_mode,
     } = run;
+    let seed = parsed.num_checked("--seed", 0)?;
     info!(target: "platform", "Platform: {}", document.name());
     match document {
         ManifestDocument::Author(manifest) => {
@@ -330,7 +331,7 @@ fn run_document_inner(
         }
     }
 
-    let timeline_output = report::timeline::from_args(parsed);
+    let timeline_output = report::timeline::from_args(parsed)?;
     let mut stdio_monitor = match parsed.str("--monitor") {
         Some(mode) if mode == "stdio" => true,
         Some(mode) => {
@@ -407,10 +408,9 @@ fn run_document_inner(
     summary.run_time_ns = Some(budget.run_time_ns);
     summary.quantum_ns = Some(budget.quantum_ns);
     // Interactive sessions and runs bounded by an explicit time budget use
-    // that budget as the stop condition; only non-interactive batch runs keep
-    // the built-in free-running instruction guard.
-    let unbounded_free_running = !parsed.flag("--batch")
-        && (session_mode || interactive_enabled(parsed) || budget.monitor_time_limit.is_some());
+    // the run budget as the free-running stop condition; non-interactive
+    // batch runs without an explicit time budget keep the built-in guard.
+    let unbounded_free_running = session_mode || budget.monitor_time_limit.is_some();
     let batch_evidence = !session_mode && context.cross_model.is_none();
     let timeline: Option<TimelineHandle> = if session_mode {
         timeline_output
@@ -421,7 +421,7 @@ fn run_document_inner(
             timeline_output
                 .as_ref()
                 .map(|output| Arc::clone(&output.handle))
-                .unwrap_or_else(|| rhetsim_core::time::Timeline::handle(parsed.num("--seed", 0))),
+                .unwrap_or_else(|| rhetsim_core::time::Timeline::handle(seed)),
         )
     } else {
         timeline_output
@@ -447,6 +447,7 @@ fn run_document_inner(
             dev_monitor: dev_monitor.as_deref(),
             qmp_socket: qmp_monitor.as_deref(),
             time_limit: budget.monitor_time_limit,
+            seed,
             source: Some(source_kind(source)),
             markers: context
                 .scenario
@@ -499,9 +500,11 @@ fn run_document_inner(
                     timeline.as_ref(),
                     run_dir,
                     Some(&report.built),
-                    parsed.num("--seed", 0),
+                    seed,
+                    max_reboots,
                     budget.run_time_ns,
                     budget.quantum_ns,
+                    preparation.steps_total().max(report.steps),
                     report.simulated_ns,
                     exit_code,
                     true,
@@ -532,7 +535,8 @@ fn run_document_inner(
                 checker_mode,
                 timeline.as_ref(),
                 run_dir.as_ref(),
-                parsed.num("--seed", 0),
+                seed,
+                max_reboots,
                 budget.run_time_ns,
                 budget.quantum_ns,
             );
@@ -546,7 +550,8 @@ fn run_document_inner(
                 checker_mode,
                 timeline.as_ref(),
                 run_dir.as_ref(),
-                parsed.num("--seed", 0),
+                seed,
+                max_reboots,
                 budget.run_time_ns,
                 budget.quantum_ns,
             );
@@ -560,7 +565,8 @@ fn run_document_inner(
                 checker_mode,
                 timeline.as_ref(),
                 run_dir.as_ref(),
-                parsed.num("--seed", 0),
+                seed,
+                max_reboots,
                 budget.run_time_ns,
                 budget.quantum_ns,
             );
@@ -580,7 +586,8 @@ fn run_document_inner(
                 checker_mode,
                 timeline.as_ref(),
                 run_dir.as_ref(),
-                parsed.num("--seed", 0),
+                seed,
+                max_reboots,
                 budget.run_time_ns,
                 budget.quantum_ns,
             );
@@ -616,8 +623,10 @@ fn finalize_batch_evidence(
     run_dir: &RunDir,
     built: Option<&BuiltPlatform>,
     seed: u64,
+    max_reboots: u64,
     run_time_ns: u64,
     quantum_ns: u64,
+    steps: u64,
     simulated_ns: u64,
     exit_code: i32,
     complete: bool,
@@ -631,6 +640,7 @@ fn finalize_batch_evidence(
             seed,
             Some(run_time_ns),
             Some(quantum_ns),
+            max_reboots,
         ),
         None => monitor::evidence_metadata_with_replayable(
             document,
@@ -639,10 +649,14 @@ fn finalize_batch_evidence(
             seed,
             Some(run_time_ns),
             Some(quantum_ns),
+            max_reboots,
             false,
         ),
     };
-    let mut session = Session::with_builtins();
+    let (ip_session, preloaded_ips) = monitor::prepare_ip_session(built).map_err(|error| {
+        cli::CliError::runtime(format!("prepare IP session for batch evidence: {error}"))
+    })?;
+    let mut session = Session::with_builtins_and_ip(ip_session);
     session.set_label(document.name());
     if let Some(timeline) = timeline {
         session.attach_timeline(Arc::clone(timeline));
@@ -657,11 +671,15 @@ fn finalize_batch_evidence(
     session.set_auto_finalize_evidence(false);
     if let Some(built) = built {
         session.set_evidence_snapshots(Some(built.metrics_bundle()), Some(built.checker_bundle()));
+        if let Some((initial, current, history)) = built.slot_evidence() {
+            session.set_slot_evidence(initial, current, history);
+        }
         monitor::record_start_and_topology(&mut session, document, &metadata, built);
+        monitor::record_preloaded_ips(&mut session, &preloaded_ips);
         session.record_event_correlated("session.mode", "run", "mode=batch");
     }
     session.run().map_err(cli::CliError::runtime)?;
-    session.set_evidence_progress(0, Some(simulated_ns));
+    session.set_evidence_progress(steps, Some(simulated_ns));
     session.set_exit_code(exit_code);
     session.shutdown().map_err(cli::CliError::runtime)?;
     let result = if complete {
@@ -682,6 +700,7 @@ pub(crate) fn replay_batch_run(
     source_override: Option<&str>,
     checker_mode: CheckerMode,
     seed: u64,
+    max_reboots: u64,
     run_time_ns: u64,
     quantum_ns: u64,
     run_dir: &RunDir,
@@ -693,7 +712,7 @@ pub(crate) fn replay_batch_run(
         quantum_ns,
         steps: preparation.boot_steps(),
         free_running_max_steps: None,
-        max_reboots: 0,
+        max_reboots,
         checker_mode,
         timeline: Some(timeline.clone()),
     };
@@ -726,8 +745,10 @@ pub(crate) fn replay_batch_run(
         run_dir,
         Some(&report.built),
         seed,
+        max_reboots,
         run_time_ns,
         quantum_ns,
+        preparation.steps_total().max(report.steps),
         report.simulated_ns,
         exit_code,
         true,
@@ -752,6 +773,7 @@ fn record_partial_batch_evidence(
     timeline: Option<&TimelineHandle>,
     run_dir: Option<&RunDir>,
     seed: u64,
+    max_reboots: u64,
     run_time_ns: u64,
     quantum_ns: u64,
 ) {
@@ -768,8 +790,10 @@ fn record_partial_batch_evidence(
         run_dir,
         None,
         seed,
+        max_reboots,
         run_time_ns,
         quantum_ns,
+        0,
         0,
         1,
         false,

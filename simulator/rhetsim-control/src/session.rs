@@ -423,9 +423,9 @@ impl Session {
         Some(request)
     }
 
-    /// Attach and create the session's run directory.
+    /// Attach and prepare the session's run directory for a fresh run.
     pub fn set_run_dir(&mut self, run_dir: RunDir) -> std::io::Result<()> {
-        run_dir.ensure()?;
+        run_dir.prepare()?;
         self.run_dir = Some(run_dir);
         self.started_at_unix_ns = now_unix_ns();
         self.evidence_written = false;
@@ -615,18 +615,7 @@ impl Session {
         };
         for completion in completions {
             let kind = completion.event_kind();
-            let detail = format!(
-                "request_id={} slot={} action={} forced={} presence={} power={} attention={} state={} detail={}",
-                completion.request_id,
-                completion.slot,
-                completion.action,
-                completion.forced,
-                completion.state.presence.name(),
-                completion.state.power.name(),
-                completion.state.attention.name(),
-                completion.state.state.name(),
-                completion.detail
-            );
+            let detail = crate::execute::slot_completion_detail(&completion);
             self.record_event_correlated(
                 kind,
                 &format!("cmd-{}", completion.request_id),
@@ -651,6 +640,20 @@ impl Session {
                 evidence.history.push(completion);
             }
         }
+    }
+
+    /// Install slot evidence captured by a batch execution path.
+    pub fn set_slot_evidence(
+        &mut self,
+        initial: Vec<rhetsim_hotplug::SlotSnapshot>,
+        current: Vec<rhetsim_hotplug::SlotSnapshot>,
+        history: Vec<SlotCompletion>,
+    ) {
+        self.slot_evidence = Some(SlotEvidenceState {
+            initial,
+            current,
+            history,
+        });
     }
 
     fn slot_evidence_value(&self) -> Option<Value> {

@@ -831,3 +831,64 @@ fn monitor_surfaces_guest_poweroff_and_finishes_session() {
             .is_some_and(|detail| detail.contains("state=shutting_down"))));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn monitor_handles_sigint_and_sigterm_with_evidence_finalization() {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    for (label, signal) in [("sigint", 2), ("sigterm", 15)] {
+        let dir = std::env::temp_dir().join(format!(
+            "rhetsim-monitor-signal-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let manifest = dir.join("manifest.toml");
+        std::fs::write(
+            &manifest,
+            r#"name = "monitor-signal"
+
+[[units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+
+[units.config]
+base = 2147483648
+size = 1048576
+"#,
+        )
+        .expect("write manifest");
+        let run_dir = dir.join("run");
+        let socket = dir.join("dev.sock");
+        let child = Command::new(support::cli_bin())
+            .arg("run")
+            .arg(&manifest)
+            .arg("--dev-monitor")
+            .arg(format!("unix:{}", socket.display()))
+            .arg("--run-dir")
+            .arg(&run_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn rhetsim");
+        wait_for_socket(&socket);
+        // SAFETY: child.id() is this test's live child process and the
+        // SIGINT/SIGTERM values are the platform constants used by libc.
+        let sent = unsafe { kill(child.id() as i32, signal) };
+        assert_eq!(sent, 0, "send signal {signal}");
+        let output = child.wait_with_output().expect("wait for rhetsim");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{label}: {stderr}");
+        assert!(stderr.contains("received signal"), "{label}: {stderr}");
+        let evidence: Value = serde_json::from_str(
+            &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence.json"),
+        )
+        .expect("parse evidence.json");
+        assert_eq!(evidence["complete"], true, "{label}: {evidence}");
+        assert_eq!(evidence["session"]["state"], "destroyed");
+        assert_eq!(evidence["session"]["exit_status"], "ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

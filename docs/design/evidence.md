@@ -51,11 +51,14 @@ A6 的目标：把“验证与证据、可观测与调试”变成默认能力�
   不进入 canonical digest；run dir 中其它任意文件不进入 bundle；
 - 完整运行（含 batch/CI 与 monitor/session）都写 evidence bundle；batch
   默认 `./rhetsim-runs/<name>-<pid>/`，`--run-dir` 可覆盖；运行失败时写
-  partial bundle（`complete=false`、`replayable=false`）；
+  partial bundle（`complete=false`、`replayable=false`）；batch evidence
+  记录真实执行 steps、启动 IP（`ips`）与 slot `initial/current/history`；
+  复用 `--run-dir` 先清理旧 bundle 输出；
 - 现有 `report/pipeline` 是基础，扩展成 bundle，不另起一套；
 - `shutdown` 落盘；支持 on-demand/partial；
 - monitor `evidence` 读 bundle；`ReplayEvidence::load` 校验 bundle 相对路径
-  与 canonical/observed artifact 的 bytes/SHA-256。
+  与 canonical/observed artifact 的 bytes/SHA-256；缺失/未登记的 observed
+  artifact 视为完整性错误。
 
 ## 3. Timeline（TL1）
 
@@ -152,7 +155,7 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 - 比较 canonical digest 和 canonical timeline；
 - observed 不参与；
 - evidence 记录 replay 输入：manifest/scenario digest、组件 pins、seed、
-  backend、checker mode、关键 env；
+  backend、checker mode、run budget/quantum、max_reboots、关键 env；
 - KVM/host-driven、FreeRunning/MTTCG（含 manifest `free_running` scope、
   多 hart boot 与 boot path 附加的 free-running scope）标记
   `replayable = false`；
@@ -168,7 +171,9 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
   evidence 仍标记 `replayable=false` 并以 exit 3 skip；
 - `control.command` timeline detail 与 evidence `commands` 记录命令参数
   （canonical JSON 百分号编码），replay 重新提交记录的 JSON 参数而不是
-  `Null`；
+  `Null`；含空格的命令名（`ip list`、`slot plug`、`component add`）按
+  规范字段分隔解析；session replay 保留 IP session 与 startup `ip.loaded`
+  事件；
 - 事件驱动 replay / snapshot replay 留以后。
 
 ## 8. Evidence 生命周期（EL1）
