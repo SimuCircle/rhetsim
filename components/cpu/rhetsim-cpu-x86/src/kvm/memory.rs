@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Round a guest memory size up to a non-zero multiple of [`PAGE_SIZE`].
+///
+/// All arithmetic is checked so absurd sizes report `InvalidConfig` instead
+/// of overflowing (and panicking in debug builds or under-allocating in
+/// release builds).
+pub fn page_aligned_size(size: usize) -> RhetResult<usize> {
+    let size = size.max(PAGE_SIZE);
+    let pages = size
+        .checked_add(PAGE_SIZE - 1)
+        .ok_or_else(|| RhetError::InvalidConfig(format!("guest memory size {size} overflows")))?
+        / PAGE_SIZE;
+    pages
+        .checked_mul(PAGE_SIZE)
+        .ok_or_else(|| RhetError::InvalidConfig(format!("guest memory size {size} overflows")))
+}
+
 /// Page-aligned, zeroed guest RAM backing one KVM memory slot.
 pub struct GuestMemory {
     /// Stored as `usize` so the owner can be `Send + Sync` without a manual
@@ -13,7 +29,7 @@ pub struct GuestMemory {
 
 impl GuestMemory {
     pub fn new(size: usize) -> RhetResult<Self> {
-        let size = size.max(PAGE_SIZE).div_ceil(PAGE_SIZE) * PAGE_SIZE;
+        let size = page_aligned_size(size)?;
         let layout = Layout::from_size_align(size, PAGE_SIZE)
             .map_err(|e| RhetError::InvalidConfig(format!("guest memory layout: {e}")))?;
         // SAFETY: the layout is valid (non-zero size, power-of-two alignment).

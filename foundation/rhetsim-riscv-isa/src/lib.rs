@@ -313,7 +313,16 @@ pub fn decode(insn: u32) -> Instruction {
                 0x78 | 0x79 => f3 == 0,
                 _ => false,
             };
-            if !valid {
+            let conversion_rs2_valid = match f7 {
+                // FCVT.S.D takes a double source (rs2=1); FCVT.D.S a single
+                // source (rs2=0). Other rs2 values are reserved.
+                0x20 => rs2(insn) == 1,
+                0x21 => rs2(insn) == 0,
+                // Integer conversions select W/WU/L/LU via rs2 = 0..=3.
+                0x60 | 0x61 | 0x68 | 0x69 => rs2(insn) <= 3,
+                _ => true,
+            };
+            if !valid || !conversion_rs2_valid {
                 return Instruction::Unknown(insn);
             }
             Instruction::FpOp {

@@ -95,6 +95,9 @@ guest RAM 与 firmware flash 是 **domain 内存/启动资源**，不是 `Unit`�
   DRAM/MemBus 物化；
 - firmware flash 由 domain boot 的 firmware 资产加载进 VM slot；它不是
   独立设备单元。
+- guest RAM 与 firmware buffer 的页对齐尺寸计算使用 checked 运算，溢出
+  返回 `InvalidConfig`；未映射 MMIO 按 x86 总线语义处理（读返回全 1、写
+  忽略），其它访问尺寸/设备错误保持上抛。
 
 ### 4.1 I/O port 契约与 KVM host attach
 
@@ -255,6 +258,10 @@ describer 从 pci unit 配置（或显式 windows）生成 ECAM/MCFG、总线范
   （Platform/Scheduler/SessionRuntime 观察同一状态，不再各自维护 map/
   paused bool）；普通 pause 在 step 边界冻结，Session stop 暂停 vCPU 但
   不销毁 VM，run 恢复。
+- KVM reset 通过 per-vCPU reset 助手复位全部 vCPU：BSP 回到配置的 boot
+  模式，AP 回到 wait-for-SIPI（`KVM_MP_STATE_INIT_RECEIVED`）与架构 reset
+  寄存器；SMP vCPU 线程 panic 由 `catch_unwind` 捕获，vCPU 按 index 收齐
+  （不缩短 `vcpus`），BSP 访问可失败并传播为受控 `RhetError::Internal`。
 - KVM exit、IRQ、reset 等按 **observed** 记录；canonical timeline 只包
   平台侧控制/拓扑/boot marker。
 - evidence 记录实际 backend、host CPU、KVM 能力；不承诺 digest 级

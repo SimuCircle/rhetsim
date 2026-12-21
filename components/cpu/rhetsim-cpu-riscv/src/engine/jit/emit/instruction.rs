@@ -389,14 +389,14 @@ pub(crate) fn emit_instruction(
         }
 
         Instruction::Ecall => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_ECALL, idx + 1, 0);
+            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_ECALL, idx + 1, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);
             builder.seal_block(nb);
         }
         Instruction::Ebreak => {
-            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_EBREAK, idx + 1, 0);
+            emit_exit_insn(builder, state_ptr, insn_pc, EXIT_EBREAK, idx + 1, raw);
             builder.ins().jump(exit_block, &[]);
             let nb = builder.create_block();
             builder.switch_to_block(nb);

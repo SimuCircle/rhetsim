@@ -251,6 +251,33 @@ fn test_load_pre_sstc_snapshot() {
     assert_eq!(csr2.satp, 0xDEF0);
     assert_eq!(csr2.stimecmp, u64::MAX);
     assert!(!csr2.sstc_active);
+    assert_eq!(csr2.fcsr, 0);
+}
+
+#[test]
+fn test_load_19_field_snapshot_preserves_timer_and_defaults_fcsr() {
+    let mut csr = CsrFile::new(0);
+    csr.mstatus = MSTATUS_MIE;
+    csr.stimecmp = 0x1234_5678_9ABC_DEF0;
+    csr.sstc_active = true;
+    csr.fcsr = 0x80;
+
+    let data = csr.save();
+    let legacy = &data[..19 * 8];
+
+    let mut csr2 = CsrFile::new(0);
+    csr2.fcsr = 0x55;
+    csr2.load(legacy);
+    assert_eq!(csr2.mstatus, MSTATUS_MIE);
+    assert_eq!(csr2.stimecmp, 0x1234_5678_9ABC_DEF0);
+    assert!(csr2.sstc_active);
+    assert_eq!(csr2.fcsr, 0);
+
+    let mut csr3 = CsrFile::new(0);
+    csr3.load(&data);
+    assert_eq!(csr3.stimecmp, 0x1234_5678_9ABC_DEF0);
+    assert!(csr3.sstc_active);
+    assert_eq!(csr3.fcsr, 0x80);
 }
 
 #[test]

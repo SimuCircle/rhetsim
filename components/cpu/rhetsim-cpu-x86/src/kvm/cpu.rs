@@ -3,8 +3,10 @@
 use super::*;
 
 impl KvmCpu {
-    fn bsp(&self) -> &VcpuFd {
-        &self.vcpus[0]
+    fn bsp(&self) -> RhetResult<&VcpuFd> {
+        self.vcpus
+            .first()
+            .ok_or_else(|| RhetError::Internal("x86 VM has no BSP vCPU".into()))
     }
 
     /// Enable the local APIC through `IA32_APIC_BASE`.
@@ -22,7 +24,7 @@ impl KvmCpu {
         }])
         .map_err(|e| RhetError::Internal(format!("build APIC MSR list: {e}")))?;
         let written = self
-            .bsp()
+            .bsp()?
             .set_msrs(&msrs)
             .map_err(|e| kvm_err("set IA32_APIC_BASE", e))?;
         if written != 1 {
@@ -35,23 +37,23 @@ impl KvmCpu {
         // (register 0xf0) must be set as well. `kvm_lapic_state.regs` is indexed
         // by the APIC register offset.
         let mut sregs = self
-            .bsp()
+            .bsp()?
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.apic_base = APIC_BASE_ENABLED;
-        self.bsp()
+        self.bsp()?
             .set_sregs(&sregs)
             .map_err(|e| kvm_err("set APIC base", e))?;
 
         let mut lapic = self
-            .bsp()
+            .bsp()?
             .get_lapic()
             .map_err(|e| kvm_err("get LAPIC state", e))?;
         let svr_offset = 0xf0;
         for (i, byte) in 0x1ffu32.to_le_bytes().iter().enumerate() {
             lapic.regs[svr_offset + i] = *byte as i8;
         }
-        self.bsp()
+        self.bsp()?
             .set_lapic(&lapic)
             .map_err(|e| kvm_err("set LAPIC state", e))?;
         Ok(())
@@ -96,7 +98,7 @@ impl KvmCpu {
             return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
         }
         let lapic = self
-            .bsp()
+            .bsp()?
             .get_lapic()
             .map_err(|e| kvm_err("get LAPIC state", e))?;
         if offset + 4 > lapic.regs.len() {
@@ -113,7 +115,7 @@ impl KvmCpu {
 
     /// Current guest RFLAGS (debug helper).
     pub fn rflags(&self) -> RhetResult<u64> {
-        self.bsp()
+        self.bsp()?
             .get_regs()
             .map(|regs| regs.rflags)
             .map_err(|e| kvm_err("get general registers", e))
@@ -121,13 +123,13 @@ impl KvmCpu {
 
     /// Current APIC base from the vCPU segment state (debug helper).
     pub fn apic_base(&self) -> RhetResult<u64> {
-        self.bsp()
+        self.bsp()?
             .get_sregs()
             .map(|sregs| sregs.apic_base)
             .map_err(|e| kvm_err("get segment registers", e))
     }
 
-    /// Reset the vCPU into its configured mode at `entry` with `stack`.
+    /// Reset every vCPU into its configured mode at `entry` with `stack`.
     pub(super) fn reset_hart(&mut self) -> RhetResult<()> {
         self.halted = false;
         self.budgeted_exec = false;
@@ -138,23 +140,41 @@ impl KvmCpu {
         self.console_written = 0;
         self.console_filter = ConsoleFilter::new();
         self.host.reset_shared();
-        if self.firmware_mem.is_some() {
-            return self.reset_firmware();
+        if self.vcpus.is_empty() {
+            return Err(RhetError::Internal("x86 VM has no vCPUs".into()));
         }
-        match self.mode {
-            CpuMode::Real16 => self.reset_real16(),
-            CpuMode::Protected32 => self.reset_protected32(),
-            CpuMode::Long64 => self.reset_long64(),
+        for index in 0..self.vcpus.len() {
+            self.reset_vcpu(index)?;
         }
+        Ok(())
+    }
+
+    /// Reset one vCPU: the BSP enters the configured boot mode; APs are
+    /// returned to the architectural wait-for-SIPI state.
+    fn reset_vcpu(&self, index: usize) -> RhetResult<()> {
+        let vcpu = self
+            .vcpus
+            .get(index)
+            .ok_or_else(|| RhetError::Internal(format!("x86 vCPU{index} is missing")))?;
+        if index == 0 {
+            if self.firmware_mem.is_some() {
+                return self.reset_firmware_vcpu(vcpu);
+            }
+            return match self.mode {
+                CpuMode::Real16 => self.reset_real16_vcpu(vcpu),
+                CpuMode::Protected32 => self.reset_protected32_vcpu(vcpu),
+                CpuMode::Long64 => self.reset_long64_vcpu(vcpu),
+            };
+        }
+        self.reset_ap_vcpu(vcpu)
     }
 
     /// Put the vCPU into the architectural x86 reset state.
     ///
     /// Firmware starts in real mode with CS:IP = f000:fff0 and the reset-time
     /// control-register values, not at a flat payload entry.
-    fn reset_firmware(&mut self) -> RhetResult<()> {
-        let mut sregs = self
-            .bsp()
+    fn reset_firmware_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
+        let mut sregs = vcpu
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.cs = kvm_segment {
@@ -182,12 +202,10 @@ impl KvmCpu {
         sregs.cr4 = 0;
         sregs.efer = 0;
         sregs.cr8 = 0;
-        self.bsp()
-            .set_sregs(&sregs)
+        vcpu.set_sregs(&sregs)
             .map_err(|e| kvm_err("set segment registers", e))?;
 
-        let mut regs = self
-            .bsp()
+        let mut regs = vcpu
             .get_regs()
             .map_err(|e| kvm_err("get general registers", e))?;
         regs.rax = 0;
@@ -208,15 +226,23 @@ impl KvmCpu {
         regs.r15 = 0;
         regs.rip = 0xfff0;
         regs.rflags = 0x2;
-        self.bsp()
-            .set_regs(&regs)
+        vcpu.set_regs(&regs)
             .map_err(|e| kvm_err("set general registers", e))
     }
 
+    /// Return an AP to the wait-for-SIPI state with reset architectural
+    /// registers.
+    fn reset_ap_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
+        self.reset_firmware_vcpu(vcpu)?;
+        vcpu.set_mp_state(kvm_mp_state {
+            mp_state: KVM_MP_STATE_INIT_RECEIVED,
+        })
+        .map_err(|e| kvm_err("reset AP mp state", e))
+    }
+
     /// Put the vCPU into 16-bit real mode at `entry` with `stack`.
-    fn reset_real16(&mut self) -> RhetResult<()> {
-        let mut sregs = self
-            .bsp()
+    fn reset_real16_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
+        let mut sregs = vcpu
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.cs = real_mode_segment(0xb);
@@ -231,22 +257,20 @@ impl KvmCpu {
         sregs.efer = 0;
         sregs.cr3 = 0;
         sregs.cr8 = 0;
-        self.bsp()
-            .set_sregs(&sregs)
+        vcpu.set_sregs(&sregs)
             .map_err(|e| kvm_err("set segment registers", e))?;
-        self.set_flat_regs()
+        self.set_flat_regs_vcpu(vcpu)
     }
 
     /// Put the vCPU into 32-bit protected mode with flat segments.
-    fn reset_protected32(&mut self) -> RhetResult<()> {
+    fn reset_protected32_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
         // GDT: null, 32-bit code (selector 0x08), 32-bit data (selector 0x10).
         let mut gdt = [0u8; 24];
         gdt[8..16].copy_from_slice(&gdt_entry(0x9b, 0xc, 0x000f_ffff).to_le_bytes());
         gdt[16..24].copy_from_slice(&gdt_entry(0x93, 0xc, 0x000f_ffff).to_le_bytes());
         self.mem.write(GDT_ADDR, &gdt)?;
 
-        let mut sregs = self
-            .bsp()
+        let mut sregs = vcpu
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.cs = protected_mode_segment(0x8, 0xb);
@@ -263,14 +287,13 @@ impl KvmCpu {
         sregs.efer = 0;
         sregs.cr3 = 0;
         sregs.cr8 = 0;
-        self.bsp()
-            .set_sregs(&sregs)
+        vcpu.set_sregs(&sregs)
             .map_err(|e| kvm_err("set segment registers", e))?;
-        self.set_flat_regs()
+        self.set_flat_regs_vcpu(vcpu)
     }
 
     /// Put the vCPU into 64-bit long mode with an identity-mapped first GiB.
-    fn reset_long64(&mut self) -> RhetResult<()> {
+    fn reset_long64_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
         let memory_size = self.mem.size() as u64;
         if memory_size > (1 << 30) {
             return Err(RhetError::InvalidConfig(
@@ -308,8 +331,7 @@ impl KvmCpu {
         gdt[16..24].copy_from_slice(&gdt_entry(0x93, 0xc, 0x000f_ffff).to_le_bytes());
         self.mem.write(GDT_ADDR, &gdt)?;
 
-        let mut sregs = self
-            .bsp()
+        let mut sregs = vcpu
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.cs = long_mode_segment(0x8, 0xb, true);
@@ -326,22 +348,19 @@ impl KvmCpu {
         sregs.cr0 |= 1 << 31; // set CR0.PG
         sregs.efer = 0x100 | 0x400; // EFER.LME | EFER.LMA
         sregs.cr8 = 0;
-        self.bsp()
-            .set_sregs(&sregs)
+        vcpu.set_sregs(&sregs)
             .map_err(|e| kvm_err("set segment registers", e))?;
-        self.set_flat_regs()
+        self.set_flat_regs_vcpu(vcpu)
     }
 
-    fn set_flat_regs(&mut self) -> RhetResult<()> {
-        let mut regs = self
-            .bsp()
+    fn set_flat_regs_vcpu(&self, vcpu: &VcpuFd) -> RhetResult<()> {
+        let mut regs = vcpu
             .get_regs()
             .map_err(|e| kvm_err("get general registers", e))?;
         regs.rip = self.entry;
         regs.rsp = self.stack;
         regs.rflags = 0x2;
-        self.bsp()
-            .set_regs(&regs)
+        vcpu.set_regs(&regs)
             .map_err(|e| kvm_err("set general registers", e))?;
         Ok(())
     }
@@ -359,7 +378,7 @@ impl KvmCpu {
         self.mem.write(GDT_ADDR, &gdt)?;
 
         let mut sregs = self
-            .bsp()
+            .bsp()?
             .get_sregs()
             .map_err(|e| kvm_err("get segment registers", e))?;
         sregs.cs = protected_mode_segment(0x10, 0xb);
@@ -376,12 +395,12 @@ impl KvmCpu {
         sregs.efer = 0;
         sregs.cr3 = 0;
         sregs.cr8 = 0;
-        self.bsp()
+        self.bsp()?
             .set_sregs(&sregs)
             .map_err(|e| kvm_err("set segment registers", e))?;
 
         let mut regs = self
-            .bsp()
+            .bsp()?
             .get_regs()
             .map_err(|e| kvm_err("get general registers", e))?;
         regs.rip = entry;
@@ -391,7 +410,7 @@ impl KvmCpu {
         regs.rbx = 0;
         regs.rsp = 0;
         regs.rflags = 0x2; // interrupts disabled
-        self.bsp()
+        self.bsp()?
             .set_regs(&regs)
             .map_err(|e| kvm_err("set general registers", e))?;
 
@@ -405,5 +424,42 @@ impl KvmCpu {
         self.console_filter = ConsoleFilter::new();
         self.host.reset_shared();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvm_bindings::KVM_MP_STATE_RUNNABLE;
+
+    #[test]
+    fn smp_reset_returns_all_aps_to_wait_for_sipi() {
+        if !KvmCpu::available() {
+            return;
+        }
+        let mut cpu =
+            KvmCpu::new_with_irqchip_smp("cpu0", 16 * 1024 * 1024, CpuMode::Protected32, 2)
+                .expect("create 2-vCPU VM");
+        cpu.vcpus[1]
+            .set_mp_state(kvm_mp_state {
+                mp_state: KVM_MP_STATE_RUNNABLE,
+            })
+            .expect("make AP runnable");
+        cpu.reset_hart().expect("reset SMP VM");
+        assert_eq!(
+            cpu.vcpus[1].get_mp_state().expect("AP mp state").mp_state,
+            KVM_MP_STATE_INIT_RECEIVED
+        );
+    }
+
+    #[test]
+    fn missing_bsp_is_a_controlled_error() {
+        if !KvmCpu::available() {
+            return;
+        }
+        let mut cpu = KvmCpu::new("cpu0", 16 * 1024 * 1024).expect("create KVM CPU");
+        cpu.vcpus.clear();
+        assert!(matches!(cpu.rflags(), Err(RhetError::Internal(_))));
+        assert!(matches!(cpu.reset_hart(), Err(RhetError::Internal(_))));
     }
 }

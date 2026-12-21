@@ -2,7 +2,6 @@
 
 use super::services::WAKE_SIGNAL_RETRY;
 use super::*;
-use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
 
 /// State shared by the per-vCPU threads of an SMP VM.
@@ -36,50 +35,6 @@ pub(super) fn install_stop_signal() {
             libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut());
         }
     });
-}
-
-fn smp_mmio_read(
-    host: &KvmHostServices,
-    bus: &Option<Arc<MemBus>>,
-    addr: u64,
-    data: &mut [u8],
-) -> RhetResult<()> {
-    {
-        let mut pci = host.pci.lock_or_recover();
-        if pci.mmio_read(addr, data) {
-            return Ok(());
-        }
-    }
-    let bus = bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
-    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
-    let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
-    data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
-    Ok(())
-}
-
-fn smp_mmio_write(
-    host: &KvmHostServices,
-    bus: &Option<Arc<MemBus>>,
-    addr: u64,
-    data: &[u8],
-) -> RhetResult<()> {
-    {
-        let mut pci = host.pci.lock_or_recover();
-        if pci.mmio_write(addr, data) {
-            return Ok(());
-        }
-    }
-    let bus = bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
-    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
-    let mut bytes = [0u8; 8];
-    bytes[..data.len()].copy_from_slice(data);
-    bus.write(
-        addr,
-        size,
-        u64::from_le_bytes(bytes),
-        MMIO_INITIATOR,
-        SecurityWorld::Normal,
-    )
 }
 
 fn smp_poll_rx(shared: &SmpShared) -> RhetResult<()> {
@@ -138,26 +93,25 @@ impl Drop for DoneGuard<'_> {
     }
 }
 
-fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> VcpuFd {
-    let _done = DoneGuard {
-        done: &shared.done[index],
-    };
-    // SAFETY: pthread_self has no preconditions.
-    let tid = unsafe { libc::pthread_self() };
-    {
-        let mut threads = shared.threads.lock_or_recover();
-        threads[index] = tid;
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic payload".to_string()
     }
-    let _rx_guard = shared.rx.register();
+}
 
+fn run_vcpu_loop(shared: &SmpShared, vcpu: &mut VcpuFd, index: usize) {
     loop {
         if shared.stop.is_requested() {
-            dump_vcpu_state(&vcpu, index);
+            dump_vcpu_state(vcpu, index);
             break;
         }
         if shared.rx.take_pending() {
-            if let Err(error) = smp_poll_rx(&shared) {
-                set_smp_error(&shared, error.to_string());
+            if let Err(error) = smp_poll_rx(shared) {
+                set_smp_error(shared, error.to_string());
                 break;
             }
         }
@@ -190,14 +144,14 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 }
             }
             Ok(VcpuExit::MmioRead(addr, data)) => {
-                if let Err(error) = smp_mmio_read(&shared.host, &shared.bus, addr, data) {
-                    set_smp_error(&shared, error.to_string());
+                if let Err(error) = mmio_read(&shared.host, &shared.bus, addr, data) {
+                    set_smp_error(shared, error.to_string());
                     break;
                 }
             }
             Ok(VcpuExit::MmioWrite(addr, data)) => {
-                if let Err(error) = smp_mmio_write(&shared.host, &shared.bus, addr, data) {
-                    set_smp_error(&shared, error.to_string());
+                if let Err(error) = mmio_write(&shared.host, &shared.bus, addr, data) {
+                    set_smp_error(shared, error.to_string());
                     break;
                 }
             }
@@ -210,12 +164,12 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
             }
             Ok(VcpuExit::Shutdown) => {
                 shared.halted.store(true, Ordering::Relaxed);
-                set_smp_error(&shared, "x86 vCPU shutdown (triple fault?)".into());
+                set_smp_error(shared, "x86 vCPU shutdown (triple fault?)".into());
                 break;
             }
             Ok(VcpuExit::FailEntry(reason, cpu)) => {
                 set_smp_error(
-                    &shared,
+                    shared,
                     format!("x86 vCPU entry failed: reason={reason:#x} cpu={cpu}"),
                 );
                 break;
@@ -226,7 +180,7 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 }
             }
             Ok(other) => {
-                set_smp_error(&shared, format!("unhandled x86 KVM exit: {other:?}"));
+                set_smp_error(shared, format!("unhandled x86 KVM exit: {other:?}"));
                 break;
             }
             Err(error) => {
@@ -237,20 +191,48 @@ fn run_vcpu_thread(shared: Arc<SmpShared>, mut vcpu: VcpuFd, index: usize) -> Vc
                 // host signal) can return EAGAIN/EINTR; both mean "retry".
                 if matches!(error.errno(), libc::EAGAIN | libc::EINTR) {
                     if shared.rx.take_pending() {
-                        if let Err(error) = smp_poll_rx(&shared) {
-                            set_smp_error(&shared, error.to_string());
+                        if let Err(error) = smp_poll_rx(shared) {
+                            set_smp_error(shared, error.to_string());
                             break;
                         }
                     }
                     std::thread::yield_now();
                     continue;
                 }
-                set_smp_error(&shared, kvm_err("KVM_RUN", error).to_string());
+                set_smp_error(shared, kvm_err("KVM_RUN", error).to_string());
                 break;
             }
         }
     }
-    vcpu
+}
+
+fn run_vcpu_thread(
+    shared: Arc<SmpShared>,
+    mut vcpu: VcpuFd,
+    index: usize,
+) -> (usize, VcpuFd, Option<String>) {
+    let _done = DoneGuard {
+        done: &shared.done[index],
+    };
+    // SAFETY: pthread_self has no preconditions.
+    let tid = unsafe { libc::pthread_self() };
+    {
+        let mut threads = shared.threads.lock_or_recover();
+        threads[index] = tid;
+    }
+    let _rx_guard = shared.rx.register();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_vcpu_loop(&shared, &mut vcpu, index);
+    }));
+    let panic_error = outcome.err().map(|payload| {
+        let message = format!(
+            "x86 vCPU{index} thread panicked: {}",
+            panic_payload_message(payload.as_ref())
+        );
+        set_smp_error(&shared, message.clone());
+        message
+    });
+    (index, vcpu, panic_error)
 }
 
 impl KvmCpu {
@@ -358,16 +340,38 @@ impl KvmCpu {
             std::thread::sleep(WAKE_SIGNAL_RETRY);
         }
 
-        let mut restored = Vec::with_capacity(threads.len());
-        for thread in threads {
+        let expected = threads.len();
+        let mut restored: Vec<Option<VcpuFd>> = (0..expected).map(|_| None).collect();
+        for (expected_index, thread) in threads.into_iter().enumerate() {
             match thread.join() {
-                Ok(vcpu) => restored.push(vcpu),
-                Err(_) => {
-                    result = Err(RhetError::Internal("x86 vCPU thread panicked".into()));
+                Ok((index, vcpu, panic_error)) => {
+                    if let Some(slot) = restored.get_mut(index) {
+                        *slot = Some(vcpu);
+                    }
+                    if let Some(message) = panic_error {
+                        if result.is_ok() {
+                            result = Err(RhetError::Internal(message));
+                        }
+                    }
+                }
+                Err(payload) => {
+                    let message = format!(
+                        "x86 vCPU{expected_index} thread panicked: {}",
+                        panic_payload_message(payload.as_ref())
+                    );
+                    if result.is_ok() {
+                        result = Err(RhetError::Internal(message));
+                    }
                 }
             }
         }
-        self.vcpus = restored;
+        self.vcpus = restored.into_iter().flatten().collect();
+        if self.vcpus.len() != expected && result.is_ok() {
+            result = Err(RhetError::Internal(format!(
+                "x86 vCPU threads returned {} of {expected} vCPUs",
+                self.vcpus.len()
+            )));
+        }
         self.halted = shared.halted.load(Ordering::Relaxed);
 
         let output = shared.host.console_output();

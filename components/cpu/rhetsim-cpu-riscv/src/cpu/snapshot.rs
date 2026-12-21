@@ -8,7 +8,7 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 /// Format version stored in `UnitSnapshot::version`.
 pub const RISCV_SNAPSHOT_VERSION: u32 = 2;
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"RV64SNP\0";
+pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RV64SNP\0";
 
 fn snapshot_cpu_type_tag(cpu_type: RiscvCpuType) -> u8 {
     match cpu_type {
@@ -231,13 +231,21 @@ impl RiscvCpu {
         self.arch.csr.vl = vl;
         self.arch.csr.vtype = vtype;
         self.arch.csr.vcsr = vcsr;
+        self.after_state_load();
+        Ok(())
+    }
+
+    /// Discard microarchitectural state after replacing architectural state:
+    /// stale translations, pending faults and translated blocks must not leak
+    /// across a state restore.
+    pub(crate) fn after_state_load(&mut self) {
         self.arch.tlb.flush();
         self.arch.flush_fast_tlb();
+        self.arch.irq_check_pending = false;
         self.jit_fault = None;
         let misa = self.csr.misa;
         if let Some(jit) = self.jit.as_mut() {
             jit.set_misa_extensions(misa);
         }
-        Ok(())
     }
 }

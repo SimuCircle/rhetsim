@@ -221,37 +221,11 @@ impl KvmCpu {
     }
 
     fn mmio_read(&self, addr: u64, data: &mut [u8]) -> RhetResult<()> {
-        {
-            let mut pci = self.host.pci.lock_or_recover();
-            if pci.mmio_read(addr, data) {
-                return Ok(());
-            }
-        }
-        let bus = self.bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
-        let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
-        let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
-        data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
-        Ok(())
+        mmio_read(&self.host, &self.bus, addr, data)
     }
 
     fn mmio_write(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
-        {
-            let mut pci = self.host.pci.lock_or_recover();
-            if pci.mmio_write(addr, data) {
-                return Ok(());
-            }
-        }
-        let bus = self.bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
-        let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
-        let mut bytes = [0u8; 8];
-        bytes[..data.len()].copy_from_slice(data);
-        bus.write(
-            addr,
-            size,
-            u64::from_le_bytes(bytes),
-            MMIO_INITIATOR,
-            SecurityWorld::Normal,
-        )
+        mmio_write(&self.host, &self.bus, addr, data)
     }
 
     /// Whether the guest halted.

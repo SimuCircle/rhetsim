@@ -186,7 +186,10 @@ harts = 1
   `scounteren` 计数 CSR 访问同样 trap。`misa` 为 WARL：MXL 固定为 RV64，
   写只接受 profile 已实现的扩展位，并可动态影响 C/F/D/M/A/V 执行门控与
   `mstatus.FS/VS`。FP、XThead、Zicbom/Zicboz（CBO）与 RVV 指令按 CPU
-  profile / 当前 `misa` 门控，非支持 profile 上 trap。
+  profile / 当前 `misa` 门控，非支持 profile 上 trap；FP 转换指令在 decode
+  阶段校验 rs2 转换类型与保留位，XThead FP 指令受 `require_fp`/
+  `require_double` 门控，`th.ext`/`th.extu` 在 `lsb > msb` 时触发非法指令
+  trap。
 - CSR/特权合规细节：`mstatus.SD` 为由 FS/VS/XS Dirty 派生的只读位；
   `mtvec`/`stvec` 清除保留 mode bit1；`medeleg` 按已实现异常掩码（C 启用时
   bit0 不可委派）；`mepc`/`sepc` 在 IALIGN=32 时读回屏蔽 bit1；关闭
@@ -231,6 +234,12 @@ harts = 1
   换算归 timer component。
 - CPU 组件向调度提供 per-hart timer deadline（`MttcgHart::wake_deadline`
   等）；全部 WFI 时 backend 跳到最小 deadline，设置 timer IRQ，再 exec。
+- WFI 唤醒源包含已使能的 timer 与异步中断线（含 MSIP/SSIP 软件中断）：
+  有使能异步来源时停在 WFI（parked）等待中断/事件，无任何使能来源时按
+  架构允许的 NOP 恢复执行，避免软件中断 WFI 退化为忙等。
+- 数据访问有效特权级（`priv_mode` 以及 M-mode `MPRV`+`MPP`）变化时刷新
+  TLB 与 JIT fast-TLB；trap 进入、MRET/SRET 与 MSTATUS CSR 写都按有效
+  特权级比较处理。
 
 ### 4.5 执行后端
 
@@ -265,6 +274,12 @@ harts = 1
 - reset：所有 hart 回架构 reset state，invalidate shared cache/TLB，
   清 LL/SC reservation。
 - snapshot：per-hart 寄存器/CSR/PC/MMU/PMP/timer 状态 + shared cache。
+- `ExecutionBackend::save_state`/`load_state` 复用 `UnitSnapshot` 的完整
+  RISC-V 布局（regs/fregs/vregs/PC/priv/insn_count/reservation/WFI/
+  suppress_instret/cur_raw/vector CSR/CSR）；加载后清 TLB、fast-TLB、
+  待处理 JIT fault 并同步 JIT `misa`/扩展缓存。旧 `save_state` 布局只按
+  明确校验的历史长度解析（原始 265 字节格式，或 8/17/19/20/23/87/106/
+  109 字段 CSR 加可选 fregs），其它长度返回 `SnapshotError`。
 - unrealize：quiesce（halt harts）→ detach → shutdown → drop；
   H2 的 domain hotplug 复用这套。
 - timer/CLINT 是独立 unit，状态单独 snapshot。

@@ -90,7 +90,7 @@ impl MttcgHart for RiscvMttcgHart {
 
     fn has_external_wake_source(&self) -> bool {
         let file = self.cpu.csr();
-        file.mie & (csr::MIP_MEIP | csr::MIP_SEIP) != 0
+        file.mie & (csr::MIP_MEIP | csr::MIP_SEIP | csr::MIP_MSIP | csr::MIP_SSIP) != 0
     }
 
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>) {

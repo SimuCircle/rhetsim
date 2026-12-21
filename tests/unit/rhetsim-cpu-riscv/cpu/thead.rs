@@ -141,7 +141,10 @@ fn test_thead_fmv_and_rev() {
             th_r(0x41, 5, 1, 0), // th.rev x5, x1
             0x00000073,
         ],
-        |cpu| cpu.fregs[3] = 0x1234_5678_9ABC_DEF0,
+        |cpu| {
+            cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
+            cpu.fregs[3] = 0x1234_5678_9ABC_DEF0;
+        },
     );
     assert_eq!(cpu.reg(1), 0x1234_5678);
     assert_eq!(cpu.fregs[3], 0x0000_07AB_9ABC_DEF0);
@@ -209,6 +212,7 @@ fn test_thead_fmemidx() {
             0x00000073,
         ],
         |cpu| {
+            cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
             cpu.set_reg(1, 0x100);
             cpu.set_reg(2, 4);
             cpu.fregs[3] = 0xFFFF_FFFF_1122_3344;
@@ -228,4 +232,85 @@ fn test_thead_cmo_is_nop() {
         |_| {},
     );
     assert_eq!(cpu.reg(1), 7);
+}
+
+#[test]
+fn test_thead_ext_lsb_gt_msb_traps() {
+    let bad = th_ext_raw(2, 2, 1, 3, 7);
+    let cpu = run_thead(&[bad], |cpu| {
+        cpu.set_reg(1, 0x1234_5678);
+        cpu.set_reg(2, 0x55);
+    });
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 2);
+    assert_eq!(cpu.csr().mtval, u64::from(bad));
+    assert_eq!(cpu.reg(2), 0x55, "trapping th.ext must not write rd");
+}
+
+#[test]
+fn test_thead_fp_requires_fs_and_f_extension() {
+    let fmv_x = th_r(0x60, 1, 3, 0); // th.fmv.x.hw x1, f3
+    let fmv_f = th_r(0x50, 3, 2, 0); // th.fmv.hw.x f3, x2
+    let flrw = th_idx(6, 0x08, 4, 1, 2, 2); // th.flrw f4, (x2 << 2)(x1)
+    let flrd = th_idx(6, 0x0C, 5, 1, 2, 3); // th.flrd f5, (x2 << 3)(x1)
+
+    // mstatus.FS is Off by default: all XThead FP instructions trap.
+    for insn in [fmv_x, fmv_f, flrw, flrd] {
+        let cpu = run_thead(&[insn], |cpu| {
+            cpu.set_reg(1, 0x100);
+            cpu.set_reg(2, 4);
+            cpu.set_reg(3, 0x55);
+            cpu.fregs[3] = 0x1234_5678_9ABC_DEF0;
+        });
+        assert!(cpu.is_halted(), "{insn:#010x}");
+        assert_eq!(cpu.csr().mcause, 2, "{insn:#010x}");
+        assert_eq!(cpu.csr().mtval, u64::from(insn), "{insn:#010x}");
+        assert_eq!(cpu.reg(3), 0x55, "trapping instruction must not write rd");
+        assert_eq!(
+            cpu.fregs[3], 0x1234_5678_9ABC_DEF0,
+            "trapping instruction must not write freg"
+        );
+    }
+
+    // With FS enabled but misa.F cleared, FP remains illegal.
+    let cpu = run_thead(&[fmv_x], |cpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
+        let misa = cpu.csr().misa & !(1 << 5);
+        cpu.csr_mut().write(csr::MISA, misa);
+        cpu.set_reg(3, 0x55);
+        cpu.fregs[3] = 0x1234_5678_9ABC_DEF0;
+    });
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 2);
+    assert_eq!(cpu.csr().mtval, u64::from(fmv_x));
+
+    // Single precision works without D, but 8-byte fmemidx requires D.
+    let cpu = run_thead(&[flrw, flrd], |cpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
+        let misa = cpu.csr().misa & !(1 << 3);
+        cpu.csr_mut().write(csr::MISA, misa);
+        cpu.set_reg(1, 0x100);
+        cpu.set_reg(2, 4);
+        cpu.fregs[3] = 0xFFFF_FFFF_1122_3344;
+    });
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 2);
+    assert_eq!(cpu.csr().mtval, u64::from(flrd));
+
+    let fsrw = th_idx(7, 0x08, 3, 1, 2, 2); // th.fsrw f3, (x2 << 2)(x1)
+    let cpu = run_thead(&[fsrw, flrw, 0x0000_0073], |cpu| {
+        cpu.csr_mut().mstatus |= csr::MSTATUS_FS_INITIAL;
+        let misa = cpu.csr().misa & !(1 << 3);
+        cpu.csr_mut().write(csr::MISA, misa);
+        cpu.set_reg(1, 0x100);
+        cpu.set_reg(2, 4);
+        cpu.fregs[3] = 0xFFFF_FFFF_1122_3344;
+    });
+    assert!(cpu.is_halted());
+    assert_eq!(
+        cpu.csr().mcause,
+        11,
+        "single-precision fmemidx must execute and reach ecall"
+    );
+    assert_eq!(cpu.fregs[4], 0xFFFF_FFFF_1122_3344);
 }

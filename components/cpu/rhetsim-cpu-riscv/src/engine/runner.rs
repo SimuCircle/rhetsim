@@ -285,6 +285,7 @@ impl RiscvCpu {
             1 => {
                 // ECALL
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 let cause = match self.priv_mode {
                     0 => 8,
                     1 => 9,
@@ -311,21 +312,25 @@ impl RiscvCpu {
             5 => {
                 // MRET
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
                 if self.priv_mode != csr::PRV_M {
                     self.cur_raw = state.raw_insn as u32;
                     self.illegal_insn();
                 } else {
+                    let before_priv = self.effective_priv(mmu::AccessType::Load);
                     let (pc, mode) = self.csr.mret();
                     self.arch.reservation = None;
                     self.trace_trap_return("mret", pc, mode);
                     self.pc = pc;
                     self.enter_priv(mode);
+                    self.flush_translation_if_priv_changed(before_priv);
                 }
             }
             6 => {
                 // SRET
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
                 if self.priv_mode < csr::PRV_S
                     || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TSR != 0)
@@ -333,16 +338,19 @@ impl RiscvCpu {
                     self.cur_raw = state.raw_insn as u32;
                     self.illegal_insn();
                 } else {
+                    let before_priv = self.effective_priv(mmu::AccessType::Load);
                     let (pc, mode) = self.csr.sret();
                     self.arch.reservation = None;
                     self.trace_trap_return("sret", pc, mode);
                     self.pc = pc;
                     self.enter_priv(mode);
+                    self.flush_translation_if_priv_changed(before_priv);
                 }
             }
             7 => {
                 // WFI
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
                 if self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TW != 0 {
                     self.cur_raw = state.raw_insn as u32;
@@ -359,6 +367,7 @@ impl RiscvCpu {
                 // native code stays valid; instruction-memory changes are
                 // handled by FENCE.I instead.
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
                 if self.priv_mode < csr::PRV_S
                     || (self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TVM != 0)
@@ -380,6 +389,7 @@ impl RiscvCpu {
             10 => {
                 // FENCE.I
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.pc += 4;
                 self.insn_count += 1;
                 self.fence_i();
@@ -387,6 +397,7 @@ impl RiscvCpu {
             11 => {
                 // EBREAK
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 let pc = self.pc;
                 let _ = self.take_trap(3, pc);
             }
@@ -402,6 +413,7 @@ impl RiscvCpu {
                 // FENCE — emitted as an exit only in MTTCG mode so the guest
                 // barrier becomes a host SeqCst fence.
                 self.pc = state.exit_pc;
+                self.cur_raw = state.raw_insn as u32;
                 self.insn_count += 1;
                 self.pc += 4;
                 std::sync::atomic::fence(Ordering::SeqCst);
@@ -412,6 +424,103 @@ impl RiscvCpu {
         }
 
         true
+    }
+}
+
+impl RiscvCpu {
+    /// Parse a pre-UnitSnapshot `ExecutionBackend::save_state` blob.
+    ///
+    /// Only explicitly known historical layouts are accepted; there is no
+    /// speculative slicing at guessed offsets.
+    fn load_legacy_state(&mut self, data: &[u8]) -> RhetResult<()> {
+        const HEADER: usize = 32 * 8 + 8 + 1;
+        const PRIV_OFFSET: usize = HEADER;
+        const CSR_OFFSET: usize = PRIV_OFFSET + 1;
+        /// Historical `CsrFile::save()` field counts.
+        const CSR_FIELDS: [usize; 8] = [8, 17, 19, 20, 23, 87, 106, 109];
+        const FREG_BYTES: usize = 32 * 8;
+
+        if data.len() < HEADER {
+            return Err(RhetError::SnapshotError("riscv state too short".into()));
+        }
+        let read = |offset: usize| -> u64 {
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&data[offset..offset + 8]);
+            u64::from_le_bytes(bytes)
+        };
+
+        if data.len() == HEADER {
+            // Original M-mode-only layout: registers, PC and halted flag.
+            for (index, reg) in self.regs.iter_mut().enumerate() {
+                *reg = read(index * 8);
+            }
+            self.regs[0] = 0;
+            self.pc = read(256);
+            self.halted = data[264] != 0;
+            self.after_state_load();
+            return Ok(());
+        }
+
+        let priv_mode = data[PRIV_OFFSET];
+        if !matches!(priv_mode, csr::PRV_U | csr::PRV_S | csr::PRV_M) {
+            return Err(RhetError::SnapshotError(format!(
+                "riscv legacy state has invalid privilege mode {priv_mode}"
+            )));
+        }
+        let payload = &data[CSR_OFFSET..];
+        let mut layout = None;
+        for fields in CSR_FIELDS {
+            let csr_len = fields * 8;
+            if payload.len() == csr_len {
+                layout = Some((csr_len, false));
+                break;
+            }
+            if payload.len() == csr_len + FREG_BYTES {
+                layout = Some((csr_len, true));
+                break;
+            }
+        }
+        let Some((csr_len, has_fregs)) = layout else {
+            return Err(RhetError::SnapshotError(format!(
+                "riscv legacy state length {} is not a recognized layout",
+                data.len()
+            )));
+        };
+
+        for (index, reg) in self.regs.iter_mut().enumerate() {
+            *reg = read(index * 8);
+        }
+        self.regs[0] = 0;
+        self.pc = read(256);
+        self.halted = data[264] != 0;
+        self.priv_mode = priv_mode;
+        self.insn_size = 4;
+        self.insn_count = 0;
+        self.idle_time = 0;
+        self.vregs = [[0; 2]; 32];
+        self.fregs = [0; 32];
+        self.reservation = None;
+        self.wfi = false;
+        self.wfi_pulse = false;
+        self.suppress_instret = false;
+        self.cur_raw = 0;
+        let hartid = self.csr.mhartid;
+        self.csr = CsrFile::new_with_type(hartid, self.cpu_type);
+        self.csr.load(&payload[..csr_len]);
+        if has_fregs {
+            let fp_payload = &payload[csr_len..];
+            for (index, reg) in self.fregs.iter_mut().enumerate() {
+                let mut bytes = [0u8; 8];
+                bytes.copy_from_slice(&fp_payload[index * 8..index * 8 + 8]);
+                *reg = u64::from_le_bytes(bytes);
+            }
+        }
+        self.csr.vstart = 0;
+        self.csr.vl = 0;
+        self.csr.vtype = 0;
+        self.csr.vcsr = 0;
+        self.after_state_load();
+        Ok(())
     }
 }
 
@@ -491,57 +600,14 @@ impl ExecutionBackend for RiscvCpu {
     }
 
     fn save_state(&self) -> RhetResult<Vec<u8>> {
-        let csr_data = self.csr.save();
-        let mut state = Vec::with_capacity(32 * 8 + 8 + 1 + 1 + csr_data.len() + 32 * 8);
-        for r in &self.regs {
-            state.extend_from_slice(&r.to_le_bytes());
-        }
-        state.extend_from_slice(&self.pc.to_le_bytes());
-        state.push(self.halted as u8);
-        state.push(self.priv_mode);
-        state.extend_from_slice(&csr_data);
-        for r in &self.fregs {
-            state.extend_from_slice(&r.to_le_bytes());
-        }
-        Ok(state)
+        Ok(self.save_snapshot_data())
     }
 
     fn load_state(&mut self, data: &[u8]) -> RhetResult<()> {
-        let min_size = 32 * 8 + 8 + 1;
-        if data.len() < min_size {
-            return Err(RhetError::SnapshotError("riscv state too short".into()));
+        if data.starts_with(crate::cpu::snapshot::SNAPSHOT_MAGIC) {
+            return self.load_snapshot_data(data);
         }
-        for (i, reg) in self.regs.iter_mut().enumerate() {
-            let off = i * 8;
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&data[off..off + 8]);
-            *reg = u64::from_le_bytes(buf);
-        }
-        let mut buf = [0u8; 8];
-        buf.copy_from_slice(&data[256..264]);
-        self.pc = u64::from_le_bytes(buf);
-        self.halted = data[264] != 0;
-        if data.len() > 265 {
-            self.priv_mode = data[265];
-        }
-        let csr_offset = 266;
-        if data.len() >= csr_offset + CsrFile::state_size() {
-            self.csr.load(&data[csr_offset..]);
-        } else if data.len() >= min_size + 1 + 8 * 8 {
-            // Legacy format
-            self.csr.load(&data[min_size + 1..]);
-        }
-
-        let fp_offset = csr_offset + CsrFile::state_size();
-        if data.len() >= fp_offset + 32 * 8 {
-            for (i, reg) in self.fregs.iter_mut().enumerate() {
-                let off = fp_offset + i * 8;
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(&data[off..off + 8]);
-                *reg = u64::from_le_bytes(buf);
-            }
-        }
-        Ok(())
+        self.load_legacy_state(data)
     }
 
     fn backend_name(&self) -> &'static str {

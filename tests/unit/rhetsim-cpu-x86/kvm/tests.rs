@@ -1,4 +1,6 @@
-use rhetsim_cpu_x86::kvm::memory::GuestMemory;
+use rhetsim_core::error::RhetError;
+use rhetsim_cpu_x86::kvm::memory::{page_aligned_size, GuestMemory};
+use rhetsim_cpu_x86::kvm::PAGE_SIZE;
 use rhetsim_kit::host::HostMemory;
 
 #[test]
@@ -14,6 +16,20 @@ fn guest_memory_host_view_round_trips() {
     let (ptr, base, size) = memory.host_info();
     assert!(!ptr.is_null());
     assert_eq!((base, size), (0, 4096));
+}
+
+#[test]
+fn guest_memory_page_aligned_size_checks_overflow() {
+    assert_eq!(page_aligned_size(0).unwrap(), PAGE_SIZE);
+    assert_eq!(page_aligned_size(1).unwrap(), PAGE_SIZE);
+    assert_eq!(page_aligned_size(PAGE_SIZE).unwrap(), PAGE_SIZE);
+    assert_eq!(page_aligned_size(PAGE_SIZE + 1).unwrap(), 2 * PAGE_SIZE);
+    assert!(page_aligned_size(usize::MAX).is_err());
+    let error = match GuestMemory::new(usize::MAX) {
+        Ok(_) => panic!("overflowing size must fail"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, RhetError::InvalidConfig(_)), "{error}");
 }
 
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]

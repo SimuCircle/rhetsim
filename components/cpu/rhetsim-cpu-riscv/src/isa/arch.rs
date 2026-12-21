@@ -184,6 +184,16 @@ impl ArchState {
         }
     }
 
+    /// Flush translation caches when a privilege transition changed the
+    /// effective data-access privilege without changing `priv_mode` (for
+    /// example MPRV/MPP changes across a trap or MRET).
+    pub(crate) fn flush_translation_if_priv_changed(&mut self, before: u8) {
+        if self.effective_priv(mmu::AccessType::Load) != before {
+            self.tlb.flush();
+            self.flush_fast_tlb();
+        }
+    }
+
     /// Privilege level used for a data access. `mstatus.MPRV` makes M-mode
     /// perform loads and stores as the mode recorded in `MPP`.
     pub(crate) fn effective_priv(&self, access: mmu::AccessType) -> u8 {
@@ -223,6 +233,7 @@ impl ArchState {
         // Any trap wakes a hart parked in WFI and invalidates LR/SC state.
         self.wfi = false;
         self.reservation = None;
+        let before_priv = self.effective_priv(mmu::AccessType::Load);
         let delegated = self.priv_mode <= csr::PRV_S && self.csr.is_delegated(cause);
 
         let is_interrupt = cause & (1u64 << 63) != 0;
@@ -253,6 +264,7 @@ impl ArchState {
             } else {
                 self.pc = target;
                 self.enter_priv(csr::PRV_S);
+                self.flush_translation_if_priv_changed(before_priv);
                 StepOutcome::Trap { cause, tval }
             }
         } else {
@@ -263,6 +275,7 @@ impl ArchState {
             } else {
                 self.pc = target;
                 self.enter_priv(csr::PRV_M);
+                self.flush_translation_if_priv_changed(before_priv);
                 StepOutcome::Trap { cause, tval }
             }
         }

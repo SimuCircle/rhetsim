@@ -601,3 +601,215 @@ fn amo_and_lr_sc_reject_misaligned_addresses() {
         assert_eq!(cpu.reg(3), 0, "{name}: rd must not be written");
     }
 }
+
+#[test]
+fn test_wfi_with_software_interrupt_enabled_parks() {
+    use rhetsim_core::backend::mttcg::MttcgPlatform;
+    use rhetsim_core::wake::WakeHook;
+    use rhetsim_cpu_riscv::RiscvMttcgHart;
+    use rhetsim_runtime::mttcg::{
+        run_mttcg_boot, MttcgBootSpec, MttcgClock, MttcgConfig, MttcgHart, MttcgMode, MttcgTuning,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    struct WfiPlatform {
+        clock: Arc<AtomicU64>,
+    }
+    impl MttcgPlatform for WfiPlatform {
+        fn num_harts(&self) -> usize {
+            1
+        }
+        fn shared_clock(&self) -> Arc<AtomicU64> {
+            Arc::clone(&self.clock)
+        }
+        fn mtime(&self) -> u64 {
+            self.clock.load(Ordering::Acquire)
+        }
+        fn tick(&self, steps: u64) {
+            self.clock.fetch_add(steps, Ordering::AcqRel);
+        }
+        fn set_wake_hook(&self, _hook: Option<WakeHook>) {}
+        fn set_smp_claim(&self, _enabled: bool) {}
+        fn take_uart_output(&self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    let tuning = MttcgTuning {
+        timebase_hz: 10_000_000,
+        idle_slice_ticks: 100_000,
+        idle_batch_jump: 10_000_000,
+        idle_horizon_ticks: 36_000_000_000,
+        idle_batch_rounds: 10,
+        init_marker: Vec::new(),
+        early_stop_on_init: false,
+    };
+    let config = MttcgConfig {
+        enabled: true,
+        mode: Some(MttcgMode::Safe),
+        clock: MttcgClock::Aggregate,
+        slice: 1,
+    };
+    for (mie, expect_parked) in [(csr::MIP_MSIP, true), (csr::MIP_SSIP, true), (0, false)] {
+        let platform: Arc<dyn MttcgPlatform> = Arc::new(WfiPlatform {
+            clock: Arc::new(AtomicU64::new(0)),
+        });
+        let mut cpu = cpu_with_ram("wfi", 0x1000, 0);
+        for (index, insn) in [0x1050_0073u32, 0x0010_0093, 0x0000_0073]
+            .iter()
+            .enumerate()
+        {
+            cpu.load_binary(&insn.to_le_bytes(), (index * 4) as u64)
+                .expect("load binary");
+        }
+        cpu.set_pc(0);
+        cpu.csr_mut().mie = mie;
+        let hart = RiscvMttcgHart::new(cpu, 0, Arc::clone(&platform));
+        let mut console_out = None;
+        let mut all_output = Vec::new();
+        let (restored, result) = run_mttcg_boot(
+            vec![Box::new(hart) as Box<dyn MttcgHart>],
+            platform,
+            MttcgBootSpec {
+                stop: Arc::new(AtomicBool::new(false)),
+                max_steps: 10,
+                interactive: false,
+                config: &config,
+                mode: MttcgMode::Safe,
+                tuning: &tuning,
+                console_out: &mut console_out,
+                all_output: &mut all_output,
+                poll_io: None,
+                device_poll: None,
+                device_next_event: None,
+                timeline: None,
+                fence_epoch: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        let stats = result.expect("mttcg boot");
+        let hart = restored
+            .into_iter()
+            .next()
+            .expect("restored hart")
+            .into_any()
+            .downcast::<RiscvMttcgHart>()
+            .expect("RISC-V hart");
+        if expect_parked {
+            assert!(stats.paused, "mie={mie:#x}");
+            assert_eq!(stats.steps, 1, "only WFI should retire for mie={mie:#x}");
+            assert!(hart.has_external_wake_source(), "mie={mie:#x}");
+            assert!(hart.cpu.is_waiting_for_interrupt(), "mie={mie:#x}");
+            assert_eq!(hart.cpu.reg(1), 0, "mi={mie:#x}: must not resume as NOP");
+        } else {
+            assert!(!stats.paused, "mie={mie:#x}");
+            assert!(hart.cpu.is_halted(), "mie={mie:#x}");
+            assert_eq!(hart.cpu.reg(1), 1, "mie={mie:#x}");
+        }
+    }
+}
+
+#[test]
+fn test_execution_backend_state_roundtrips_complete_arch_state() {
+    let mut cpu = cpu_with_ram_type("state-src", 4096, 0x8000_0000, RiscvCpuType::Virt);
+    cpu.regs[5] = 0xDEAD_BEEF_CAFE_BABE;
+    cpu.fregs[3] = 0x4009_21FB_5444_2D18;
+    cpu.vregs[2] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+    cpu.pc = 0x8000_0020;
+    cpu.halted = false;
+    cpu.priv_mode = csr::PRV_S;
+    cpu.insn_size = 2;
+    cpu.insn_count = 123;
+    cpu.idle_time = 7;
+    cpu.reservation = Some(rhetsim_cpu_riscv::isa::arch::Reservation {
+        pa: 0x8000_0040,
+        size: 8,
+        value: 0x1122_3344_5566_7788,
+    });
+    cpu.wfi = true;
+    cpu.wfi_pulse = true;
+    cpu.suppress_instret = true;
+    cpu.cur_raw = 0x1234;
+    let initial_misa = cpu.csr().misa;
+    cpu.csr_mut().write(csr::MISA, initial_misa & !(1 << 12));
+    cpu.csr_mut().mcounteren = 0x5;
+    cpu.csr_mut().scounteren = 0x3;
+    cpu.csr_mut().mstatus = csr::MSTATUS_MPIE | csr::MSTATUS_FS_INITIAL;
+    cpu.csr_mut().mscratch = 0x55AA;
+    cpu.csr_mut().satp = (8 << 60) | 0x12345;
+    cpu.csr_mut().fcsr = 0x80;
+    cpu.csr_mut().pmpaddr[0] = 0x2000;
+    cpu.csr_mut().vstart = 1;
+    cpu.csr_mut().vl = 2;
+    cpu.csr_mut().vtype = 3;
+    cpu.csr_mut().vcsr = 7;
+
+    let state = cpu.save_state().expect("save state");
+    let mut restored = cpu_with_ram_type("state-dst", 4096, 0x8000_0000, RiscvCpuType::Virt);
+    restored.regs[5] = 0;
+    restored.load_state(&state).expect("load state");
+
+    assert_eq!(restored.regs[5], 0xDEAD_BEEF_CAFE_BABE);
+    assert_eq!(restored.regs[0], 0);
+    assert_eq!(restored.fregs[3], 0x4009_21FB_5444_2D18);
+    assert_eq!(
+        restored.vregs[2],
+        [0x1111_2222_3333_4444, 0x5555_6666_7777_8888]
+    );
+    assert_eq!(restored.pc, 0x8000_0020);
+    assert!(!restored.halted);
+    assert_eq!(restored.priv_mode, csr::PRV_S);
+    assert_eq!(restored.insn_size, 2);
+    assert_eq!(restored.insn_count, 123);
+    assert_eq!(restored.idle_time, 7);
+    assert_eq!(
+        restored.reservation,
+        Some(rhetsim_cpu_riscv::isa::arch::Reservation {
+            pa: 0x8000_0040,
+            size: 8,
+            value: 0x1122_3344_5566_7788,
+        })
+    );
+    assert!(restored.wfi);
+    assert!(restored.wfi_pulse);
+    assert!(restored.suppress_instret);
+    assert_eq!(restored.cur_raw, 0x1234);
+    assert_eq!(
+        restored.csr.mstatus,
+        csr::MSTATUS_MPIE | csr::MSTATUS_FS_INITIAL
+    );
+    assert_eq!(restored.csr.mscratch, 0x55AA);
+    assert_eq!(restored.csr.satp, (8 << 60) | 0x12345);
+    assert_eq!(restored.csr.fcsr, 0x80);
+    assert_eq!(restored.csr.misa, initial_misa & !(1 << 12));
+    assert!(!restored.csr.has_m());
+    assert_eq!(restored.csr.mcounteren, 0x5);
+    assert_eq!(restored.csr.scounteren, 0x3);
+    assert_eq!(restored.csr.pmpaddr[0], 0x2000);
+    assert_eq!(restored.csr.vstart, 1);
+    assert_eq!(restored.csr.vl, 2);
+    assert_eq!(restored.csr.vtype, 3);
+    assert_eq!(restored.csr.vcsr, 7);
+}
+
+#[test]
+fn test_legacy_state_lengths_are_validated() {
+    use rhetsim_core::error::RhetError;
+    let mut cpu = cpu_with_ram_type("legacy-state", 4096, 0x8000_0000, RiscvCpuType::Virt);
+    let mut legacy = Vec::new();
+    for index in 0..32u64 {
+        legacy.extend_from_slice(&(index + 1).to_le_bytes());
+    }
+    legacy.extend_from_slice(&0x8000_0100u64.to_le_bytes());
+    legacy.push(1);
+    cpu.load_state(&legacy).expect("original 265-byte format");
+    assert_eq!(cpu.reg(1), 2);
+    assert_eq!(cpu.reg(0), 0);
+    assert_eq!(cpu.pc(), 0x8000_0100);
+    assert!(cpu.is_halted());
+
+    let mut unsupported = legacy.clone();
+    unsupported.push(3);
+    unsupported.extend_from_slice(&[0; 10]);
+    let error = cpu.load_state(&unsupported).expect_err("short CSR payload");
+    assert!(matches!(error, RhetError::SnapshotError(_)), "{error}");
+}

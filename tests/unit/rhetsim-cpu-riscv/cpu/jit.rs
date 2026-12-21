@@ -463,7 +463,7 @@ fn jit_interpreter_parity_fp_arith() {
         fp_op(0x51, 1, 15, 1, 2),   // flt.d x15, f1, f2
         fp_op(0x51, 0, 16, 1, 2),   // fle.d x16, f1, f2
         fp_op(0x21, 0, 19, 18, 0),  // fcvt.d.s f19, f18
-        fp_op(0x20, 0, 20, 19, 0),  // fcvt.s.d f20, f19
+        fp_op(0x20, 0, 20, 19, 1),  // fcvt.s.d f20, f19
         0x0000_0073,                // ecall
     ];
     let setup = |cpu: &mut RiscvCpu| {

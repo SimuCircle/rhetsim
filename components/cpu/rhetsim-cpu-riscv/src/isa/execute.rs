@@ -503,11 +503,13 @@ impl ArchState {
                     let _ = self.illegal_insn();
                     return;
                 }
+                let before_priv = self.effective_priv(mmu::AccessType::Load);
                 let (pc, mode) = self.csr.mret();
                 self.reservation = None;
                 self.trace_trap_return("mret", pc, mode);
                 self.pc = pc;
                 self.enter_priv(mode);
+                self.flush_translation_if_priv_changed(before_priv);
             }
             Instruction::Sret => {
                 if self.priv_mode < csr::PRV_S
@@ -516,11 +518,13 @@ impl ArchState {
                     let _ = self.illegal_insn();
                     return;
                 }
+                let before_priv = self.effective_priv(mmu::AccessType::Load);
                 let (pc, mode) = self.csr.sret();
                 self.reservation = None;
                 self.trace_trap_return("sret", pc, mode);
                 self.pc = pc;
                 self.enter_priv(mode);
+                self.flush_translation_if_priv_changed(before_priv);
             }
             Instruction::Wfi => {
                 if self.priv_mode == csr::PRV_S && self.csr.mstatus & csr::MSTATUS_TW != 0 {

@@ -917,10 +917,14 @@ impl CsrFile {
             return;
         }
 
-        if data.len() >= 20 * 8 {
+        if data.len() >= 19 * 8 {
             self.stimecmp = r(136);
             self.sstc_active = r(144) != 0;
-            self.fcsr = r(152) as u32;
+            self.fcsr = if data.len() >= 20 * 8 {
+                r(152) as u32
+            } else {
+                0
+            };
         } else {
             // Pre-Sstc 17-field snapshot: timer state was not recorded.
             self.stimecmp = u64::MAX;

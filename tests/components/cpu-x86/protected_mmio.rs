@@ -105,20 +105,32 @@ fn protected32_routes_mmio_to_bus() {
 }
 
 #[test]
-fn mmio_without_bus_is_an_error() {
+fn unmapped_mmio_without_bus_reads_ones_and_ignores_writes() {
     if !support::require_kvm("x86 KVM MMIO test") {
         return;
     }
 
+    let mut payload = Vec::new();
+    // mov dword ptr [MMIO_BASE], 0x12345678 (ignored)
+    payload.extend_from_slice(&[0xc7, 0x05]);
+    payload.extend_from_slice(&(MMIO_BASE as u32).to_le_bytes());
+    payload.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    // mov eax, dword ptr [MMIO_BASE + 4] (returns all ones)
+    payload.push(0xa1);
+    payload.extend_from_slice(&((MMIO_BASE + 4) as u32).to_le_bytes());
+    // mov dword ptr [0x2000], eax
+    payload.push(0xa3);
+    payload.extend_from_slice(&0x2000u32.to_le_bytes());
+    payload.push(0xf4); // hlt
+
     let mut cpu =
         KvmCpu::new_with_mode("cpu0", 16 * 1024 * 1024, CpuMode::Protected32).expect("create CPU");
-    cpu.load(0x1000, &mmio_payload())
+    cpu.load(0x1000, &payload)
         .expect("load protected-mode payload");
     cpu.set_entry(0x1000, 0x8000).expect("set entry");
 
-    let error = cpu.run().expect_err("MMIO without a bus must fail");
-    assert!(
-        matches!(error, rhetsim_core::error::RhetError::AddressNotMapped(addr) if addr == MMIO_BASE),
-        "unexpected error: {error}"
-    );
+    let exits = cpu.run().expect("unmapped MMIO must not fail the VM");
+    assert!(exits > 0);
+    assert!(cpu.halted());
+    assert_eq!(cpu.read_guest(0x2000, 4).expect("read result"), [0xff; 4]);
 }

@@ -61,6 +61,10 @@ impl ArchState {
                     self.illegal_insn();
                     return;
                 }
+                // th.fmv.hw.x / th.fmv.x.hw access floating-point registers.
+                if matches!(funct7, 0x50 | 0x60) && !self.require_fp() {
+                    return;
+                }
                 match funct7 {
                     0x00 => self.set_rd(rd, src1.wrapping_add(src2)),
                     0x01..=0x03 => {
@@ -139,19 +143,21 @@ impl ArchState {
     pub(crate) fn execute_thead_extract(&mut self, raw: u32, rd: u8, rs1: u8, signed: bool) {
         let msb = (raw >> 26) & 0x3F;
         let lsb = (raw >> 20) & 0x3F;
-        if lsb <= msb {
-            let width = msb - lsb + 1;
-            let mask = if width == 64 {
-                u64::MAX
-            } else {
-                (1u64 << width) - 1
-            };
-            let mut val = (self.regs[rs1 as usize] >> lsb) & mask;
-            if signed && val & (1u64 << (width - 1)) != 0 {
-                val |= !mask;
-            }
-            self.set_rd(rd, val);
+        if lsb > msb {
+            self.illegal_insn();
+            return;
         }
+        let width = msb - lsb + 1;
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let mut val = (self.regs[rs1 as usize] >> lsb) & mask;
+        if signed && val & (1u64 << (width - 1)) != 0 {
+            val |= !mask;
+        }
+        self.set_rd(rd, val);
         self.pc += self.insn_size;
     }
     pub(crate) fn thead_load_val(
@@ -374,6 +380,14 @@ impl ArchState {
                 return;
             }
         };
+        let fp_enabled = if size == 8 {
+            self.require_double()
+        } else {
+            self.require_fp()
+        };
+        if !fp_enabled {
+            return;
+        }
         let offset = if zext_offs {
             self.regs[rs2 as usize] & 0xFFFF_FFFF
         } else {

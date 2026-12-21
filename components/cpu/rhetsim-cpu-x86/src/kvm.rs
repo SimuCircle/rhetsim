@@ -24,8 +24,8 @@ use crate::devices::{install_standalone_devices, KvmSharedState};
 use crate::fwcfg::FwCfg;
 use crate::uart::Serial8250;
 use kvm_bindings::{
-    kvm_msi, kvm_msr_entry, kvm_pit_config, kvm_segment, kvm_userspace_memory_region, Msrs,
-    KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY,
+    kvm_mp_state, kvm_msi, kvm_msr_entry, kvm_pit_config, kvm_segment, kvm_userspace_memory_region,
+    Msrs, KVM_MAX_CPUID_ENTRIES, KVM_MP_STATE_INIT_RECEIVED, KVM_PIT_SPEAKER_DUMMY,
 };
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use rhetsim_kit::backend::execution::ExecutionBackend;
@@ -123,6 +123,71 @@ pub fn long_mode_reserved_start(memory_size: usize) -> u64 {
 
 pub(super) fn kvm_err(context: &str, err: impl std::fmt::Display) -> RhetError {
     RhetError::Internal(format!("kvm: {context}: {err}"))
+}
+
+/// MMIO read shared by the single-vCPU and SMP exit loops.
+///
+/// Unmapped addresses follow x86 bus semantics: reads return all ones and
+/// writes are ignored. Access-size and device errors propagate unchanged.
+pub(super) fn mmio_read(
+    host: &KvmHostServices,
+    bus: &Option<Arc<MemBus>>,
+    addr: u64,
+    data: &mut [u8],
+) -> RhetResult<()> {
+    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
+    {
+        let mut pci = host.pci.lock_or_recover();
+        if pci.mmio_read(addr, data) {
+            return Ok(());
+        }
+    }
+    let Some(bus) = bus.as_ref() else {
+        data.fill(0xff);
+        return Ok(());
+    };
+    match bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal) {
+        Ok(value) => {
+            data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
+            Ok(())
+        }
+        Err(RhetError::AddressNotMapped(_)) => {
+            data.fill(0xff);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// MMIO write shared by the single-vCPU and SMP exit loops.
+pub(super) fn mmio_write(
+    host: &KvmHostServices,
+    bus: &Option<Arc<MemBus>>,
+    addr: u64,
+    data: &[u8],
+) -> RhetResult<()> {
+    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
+    {
+        let mut pci = host.pci.lock_or_recover();
+        if pci.mmio_write(addr, data) {
+            return Ok(());
+        }
+    }
+    let Some(bus) = bus.as_ref() else {
+        return Ok(());
+    };
+    let mut bytes = [0u8; 8];
+    bytes[..data.len()].copy_from_slice(data);
+    match bus.write(
+        addr,
+        size,
+        u64::from_le_bytes(bytes),
+        MMIO_INITIATOR,
+        SecurityWorld::Normal,
+    ) {
+        Ok(()) | Err(RhetError::AddressNotMapped(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// A KVM x86 vCPU.

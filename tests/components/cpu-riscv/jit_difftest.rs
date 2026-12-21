@@ -12,7 +12,7 @@ mod support;
 
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::boot::MachineCoreControl;
-use rhetsim_cpu_riscv::csr::{CsrFile, MSTATUS_FS_DIRTY};
+use rhetsim_cpu_riscv::csr::MSTATUS_FS_DIRTY;
 use rhetsim_cpu_riscv::{RiscvCpu, RiscvCpuType};
 use support::cpu::cpu_with_ram_type;
 
@@ -225,7 +225,7 @@ fn fp_op(rng: &mut Rng) -> u32 {
         11 => r_type(0x11, frs2, frs1, f3, frd, 0x53), // fsgnj.d
         12 => r_type(0x14, frs2, frs1, rng.bit() as u32, frd, 0x53), // fmin/max.s
         13 => r_type(0x15, frs2, frs1, rng.bit() as u32, frd, 0x53), // fmin/max.d
-        14 => r_type(0x20, 0, frs1, 0, frd, 0x53),     // fcvt.s.d
+        14 => r_type(0x20, 1, frs1, 0, frd, 0x53),     // fcvt.s.d
         15 => r_type(0x21, 0, frs1, 0, frd, 0x53),     // fcvt.d.s
         16 => r_type(0x50, frs2, frs1, f3, int_rd(rng), 0x53), // feq/flt/fle.s
         17 => r_type(0x51, frs2, frs1, f3, int_rd(rng), 0x53), // feq/flt/fle.d
@@ -356,7 +356,8 @@ fn fp_registers_match(a: &RiscvCpu, b: &RiscvCpu) -> Result<(), String> {
 
 fn state_without_fp(cpu: &RiscvCpu) -> Vec<u8> {
     let mut state = cpu.save_state().unwrap();
-    let fregs = 32 * 8 + 8 + 1 + 1 + CsrFile::state_size();
+    // UnitSnapshot layout: magic (8) + CPU tag (1) + integer registers (256).
+    let fregs = 8 + 1 + 32 * 8;
     for byte in &mut state[fregs..fregs + 32 * 8] {
         *byte = 0;
     }

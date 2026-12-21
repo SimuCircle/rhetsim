@@ -1,6 +1,6 @@
 //! Pure ISA execution tests using ArchState + a mock MemoryOps backend.
 
-use rhetsim_cpu_riscv::decode::decode;
+use rhetsim_cpu_riscv::decode::{decode, Instruction};
 use rhetsim_cpu_riscv::isa::mmu::{AccessType, PageFault};
 use rhetsim_cpu_riscv::isa::{ArchState, MemoryOps};
 use rhetsim_cpu_riscv::RiscvCpuType;
@@ -68,6 +68,68 @@ impl MemoryOps for MockMemory {
         _src: u64,
         _pa: u64,
     ) {
+    }
+}
+
+fn fp_op(funct7: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32) -> u32 {
+    (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | 0x53
+}
+
+#[test]
+fn fp_conversion_decode_validates_rs2_and_reserved_fields() {
+    // FCVT.S.D requires rs2=1; rs2=0 or 2 are reserved.
+    assert!(matches!(
+        decode(fp_op(0x20, 1, 2, 0, 1)),
+        Instruction::FpOp {
+            funct7: 0x20,
+            rs2: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(fp_op(0x20, 0, 2, 0, 1)),
+        Instruction::Unknown(_)
+    ));
+    assert!(matches!(
+        decode(fp_op(0x20, 2, 2, 0, 1)),
+        Instruction::Unknown(_)
+    ));
+    // FCVT.D.S requires rs2=0.
+    assert!(matches!(
+        decode(fp_op(0x21, 0, 2, 0, 1)),
+        Instruction::FpOp {
+            funct7: 0x21,
+            rs2: 0,
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(fp_op(0x21, 1, 2, 0, 1)),
+        Instruction::Unknown(_)
+    ));
+    // Integer conversion selectors W/WU/L/LU are rs2=0..=3.
+    for funct7 in [0x60u32, 0x61, 0x68, 0x69] {
+        for rs2 in 0..=3 {
+            assert!(
+                matches!(
+                    decode(fp_op(funct7, rs2, 2, 0, 1)),
+                    Instruction::FpOp { .. }
+                ),
+                "funct7={funct7:#x} rs2={rs2}"
+            );
+        }
+        for rs2 in [4, 7, 31] {
+            assert!(
+                matches!(decode(fp_op(funct7, rs2, 2, 0, 1)), Instruction::Unknown(_)),
+                "funct7={funct7:#x} rs2={rs2}"
+            );
+        }
+        for rm in [5, 6] {
+            assert!(
+                matches!(decode(fp_op(funct7, 0, 2, rm, 1)), Instruction::Unknown(_)),
+                "funct7={funct7:#x} rm={rm}"
+            );
+        }
     }
 }
 
