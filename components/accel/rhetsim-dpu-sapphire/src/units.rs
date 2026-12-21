@@ -313,6 +313,9 @@ impl MemTarget for DpuHostWindowUnit {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        if size == MemAccessSize::U128 {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let Some((guest, _)) = self.bridge.guest() else {
             return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         };
@@ -337,6 +340,9 @@ impl MemTarget for DpuHostWindowUnit {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        if size == MemAccessSize::U128 {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let Some((guest, _)) = self.bridge.guest() else {
             return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         };

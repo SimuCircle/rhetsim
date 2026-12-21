@@ -52,6 +52,7 @@ struct DmaJob {
     len: u32,
     op: u32,
     irq_en: bool,
+    generation: u64,
 }
 
 pub(crate) struct DmaContext {
@@ -224,6 +225,11 @@ impl DmaContext {
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         self.cv.notify_all();
+    }
+
+    /// Drop a queued job that has not started yet.
+    pub(crate) fn cancel_pending(&self) {
+        let _ = self.job.lock_or_recover().take();
     }
 
     fn record_copy_violation(
@@ -430,6 +436,7 @@ impl DmaContext {
             len: guard.dma.len,
             op,
             irq_en,
+            generation: guard.dma_generation,
         };
         drop(guard);
         {
@@ -458,10 +465,17 @@ impl DmaContext {
         }
     }
 
+    fn is_current(&self, generation: u64) -> bool {
+        self.state.lock_or_recover().dma_generation == generation
+    }
+
     fn run_job(&self, job: DmaJob) {
         let Some(guest) = self.guest.as_ref() else {
             return;
         };
+        if !self.is_current(job.generation) {
+            return;
+        }
         let len = job.len as usize;
         let inner_off = job.inner_addr - INNER_DRAM_BASE;
         let mut done = 0usize;
@@ -469,7 +483,7 @@ impl DmaContext {
         let mut buf = vec![0u8; DMA_CHUNK_BYTES];
 
         while done < len {
-            if self.stop.load(Ordering::Acquire) {
+            if self.stop.load(Ordering::Acquire) || !self.is_current(job.generation) {
                 return;
             }
             let n = (len - done).min(DMA_CHUNK_BYTES);
@@ -497,6 +511,11 @@ impl DmaContext {
         }
 
         let mut guard = self.state.lock_or_recover();
+        if guard.dma_generation != job.generation {
+            // Function-level reset canceled this job: do not publish a
+            // completion, advance SEQ, or deliver the old interrupt.
+            return;
+        }
         if let Some((code, err_addr)) = error {
             record_dma_violation(
                 &guard,

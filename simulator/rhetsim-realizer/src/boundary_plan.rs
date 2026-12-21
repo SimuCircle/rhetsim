@@ -184,7 +184,7 @@ impl BoundarySet {
                     if let Some(irq) = &desc.irq_domain {
                         let owner_domain = desc.sides.first().map(|side| side.domain.as_str());
                         for route in &irq.routes {
-                            state.program(
+                            state.program_static(
                                 route.stream,
                                 route.vector,
                                 route.intid,

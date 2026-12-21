@@ -270,6 +270,8 @@ pub struct IrqRoute {
     pub intid: u32,
     /// Optional level line raised on delivery.
     pub line: Option<IrqLine>,
+    /// Manifest-programmed route: preserved across guest function resets.
+    pub static_route: bool,
 }
 
 /// IRQ remap state backed by `IrqRemapTable`.
@@ -295,14 +297,14 @@ impl IrqDomainState {
         self.routes.lock_or_recover()
     }
 
-    /// Program `(stream, vector)` to `intid`, optionally raising `line`.
-    pub fn program(
+    fn program_internal(
         &self,
         stream: u32,
         vector: u32,
         intid: u32,
         desc: MsiDesc,
         line: Option<IrqLine>,
+        static_route: bool,
     ) -> RhetResult<()> {
         if vector >= self.vectors {
             return Err(RhetError::InvalidConfig(format!(
@@ -321,9 +323,46 @@ impl IrqDomainState {
             )));
         }
         self.remap.program(DeviceId(stream), vector, desc)?;
-        self.routes()
-            .insert((stream, vector), IrqRoute { intid, line });
+        self.routes().insert(
+            (stream, vector),
+            IrqRoute {
+                intid,
+                line,
+                static_route,
+            },
+        );
         Ok(())
+    }
+
+    /// Program `(stream, vector)` to `intid`, optionally raising `line`.
+    ///
+    /// This is the guest/runtime programming path: function-level reset
+    /// removes the route together with its remap entry.
+    pub fn program(
+        &self,
+        stream: u32,
+        vector: u32,
+        intid: u32,
+        desc: MsiDesc,
+        line: Option<IrqLine>,
+    ) -> RhetResult<()> {
+        self.program_internal(stream, vector, intid, desc, line, false)
+    }
+
+    /// Program a manifest-owned static route.
+    ///
+    /// Manifest routes (and their bound sink lines) survive function-level
+    /// resets; only the guest-programmable remap entries are invalidated by
+    /// [`Self::reset_stream`].
+    pub fn program_static(
+        &self,
+        stream: u32,
+        vector: u32,
+        intid: u32,
+        desc: MsiDesc,
+        line: Option<IrqLine>,
+    ) -> RhetResult<()> {
+        self.program_internal(stream, vector, intid, desc, line, true)
     }
 
     /// Bind the `IrqSink` line for an already-programmed route.
@@ -374,9 +413,22 @@ impl IrqDomainState {
         Ok(route.intid)
     }
 
+    fn ensure_remapped(&self, stream: u32, vector: u32) -> RhetResult<()> {
+        let is_static = {
+            let routes = self.routes();
+            routes
+                .get(&(stream, vector))
+                .is_some_and(|route| route.static_route)
+        };
+        if !is_static {
+            let _ = self.remap.lookup(DeviceId(stream), vector)?;
+        }
+        Ok(())
+    }
+
     /// Deliver `(stream, vector)`, returning the routed INTID.
     pub fn deliver(&self, stream: u32, vector: u32) -> RhetResult<u32> {
-        let _ = self.remap.lookup(DeviceId(stream), vector)?;
+        self.ensure_remapped(stream, vector)?;
         self.pulse_route(stream, vector)
     }
 
@@ -388,7 +440,7 @@ impl IrqDomainState {
     /// unwired routes return an error instead of being silently dropped.
     pub fn deliver_msi(&self, stream: u32, desc: &MsiDesc) -> RhetResult<u32> {
         desc.validate_message()?;
-        let _ = self.remap.lookup(DeviceId(stream), desc.vector)?;
+        self.ensure_remapped(stream, desc.vector)?;
         let intid = self.routed_intid(stream, desc.vector)?;
         if desc.data != intid {
             return Err(RhetError::InvalidConfig(format!(
@@ -399,12 +451,15 @@ impl IrqDomainState {
         self.pulse_route(stream, desc.vector)
     }
 
-    /// Invalidate one stream (FLR scope).
+    /// Invalidate one stream's guest-programmable state (FLR scope).
+    ///
+    /// Manifest-programmed static routes and their sink bindings are kept;
+    /// guest-programmed routes/remaps for the stream are removed.
     pub fn reset_stream(&self, stream: u32) {
         self.remap.invalidate_device(DeviceId(stream));
         {
             let mut routes = self.routes.lock_or_recover();
-            routes.retain(|(attached, _), _| *attached != stream);
+            routes.retain(|(attached, _), route| *attached != stream || route.static_route);
         }
     }
 

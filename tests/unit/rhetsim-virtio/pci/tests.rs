@@ -789,3 +789,32 @@ fn host_poll_retries_pending_async_backend() {
     assert_eq!(u32::from_le_bytes(used[0..4].try_into().unwrap()), 0);
     assert_eq!(u32::from_le_bytes(used[4..8].try_into().unwrap()), 4);
 }
+
+#[test]
+fn pci_flr_and_status_zero_reset_all_device_selects() {
+    let (mut dev, _msi) = msix_device();
+    assert_ne!(dev.config_read(0xa4, 4) & (1 << 28), 0, "FLR capable");
+    dev.config_write(0x04, 2, 0x2);
+    dev.common_write_byte(0x00, 1);
+    dev.common_write_byte(0x10, 2);
+    dev.common_write_byte(0x14, 1);
+    dev.common_write_byte(0x16, 1);
+
+    dev.config_write(0xa8, 2, 0x8000);
+    assert_eq!(dev.config_read(0xa8, 2) & 0x8000, 0, "FLR self clears");
+    assert_eq!(dev.config_read(0x04, 2), 0, "FLR clears PCI command");
+    assert_eq!(dev.common_read_byte(0x00), 0);
+    assert_eq!(dev.common_read_byte(0x10), 0xff);
+    assert_eq!(dev.common_read_byte(0x14), 0);
+    assert_eq!(dev.common_read_byte(0x16), 0);
+
+    dev.common_write_byte(0x00, 1);
+    dev.common_write_byte(0x10, 2);
+    dev.common_write_byte(0x14, 1);
+    dev.common_write_byte(0x16, 1);
+    dev.common_write_byte(0x14, 0);
+    assert_eq!(dev.common_read_byte(0x00), 0);
+    assert_eq!(dev.common_read_byte(0x10), 0xff);
+    assert_eq!(dev.common_read_byte(0x14), 0);
+    assert_eq!(dev.common_read_byte(0x16), 0);
+}

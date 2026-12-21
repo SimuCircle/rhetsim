@@ -456,7 +456,7 @@ impl PciHost {
                 }
             }
             if bdf.0 != 0 {
-                self.enforce_slot_bar(bdf);
+                self.enforce_bar_windows(bdf, register + offset, size);
             }
             offset += size;
         }
@@ -554,7 +554,7 @@ impl PciHost {
                     }
                 }
                 if bdf.0 != 0 {
-                    self.enforce_slot_bar(bdf);
+                    self.enforce_bar_windows(bdf, offset, data.len());
                 }
             }
             return true;

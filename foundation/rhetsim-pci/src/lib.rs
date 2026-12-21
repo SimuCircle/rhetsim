@@ -30,6 +30,17 @@ pub trait PciFunction: Send {
     fn config_write(&mut self, offset: usize, size: usize, value: u32);
     /// Current BAR0 `(base, size)`, or None while unmapped.
     fn bar0(&self) -> Option<(u64, u64)>;
+    /// Whether BAR0 is a 64-bit memory BAR (BAR0 + BAR1).
+    fn bar0_is_64(&self) -> bool {
+        false
+    }
+    /// Clear BAR0 assignment after an out-of-window write is rejected.
+    fn clear_bar0(&mut self) {
+        self.config_write(0x10, 4, 0);
+        self.config_write(0x14, 4, 0);
+    }
+    /// Clear the PF-assigned SR-IOV VF BAR0 aperture.
+    fn clear_sriov_vf_bar0(&mut self) {}
     fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool;
     fn mmio_write(&mut self, offset: u64, data: &[u8]) -> bool;
     /// Poll a device that can receive host-side data (virtio-net RX).

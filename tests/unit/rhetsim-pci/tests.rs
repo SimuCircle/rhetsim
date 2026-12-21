@@ -153,6 +153,7 @@ struct TestEndpoint {
     bdf: (u8, u8, u8),
     config: PciConfig,
     value: u32,
+    bar0_size: u32,
 }
 
 impl TestEndpoint {
@@ -161,6 +162,16 @@ impl TestEndpoint {
             bdf,
             config: PciConfig::new(0x1234, 0x5678, 0, 0x020000, 0x1000),
             value: 0,
+            bar0_size: 0x1000,
+        }
+    }
+
+    fn new_64(bdf: (u8, u8, u8)) -> Self {
+        Self {
+            bdf,
+            config: PciConfig::new_64(0x1234, 0x5678, 0, 0x020000, 0x4000),
+            value: 0,
+            bar0_size: 0x4000,
         }
     }
 }
@@ -180,7 +191,11 @@ impl PciFunction for TestEndpoint {
 
     fn bar0(&self) -> Option<(u64, u64)> {
         let base = self.config.bar0_base();
-        (base != 0).then_some((base, 0x1000))
+        (base != 0).then_some((base, u64::from(self.bar0_size)))
+    }
+
+    fn bar0_is_64(&self) -> bool {
+        self.config.bar0_is_64()
     }
 
     fn mmio_read(&mut self, _offset: u64, data: &mut [u8]) -> bool {
@@ -215,6 +230,10 @@ impl PciFunction for TestEndpoint {
 
     fn sriov_vf_bar0(&self, index: usize) -> Option<(u64, u64)> {
         self.config.sriov_vf_bar0_aperture(index)
+    }
+
+    fn clear_sriov_vf_bar0(&mut self) {
+        self.config.clear_sriov_vf_bar0();
     }
 
     fn sriov_vf_mmio_read(&mut self, _index: usize, _offset: u64, data: &mut [u8]) -> bool {
@@ -304,18 +323,18 @@ fn multifunction_config_and_mmio_routing() {
 
     // Program distinct BARs and verify MMIO reaches the right function.
     let endpoint0 = ECAM_BASE + (u64::from(bdf.0) << 20);
-    assert!(host.ecam_write(endpoint0 + 0x10, &0x8000_0000u32.to_le_bytes()));
-    assert!(host.ecam_write(endpoint + 0x10, &0x8000_1000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint0 + 0x10, &0x7000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x10, &0x7000_1000u32.to_le_bytes()));
     // BAR routing also requires COMMAND.MEMORY_ENABLE.
     assert!(host.ecam_write(endpoint0 + 0x04, &2u16.to_le_bytes()));
     assert!(host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes()));
     let mut value = [0u8; 4];
-    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert!(host.mmio_read(0x7000_0000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0);
-    assert!(host.mmio_write(0x8000_1000, &0x1122_3344u32.to_le_bytes()));
-    assert!(host.mmio_read(0x8000_1000, &mut value));
+    assert!(host.mmio_write(0x7000_1000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x7000_1000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
-    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert!(host.mmio_read(0x7000_0000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0);
 
     // A second function at an occupied slot is rejected.
@@ -356,9 +375,9 @@ fn sriov_capability_and_vf_config_round_trip() {
 
     config.write(0x124, 4, 0xffff_ffff); // size the VF BAR
     assert_eq!(config.read(0x124, 4), 0xffff_f000);
-    config.write(0x124, 4, 0x8000_2000);
-    assert_eq!(config.sriov_vf_config_read(0, 0x10, 4), 0x8000_2000);
-    assert_eq!(config.sriov_vf_config_read(1, 0x10, 4), 0x8000_3000);
+    config.write(0x124, 4, 0x7000_2000);
+    assert_eq!(config.sriov_vf_config_read(0, 0x10, 4), 0x7000_2000);
+    assert_eq!(config.sriov_vf_config_read(1, 0x10, 4), 0x7000_3000);
 
     // FLR (Device Control bit 15) clears the VF command register.
     assert!(config.sriov_vf_config_write(0, 0x58, 2, 0x8000));
@@ -424,17 +443,17 @@ fn sriov_vfs_follow_slot_presence_and_power() {
     let pf = 0x3000_0000 + (1 << 20);
     assert!(host.ecam_write(pf + 0x110, &1u16.to_le_bytes())); // NumVFs
     assert!(host.ecam_write(pf + 0x108, &1u16.to_le_bytes())); // VF Enable
-    assert!(host.ecam_write(pf + 0x124, &0x8000_2000u32.to_le_bytes()));
+    assert!(host.ecam_write(pf + 0x124, &0x7000_2000u32.to_le_bytes()));
     let vf = pf + (1 << 12);
     let mut id = [0u8; 4];
     assert!(host.ecam_read(vf, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
     // VF BAR routing is gated by the VF's COMMAND.MEMORY_ENABLE bit.
-    assert!(!host.mmio_write(0x8000_2000, &0x1122_3344u32.to_le_bytes()));
+    assert!(!host.mmio_write(0x7000_2000, &0x1122_3344u32.to_le_bytes()));
     assert!(host.ecam_write(vf + 0x04, &2u16.to_le_bytes()));
     let mut value = [0u8; 4];
-    assert!(host.mmio_write(0x8000_2000, &0x1122_3344u32.to_le_bytes()));
-    assert!(host.mmio_read(0x8000_2000, &mut value));
+    assert!(host.mmio_write(0x7000_2000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x7000_2000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
 
     // Power off hides both VF config and VF MMIO.
@@ -444,8 +463,8 @@ fn sriov_vfs_follow_slot_presence_and_power() {
     assert!(host.ecam_write(vf + 0x04, &2u16.to_le_bytes()));
     assert!(host.ecam_read(vf + 0x04, &mut value[..2]));
     assert_eq!(u16::from_le_bytes([value[0], value[1]]), 0xffff);
-    assert!(!host.mmio_read(0x8000_2000, &mut value));
-    assert!(!host.mmio_write(0x8000_2000, &0x5566_7788u32.to_le_bytes()));
+    assert!(!host.mmio_read(0x7000_2000, &mut value));
+    assert!(!host.mmio_write(0x7000_2000, &0x5566_7788u32.to_le_bytes()));
 
     // Presence also gates VFs independently of power.
     host.set_slot_power(bdf, true).unwrap();
@@ -454,12 +473,12 @@ fn sriov_vfs_follow_slot_presence_and_power() {
     host.set_slot_presence(bdf, false).unwrap();
     assert!(host.ecam_read(vf, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
-    assert!(!host.mmio_read(0x8000_2000, &mut value));
+    assert!(!host.mmio_read(0x7000_2000, &mut value));
 
     host.set_slot_presence(bdf, true).unwrap();
     assert!(host.ecam_read(vf, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
-    assert!(host.mmio_read(0x8000_2000, &mut value));
+    assert!(host.mmio_read(0x7000_2000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
 }
 
@@ -535,7 +554,7 @@ fn declared_slot_exposes_native_hotplug_registers_and_gates_visibility() {
     assert_eq!(u32::from_le_bytes(data), 0x5678_1234);
 
     // BAR must fall inside the declared window.
-    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x10, &0x7000_0000u32.to_le_bytes()));
     assert!(host.ecam_read(endpoint + 0x10, &mut data));
     assert_eq!(u32::from_le_bytes(data) & !0xf, 0);
     assert!(host.ecam_write(endpoint + 0x10, &0x4000_1000u32.to_le_bytes()));
@@ -650,7 +669,7 @@ fn randomized_config_ecam_and_mmio_accesses_do_not_panic() {
     let bdf = host.next_bdf().expect("root port");
     host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
     let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20);
-    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x10, &0x7000_0000u32.to_le_bytes()));
     let sizes = [1usize, 2, 4];
     for _ in 0..512 {
         let size = sizes[(rng.next() as usize) % sizes.len()];
@@ -672,7 +691,7 @@ fn randomized_config_ecam_and_mmio_accesses_do_not_panic() {
             3 => {
                 let offset = rng.next() % 0x2000;
                 let mut data = [0u8; 4];
-                let _ = host.mmio_read(0x8000_0000 + offset, &mut data[..size.min(4)]);
+                let _ = host.mmio_read(0x7000_0000 + offset, &mut data[..size.min(4)]);
             }
             _ => {
                 let offset = rng.next() % 0x2000;
@@ -680,7 +699,7 @@ fn randomized_config_ecam_and_mmio_accesses_do_not_panic() {
                 for byte in &mut data[..size.min(4)] {
                     *byte = rng.next() as u8;
                 }
-                let _ = host.mmio_write(0x8000_0000 + offset, &data[..size.min(4)]);
+                let _ = host.mmio_write(0x7000_0000 + offset, &data[..size.min(4)]);
             }
         }
     }
@@ -692,24 +711,84 @@ fn command_memory_enable_gates_bar_mmio_routing() {
     let bdf = host.next_bdf().expect("first root port");
     host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
     let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20);
-    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x10, &0x7000_0000u32.to_le_bytes()));
 
     // Memory decoding is disabled after reset: BAR is not routed.
     let mut value = [0u8; 4];
-    assert!(!host.mmio_write(0x8000_0000, &0x1122_3344u32.to_le_bytes()));
-    assert!(!host.mmio_read(0x8000_0000, &mut value));
+    assert!(!host.mmio_write(0x7000_0000, &0x1122_3344u32.to_le_bytes()));
+    assert!(!host.mmio_read(0x7000_0000, &mut value));
 
     // Enable memory space decoding; the BAR now routes.
     assert!(host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes()));
-    assert!(host.mmio_write(0x8000_0000, &0x1122_3344u32.to_le_bytes()));
-    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert!(host.mmio_write(0x7000_0000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x7000_0000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
 
     // Clearing MEMORY_ENABLE stops routing again.
     assert!(host.ecam_write(endpoint + 0x04, &0u16.to_le_bytes()));
-    assert!(!host.mmio_read(0x8000_0000, &mut value));
+    assert!(!host.mmio_read(0x7000_0000, &mut value));
 
     // Truncated/overflowing BAR windows never match.
     assert!(!host.mmio_read(u64::MAX, &mut value));
     assert!(!host.mmio_write(u64::MAX - 1, &[0u8; 4]));
+}
+
+#[test]
+fn config_write_mask_protects_read_only_capability_fields() {
+    let mut config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    config.data_mut()[0x34] = 0x40;
+    let msix = MsixTable::new(2, 0x1000, 0x1800);
+    msix.write_capability(&mut config, 0x40, 0x50);
+    config.data_mut()[0x50] = 0x10;
+    config.data_mut()[0x52] = 0x02;
+    config.enable_flr(0x50).expect("enable FLR");
+
+    let cap_header = config.read(0x40, 4);
+    let table_pba = config.read(0x44, 4);
+    let device_caps = config.read(0x54, 4);
+    assert_ne!(device_caps & (1 << 28), 0, "FLR capable bit");
+
+    // Capability ID/next/table/PBA fields and Device Capabilities are RO.
+    config.write(0x40, 4, 0xffff_ffff);
+    config.write(0x44, 4, 0);
+    config.write(0x54, 4, 0);
+    assert_eq!(config.read(0x40, 4) & 0x0000_ffff, cap_header & 0x0000_ffff);
+    assert_eq!(config.read(0x44, 4), table_pba);
+    assert_ne!(config.read(0x54, 4) & (1 << 28), 0);
+    assert_eq!(config.read(0x42, 2) & 0x03ff, 1, "table size preserved");
+
+    // MSI-X Message Control only accepts enable/function-mask bits.
+    config.write(0x42, 2, 0xffff);
+    assert_eq!(config.read(0x42, 2), 0xc001);
+    // PCIe Device Control remains writable.
+    config.write(0x58, 2, 0x0001);
+    assert_eq!(config.read(0x58, 2), 0x0001);
+}
+
+#[test]
+fn pci_host_commits_64bit_bar_at_high_dword_and_rejects_out_of_window() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("root port");
+    host.add_device(Box::new(TestEndpoint::new_64(bdf)))
+        .unwrap();
+    let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20);
+    host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes());
+
+    // Low dword is staged; the old (zero) BAR stays effective.
+    host.ecam_write(endpoint + 0x10, &0x5000_0000u32.to_le_bytes());
+    let mut value = [0u8; 4];
+    assert!(!host.mmio_read(0x5000_0000, &mut value));
+
+    // High dword commits the in-window pair atomically.
+    host.ecam_write(endpoint + 0x14, &0u32.to_le_bytes());
+    assert!(host.mmio_read(0x5000_0000, &mut value));
+
+    // Out-of-window high dword clears the BAR instead of shadowing MMIO.
+    host.ecam_write(endpoint + 0x14, &1u32.to_le_bytes());
+    assert!(!host.mmio_read(0x5000_0000, &mut value));
+    assert!(!host.mmio_read(0x1_5000_0000, &mut value));
+    assert!(host.ecam_read(endpoint + 0x10, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0xC);
+    assert!(host.ecam_read(endpoint + 0x14, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0);
 }

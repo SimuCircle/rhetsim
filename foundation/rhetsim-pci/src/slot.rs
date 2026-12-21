@@ -3,10 +3,12 @@
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 
+use super::host::PciHostWindows;
 use super::host::{
     PciHost, MAX_ROOT_PORTS, ROOT_PORT_DEVICES, ROOT_PORT_FIRST_BUS, ROOT_PORT_GSI_BASE,
 };
 use super::PciFunction;
+use crate::MAX_VFS;
 
 // PCIe capability offsets (relative to the capability at config 0x40).
 const PCIE_CAP: usize = 0x40;
@@ -757,34 +759,100 @@ impl PciHost {
         true
     }
 
-    /// Reject BAR assignments outside a slot's declared MMIO window.
-    pub(super) fn enforce_slot_bar(&mut self, bdf: (u8, u8, u8)) {
-        let Some(index) = self.slot_port_index(bdf) else {
-            return;
+    fn bar_in_window(base: u64, size: u64, window: (u64, u64)) -> bool {
+        if base == 0 {
+            return true;
+        }
+        let Some(end) = base.checked_add(size) else {
+            return false;
         };
-        let Some(window) = self.root_ports[index]
-            .slot
-            .as_ref()
-            .and_then(|slot| slot.window)
+        let Some(window_end) = window.0.checked_add(window.1) else {
+            return false;
+        };
+        base >= window.0 && end <= window_end
+    }
+
+    fn bar_allowed(
+        windows: PciHostWindows,
+        base: u64,
+        size: u64,
+        slot_window: Option<(u64, u64)>,
+        is_64: bool,
+    ) -> bool {
+        if base == 0 {
+            return true;
+        }
+        if let Some(window) = slot_window {
+            return Self::bar_in_window(base, size, window);
+        }
+        if windows.mmio_size > 0
+            && Self::bar_in_window(base, size, (windows.mmio_base, windows.mmio_size))
+        {
+            return true;
+        }
+        if is_64 {
+            if let (Some(base64), Some(size64)) = (windows.mmio64_base, windows.mmio64_size) {
+                if size64 > 0 && Self::bar_in_window(base, size, (base64, size64)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Reject BAR assignments outside a slot's declared MMIO window or the
+    /// host bridge's MMIO windows. 64-bit BAR0 is validated at its high-dword
+    /// commit point so the low/high pair is applied atomically.
+    pub(super) fn enforce_bar_windows(
+        &mut self,
+        bdf: (u8, u8, u8),
+        write_offset: usize,
+        write_size: usize,
+    ) {
+        let (bus, device, function_index) = bdf;
+        if bus == 0 || device != 0 {
+            return;
+        }
+        let Some(index) = self
+            .root_ports
+            .iter()
+            .position(|port| port.secondary() == bus)
         else {
             return;
         };
-        let port = &mut self.root_ports[index];
-        let Some(function) = port
+        let slot_window = self.root_ports[index]
+            .slot
+            .as_ref()
+            .and_then(|slot| slot.window);
+        let windows = self.windows();
+        let Some(function) = self.root_ports[index]
             .functions
-            .get_mut(usize::from(bdf.2))
+            .get_mut(usize::from(function_index))
             .and_then(Option::as_mut)
         else {
             return;
         };
-        if let Some((base, size)) = function.bar0() {
-            if base != 0 {
-                let end = base.saturating_add(size);
-                let window_end = window.0.saturating_add(window.1);
-                if base < window.0 || end > window_end {
-                    function.config_write(0x10, 4, 0);
-                    function.config_write(0x14, 4, 0);
+        let overlaps = |start: usize, len: usize, at: usize, size: usize| {
+            start < at + size && at < start + len
+        };
+        let is_64 = function.bar0_is_64();
+        let touches_low = overlaps(write_offset, write_size, 0x10, 4);
+        let touches_high = overlaps(write_offset, write_size, 0x14, 4);
+        let validate_bar = if is_64 { touches_high } else { touches_low };
+        if validate_bar {
+            if let Some((base, size)) = function.bar0() {
+                if !Self::bar_allowed(windows, base, size, slot_window, is_64) {
+                    function.clear_bar0();
                 }
+            }
+        }
+        for vf in 0..MAX_VFS {
+            let Some((base, size)) = function.sriov_vf_bar0(vf) else {
+                continue;
+            };
+            if !Self::bar_allowed(windows, base, size, slot_window, true) {
+                function.clear_sriov_vf_bar0();
+                break;
             }
         }
     }

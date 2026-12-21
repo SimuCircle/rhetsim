@@ -430,3 +430,44 @@ fn fabric_port_qos_carries_traffic_class_into_runtime_adapter() {
     assert_eq!(planned[0].ready_ns, 128);
     assert!(boundary.qos_model().is_some());
 }
+
+#[test]
+fn static_irq_route_survives_function_reset_while_dynamic_route_is_cleared() {
+    let state = Arc::new(IrqDomainState::new(0, 8));
+    let sink = Arc::new(Sink::new());
+    let desc = MsiDesc {
+        addr: MSI_ADDR_BASE,
+        data: 3,
+        vector: 1,
+    };
+    state
+        .program_static(
+            7,
+            1,
+            3,
+            desc,
+            Some(IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 3)),
+        )
+        .expect("program static");
+    state
+        .program(
+            7,
+            2,
+            4,
+            MsiDesc {
+                addr: MSI_ADDR_BASE,
+                data: 4,
+                vector: 2,
+            },
+            Some(IrqLine::new(sink.clone() as Arc<dyn IrqSink>, 4)),
+        )
+        .expect("program dynamic");
+
+    state.reset_stream(7);
+    assert_eq!(state.deliver(7, 1).expect("static route kept"), 3);
+    assert_eq!(state.deliver_msi(7, &desc).expect("static msi kept"), 3);
+    assert!(state.deliver(7, 2).is_err(), "dynamic route cleared");
+    assert_eq!(sink.pulsed(), vec![3, 3]);
+    state.clear();
+    assert!(state.deliver(7, 1).is_err());
+}

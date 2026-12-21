@@ -170,6 +170,9 @@ impl MemTarget for DpuMemory {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        if size == MemAccessSize::U128 {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let len = size as usize;
         let mut buf = vec![0u8; len];
         self.read_bytes(offset, &mut buf)?;
@@ -185,15 +188,12 @@ impl MemTarget for DpuMemory {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        if size == MemAccessSize::U128 {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let len = size as usize;
         let bytes = val.to_le_bytes();
-        if len > bytes.len() {
-            let mut wide = [0u8; 16];
-            wide[..bytes.len()].copy_from_slice(&bytes);
-            self.write_bytes(offset, &wide[..len])
-        } else {
-            self.write_bytes(offset, &bytes[..len])
-        }
+        self.write_bytes(offset, &bytes[..len])
     }
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {

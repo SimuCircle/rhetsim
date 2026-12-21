@@ -1,6 +1,7 @@
 //! PCIe function contract, MSI-X/FLR handling, and SR-IOV VF operations.
 
 use super::device::{RiscvSocDevice, State};
+use super::dma::DmaRegs;
 use super::msix;
 use super::regs::*;
 use rhetsim_kit::checker::{Checker, Violation};
@@ -59,11 +60,18 @@ impl RiscvSocDevice {
             state.msix.clear_all_pending();
             state.mbox_status = 0;
             state.mbox_rx = 0;
+            state.dma_generation = state.dma_generation.wrapping_add(1);
+            let inner_size = state.dma.inner_size;
+            state.dma = DmaRegs {
+                inner_size,
+                ..DmaRegs::default()
+            };
             for vf in 0..MAX_VFS {
                 reset_vf_locked(&mut state, vf);
             }
             state.device_id
         };
+        self.dma.cancel_pending();
         if let Some(timeline) = &self.timeline {
             let mut timeline = timeline.lock_or_recover();
             timeline.record_observed(
@@ -255,12 +263,7 @@ impl PciFunction for RiscvSocDevice {
             let mut state = self.state.lock_or_recover();
             state.config.write(offset, size, value);
             let flr = state.config.take_flr();
-            let enabled = {
-                let data = state.config.data_mut();
-                data[0x42] = MSIX_TABLE_SIZE_FIELD as u8;
-                data[0x43] &= 0xc0;
-                data[0x43] & 0x80 != 0
-            };
+            let enabled = state.config.msix_function_enabled();
             if !enabled {
                 state.msix.clear_all_pending();
             } else if offset < 0x44 && offset + size > 0x42 {
@@ -285,6 +288,14 @@ impl PciFunction for RiscvSocDevice {
         (base != 0).then_some((base, u64::from(BAR_SIZE)))
     }
 
+    fn bar0_is_64(&self) -> bool {
+        self.state.lock_or_recover().config.bar0_is_64()
+    }
+
+    fn clear_sriov_vf_bar0(&mut self) {
+        self.state.lock_or_recover().config.clear_sriov_vf_bar0();
+    }
+
     fn sriov_vf_bdf(&self, index: usize) -> Option<(u8, u8, u8)> {
         self.state.lock_or_recover().config.sriov_vf_bdf(index)
     }
@@ -302,13 +313,25 @@ impl PciFunction for RiscvSocDevice {
         {
             let mut state = self.state.lock_or_recover();
             if let Some(Some(virtio)) = state.vf_virtio.get_mut(index) {
-                virtio.config_write(offset, size, value);
-                if offset <= 0xa9 && offset + size > 0xa8 {
-                    let control = virtio.config_read(0xa8, 2);
-                    if control & 0x8000 != 0 {
-                        virtio.config_write(0xa8, 2, control & !0x8000);
-                        flr = true;
+                let touches_control = offset <= 0xa9 && offset + size > 0xa8;
+                let mut control = if touches_control {
+                    virtio.config_read(0xa8, 2)
+                } else {
+                    0
+                };
+                if touches_control {
+                    for byte in 0..size.min(4) {
+                        let position = offset + byte;
+                        if (0xa8..0xaa).contains(&position) {
+                            let shift = 8 * (position - 0xa8);
+                            let mask = 0xffu32 << shift;
+                            control = (control & !mask) | (((value >> (8 * byte)) & 0xff) << shift);
+                        }
                     }
+                }
+                virtio.config_write(offset, size, value);
+                if touches_control && control & 0x8000 != 0 {
+                    flr = true;
                 }
             } else if state
                 .config

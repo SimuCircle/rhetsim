@@ -132,6 +132,9 @@ impl VirtioPci {
             data[0xac..0xb0].copy_from_slice(&0x12u32.to_le_bytes());
             data[0xb2..0xb4].copy_from_slice(&0x2012u16.to_le_bytes());
         }
+        config
+            .enable_flr(0xa0)
+            .expect("virtio-pci PCIe capability at 0xa0 supports FLR");
         msix.write_capability(&mut config, 0x40, 0x50);
         let num_queues = backend.num_queues();
         Self {
@@ -185,6 +188,8 @@ impl VirtioPci {
     /// kept for the driver to reprogram.
     pub fn reset_vf(&mut self) {
         self.reset_device();
+        // FLR clears the PCI command register (including Memory Space Enable).
+        self.config.data_mut()[0x04..0x06].fill(0);
     }
 
     /// Reset device and guest-visible config state across a slot power cycle.
@@ -192,15 +197,6 @@ impl VirtioPci {
         self.reset_device();
         self.config.reset_for_slot();
         self.msix.reset();
-        self.common = CommonCfg {
-            device_feature_select: 0,
-            driver_feature_select: 0,
-            driver_features: 0,
-            msix_config: VIRTIO_MSI_NO_VECTOR,
-            status: 0,
-            queue_select: 0,
-        };
-        self.isr = 0;
     }
 
     /// Data-plane counters reported by the backend, if it exposes any.
@@ -213,8 +209,14 @@ impl VirtioPci {
         for queue in &mut self.queues {
             *queue = Queue::new();
         }
-        self.common.status = 0;
-        self.common.driver_features = 0;
+        self.common = CommonCfg {
+            device_feature_select: 0,
+            driver_feature_select: 0,
+            driver_features: 0,
+            msix_config: VIRTIO_MSI_NO_VECTOR,
+            status: 0,
+            queue_select: 0,
+        };
         self.isr = 0;
         self.msix.clear_all_pending();
         self.backend.reset();
@@ -526,6 +528,10 @@ impl PciFunction for VirtioPci {
         let touches_control = offset < control_range.end && offset + size > control_range.start;
         let old_control = self.config.msix_control();
         self.config.write(offset, size, value);
+        if self.config.take_flr() {
+            self.reset_device();
+            self.config.data_mut()[0x04..0x06].fill(0);
+        }
         if touches_control {
             // Message Control bits 10:0 are the read-only table size; only
             // the enable/function-mask bits (15:14) are guest-writable.
@@ -545,6 +551,10 @@ impl PciFunction for VirtioPci {
     fn bar0(&self) -> Option<(u64, u64)> {
         let base = self.config.bar0_base();
         (base != 0).then_some((base, u64::from(BAR_SIZE)))
+    }
+
+    fn bar0_is_64(&self) -> bool {
+        self.config.bar0_is_64()
     }
 
     fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool {
@@ -729,6 +739,10 @@ impl PciFunction for SharedVirtioPci {
 
     fn bar0(&self) -> Option<(u64, u64)> {
         self.device.lock_or_recover().bar0()
+    }
+
+    fn bar0_is_64(&self) -> bool {
+        self.device.lock_or_recover().config.bar0_is_64()
     }
 
     fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool {

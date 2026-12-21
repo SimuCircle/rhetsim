@@ -112,10 +112,13 @@ fn virtio_net_vfs_expose_virtio_config_and_route_mmio() {
     assert!(device.sriov_vf_mmio_read(0, 0x14, &mut status));
     assert_eq!(status[0], 1);
 
-    // FLR at the VF's PCIe Device Control (0xa8) resets device state and
-    // self-clears the bit.
+    // FLR at the VF's PCIe Device Control (0xa8) resets device state,
+    // clears PCI command/MSE, and self-clears the bit.
+    device.sriov_vf_config_write(0, 0x04, 2, 0x2);
+    assert_eq!(device.sriov_vf_config_read(0, 0x04, 2), 2);
     device.sriov_vf_config_write(0, 0xa8, 2, 0x8000);
     assert_eq!(device.sriov_vf_config_read(0, 0xa8, 2) & 0x8000, 0);
+    assert_eq!(device.sriov_vf_config_read(0, 0x04, 2), 0);
     assert!(device.sriov_vf_mmio_read(0, 0x14, &mut status));
     assert_eq!(status[0], 0);
 

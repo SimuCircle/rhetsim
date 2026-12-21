@@ -196,13 +196,15 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
 
 - R1：slot 固定 INTx；I1：先 INTx，MSI 后续；
 - `slot power`/`presence` 变化不重新分配 INTx；
-- FLR 只失效 function 的 translation/IRQ route。
+- FLR 只失效 function 的 guest 可编程 translation/IRQ remap/route；
+  manifest 静态 route/sink line 保留。
 
 ### FLR / reset
 
 - reset 作用域归 `docs/design/power-clock-reset.md` §3.4；
 - `PcieFunctionRouting` 持有可选 TranslationState/IrqDomainState + stream/
-  device id；reset 只失效该 stream/device 的 IR route，不动
+  device id；reset 只失效该 stream/device 的 guest 可编程 IR remap/route，
+  manifest 静态 route 与 sink line 保留以便 FLR 后继续投递，不动
   slot/controller/harts（IR1）。
 
 ### DMA / IOMMU

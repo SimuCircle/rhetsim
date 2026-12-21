@@ -69,7 +69,9 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
 ### 3.4 FLR（reset 作用域权威定义）
 
 - PCIe function 级 reset，走 `PcieFunctionRouting`；
-- 只失效该 function 的 config/BAR/MSI-X/DMA/IRQ route；
+- 只失效该 function 的 guest 可编程 config/BAR/MSI-X/DMA/IRQ remap 与在途
+  DMA；manifest 编程的静态 IRQ route/sink line 保留，FLR 后仍可投递；
+  设备复位清空状态与 command/MSE（含 DPU VF virtio）；
 - 不 reset domain/harts/slot；其他子系统的 FLR/reset 条款只引用本节；
 - IR route 失效的实现细节见 `docs/design/interrupt.md` IR1。
 

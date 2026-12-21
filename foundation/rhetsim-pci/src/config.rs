@@ -14,6 +14,51 @@ const SRIOV_NUM_VFS: usize = SRIOV_CAP_OFFSET + 0x10;
 const SRIOV_SYSTEM_PAGE_SIZE: usize = SRIOV_CAP_OFFSET + 0x20;
 const SRIOV_VF_BAR0: usize = SRIOV_CAP_OFFSET + 0x24;
 
+/// Walk the standard PCI capability list for `cap_id`.
+fn find_capability(data: &[u8], cap_id: u8) -> Option<usize> {
+    if data.len() < 0x35 {
+        return None;
+    }
+    let mut pointer = usize::from(data[0x34] & !0x3);
+    let mut steps = 0;
+    while pointer >= 0x40 && pointer + 2 <= data.len() && steps < 48 {
+        if data[pointer] & 0x7f == cap_id {
+            return Some(pointer);
+        }
+        let next = usize::from(data[pointer + 1] & !0x3);
+        if next == 0 || next <= pointer {
+            break;
+        }
+        pointer = next;
+        steps += 1;
+    }
+    None
+}
+
+/// Writable bit mask for one legacy config-space byte.
+///
+/// Standard writable fields are limited to Command and Interrupt Line.
+/// Capability IDs/next pointers/table offsets and PCIe Device Capabilities
+/// (including the FLR-capable bit) are read-only; MSI-X Message Control only
+/// exposes the enable/function-mask bits at byte 3 of the capability, and
+/// PCIe Device/Link Control remain writable.
+fn config_byte_write_mask(data: &[u8], position: usize) -> u8 {
+    if matches!(position, 0x04..=0x05 | 0x3c) {
+        return 0xff;
+    }
+    if let Some(cap) = find_capability(data, 0x11) {
+        if position == cap + 3 {
+            return 0xc0;
+        }
+    }
+    if let Some(cap) = find_capability(data, 0x10) {
+        if (cap + 8..cap + 10).contains(&position) || (cap + 0x10..cap + 0x12).contains(&position) {
+            return 0xff;
+        }
+    }
+    0
+}
+
 /// SR-IOV state for one PF.
 struct SriovState {
     pf_bdf: (u8, u8, u8),
@@ -139,9 +184,11 @@ impl SriovState {
         }
         for byte in 0..size.min(4) {
             let position = offset + byte;
-            let writable = matches!(position, 0x04..=0x05 | 0x3c | 0x40..=0xbf);
-            if writable {
-                self.vf_config[index][position] = ((value >> (8 * byte)) & 0xff) as u8;
+            let mask = config_byte_write_mask(&self.vf_config[index], position);
+            if mask != 0 {
+                let byte_value = ((value >> (8 * byte)) & 0xff) as u8;
+                self.vf_config[index][position] =
+                    (self.vf_config[index][position] & !mask) | (byte_value & mask);
             }
         }
         false
@@ -159,6 +206,8 @@ pub struct PciConfig {
     sriov: Option<SriovState>,
     pcie_cap: Option<usize>,
     flr_pending: bool,
+    bar0_committed: u64,
+    bar0_low_staged: Option<u32>,
 }
 
 impl PciConfig {
@@ -212,6 +261,8 @@ impl PciConfig {
             sriov: None,
             pcie_cap: None,
             flr_pending: false,
+            bar0_committed: 0,
+            bar0_low_staged: None,
         }
     }
 
@@ -231,6 +282,8 @@ impl PciConfig {
         self.bar0_probing = false;
         self.bar1_probing = false;
         self.flr_pending = false;
+        self.bar0_committed = 0;
+        self.bar0_low_staged = None;
     }
 
     /// Mark a type-0 function as part of a multifunction device.
@@ -242,14 +295,12 @@ impl PciConfig {
         if self.bar0_size == 0 || self.bar0_probing {
             return 0;
         }
-        let size_mask = self.bar0_size - 1;
-        let low = (self.read_u32(0x10) & !size_mask & !0xf) as u64;
-        let high = if self.bar0_64 {
-            (self.read_u32(0x14) as u64) << 32
-        } else {
-            0
-        };
-        low | high
+        self.bar0_committed
+    }
+
+    /// Whether BAR0 is a 64-bit memory BAR (BAR0 + BAR1).
+    pub fn bar0_is_64(&self) -> bool {
+        self.bar0_64
     }
 
     pub fn msix_control(&self) -> u16 {
@@ -310,12 +361,21 @@ impl PciConfig {
         if offset == 0x10 && size == 4 {
             if value == 0xffff_ffff {
                 self.bar0_probing = true;
+                self.bar0_low_staged = None;
+                self.bar0_committed = 0;
             } else {
                 self.bar0_probing = false;
                 let size_mask = self.bar0_size.saturating_sub(1);
                 let base = value & !size_mask & !0xf;
                 let type_bits = if self.bar0_64 { 0xCu32 } else { 0 };
                 self.data[0x10..0x14].copy_from_slice(&(base | type_bits).to_le_bytes());
+                if self.bar0_64 {
+                    // Defer the effective BAR update until the high dword is
+                    // written so a dword-wise 64-bit BAR update is atomic.
+                    self.bar0_low_staged = Some(base);
+                } else {
+                    self.bar0_committed = u64::from(base);
+                }
             }
             return;
         }
@@ -325,6 +385,12 @@ impl PciConfig {
             } else {
                 self.bar1_probing = false;
                 self.data[0x14..0x18].copy_from_slice(&value.to_le_bytes());
+                let size_mask = self.bar0_size.saturating_sub(1);
+                let low = self
+                    .bar0_low_staged
+                    .take()
+                    .unwrap_or_else(|| self.read_u32(0x10) & !size_mask & !0xf);
+                self.bar0_committed = (u64::from(value) << 32) | u64::from(low);
             }
             return;
         }
@@ -334,8 +400,10 @@ impl PciConfig {
         }
         for index in 0..size.min(4) {
             let byte_offset = offset + index;
-            if Self::is_writable(byte_offset) {
-                self.data[byte_offset] = ((value >> (8 * index)) & 0xff) as u8;
+            let mask = config_byte_write_mask(&self.data, byte_offset);
+            if mask != 0 {
+                let byte = ((value >> (8 * index)) & 0xff) as u8;
+                self.data[byte_offset] = (self.data[byte_offset] & !mask) | (byte & mask);
             }
         }
         // Function-level reset: Device Control bit 15 self-clears and arms
@@ -376,10 +444,6 @@ impl PciConfig {
             self.data[offset + 2],
             self.data[offset + 3],
         ])
-    }
-
-    fn is_writable(offset: usize) -> bool {
-        matches!(offset, 0x04..=0x05 | 0x3c | 0x40..=0xbf)
     }
 
     /// Advertise and latch function-level reset (FLR).
@@ -576,6 +640,14 @@ impl PciConfig {
         self.sriov
             .as_mut()
             .is_some_and(|sriov| sriov.vf_write(index, offset, size, value))
+    }
+
+    /// Clear the PF-assigned VF BAR0 aperture (out-of-window rejection).
+    pub fn clear_sriov_vf_bar0(&mut self) {
+        if let Some(sriov) = &mut self.sriov {
+            sriov.vf_bar0_probing = false;
+            self.data[SRIOV_VF_BAR0..SRIOV_VF_BAR0 + 4].fill(0);
+        }
     }
 
     /// Programmatically reset a VF's config state (FLR).

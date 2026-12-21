@@ -285,3 +285,97 @@ fn masked_vector_one_sets_pba_and_fires_once_on_unmask() {
     assert_eq!(desc.addr, 0xFEE0_1000);
     assert_eq!(desc.data, 0x43);
 }
+
+struct BlockingGuest {
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    released: (Mutex<bool>, std::sync::Condvar),
+}
+
+impl GuestMem for BlockingGuest {
+    fn read_guest(&self, _addr: u64, len: usize) -> RhetResult<Vec<u8>> {
+        if let Some(tx) = self.entered.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let (lock, cv) = &self.released;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = cv.wait(released).unwrap();
+        }
+        Ok(vec![0u8; len])
+    }
+
+    fn write_guest(&self, _addr: u64, _data: &[u8]) -> RhetResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn flr_cancels_in_flight_dma_without_completion_or_msi() {
+    let recorder = Arc::new(Recorder::default());
+    let guest = Arc::new(BlockingGuest {
+        entered: Mutex::new(None),
+        released: (Mutex::new(false), std::sync::Condvar::new()),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    *guest.entered.lock().unwrap() = Some(tx);
+    let guest_mem: Arc<dyn GuestMem> = guest.clone();
+    let mut device = RiscvSocDevice::new_with_options(
+        (1, 0, 1),
+        recorder.clone(),
+        RiscvSocOptions {
+            guest_mem: Some(guest_mem),
+            guest_size: 0x10000,
+            firmware: test_firmware(),
+            ..RiscvSocOptions::default()
+        },
+    )
+    .expect("device");
+    program_whitelist(
+        &mut device,
+        0,
+        0x1000,
+        0x1000,
+        WL_VALID | WL_HOST_READ | WL_HOST_WRITE,
+    );
+    program_msix(&mut device, 1, 0xFEE0_1000, 0x43, false);
+    enable_msix(&mut device);
+
+    let inner = DMA_INNER_BASE + 0x1000;
+    submit_dma(&mut device, 0x1000, inner, 0x1000, DMA_OP_COPY_H2D, true);
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("worker entered guest copy");
+
+    // FLR while the worker is mid-copy: bump generation and reset DMA state.
+    device.config_write(0x58, 2, 0x8000);
+    assert_eq!(read_u32(&mut device, DMA_STATUS_OFFSET), 0);
+    assert_eq!(read_u32(&mut device, DMA_SEQ_OFFSET), 0);
+    {
+        let (lock, cv) = &guest.released;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    // A fresh job succeeds and is the only completion/vector observed.
+    submit_dma(&mut device, 0x1000, inner, 0x1000, DMA_OP_COPY_H2D, true);
+    let status = wait_dma(&mut device);
+    assert_eq!(status & DMA_STATUS_DONE, DMA_STATUS_DONE);
+    assert_eq!(read_u32(&mut device, DMA_SEQ_OFFSET), 1);
+    assert_eq!(read_u32(&mut device, DMA_XFERRED_OFFSET), 0x1000);
+    wait_until(|| vector_count(&recorder, 1) == 1);
+    std::thread::sleep(Duration::from_millis(10));
+    assert_eq!(vector_count(&recorder, 1), 1);
+}
+
+#[test]
+fn dpu_memory_rejects_u128_access() {
+    use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+    let mem = DpuMemory::local("u128-test", 0, 0x1000);
+    assert!(matches!(
+        MemTarget::read(&mem, 0, MemAccessSize::U128),
+        Err(RhetError::InvalidAccessSize(16))
+    ));
+    assert!(matches!(
+        MemTarget::write(&mem, 0, MemAccessSize::U128, 0),
+        Err(RhetError::InvalidAccessSize(16))
+    ));
+}

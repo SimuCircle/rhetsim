@@ -28,6 +28,8 @@ pub(crate) struct State {
     pub(crate) msix: MsixTable,
     pub(crate) msi: Arc<dyn MsiSender>,
     pub(crate) dma: DmaRegs,
+    /// Incremented on function reset to cancel in-flight DMA completions.
+    pub(crate) dma_generation: u64,
     pub(crate) whitelist: [u8; WHITELIST_BYTES],
     /// PCI bus/device/function id used as the interrupt remap device id.
     pub(crate) device_id: u32,
@@ -241,6 +243,7 @@ impl RiscvSocDevice {
                 inner_size: dma_inner_size,
                 ..DmaRegs::default()
             },
+            dma_generation: 0,
             whitelist: [0u8; WHITELIST_BYTES],
             device_id: (u32::from(bdf.0) << 8) | (u32::from(bdf.1) << 3) | u32::from(bdf.2),
             irq_remap: IrqRemapTable::with_checker(Arc::clone(&checker)),
