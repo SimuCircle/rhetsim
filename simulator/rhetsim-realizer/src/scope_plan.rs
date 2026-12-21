@@ -223,3 +223,64 @@ pub fn plan_scopes(
         warnings,
     })
 }
+
+/// Allocate the execution scope of one dynamic H2 child domain.
+pub(crate) fn plan_hotplug_domain(
+    template: &rhetsim_manifest::expanded::DomainTemplateDesc,
+    path: &DomainPath,
+    catalog: &ComponentCatalog,
+    scope_id: ScopeId,
+) -> RhetResult<(ScopePlan, Option<ExecutionScope>)> {
+    let execution = match template.execution {
+        ExecutionBinding::Inherit => ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        other => other,
+    };
+    let scope = match execution {
+        ExecutionBinding::Local(kind) => Some(ExecutionScope::new(
+            scope_id,
+            kind,
+            ScopeOrigin::Domain(path.clone()),
+        )),
+        ExecutionBinding::Passive => None,
+        ExecutionBinding::Inherit => unreachable!("resolved above"),
+    };
+    let scopes: Vec<ExecutionScope> = scope.iter().cloned().collect();
+    let mut domain_scopes = BTreeMap::new();
+    domain_scopes.insert(path.clone(), scope.as_ref().map(|_| scope_id));
+    let mut unit_scopes = BTreeMap::new();
+    for unit in &template.units {
+        let id = path.qualify(&unit.id);
+        let Some(class) = catalog.get(&unit.kind) else {
+            return Err(RhetError::InvalidConfig(format!(
+                "domain template '{}' unit '{}': unknown component kind '{}'",
+                template.id, unit.id, unit.kind
+            )));
+        };
+        let creates_local = matches!(unit.execution, Some(ExecutionBinding::Local(_)))
+            || (unit.execution.is_none()
+                && matches!(class.default_execution, ExecutionBinding::Local(_)));
+        if creates_local {
+            return Err(RhetError::InvalidConfig(format!(
+                "domain template '{}' unit '{}': component-local scopes are not supported in H2 child domains",
+                template.id, unit.id
+            )));
+        }
+        let effective =
+            ExecutionBinding::resolve(execution, unit.execution, class.default_execution);
+        let unit_scope = if effective == ExecutionBinding::Passive {
+            None
+        } else {
+            scope.as_ref().map(|_| scope_id)
+        };
+        unit_scopes.insert(id, unit_scope);
+    }
+    Ok((
+        ScopePlan {
+            scopes,
+            domain_scopes,
+            unit_scopes,
+            warnings: Vec::new(),
+        },
+        scope,
+    ))
+}

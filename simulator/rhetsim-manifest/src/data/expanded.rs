@@ -11,10 +11,11 @@ use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::qos::{QosArbitration, QosProfile};
 use rhetsim_core::security::MemSecurity;
 pub use rhetsim_core::slot::SlotSpec;
+use rhetsim_core::unit::BootSide;
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::{
     BoundaryCapabilities, BoundaryKind, BoundarySideId, DomainPowerState, ExecutionBinding,
-    PowerAction,
+    ExecutionScopeKind, PowerAction,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -79,6 +80,9 @@ pub struct ExpandedManifest {
     /// Unit templates available to hotplug slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slot_templates: Vec<SlotTemplateDesc>,
+    /// H2 child-domain templates available to hotplug slots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain_templates: Vec<DomainTemplateDesc>,
 }
 
 impl ExpandedManifest {
@@ -271,6 +275,7 @@ impl ExpandedManifest {
             profile: self.profile.clone(),
             slots: self.slots.clone(),
             slot_templates: self.slot_templates.clone(),
+            domain_templates: self.domain_templates.clone(),
         })
     }
 
@@ -299,6 +304,7 @@ impl ExpandedManifest {
                     depends_on: Vec::new(),
                 })
                 .collect(),
+            domain_templates: self.domain_templates.clone(),
             slots: self.slots.clone(),
             units: root.units.iter().map(ExpandedUnit::to_unit_desc).collect(),
             buses: root.buses.clone(),
@@ -409,6 +415,71 @@ pub struct WakeSourceDesc {
 
 fn default_initial_power() -> DomainPowerState {
     DomainPowerState::On
+}
+
+fn default_domain_template_execution() -> ExecutionBinding {
+    ExecutionBinding::Local(ExecutionScopeKind::Deterministic)
+}
+
+fn default_ready_side() -> BootSide {
+    BootSide::B
+}
+
+fn default_ready_window_size() -> u64 {
+    0x1000
+}
+
+/// Ready-gate contract of one H2 child domain template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadyGateDesc {
+    /// Platform-owned Channel boundary id created for this template.
+    pub boundary: String,
+    /// Child-side boundary side polled by the platform.
+    #[serde(default = "default_ready_side")]
+    pub side: BootSide,
+    /// Channel DATA register index (0..8).
+    pub register: u8,
+    /// Expected register value.
+    pub value: u64,
+    /// Child-side Channel view window base.
+    #[serde(default)]
+    pub window_base: u64,
+    /// Child-side Channel view window size.
+    #[serde(default = "default_ready_window_size")]
+    pub window_size: u64,
+    /// Retired platform-step budget before plug times out.
+    pub timeout_steps: u64,
+}
+
+/// H2 hotplug child-domain template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainTemplateDesc {
+    /// Template id (unique across unit and domain templates).
+    pub id: String,
+    /// Execution binding of the child domain.
+    #[serde(default = "default_domain_template_execution")]
+    pub execution: ExecutionBinding,
+    /// Initial power of the child domain when plugged.
+    #[serde(default = "default_initial_power")]
+    pub initial_power: DomainPowerState,
+    /// Optional child-domain boot assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<BootDesc>,
+    /// Optional per-domain clock declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<DomainClockDesc>,
+    /// Unit id inside this template implementing the PCIe slot function.
+    pub pcie_function: String,
+    /// Ready condition polled on the template's platform-owned Channel.
+    pub ready: ReadyGateDesc,
+    /// Child-domain units.
+    #[serde(default)]
+    pub units: Vec<ExpandedUnit>,
+    /// Child-domain buses.
+    #[serde(default)]
+    pub buses: Vec<BusDesc>,
 }
 
 /// One hotplug slot template carried in the expanded manifest.

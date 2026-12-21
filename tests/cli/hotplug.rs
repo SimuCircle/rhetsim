@@ -26,7 +26,11 @@ const MANIFEST: &str = r#"name = "hotplug-pci"
 
 [[templates]]
 id = "virtio"
-kind = "rhetsim-misc-hotplug-virtio-pci"
+kind = "rhetsim-io-virtio-blk-pci"
+
+[templates.config]
+backend = "memory"
+size = 4096
 
 [[slots]]
 id = "slot0"
@@ -76,7 +80,7 @@ fn wait_for_socket(path: &Path) {
 fn spawn_monitor(dir: &Path, manifest: &Path) -> (Child, PathBuf, PathBuf) {
     let run_dir = dir.join("run");
     let socket = dir.join("dev.sock");
-    let child = Command::new(support::hotplug_fixture_cli_bin())
+    let child = Command::new(support::cli_bin())
         .arg("run")
         .arg(manifest)
         .arg("--dev-monitor")

@@ -6,7 +6,7 @@
 //! validator.
 
 use crate::expanded::{
-    BoundaryDesc, BoundarySync, DomainPlan, ExpandedManifest, ExpandedUnit,
+    BoundaryDesc, BoundarySync, DomainPlan, DomainTemplateDesc, ExpandedManifest, ExpandedUnit,
     EXPANDED_SCHEMA_VERSION, MIN_BOUNDARY_WINDOW_SIZE,
 };
 use crate::expander::Expander;
@@ -117,7 +117,14 @@ impl Validator {
             .templates
             .iter()
             .map(|template| template.id.clone())
+            .chain(
+                manifest
+                    .domain_templates
+                    .iter()
+                    .map(|template| template.id.clone()),
+            )
             .collect();
+        self.check_domain_templates(&manifest.domain_templates, &mut report);
         self.check_slots(&manifest.slots, &template_ids, &mut report);
 
         Ok(report)
@@ -303,12 +310,17 @@ impl Validator {
             .slot_templates
             .iter()
             .map(|template| template.id.clone())
+            .chain(
+                manifest
+                    .domain_templates
+                    .iter()
+                    .map(|template| template.id.clone()),
+            )
             .collect();
+        self.check_domain_templates(&manifest.domain_templates, &mut report);
         self.check_slots(&manifest.slots, &template_ids, &mut report);
         for slot in &manifest.slots {
-            let Some(domain) = slot.domain.as_deref() else {
-                continue;
-            };
+            let domain = slot.effective_domain();
             let plan = plans
                 .iter()
                 .find(|plan| plan.path.as_str() == domain || plan.domain.id.as_str() == domain);
@@ -375,6 +387,23 @@ impl Validator {
                     "slot template '{}' (kind '{}'): invalid config: {message}",
                     template.id, template.kind
                 ));
+            }
+        }
+        for template in &manifest.domain_templates {
+            for unit in &template.units {
+                let Some(class) = catalog.get(&unit.kind) else {
+                    report.errors.push(format!(
+                        "domain template '{}' unit '{}': unknown component kind '{}'",
+                        template.id, unit.id, unit.kind
+                    ));
+                    continue;
+                };
+                if let Err(message) = class.validate_config_value(&unit.config) {
+                    report.errors.push(format!(
+                        "domain template '{}' unit '{}' (kind '{}'): invalid config: {message}",
+                        template.id, unit.id, unit.kind
+                    ));
+                }
             }
         }
 

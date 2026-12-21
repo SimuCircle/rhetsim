@@ -329,6 +329,13 @@ pub struct SlotBinding {
 /// transaction boundaries; implementations attach/detach stable resources
 /// and must leave the host unchanged on error.
 pub trait SlotEndpoint: Send {
+    /// Receive the slot's fixed resources before `Unit::realize`.
+    ///
+    /// Slot-capable units use this hook to switch from cold-plug realization
+    /// (allocating a free BDF) to slot-bound realization (fixed BDF/power).
+    fn prepare_slot(&mut self, _binding: &SlotBinding) -> RhetResult<()> {
+        Ok(())
+    }
     /// Attach the child to the container resources.
     fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()>;
     /// Detach the child from the container resources before unrealize/drop.

@@ -21,6 +21,12 @@ function = 0
 [slots.window]
 base = 0x10000000
 size = 0x1000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+targets = []
 "#;
 
 fn parse_manifest(text: &str) -> rhetsim_manifest::Manifest {
@@ -189,7 +195,12 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
             wake: Vec::new(),
             boot: None,
             units: Vec::new(),
-            buses: Vec::new(),
+            buses: vec![rhetsim_manifest::BusDesc::Mem {
+                id: "root-sys".to_string(),
+                overlap: false,
+                initiators: Vec::new(),
+                targets: Vec::new(),
+            }],
             shared_devices: None,
             clock: None,
         }],
@@ -201,7 +212,7 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
             template: "endpoint".to_string(),
             domain: None,
             bdf: Some(SlotBdf {
-                bus: 0,
+                bus: 1,
                 device: 0,
                 function: 0,
             }),
@@ -213,6 +224,7 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
             initial_presence: false,
             initial_power: SlotPowerState::Off,
             guest_requests: false,
+            quiesce_timeout_steps: None,
         }],
         slot_templates: vec![SlotTemplateDesc {
             id: "endpoint".to_string(),
@@ -222,6 +234,7 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
             fidelity: None,
             config: serde_json::Value::Null,
         }],
+        domain_templates: Vec::new(),
     };
     let report = Validator::new()
         .validate_expanded_with_catalog(&manual, &catalog)
@@ -244,12 +257,9 @@ fn rejects_invalid_initial_power_and_catalog_template_kinds() {
 
 #[test]
 fn validates_slot_domain_reference() {
-    let valid = format!(
-        "{}[[units]]\nid = \"dram0\"\nkind = \"rhetsim-mem-dram\"\n[units.config]\nbase = 2147483648\nsize = 1048576\n\n[[buses]]\nkind = \"mem\"\nid = \"sys-bus\"\ninitiators = []\n[[buses.targets]]\nunit = \"dram0\"\nbase = 2147483648\n",
-        BASE.replace(
-            "template = \"endpoint\"",
-            "template = \"endpoint\"\ndomain = \"root\"",
-        )
+    let valid = BASE.replace(
+        "template = \"endpoint\"",
+        "template = \"endpoint\"\ndomain = \"root\"",
     );
     let valid = valid.as_str();
     let manifest = load_from_str(valid).expect("manifest");
@@ -271,6 +281,109 @@ fn validates_slot_domain_reference() {
             .errors
             .iter()
             .any(|error| error.contains("references unknown domain 'missing'")),
+        "{:?}",
+        report.errors
+    );
+}
+
+const H2_BASE: &str = r#"name = "h2-template-demo"
+
+[[domain_templates]]
+id = "domain0"
+pcie_function = "func0"
+
+[domain_templates.ready]
+boundary = "chan0"
+register = 0
+value = 1
+window_base = 0x10000000
+window_size = 0x1000
+timeout_steps = 4
+
+[[domain_templates.units]]
+id = "func0"
+kind = "rhetsim-misc-hotplug-endpoint"
+
+[[domain_templates.units]]
+id = "ready0"
+kind = "rhetsim-misc-hotplug-ready"
+
+[[domain_templates.buses]]
+kind = "mem"
+id = "dom-bus"
+initiators = []
+targets = []
+
+[[slots]]
+id = "slot0"
+template = "domain0"
+
+[slots.bdf]
+bus = 1
+device = 0
+function = 0
+
+[slots.window]
+base = 0x40000000
+size = 0x4000
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+targets = []
+"#;
+
+#[test]
+fn expands_and_validates_domain_template_manifest() {
+    let manifest = load_from_str(H2_BASE).expect("manifest");
+    let report = Validator::new().validate(&manifest).expect("validate");
+    assert!(report.is_ok(), "{:?}", report.errors);
+    let expanded = Expander::new().expand(&manifest).expect("expand");
+    assert_eq!(expanded.domain_templates.len(), 1);
+    assert_eq!(expanded.domain_templates[0].pcie_function, "func0");
+    let report = Validator::new()
+        .validate_expanded(&expanded)
+        .expect("validate expanded");
+    assert!(report.is_ok(), "{:?}", report.errors);
+}
+
+#[test]
+fn rejects_invalid_domain_template_ready_and_duplicate_ids() {
+    let bad_register = H2_BASE.replace("register = 0", "register = 9");
+    let manifest = parse_manifest(&bad_register);
+    let report = Validator::new().validate(&manifest).expect("validate");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("outside the channel DATA window")),
+        "{:?}",
+        report.errors
+    );
+
+    let bad_timeout = H2_BASE.replace("timeout_steps = 4", "timeout_steps = 0");
+    let manifest = parse_manifest(&bad_timeout);
+    let report = Validator::new().validate(&manifest).expect("validate");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("timeout_steps must be non-zero")),
+        "{:?}",
+        report.errors
+    );
+
+    let duplicate = format!(
+        "{H2_BASE}\n[[templates]]\nid = \"domain0\"\nkind = \"rhetsim-misc-hotplug-endpoint\"\n"
+    );
+    let manifest = parse_manifest(&duplicate);
+    let report = Validator::new().validate(&manifest).expect("validate");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.contains("duplicate slot template id")),
         "{:?}",
         report.errors
     );

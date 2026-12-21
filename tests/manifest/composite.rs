@@ -31,6 +31,7 @@ fn manifest() -> ExpandedManifest {
     ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "composite".to_string(),
         boot: Default::default(),
@@ -116,6 +117,7 @@ fn expands_dpu_endpoint_into_child_domain_and_pcie_port() {
     let manifest = ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "dpu".to_string(),
         boot: Default::default(),

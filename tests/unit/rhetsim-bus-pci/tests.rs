@@ -118,3 +118,47 @@ fn mmio_window_routes_to_endpoint_bar() {
     // Reads outside both windows are rejected.
     assert!(unit.read(0x8000_0000, MemAccessSize::U32).is_err());
 }
+
+#[test]
+fn hidden_slot_mmio_reads_zero_and_ignores_writes() {
+    let config = PciHostConfig {
+        ecam_base: 0x3000_0000,
+        ecam_size: 0x0100_0000,
+        mmio_base: DEV_BAR,
+        mmio_size: BAR_SIZE,
+        ..PciHostConfig::default()
+    };
+    let unit = PciHostUnit::new("pci0", &config);
+    let bdf = (1, 0, 0);
+    {
+        let host = unit.host();
+        let mut host = host.lock().expect("pci host lock");
+        host.declare_slot(bdf, Some((DEV_BAR, BAR_SIZE)), true)
+            .expect("declare slot");
+        host.bind_slot_function(bdf, Box::new(TestFunction::new(bdf, 0x1234, 0x5678)))
+            .expect("bind function");
+    }
+    let mmio_offset = DEV_BAR - unit.base();
+    // Absent/powered-off slot accesses complete with zero reads and ignored
+    // writes instead of aborting the guest (for example during driver remove).
+    unit.write(mmio_offset, MemAccessSize::U32, 0x1234_5678)
+        .expect("hidden write ignored");
+    assert_eq!(
+        unit.read(mmio_offset, MemAccessSize::U32)
+            .expect("hidden read"),
+        0
+    );
+    {
+        let host = unit.host();
+        let mut host = host.lock().expect("pci host lock");
+        host.set_slot_presence(bdf, true).expect("presence");
+        host.set_slot_power(bdf, true).expect("power on");
+    }
+    unit.write(mmio_offset, MemAccessSize::U32, 0x1234_5678)
+        .expect("visible write");
+    assert_eq!(
+        unit.read(mmio_offset, MemAccessSize::U32)
+            .expect("visible read"),
+        0x1234_5678
+    );
+}

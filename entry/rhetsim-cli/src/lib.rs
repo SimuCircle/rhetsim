@@ -32,7 +32,7 @@ pub use boot::console::{parse_child_stop_markers, parse_child_uart_inputs, Child
 pub use boot::plan::boot_plan;
 pub(crate) use boot_support::{
     clint_ticks_to_ns, UnitTimingModel, IDLE_BATCH_JUMP, IDLE_HORIZON_TICKS, INIT_OK_MARKER,
-    PCI_INTX_IRQ_BASE, PCI_INTX_LINES_PER_PORT, TIMEBASE_HZ,
+    TIMEBASE_HZ,
 };
 pub use checker::parse_checker;
 pub(crate) use checker::report_checker;

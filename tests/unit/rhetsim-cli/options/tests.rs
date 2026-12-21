@@ -433,6 +433,7 @@ fn slot_action_specs_parse_and_validate() {
         initial_presence: false,
         initial_power: rhetsim_hotplug::SlotPowerState::Off,
         guest_requests: true,
+        quiesce_timeout_steps: None,
     }];
     let parsed = rhetsim_test::frontend::parse(&args(&[
         "rhetsim-test",

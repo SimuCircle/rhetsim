@@ -8,15 +8,19 @@
 //! unplug path. A `force` unplug can bypass a stuck quiesce and records the
 //! override on the completion.
 
+mod container;
 mod controller;
 mod hooks;
 mod model;
+mod ready;
 mod steps;
 
+pub use container::{HotplugContainer, UnitContainer};
 pub use controller::HotplugController;
 pub use hooks::{SlotChildFactory, SlotRealizeEnv};
 pub use model::{
     HotplugSnapshot, SlotAction, SlotAttention, SlotCompletion, SlotLifecycle, SlotOutcome,
     SlotPresence, SlotRequest, SlotSnapshot, SlotSubmit, SlotTemplateSpec,
 };
+pub use ready::{ReadyGate, ReadyPoll};
 pub use rhetsim_core::slot::{SlotBdf, SlotPowerState, SlotSpec, SlotWindow};

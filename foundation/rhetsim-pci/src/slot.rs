@@ -79,6 +79,8 @@ pub struct GuestSlotRequest {
     pub bdf: (u8, u8, u8),
     /// Requested action.
     pub action: GuestSlotAction,
+    /// Whether the slot policy permits guest power/attention requests.
+    pub allowed: bool,
 }
 
 /// Routes legacy endpoint INTx line operations to an [`IrqSink`].
@@ -209,6 +211,8 @@ impl RootPortSlot {
 
 pub(super) struct RootPort {
     pub(super) device: u8,
+    /// Host-assigned secondary bus number; authoritative for routing.
+    host_bus: u8,
     config: BridgeConfig,
     pub(super) functions: Vec<Option<Box<dyn PciFunction>>>,
     pub(super) slot: Option<RootPortSlot>,
@@ -218,6 +222,7 @@ impl RootPort {
     pub(super) fn new(index: usize, secondary: u8) -> Self {
         Self {
             device: ROOT_PORT_DEVICES[index],
+            host_bus: secondary,
             config: BridgeConfig::new(index, secondary),
             functions: (0..8).map(|_| None).collect(),
             slot: None,
@@ -231,6 +236,12 @@ impl RootPort {
         window: Option<(u64, u64)>,
         guest_requests: bool,
     ) -> RhetResult<()> {
+        if bdf.0 != self.host_bus {
+            return Err(RhetError::InvalidConfig(format!(
+                "slot endpoint BDF {:02x}:{:02x}.{} is not on root-port bus {}",
+                bdf.0, bdf.1, bdf.2, self.host_bus
+            )));
+        }
         if self.slot.is_some() {
             return Err(RhetError::InvalidConfig(format!(
                 "root port {index} already has a hotplug slot"
@@ -282,7 +293,7 @@ impl RootPort {
     }
 
     pub(super) fn secondary(&self) -> u8 {
-        self.config.data[0x19]
+        self.host_bus
     }
 }
 
@@ -377,11 +388,12 @@ impl BridgeConfig {
         // there is no PME source, so a write must not set it: Linux clears it
         // by writing 1, and storing that write would leave a permanent
         // pending PME that the shared INTx handler reports as spurious.
+        // Primary/secondary/subordinate bus numbers (0x18..=0x1a) are
+        // host-assigned and immutable: guest renumbering must not move or
+        // orphan endpoints behind a root port.
         matches!(
             offset,
             0x04..=0x05
-                | 0x19
-                | 0x1a
                 | 0x1c..=0x1f
                 | 0x20..=0x2b
                 | 0x3c
@@ -697,25 +709,31 @@ impl PciHost {
                 slot.control = control & SLTCTL_ENABLE_MASK;
                 let desired_power_on = !new_pcc;
                 if slot.present {
-                    if slot.guest_requests {
-                        if desired_power_on != slot.power_on {
-                            let action = if desired_power_on {
-                                GuestSlotAction::PowerOn
-                            } else {
-                                GuestSlotAction::PowerOff
-                            };
-                            let bdf = slot.bdf;
-                            slot.requests.push(GuestSlotRequest { bdf, action });
-                        }
-                        if new_attention != slot.attention {
-                            let bdf = slot.bdf;
-                            slot.requests.push(GuestSlotRequest {
-                                bdf,
-                                action: GuestSlotAction::Attention {
-                                    asserted: new_attention,
-                                },
-                            });
-                        }
+                    // Queue guest writes even when slot policy disables
+                    // guest requests so the platform can record an explicit
+                    // denial instead of silently dropping the write.
+                    if desired_power_on != slot.power_on {
+                        let action = if desired_power_on {
+                            GuestSlotAction::PowerOn
+                        } else {
+                            GuestSlotAction::PowerOff
+                        };
+                        let bdf = slot.bdf;
+                        slot.requests.push(GuestSlotRequest {
+                            bdf,
+                            action,
+                            allowed: slot.guest_requests,
+                        });
+                    }
+                    if new_attention != slot.attention {
+                        let bdf = slot.bdf;
+                        slot.requests.push(GuestSlotRequest {
+                            bdf,
+                            action: GuestSlotAction::Attention {
+                                asserted: new_attention,
+                            },
+                            allowed: slot.guest_requests,
+                        });
                     }
                 } else if !desired_power_on && slot.power_on {
                     // Guest cleanup after removal: accept power-off of an

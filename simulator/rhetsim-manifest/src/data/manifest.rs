@@ -1,5 +1,6 @@
 //! Manifest / UnitDesc / BusDesc / BootDesc — 平台声明式描述
 
+use crate::expanded::DomainTemplateDesc;
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 pub use rhetsim_core::slot::SlotSpec;
@@ -12,6 +13,8 @@ pub struct Manifest {
     pub name: String,
     #[serde(default)]
     pub templates: Vec<UnitDesc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domain_templates: Vec<DomainTemplateDesc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<SlotSpec>,
     #[serde(default)]

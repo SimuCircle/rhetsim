@@ -5,10 +5,16 @@
 //! immediately, stays pending until timeout/force, or reports busy.
 
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_kit::unit::{unit_capabilities, QuiesceStatus, Unit, UnitId, UnitPowerState};
+use rhetsim_kit::mem::MemAccessSize;
+use rhetsim_kit::sync::MutexExt;
+use rhetsim_kit::unit::{
+    unit_capabilities, HostPoll, MemTargetCapability, QuiesceStatus, Unit, UnitId, UnitPowerState,
+};
 use rhetsim_kit::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Manifest kind of the hotplug endpoint fixture.
 pub const KIND: &str = "rhetsim-misc-hotplug-endpoint";
@@ -92,3 +98,126 @@ pub fn hotplug_endpoint_class() -> Result<ComponentClass, ComponentError> {
 }
 
 rhetsim_kit::register_component!(hotplug_endpoint_class, HOTPLUG_ENDPOINT_CLASS_REGISTRATION);
+
+/// Manifest kind of the H2 ready-producer fixture.
+pub const READY_KIND: &str = "rhetsim-misc-hotplug-ready";
+
+fn default_ready_value() -> u64 {
+    1
+}
+
+/// Configuration of the H2 ready-producer fixture unit.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+pub struct HotplugReadyConfig {
+    /// Number of host polls before writing the ready value (0 writes on the
+    /// first poll).
+    #[serde(default)]
+    pub after_polls: u32,
+    /// Channel DATA0 value written when ready.
+    #[serde(default = "default_ready_value")]
+    pub value: u64,
+}
+
+impl Default for HotplugReadyConfig {
+    fn default() -> Self {
+        Self {
+            after_polls: 0,
+            value: default_ready_value(),
+        }
+    }
+}
+
+type SharedUnit = Arc<Mutex<Box<dyn Unit>>>;
+
+/// Deterministic fixture unit that writes a Channel DATA0 register after a
+/// number of platform polls, exercising H2 ready gates.
+pub struct HotplugReadyUnit {
+    id: UnitId,
+    config: HotplugReadyConfig,
+    view: Mutex<Option<SharedUnit>>,
+    polls: AtomicU32,
+}
+
+impl Unit for HotplugReadyUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        READY_KIND
+    }
+
+    fn realize(
+        &mut self,
+        ctx: &mut rhetsim_kit::unit::RealizeCtx,
+    ) -> rhetsim_kit::error::RhetResult<()> {
+        let mut view = None;
+        for id in ctx.registry.all_ids() {
+            if id == self.id {
+                continue;
+            }
+            let Some(unit) = ctx.registry.get(&id) else {
+                continue;
+            };
+            let kind = unit.lock_or_recover().kind();
+            if kind == "rhetsim-boundary-channel-view" {
+                view = Some(unit);
+                break;
+            }
+        }
+        *self.view.lock_or_recover() = view;
+        Ok(())
+    }
+}
+
+impl HostPoll for HotplugReadyUnit {
+    fn poll_host(&self) {
+        let polls = self.polls.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        if polls <= self.config.after_polls {
+            return;
+        }
+        let Some(view) = self.view.lock_or_recover().clone() else {
+            return;
+        };
+        let guard = view.lock_or_recover();
+        if let Some(target) = guard.capability::<MemTargetCapability>() {
+            let _ = target.write(0, MemAccessSize::U32, self.config.value);
+        }
+    }
+
+    fn needs_host_poll(&self) -> bool {
+        true
+    }
+}
+
+unit_capabilities! {
+    HotplugReadyUnit {
+        host_poll: |this| {
+            Some(this)
+        },
+    }
+}
+
+/// Component class for the H2 ready-producer fixture.
+pub fn hotplug_ready_class() -> Result<ComponentClass, ComponentError> {
+    ComponentClass::builder(READY_KIND, ComponentCategory::Misc)
+        .version(env!("CARGO_PKG_VERSION"))
+        .unit_caps::<HotplugReadyUnit>()
+        .roles(&[])
+        .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
+            .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .config::<HotplugReadyConfig>()
+        .unit_factory(|ctx| {
+            let config: HotplugReadyConfig = ctx.config()?;
+            Ok(Box::new(HotplugReadyUnit {
+                id: ctx.id.clone(),
+                config,
+                view: Mutex::new(None),
+                polls: AtomicU32::new(0),
+            }))
+        })
+        .build()
+}
+
+rhetsim_kit::register_component!(hotplug_ready_class, HOTPLUG_READY_CLASS_REGISTRATION);

@@ -1,12 +1,13 @@
 //! Hotplug controller state and command/step dispatch.
 
-use super::hooks::{attach_child, detach_child, power_child, SlotChildFactory, SlotRealizeEnv};
+use super::container::HotplugContainer;
+use super::hooks::{SlotChildFactory, SlotRealizeEnv};
 use super::model::{
-    HotplugSnapshot, SlotAction, SlotAttention, SlotCompletion, SlotLifecycle, SlotPresence,
-    SlotRequest, SlotSnapshot, SlotSubmit, SlotTemplateSpec,
+    HotplugSnapshot, SlotAction, SlotAttention, SlotCompletion, SlotLifecycle, SlotOutcome,
+    SlotPresence, SlotRequest, SlotSnapshot, SlotSubmit, SlotTemplateSpec,
 };
+use super::ready::ReadyPoll;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
-use rhetsim_core::unit::{RealizeCtx, Unit};
 use std::collections::BTreeMap;
 
 #[derive(Clone)]
@@ -22,7 +23,7 @@ pub(super) struct SlotRuntime {
     pub(super) power: SlotPowerState,
     pub(super) attention: SlotAttention,
     pub(super) lifecycle: SlotLifecycle,
-    pub(super) child: Option<Box<dyn Unit>>,
+    pub(super) child: Option<Box<dyn HotplugContainer>>,
     pub(super) pending: Option<PendingAction>,
 }
 
@@ -31,7 +32,7 @@ impl SlotRuntime {
         SlotSnapshot {
             id: self.spec.id.clone(),
             template: self.spec.template.clone(),
-            domain: self.spec.domain.clone(),
+            domain: Some(self.spec.effective_domain().to_string()),
             bdf: self.spec.bdf,
             intx: self.spec.intx,
             window: self.spec.window,
@@ -39,7 +40,7 @@ impl SlotRuntime {
             power: self.power,
             attention: self.attention,
             state: self.lifecycle,
-            child_kind: self.child.as_ref().map(|child| child.kind().to_string()),
+            child_kind: self.child.as_ref().map(|child| child.child_kind()),
             pending_action: self
                 .pending
                 .as_ref()
@@ -60,6 +61,18 @@ impl SlotRuntime {
             },
         };
     }
+}
+
+fn cleanup_child(
+    child: &mut dyn HotplugContainer,
+    spec: &SlotSpec,
+    env: Option<&mut SlotRealizeEnv<'_>>,
+) {
+    if let Some(env) = env {
+        let _ = child.detach(spec, env);
+    }
+    let _ = child.unrealize(spec);
+    let _ = child.shutdown(spec);
 }
 
 /// Deterministic slot lifecycle controller.
@@ -156,42 +169,60 @@ impl HotplugController {
             })?;
             let mut child = (self.factory)(&spec, &template)
                 .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
-            let mut ctx = RealizeCtx {
-                mem_bus: None,
-                hart_id: None,
-                dma_ports: None,
-                translation_domains: None,
-                irq_domains: None,
-                irq_router: &mut *env.irq_router,
-                registry: env.registry,
-                shared_providers: &[],
-                shared_timers: &[],
-                world: spec
-                    .domain
-                    .as_deref()
-                    .and_then(|domain| env.world_map.get(domain))
-                    .copied()
-                    .unwrap_or_default(),
-            };
+            child.prepare(&spec)?;
             child
-                .realize(&mut ctx)
+                .realize(&spec, env)
                 .map_err(|error| format!("slot '{}' realize: {error}", spec.id))?;
-            if let Err(error) = attach_child(&mut *child, &spec, env) {
-                let _ = child.unrealize();
-                return Err(error);
-            }
-            if spec.initial_power == SlotPowerState::On {
-                if let Err(error) = power_child(&mut *child, &spec, true, env) {
-                    let _ = detach_child(&mut *child, &spec, env);
-                    let _ = child.unrealize();
-                    return Err(error);
+            let ready = child
+                .poll_ready(&spec, env)
+                .map_err(|error| format!("slot '{}' ready: {error}", spec.id))?;
+            match ready {
+                ReadyPoll::Pending => {
+                    let slot = self
+                        .slots
+                        .get_mut(&spec.id)
+                        .ok_or_else(|| format!("slot '{}' disappeared", spec.id))?;
+                    slot.presence = SlotPresence::Absent;
+                    slot.power = SlotPowerState::Off;
+                    slot.lifecycle = SlotLifecycle::WaitingReady;
+                    slot.child = Some(child);
+                    slot.pending = Some(PendingAction {
+                        request_id: 0,
+                        action: SlotAction::Plug { template: None },
+                        ticks: 0,
+                    });
+                }
+                ReadyPoll::Timeout => {
+                    let mut child = child;
+                    cleanup_child(&mut *child, &spec, Some(env));
+                    return Err(format!(
+                        "slot '{}' ready timeout after {} step(s)",
+                        spec.id,
+                        self.templates
+                            .get(&spec.template)
+                            .map(|_| self.timeout_steps)
+                            .unwrap_or(self.timeout_steps)
+                    ));
+                }
+                ReadyPoll::Ready => {
+                    if let Err(error) = child.attach(&spec, env) {
+                        cleanup_child(&mut *child, &spec, Some(env));
+                        return Err(format!("slot '{}' attach: {error}", spec.id));
+                    }
+                    if spec.initial_power == SlotPowerState::On {
+                        if let Err(error) = child.power(&spec, true, env) {
+                            cleanup_child(&mut *child, &spec, Some(env));
+                            return Err(format!("slot '{}' power on: {error}", spec.id));
+                        }
+                    }
+                    let slot = self
+                        .slots
+                        .get_mut(&spec.id)
+                        .ok_or_else(|| format!("slot '{}' disappeared", spec.id))?;
+                    slot.child = Some(child);
+                    slot.settle_lifecycle();
                 }
             }
-            let slot = self
-                .slots
-                .get_mut(&spec.id)
-                .ok_or_else(|| format!("slot '{}' disappeared", spec.id))?;
-            slot.child = Some(child);
         }
         Ok(())
     }
@@ -320,6 +351,48 @@ impl HotplugController {
         })
     }
 
+    /// Build an error completion for a rejected guest submission.
+    pub fn guest_denial_completion(&self, submit: &SlotSubmit) -> Option<SlotCompletion> {
+        if submit.accepted {
+            return None;
+        }
+        let slot = self.slots.get(&submit.slot)?;
+        Some(SlotCompletion {
+            request_id: submit.request_id,
+            slot: submit.slot.clone(),
+            action: submit.action.clone(),
+            outcome: SlotOutcome::Error,
+            detail: format!(
+                "guest request denied: {}",
+                submit.reason.as_deref().unwrap_or("denied")
+            ),
+            forced: false,
+            state: slot.snapshot(),
+        })
+    }
+
+    /// Allocate a guest request id and build an error completion for a write
+    /// rejected by slot policy before reaching the queue.
+    pub fn reject_guest_request(
+        &mut self,
+        slot: &str,
+        action: SlotAction,
+        reason: &str,
+    ) -> Option<SlotCompletion> {
+        self.guest_request_seq = self.guest_request_seq.wrapping_add(1);
+        let request_id = (1u64 << 63) | self.guest_request_seq;
+        let runtime = self.slots.get(slot)?;
+        Some(SlotCompletion {
+            request_id,
+            slot: slot.to_string(),
+            action: action.name().to_string(),
+            outcome: SlotOutcome::Error,
+            detail: format!("guest request denied: {reason}"),
+            forced: false,
+            state: runtime.snapshot(),
+        })
+    }
+
     /// Find the slot id owning a fixed endpoint BDF.
     pub fn slot_for_bdf(&self, bdf: (u8, u8, u8)) -> Option<&str> {
         self.slots
@@ -344,10 +417,7 @@ impl HotplugController {
             let action = pending.action.clone();
             match action {
                 SlotAction::Plug { .. } => {
-                    let completion = self.step_plug(&id, pending.request_id, env);
-                    if let Some(completion) = completion {
-                        completions.push(completion);
-                    }
+                    completions.extend(self.step_plug(&id, pending.request_id, env));
                 }
                 SlotAction::Unplug { force } => {
                     if let Some(completion) =

@@ -159,6 +159,7 @@ impl PciHostUnit {
         }
         let size = end - base;
         let mut pci_host = PciHost::with_ecam_base(config.ecam_base);
+        pci_host.set_intx_irq_base(config.intx_irq_base);
         if config.x86_lpc {
             pci_host.enable_x86_lpc();
         }
@@ -298,14 +299,22 @@ impl MemTarget for PciHostUnit {
         let addr = self.base + offset;
         let mut data = [0u8; 8];
         let mut host = self.host.lock_or_recover();
+        let mmio = !(self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr)
+            && self.is_mmio_addr(addr);
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_read(addr, &mut data[..len])
-        } else if self.is_mmio_addr(addr) {
+        } else if mmio {
             host.mmio_read(addr, &mut data[..len])
         } else {
             return Err(RhetError::AddressNotMapped(addr));
         };
         if !ok {
+            if mmio {
+                // An absent or powered-off PCIe function does not abort the
+                // host access; reads return zero (for example virtio's
+                // device_status reset poll).
+                return Ok(u64::from_le_bytes(data));
+            }
             return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(u64::from_le_bytes(data))
@@ -316,14 +325,20 @@ impl MemTarget for PciHostUnit {
         let addr = self.base + offset;
         let bytes = value.to_le_bytes();
         let mut host = self.host.lock_or_recover();
+        let mmio = !(self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr)
+            && self.is_mmio_addr(addr);
         let ok = if (self.ecam_base..self.ecam_base + self.ecam_size).contains(&addr) {
             host.ecam_write(addr, &bytes[..len])
-        } else if self.is_mmio_addr(addr) {
+        } else if mmio {
             host.mmio_write(addr, &bytes[..len])
         } else {
             return Err(RhetError::AddressNotMapped(addr));
         };
         if !ok {
+            if mmio {
+                // Writes to an absent or powered-off function are ignored.
+                return Ok(());
+            }
             return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(())

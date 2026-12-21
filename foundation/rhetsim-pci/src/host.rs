@@ -24,6 +24,10 @@ pub const ROOT_PORT_DEVICES: [u8; 7] = [0x04, 0x08, 0x0c, 0x10, 0x14, 0x18, 0x1c
 pub const MAX_ROOT_PORTS: usize = ROOT_PORT_DEVICES.len();
 /// First GSI used for root-port INTx routing (matches the DSDT `_PRT`).
 pub const ROOT_PORT_GSI_BASE: u8 = 16;
+/// Default controller IRQ number of root-port 0 INTA.
+pub const ROOT_PORT_DEFAULT_INTX_IRQ_BASE: u32 = 32;
+/// Number of controller IRQ lines reserved per root port.
+pub const ROOT_PORT_INTX_LINES: u32 = 4;
 pub(super) const ROOT_PORT_FIRST_BUS: u8 = 1;
 
 /// Service key for a machine host's shared [`PciHost`].
@@ -69,6 +73,8 @@ pub struct PciHost {
     pub(super) root_ports: Vec<RootPort>,
     /// Base of the ECAM (MMCONFIG) window; x86 defaults to [`ECAM_BASE`].
     ecam_base: u64,
+    /// Controller IRQ number of root-port 0 INTA (default 32, RISC-V PLIC).
+    intx_irq_base: u32,
     /// Optional sink for root-port INTx hotplug interrupts.
     pub(super) slot_irq_handler: Option<Box<dyn FnMut(u8, bool) + Send>>,
     /// Current level driven to each root port's INTx line.
@@ -123,10 +129,35 @@ impl PciHost {
             lpc: None,
             root_ports: Vec::new(),
             ecam_base,
+            intx_irq_base: ROOT_PORT_DEFAULT_INTX_IRQ_BASE,
             slot_irq_handler: None,
             slot_irq_levels: [false; MAX_ROOT_PORTS],
             endpoint_irq_sink: None,
         }
+    }
+
+    /// Set the controller IRQ number used for root-port 0 INTA.
+    pub fn set_intx_irq_base(&mut self, base: u32) {
+        self.intx_irq_base = base;
+    }
+
+    /// Wire endpoint and root-port slot interrupts to `sink`.
+    ///
+    /// Slot endpoints use their fixed slot INTx line through
+    /// [`PciHost::endpoint_msi_sender_for`]; root-port hotplug events use the
+    /// INTB pin line (`intx_irq_base + port * 4 + 1`).
+    pub fn wire_irq_sink(&mut self, sink: std::sync::Arc<dyn IrqSink>) {
+        self.endpoint_irq_sink = Some(std::sync::Arc::clone(&sink));
+        let base = self.intx_irq_base;
+        self.set_root_port_irq_handler(Box::new(move |gsi: u8, level: bool| {
+            let port = u32::from(gsi.saturating_sub(ROOT_PORT_GSI_BASE));
+            let irq = base + port * ROOT_PORT_INTX_LINES + 1;
+            let _ = if level {
+                sink.raise(irq)
+            } else {
+                sink.lower(irq)
+            };
+        }));
     }
 
     /// Ensure root ports up to `index` exist.
@@ -213,10 +244,8 @@ impl PciHost {
             .root_ports
             .iter_mut()
             .find(|port| port.secondary() == bus && device == 0)?;
-        if let Some(slot) = &port.slot {
-            if !slot.present || !slot.power_on {
-                return None;
-            }
+        if !Self::port_visible(port) {
+            return None;
         }
         port.functions
             .get_mut(function as usize)?
@@ -224,9 +253,23 @@ impl PciHost {
             .map(|endpoint| &mut **endpoint as &mut dyn PciFunction)
     }
 
+    /// Whether functions behind `port` are visible to the guest.
+    ///
+    /// Ports without a declared slot are always visible. A declared slot
+    /// gates both PF and SR-IOV VF configuration/MMIO on physical presence
+    /// and power.
+    fn port_visible(port: &RootPort) -> bool {
+        port.slot
+            .as_ref()
+            .is_none_or(|slot| slot.present && slot.power_on)
+    }
+
     /// Find the PF that owns a VF BDF and the VF index.
     fn sriov_vf(&mut self, bdf: (u8, u8, u8)) -> Option<(&mut dyn PciFunction, usize)> {
         for port in &mut self.root_ports {
+            if !Self::port_visible(port) {
+                continue;
+            }
             for slot in port.functions.iter_mut() {
                 let Some(device) = slot else {
                     continue;
@@ -459,11 +502,7 @@ impl PciHost {
             return true;
         }
         for port in &mut self.root_ports {
-            if port
-                .slot
-                .as_ref()
-                .is_some_and(|slot| !slot.present || !slot.power_on)
-            {
+            if !Self::port_visible(port) {
                 continue;
             }
             for endpoint in port.functions.iter_mut().flatten() {
@@ -475,6 +514,9 @@ impl PciHost {
             }
         }
         for port in &mut self.root_ports {
+            if !Self::port_visible(port) {
+                continue;
+            }
             for endpoint in port.functions.iter_mut().flatten() {
                 for index in 0..MAX_VFS {
                     let aperture = endpoint.sriov_vf_bar0(index);
@@ -494,11 +536,7 @@ impl PciHost {
             return true;
         }
         for port in &mut self.root_ports {
-            if port
-                .slot
-                .as_ref()
-                .is_some_and(|slot| !slot.present || !slot.power_on)
-            {
+            if !Self::port_visible(port) {
                 continue;
             }
             for endpoint in port.functions.iter_mut().flatten() {
@@ -510,6 +548,9 @@ impl PciHost {
             }
         }
         for port in &mut self.root_ports {
+            if !Self::port_visible(port) {
+                continue;
+            }
             for endpoint in port.functions.iter_mut().flatten() {
                 for index in 0..MAX_VFS {
                     let aperture = endpoint.sriov_vf_bar0(index);
@@ -527,11 +568,7 @@ impl PciHost {
     /// Poll every function for host-side receive data.
     pub fn poll_rx(&mut self) {
         for port in &mut self.root_ports {
-            if port
-                .slot
-                .as_ref()
-                .is_some_and(|slot| !slot.present || !slot.power_on)
-            {
+            if !Self::port_visible(port) {
                 continue;
             }
             for endpoint in port.functions.iter_mut().flatten() {

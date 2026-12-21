@@ -123,6 +123,7 @@ fn shared_free_running_domains_reuse_one_root_timer_group() {
         profile: None,
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
     };
 
     let built = build_platform(

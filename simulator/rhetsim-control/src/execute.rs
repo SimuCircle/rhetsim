@@ -6,11 +6,9 @@
 //! [`crate::session::SessionRuntime`] used by incremental session execution.
 
 use crate::metrics::UnitModelInfo;
-use rhetsim_core::bus::irq_bus::IrqRouter;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
 use rhetsim_core::host::{ExitRequest, ShutdownSink};
-use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::Unit;
@@ -24,6 +22,7 @@ use std::sync::{Arc, Mutex};
 
 mod build;
 mod hotplug;
+mod hotplug_domain;
 mod run;
 mod runtime;
 
@@ -134,24 +133,13 @@ impl BuiltPlatform {
         let Some(controller) = hotplug.as_mut() else {
             return Vec::new();
         };
+        let world_map = hotplug::slot_world_map(platform);
+        let slot_buses = hotplug::slot_bus_map(platform);
         let mut host_guard = hotplug_host.as_ref().map(|host| host.lock_or_recover());
-        let mut irq_router = IrqRouter::new();
-        let registry = UnitRegistry::new();
-        let completions = {
-            let mut env = SlotRealizeEnv {
-                irq_router: &mut irq_router,
-                registry: &registry,
-                host: host_guard
-                    .as_deref_mut()
-                    .map(|guard| guard as &mut dyn std::any::Any),
-                world_map: platform
-                    .world_map
-                    .iter()
-                    .map(|(path, world)| (path.as_str().to_string(), *world))
-                    .collect(),
-            };
-            controller.step(&mut env)
-        };
+        let mut completions = Vec::new();
+        // Drain guest Slot Control writes before advancing the controller so
+        // accepted requests are processed at this step boundary. Denied
+        // requests produce explicit error completions instead of vanishing.
         if let Some(host) = host_guard.as_deref_mut() {
             for request in host.take_guest_slot_requests() {
                 let Some(slot) = controller.slot_for_bdf(request.bdf).map(str::to_string) else {
@@ -164,9 +152,38 @@ impl BuiltPlatform {
                         rhetsim_hotplug::SlotAction::Attention { asserted }
                     }
                 };
-                let _ = controller.submit_guest(&slot, action);
+                if !request.allowed {
+                    if let Some(completion) = controller.reject_guest_request(
+                        &slot,
+                        action,
+                        "guest requests are disabled for this slot",
+                    ) {
+                        completions.push(completion);
+                    }
+                    continue;
+                }
+                let submit = controller.submit_guest(&slot, action);
+                if let Some(completion) = controller.guest_denial_completion(&submit) {
+                    completions.push(completion);
+                }
             }
         }
+        let stepped = {
+            let rhetsim_realizer::DomainRuntime {
+                units, irq_router, ..
+            } = platform.root_mut();
+            let mut env = SlotRealizeEnv {
+                irq_router,
+                registry: units.inner(),
+                host: host_guard
+                    .as_deref_mut()
+                    .map(|guard| guard as &mut dyn std::any::Any),
+                slot_buses,
+                world_map,
+            };
+            controller.step(&mut env)
+        };
+        completions.extend(stepped);
         completions
     }
 }

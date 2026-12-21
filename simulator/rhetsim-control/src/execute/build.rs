@@ -59,6 +59,7 @@ pub fn build_platform(
 ) -> Result<BuiltPlatform, String> {
     let catalog = Arc::new(catalog);
     let timeline_for_scopes = timeline.clone();
+    let timeline_for_hotplug = timeline.clone();
     let clock = Clock::manual();
     let mut realizer = Realizer::with_catalog(Arc::clone(&catalog))
         .with_clock(clock.clone())
@@ -238,7 +239,13 @@ pub fn build_platform(
         }
     }
     let scopes: Vec<BuiltScope> = scopes.into_values().collect();
-    let (hotplug, hotplug_host) = build_hotplug(&platform, &catalog, manifest_dir)?;
+    let (hotplug, hotplug_host) = build_hotplug(
+        &mut platform,
+        &catalog,
+        manifest_dir,
+        clock.clone(),
+        timeline_for_hotplug,
+    )?;
     let has_free_running = !free_running.is_empty();
     Ok(BuiltPlatform {
         clock,

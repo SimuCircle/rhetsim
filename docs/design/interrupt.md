@@ -163,6 +163,8 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
   （`mmio64_base`/`mmio64_size`，flag `0x43000000`）；
 - PCIe config 的 Interrupt Pin/Line 和 swizzle 功能可用；
 - 热插拔按 `docs/design/hotplug.md` 的 R1 使用 **slot 固定的 INTx line**；
+  平台在 slot 初始化前把根域 IRQ sink/root-port handler 接到共享
+  `PciHost`，并把固定 slot INTx 注册到真实根域 `IrqRouter`；
 - 设备 absent 时不 assert；
 - 不引入隐式全局 IRQ 编号；
 - FLR 只影响 function，不影响 slot 的 INTx line。

@@ -118,6 +118,7 @@ fn manifest() -> ExpandedManifest {
     ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "dma-port".to_string(),
         boot: Default::default(),
@@ -400,6 +401,7 @@ fn same_domain_root_root_port_targets_host_memory() {
     let manifest = ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "dma-host-memory".to_string(),
         boot: Default::default(),

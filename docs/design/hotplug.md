@@ -141,8 +141,11 @@ platform reboot 回到 manifest 声明的初始状态：
 
 - **平台级 `HotplugController` 服务**：确定性队列、authoritative/request
   区分、accept/deny 策略、completion、evidence。
-- **`HotplugContainer` trait**：由 root complex 实现，负责 slot 机制和
-  endpoint 的 realize/unrealize。
+- **`HotplugContainer` trait**：`rhetsim-hotplug` 定义的 child 生命周期
+  契约；H1 由 `UnitContainer` 适配 slot-owned unit，H2 由
+  `rhetsim-control` 的 `DomainSlotContainer` 管理动态 child domain
+  （`Realizer::realize_hotplug_domain`）；root complex 仍由 `PciHost`
+  提供固定 BDF/slot 机制。
 - monitor/scenario 调服务；port/EP 模型拿请求句柄；guest 永远看不到。
 
 ### 4.2 accept/deny（P3）
@@ -198,8 +201,9 @@ template 里选，不能凭空创建未声明的设备。plug/unplug 只切换 p
 
 ### 5.3 H2 的 PCIe function（F1）
 
-domain template 指定一个 `pcie_function_unit`（或带 `PCIE_FUNCTION`
-role/cap 的 unit）；slot 用它作为 endpoint，把 config/BAR/MSI-X/DMA 接到
+domain template 通过 `pcie_function = "<unit id>"` 指定一个
+`SlotEndpoint` unit（`SlotEndpoint::prepare_slot` 在 realize 前收到固定
+`SlotBinding`）；slot 用它作为 endpoint，把 config/BAR/MSI-X/DMA 接到
 slot 的固定资源上。domain 的 CPU/内存/内部总线不暴露给 guest。
 
 ### 5.4 BAR（B1）
@@ -273,14 +277,40 @@ quiesce guest 可见的 PCIe function
 - service/contracts 落在 `rhetsim-hotplug` 与 foundation 的契约类型中；
   H1 验收由测试/门禁覆盖。
 
+### 8.1 2026-12-21 收口实现
+
+- **H1 不变式**：`SlotSpec::effective_domain()` 让未声明 `domain` 的 slot
+  显式落入 root；validator 要求固定 BDF（bus ≥ 1、device 0）/MMIO window
+  与唯一 memory bus。root port secondary/subordinate bus 宿主权威且 guest
+  只读；`PciHost` 的 PF/VF config 与 VF MMIO 统一受 slot presence/power
+  门控。
+- **生产 E1**：`VirtioPciUnit` 实现 `SlotEndpoint`（`prepare_slot` 进入
+  slot 模式，固定 BDF attach/presence/power/reset），生产
+  `rhetsim-io-virtio-blk-pci`/`net-pci` 可直接作为 slot template；boot/
+  session 路径在 slot 初始化前把根域 IRQ sink 接到共享 `PciHost`，
+  slot 固定 INTx 注册在真实根域 `IrqRouter`，child realize 使用真实根域
+  `UnitRegistry`/`Services`/`Clock`；guest 请求拒绝产生显式 error
+  completion；attach 失败先 detach 再 unrealize/shutdown；支持 per-slot
+  `quiesce_timeout_steps`。
+- **H2 容器**：控制器通过 `HotplugContainer` 驱动 H1/H2 child；
+  `SlotLifecycle` 增加 `waiting_ready`/`detaching`；`[[domain_templates]]`
+  支持 `pcie_function` + `[domain_templates.ready]` inline Channel ready
+  契约，`ReadyGate` 提供 level 探测与 generation latch（每 plug/reboot
+  重新 arm）。`DomainSlotContainer` 持有 container-owned child domain
+  （realizer 动态 realize、scope handle 保存随容器回收、root ready view
+  不映射 guest）、ready 超时保持 absent、unplug 经 Detaching 步骤后停/
+  detach/unrealize；`initial_presence` 的 H2 slot 进入同一 plug 状态机。
+  H2 v1 覆盖最小 child-domain fixture（ready producer + production
+  virtio-pci function）；带可执行 CPU/固件与动态 scheduler scope 的完整
+  H2 domain 调度留后续。
+
 后续/开放项：
 
-- H2 域级热插拔保留本文设计，当前不承诺完整验收；
 - H1 guest notification 以 INTx 路径验证；通用 `PciHost` 上 MSI-X 的显式
   `IrqDomain`/endpoint line 路由已由 `docs/design/interrupt.md` 定义，但
   完整热插拔 MSI/MSI-X guest 路径和 attention 的 OS graceful 流程留后续；
 - snapshot 是否纳入 hotplug 状态；
-- H2 的更多故障/超时与恢复细节。
+- H2 的可执行 child domain 调度、嵌套 boundary 与更多故障/恢复细节。
 
 ## 9. 验收轮廓
 

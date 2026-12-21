@@ -94,6 +94,7 @@ impl Expander {
                     config: template.config.clone(),
                 })
                 .collect(),
+            domain_templates: manifest.domain_templates.clone(),
         };
         synthesize_iommu_boundaries(&mut expanded, None)?;
         Ok(expanded)
@@ -124,11 +125,24 @@ fn reject_unsupported(manifest: &Manifest) -> RhetResult<()> {
     for unit in &manifest.units {
         reject_unit(unit)?;
     }
-    let template_ids: HashSet<&str> = manifest
+    let mut template_ids: HashSet<&str> = manifest
         .templates
         .iter()
         .map(|template| template.id.as_str())
         .collect();
+    for template in &manifest.domain_templates {
+        if template.id.trim().is_empty() {
+            return Err(RhetError::InvalidConfig(
+                "domain template id must not be empty".into(),
+            ));
+        }
+        if !template_ids.insert(template.id.as_str()) {
+            return Err(RhetError::InvalidConfig(format!(
+                "duplicate slot/domain template id '{}'",
+                template.id
+            )));
+        }
+    }
     let referenced: HashSet<&str> = manifest
         .slots
         .iter()
@@ -142,6 +156,14 @@ fn reject_unsupported(manifest: &Manifest) -> RhetResult<()> {
             )));
         }
         reject_unit(template)?;
+    }
+    for template in &manifest.domain_templates {
+        if !referenced.contains(template.id.as_str()) {
+            return Err(RhetError::InvalidConfig(format!(
+                "domain template '{}' is not referenced by any slot",
+                template.id
+            )));
+        }
     }
     for slot in &manifest.slots {
         if !template_ids.contains(slot.template.as_str()) {

@@ -97,6 +97,7 @@ fn spec(id: &str) -> SlotSpec {
         initial_presence: false,
         initial_power: SlotPowerState::Off,
         guest_requests: false,
+        quiesce_timeout_steps: None,
     }
 }
 
@@ -108,17 +109,20 @@ fn controller(
     let log = Arc::new(Mutex::new(Vec::new()));
     let factory_log = Arc::clone(&log);
     let factory: SlotChildFactory = Box::new(move |slot, _template| {
-        Ok(Box::new(TestUnit {
-            id: UnitId::new(slot.id.clone()),
-            behavior,
-            log: Arc::clone(&factory_log),
-        }))
+        Ok(
+            Box::new(rhetsim_hotplug::UnitContainer::new(Box::new(TestUnit {
+                id: UnitId::new(slot.id.clone()),
+                behavior,
+                log: Arc::clone(&factory_log),
+            }))) as Box<dyn rhetsim_hotplug::HotplugContainer>,
+        )
     });
     let controller = HotplugController::new(
         slots,
         vec![SlotTemplateSpec {
             id: "endpoint".to_string(),
             kind: "test-slot-child".to_string(),
+            domain: false,
         }],
         factory,
         timeout,
@@ -134,6 +138,7 @@ fn env_step(controller: &mut HotplugController) -> Vec<SlotCompletion> {
         irq_router: &mut irq_router,
         registry: &registry,
         host: None,
+        slot_buses: BTreeMap::new(),
         world_map: BTreeMap::new(),
     };
     controller.step(&mut env)
@@ -269,6 +274,7 @@ fn denied_requests_validate_preconditions_and_resources() {
             irq_router: &mut irq_router,
             registry: &registry,
             host: None,
+            slot_buses: BTreeMap::new(),
             world_map: BTreeMap::new(),
         };
         controller_raw.0.initialize(&mut env).expect("initialize");
@@ -442,18 +448,21 @@ fn endpoint_controller(
     let log = Arc::new(Mutex::new(Vec::new()));
     let factory_log = Arc::clone(&log);
     let factory: SlotChildFactory = Box::new(move |slot, _template| {
-        Ok(Box::new(EndpointUnit {
-            id: UnitId::new(slot.id.clone()),
-            log: Arc::clone(&factory_log),
-            fail_attach,
-            fail_power,
-        }))
+        Ok(Box::new(rhetsim_hotplug::UnitContainer::new(Box::new(
+            EndpointUnit {
+                id: UnitId::new(slot.id.clone()),
+                log: Arc::clone(&factory_log),
+                fail_attach,
+                fail_power,
+            },
+        ))) as Box<dyn rhetsim_hotplug::HotplugContainer>)
     });
     let controller = HotplugController::new(
         vec![spec("slot0")],
         vec![SlotTemplateSpec {
             id: "endpoint".to_string(),
             kind: "test-slot-endpoint".to_string(),
+            domain: false,
         }],
         factory,
         2,
@@ -469,6 +478,7 @@ fn env_step_with_host(controller: &mut HotplugController, host: &mut u8) -> Vec<
         irq_router: &mut irq_router,
         registry: &registry,
         host: Some(host),
+        slot_buses: BTreeMap::new(),
         world_map: BTreeMap::new(),
     };
     controller.step(&mut env)
@@ -529,7 +539,9 @@ fn slot_endpoint_failures_roll_back_state() {
     let status = controller.slot_status("slot0").unwrap();
     assert_eq!(status.presence, SlotPresence::Absent);
     assert_eq!(status.child_kind, None);
-    assert!(log.lock().unwrap().contains(&"unrealize".to_string()));
+    let events = log.lock().unwrap().clone();
+    assert!(events.contains(&"detach".to_string()));
+    assert!(events.contains(&"unrealize".to_string()));
 
     let (mut controller, log) = endpoint_controller(behavior, false, true);
     controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
@@ -575,4 +587,53 @@ fn guest_requests_use_the_controller_queue_and_policy() {
             .submit_guest("slot0", SlotAction::PowerOff)
             .accepted
     );
+}
+
+#[test]
+fn guest_denials_are_observable_completions() {
+    let behavior = Behavior {
+        quiesce: QuiesceStatus::Ready,
+        fail_realize: false,
+        fail_power: false,
+    };
+    let (mut controller, _log) = controller(vec![spec("slot0")], behavior, 2);
+    let denied = controller.submit_guest("slot0", SlotAction::PowerOn);
+    assert!(!denied.accepted);
+    let completion = controller
+        .guest_denial_completion(&denied)
+        .expect("denial completion");
+    assert_eq!(completion.outcome, SlotOutcome::Error);
+    assert_eq!(completion.event_kind(), "slot.error");
+    assert!(completion.detail.contains("guest request denied"));
+    assert!(completion.detail.contains("absent"));
+
+    let rejected = controller
+        .reject_guest_request(
+            "slot0",
+            SlotAction::Attention { asserted: true },
+            "disabled",
+        )
+        .expect("policy rejection");
+    assert_eq!(rejected.outcome, SlotOutcome::Error);
+    assert!(rejected.detail.contains("disabled"));
+    assert!(rejected.request_id >= (1u64 << 63));
+}
+
+#[test]
+fn per_slot_quiesce_timeout_overrides_controller_default() {
+    let behavior = Behavior {
+        quiesce: QuiesceStatus::Pending,
+        fail_realize: false,
+        fail_power: false,
+    };
+    let mut slot = spec("slot0");
+    slot.quiesce_timeout_steps = Some(1);
+    let (mut controller, _log) = controller(vec![slot], behavior, 8);
+    controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+    env_step(&mut controller);
+    controller.submit(request(2, "slot0", SlotAction::Unplug { force: false }));
+    let completions = env_step(&mut controller);
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].outcome, SlotOutcome::Error);
+    assert!(completions[0].detail.contains("quiesce timeout after 1"));
 }
