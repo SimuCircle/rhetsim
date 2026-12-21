@@ -73,6 +73,10 @@ fn ffi_structs_have_expected_c_layout_shape() {
     assert_eq!(offset_of!(RhHostUnitV1, userdata), 16);
     assert_eq!(offset_of!(RhPluginV1, class_count), 48);
     assert_eq!(offset_of!(RhPluginV1, classes), 56);
+    assert_eq!(size_of::<RhUnitOpsV1>(), 72);
+    assert_eq!(offset_of!(RhUnitOpsV1, create), 8);
+    assert_eq!(offset_of!(RhUnitOpsV1, destroy), 16);
+    assert_eq!(RH_MAX_CLASS_DESC_BYTES, 64 << 10);
     assert_eq!(RH_PLUGIN_ENTRY_SYMBOL, "rh_plugin_entry_v1");
 }
 

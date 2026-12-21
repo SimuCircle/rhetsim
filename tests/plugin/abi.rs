@@ -597,6 +597,33 @@ static const RhUnitOpsV1 OPS = {
         PluginError::Invalid { .. }
     ));
 
+    // 8. Class descriptor stride smaller than the required base layout.
+    let class = minimal_class(r#"{ "malformed", 9 }"#, "&OPS").replace(
+        ".struct_size = (uint32_t)sizeof(RhClassDescV1),",
+        ".struct_size = 16u,",
+    );
+    let src = minimal_c_plugin(MINIMAL_OPS, &class, &plugin(1, "&CLASS"));
+    let lib = compile_c(&src, &include, &dir, "tiny_class_stride");
+    assert!(matches!(
+        load_plugin(&lib).expect_err("tiny class stride"),
+        PluginError::Invalid { .. }
+    ));
+
+    // 9. Class descriptor stride above the host limit.
+    let class = minimal_class(r#"{ "malformed", 9 }"#, "&OPS").replace(
+        ".struct_size = (uint32_t)sizeof(RhClassDescV1),",
+        ".struct_size = RH_MAX_CLASS_DESC_BYTES + 1u,",
+    );
+    let src = minimal_c_plugin(MINIMAL_OPS, &class, &plugin(1, "&CLASS"));
+    let lib = compile_c(&src, &include, &dir, "huge_class_stride");
+    let error = load_plugin(&lib).expect_err("huge class stride");
+    match &error {
+        PluginError::Invalid { message, .. } => {
+            assert!(message.contains("exceeds limit"), "{message}");
+        }
+        other => panic!("expected PluginError::Invalid, got {other}"),
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

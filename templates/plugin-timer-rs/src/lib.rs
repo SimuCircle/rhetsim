@@ -592,8 +592,8 @@ unsafe extern "C" fn dma_mmio_size(_unit: *mut c_void) -> u64 {
 
 static DMA_OPS: RhUnitOpsV1 = RhUnitOpsV1 {
     struct_size: size_of::<RhUnitOpsV1>() as u32,
-    create: dma_create,
-    destroy: dma_destroy,
+    create: Some(dma_create),
+    destroy: Some(dma_destroy),
     validate_config: Some(dma_validate_config),
     realize: None,
     reset: Some(dma_reset),
@@ -622,8 +622,8 @@ static DMA_CLASS: RhClassDescV1 = RhClassDescV1 {
 
 static PLUGIN_OPS: RhUnitOpsV1 = RhUnitOpsV1 {
     struct_size: size_of::<RhUnitOpsV1>() as u32,
-    create: plugin_create,
-    destroy: plugin_destroy,
+    create: Some(plugin_create),
+    destroy: Some(plugin_destroy),
     validate_config: Some(plugin_validate_config),
     realize: Some(plugin_realize),
     reset: Some(plugin_reset),

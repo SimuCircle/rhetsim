@@ -248,22 +248,26 @@ pub(super) fn convert_class(
     if desc.ops.is_null() {
         return Err(invalid(display, "class ops vtable is null"));
     }
-    // SAFETY: `desc.ops` points to the plugin-owned v1 ops table, valid for
-    // the host-process lifetime (CK-PL1); it is read-only here.
-    let ops_ptr = unsafe { &*desc.ops };
+    // SAFETY: `desc.ops` is non-null and points to the plugin-owned v1 ops
+    // table, valid for the host-process lifetime (CK-PL1); only the leading
+    // `u32 struct_size` is read before its size has been validated.
+    let ops_size = unsafe { std::ptr::read_unaligned(desc.ops.cast::<u32>()) } as usize;
     validate_headers(
         Path::new(&kind),
         display,
-        ops_ptr.struct_size as usize,
+        ops_size,
         size_of::<RhUnitOpsV1>(),
     )?;
-    if (ops_ptr.create as usize) == 0 || (ops_ptr.destroy as usize) == 0 {
-        return Err(invalid(
+    // SAFETY: `validate_headers` established that the plugin-owned ops table
+    // exposes at least `size_of::<RhUnitOpsV1>()` readable bytes; unaligned
+    // copy supports a table whose alignment is not guaranteed by the ABI.
+    let abi_ops = unsafe { std::ptr::read_unaligned(desc.ops) };
+    let ops = UnitOps::from_abi(&abi_ops).ok_or_else(|| {
+        invalid(
             display,
             format!("class '{kind}': ops create/destroy must not be null"),
-        ));
-    }
-    let ops = UnitOps::from_abi(ops_ptr);
+        )
+    })?;
     if caps.contains(UnitCaps::ADDRESSABLE)
         && (ops.mmio_read.is_none() || ops.mmio_write.is_none() || ops.mmio_size.is_none())
     {

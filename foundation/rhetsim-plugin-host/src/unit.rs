@@ -47,17 +47,17 @@ pub(super) struct UnitOps {
 }
 
 impl UnitOps {
-    pub(super) fn from_abi(ops: &RhUnitOpsV1) -> Self {
-        Self {
-            create: ops.create,
-            destroy: ops.destroy,
+    pub(super) fn from_abi(ops: &RhUnitOpsV1) -> Option<Self> {
+        Some(Self {
+            create: ops.create?,
+            destroy: ops.destroy?,
             validate_config: ops.validate_config,
             realize: ops.realize,
             reset: ops.reset,
             mmio_read: ops.mmio_read,
             mmio_write: ops.mmio_write,
             mmio_size: ops.mmio_size,
-        }
+        })
     }
 }
 

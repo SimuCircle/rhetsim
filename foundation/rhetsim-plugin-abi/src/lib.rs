@@ -27,6 +27,8 @@ pub const RH_MAX_TEXT_BYTES: usize = 1 << 20;
 pub const RH_MAX_DMA_BYTES: usize = 64 << 20;
 /// Maximum message-buffer capacity accepted when writing an error out-buffer.
 pub const RH_MAX_ERROR_BYTES: usize = 4096;
+/// Maximum class descriptor stride accepted by the host loader.
+pub const RH_MAX_CLASS_DESC_BYTES: usize = 64 << 10;
 
 /// Success status code.
 pub const RH_OK: i32 = 0;
@@ -495,20 +497,26 @@ pub struct RhHostUnitV1 {
 ///
 /// `create` and `destroy` are mandatory. Optional operations return
 /// `RH_OK`/`RH_ERR_NOT_SUPPORTED` and use `err` for the message buffer.
+/// `create`/`destroy` are `Option` so a malformed table containing null
+/// pointers is represented without constructing an invalid Rust function
+/// pointer; the host rejects `None` before any callback is invoked. This has
+/// the same C layout as the raw function pointers in the v1 header.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RhUnitOpsV1 {
     /// Size of this structure in bytes.
     pub struct_size: u32,
     /// Create one unit instance from JSON config; returns an opaque handle.
-    pub create: unsafe extern "C" fn(
-        id: RhStr,
-        config_json: RhStr,
-        host: *const RhHostUnitV1,
-        err: *mut RhErrorV1,
-    ) -> *mut c_void,
+    pub create: Option<
+        unsafe extern "C" fn(
+            id: RhStr,
+            config_json: RhStr,
+            host: *const RhHostUnitV1,
+            err: *mut RhErrorV1,
+        ) -> *mut c_void,
+    >,
     /// Destroy a unit handle. Must not be called twice.
-    pub destroy: unsafe extern "C" fn(unit: *mut c_void),
+    pub destroy: Option<unsafe extern "C" fn(unit: *mut c_void)>,
     /// Validate a config JSON object without instantiating the unit.
     pub validate_config:
         Option<unsafe extern "C" fn(config_json: RhStr, err: *mut RhErrorV1) -> i32>,

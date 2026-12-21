@@ -189,6 +189,23 @@ pub fn load_plugin(path: impl AsRef<Path>) -> PluginResult<LoadedPlugin> {
     // memory; the first field is the descriptor structure size.
     let stride = unsafe { std::ptr::read_unaligned(plugin.classes as *const u32) } as usize;
     validate_headers(path, &display, stride, RH_CLASS_DESC_V1_BASE_SIZE)?;
+    if stride > RH_MAX_CLASS_DESC_BYTES {
+        return Err(invalid(
+            &display,
+            format!(
+                "plugin class descriptor stride {stride} exceeds limit {RH_MAX_CLASS_DESC_BYTES}"
+            ),
+        ));
+    }
+    let table_bytes = class_count
+        .checked_mul(stride)
+        .ok_or_else(|| invalid(&display, "plugin class table size overflow"))?;
+    if table_bytes > isize::MAX as usize {
+        return Err(invalid(
+            &display,
+            format!("plugin class table size {table_bytes} exceeds addressable memory"),
+        ));
+    }
     let mut classes = Vec::with_capacity(class_count);
     let mut seen = BTreeSet::new();
     for index in 0..class_count {

@@ -50,7 +50,11 @@ let value = exclusive.get_mut_or_recover();
 
 - 校验 plugin/class/ops 的 `struct_size`、ABI major/minor、`ops.create` 与
   `ops.destroy` 非空、`classes` 指针非空、`class_count` 不超过
-  `MAX_PLUGIN_CLASSES`（256）；
+  `MAX_PLUGIN_CLASSES`（256）；ops 表先按原始字节读取并校验
+  `struct_size`（至少为 v1 大小），再以非对齐拷贝转换为 `Option<fn>` 字段，
+  null `create`/`destroy` 直接拒绝而不构造非法函数指针；class 表 stride
+  不超过 `RH_MAX_CLASS_DESC_BYTES`（64 KiB），且 `class_count * stride`
+  经过乘法溢出与 `isize::MAX` 校验；
 - 校验 `RhStr`（插件名/版本、class kind/version、`config_schema`、
   `irq_ports`）长度不超过 `RH_MAX_TEXT_BYTES`（1 MiB），且非零长度时
   `data` 非空；UTF-8/空串在转换为字符串时拒绝；
@@ -79,7 +83,8 @@ let value = exclusive.get_mut_or_recover();
 2. `foundation/rhetsim-plugin`：`guard_*` null 指针/panic、`HostUnit::from_raw`
    无效指针与 ABI 校验；
 3. `tests/plugin/abi.rs`：C 插件 descriptor 截断、null class table、缺省
-   create/destroy、非法 UTF-8、重复 class、超大 class_count 拒绝，以及
+   create/destroy、非法 stride（过小/超过上限）、非法 UTF-8、重复 class、
+   超大 class_count 拒绝，以及
    插件用非法参数/超长长度/溢出指针调用全部 host 回调、伪造 error buffer
    字段、非法 SemVer/ABI minor 不匹配与 panic error code 的隔离测试。
 

@@ -26,6 +26,7 @@ extern "C" {
 #define RH_MAX_TEXT_BYTES (1024u * 1024u)
 #define RH_MAX_DMA_BYTES (64u * 1024u * 1024u)
 #define RH_MAX_ERROR_BYTES 4096u
+#define RH_MAX_CLASS_DESC_BYTES (64u * 1024u)
 
 #define RH_OK 0
 #define RH_ERR_INVALID_ARG 1

@@ -78,8 +78,8 @@ unsafe extern "C" fn plugin_mmio_size(_unit: *mut c_void) -> u64 {
 
 static PLUGIN_OPS: RhUnitOpsV1 = RhUnitOpsV1 {
     struct_size: size_of::<RhUnitOpsV1>() as u32,
-    create: plugin_create,
-    destroy: plugin_destroy,
+    create: Some(plugin_create),
+    destroy: Some(plugin_destroy),
     validate_config: None,
     realize: None,
     reset: None,
