@@ -141,3 +141,300 @@ fn abi_policy_is_major_equal_and_minor_backward_compatible() {
     assert_eq!(RH_MAX_DMA_BYTES, 64 << 20);
     assert_eq!(RH_MAX_ERROR_BYTES, 4096);
 }
+
+fn header_macros(source: &str) -> std::collections::BTreeMap<String, String> {
+    let mut macros = std::collections::BTreeMap::new();
+    for line in source.lines() {
+        let Some(rest) = line.trim().strip_prefix("#define ") else {
+            continue;
+        };
+        let Some(end) = rest.find(char::is_whitespace) else {
+            continue;
+        };
+        let (name, value) = rest.split_at(end);
+        macros.insert(name.to_string(), value.trim().to_string());
+    }
+    macros
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MacroToken {
+    Number(u32),
+    Ident(String),
+    LParen,
+    RParen,
+    Or,
+    Shl,
+    Mul,
+}
+
+fn tokenize_macro_expr(expr: &str) -> Vec<MacroToken> {
+    let bytes = expr.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'(' => {
+                tokens.push(MacroToken::LParen);
+                index += 1;
+            }
+            b')' => {
+                tokens.push(MacroToken::RParen);
+                index += 1;
+            }
+            b'|' => {
+                tokens.push(MacroToken::Or);
+                index += 1;
+            }
+            b'*' => {
+                tokens.push(MacroToken::Mul);
+                index += 1;
+            }
+            b'<' if bytes.get(index + 1) == Some(&b'<') => {
+                tokens.push(MacroToken::Shl);
+                index += 2;
+            }
+            b'0'..=b'9' => {
+                let start = index;
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+                let value: u32 = expr[start..index]
+                    .parse()
+                    .expect("numeric macro literal fits u32");
+                if index < bytes.len() && matches!(bytes[index], b'u' | b'U') {
+                    index += 1;
+                }
+                tokens.push(MacroToken::Number(value));
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                let start = index;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                tokens.push(MacroToken::Ident(expr[start..index].to_string()));
+            }
+            other => panic!(
+                "unexpected character {:?} in macro expression {expr:?}",
+                other as char
+            ),
+        }
+    }
+    tokens
+}
+
+struct MacroParser<'a> {
+    tokens: Vec<MacroToken>,
+    pos: usize,
+    macros: &'a std::collections::BTreeMap<String, String>,
+    depth: usize,
+}
+
+impl MacroParser<'_> {
+    fn parse_or(&mut self) -> u32 {
+        let mut value = self.parse_shift();
+        while self.take(&MacroToken::Or) {
+            value |= self.parse_shift();
+        }
+        value
+    }
+
+    fn parse_shift(&mut self) -> u32 {
+        let mut value = self.parse_mul();
+        while self.take(&MacroToken::Shl) {
+            let shift = self.parse_mul();
+            value = value.checked_shl(shift).expect("macro shift in range");
+        }
+        value
+    }
+
+    fn parse_mul(&mut self) -> u32 {
+        let mut value = self.parse_primary();
+        while self.take(&MacroToken::Mul) {
+            value = value
+                .checked_mul(self.parse_primary())
+                .expect("macro multiply does not overflow");
+        }
+        value
+    }
+
+    fn parse_primary(&mut self) -> u32 {
+        let token = self
+            .tokens
+            .get(self.pos)
+            .cloned()
+            .expect("unexpected end of macro expression");
+        self.pos += 1;
+        match token {
+            MacroToken::Number(value) => value,
+            MacroToken::Ident(name) => {
+                assert!(self.depth < 16, "macro recursion too deep at {name}");
+                let expr = self
+                    .macros
+                    .get(&name)
+                    .unwrap_or_else(|| panic!("undefined numeric macro {name}"));
+                let mut parser = MacroParser {
+                    tokens: tokenize_macro_expr(expr),
+                    pos: 0,
+                    macros: self.macros,
+                    depth: self.depth + 1,
+                };
+                let value = parser.parse_or();
+                assert_eq!(
+                    parser.pos,
+                    parser.tokens.len(),
+                    "trailing tokens in {name} = {expr:?}"
+                );
+                value
+            }
+            MacroToken::LParen => {
+                let value = self.parse_or();
+                assert!(
+                    self.take(&MacroToken::RParen),
+                    "missing ')' in macro expression"
+                );
+                value
+            }
+            other => panic!("unexpected token {other:?} in macro expression"),
+        }
+    }
+
+    fn take(&mut self, expected: &MacroToken) -> bool {
+        if self.tokens.get(self.pos) == Some(expected) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn eval_macro(macros: &std::collections::BTreeMap<String, String>, name: &str) -> u32 {
+    let expr = macros
+        .get(name)
+        .unwrap_or_else(|| panic!("missing numeric macro {name} in C header"));
+    let mut parser = MacroParser {
+        tokens: tokenize_macro_expr(expr),
+        pos: 0,
+        macros,
+        depth: 0,
+    };
+    let value = parser.parse_or();
+    assert_eq!(
+        parser.pos,
+        parser.tokens.len(),
+        "trailing tokens in {name} = {expr:?}"
+    );
+    value
+}
+
+#[test]
+fn c_header_and_rust_constants_match() {
+    let header = include_str!("../../../foundation/rhetsim-plugin-abi/include/rhetsim_plugin.h");
+    let macros = header_macros(header);
+    let expected = [
+        ("RH_PLUGIN_ABI_MAJOR", RH_PLUGIN_ABI_MAJOR),
+        ("RH_PLUGIN_ABI_MINOR", RH_PLUGIN_ABI_MINOR),
+        ("RH_MAX_TEXT_BYTES", RH_MAX_TEXT_BYTES as u32),
+        ("RH_MAX_DMA_BYTES", RH_MAX_DMA_BYTES as u32),
+        ("RH_MAX_ERROR_BYTES", RH_MAX_ERROR_BYTES as u32),
+        ("RH_MAX_CLASS_DESC_BYTES", RH_MAX_CLASS_DESC_BYTES as u32),
+        ("RH_OK", RH_OK as u32),
+        ("RH_ERR_INVALID_ARG", RH_ERR_INVALID_ARG as u32),
+        ("RH_ERR_INVALID_CONFIG", RH_ERR_INVALID_CONFIG as u32),
+        ("RH_ERR_NOT_SUPPORTED", RH_ERR_NOT_SUPPORTED as u32),
+        ("RH_ERR_PANIC", RH_ERR_PANIC as u32),
+        ("RH_ERR_INTERNAL", RH_ERR_INTERNAL as u32),
+        ("RH_ERR_ADDRESS", RH_ERR_ADDRESS as u32),
+        ("RH_ERR_IRQ", RH_ERR_IRQ as u32),
+        ("RH_ERR_DMA", RH_ERR_DMA as u32),
+        ("RH_ERR_CLOCK", RH_ERR_CLOCK as u32),
+        ("RH_ERR_VERSION", RH_ERR_VERSION as u32),
+        ("RH_ERR_BUSY", RH_ERR_BUSY as u32),
+        ("RH_ERR_INVALID_STATE", RH_ERR_INVALID_STATE as u32),
+        ("RH_LOG_ERROR", RH_LOG_ERROR),
+        ("RH_LOG_WARN", RH_LOG_WARN),
+        ("RH_LOG_INFO", RH_LOG_INFO),
+        ("RH_LOG_DEBUG", RH_LOG_DEBUG),
+        ("RH_LOG_TRACE", RH_LOG_TRACE),
+        ("RH_CATEGORY_CPU", RH_CATEGORY_CPU),
+        ("RH_CATEGORY_ACCELERATOR", RH_CATEGORY_ACCELERATOR),
+        ("RH_CATEGORY_MEMORY", RH_CATEGORY_MEMORY),
+        (
+            "RH_CATEGORY_INTERRUPT_CONTROLLER",
+            RH_CATEGORY_INTERRUPT_CONTROLLER,
+        ),
+        ("RH_CATEGORY_IO", RH_CATEGORY_IO),
+        ("RH_CATEGORY_BUS", RH_CATEGORY_BUS),
+        ("RH_CATEGORY_CACHE", RH_CATEGORY_CACHE),
+        ("RH_CATEGORY_STORAGE", RH_CATEGORY_STORAGE),
+        ("RH_CATEGORY_NET", RH_CATEGORY_NET),
+        ("RH_CATEGORY_CHAR", RH_CATEGORY_CHAR),
+        ("RH_CATEGORY_MISC", RH_CATEGORY_MISC),
+        ("RH_ROLE_MMIO_DEVICE", RH_ROLE_MMIO_DEVICE),
+        ("RH_ROLE_IRQ_SOURCE", RH_ROLE_IRQ_SOURCE),
+        ("RH_ROLE_IRQ_SINK", RH_ROLE_IRQ_SINK),
+        ("RH_ROLE_DMA_INITIATOR", RH_ROLE_DMA_INITIATOR),
+        ("RH_ROLE_EXECUTABLE", RH_ROLE_EXECUTABLE),
+        ("RH_ROLE_MEMORY", RH_ROLE_MEMORY),
+        ("RH_ROLE_COMPOSITE", RH_ROLE_COMPOSITE),
+        ("RH_ROLE_TIMING_MODEL", RH_ROLE_TIMING_MODEL),
+        ("RH_ROLES_SUPPORTED_V1", RH_ROLES_SUPPORTED_V1),
+        ("RH_CAP_EXECUTABLE", RH_CAP_EXECUTABLE),
+        ("RH_CAP_ADDRESSABLE", RH_CAP_ADDRESSABLE),
+        ("RH_CAP_IRQ_SOURCE", RH_CAP_IRQ_SOURCE),
+        ("RH_CAP_IRQ_SINK", RH_CAP_IRQ_SINK),
+        ("RH_CAP_COMPOSITE", RH_CAP_COMPOSITE),
+        ("RH_CAP_DEBUGGABLE", RH_CAP_DEBUGGABLE),
+        ("RH_CAP_SNAPSHOTTABLE", RH_CAP_SNAPSHOTTABLE),
+        ("RH_CAP_TRANSACTIONAL", RH_CAP_TRANSACTIONAL),
+        ("RH_CAP_TIMED", RH_CAP_TIMED),
+        ("RH_CAPS_SUPPORTED_V1", RH_CAPS_SUPPORTED_V1),
+        ("RH_FIDELITY_FUNCTIONAL", RH_FIDELITY_FUNCTIONAL),
+        ("RH_FIDELITY_ANALYTICAL", RH_FIDELITY_ANALYTICAL),
+        ("RH_FIDELITY_LOOSE", RH_FIDELITY_LOOSE),
+        ("RH_FIDELITY_APPROXIMATE", RH_FIDELITY_APPROXIMATE),
+        ("RH_FIDELITY_CYCLE_ACCURATE", RH_FIDELITY_CYCLE_ACCURATE),
+        ("RH_CONCURRENCY_THREAD_SAFE", RH_CONCURRENCY_THREAD_SAFE),
+        ("RH_CONCURRENCY_HOST_LOCKED", RH_CONCURRENCY_HOST_LOCKED),
+        ("RH_CONCURRENCY_SINGLE_THREAD", RH_CONCURRENCY_SINGLE_THREAD),
+    ];
+    for (name, value) in expected {
+        assert_eq!(
+            eval_macro(&macros, name),
+            value,
+            "C header macro {name} differs from Rust constant"
+        );
+    }
+    let mut header_roles: Vec<&str> = macros
+        .keys()
+        .filter(|name| name.starts_with("RH_ROLE_"))
+        .map(String::as_str)
+        .collect();
+    header_roles.sort_unstable();
+    assert_eq!(
+        header_roles,
+        vec![
+            "RH_ROLE_COMPOSITE",
+            "RH_ROLE_DMA_INITIATOR",
+            "RH_ROLE_EXECUTABLE",
+            "RH_ROLE_IRQ_SINK",
+            "RH_ROLE_IRQ_SOURCE",
+            "RH_ROLE_MEMORY",
+            "RH_ROLE_MMIO_DEVICE",
+            "RH_ROLE_TIMING_MODEL",
+        ]
+    );
+    assert_eq!(
+        RH_ROLES_SUPPORTED_V1,
+        RH_ROLE_MMIO_DEVICE | RH_ROLE_IRQ_SOURCE | RH_ROLE_DMA_INITIATOR | RH_ROLE_MEMORY
+    );
+    assert_eq!(RH_ROLES_SUPPORTED_V1, 0x2b);
+}

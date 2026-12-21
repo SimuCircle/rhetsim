@@ -105,38 +105,14 @@ pub const RH_ROLE_EXECUTABLE: u32 = 1 << 4;
 pub const RH_ROLE_MEMORY: u32 = 1 << 5;
 /// Component role bit: composite (not supported by ABI v1).
 pub const RH_ROLE_COMPOSITE: u32 = 1 << 6;
-/// Component role bit: timing model.
+/// Component role bit: timing model (not supported by ABI v1).
 pub const RH_ROLE_TIMING_MODEL: u32 = 1 << 7;
-/// Component role bit: interrupt provider (PLIC-style).
-pub const RH_ROLE_IRQ_PROVIDER: u32 = 1 << 8;
-/// Component role bit: timer source (CLINT-style).
-pub const RH_ROLE_TIMER_SOURCE: u32 = 1 << 9;
-/// Component role bit: boot-protocol unit.
-pub const RH_ROLE_BOOT_PROTOCOL: u32 = 1 << 10;
-/// Component role bit: system describer (DTB/ACPI).
-pub const RH_ROLE_SYSTEM_DESCRIBER: u32 = 1 << 11;
-/// Component role bit: domain main memory.
-pub const RH_ROLE_MAIN_MEMORY: u32 = 1 << 12;
-/// Component role bit: console.
-pub const RH_ROLE_CONSOLE: u32 = 1 << 13;
-/// Component role bit: shutdown sink (test-device style).
-pub const RH_ROLE_SHUTDOWN_SINK: u32 = 1 << 14;
-/// Component role bit: debuggable.
-pub const RH_ROLE_DEBUGGABLE: u32 = 1 << 15;
 
-/// Roles accepted by ABI v1.
-pub const RH_ROLES_SUPPORTED_V1: u32 = RH_ROLE_MMIO_DEVICE
-    | RH_ROLE_IRQ_SOURCE
-    | RH_ROLE_DMA_INITIATOR
-    | RH_ROLE_MEMORY
-    | RH_ROLE_IRQ_PROVIDER
-    | RH_ROLE_TIMER_SOURCE
-    | RH_ROLE_BOOT_PROTOCOL
-    | RH_ROLE_SYSTEM_DESCRIBER
-    | RH_ROLE_MAIN_MEMORY
-    | RH_ROLE_CONSOLE
-    | RH_ROLE_SHUTDOWN_SINK
-    | RH_ROLE_DEBUGGABLE;
+/// Roles accepted by ABI v1 (matching `RH_ROLES_SUPPORTED_V1` in the C
+/// header and the host `parse_roles` mapping). Reserved role bits and any
+/// bits outside the header-defined v1 role set are rejected.
+pub const RH_ROLES_SUPPORTED_V1: u32 =
+    RH_ROLE_MMIO_DEVICE | RH_ROLE_IRQ_SOURCE | RH_ROLE_DMA_INITIATOR | RH_ROLE_MEMORY;
 
 /// Runtime capability bit values (matching `rhetsim_core::unit::UnitCaps`).
 pub const RH_CAP_EXECUTABLE: u32 = 1 << 0;

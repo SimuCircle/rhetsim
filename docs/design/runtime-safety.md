@@ -55,6 +55,9 @@ let value = exclusive.get_mut_or_recover();
   null `create`/`destroy` 直接拒绝而不构造非法函数指针；class 表 stride
   不超过 `RH_MAX_CLASS_DESC_BYTES`（64 KiB），且 `class_count * stride`
   经过乘法溢出与 `isize::MAX` 校验；
+- v1 role 掩码只接受 C 头 `RH_ROLES_SUPPORTED_V1` 定义的 4 项
+  （MMIO device、IRQ source、DMA initiator、memory），保留位与扩展位
+  拒绝；C 头与 Rust 常量由 `rhetsim-plugin-abi` 单元测试逐项校验一致；
 - 校验 `RhStr`（插件名/版本、class kind/version、`config_schema`、
   `irq_ports`）长度不超过 `RH_MAX_TEXT_BYTES`（1 MiB），且非零长度时
   `data` 非空；UTF-8/空串在转换为字符串时拒绝；

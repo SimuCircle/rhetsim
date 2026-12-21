@@ -778,36 +778,84 @@ const RhPluginV1 *rh_plugin_entry_v1(const RhHostApiV1 *host, RhErrorV1 *err) {
 }
 
 #[test]
-fn plugin_rejects_unsupported_role_bits() {
+fn plugin_role_mask_matches_supported_v1_roles() {
+    use rhetsim_kit::class::ComponentRole;
+    use rhetsim_plugin_abi::{
+        RH_ROLE_DMA_INITIATOR, RH_ROLE_IRQ_SOURCE, RH_ROLE_MEMORY, RH_ROLE_MMIO_DEVICE,
+    };
+
     let dir = std::env::temp_dir().join(format!("rhetsim-plugin-roles-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let include = support::repo_root().join("foundation/rhetsim-plugin-abi/include");
-    let class = minimal_class(r#"{ "bad-roles", 10 }"#, "&OPS")
-        .replace(".roles = RH_ROLE_MMIO_DEVICE,", ".roles = 1u << 20,");
-    let src = minimal_c_plugin(
-        MINIMAL_OPS,
-        &class,
-        r#"
+    let plugin_decl = r#"
 static const RhPluginV1 PLUGIN = {
     .struct_size = (uint32_t)sizeof(RhPluginV1),
     .abi_major = RH_PLUGIN_ABI_MAJOR,
     .abi_minor = RH_PLUGIN_ABI_MINOR,
-    .name = { "bad-roles", sizeof("bad-roles") - 1 },
+    .name = { "role-plugin", sizeof("role-plugin") - 1 },
     .version = { "0.1.0", sizeof("0.1.0") - 1 },
     .class_count = 1,
     .classes = &CLASS,
 };
-"#,
-    );
-    let lib = compile_c(&src, &include, &dir, "bad_roles_plugin");
-    let error = load_plugin(&lib).expect_err("unsupported role bits");
-    match &error {
-        PluginError::Invalid { message, .. } => {
-            assert!(message.contains("unsupported role bits"), "{message}");
-        }
-        other => panic!("expected PluginError::Invalid, got {other}"),
+"#;
+
+    for (index, (bit, role)) in [
+        (RH_ROLE_MMIO_DEVICE, ComponentRole::MmioDevice),
+        (RH_ROLE_IRQ_SOURCE, ComponentRole::IrqSource),
+        (RH_ROLE_DMA_INITIATOR, ComponentRole::DmaInitiator),
+        (RH_ROLE_MEMORY, ComponentRole::Memory),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let class = minimal_class(r#"{ "role-plugin", 11 }"#, "&OPS").replace(
+            ".roles = RH_ROLE_MMIO_DEVICE,",
+            &format!(".roles = {bit:#x}u,"),
+        );
+        let src = minimal_c_plugin(MINIMAL_OPS, &class, plugin_decl);
+        let lib = compile_c(&src, &include, &dir, &format!("supported_role_{index}"));
+        let loaded = load_plugin(&lib).unwrap_or_else(|error| panic!("role bit {bit:#x}: {error}"));
+        let class = loaded.class("role-plugin").expect("loaded role class");
+        assert_eq!(class.roles, vec![role], "role bit {bit:#x}");
     }
+
+    for (index, bit) in [
+        1u32 << 2,
+        1 << 4,
+        1 << 6,
+        1 << 7,
+        1 << 8,
+        1 << 9,
+        1 << 10,
+        1 << 11,
+        1 << 12,
+        1 << 13,
+        1 << 14,
+        1 << 15,
+        1 << 20,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let class = minimal_class(r#"{ "role-plugin", 11 }"#, "&OPS").replace(
+            ".roles = RH_ROLE_MMIO_DEVICE,",
+            &format!(".roles = {bit:#x}u,"),
+        );
+        let src = minimal_c_plugin(MINIMAL_OPS, &class, plugin_decl);
+        let lib = compile_c(&src, &include, &dir, &format!("unsupported_role_{index}"));
+        let error = load_plugin(&lib).expect_err("unsupported role bit must be rejected");
+        match &error {
+            PluginError::Invalid { message, .. } => {
+                assert!(
+                    message.contains("unsupported role bits"),
+                    "role bit {bit:#x}: {message}"
+                );
+            }
+            other => panic!("expected PluginError::Invalid for role bit {bit:#x}, got {other}"),
+        }
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

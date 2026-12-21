@@ -296,7 +296,7 @@ ABI v1 的关键约定（详见
 
 - 入口导出 `rh_plugin_entry_v1`，返回 `RhPluginV1`/`RhClassDescV1`；unit 是 opaque handle + `RhUnitOpsV1`（create/destroy/validate_config/realize/reset/mmio_read/mmio_write/mmio_size）；`RhClassDescV1` 可选追加 `profiles` JSON 元数据；
 - config 走 JSON schema，不映射 C struct；host 通过 `RhHostApiV1`/`RhHostUnitV1` 提供 log/error、clock、trace、DMA read/write 与 IRQ set 回调；
-- v1 支持的 roles 以头文件 `RH_ROLES_SUPPORTED_V1` 为准（含 MMIO device、IRQ source/provider、timer source、DMA initiator、memory、console、shutdown sink 等）；caps 为 addressable、IRQ source（其余位留后续）；
+- v1 支持的 roles 以头文件 `RH_ROLES_SUPPORTED_V1` 为准（仅 MMIO device、IRQ source、DMA initiator、memory 四项；保留位/扩展位拒绝）；caps 为 addressable、IRQ source（其余位留后续）；C 头与 Rust 常量由单元测试逐项校验一致；
 - 所有 `extern "C"` 入口不得 unwind；Rust 侧用 `catch_unwind` 转成错误码，宿主侧也对 entry/vtable 调用做 `catch_unwind` 隔离（插件侧仍须在导出边界内捕获）；
 - 所有权不跨 allocator；插件分配的对象由插件 destroy；
 - 版本协商：ABI major 必须匹配，plugin minor ≤ host minor；plugin/class `version` 必须是严格 SemVer 2.0.0（仅用于身份/pin，不参与 ABI 兼容判断）；C struct 只追加字段；

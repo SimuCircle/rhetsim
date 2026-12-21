@@ -59,8 +59,10 @@ builtin 和 external 共用同一个 `ComponentClass` 模型，只差链接时�
 - 分配/释放由插件自己的 destroy 负责，不跨 allocator free；
 - `abi_major`/`abi_minor`、`component_version` 与 config schema 协商；
 - v1 支持的 roles/caps 以头文件 `RH_ROLES_SUPPORTED_V1` /
-  `RH_CAPS_SUPPORTED_V1` 为准；executable、IRQ sink、composite、timing
-  model 等位保留给后续扩展。
+  `RH_CAPS_SUPPORTED_V1` 为准：roles 仅接受 MMIO device、IRQ source、
+  DMA initiator、memory；caps 仅接受 addressable、IRQ source；
+  executable、IRQ sink、composite、timing model 等位保留给后续扩展。
+  C 头常量与 `rhetsim-plugin-abi` Rust 常量由单元测试逐项校验一致。
 
 ## 4. Unit / memory vtable（VP1）
 
