@@ -5,7 +5,7 @@
 # RhetSim
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)](./Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.82%2B-orange.svg)](./Cargo.toml)
 [![CI](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml)
 
 RhetSim is an open-source heterogeneous hardware simulation framework written in Rust. It enables mixed-ISA platform simulation through a declarative Manifest system, pluggable execution backends, and a QEMU-compatible interface layer.
@@ -45,7 +45,7 @@ The `dev` line is exercised end to end by
 **Prerequisites**
 
 ```bash
-# Rust toolchain 1.78 or later
+# Rust toolchain 1.82 or later
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup update stable
 ```
@@ -418,7 +418,7 @@ repository's `tools/` is optional maintainer tooling instead.
 
 > 🚧 Contributing guidelines are coming soon. See [CONTRIBUTING.md](./CONTRIBUTING.md) for the current placeholder.
 
-We welcome issues, discussions, and pull requests. The project follows standard Rust conventions enforced by `cargo fmt`, `cargo clippy`, and `cargo deny`.
+We welcome issues, discussions, and pull requests. The project follows standard Rust conventions enforced by `cargo fmt`, `cargo clippy`, and the dependency/architecture gates under `scripts/`.
 
 ## License
 

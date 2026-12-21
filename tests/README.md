@@ -1,8 +1,11 @@
 # Tests
 
-All Rust test code lives under this package (`rhetsim-tests`). Production
-source crates contain no test modules, `#[cfg(test)]` blocks or test hooks;
-tests reference the crates through their public API instead.
+Test bodies primarily live under this package (`rhetsim-tests`) and reference
+the source crates through their public API. Small inline `#[cfg(test)]` unit
+tests (for example `rhetsim-core::capability`, `rhetsim-hotplug::ready`) and
+crate-local `tests/` seam-contract tests (`rhetsim-tcg`, `rhetsim-cpu-riscv`,
+`rhetsim-cpu-arm`) are allowed; production builds must not enable test modules
+or expose test hooks.
 
 ```text
 tests/
@@ -53,3 +56,11 @@ aggregating deterministic JSON/Markdown reports and exit codes
   `./run.sh test sim` runs `rhetsim-test test` in the instance worktree.
 - Test code may use the `CARGO_MANIFEST_DIR` of the `tests` package; resolve
   repository-relative paths from there (`../platforms/cpu`, ...).
+- Skipped suites must go through `support::skip(label, reason)` (or the
+  `require_kvm` / `skip_missing_arm64_asset` helpers). It prints
+  `RHETSIM_SKIP <label>: <reason>` and appends `<label>\t<reason>` to the file
+  named by `RHETSIM_SKIP_REPORT`. When `RHETSIM_SKIP_ALLOW` is set, only the
+  comma-separated labels in that whitelist may skip; any other label panics
+  (an explicitly empty value forbids every skip). Validate reports with
+  `scripts/check-skip-report.py --allow ... <report>` (supports
+  `--self-test`).

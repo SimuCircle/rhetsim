@@ -177,3 +177,63 @@ fn cow_overlay_rejects_a_mismatched_disk() {
     assert!(CowDisk::open(other, &overlay).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_cow_reads_and_writes_match_a_shadow_image() {
+    let dir = temp_dir("fuzz-cow");
+    let overlay = dir.join("fuzz.cow");
+    let base = Box::new(rhetsim_disk_image::MemoryDisk::new(vec![0u8; 4096]));
+    let mut cow = CowDisk::open(base, &overlay).unwrap();
+    let mut shadow = vec![0u8; 4096];
+    let mut rng = Lcg(0x6469_736b_6675_7a7a);
+    for iteration in 0..512 {
+        let len = (rng.next() as usize) % 64 + 1;
+        let offset = (rng.next() as usize) % (4096 - len + 1);
+        if rng.next() & 1 == 0 {
+            let data: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            cow.write_at(offset as u64, &data).expect("cow write");
+            shadow[offset..offset + len].copy_from_slice(&data);
+        } else {
+            let mut buf = vec![0u8; len];
+            cow.read_at(offset as u64, &mut buf).expect("cow read");
+            assert_eq!(buf, &shadow[offset..offset + len], "iteration {iteration}");
+        }
+        if iteration % 64 == 63 {
+            cow.flush().expect("flush");
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupted_qcow2_images_never_panic() {
+    let dir = temp_dir("fuzz-corrupt");
+    let mut rng = Lcg(0x7163_6f77_6675_7a7a);
+    let sizes = [0usize, 8, 72, 104, 512, 1024, 2048];
+    for seed in 0..64usize {
+        let len = sizes[seed % sizes.len()];
+        let mut data: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        if len >= 8 && seed % 2 == 0 {
+            data[0..4].copy_from_slice(&QCOW2_MAGIC.to_be_bytes());
+            data[4..8].copy_from_slice(&3u32.to_be_bytes());
+        }
+        let path = dir.join(format!("corrupt-{seed}.qcow2"));
+        fs::write(&path, &data).unwrap();
+        if let Ok(mut disk) = Qcow2Disk::open(&path) {
+            let mut buf = [0u8; 64];
+            let _ = disk.read_at(0, &mut buf);
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

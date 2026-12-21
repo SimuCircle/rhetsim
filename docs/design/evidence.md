@@ -15,7 +15,8 @@ A6 的目标：把“验证与证据、可观测与调试”变成默认能力�
 - 每次完整运行产出可校验的 **evidence bundle**；
 - canonical timeline / digest 支持确定性 replay；
 - checker 成为确定性门禁；
-- evidence/replay/coverage/multi-instance/conformance 进入 CI/closeout；
+- evidence/replay/coverage/multi-instance/conformance 作为 closeout 门禁
+  （`./run.sh test a6-*`）运行；CI 承担 unit/L1/L2 与针对性检查；
 - domain 树、metrics、canonical 因果 trace 可用；
 - PMU/RAS/error injection 只做接口/声明/test double，明确标 `◐`。
 
@@ -230,8 +231,10 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
 
 ### 9.3 CI 分层
 
-- 每变更：unit / L1 / L2；
-- closeout：L3 + 平台回归 + a6-closeout。
+- 每变更（CI）：unit / L1 / L2（`cargo test --workspace`）、静态门禁与
+  ISA/Spike difftest job；
+- closeout（`./run.sh test a6-closeout`，本地或受管 runner）：L3 + 平台
+  回归 + evidence/replay/coverage/multi-instance/conformance 五项 gate。
 
 ## 10. 可观测范围（O1）
 
@@ -258,7 +261,7 @@ A6 v1 范围：
 | `metrics_contract` | model family 的 canonical metrics 出现在 evidence；observed 不进 digest |
 | `model_evidence` | 非 Functional/时序模型带合法 `ModelEvidence`；`cycle_accurate` 需 `rtl_cosim`/`silicon`；conformance 与 IP install 拒绝无证据声明 |
 | `cross_model` | 同 unit 跨 fidelity 的 canonical MMIO/IRQ/DMA 序列（仅确定性执行）与 invariant metrics 一致（按 guarantee 消费）；非 invariant metric 落在声明 tolerance 内；conformance 与 `--cross-model` 运行时入口均接入，Fail 模式落盘 evidence |
-| `gates` | `a6-closeout` + evidence/replay/coverage/multi-instance/conformance 进入 CI/closeout |
+| `gates` | `a6-closeout` 聚合 evidence/replay/coverage/multi-instance/conformance；CI 运行 unit/L1/L2 与针对性门禁，完整 a6 gate 在 closeout 运行 |
 | `coverage_matrix` | P0 无 `✗`；P1 有明确计划；PMU/RAS/error injection 标 `◐` |
 | `observability` | domain tree 可查询；canonical 因果 trace 带 correlation id；PMU/RAS/error injection 有接口/test double |
 | `multi_instance` | 参考实例集能启动并产出可校验 evidence；缺资产 `skipped + partial` |
@@ -277,6 +280,6 @@ A6 v1 范围：
 | A6-CK1 | checker Off/Warn/Fail；Fail 门禁；checker.json 进 evidence |
 | A6-RP1 | v1 replay = 确定重跑 + digest/timeline 对比；KVM 不 replayable |
 | A6-EL1 | timeline/logs 增量写；最终 evidence 原子落盘；partial 标记 |
-| A6-G1 | 独立 gate + a6-closeout；CI 分层 |
+| A6-G1 | 独立 gate + a6-closeout 聚合；CI 分层（CI 跑 unit/L1/L2 与针对性门禁，完整 a6 gate 在 closeout） |
 | A6-O1 | domain tree/metrics/causal trace 落地；PMU/RAS/error injection 声明 `◐` |
 | A6-EXIT | 第 11 节 exit criteria |

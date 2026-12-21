@@ -97,7 +97,7 @@ let value = exclusive.get_mut_or_recover();
 
 新增实现应优先落到对应职责子模块，避免把生产逻辑继续堆回入口文件。
 
-## 4. 门禁与 KVM runner
+## 4. 门禁、skip 与 KVM runner
 
 - `scripts/lib/check_5a_invariants.py`（dev-platform）检查：
   - 入口公共流程与共享 simulator 流程中的机器名隔离；
@@ -108,8 +108,21 @@ let value = exclusive.get_mut_or_recover();
   - 生产源码锁 poisoning 策略。
 - 该脚本接入 `scripts/tests/sim.sh`、`a6-closeout.sh` 与
   `.github/workflows/build.yml` 的 `source-gates` job。
-- KVM 测试在普通主机无 `/dev/kvm` 时仍可跳过；需要强制 KVM 校验时设置
+- **统一 skip 语义**：测试跳过统一经 `tests/support::skip(label, reason)`
+  记录，打印 `RHETSIM_SKIP <label>: <reason>`，并在 `RHETSIM_SKIP_REPORT`
+  指定的文件追加 `<label>\t<reason>` TSV 记录。设置 `RHETSIM_SKIP_ALLOW`
+  （逗号分隔 label）后只允许显式白名单内的 skip，未列出的 label 直接 panic
+  使测试失败；显式空值 `RHETSIM_SKIP_ALLOW=""` 禁止任何 skip。
+  `scripts/check-skip-report.py` 校验报告与白名单（带 `--self-test` 负例）；
+  rhetsim CI 的 `check` job 与 dev-platform `mttcg.yml` 设置
+  `RHETSIM_SKIP_REPORT`/白名单并在测试后断言报告，托管 runner 上允许的
+  KVM/外部资产 skip 必须逐项列出，新增或意外 skip 会失败。
+- `isa.sh`/`difftest.sh` 与 rhetsim CI 的 `cpu-compliance` job 以
+  `RHETSIM_SKIP_ALLOW=""` 运行 riscv-tests 与 Spike difftest，缺少规范测试
+  资产或接线回退会直接失败，不再出现 skip-as-pass。
+- KVM 测试在普通主机无 `/dev/kvm` 时仍可显式 skip；需要强制 KVM 校验时设置
   `RHETSIM_REQUIRE_KVM=1`，此时 `/dev/kvm` 缺失/不可访问会直接使测试与
-  `x86-smoke.sh` 失败。GitHub 托管 runner 不提供 `/dev/kvm`，x86 KVM smoke
-  及 `cli-x86_kvm`/`cli-monitor`/x86 组件集成测试只在具备 `/dev/kvm` 的
-  本地主机按需运行，不接入 GitHub Actions。
+  `x86-smoke.sh` 失败。GitHub 托管 runner 不提供 `/dev/kvm`，其 CI 白名单
+  显式列出 KVM skip；x86 KVM smoke 及 `cli-x86_kvm`/`cli-monitor`/x86 组件
+  集成测试在具备 `/dev/kvm` 的本地或受管主机以 `RHETSIM_REQUIRE_KVM=1`
+  运行。ARM64 资产测试同理通过 `RHETSIM_REQUIRE_ARM64=1` 强制失败。

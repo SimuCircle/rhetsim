@@ -8,10 +8,30 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  RISCV_TESTS_REF: 1b3f8bd665d79e5985753a558dae4e3718e2edc8
+  SPIKE_REF: 6e18887745c63f33048e4be3d880c65a72aad0df
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # Hosted runners have no /dev/kvm, no ISA/Spike assets and no sibling
+      # platform boot artifacts. Only these explicit skip labels are allowed;
+      # cpu-compliance runs the normative suites for real below.
+      CHECK_SKIP_ALLOW: >-
+        isa_compliance,spike_difftest,linux_boot,opensbi_boot,dpu_child,
+        arm64_linux_boot,arm64_linux_smp_boot,pit_irq0,
+        x86 KVM CLI test,x86 KVM CLI exit sink test,
+        x86 KVM manifest test,x86 KVM manifest MMIO test,
+        x86 KVM manifest bzImage test,x86 KVM manifest RISC-V SoC test,
+        x86 KVM expanded manifest test,x86 KVM manifest virtio-net test,
+        x86 KVM manifest virtio-blk test,x86 KVM manifest virtio-iommu test,
+        x86 KVM IRQ route test,x86 KVM PIT test,x86 KVM long-mode test,
+        x86 KVM irqchip test,x86 KVM UART test,x86 KVM smoke test,
+        x86 KVM slice test,x86 KVM repeated slice test,x86 KVM SMP stop test,
+        x86 KVM max-exit test,x86 KVM poweroff test,x86 KVM reset test,
+        x86 KVM MMIO test,x86 KVM bzImage test,
+        monitor CLI test,dev monitor CLI test,monitor guest poweroff CLI test
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -53,6 +73,9 @@ jobs:
           python3 scripts/check-doc-crates.py --self-test
           python3 scripts/check-doc-crates.py
 
+      - name: Skip report gate
+        run: python3 scripts/check-skip-report.py --self-test
+
       - name: Component template
         run: |
           cargo fmt --manifest-path templates/timer/Cargo.toml --all -- --check
@@ -63,9 +86,16 @@ jobs:
         run: cargo build --workspace
 
       - name: Test
+        env:
+          RHETSIM_SKIP_REPORT: ${{ github.workspace }}/skip-report.tsv
         run: |
+          export RHETSIM_SKIP_ALLOW="$CHECK_SKIP_ALLOW"
           set -o pipefail
           cargo test --workspace 2>&1 | tee /tmp/cargo-test.log
+
+      - name: Check skip report
+        if: always()
+        run: python3 scripts/check-skip-report.py --allow "$CHECK_SKIP_ALLOW" skip-report.tsv
 
       - name: Test failure summary
         if: failure()
@@ -79,3 +109,76 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           grep -E "^(failures:|test .* FAILED|thread .* panicked|assertion|  left:| right:)" \
             /tmp/cargo-test.log | head -12 | sed 's/^/::error::/' || true
+
+  cpu-compliance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # riscv-tests need the RISC-V cross compiler; Spike needs dtc and boost.
+      - name: Install toolchains and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu \
+            device-tree-compiler libboost-regex-dev libboost-system-dev \
+            libslirp-dev libglib2.0-dev pkg-config
+
+      - name: Fetch pinned riscv-tests
+        run: |
+          git init -q "$RUNNER_TEMP/riscv-tests"
+          git -C "$RUNNER_TEMP/riscv-tests" remote add origin \
+            https://github.com/riscv-software-src/riscv-tests.git
+          if ! git -C "$RUNNER_TEMP/riscv-tests" fetch -q --depth 1 origin "$RISCV_TESTS_REF" 2>/dev/null; then
+            git -C "$RUNNER_TEMP/riscv-tests" fetch -q origin "$RISCV_TESTS_REF"
+          fi
+          git -C "$RUNNER_TEMP/riscv-tests" checkout -q --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/riscv-tests" submodule update -q --init --depth 1
+
+      - name: Build RISC-V ISA tests
+        run: |
+          isa="$RUNNER_TEMP/riscv-tests/isa"
+          groups="rv64ui rv64uc rv64um rv64ua rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64ssvnapot rv64si rv64mi"
+          targets="$(make -C "$isa" -pn RISCV_PREFIX=riscv64-linux-gnu- 2>/dev/null \
+            | sed -n 's/^\(rv64[a-z0-9_]*-p-[A-Za-z0-9_]*\):.*/\1/p' \
+            | sort -u \
+            | grep -E "^($(printf '%s' "$groups" | tr ' ' '|'))-p-")"
+          test -n "$targets"
+          make -C "$isa" -j"$(nproc)" RISCV_PREFIX=riscv64-linux-gnu- $targets
+
+      - name: Build pinned Spike
+        run: |
+          src="$RUNNER_TEMP/spike-src"
+          build="$RUNNER_TEMP/spike-build"
+          mkdir -p "$src" "$build"
+          git init -q "$src"
+          git -C "$src" remote add origin \
+            https://github.com/riscv-software-src/riscv-isa-sim.git
+          if ! git -C "$src" fetch -q --depth 1 origin "$SPIKE_REF" 2>/dev/null; then
+            git -C "$src" fetch -q origin "$SPIKE_REF"
+          fi
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          git -C "$src" submodule update -q --init --depth 1
+          (
+            cd "$build"
+            "$src/configure" --prefix="$RUNNER_TEMP/spike-install"
+            make -j"$(nproc)"
+          )
+          cp "$build/spike" "$RUNNER_TEMP/spike"
+
+      - name: ISA compliance and Spike difftest (no skips allowed)
+        env:
+          RHETSIM_ISA_TESTS: ${{ runner.temp }}/riscv-tests/isa
+          RHETSIM_SPIKE: ${{ runner.temp }}/spike
+          RHETSIM_SKIP_REPORT: ${{ github.workspace }}/cpu-compliance-skip-report.tsv
+          RHETSIM_SKIP_ALLOW: ""
+        run: |
+          cargo test -p rhetsim-tests \
+            --test components-cpu-riscv-isa_compliance \
+            --test components-cpu-riscv-spike_difftest -- --nocapture
+
+      - name: Check skip report
+        if: always()
+        run: python3 scripts/check-skip-report.py --nothing-allowed cpu-compliance-skip-report.tsv

@@ -165,3 +165,52 @@ fn pci_class_metadata() {
     assert_eq!(class.kind, "rhetsim-io-virtio-blk-pci");
     assert_eq!(class.category, ComponentCategory::Storage);
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_descriptor_chains_do_not_panic() {
+    let mem = TestMem::new(0x4000);
+    mem.write_guest(0x1000, &[0u8; 16]).unwrap();
+    let mut blk = VirtioBlk::new(vec![0x5a; 4096]);
+    let mut rng = Lcg(0x9e37_79b9_7f4a_7c15);
+    let addrs = [
+        0u64,
+        0x100,
+        0x1000,
+        0x2000,
+        0x4000,
+        u64::MAX - 2,
+        u64::MAX,
+        1 << 63,
+    ];
+    let lens = [0u32, 1, 16, 512, 0x1000, u32::MAX];
+    for iteration in 0..256 {
+        let count = (rng.next() % 6) as usize + 1;
+        let mut chain = Vec::with_capacity(count);
+        for _ in 0..count {
+            let addr = addrs[(rng.next() as usize) % addrs.len()];
+            let len = lens[(rng.next() as usize) % lens.len()];
+            let writable = rng.next() & 1 != 0;
+            chain.push(descriptor(addr, len, writable));
+        }
+        if iteration % 3 == 0 {
+            let mut header = [0u8; 16];
+            let request = [0u32, 1, 2, 4, 9][(rng.next() as usize) % 5];
+            header[0..4].copy_from_slice(&request.to_le_bytes());
+            header[8..16].copy_from_slice(&(rng.next() % 16).to_le_bytes());
+            mem.write_guest(0x1000, &header).unwrap();
+            chain[0] = descriptor(0x1000, 16, false);
+        }
+        let _ = blk.handle(0, &chain, &mem);
+    }
+}

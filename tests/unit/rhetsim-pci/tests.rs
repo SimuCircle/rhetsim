@@ -623,3 +623,58 @@ fn msix_table_capability_and_pba_use_device_offsets() {
     table.reset();
     assert_eq!(table.entry(0), Some(MsixEntry::default()));
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_config_ecam_and_mmio_accesses_do_not_panic() {
+    let mut rng = Lcg(0x7063_695f_6675_7a7a);
+    let mut config = PciConfig::new(0x1af4, 0x1042, 1, 0x010000, 0x4000);
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("root port");
+    host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
+    let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20);
+    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+    let sizes = [1usize, 2, 4];
+    for _ in 0..512 {
+        let size = sizes[(rng.next() as usize) % sizes.len()];
+        match rng.next() % 5 {
+            0 => {
+                let offset = (rng.next() as usize) % 0x1000;
+                let _ = config.read(offset, size);
+            }
+            1 => {
+                let offset = (rng.next() as usize) % 0x1000;
+                config.write(offset, size, rng.next() as u32);
+            }
+            2 => {
+                let addr = ECAM_BASE + rng.next() % (ECAM_SIZE + 0x1000);
+                let mut data = [0u8; 4];
+                let _ = host.ecam_read(addr, &mut data[..size.min(4)]);
+                let _ = host.ecam_write(addr, &data[..size.min(4)]);
+            }
+            3 => {
+                let offset = rng.next() % 0x2000;
+                let mut data = [0u8; 4];
+                let _ = host.mmio_read(0x8000_0000 + offset, &mut data[..size.min(4)]);
+            }
+            _ => {
+                let offset = rng.next() % 0x2000;
+                let mut data = [0u8; 4];
+                for byte in &mut data[..size.min(4)] {
+                    *byte = rng.next() as u8;
+                }
+                let _ = host.mmio_write(0x8000_0000 + offset, &data[..size.min(4)]);
+            }
+        }
+    }
+}

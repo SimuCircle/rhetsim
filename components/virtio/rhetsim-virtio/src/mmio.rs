@@ -521,8 +521,13 @@ impl MemTarget for VirtioMmio {
             }
             MemAccessSize::U32 => u64::from(self.read_word(&state, offset & !3)),
             MemAccessSize::U64 => {
+                let high_offset = offset.checked_add(4).ok_or_else(|| {
+                    RhetError::InvalidConfig(
+                        "virtio-mmio 64-bit access overflows the address space".into(),
+                    )
+                })?;
                 let low = u64::from(self.read_word(&state, offset));
-                let high = u64::from(self.read_word(&state, offset + 4));
+                let high = u64::from(self.read_word(&state, high_offset));
                 low | (high << 32)
             }
             MemAccessSize::U128 => {

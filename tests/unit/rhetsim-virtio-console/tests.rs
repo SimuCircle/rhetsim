@@ -168,6 +168,54 @@ fn transmit_rejects_descriptor_above_cap_before_reading() {
     assert!(console.handle(1, &chain, &mem).is_err());
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_descriptor_chains_do_not_panic() {
+    let mem = TestMem::new(0x4000);
+    let input = Arc::new(ConsoleInput::with_kicker(Arc::new(CountingKicker(
+        Arc::new(AtomicUsize::new(0)),
+    ))));
+    let mut console =
+        VirtioConsole::with_input(Arc::clone(&input), Box::new(SharedSink::default()));
+    let mut rng = Lcg(0xf00d_face_cafe_beef);
+    let addrs = [
+        0u64,
+        0x100,
+        0x1000,
+        0x2000,
+        0x4000,
+        u64::MAX - 2,
+        u64::MAX,
+        1 << 63,
+    ];
+    let lens = [0u32, 1, 4, 64, 0x1000, (1 << 20) + 1, u32::MAX];
+    for iteration in 0..256 {
+        let count = (rng.next() % 5) as usize + 1;
+        let mut chain = Vec::with_capacity(count);
+        for _ in 0..count {
+            let addr = addrs[(rng.next() as usize) % addrs.len()];
+            let len = lens[(rng.next() as usize) % lens.len()];
+            let writable = rng.next() & 1 != 0;
+            chain.push(descriptor(addr, len, writable));
+        }
+        if iteration % 8 == 0 {
+            input.push(b"fuzz");
+        }
+        let queue = [0u16, 1, 9][(rng.next() as usize) % 3];
+        let _ = console.handle(queue, &chain, &mem);
+    }
+}
+
 #[test]
 fn receive_large_descriptor_with_small_input_is_bounded() {
     let input = Arc::new(ConsoleInput::with_kicker(Arc::new(CountingKicker(

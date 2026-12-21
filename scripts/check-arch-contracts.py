@@ -24,11 +24,17 @@ ARCH_EXCLUSIVE = {
 RULES = [
     {
         "id": "ARCH-001",
-        "roots": ("simulator", "entry/rhetsim-cli"),
+        "roots": ("simulator", "entry/rhetsim-cli", "entry/rhetsim-builtin", "tools"),
         "pattern": re.compile(
-            r'"(?:rhetsim-(?:cpu|intc|misc|io|bus|x86|mem|accel|storage|net|char)-[a-z0-9-]+)"'
+            r'"(?:rhetsim-(?:cpu|intc|misc|io|bus|x86|mem|accel|storage|net|char|'
+            r'virtio|kpu|npu|dpu|gpgpu|k230)-[a-z0-9-]+)"'
         ),
-        "exclude": ("simulator/rhetsim-control/src/builtin_presets.rs",),
+        # Machine presets hold the declarative kind templates; the pipeline
+        # report id in builtin/pipeline.rs is a schema name, not a unit kind.
+        "exclude": (
+            "simulator/rhetsim-control/src/builtin_presets.rs",
+            "entry/rhetsim-builtin/src/pipeline.rs",
+        ),
         "message": "concrete component kind literal in platform code",
     },
     {
@@ -434,6 +440,14 @@ def self_test() -> int:
 
         (tmp / "simulator/rhetsim-test/src/lib.rs").write_text(
             'const K: &str = "rhetsim-cpu-riscv";\n'
+            'const NEW_KINDS: &[&str] = &[\n'
+            '    "rhetsim-virtio-net",\n'
+            '    "rhetsim-kpu-k230",\n'
+            '    "rhetsim-npu-selfdef",\n'
+            '    "rhetsim-dpu-sapphire",\n'
+            '    "rhetsim-gpgpu-hetero",\n'
+            '    "rhetsim-k230-ai2d",\n'
+            "];\n"
             "fn f(u: &dyn Unit) { let _ = u.into_any(); }\n"
             "fn g() { let _ = BootRole::Root; let _ = CpuArch::Riscv; let _ = RiscvCpuType::default(); let _ = ArmCpuType::default(); }\n"
             "impl Unit for BadUnit { fn caps(&self) {} }\n",
@@ -489,6 +503,12 @@ def self_test() -> int:
             "foundation/rhetsim-arm-intc-api",
             "timeout_hint",
             "fn caps",
+            "rhetsim-virtio-net",
+            "rhetsim-kpu-k230",
+            "rhetsim-npu-selfdef",
+            "rhetsim-dpu-sapphire",
+            "rhetsim-gpgpu-hetero",
+            "rhetsim-k230-ai2d",
         ):
             if needle not in joined:
                 print(

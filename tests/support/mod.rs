@@ -137,21 +137,46 @@ pub fn build_workspace_cdylib(package: &str, lib_stem: &str) -> PathBuf {
     candidate
 }
 
+/// Explicit skip whitelist from `RHETSIM_SKIP_ALLOW`.
+///
+/// `None` means the variable is unset (local runs may skip). `Some(list)`
+/// means only labels in the comma-separated list may skip; an explicitly
+/// empty list forbids every skip.
+fn skip_allowlist() -> Option<Vec<String>> {
+    std::env::var("RHETSIM_SKIP_ALLOW").ok().map(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
 /// Record a test skip in the unified skip report.
 ///
-/// Prints the stable `RHETSIM_SKIP <label>: <reason>` line (grep-able in CI
-/// logs) and, when `RHETSIM_SKIP_REPORT` names a file, appends a TSV record
+/// Prints the stable `RHETSIM_SKIP <label>: <reason>` line and, when
+/// `RHETSIM_SKIP_REPORT` names a file, appends a TSV record
 /// (`<label>\t<reason>`) so CI and evidence gates can aggregate skipped
-/// suites.
+/// suites. When `RHETSIM_SKIP_ALLOW` is set, any label outside the explicit
+/// comma-separated whitelist fails the test instead of passing silently.
 pub fn skip(label: &str, reason: &str) {
+    if let Some(allowed) = skip_allowlist() {
+        if !allowed.iter().any(|entry| entry == label) {
+            panic!(
+                "RHETSIM_SKIP {label}: {reason} (not in RHETSIM_SKIP_ALLOW={})",
+                allowed.join(",")
+            );
+        }
+    }
     eprintln!("RHETSIM_SKIP {label}: {reason}");
     if let Ok(path) = std::env::var("RHETSIM_SKIP_REPORT") {
         use std::io::Write;
+        let line = format!("{label}\t{reason}\n");
         let result = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .and_then(|mut file| writeln!(file, "{label}\t{reason}"));
+            .and_then(|mut file| file.write_all(line.as_bytes()));
         if let Err(error) = result {
             panic!("failed to write RHETSIM_SKIP_REPORT '{path}': {error}");
         }

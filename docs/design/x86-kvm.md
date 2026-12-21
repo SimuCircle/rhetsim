@@ -300,7 +300,8 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
   PLIC、UART、virtio SRAM/service/doorbell/hostwin），由通用 FreeRunning
   scope/lifecycle 驱动；root endpoint 仍保留 `RiscvSocDevice` 承载 PCIe
   配置/MSI-X/SR-IOV/DMA/virtio functions；
-- RISC-V KVM adapter 的时间点与支持范围（沿用同一 HostDriven 契约）；
+- 如需 RISC-V/ARM KVM adapter，可沿用同一 HostDriven 契约（当前未实现，
+  不在 v1 范围）；
 - x86 KVM 路径的 PCIe slot hotplug 接线（当前以固定 endpoint 拓扑为主）；
 - 更多 x86 legacy 设备按需作为 ComponentClass Unit 扩展（沿用 PIO 契约与
   显式 manifest 声明），以及它们在 list/evidence 中的细粒度暴露；

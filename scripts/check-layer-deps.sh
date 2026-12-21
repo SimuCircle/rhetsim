@@ -9,9 +9,19 @@
 #   components/, entry/, tests/ or tools/; they may depend on foundation/,
 #   simulator/ and externals. Simulator dev-dependencies may use concrete
 #   components as test fixtures.
+# - components/ crates' normal/build dependencies may point only at
+#   foundation crates, sibling components (whose class/model/support roles
+#   are enforced by check-component-deps.sh) and externals; dev-dependencies
+#   may use tests fixtures.
 # - entry/rhetsim-cli dependencies may point at foundation, simulator,
 #   externals, or the entry rhetsim-builtin (and tools only as dev-deps);
 #   no dependency kind may point at components/ or tests/ fixtures.
+# - entry/rhetsim-builtin normal/build dependencies may point only at
+#   foundation and components crates (plus externals).
+# - tools/ crates may depend on foundation/simulator/components/entry and
+#   externals; they must not depend on tests fixtures or other tools.
+# - tests fixtures and the tests package are only reachable via test
+#   (dev) dependencies: production layers above never depend on them.
 # - rhetsim-manifest must not depend on rhetsim-realizer (any kind).
 #
 # Pass --self-test to run synthetic negative and positive fixtures for these
@@ -37,13 +47,25 @@ done
 if [ "$SELF_TEST" -eq 1 ]; then
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    mkdir -p "$tmp/foundation/f/src" "$tmp/simulator/s/src" "$tmp/tests/t/src" "$tmp/components/c/src" "$tmp/entry/rhetsim-cli/src" "$tmp/tools/tool/src"
+    mkdir -p "$tmp/foundation/f/src" "$tmp/simulator/s/src" "$tmp/tests/t/src" \
+        "$tmp/tests/fixtures/fixture/src" "$tmp/components/c/src" \
+        "$tmp/entry/rhetsim-cli/src" "$tmp/entry/rhetsim-builtin/src" \
+        "$tmp/tools/tool/src"
     cat > "$tmp/Cargo.toml" <<'TOML'
 [workspace]
 resolver = "2"
-members = ["foundation/f", "simulator/s", "tests/t", "components/c", "entry/rhetsim-cli", "tools/tool"]
+members = [
+    "foundation/f",
+    "simulator/s",
+    "tests/t",
+    "tests/fixtures/fixture",
+    "components/c",
+    "entry/rhetsim-cli",
+    "entry/rhetsim-builtin",
+    "tools/tool",
+]
 TOML
-    for spec in "foundation/f:f" "tests/t:t" "components/c:c" "tools/tool:tool"; do
+    for spec in "foundation/f:f" "tests/t:t" "tests/fixtures/fixture:rhetsim-fixture-demo" "components/c:c" "tools/tool:tool"; do
         dir="${spec%%:*}"; name="${spec##*:}"
         cat > "$tmp/$dir/Cargo.toml" <<TOML
 [package]
@@ -53,6 +75,16 @@ edition = "2021"
 TOML
         : > "$tmp/$dir/src/lib.rs"
     done
+    cat > "$tmp/entry/rhetsim-builtin/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-builtin"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+f = { path = "../../foundation/f" }
+c = { path = "../../components/c" }
+TOML
+    : > "$tmp/entry/rhetsim-builtin/src/lib.rs"
     cat > "$tmp/simulator/s/Cargo.toml" <<'TOML'
 [package]
 name = "s"
@@ -80,6 +112,10 @@ TOML
     printf '%s\n' 'tool = { path = "../../tools/tool" }' >> "$tmp/simulator/s/Cargo.toml"
     printf '%s\n' 'c = { path = "../../components/c" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
     printf '%s\n' 't = { path = "../../tests/t" }' >> "$tmp/entry/rhetsim-cli/Cargo.toml"
+    printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' >> "$tmp/components/c/Cargo.toml"
+    printf '%s\n' 's = { path = "../../simulator/s" }' >> "$tmp/entry/rhetsim-builtin/Cargo.toml"
+    printf '%s\n' 'rhetsim-fixture-demo = { path = "../../tests/fixtures/fixture" }' >> "$tmp/entry/rhetsim-builtin/Cargo.toml"
+    printf '%s\n' '[dependencies]' 'rhetsim-fixture-demo = { path = "../../tests/fixtures/fixture" }' >> "$tmp/tools/tool/Cargo.toml"
     printf '%s\n' '[dependencies]' 's = { path = "../../simulator/s" }' 'c = { path = "../../components/c" }' 'tool = { path = "../../tools/tool" }' >> "$tmp/foundation/f/Cargo.toml"
     if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
         echo "layer-deps self-test: forbidden dependencies were accepted" >&2
@@ -90,6 +126,10 @@ TOML
         "simulator crate 's' depends on tools crate 'tool'" \
         "CLI must not depend directly on components crate 'c'" \
         "CLI must not depend directly on tests crate 't'" \
+        "component crate 'c' depends on simulator crate 's'" \
+        "builtin crate 'rhetsim-builtin' depends on simulator crate 's'" \
+        "builtin crate 'rhetsim-builtin' depends on tests crate 'rhetsim-fixture-demo'" \
+        "tool crate 'tool' depends on tests crate 'rhetsim-fixture-demo'" \
         "foundation crate 'f' depends on simulator crate 's'" \
         "foundation crate 'f' depends on components crate 'c'" \
         "foundation crate 'f' depends on tools crate 'tool'"; do
@@ -184,6 +224,17 @@ for name, package in sorted(packages.items()):
                         "simulator crate 'rhetsim-manifest' must not depend on 'rhetsim-realizer'"
                     )
 
+    if layer == "components":
+        checked += 1
+        for dependency in dependencies:
+            if dependency.get("kind") == "dev":
+                continue
+            dep_layer = dependency_layer(dependency)
+            if dep_layer in ("simulator", "entry", "tests", "tools"):
+                errors.append(
+                    f"component crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
+                )
+
     if name == "rhetsim-cli":
         checked += 1
         for dependency in dependencies:
@@ -201,6 +252,28 @@ for name, package in sorted(packages.items()):
                     errors.append(
                         f"CLI production dependency '{dependency['name']}' must be foundation, simulator or rhetsim-builtin"
                     )
+
+    if name == "rhetsim-builtin":
+        checked += 1
+        for dependency in dependencies:
+            if dependency.get("kind") == "dev":
+                continue
+            dep_layer = dependency_layer(dependency)
+            if dep_layer not in (None, "foundation", "components"):
+                errors.append(
+                    f"builtin crate 'rhetsim-builtin' depends on {dep_layer} crate '{dependency['name']}'"
+                )
+
+    if layer == "tools":
+        checked += 1
+        for dependency in dependencies:
+            if dependency.get("kind") == "dev":
+                continue
+            dep_layer = dependency_layer(dependency)
+            if dep_layer in ("tests", "tools"):
+                errors.append(
+                    f"tool crate '{name}' depends on {dep_layer} crate '{dependency['name']}'"
+                )
 
 if errors:
     for error in errors:

@@ -343,3 +343,59 @@ fn notify_before_driver_ok_is_ignored() {
         1
     );
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_mmio_accesses_do_not_panic() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let sink = Arc::new(RecordingSink::default());
+    let (dev, _calls) = make_device(mem, sink);
+    let mut rng = Lcg(0x6d6d_696f_6675_7a7a);
+    let offsets = [
+        0u64,
+        4,
+        0x14,
+        0x20,
+        0x24,
+        0x30,
+        0x34,
+        0x38,
+        0x44,
+        0x50,
+        0x60,
+        0x64,
+        0x70,
+        0x80,
+        0x90,
+        0xa0,
+        0x100,
+        VIRTIO_MMIO_SIZE - 4,
+        VIRTIO_MMIO_SIZE,
+        u64::MAX - 1,
+    ];
+    let sizes = [
+        MemAccessSize::U8,
+        MemAccessSize::U16,
+        MemAccessSize::U32,
+        MemAccessSize::U64,
+    ];
+    for _ in 0..512 {
+        let offset = offsets[(rng.next() as usize) % offsets.len()];
+        let size = sizes[(rng.next() as usize) % sizes.len()];
+        if rng.next() & 1 == 0 {
+            let _ = dev.read(offset, size);
+        } else {
+            let _ = dev.write(offset, size, rng.next());
+        }
+    }
+}

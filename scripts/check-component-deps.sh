@@ -8,8 +8,9 @@
 #   API crates and the shared `rhetsim-disk-image` support library. They must
 #   not depend on `rhetsim-core`, `linkme` or sibling component crates.
 # - Model API crates depend only on the façade and foundation crates.
-# - Model crates (performance/independent model implementations) depend only
-#   on the façade, foundation crates, model API crates and their own stack.
+# - Model crates (`*-perf`, performance/independent model implementations)
+#   depend only on the façade, foundation crates, model API crates and their
+#   own stack.
 # - `rhetsim-disk-image` is a shared support library: no sibling component
 #   dependencies.
 # - Dev dependencies are ignored (test fixtures may use sibling crates);
@@ -49,7 +50,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
     mkdir -p "$tmp/foundation/rhetsim-kit/src" \
         "$tmp/foundation/rhetsim-riscv-isa/src" \
         "$tmp/components/rhetsim-cpu-riscv/src" \
-        "$tmp/components/rhetsim-generic/src"
+        "$tmp/components/rhetsim-generic/src" \
+        "$tmp/components/rhetsim-demo-model-api/src" \
+        "$tmp/components/rhetsim-demo-perf/src"
     cat > "$tmp/Cargo.toml" <<'TOML'
 [workspace]
 resolver = "2"
@@ -58,6 +61,8 @@ members = [
     "foundation/rhetsim-riscv-isa",
     "components/rhetsim-cpu-riscv",
     "components/rhetsim-generic",
+    "components/rhetsim-demo-model-api",
+    "components/rhetsim-demo-perf",
 ]
 TOML
     for pkg in "foundation/rhetsim-kit:rhetsim-kit" "foundation/rhetsim-riscv-isa:rhetsim-riscv-isa"; do
@@ -89,6 +94,25 @@ edition = "2021"
 rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
 TOML
     : > "$tmp/components/rhetsim-generic/src/lib.rs"
+    cat > "$tmp/components/rhetsim-demo-model-api/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-demo-model-api"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+TOML
+    : > "$tmp/components/rhetsim-demo-model-api/src/lib.rs"
+    cat > "$tmp/components/rhetsim-demo-perf/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-demo-perf"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+rhetsim-demo-model-api = { path = "../rhetsim-demo-model-api" }
+TOML
+    : > "$tmp/components/rhetsim-demo-perf/src/lib.rs"
     "$0" --manifest-path "$tmp/Cargo.toml" >/dev/null
     printf '%s\n' 'rhetsim-riscv-isa = { path = "../../foundation/rhetsim-riscv-isa" }'         >> "$tmp/components/rhetsim-generic/Cargo.toml"
     if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
@@ -116,6 +140,27 @@ TOML
     fi
     if ! grep -Fq "component 'rhetsim-generic' (class) depends on 'rhetsim-cpu-riscv'" "$tmp/err"; then
         echo "component-deps self-test: missing build-dependency diagnostic" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
+    # A `*-perf` model crate must be classified as model and cannot depend on
+    # sibling component class crates.
+    cat > "$tmp/components/rhetsim-generic/Cargo.toml" <<'TOML'
+[package]
+name = "rhetsim-generic"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rhetsim-kit = { path = "../../foundation/rhetsim-kit" }
+TOML
+    printf '%s\n' 'rhetsim-cpu-riscv = { path = "../rhetsim-cpu-riscv" }' \
+        >> "$tmp/components/rhetsim-demo-perf/Cargo.toml"
+    if "$0" --manifest-path "$tmp/Cargo.toml" >"$tmp/out" 2>"$tmp/err"; then
+        echo "component-deps self-test: model crate sibling dependency was accepted" >&2
+        exit 1
+    fi
+    if ! grep -Fq "component 'rhetsim-demo-perf' (model) depends on 'rhetsim-cpu-riscv'" "$tmp/err"; then
+        echo "component-deps self-test: missing model-role diagnostic" >&2
         cat "$tmp/err" >&2
         exit 1
     fi
@@ -169,7 +214,7 @@ def is_model_api(name):
 
 
 def is_model(name):
-    return name.startswith("rhetsim-perf-")
+    return name.startswith("rhetsim-perf-") or name.endswith("-perf")
 
 
 def classify(name, package):

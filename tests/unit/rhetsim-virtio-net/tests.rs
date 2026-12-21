@@ -250,6 +250,59 @@ fn loopback_rx_queue_is_bounded_and_drops_oversized_frames() {
     assert!(backend.receive().is_none());
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_descriptor_chains_do_not_panic() {
+    let mem = TestMem::new(0x4000);
+    mem.write_guest(0x1000, &[0u8; VIRTIO_NET_HDR_LEN]).unwrap();
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
+        NetBackendKind::Null,
+        null_kicker(),
+    )
+    .unwrap();
+    let mut rng = Lcg(0x1234_5678_9abc_def1);
+    let addrs = [
+        0u64,
+        0x100,
+        0x1000,
+        0x2000,
+        0x4000,
+        u64::MAX - 2,
+        u64::MAX,
+        1 << 63,
+    ];
+    let lens = [0u32, 1, 12, 64, 0x1000, u32::MAX];
+    for iteration in 0..256 {
+        let count = (rng.next() % 5) as usize + 1;
+        let mut chain = Vec::with_capacity(count);
+        for _ in 0..count {
+            let addr = addrs[(rng.next() as usize) % addrs.len()];
+            let len = lens[(rng.next() as usize) % lens.len()];
+            let writable = rng.next() & 1 != 0;
+            chain.push(descriptor(addr, len, writable));
+        }
+        if iteration % 4 == 0 {
+            let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
+            packet.extend_from_slice(b"fuzz");
+            mem.write_guest(0x1000, &packet).unwrap();
+            chain[0] = descriptor(0x1000, packet.len() as u32, false);
+        }
+        let queue = [0u16, 1, 7][(rng.next() as usize) % 3];
+        let _ = net.handle(queue, &chain, &mem);
+    }
+}
+
 #[test]
 fn socket_transmit_does_not_block_on_stalled_peer() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

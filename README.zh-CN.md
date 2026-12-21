@@ -5,7 +5,7 @@
 # RhetSim
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)](./Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.82%2B-orange.svg)](./Cargo.toml)
 [![CI](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/hetworld/rhetsim/actions/workflows/ci.yml)
 
 RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明式 Manifest 系统、可插拔执行后端以及 QEMU 兼容接口层，实现多 ISA 混合平台仿真。
@@ -42,7 +42,7 @@ RhetSim 是一个用 Rust 编写的开源异构硬件仿真框架。通过声明
 **环境要求**
 
 ```bash
-# Rust toolchain 1.78 或更高版本
+# Rust toolchain 1.82 或更高版本
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup update stable
 ```
@@ -399,7 +399,7 @@ rhetsim/
 
 > 🚧 贡献指南建设中，详见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
-欢迎提交 issue、参与讨论和发起 pull request。项目遵循标准 Rust 规范，通过 `cargo fmt`、`cargo clippy` 和 `cargo deny` 强制执行。
+欢迎提交 issue、参与讨论和发起 pull request。项目遵循标准 Rust 规范，通过 `cargo fmt`、`cargo clippy` 以及 `scripts/` 下的依赖与架构门禁强制执行。
 
 ## 开源协议
 

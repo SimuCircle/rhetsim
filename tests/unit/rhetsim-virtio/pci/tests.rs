@@ -619,3 +619,49 @@ fn production_virtio_pci_supports_slot_attachment_and_power_gate() {
     assert!(host.ecam_read(endpoint, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
 }
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_config_and_mmio_accesses_do_not_panic() {
+    let (mut dev, _msi) = msix_device();
+    let mut rng = Lcg(0x7063_6966_757a_7a31);
+    let sizes = [1usize, 2, 4];
+    for _ in 0..512 {
+        let size = sizes[(rng.next() as usize) % sizes.len()];
+        match rng.next() % 5 {
+            0 => {
+                let offset = (rng.next() as usize) % 0x100;
+                let _ = dev.config_read(offset, size);
+            }
+            1 => {
+                let offset = (rng.next() as usize) % 0x100;
+                dev.config_write(offset, size, rng.next() as u32);
+            }
+            2 => {
+                let offset = rng.next() % 0x100;
+                let _ = dev.common_read_byte(offset);
+            }
+            3 => {
+                let offset = rng.next() % 0x100;
+                dev.common_write_byte(offset, rng.next() as u8);
+            }
+            _ => {
+                let offset = rng.next() % 0x2000;
+                let mut data = [0u8; 8];
+                let len = (rng.next() as usize) % 8 + 1;
+                let _ = dev.mmio_read(offset, &mut data[..len]);
+                let _ = dev.mmio_write(offset, &data[..len]);
+            }
+        }
+    }
+}

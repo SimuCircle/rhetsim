@@ -21,7 +21,7 @@ rhetsim/
 ├── simulator/      # 模拟器产品机制
 ├── components/     # IP / 设备模型
 ├── entry/          # 入口 / 组合根
-├── tests/          # 集成测试（L0 内联在 src）
+├── tests/          # 单元/集成测试与 fixtures（主体在根 tests/）
 ├── tools/          # 维护/调试工具与测试前端
 ├── platforms/      # 声明式平台数据（TOML）
 ├── scripts/        # 构建/运行脚本
@@ -36,8 +36,11 @@ rhetsim/
 - **simulator**：模拟器产品机制；设备组件**不可依赖**。
 - **components**：IP / 设备模型。
 - **entry**：入口/组合根，负责 argv、Request、链接具体组件。
-- **tests**：单元/集成测试与 fixtures，统一放在根 `tests/` 包
-  `rhetsim-tests`；生产 crate 不含测试模块。
+- **tests**：单元/集成测试与 fixtures 主体放在根 `tests/` 包
+  `rhetsim-tests`；允许少量 crate 内 `tests/` 接缝契约测试
+  （`rhetsim-tcg`、`rhetsim-cpu-riscv`、`rhetsim-cpu-arm`）与 inline
+  `#[cfg(test)]` 单元测试（如 `rhetsim-core::capability`、
+  `rhetsim-hotplug::ready`）。生产构建不启用测试模块或 test hooks。
 - **tools**：测试/CI 前端（`rhetsim-test`）、KPU VM 运行工具
   （`rhetsim-kpu-vm-run`）与保留的交互调试接口（`rhetsim-dbg`，目前只有
   帮助输出与 `DebugSession` 基础能力）。
@@ -63,18 +66,22 @@ tests/       -> 所有层
   fixture（`scripts/check-layer-deps.sh` 强制）。
 - `foundation/` 不依赖 simulator/components/entry；`simulator/` 不依赖
   `components/` 或 `entry/`；`rhetsim-manifest` 不依赖 `rhetsim-realizer`。
-  `scripts/check-layer-deps.sh` 与 `scripts/check-component-deps.sh` 一起
-  构成依赖方向门禁。
+  `entry/rhetsim-builtin` 生产依赖只允许 foundation 与 components；
+  `tools/` 只依赖 foundation/simulator/components/entry；`components/` 不依赖
+  simulator/entry/tests/tools；tests 与 fixtures 只能通过 dev-dependencies
+  被测试引用。`scripts/check-layer-deps.sh` 与
+  `scripts/check-component-deps.sh` 一起构成依赖方向门禁。
 - `components/` 不依赖 simulator。IP class crate 的普通依赖只允许
   `rhetsim-kit` façade + allowlist foundation（`rhetsim-tcg`/`rhetsim-fdt`/
   `rhetsim-acpi`/`rhetsim-pci`/`rhetsim-virtio-api`，以及仅允许
   `rhetsim-cpu-riscv` 与 `rhetsim-gpgpu-hetero` 使用的架构专属
   `rhetsim-riscv-isa`）+ 模型 API crate（`*-model-api`）+ 共享支持库
   `rhetsim-disk-image`；禁止直接依赖 `rhetsim-core`、`linkme` 或兄弟组件。
-  模型 crate（`rhetsim-perf-*`）
-  保持独立，经 `register_model_provider!` 把 model descriptor/factory 注入
-  class crate 注册的 `ComponentClass`，不直接依赖功能模型 class crate。
-  `scripts/check-component-deps.sh` 自动覆盖全部 class/model crate。
+  模型 crate（`*-perf`，如 `rhetsim-kpu-k230-perf`、
+  `rhetsim-ai2d-k230-perf`）保持独立，经 `register_model_provider!` 把
+  model descriptor/factory 注入 class crate 注册的 `ComponentClass`，不直接
+  依赖功能模型 class crate。`scripts/check-component-deps.sh` 自动覆盖全部
+  class/model/model-api/support crate。
 - 复合组件 `rhetsim-dpu-sapphire` 通过 Rust composite factory 生成真实
   child-domain units（cpu0..3、DRAM、CLINT、PLIC、UART、virtio SRAM、
   service/bridge 等），endpoint 经 `SharedServices` 与子域桥接；不再直接
@@ -243,6 +250,9 @@ simulator/
   `rhetsim-machines`。`builtin_presets.rs` 是允许保留 machine 名与 kind 模板数据的
   provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
   门禁检查（`ARCH-001..006` / `FOUND-001/002` / `UNIT-001/002`，带 `--self-test` 与棘轮基线）。
+  `ARCH-001` 覆盖全部组件 kind 前缀，roots 包含 `simulator`、
+  `entry/rhetsim-cli`、`entry/rhetsim-builtin` 与 `tools`（machine preset
+  模板和 pipeline report id 显式排除）。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
 
 ### 4.6 ip
@@ -354,7 +364,7 @@ entry/
 
 | 等级 | 内容 | 位置 |
 |---|---|---|
-| L0 unit | 单 crate 逻辑 | 根 `tests/unit/`（`<package>/<module>/tests.rs`） |
+| L0 unit | 单 crate 逻辑 | 主体在根 `tests/unit/`（`<package>/<module>/tests.rs`）；允许少量 crate 内 inline/接缝测试 |
 | 集成测试 | manifest/runtime/fdt/cli/components/ip/plugin | 根 `tests/` 包 `rhetsim-tests` |
 | L3 system | 启动/closeout/bench | Rust 驱动在 `tests/`；脚本在 dev-platform `scripts/tests/` |
 
@@ -406,12 +416,12 @@ tests/
 | ID | 决策 |
 |---|---|
 | LAYER-TOP | foundation / simulator / components / entry / tests / tools / platforms / templates |
-| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation；CLI 生产依赖仅 foundation/simulator/builtin；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
+| LAYER-DEPS | entry→simulator+components→foundation；simulator→foundation（manifest 不依赖 realizer；simulator 不依赖 components）；components→foundation（兄弟组件按 class/model/model-api/support 规则）；CLI 生产依赖仅 foundation/simulator/builtin；builtin 仅 foundation/components；tools 仅 foundation/simulator/components/entry；tests/fixtures 仅 dev 依赖可达；`check-component-deps.sh` + `check-layer-deps.sh` 门禁 |
 | LAYER-FOUNDATION | core、kit、kit-macros、fdt、acpi、tcg、pci、virtio-api、riscv-isa、plugin-abi/host/plugin |
 | LAYER-SIMULATOR | manifest、realizer、runtime、hotplug、dtb、control、ip、component-conformance、qemu-adapter |
 | LAYER-COMPONENTS | CPU（riscv/arm/x86）+ 设备目录 + model API/perf model crates；disk-image 共享支持库 |
 | LAYER-ENTRY | cli、builtin |
-| LAYER-TESTS | L0 内联；集成测试在根 tests/（rhetsim-tests） |
+| LAYER-TESTS | 单元/集成测试主体在根 tests/（rhetsim-tests）；允许少量 crate 内 tests/ 接缝测试与 inline `#[cfg(test)]` 单元测试 |
 | LAYER-FIXTURES | tests/fixtures（mock_cpu、plugin-timer、hotplug-virtio-pci）横切；组件 conformance harness 在 simulator/rhetsim-component-conformance（纯报告/类检查在 foundation/rhetsim-kit::conformance） |
 | LAYER-REMOVED | exec-* 不建；platform→realizer；cpu-mock→tests/fixtures；component-test→rhetsim-component-conformance |
 | LAYER-OPEN | 第 8 节后续扩展 |

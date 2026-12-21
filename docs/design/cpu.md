@@ -16,7 +16,8 @@
 - **CPU 显式、hart 自动**：manifest 里一个 CPU unit 就是一个 container；
   hart 数量由 `harts` 声明，hart ID 自动分配。
 - **TCG 与 KVM 并存**：公共契约在 core/runtime，per-arch 实现；
-  RISC-V 同时支持 TCG 和 KVM，x86 目前只有 host-driven KVM。
+  RISC-V/ARM 使用组件内 TCG（解释器/JIT），x86 使用 host-driven KVM；
+  当前没有 RISC-V/ARM KVM adapter。
 - **功能优先**：v1 是功能仿真；timing/CPI/cache coherence 以后再加。
 
 ## 2. CPU 模型
@@ -239,11 +240,12 @@ harts = 1
   - TCG：CPU 组件 + `ExecutionBackend`，deterministic scope 顺序推进，
     free-running scope 通过 `MttcgHart`/`MttcgPlatform` 并行；
   - KVM：host-driven CPU（`Unit` + `ExecutionBackend`），HostDriven
-    backend，per-arch KVM adapter；
+    backend；当前实现只有 x86_64 host/guest 的 KVM adapter；
   - KVM 以 HostDriven scope 运行，不伪装成 TCG `MttcgHart`。
-- **一个 ISA 一个 class、多 backend**：`rhetsim-cpu-riscv` 同时支持
-  TCG 和 KVM；factory 按 execution binding 选实现；TCG 用
-  `cpu_type`，KVM 用 host CPU。
+- **一个 ISA 一个 class**：class 声明支持的 execution binding，factory 按
+  binding 选实现；当前 `rhetsim-cpu-riscv`/`rhetsim-cpu-arm` 为 TCG
+  （解释器/JIT，用 `cpu_type` 选 profile），`rhetsim-cpu-x86` 为
+  host-driven KVM（用 host CPU）。
 - **backend 不可用显式报错**，不静默 fallback；需要 fallback 的平台
   显式声明；`auto` 是显式选项，resolved backend 写进 expanded
   manifest/evidence。
@@ -275,7 +277,7 @@ harts = 1
 ## 6. 后续扩展
 
 - snapshot 格式与跨版本兼容细节；
-- x86 KVM / RISC-V KVM adapter 的更多设备/中断能力；
+- x86 KVM 的更多设备/中断能力；
 - 中断采样点（per-arch）；
 - `DebugBackend` 的 CPU 实现完善、GDB stub / watchpoint / TCG plugin；
 - timing / CPI / cache coherence 模型。
@@ -362,7 +364,7 @@ harts = 1
 | CPU-BACKEND-R1 | CPU 组件与设备单元共用 `ExecutionBackend`；MTTCG 使用 `MttcgHart` |
 | CPU-BACKEND-B1 | execution binding 选 backend；class 声明兼容性 |
 | CPU-BACKEND-X1 | TCG 与 host-driven 执行层分开；KVM 不伪装成 TCG `MttcgHart` |
-| CPU-BACKEND-K1 | 一个 ISA 一个 class、多 backend；RISC-V 支持 TCG/KVM |
+| CPU-BACKEND-K1 | 一个 ISA 一个 class；class 声明 execution binding；当前 x86 为 host-driven KVM，RISC-V/ARM 为 TCG（无 RISC-V/ARM KVM adapter） |
 | CPU-BACKEND-H1 | backend 不可用显式报错；`auto` 显式且记录 |
 | CPU-QUANTUM-Q1 | 固定 quantum；CPU step budget + 设备 ns budget |
 | CPU-LIFE-L1 | reset/snapshot/unrealize 在 container 级 |

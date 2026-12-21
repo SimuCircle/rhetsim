@@ -111,6 +111,47 @@ fn urandom_fills_and_skips_read_only_buffers() {
     assert!(random.iter().any(|byte| *byte != 0));
 }
 
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+#[test]
+fn randomized_descriptor_chains_do_not_panic() {
+    let mem = TestMem::new(0x4000);
+    let mut rng = VirtioRng::with_source(Box::new(FixedSource(0x5a)));
+    let mut state = Lcg(0x0bad_c0de_dead_beef);
+    let addrs = [
+        0u64,
+        0x100,
+        0x1000,
+        0x2000,
+        0x4000,
+        u64::MAX - 2,
+        u64::MAX,
+        1 << 63,
+    ];
+    let lens = [0u32, 0, 1, 16, 0x1000, u32::MAX];
+    for _ in 0..256 {
+        let count = (state.next() % 5) as usize + 1;
+        let mut chain = Vec::with_capacity(count);
+        for _ in 0..count {
+            let addr = addrs[(state.next() as usize) % addrs.len()];
+            let len = lens[(state.next() as usize) % lens.len()];
+            let writable = state.next() & 1 != 0;
+            chain.push(descriptor(addr, len, writable));
+        }
+        let queue = [0u16, 1, 9][(state.next() as usize) % 3];
+        let _ = rng.handle(queue, &chain, &mem);
+    }
+}
+
 #[test]
 fn shared_source_receives_fill_requests() {
     let source = SharedSource::default();

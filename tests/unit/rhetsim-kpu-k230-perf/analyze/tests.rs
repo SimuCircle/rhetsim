@@ -135,6 +135,271 @@ fn l2_transfer_bytes_are_counted() {
 }
 
 #[test]
+fn l2_load_w_layout_and_bytes_are_counted() {
+    let bytes = program(&[
+        ("LUI", &[("rd", 1), ("imm", 0x10000)]),
+        ("LUI", &[("rd", 2), ("imm", 2)]),
+        ("ADDI", &[("rd", 4), ("rs", 0), ("imm", 4)]),
+        (
+            "L2_LOAD_W_CONF",
+            &[
+                ("rlen_compressed", 4),
+                ("rlen_decompressed", 4),
+                ("l2_datatype", 1),
+                ("ddr_datatype", 1),
+                ("enable_decompress", 0),
+            ],
+        ),
+        (
+            "L2_LOAD_W",
+            &[("raddr_d", 1), ("raddr_s", 2), ("rvalid_c_num", 0)],
+        ),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.steps, 6);
+    assert_eq!(replay.work.instruction_classes.l2, 1);
+    // 4 fp16 weights read from DDR; the packed 24-byte weight rows occupy
+    // (3 / 1) * 24 + 1 = 73 elements of 2 bytes in L2.
+    assert_eq!(replay.work.ddr_read_bytes, 512 + 8);
+    assert_eq!(replay.work.l2_read_bytes, 146);
+    assert_eq!(replay.work.l2_write_bytes, 512 + 146);
+}
+
+#[test]
+fn conv_replay_counts_macs_act_and_l2_traffic() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 4), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 5), ("rs", 0), ("imm", 24)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 2), ("rh", 3), ("rw", 4), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 2), ("rh", 3), ("rw", 4), ("rss", 2)],
+        ),
+        (
+            "L2_LOAD_W",
+            &[("raddr_d", 1), ("raddr_s", 2), ("rvalid_c_num", 0)],
+        ),
+        ("DM_LOAD_L1_CONF", &[("datatype", 0), ("rstride_s", 0)]),
+        ("DM_LOAD_L1", &[("raddr_s", 4), ("rshape", 1)]),
+        (
+            "DM_LOAD_W_CONF",
+            &[("kernel_h", 1), ("kernel_w", 1), ("rstride_oc", 5)],
+        ),
+        ("DM_LOAD_W_CONF2", &[("rgroups", 1), ("rgoc", 1)]),
+        (
+            "DM_LOAD_W",
+            &[("raddr_s", 4), ("raddr_bw", 4), ("dest_type", 0)],
+        ),
+        ("DM_STORE_OF_CONF", &[("rstride_d", 0), ("datatype", 0)]),
+        (
+            "DM_STORE_OF",
+            &[("raddr_d", 4), ("rshape", 2), ("src_channel", 0)],
+        ),
+        ("ACT0_SRC1_CONF", &[("channel", 0), ("rshift_bits", 0)]),
+        (
+            "ACT0_COMPUTE",
+            &[("channel", 0), ("target", 1), ("dest_datatype", 0)],
+        ),
+        ("PU_FETCHIF_CONF1", &[("stride_w", 1), ("stride_h", 1)]),
+        ("PU_OF_CONF1", &[("rgoc", 1)]),
+        ("PU_OF_CONF2", &[("rshape_d", 2)]),
+        ("PU_COMPUTE_CONF", &[("mode", 0), ("dest_target", 1)]),
+        ("PU_COMPUTE", &[("tcu_id", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.macs, 1);
+    assert_eq!(replay.work.act0_elements, 1);
+    assert_eq!(replay.work.mfu_elements, 0);
+    assert_eq!(replay.work.pdp_elements, 0);
+    // 1-byte input + 24-byte weight row + 1-byte zero point + 14-byte ACT0
+    // params + 1-byte store read; one byte written.
+    assert_eq!(replay.work.l2_read_bytes, 41);
+    assert_eq!(replay.work.l2_write_bytes, 512 + 1);
+    assert!(replay.work.instruction_classes.conv > 0);
+}
+
+#[test]
+fn pdp_maxpool_replay_counts_elements_and_store_traffic() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 2)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 2), ("rw", 3), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 2)],
+        ),
+        ("PU_PDP0_W_CONF", &[("kernel_h", 2), ("kernel_w", 2)]),
+        ("PU_PDP0_MODE_CONF", &[("mode", 2)]),
+        ("PU_PDP0_FETCHIF_CONF1", &[("stride_w", 2), ("stride_h", 2)]),
+        ("PU_PDP0_FETCHIF_CONF3", &[("rshape", 1)]),
+        ("PU_PDP0_FETCHIF_CONF4", &[("sspad", 0)]),
+        ("PU_PDP0_OF_CONF", &[("rshape_d", 2)]),
+        (
+            "ACT0_COMPUTE",
+            &[("channel", 1), ("target", 1), ("dest_datatype", 0)],
+        ),
+        ("PU_PDP0_COMPUTE", &[("tcu_id", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.instruction_classes.pdp, 7);
+    assert_eq!(replay.work.pdp_elements, 4);
+    assert_eq!(replay.work.macs, 0);
+    assert_eq!(replay.work.act0_elements, 1);
+    // 1-byte store + 14-byte ACT0 params; one byte written.
+    assert_eq!(replay.work.l2_read_bytes, 15);
+    assert_eq!(replay.work.l2_write_bytes, 512 + 1);
+}
+
+#[test]
+fn pdp_depthwise_replay_counts_macs_and_weight_reads() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 6), ("rs", 0), ("imm", 4)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 2), ("rw", 3), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 2)],
+        ),
+        (
+            "DM_LOAD_W_CONF",
+            &[("kernel_h", 2), ("kernel_w", 2), ("rstride_oc", 6)],
+        ),
+        ("PU_PDP0_W_CONF", &[("kernel_h", 2), ("kernel_w", 2)]),
+        ("PU_PDP0_MODE_CONF", &[("mode", 0)]),
+        ("PU_PDP0_FETCHIF_CONF1", &[("stride_w", 2), ("stride_h", 2)]),
+        ("PU_PDP0_FETCHIF_CONF3", &[("rshape", 1)]),
+        ("PU_PDP0_OF_CONF", &[("rshape_d", 2)]),
+        (
+            "ACT0_COMPUTE",
+            &[("channel", 1), ("target", 1), ("dest_datatype", 0)],
+        ),
+        ("PU_PDP0_COMPUTE", &[("tcu_id", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.instruction_classes.pdp, 6);
+    assert_eq!(replay.work.pdp_elements, 0);
+    assert_eq!(replay.work.macs, 4);
+    assert_eq!(replay.work.act0_elements, 1);
+    // 2x2 kernel with a 1-byte row (4 bytes weights) + 1 zero point, then
+    // 1-byte store + 14-byte ACT0 params; one byte written.
+    assert_eq!(replay.work.l2_read_bytes, 4 + 1 + 1 + 14);
+    assert_eq!(replay.work.l2_write_bytes, 512 + 1);
+}
+
+#[test]
+fn mfu_replay_counts_elements_and_parameter_reads() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 9), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 10), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 11), ("rs", 0), ("imm", 4)]),
+        ("ADDI", &[("rd", 12), ("rs", 0), ("imm", 2)]),
+        ("ADDI", &[("rd", 13), ("rs", 0), ("imm", 8)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 2), ("rh", 3), ("rw", 10), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 2), ("rh", 12), ("rw", 11), ("rss", 2)],
+        ),
+        ("LUI", &[("rd", 4), ("imm", 0x10004)]),
+        ("LUI", &[("rd", 5), ("imm", 0x10000)]),
+        ("LUI", &[("rd", 6), ("imm", 0x60000)]),
+        (
+            "MFU_ACT1_CONF_STRIDE",
+            &[("rstride_s1", 0), ("rstride_s2", 0), ("rstride_d1", 0)],
+        ),
+        (
+            "MFU_ACT1_CONF_SRC1",
+            &[
+                ("rslice", 10),
+                ("rright_repeats", 9),
+                ("rslice_repeats", 9),
+                ("sid", 0),
+                ("slice_loc", 1),
+            ],
+        ),
+        (
+            "MFU_ACT1_CONF_SRC2",
+            &[
+                ("rleft_repeats", 1),
+                ("rshape", 1),
+                ("sid", 0),
+                ("source_type", 0),
+            ],
+        ),
+        ("MFU_ACT1_CONF_DEST", &[("rlen", 13), ("rshape", 2)]),
+        (
+            "MFU_ACT1_CONF_DEQ",
+            &[
+                ("rscale", 0),
+                ("rbias", 0),
+                ("quant_type", 0),
+                ("sid", 0),
+                ("rshift_bits", 0),
+            ],
+        ),
+        (
+            "MFU_ACT1_CONF_DEQ",
+            &[
+                ("rscale", 0),
+                ("rbias", 0),
+                ("quant_type", 0),
+                ("sid", 1),
+                ("rshift_bits", 0),
+            ],
+        ),
+        (
+            "MFU_ACT1_CONF_QUANT",
+            &[("quant_type", 3), ("rshift_bits", 0)],
+        ),
+        (
+            "MFU_ACT1_CONF",
+            &[("funct4", 0), ("is_by_channel", 1), ("is_16_segments", 0)],
+        ),
+        (
+            "MFU_ACT1_COMPUTE",
+            &[
+                ("raddr_d1", 4),
+                ("raddr_s1", 5),
+                ("raddr_s2", 0),
+                ("raddr_arg", 6),
+            ],
+        ),
+        ("END", &[("rs", 0)]),
+    ]);
+    let replay = replay_job(0, &bytes, &table(), 0x100, 0x1000, 64).expect("replay");
+    assert_eq!(replay.work.instruction_classes.mfu, 9);
+    assert_eq!(replay.work.mfu_elements, 8);
+    // 8 fp16 inputs (16 bytes) + one channel's 14-byte parameters read, and
+    // 8 i16 outputs (16 bytes) written.
+    assert_eq!(replay.work.l2_read_bytes, 30);
+    assert_eq!(replay.work.l2_write_bytes, 512 + 16);
+}
+
+#[test]
 fn missing_tensor_table_is_rejected() {
     let bytes = program(&[("END", &[("rs", 0)])]);
     let err = analyze(&[trace(bytes, Vec::new(), 1)]).expect_err("table");
