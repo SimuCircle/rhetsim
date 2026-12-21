@@ -123,7 +123,11 @@ fn builds_k230_uart_and_per_hart_isa() {
         .find("/cpus/cpu@1")
         .and_then(|cpu| cpu.string("riscv,isa"))
         .unwrap_or("");
-    assert!(big.starts_with("rv64imafdcv"), "{big}");
+    assert!(big.starts_with("rv64imafdc_"), "{big}");
+    assert!(
+        !big.starts_with("rv64imafdcv"),
+        "partial V is not advertised: {big}"
+    );
     let uart = fdt.find("/soc/serial@91400000").expect("K230 uart0");
     assert_eq!(uart.cells("interrupts"), Some(vec![16]));
     assert_eq!(uart.cells("reg-shift"), Some(vec![2]));
@@ -289,8 +293,11 @@ fn builds_per_hart_isa_from_profiles() {
         .and_then(|cpu| cpu.string("riscv,isa"))
         .expect("isa1");
     assert!(cpu0.starts_with("rv64imafdc_"), "{cpu0}");
-    assert!(cpu1.starts_with("rv64imafdcv_"), "{cpu1}");
-    assert_ne!(cpu0, cpu1);
+    assert!(cpu1.starts_with("rv64imafdc_"), "{cpu1}");
+    assert!(!cpu1.starts_with("rv64imafdcv_"), "{cpu1}");
+    // c908v's partial V implementation is intentionally not advertised in
+    // riscv,isa; both harts therefore carry the c908 ISA string.
+    assert_eq!(cpu0, cpu1);
 }
 
 #[test]

@@ -483,24 +483,25 @@ pub fn decode(insn: u32) -> Instruction {
             let f3 = funct3(insn);
             if f3 == 0 {
                 let imm = insn >> 20;
+                // Environment calls, breakpoints, xRET, WFI and the Svinval
+                // fixed-form fences require rs1 = rd = 0; nonzero reserved
+                // fields are illegal encodings rather than aliases.
+                let zero_fields = rs1(insn) == 0 && rd(insn) == 0;
                 match imm {
-                    0x000 => Instruction::Ecall,
-                    0x001 => Instruction::Ebreak,
-                    0x102 => Instruction::Sret,
-                    0x302 => Instruction::Mret,
-                    0x105 => Instruction::Wfi,
-                    // Svinval fine-grained fences.
-                    0x180 | 0x1A0 => Instruction::SfenceVma { rs1: 0, rs2: 0 },
-                    _ => {
-                        if (insn >> 25) == 0x09 && rd(insn) == 0 {
-                            Instruction::SfenceVma {
-                                rs1: rs1(insn),
-                                rs2: rs2(insn),
-                            }
-                        } else {
-                            Instruction::Unknown(insn)
-                        }
-                    }
+                    0x000 if zero_fields => Instruction::Ecall,
+                    0x001 if zero_fields => Instruction::Ebreak,
+                    0x102 if zero_fields => Instruction::Sret,
+                    0x302 if zero_fields => Instruction::Mret,
+                    0x105 if zero_fields => Instruction::Wfi,
+                    // Svinval fine-grained fences (SFENCE.W.INVAL /
+                    // SFENCE.INVAL.IR): funct7 = 0x0C / 0x0D, rs2 = rs1 = rd = 0.
+                    0x180 | 0x1A0 if zero_fields => Instruction::SfenceVma { rs1: 0, rs2: 0 },
+                    // SFENCE.VMA: funct7 = 0x09, rd = 0, rs1/rs2 operands.
+                    _ if (insn >> 25) == 0x09 && rd(insn) == 0 => Instruction::SfenceVma {
+                        rs1: rs1(insn),
+                        rs2: rs2(insn),
+                    },
+                    _ => Instruction::Unknown(insn),
                 }
             } else if matches!(f3, 1 | 2 | 3 | 5 | 6 | 7) {
                 // CSR instructions: funct3 1-3 = CSRRW/CSRRS/CSRRC
@@ -525,12 +526,43 @@ pub fn decode(insn: u32) -> Instruction {
             _ => Instruction::Thead { raw: insn },
         },
         0x0F => match funct3(insn) {
-            0 => Instruction::Fence,
-            1 => Instruction::FenceI,
-            2 => Instruction::Cbo {
-                op: ((insn >> 20) & 0xF) as u8,
-                rs1: rs1(insn),
-            },
+            0 => {
+                // FENCE: rd = rs1 = 0, legal fm values are 0 (normal) and
+                // 8 with pred=succ=RW (FENCE.TSO).
+                let fm = (insn >> 28) & 0xF;
+                let pred = (insn >> 24) & 0xF;
+                let succ = (insn >> 20) & 0xF;
+                let fm_ok = fm == 0 || (fm == 8 && pred == 3 && succ == 3);
+                if rd(insn) == 0 && rs1(insn) == 0 && fm_ok {
+                    Instruction::Fence
+                } else {
+                    Instruction::Unknown(insn)
+                }
+            }
+            1 => {
+                // FENCE.I: imm[11:0] = rs1 = rd = 0.
+                if (insn >> 20) == 0 && rs1(insn) == 0 && rd(insn) == 0 {
+                    Instruction::FenceI
+                } else {
+                    Instruction::Unknown(insn)
+                }
+            }
+            2 => {
+                // Zicbom/Zicboz CBO.*: exact imm12 opcode, rd = 0.
+                let imm12 = (insn >> 20) & 0xFFF;
+                let op = match imm12 {
+                    0x000 => 0,
+                    0x001 => 1,
+                    0x002 => 2,
+                    0x004 => 4,
+                    _ => return Instruction::Unknown(insn),
+                };
+                if rd(insn) != 0 {
+                    Instruction::Unknown(insn)
+                } else {
+                    Instruction::Cbo { op, rs1: rs1(insn) }
+                }
+            }
             _ => Instruction::Unknown(insn),
         },
         0x57 => Instruction::Vector { raw: insn },

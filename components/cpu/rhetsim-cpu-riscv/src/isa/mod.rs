@@ -1,7 +1,7 @@
 //! RISC-V ISA semantics: architecture state and instruction execution.
 
 pub mod arch;
-mod bitmanip;
+pub(crate) mod bitmanip;
 pub mod csr;
 mod execute;
 mod fp_exec;

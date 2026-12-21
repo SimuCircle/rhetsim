@@ -817,6 +817,25 @@ fn reserved_encodings_trap_identically_in_jit_and_interpreter() {
         (2 << 12) | 0x63,
         (7 << 12) | (5 << 7) | 0x03,
         (4 << 12) | 0x23,
+        // Reserved fields in SYSTEM and FENCE/CBO encodings.
+        (1 << 15) | 0x73,                                    // ECALL with rs1 != 0
+        (0x001 << 20) | (1 << 7) | 0x73,                     // EBREAK with rd != 0
+        (0x102 << 20) | (1 << 7) | 0x73,                     // SRET with rd != 0
+        (0x302 << 20) | (1 << 15) | 0x73,                    // MRET with rs1 != 0
+        (0x105 << 20) | (1 << 7) | 0x73,                     // WFI with rd != 0
+        (0x180 << 20) | (1 << 15) | 0x73,                    // SFENCE.W.INVAL rs1 != 0
+        (0x1A0 << 20) | (1 << 7) | 0x73,                     // SFENCE.INVAL.IR rd != 0
+        (0x09 << 25) | (1 << 7) | 0x73,                      // SFENCE.VMA rd != 0
+        0x0FF0_000F | (1 << 7),                              // FENCE rd != 0
+        0x0FF0_000F | (1 << 15),                             // FENCE rs1 != 0
+        (1u32 << 28) | (0xF << 24) | (0xF << 20) | 0x0F,     // FENCE reserved fm
+        (8u32 << 28) | (1 << 24) | (3 << 20) | 0x0F,         // FENCE.TSO bad pred
+        (1 << 20) | (1 << 12) | 0x0F,                        // FENCE.I imm != 0
+        (1 << 15) | (1 << 12) | 0x0F,                        // FENCE.I rs1 != 0
+        (1 << 7) | (1 << 12) | 0x0F,                         // FENCE.I rd != 0
+        (3 << 20) | (2 << 15) | (2 << 12) | 0x0F,            // CBO reserved op
+        (0x10 << 20) | (2 << 15) | (2 << 12) | 0x0F,         // CBO reserved upper bits
+        (4 << 20) | (2 << 15) | (2 << 12) | (1 << 7) | 0x0F, // CBO rd != 0
     ];
     for raw in reserved {
         let interp = run_program_at("invalid", RiscvCpuType::Virt, 0x1000, 0x1000, &[raw], false);
@@ -1184,4 +1203,201 @@ fn seip_software_injection_survives_platform_line_sync() {
     line.0.store(true, Ordering::Relaxed);
     cpu.exec(1).unwrap();
     assert_ne!(cpu.csr().mip & csr::MIP_SEIP, 0);
+}
+
+fn j_sw(imm: i32, rs2: u32, rs1: u32) -> u32 {
+    let imm = imm as u32;
+    ((imm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (2 << 12) | ((imm & 0x1F) << 7) | 0x23
+}
+
+fn j_amo(f5: u32, rd: u32, f3: u32, rs1: u32, rs2: u32) -> u32 {
+    (f5 << 27) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x2F
+}
+
+fn j_ram_program(id: &str, memory: &[u32], jit: bool) -> RiscvCpu {
+    let mut cpu = cpu_with_ram_type(id, 8192, 0, RiscvCpuType::Virt);
+    cpu.set_jit_enabled(jit);
+    cpu.set_jit_hot_threshold(1);
+    for (i, insn) in memory.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .unwrap();
+    }
+    cpu.set_pc(0);
+    cpu.exec(100).unwrap();
+    cpu
+}
+
+#[test]
+fn jit_interpreter_parity_lr_sc_and_alignment() {
+    let ecall = 0x0000_0073;
+    let program = [
+        i_type(0x13, 2, 0, 0, 0x400),
+        i_type(0x13, 1, 0, 0, 42),
+        j_sw(0, 1, 2),
+        j_amo(0x02, 3, 2, 2, 0), // lr.w x3, (x2)
+        i_type(0x13, 4, 0, 0, 7),
+        j_sw(0, 4, 2),           // overlapping store invalidates
+        j_amo(0x03, 5, 2, 2, 4), // sc.w -> fail
+        j_amo(0x02, 3, 2, 2, 0),
+        j_amo(0x03, 6, 3, 2, 1), // sc.d -> size mismatch fail
+        j_amo(0x02, 3, 2, 2, 0),
+        i_type(0x13, 7, 0, 0, 99),
+        j_amo(0x03, 8, 2, 2, 7), // sc.w -> succeed
+        ecall,
+    ];
+    let interp = j_ram_program("amo-interp", &program, false);
+    let jit = j_ram_program("amo-jit", &program, true);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(5), 1);
+        assert_eq!(cpu.reg(6), 1);
+        assert_eq!(cpu.reg(8), 0);
+        assert_eq!(cpu.phys_read(0x400, 4), 99);
+    }
+    for reg in 0..32 {
+        assert_eq!(jit.reg(reg), interp.reg(reg), "x{reg}");
+    }
+    assert_eq!(jit.csr().misa, interp.csr().misa);
+
+    let misaligned = [
+        i_type(0x13, 2, 0, 0, 0x402),
+        i_type(0x13, 1, 0, 0, 1),
+        j_amo(0x00, 3, 2, 2, 1), // amoadd.w at misaligned 0x402
+    ];
+    for jit_enabled in [false, true] {
+        let cpu = run_program_at(
+            &format!("amo-misaligned-{jit_enabled}"),
+            RiscvCpuType::Virt,
+            0x1000,
+            0x1000,
+            &misaligned,
+            jit_enabled,
+        );
+        assert!(cpu.is_halted());
+        assert_eq!(cpu.csr().mcause, 6);
+        assert_eq!(cpu.csr().mtval, 0x402);
+        assert_eq!(cpu.csr().mepc, 0x1008);
+        assert_eq!(cpu.reg(3), 0);
+    }
+}
+
+#[test]
+fn valid_fence_tso_and_sfence_vma_still_decode() {
+    for raw in [
+        0x8330_000F,                                    // FENCE.TSO
+        (0x09u32 << 25) | (2 << 20) | (1 << 15) | 0x73, // SFENCE.VMA
+    ] {
+        for jit in [false, true] {
+            let cpu = run_program_at(
+                &format!("valid-system-{jit}"),
+                RiscvCpuType::Virt,
+                0x1000,
+                0x1000,
+                &[raw, 0x0000_0073],
+                jit,
+            );
+            assert!(cpu.is_halted(), "{raw:#010x} jit={jit}");
+            assert_eq!(cpu.csr().mcause, 11, "{raw:#010x} jit={jit}");
+        }
+    }
+}
+
+#[test]
+fn bitmanip_gating_matches_profile_and_misa_b() {
+    let sh1add = bm_op(0x33, 0x10, 2, 3, 1, 2);
+    let clz = bm_imm(0x13, 1, 3, 1, 0x600);
+    let bset = bm_op(0x33, 0x14, 1, 3, 1, 2);
+    let clmul = bm_op(0x33, 0x05, 1, 3, 1, 2);
+    let setup = [i_type(0x13, 1, 0, 0, 3), i_type(0x13, 2, 0, 0, 5)];
+
+    // IMA fixture implements none of the bitmanip extensions.
+    for raw in [sh1add, clz, bset, clmul] {
+        for jit in [false, true] {
+            let program = [setup[0], setup[1], raw];
+            let cpu = run_program_at(
+                &format!("ima-bm-{jit}"),
+                RiscvCpuType::RhetSimRv64Ima,
+                0x1000,
+                0x1000,
+                &program,
+                jit,
+            );
+            assert_eq!(cpu.csr().mcause, 2, "{raw:#010x} jit={jit}");
+            assert_eq!(cpu.csr().mtval, u64::from(raw), "{raw:#010x} jit={jit}");
+            assert_eq!(cpu.reg(3), 0, "{raw:#010x} jit={jit}");
+        }
+    }
+
+    // U74 implements Zba+Zbb (without Zbs, so misa.B is absent).
+    for (raw, expected) in [(sh1add, 11u64), (clz, 62u64)] {
+        for jit in [false, true] {
+            let program = [setup[0], setup[1], raw, 0x0000_0073];
+            let cpu = run_program_at(
+                &format!("u74-bm-{jit}"),
+                RiscvCpuType::U74,
+                0x1000,
+                0x1000,
+                &program,
+                jit,
+            );
+            assert_eq!(cpu.csr().mcause, 11, "{raw:#010x} jit={jit}");
+            assert_eq!(cpu.reg(3), expected, "{raw:#010x} jit={jit}");
+        }
+    }
+    for raw in [bset, clmul] {
+        for jit in [false, true] {
+            let program = [setup[0], setup[1], raw];
+            let cpu = run_program_at(
+                &format!("u74-bm-trap-{jit}"),
+                RiscvCpuType::U74,
+                0x1000,
+                0x1000,
+                &program,
+                jit,
+            );
+            assert_eq!(cpu.csr().mcause, 2, "{raw:#010x} jit={jit}");
+            assert_eq!(cpu.csr().mtval, u64::from(raw));
+        }
+    }
+
+    // Virt exposes misa.B; clearing it disables Zba/Zbb/Zbs but not separate Zbc.
+    let csrrc_misa = csr_enc(3, 0, 2, 0x301);
+    for jit in [false, true] {
+        let program = [
+            i_type(0x13, 1, 0, 0, 3),
+            i_type(0x13, 2, 0, 0, 2),
+            csrrc_misa,
+            sh1add,
+        ];
+        let cpu = run_program_at(
+            &format!("virt-b-clear-{jit}"),
+            RiscvCpuType::Virt,
+            0x1000,
+            0x1000,
+            &program,
+            jit,
+        );
+        assert_eq!(cpu.csr().misa & (1 << 1), 0, "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 2, "jit={jit}");
+        assert_eq!(cpu.csr().mtval, u64::from(sh1add), "jit={jit}");
+
+        let program = [
+            i_type(0x13, 1, 0, 0, 3),
+            i_type(0x13, 2, 0, 0, 2),
+            i_type(0x13, 3, 0, 0, 2), // B mask
+            csr_enc(3, 0, 3, 0x301),
+            clmul,
+            0x0000_0073,
+        ];
+        let cpu = run_program_at(
+            &format!("virt-zbc-after-b-clear-{jit}"),
+            RiscvCpuType::Virt,
+            0x1000,
+            0x1000,
+            &program,
+            jit,
+        );
+        assert_eq!(cpu.csr().misa & (1 << 1), 0, "jit={jit}");
+        assert_eq!(cpu.csr().mcause, 11, "jit={jit}");
+        assert_eq!(cpu.reg(3), 6, "clmul is Zbc, independent of misa.B");
+    }
 }

@@ -159,3 +159,37 @@ fn sv39_page_fault_no_access_bit() {
     let result = translate_sv39(0x8000_0000, satp, AccessType::Load, 1, 0, 0, &phys_read);
     assert!(result.is_err());
 }
+
+#[test]
+fn sv39_rejects_noncanonical_virtual_addresses() {
+    assert!(canonical_sv39(0));
+    assert!(canonical_sv39(0x0000_003F_FFFF_FFFF));
+    assert!(canonical_sv39(0xFFFF_FFC0_0000_0000));
+    assert!(!canonical_sv39(0x0000_0040_0000_0000));
+    assert!(!canonical_sv39(0x0000_0080_0000_1234));
+    assert!(!canonical_sv39(0xFFFF_FFBF_FFFF_FFFF));
+
+    let root_ppn: u64 = 1;
+    let satp = (8u64 << 60) | root_ppn;
+    let pte = make_pte(0, PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    let phys_read = move |addr: u64| -> u64 {
+        if addr == root_ppn * PAGESIZE {
+            pte
+        } else {
+            0
+        }
+    };
+    // Canonical low VA works with the superpage at VPN[2] = 0.
+    assert_eq!(
+        translate_sv39(0x1234, satp, AccessType::Load, 1, 0, 0, &phys_read).unwrap(),
+        0x1234
+    );
+    for va in [0x0000_0080_0000_1234u64, 0x0000_0040_0000_1234u64] {
+        let load = translate_sv39(va, satp, AccessType::Load, 1, 0, 0, &phys_read).unwrap_err();
+        assert_eq!(load.cause, 13);
+        assert_eq!(load.tval, va);
+        let store = translate_sv39(va, satp, AccessType::Store, 1, 0, 0, &phys_read).unwrap_err();
+        assert_eq!(store.cause, 15);
+        assert_eq!(store.tval, va);
+    }
+}

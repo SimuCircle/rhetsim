@@ -469,3 +469,132 @@ fn icc_sgi1r_decodes_directed_target_lists_affinity_and_broadcast() {
         ]
     );
 }
+
+fn wfi() -> u32 {
+    0xD503_207F
+}
+
+#[test]
+fn msr_vbar_zero_svc_vectors_to_address_zero_instead_of_halting() {
+    let mut cpu = cpu();
+    load_at(&mut cpu, 0, &[svc(0x55)]);
+    cpu.exec(1).unwrap();
+    assert!(!cpu.is_halted());
+    assert_eq!(cpu.pc(), 0x200, "current EL SPx sync vector offset");
+    assert_eq!(cpu.sysregs.elr_el1, 4);
+    assert_eq!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0x15);
+    assert_ne!(cpu.sysregs.esr_el1 & (1 << 25), 0);
+}
+
+#[test]
+fn fetch_of_zero_word_raises_undefined_exception_not_halt() {
+    let mut cpu = cpu();
+    load_at(&mut cpu, 0x200, &[0x1400_0000]); // B . handler
+    cpu.exec(1).unwrap();
+    assert!(!cpu.is_halted());
+    assert_eq!(cpu.pc(), 0x200);
+    assert_eq!(cpu.sysregs.elr_el1, 0);
+    assert_eq!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0, "EC = unknown");
+    assert_ne!(cpu.sysregs.esr_el1 & (1 << 25), 0, "IL set");
+}
+
+#[test]
+fn wfi_parks_and_wakes_on_pending_irq() {
+    let mut cpu = cpu();
+    let pending = Arc::new(AtomicBool::new(false));
+    cpu.wire_irq_services(
+        0,
+        &NoLineProvider,
+        Arc::new(FakeController {
+            pending: pending.clone(),
+        }),
+    );
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            wfi(),
+            movz(14, 0x33, 0),
+            wfi(),
+        ],
+    );
+    load_at(
+        &mut cpu,
+        0x1280, // VBAR + 0x280 (current EL, SPx, IRQ)
+        &[
+            mrs(11, SYSREG_ICC_IAR1), // acknowledge clears pending
+            eret(),
+        ],
+    );
+
+    cpu.exec(10).unwrap();
+    assert!(cpu.is_waiting_for_interrupt());
+    assert_eq!(cpu.pc(), 12, "WFI stops before the next instruction");
+    assert_eq!(cpu.reg(14), 0);
+
+    pending.store(true, Ordering::Relaxed);
+    assert!(cpu.wake_from_wfi());
+    assert!(!cpu.is_waiting_for_interrupt());
+    cpu.exec(50).unwrap();
+    assert_eq!(cpu.reg(11), 30, "IRQ acknowledged with INTID 30");
+    assert_eq!(cpu.reg(14), 0x33);
+    assert_eq!(cpu.pc(), 20);
+    assert!(cpu.is_waiting_for_interrupt());
+}
+
+#[test]
+fn wfi_wakes_while_irq_is_masked_and_resumes_as_nop() {
+    let mut cpu = cpu();
+    let pending = Arc::new(AtomicBool::new(false));
+    cpu.wire_irq_services(
+        0,
+        &NoLineProvider,
+        Arc::new(FakeController {
+            pending: pending.clone(),
+        }),
+    );
+    load_at(
+        &mut cpu,
+        0,
+        &[
+            movz(0, 0x1000, 0),
+            msr(SYSREG_VBAR_EL1, 0),
+            0xD503_42DF, // DAIFSet #2: mask IRQ
+            wfi(),
+            movz(14, 0x44, 0),
+            wfi(),
+        ],
+    );
+    cpu.exec(10).unwrap();
+    assert!(cpu.is_waiting_for_interrupt());
+    pending.store(true, Ordering::Relaxed);
+    assert!(cpu.wake_from_wfi(), "WFI wake ignores PSTATE.I mask");
+    cpu.exec(10).unwrap();
+    assert_eq!(
+        cpu.reg(14),
+        0x44,
+        "masked IRQ does not vector; execution resumes"
+    );
+    assert_eq!(cpu.pc(), 24);
+    assert!(cpu.is_waiting_for_interrupt());
+    assert!(
+        pending.load(Ordering::Relaxed),
+        "IRQ still not acknowledged"
+    );
+}
+
+#[test]
+fn resume_from_wfi_clears_waiting_state() {
+    let mut cpu = cpu();
+    load_at(&mut cpu, 0, &[wfi(), movz(14, 0x55, 0), wfi()]);
+    cpu.exec(10).unwrap();
+    assert!(cpu.is_waiting_for_interrupt());
+    cpu.resume_from_wfi();
+    assert!(!cpu.is_waiting_for_interrupt());
+    cpu.exec(10).unwrap();
+    assert_eq!(cpu.reg(14), 0x55);
+    assert_eq!(cpu.pc(), 12);
+    assert!(cpu.is_waiting_for_interrupt());
+}

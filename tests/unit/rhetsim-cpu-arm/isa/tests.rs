@@ -139,8 +139,8 @@ fn msr(sysreg: u16, rt: u32) -> u32 {
     0xD500_0000 | (u32::from(sysreg) << 5) | rt
 }
 
-fn svc(imm: u16) -> u32 {
-    0xD400_0001 | (u32::from(imm) << 5)
+fn wfi() -> u32 {
+    0xD503_207F
 }
 
 fn sub_imm(rd: u32, rn: u32, imm12: u32) -> u32 {
@@ -174,13 +174,13 @@ fn run_pair(insns: &[u32]) -> (ArmCpu, ArmCpu) {
     let mut jit = cpu_with(insns, true);
     jit.exec(2000).unwrap();
     assert!(
-        interp.is_halted(),
-        "interpreter did not halt at pc={:#x}",
+        interp.is_waiting_for_interrupt(),
+        "interpreter did not stop at WFI pc={:#x}",
         interp.pc()
     );
     assert!(
-        jit.is_halted(),
-        "JIT run did not halt at pc={:#x}",
+        jit.is_waiting_for_interrupt(),
+        "JIT run did not stop at WFI pc={:#x}",
         jit.pc()
     );
     for reg in 0..31 {
@@ -212,7 +212,7 @@ fn w_divide_ignores_high_bits_in_both_engines() {
         movz(6, 2, 0),
         0x1AC6_0CA7, // SDIV W7, W5, W6
         0x1AC6_08A8, // UDIV W8, W5, W6
-        svc(0),
+        wfi(),
     ];
     let (interp, jit) = run_pair(&insns);
     for cpu in [&interp, &jit] {
@@ -268,7 +268,7 @@ fn w_shifts_mask_operands_and_sign_extend_asr() {
             rn: 31,
             rd: 12,
         }), // ORR W12, WZR, W5, LSL #1
-        svc(0),
+        wfi(),
     ];
     let (interp, jit) = run_pair(&insns);
     for cpu in [&interp, &jit] {
@@ -295,7 +295,7 @@ fn logical_immediate_r31_is_xzr_not_sp() {
         logical_imm(false, 0, 0, 0, 7, 0, 31), // AND WZR, W0, #0xff
         movz(0, 0, 0),
         logical_imm(true, 3, 1, 0, 7, 0, 31), // ANDS XZR, X0, #0xff -> Z=1
-        svc(0),
+        wfi(),
     ];
     let mut interp = cpu_with(&insns, false);
     interp.set_sp(0x1234_5678);
@@ -332,7 +332,7 @@ fn exclusive_ldxr_stxr_ldar_stlr_and_barriers() {
         0xD503_3FBF,   // DMB SY
         0xD503_3FDF,   // ISB
         0xD503_207F,   // WFI
-        svc(0),
+        wfi(),
     ];
     let (interp, _jit) = run_pair(&insns);
     assert_eq!(interp.reg(3), 0, "first STXR succeeds");
@@ -355,7 +355,7 @@ fn exclusive_store_fails_when_memory_changed_since_load_exclusive() {
         ldxr(8, 4, 1, false),
         movz(0, 77, 0),
         stxr(8, 5, 0, 1, false),
-        svc(0),
+        wfi(),
     ];
     let mut cpu = cpu_with(&insns, false);
     cpu.exec(4).unwrap();
@@ -380,22 +380,34 @@ fn exclusive_store_fails_when_memory_changed_since_load_exclusive() {
 }
 
 #[test]
-fn daif_immediate_and_wfi_hint() {
+fn daif_immediate_and_wfi_stops_at_boundary() {
     let insns = [
         0xD503_42DF, // MSR DAIFSet, #2 (mask IRQ)
         mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_DAIF),
         0xD503_42FF, // MSR DAIFClr, #2
         mrs(2, rhetsim_cpu_arm::sysreg::SYSREG_DAIF),
-        0xD503_207F, // WFI
+        wfi(),
         movz(3, 7, 0),
-        svc(0),
+        wfi(),
     ];
-    let (interp, jit) = run_pair(&insns);
-    for cpu in [&interp, &jit] {
+    let mut interp = cpu_with(&insns, false);
+    let mut jit = cpu_with(&insns, true);
+    interp.exec(100).unwrap();
+    jit.exec(100).unwrap();
+    for cpu in [&mut interp, &mut jit] {
         assert_eq!(cpu.reg(1), 0x80);
         assert_eq!(cpu.reg(2), 0);
+        assert_eq!(cpu.reg(3), 0, "WFI must stop the slice");
+        assert_eq!(cpu.pc(), 20);
+        assert!(cpu.is_waiting_for_interrupt());
+        // With no wake source, WFI is architecturally a NOP on resume.
+        cpu.resume_from_wfi();
+        cpu.exec(100).unwrap();
         assert_eq!(cpu.reg(3), 7);
+        assert_eq!(cpu.pc(), 28);
     }
+    assert_eq!(jit.pc(), interp.pc());
+    assert_eq!(jit.reg(3), interp.reg(3));
 }
 
 #[test]
@@ -416,7 +428,7 @@ fn generic_timer_counter_cval_ctl_and_tval() {
         movz(9, 50, 0),
         msr(rhetsim_cpu_arm::sysreg::SYSREG_CNTP_TVAL_EL0, 9),
         mrs(10, rhetsim_cpu_arm::sysreg::SYSREG_CNTP_TVAL_EL0),
-        svc(0),
+        wfi(),
     ];
     let mut cpu = cpu_with(&insns, false);
     cpu.exec(1000).unwrap();
@@ -445,7 +457,7 @@ fn generic_timer_uses_wired_timer_source() {
         &[
             mrs(0, rhetsim_cpu_arm::sysreg::SYSREG_CNTPCT_EL0),
             mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_CNTVCT_EL0),
-            svc(0),
+            wfi(),
         ],
         false,
     );
@@ -480,7 +492,7 @@ fn el1_sysreg_file_roundtrips_core_registers() {
         mrs(9, SYSREG_ELR_EL1),
         msr(SYSREG_SPSR_EL1, 1),
         mrs(10, SYSREG_SPSR_EL1),
-        svc(0),
+        wfi(),
     ];
     let (interp, jit) = run_pair(&insns);
     for cpu in [&interp, &jit] {
@@ -502,7 +514,7 @@ fn spsel_selects_sp_el0_or_sp_el1_bank() {
         msr(rhetsim_cpu_arm::sysreg::SYSREG_SPSEL, 0),
         mrs(3, rhetsim_cpu_arm::sysreg::SYSREG_SPSEL),
         0x9100_03E4, // ADD X4, SP, #0 (SP_EL1 = 0x200)
-        svc(0),
+        wfi(),
     ];
     let mut interp = cpu_with(&insns, false);
     interp.set_sp(0x200);
@@ -588,11 +600,11 @@ fn bitfield_extract_carry_conditional_and_signed_loads() {
         0xD280_0B5C, // MOVZ X28, #0x5a
         0xB800_8A9C, // STTR W28, [X20, #8]
         0xB840_8A80, // LDTR W0, [X20, #8]
-        svc(0),
+        wfi(),
     ];
     let mut cpu = cpu_with(&insns, false);
     cpu.exec(1000).unwrap();
-    assert!(cpu.is_halted());
+    assert!(cpu.is_waiting_for_interrupt());
     assert_eq!(cpu.reg(3), 0x67, "UBFX");
     assert_eq!(cpu.reg(4), 0xFFFF_FFFF_FFFF_FAB0, "SBFIZ");
     assert_eq!(cpu.reg(5), 0x5B78_0000_0000_0000, "EXTR");
@@ -629,17 +641,21 @@ fn bus_errors_raise_synchronous_external_aborts() {
             // DRAM is mapped at 0x1000..0x2000; X1 = 0x2000 is unmapped.
             let mut cpu = arm_cpu_with_ram("bus-fault", 0x1000, 0x1000);
             cpu.load_binary(&image(&[movz(1, 0x2000, 0), insn]), 0);
+            // Vector to a mapped self-loop so the abort state is not
+            // overwritten by a second fetch abort at the zero vector.
+            cpu.load_binary(&0x1400_0000u32.to_le_bytes(), 0x200);
+            cpu.sysregs.vbar_el1 = 0x1000;
             cpu.set_pc(0x1000);
             cpu.set_jit_hot_threshold(1);
             cpu.set_jit_enabled(jit);
             cpu.exec(100).unwrap();
-            assert!(cpu.is_halted(), "jit={jit}");
             let (ec, fsc) = esr_ec_iss(&cpu);
             assert_eq!(ec, 0x25, "data abort from current EL, jit={jit}");
             assert_eq!(fsc, 0x10, "synchronous external abort, jit={jit}");
             assert_eq!(cpu.sysregs.far_el1, 0x2000, "jit={jit}");
             assert_eq!((cpu.sysregs.esr_el1 >> 6) & 1, wr, "WnR, jit={jit}");
-            assert_eq!(cpu.pc(), 0x1004, "jit={jit}");
+            assert_eq!(cpu.sysregs.elr_el1, 0x1004, "jit={jit}");
+            assert_eq!(cpu.pc(), 0x1200, "sync vector, jit={jit}");
             assert_eq!(cpu.reg(2), 0, "jit={jit}");
         }
     }
@@ -649,14 +665,138 @@ fn bus_errors_raise_synchronous_external_aborts() {
 fn instruction_fetch_bus_error_raises_instruction_abort() {
     for jit in [false, true] {
         let mut cpu = arm_cpu_with_ram("fetch-fault", 0x1000, 0x1000);
+        cpu.load_binary(&0x1400_0000u32.to_le_bytes(), 0x200);
+        cpu.sysregs.vbar_el1 = 0x1000;
         cpu.set_pc(0x2000);
         cpu.set_jit_hot_threshold(1);
         cpu.set_jit_enabled(jit);
         cpu.exec(10).unwrap();
-        assert!(cpu.is_halted(), "jit={jit}");
         let (ec, fsc) = esr_ec_iss(&cpu);
         assert_eq!(ec, 0x21, "instruction abort from current EL, jit={jit}");
         assert_eq!(fsc, 0x10, "jit={jit}");
         assert_eq!(cpu.sysregs.far_el1, 0x2000, "jit={jit}");
+        assert_eq!(cpu.sysregs.elr_el1, 0x2000, "jit={jit}");
+        assert_eq!(cpu.pc(), 0x1200, "sync vector, jit={jit}");
+    }
+}
+
+#[test]
+fn vbar_write_masks_low_bits_in_both_engines() {
+    let insns = [
+        movz(0, 0x7FF, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_VBAR_EL1, 0),
+        mrs(1, rhetsim_cpu_arm::sysreg::SYSREG_VBAR_EL1),
+        wfi(),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(1), 0, "RES0 low bits read back as zero");
+        assert_eq!(cpu.sysregs.vbar_el1, 0);
+        assert_eq!(cpu.pc(), 16);
+    }
+}
+
+#[test]
+fn eret_with_reserved_spsr_mode_traps_identically_in_jit_and_interpreter() {
+    let insns = [
+        movz(0, 0x1000, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_VBAR_EL1, 0),
+        movz(0, 1, 0), // reserved SPSR mode 1
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_SPSR_EL1, 0),
+        movz(0, 0x100, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_ELR_EL1, 0),
+        0xD69F_03E0, // ERET at pc 0x18
+    ];
+    let mut interp = cpu_with(&insns, false);
+    interp.load_binary(&wfi().to_le_bytes(), 0x1200);
+    let mut jit = cpu_with(&insns, true);
+    jit.load_binary(&wfi().to_le_bytes(), 0x1200);
+    interp.exec(100).unwrap();
+    jit.exec(100).unwrap();
+    for cpu in [&interp, &jit] {
+        assert!(cpu.is_waiting_for_interrupt());
+        assert_eq!(cpu.pc(), 0x1204, "sync vector ran WFI handler");
+        assert_eq!(cpu.sysregs.elr_el1, 0x18, "ELR = faulting ERET");
+        assert_eq!((cpu.sysregs.esr_el1 >> 26) & 0x3F, 0, "EC = unknown");
+        assert_ne!(cpu.sysregs.esr_el1 & (1 << 25), 0, "IL set");
+    }
+    for reg in 0..31 {
+        assert_eq!(jit.reg(reg), interp.reg(reg), "x{reg}");
+    }
+    assert_eq!(jit.sysregs.esr_el1, interp.sysregs.esr_el1);
+    assert_eq!(jit.sysregs.elr_el1, interp.sysregs.elr_el1);
+}
+
+#[test]
+fn eret_with_valid_spsr_mode_matches_in_jit_and_interpreter() {
+    let insns = [
+        movz(0, 0x1000, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_VBAR_EL1, 0),
+        movz(0, 5, 0), // EL1h
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_SPSR_EL1, 0),
+        movz(0, 0x20, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_ELR_EL1, 0),
+        0xD69F_03E0, // ERET at 0x18
+    ];
+    let mut interp = cpu_with(&insns, false);
+    interp.load_binary(&image(&[movz(1, 7, 0), wfi()]), 0x20);
+    let mut jit = cpu_with(&insns, true);
+    jit.load_binary(&image(&[movz(1, 7, 0), wfi()]), 0x20);
+    interp.exec(100).unwrap();
+    jit.exec(100).unwrap();
+    for cpu in [&interp, &jit] {
+        assert!(cpu.is_waiting_for_interrupt());
+        assert_eq!(cpu.reg(1), 7);
+        assert_eq!(cpu.pc(), 0x28);
+    }
+    assert_eq!(jit.pc(), interp.pc());
+    assert!(jit.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
+}
+
+#[test]
+fn dc_zva_misaligned_traps_in_both_engines_without_zeroing() {
+    let insns = [
+        movz(0, 0x1000, 0),
+        msr(rhetsim_cpu_arm::sysreg::SYSREG_VBAR_EL1, 0),
+        movz(0, 0x4004, 0),
+        0xD50B_7420, // DC ZVA, X0 (misaligned by 4)
+    ];
+    for jit_enabled in [false, true] {
+        let mut cpu = cpu_with(&insns, jit_enabled);
+        cpu.load_binary(&wfi().to_le_bytes(), 0x1200);
+        for offset in 0..64u64 {
+            cpu.mem_write(0x4000 + offset, 1, 0xA5);
+        }
+        cpu.exec(100).unwrap();
+        assert!(cpu.is_waiting_for_interrupt(), "jit={jit_enabled}");
+        assert_eq!(cpu.pc(), 0x1204, "jit={jit_enabled}");
+        assert_eq!(
+            (cpu.sysregs.esr_el1 >> 26) & 0x3F,
+            0x25,
+            "jit={jit_enabled}"
+        );
+        assert_eq!(cpu.sysregs.esr_el1 & 0x3F, 0x21, "alignment fault");
+        assert_eq!(cpu.sysregs.far_el1, 0x4004);
+        for offset in 0..64u64 {
+            assert_eq!(cpu.mem_read(0x4000 + offset, 1), 0xA5, "byte {offset}");
+        }
+        if jit_enabled {
+            assert!(cpu.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
+        }
+    }
+}
+
+#[test]
+fn wfe_does_not_park_like_wfi() {
+    let insns = [
+        0xD503_205F, // WFE (no-op in the absence of an event register model)
+        movz(1, 7, 0),
+        wfi(),
+    ];
+    let (interp, jit) = run_pair(&insns);
+    for cpu in [&interp, &jit] {
+        assert_eq!(cpu.reg(1), 7);
+        assert_eq!(cpu.pc(), 12);
+        assert!(cpu.is_waiting_for_interrupt());
     }
 }

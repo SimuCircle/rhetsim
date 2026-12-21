@@ -1,8 +1,79 @@
 //! Scalar bit-manipulation instruction execution.
 
 use super::*;
+use crate::isa::profile::IsaExtensions;
+
+const ZBA_ONLY: &[IsaExtensions] = &[IsaExtensions::ZBA];
+const ZBB_ONLY: &[IsaExtensions] = &[IsaExtensions::ZBB];
+const ZBC_ONLY: &[IsaExtensions] = &[IsaExtensions::ZBC];
+const ZBC_OR_ZBKC: &[IsaExtensions] = &[IsaExtensions::ZBC, IsaExtensions::ZBKC];
+const ZBS_ONLY: &[IsaExtensions] = &[IsaExtensions::ZBS];
+
+/// Extensions that implement a register-register bitmanip encoding.
+pub(crate) fn bitmanip_reg_requirements(
+    opcode: u8,
+    funct7: u8,
+    funct3: u8,
+) -> Option<&'static [IsaExtensions]> {
+    match (opcode, funct7, funct3) {
+        (0x33, 0x10, 2 | 4 | 6) => Some(ZBA_ONLY),
+        (0x3B, 0x04, 0) | (0x3B, 0x10, 2 | 4 | 6) => Some(ZBA_ONLY),
+        (0x33, 0x20, 4 | 6 | 7) => Some(ZBB_ONLY),
+        (0x33, 0x05, 4..=7) => Some(ZBB_ONLY),
+        (0x33, 0x30, 1 | 5) => Some(ZBB_ONLY),
+        (0x3B, 0x04, 4) => Some(ZBB_ONLY),
+        (0x3B, 0x30, 1 | 5) => Some(ZBB_ONLY),
+        (0x33, 0x05, 1 | 2) => Some(ZBC_ONLY),
+        (0x33, 0x05, 3) => Some(ZBC_OR_ZBKC),
+        (0x33, 0x14 | 0x24 | 0x34, 1) => Some(ZBS_ONLY),
+        (0x33, 0x24, 5) => Some(ZBS_ONLY),
+        _ => None,
+    }
+}
+
+/// Extensions that implement an immediate bitmanip encoding.
+pub(crate) fn bitmanip_imm_requirements(
+    opcode: u8,
+    funct3: u8,
+    funct12: u16,
+) -> Option<&'static [IsaExtensions]> {
+    match (opcode, funct3, funct12) {
+        (0x13, 5, 0x6B8 | 0x287) => Some(ZBB_ONLY),
+        (0x13, 5, f) if (0x600..0x640).contains(&f) => Some(ZBB_ONLY),
+        (0x13, 5, f) if (0x480..0x4C0).contains(&f) => Some(ZBS_ONLY),
+        (0x1B, 1, 0x600..=0x602) => Some(ZBB_ONLY),
+        (0x1B, 1, f) if f >> 5 == 0x04 || f >> 5 == 0x05 => Some(ZBA_ONLY),
+        (0x1B, 5, f) if (0x600..0x640).contains(&f) => Some(ZBB_ONLY),
+        (0x13, 1, 0x600..=0x602 | 0x604 | 0x605) => Some(ZBB_ONLY),
+        (0x13, 1, f) if (0x280..0x2C0).contains(&f) => Some(ZBS_ONLY),
+        (0x13, 1, f) if (0x480..0x4C0).contains(&f) => Some(ZBS_ONLY),
+        (0x13, 1, f) if (0x680..0x6C0).contains(&f) => Some(ZBS_ONLY),
+        _ => None,
+    }
+}
 
 impl ArchState {
+    /// Whether any implementation of `requirements` is present in the
+    /// active profile and enabled by `misa.B` where applicable.
+    pub(crate) fn bitmanip_enabled(&self, requirements: &[IsaExtensions]) -> bool {
+        let profile = self.cpu_type.profile();
+        if !requirements
+            .iter()
+            .any(|extension| profile.implemented.contains(*extension))
+        {
+            return false;
+        }
+        let part_of_b = requirements.iter().any(|ext| {
+            matches!(
+                *ext,
+                IsaExtensions::ZBA | IsaExtensions::ZBB | IsaExtensions::ZBS
+            )
+        });
+        // Profiles that expose misa.B (all of Zba+Zbb+Zbs) gate those
+        // instructions on the writable B bit. U74 has Zba+Zbb without Zbs and
+        // therefore no B bit in misa; its instructions stay enabled.
+        !(part_of_b && profile.misa() & (1 << 1) != 0 && !self.csr.has_extension_bit(1))
+    }
     pub(crate) fn execute_bitmanip(
         &mut self,
         opcode: u8,
@@ -12,6 +83,14 @@ impl ArchState {
         rs1: u8,
         rs2: u8,
     ) {
+        let Some(requirement) = bitmanip_reg_requirements(opcode, funct7, funct3) else {
+            let _ = self.illegal_insn();
+            return;
+        };
+        if !self.bitmanip_enabled(requirement) {
+            let _ = self.illegal_insn();
+            return;
+        }
         let a = self.regs[rs1 as usize];
         let b = self.regs[rs2 as usize];
         let value = match (opcode, funct7, funct3) {
@@ -73,6 +152,14 @@ impl ArchState {
         rs1: u8,
         funct12: u16,
     ) {
+        let Some(requirement) = bitmanip_imm_requirements(opcode, funct3, funct12) else {
+            let _ = self.illegal_insn();
+            return;
+        };
+        if !self.bitmanip_enabled(requirement) {
+            let _ = self.illegal_insn();
+            return;
+        }
         let a = self.regs[rs1 as usize];
         let value = if opcode == 0x13 && funct3 == 5 {
             match funct12 {

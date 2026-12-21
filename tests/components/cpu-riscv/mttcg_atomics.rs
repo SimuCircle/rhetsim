@@ -346,3 +346,81 @@ fn mttcg_four_hart_lr_sc_is_atomic() {
         assert_eq!(run_atomics(&lrsc_program(500), false, true, 4), 2000);
     }
 }
+
+fn sw(rs2: u32, rs1: u32) -> u32 {
+    (rs2 << 20) | (rs1 << 15) | (2 << 12) | 0x23
+}
+
+/// A plain store (or two stores that restore the original value) between LR
+/// and SC must invalidate the reservation and bump the monitor epoch. The SC
+/// must fail even though the value is back to what LR loaded (value ABA).
+#[test]
+fn mttcg_sc_fails_after_value_aba_stores() {
+    for jit in [false, true] {
+        let dram = Arc::new(Dram::with_base("dram", 64 * 1024, MEM_BASE));
+        dram.write_bulk(
+            0x1000,
+            &program_bytes(&[amo(0x02, 3, 2, 2, 0), amo(0x03, 5, 2, 2, 4)]),
+        )
+        .unwrap();
+        dram.write_bulk(0x2000, &program_bytes(&[sw(1, 6)]))
+            .unwrap();
+        dram.write(0x800, MemAccessSize::U64, 42).unwrap();
+
+        let mut bus = MemBus::new("aba-bus");
+        bus.map(
+            dram.clone() as Arc<dyn MemTarget>,
+            MEM_BASE,
+            MemAttrs::rw(),
+            None,
+        )
+        .unwrap();
+        let bus = Arc::new(bus);
+        let clock = Arc::new(AtomicU64::new(0));
+        let fence_epoch = Arc::new(AtomicU64::new(0));
+        let monitor = Arc::new(AtomicMonitor::new());
+
+        let mut hart0 =
+            RiscvCpu::with_bus_type("hart0", Arc::clone(&bus), MEM_BASE, RiscvCpuType::default());
+        hart0.csr_mut().mhartid = 0;
+        hart0.set_reg(2, 0x800);
+        hart0.set_pc(0x1000);
+        hart0.set_jit_enabled(jit);
+        hart0.set_jit_hot_threshold(1);
+        hart0.enable_mttcg(
+            Arc::clone(&clock),
+            Arc::clone(&fence_epoch),
+            Arc::clone(&monitor),
+        );
+
+        let mut hart1 =
+            RiscvCpu::with_bus_type("hart1", Arc::clone(&bus), MEM_BASE, RiscvCpuType::default());
+        hart1.csr_mut().mhartid = 1;
+        hart1.set_reg(6, 0x800);
+        hart1.set_reg(1, 43);
+        hart1.set_pc(0x2000);
+        hart1.set_jit_enabled(jit);
+        hart1.set_jit_hot_threshold(1);
+        hart1.enable_mttcg(clock, fence_epoch, monitor);
+
+        hart0.exec(1).unwrap(); // LR.W x3, (x2)
+        assert_eq!(hart0.reg(3), 42);
+        assert!(hart0.reservation.is_some());
+
+        hart1.exec(1).unwrap(); // SW x1=43, 0(x6)
+        assert_eq!(dram.read(0x800, MemAccessSize::U64).unwrap(), 43);
+        hart1.set_reg(1, 42);
+        hart1.set_pc(0x2000);
+        hart1.exec(1).unwrap(); // SW x1=42, 0(x6) restores value
+        assert_eq!(dram.read(0x800, MemAccessSize::U64).unwrap(), 42);
+
+        hart0.set_pc(0x1004);
+        hart0.exec(1).unwrap(); // SC.W x5, x4, (x2)
+        assert_eq!(hart0.reg(5), 1, "ABA stores must fail SC (jit={jit})");
+        assert_eq!(
+            dram.read(0x800, MemAccessSize::U64).unwrap(),
+            42,
+            "failing SC must not write (jit={jit})"
+        );
+    }
+}

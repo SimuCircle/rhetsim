@@ -33,7 +33,7 @@ fn debug_backend_registers_breakpoints_and_single_step() {
     let mut cpu = cpu_with(&[
         movz(1, 42),
         0x9100_0422, // ADD X2, X1, #1
-        0xD400_0001, // SVC #0
+        0xD503_207F, // WFI
     ]);
     assert_eq!(cpu.pc(), 0);
     cpu.write_reg(DEBUG_REG_X0, 99).unwrap();
@@ -96,7 +96,9 @@ fn debug_backend_registers_breakpoints_and_single_step() {
 fn debug_backend_single_step_reports_exceptions() {
     let mut cpu = cpu_with(&[0xFFFF_FFFF]);
     assert_eq!(cpu.single_step().unwrap(), StepResult::Exception(0));
-    assert!(cpu.is_halted());
+    assert!(!cpu.is_halted());
+    assert_eq!(cpu.pc(), 0x200, "sync vector at VBAR + 0x200");
+    cpu.halted = true;
     let error = cpu.single_step().expect_err("halted hart cannot step");
     assert!(matches!(error, RhetError::InvalidState(_)), "{error}");
 }
@@ -121,6 +123,8 @@ fn unit_snapshot_round_trips_architectural_state() {
     cpu.fp_simd.fpcr = 0x0400_0000;
     cpu.fp_simd.fpsr = 0x80;
     cpu.halted = false;
+    cpu.wfi = true;
+    cpu.wfi_pulse = true;
     cpu.insn_count = 123;
     cpu.exclusive = Some(rhetsim_cpu_arm::isa::arch::ExclusiveAccess {
         addr: BASE + 0x40,
@@ -154,6 +158,8 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(restored.fp_simd.fpcr, 0x0400_0000);
     assert_eq!(restored.fp_simd.fpsr, 0x80);
     assert!(!restored.halted);
+    assert!(restored.wfi);
+    assert!(restored.wfi_pulse);
     assert_eq!(restored.insn_count, 123);
     assert_eq!(
         restored.exclusive.map(|e| (e.addr, e.size, e.value)),
@@ -198,7 +204,7 @@ fn metrics_source_reports_growing_counters() {
     let mut cpu = cpu_with(&[
         movz(1, 5),
         0x9100_0422, // ADD X2, X1, #1
-        0xD400_0001, // SVC #0
+        0xD503_207F, // WFI
     ]);
     cpu.set_jit_hot_threshold(1);
     let (descs, before) = {

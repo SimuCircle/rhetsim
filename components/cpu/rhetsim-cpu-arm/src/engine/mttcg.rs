@@ -38,7 +38,7 @@ impl MttcgHart for ArmMttcgHart {
     }
 
     fn is_waiting_for_interrupt(&self) -> bool {
-        false
+        self.cpu.is_waiting_for_interrupt()
     }
 
     fn sync_interrupts(&mut self) {
@@ -46,10 +46,12 @@ impl MttcgHart for ArmMttcgHart {
     }
 
     fn wake_from_wfi(&mut self) -> bool {
-        false
+        self.cpu.wake_from_wfi()
     }
 
-    fn resume_from_wfi(&mut self) {}
+    fn resume_from_wfi(&mut self) {
+        self.cpu.resume_from_wfi();
+    }
 
     fn insn_count(&self) -> u64 {
         self.cpu.insn_count()

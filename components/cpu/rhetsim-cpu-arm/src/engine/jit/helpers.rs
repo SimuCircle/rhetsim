@@ -8,7 +8,7 @@ use crate::isa::fp::{
     dup_element, dup_general, fp_binary, fp_compare, fp_cvt_from_int, fp_cvt_int, fp_cvt_precision,
     fp_expand_imm, fp_fma, fp_read, fp_unary, fp_write, set_vec_bits, vec_bin, vec_bits, vec_movi,
 };
-use crate::isa::mmu::AccessType;
+use crate::isa::mmu::{AccessFault, AccessType};
 use rhetsim_tcg::runtime::HelperContext;
 
 pub(super) extern "C" fn arm_helper_sdiv(a: u64, b: u64) -> u64 {
@@ -364,7 +364,12 @@ pub(super) extern "C" fn arm_helper_fp(
         }
         FP_HELPER_DC_ZVA => {
             ctx.fault = 0;
-            let base = a & !63;
+            if a & 63 != 0 {
+                cpu.jit_fault = Some(AccessFault::alignment(AccessType::Store, a));
+                ctx.fault = 1;
+                return 0;
+            }
+            let base = a;
             for offset in (0..64u64).step_by(8) {
                 if let Err(fault) =
                     cpu.mem_write_checked(base + offset, 8, 0, AccessType::Store, base + offset)

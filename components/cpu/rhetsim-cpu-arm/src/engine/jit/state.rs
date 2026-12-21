@@ -5,6 +5,8 @@ use rhetsim_tcg::runtime::HelperContext;
 pub const EXIT_BLOCK_END: u64 = 1;
 pub const EXIT_SVC: u64 = 2;
 pub const EXIT_FAULT: u64 = 3;
+pub const EXIT_WFI: u64 = 4;
+pub const EXIT_UNDEFINED: u64 = 5;
 
 /// Compatibility alias for the shared helper context.
 pub type ArmHelperContext = HelperContext;

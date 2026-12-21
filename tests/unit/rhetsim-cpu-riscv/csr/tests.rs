@@ -366,3 +366,101 @@ fn epc_tvec_and_medeleg_have_warl_masks() {
     csr.write(MEDELEG, deleg | 1);
     assert_eq!(csr.read(MEDELEG, 0).unwrap() & 1, 1);
 }
+
+#[test]
+fn mideleg_is_warl_and_machine_interrupts_cannot_be_delegated() {
+    let mut csr = CsrFile::new(0);
+    csr.write(MIDELEG, u64::MAX);
+    let allowed = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_LCOFI;
+    assert_eq!(csr.mideleg & allowed, allowed);
+    assert_eq!(csr.mideleg & !allowed, 0);
+    assert!(!csr.is_delegated(MCAUSE_INTERRUPT | 7));
+
+    // Even if a snapshot/field corruption contains MTIP in mideleg, the
+    // hardware-generated interrupt remains an M-level interrupt.
+    csr.mideleg |= MIP_MTIP;
+    csr.mip = MIP_MTIP;
+    csr.mie = MIP_MTIP;
+    csr.mstatus = MSTATUS_MIE;
+    assert_eq!(csr.pending_interrupt(PRV_M), Some(7));
+    // From S-mode an undelegated M-level interrupt is still delivered to M.
+    assert_eq!(csr.pending_interrupt(PRV_S), Some(7));
+}
+
+#[test]
+fn mstatus_mpp_is_warl_and_mprv_clears_on_lower_returns() {
+    let mut csr = CsrFile::new(0);
+    // Reset MPP is U; writing reserved mode 2 preserves U.
+    csr.write(MSTATUS, (2 << 11) | MSTATUS_SIE);
+    assert_eq!(csr.mstatus & MSTATUS_MPP_MASK, 0);
+    assert_ne!(csr.mstatus & MSTATUS_SIE, 0);
+
+    // With MPP=S, writing 2 preserves S while updating other fields.
+    csr.write(MSTATUS, 1 << 11);
+    csr.write(MSTATUS, (2 << 11) | MSTATUS_SUM);
+    assert_eq!(csr.mstatus & MSTATUS_MPP_MASK, 1 << 11);
+    assert_ne!(csr.mstatus & MSTATUS_SUM, 0);
+
+    // Trap entry into M-mode updates MPP/MPIE/MIE but does not clear MPRV
+    // (the privileged spec only clears it on MRET/SRET to a lower mode).
+    csr.mstatus |= MSTATUS_MPRV | MSTATUS_MIE;
+    let _ = csr.trap_enter_m(0x1000, 2, 0, PRV_U);
+    assert_ne!(csr.mstatus & MSTATUS_MPRV, 0);
+    assert_eq!(csr.mstatus & MSTATUS_MPP_MASK, 0);
+
+    // MRET to S/U clears MPRV; MRET to M preserves it.
+    csr.mstatus = MSTATUS_MPRV | MSTATUS_MPIE | (PRV_S as u64) << 11;
+    let (_, mode) = csr.mret();
+    assert_eq!(mode, PRV_S);
+    assert_eq!(csr.mstatus & MSTATUS_MPRV, 0);
+    csr.mstatus = MSTATUS_MPRV | MSTATUS_MPIE | (PRV_M as u64) << 11;
+    let (_, mode) = csr.mret();
+    assert_eq!(mode, PRV_M);
+    assert_ne!(csr.mstatus & MSTATUS_MPRV, 0);
+
+    // SRET also clears MPRV when leaving M-mode.
+    csr.mstatus = MSTATUS_MPRV | MSTATUS_SPIE | MSTATUS_SPP;
+    let (_, mode) = csr.sret();
+    assert_eq!(mode, PRV_S);
+    assert_eq!(csr.mstatus & MSTATUS_MPRV, 0);
+
+    // Reserved MPP=2 in a loaded snapshot is sanitized and MRET returns U.
+    let mut bad = CsrFile::new(0);
+    let data = bad.save();
+    let mut corrupt = data.clone();
+    let mut mstatus = 0u64.to_le_bytes();
+    mstatus.copy_from_slice(&corrupt[0..8]);
+    let value = u64::from_le_bytes(mstatus) | (2u64 << 11);
+    corrupt[0..8].copy_from_slice(&value.to_le_bytes());
+    bad.load(&corrupt);
+    assert_eq!(bad.mstatus & MSTATUS_MPP_MASK, 0);
+    let (_, mode) = bad.mret();
+    assert_eq!(mode, PRV_U);
+}
+
+#[test]
+fn snapshot_preserves_misa_and_counter_enables() {
+    let mut csr = CsrFile::new_with_type(0, RiscvCpuType::Virt);
+    let initial = csr.read(MISA, 0).unwrap();
+    csr.write(MISA, initial & !(1 << 12)); // clear M
+    csr.write(MCOUNTEREN, 0x5);
+    csr.write(SCOUNTEREN, 0x3);
+    let data = csr.save();
+    assert_eq!(data.len(), CsrFile::state_size());
+    assert_eq!(CsrFile::state_size(), 109 * 8);
+
+    let mut restored = CsrFile::new_with_type(0, RiscvCpuType::Virt);
+    restored.load(&data);
+    assert_eq!(restored.read(MISA, 0).unwrap(), initial & !(1 << 12));
+    assert!(!restored.has_m());
+    assert_eq!(restored.mcounteren, 0x5);
+    assert_eq!(restored.scounteren, 0x3);
+
+    // Old 106-field snapshots keep the profile's default misa and zero
+    // counter enables.
+    let mut legacy = CsrFile::new_with_type(0, RiscvCpuType::Virt);
+    legacy.load(&data[..106 * 8]);
+    assert_eq!(legacy.read(MISA, 0).unwrap(), initial);
+    assert_eq!(legacy.mcounteren, 0);
+    assert_eq!(legacy.scounteren, 0);
+}

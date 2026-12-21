@@ -1,6 +1,6 @@
 //! Physical memory access, MMU translation and PMP checks for RISC-V.
 
-use crate::cpu::state::RiscvCpu;
+use crate::cpu::state::{MttcgContext, RiscvCpu};
 use crate::isa::arch::ArchState;
 use crate::isa::csr;
 use crate::isa::memory::MemoryOps;
@@ -181,6 +181,15 @@ pub(crate) fn translate_mem(
 ) -> Result<u64, PageFault> {
     let priv_mode = state.effective_priv(access);
     let mode = (state.csr.satp >> 60) & 0xF;
+    if !matches!(priv_mode, csr::PRV_U | csr::PRV_S | csr::PRV_M) {
+        return Err(PageFault::new(access, va));
+    }
+    if mode != 0 && mode != 8 {
+        return Err(PageFault::new(access, va));
+    }
+    if mode == 8 && priv_mode != csr::PRV_M && !mmu::canonical_sv39(va) {
+        return Err(PageFault::new(access, va));
+    }
     let pa = if mode == 0 || priv_mode == csr::PRV_M {
         va
     } else if let Some(pa) = state.tlb.lookup(va, access, priv_mode, state.csr.mstatus) {
@@ -293,6 +302,44 @@ fn write_physical_segment_mem(
     Ok(())
 }
 
+/// Invalidate a local LR reservation whose address range overlaps a store.
+pub(crate) fn clear_reservation_overlap(state: &mut ArchState, pa: u64, len: u64) {
+    if let Some(res) = state.reservation {
+        let res_end = res.pa.saturating_add(u64::from(res.size));
+        let end = pa.saturating_add(len);
+        if pa < res_end && res.pa < end {
+            state.reservation = None;
+        }
+    }
+}
+
+/// Write translated segments and update LR/SC state. Under MTTCG the guest
+/// store is serialized with AMO/SC through the shared atomic monitor and bumps
+/// its reservation epoch.
+pub(crate) fn write_segments_reserved(
+    bus: &MemBus,
+    initiator: u32,
+    state: &mut ArchState,
+    mttcg: &Option<MttcgContext>,
+    segments: &AccessSegments,
+    value: u64,
+) -> RhetResult<()> {
+    if let Some(ctx) = mttcg {
+        let mut monitor = ctx.monitor.lock();
+        write_segments_mem(bus, initiator, state, segments, value)?;
+        for segment in segments.iter() {
+            clear_reservation_overlap(state, segment.pa, segment.len);
+        }
+        monitor.store_done();
+    } else {
+        write_segments_mem(bus, initiator, state, segments, value)?;
+        for segment in segments.iter() {
+            clear_reservation_overlap(state, segment.pa, segment.len);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn read_segments_mem(
     bus: &MemBus,
     initiator: u32,
@@ -344,15 +391,6 @@ impl RiscvCpu {
         phys_read_mem_checked(&self.bus, self.initiator, &self.arch, addr, size)
     }
 
-    pub(crate) fn phys_write_checked(
-        &mut self,
-        addr: u64,
-        size: usize,
-        val: u64,
-    ) -> RhetResult<()> {
-        phys_write_mem_checked(&self.bus, self.initiator, &self.arch, addr, size, val)
-    }
-
     /// Translate a virtual address and enforce PMP on the resulting
     /// physical range.
     pub(crate) fn translate(
@@ -382,11 +420,18 @@ impl RiscvCpu {
         read_segments_mem(&self.bus, self.initiator, &self.arch, segments)
     }
 
-    pub(crate) fn write_segments(
+    pub(crate) fn write_segments_reserved(
         &mut self,
         segments: &AccessSegments,
         value: u64,
     ) -> RhetResult<()> {
-        write_segments_mem(&self.bus, self.initiator, &self.arch, segments, value)
+        let Self {
+            bus,
+            initiator,
+            arch,
+            mttcg,
+            ..
+        } = self;
+        write_segments_reserved(bus, *initiator, arch, mttcg, segments, value)
     }
 }

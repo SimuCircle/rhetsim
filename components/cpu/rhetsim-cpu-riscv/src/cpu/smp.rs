@@ -58,6 +58,12 @@ impl MonitorState {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    /// Record a completed ordinary store; any outstanding LR reservation
+    /// becomes stale so SC cannot silently lose the update.
+    pub fn store_done(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
     /// Record a successful SC.
     pub fn sc_done(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);

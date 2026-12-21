@@ -118,6 +118,15 @@ pub(crate) fn emit_guest_store(
         .ins()
         .icmp(IntCC::UnsignedLessThanOrEqual, page_offset, page_limit);
     let fast_ok = builder.ins().band(hit, within_page);
+    // A fast direct-host store cannot invalidate a pending LR reservation or
+    // bump the MTTCG store epoch; route stores through the helper whenever a
+    // reservation is active.
+    let reservation_ptr = builder
+        .ins()
+        .iadd_imm_s(ctx.state_ptr, i64::from(STATE_RESERVATION));
+    let reservation = builder.ins().load(I64, memflags(), reservation_ptr, 0);
+    let no_reservation = builder.ins().icmp_imm_s(IntCC::Equal, reservation, 0);
+    let fast_ok = builder.ins().band(fast_ok, no_reservation);
 
     let fast_block = builder.create_block();
     let slow_block = builder.create_block();

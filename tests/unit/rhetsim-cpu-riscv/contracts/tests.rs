@@ -111,11 +111,19 @@ fn unit_snapshot_round_trips_architectural_state() {
     cpu.insn_size = 2;
     cpu.insn_count = 123;
     cpu.idle_time = 7;
-    cpu.reservation = Some(BASE + 0x40);
+    cpu.reservation = Some(rhetsim_cpu_riscv::isa::arch::Reservation {
+        pa: BASE + 0x40,
+        size: 8,
+        value: 0x1122_3344_5566_7788,
+    });
     cpu.wfi = true;
     cpu.wfi_pulse = true;
     cpu.suppress_instret = true;
     cpu.cur_raw = 0x1234;
+    let initial_misa = cpu.csr().misa;
+    cpu.csr_mut().write(csr::MISA, initial_misa & !(1 << 12));
+    cpu.csr_mut().mcounteren = 0x5;
+    cpu.csr_mut().scounteren = 0x3;
     cpu.csr_mut().mstatus = csr::MSTATUS_MPIE | csr::MSTATUS_FS_INITIAL;
     cpu.csr_mut().mscratch = 0x55AA;
     cpu.csr_mut().satp = 8 << 60 | 0x12345;
@@ -147,7 +155,14 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(restored.insn_size, 2);
     assert_eq!(restored.insn_count, 123);
     assert_eq!(restored.idle_time, 7);
-    assert_eq!(restored.reservation, Some(BASE + 0x40));
+    assert_eq!(
+        restored.reservation,
+        Some(rhetsim_cpu_riscv::isa::arch::Reservation {
+            pa: BASE + 0x40,
+            size: 8,
+            value: 0x1122_3344_5566_7788,
+        })
+    );
     assert!(restored.wfi);
     assert!(restored.wfi_pulse);
     assert!(restored.suppress_instret);
@@ -159,6 +174,10 @@ fn unit_snapshot_round_trips_architectural_state() {
     assert_eq!(restored.csr.mscratch, 0x55AA);
     assert_eq!(restored.csr.satp, 8 << 60 | 0x12345);
     assert_eq!(restored.csr.fcsr, 0x80);
+    assert_eq!(restored.csr.misa, initial_misa & !(1 << 12));
+    assert!(!restored.csr.has_m());
+    assert_eq!(restored.csr.mcounteren, 0x5);
+    assert_eq!(restored.csr.scounteren, 0x3);
     assert_eq!(restored.csr.pmpaddr[0], 0x2000);
     assert_eq!(restored.csr.vstart, 1);
     assert_eq!(restored.csr.vl, 2);

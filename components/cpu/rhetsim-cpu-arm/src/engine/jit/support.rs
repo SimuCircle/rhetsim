@@ -108,5 +108,6 @@ pub(super) fn is_block_end(insn: Instruction) -> bool {
             | Instruction::Cbnz { .. }
             | Instruction::Svc { .. }
             | Instruction::Eret
+            | Instruction::Wfi
     )
 }

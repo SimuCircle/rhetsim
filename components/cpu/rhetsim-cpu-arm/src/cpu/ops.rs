@@ -245,6 +245,9 @@ impl MemoryOps for CpuOps<'_> {
     }
 
     fn barrier(&mut self, _state: &mut ArchState, kind: BarrierKind) {
+        // DMB/DSB/ISB all order prior and subsequent guest memory accesses on
+        // this hart; ISB additionally flushes decoded/translated code.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         if matches!(kind, BarrierKind::Isb) {
             if let Some(jit) = self.jit.as_mut() {
                 jit.invalidate_all();
@@ -252,7 +255,8 @@ impl MemoryOps for CpuOps<'_> {
         }
     }
 
-    fn wfi(&mut self, _state: &mut ArchState) -> StepOutcome {
+    fn wfi(&mut self, state: &mut ArchState) -> StepOutcome {
+        state.wfi = true;
         StepOutcome::Wfi
     }
 
@@ -318,8 +322,10 @@ impl MemoryOps for CpuOps<'_> {
         op: AtomicOp,
     ) -> Result<u64, AccessFault> {
         let pa = self.translate_atomic(state, va)?;
+        Self::clear_overlapping_reservation(state, va, size);
         let access = access_size(size);
         let mask = value_mask(size);
+        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
         loop {
             let old = self
                 .bus
@@ -349,7 +355,9 @@ impl MemoryOps for CpuOps<'_> {
         new: u64,
     ) -> Result<u64, AccessFault> {
         let pa = self.translate_atomic(state, va)?;
+        Self::clear_overlapping_reservation(state, va, size);
         let mask = value_mask(size);
+        let _guard = lse_lock().lock().unwrap_or_else(|err| err.into_inner());
         let old = self
             .bus
             .atomic_cas(

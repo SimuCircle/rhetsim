@@ -6,7 +6,7 @@ use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::error::{RhetError, RhetResult};
 
 /// Format version stored in `UnitSnapshot::version`.
-pub const RISCV_SNAPSHOT_VERSION: u32 = 1;
+pub const RISCV_SNAPSHOT_VERSION: u32 = 2;
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"RV64SNP\0";
 
@@ -32,6 +32,8 @@ fn snapshot_size() -> usize {
         + 8 * 3 // insn_size, insn_count, idle_time
         + 1 // reservation present
         + 8 // reservation address
+        + 1 // reservation size
+        + 8 // reservation value
         + 1 // wfi
         + 1 // wfi_pulse
         + 1 // suppress_instret
@@ -101,11 +103,15 @@ impl RiscvCpu {
         data.extend_from_slice(&self.arch.insn_count.to_le_bytes());
         data.extend_from_slice(&self.arch.idle_time.to_le_bytes());
         match self.arch.reservation {
-            Some(address) => {
+            Some(reservation) => {
                 data.push(1);
-                data.extend_from_slice(&address.to_le_bytes());
+                data.extend_from_slice(&reservation.pa.to_le_bytes());
+                data.push(reservation.size);
+                data.extend_from_slice(&reservation.value.to_le_bytes());
             }
             None => {
+                data.push(0);
+                data.extend_from_slice(&0u64.to_le_bytes());
                 data.push(0);
                 data.extend_from_slice(&0u64.to_le_bytes());
             }
@@ -174,8 +180,27 @@ impl RiscvCpu {
         let insn_count = reader.u64()?;
         let idle_time = reader.u64()?;
         let reservation_present = reader.u8()?;
-        let reservation_addr = reader.u64()?;
-        let reservation = (reservation_present != 0).then_some(reservation_addr);
+        let reservation_pa = reader.u64()?;
+        let reservation_size = reader.u8()?;
+        let reservation_value = reader.u64()?;
+        let reservation = match reservation_present {
+            0 => None,
+            1 if matches!(reservation_size, 4 | 8) => Some(crate::isa::arch::Reservation {
+                pa: reservation_pa,
+                size: reservation_size,
+                value: reservation_value,
+            }),
+            1 => {
+                return Err(RhetError::SnapshotError(format!(
+                    "RISC-V snapshot has invalid reservation size {reservation_size}"
+                )));
+            }
+            other => {
+                return Err(RhetError::SnapshotError(format!(
+                    "RISC-V snapshot has invalid reservation flag {other}"
+                )));
+            }
+        };
         let wfi = reader.u8()? != 0;
         let wfi_pulse = reader.u8()? != 0;
         let suppress_instret = reader.u8()? != 0;

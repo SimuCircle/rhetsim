@@ -31,7 +31,7 @@ fn image() -> Vec<u8> {
         0xD28A69A8, // MOVZ X8, #0x534D
         0xF2AA4A88, // MOVK X8, #0x5254, LSL #16
         0xF9000428, // STR X8, [X1, #8]
-        0xD4000001, // SVC #0
+        0xD503207F, // WFI
         0xD2800545, // MOVZ X5, #42
         0xD65F03C0, // RET
     ];
@@ -59,7 +59,7 @@ fn boot(jit: bool) -> ArmCpu {
 #[test]
 fn bare_metal_boot_interpreter() {
     let cpu = boot(false);
-    assert!(cpu.is_halted());
+    assert!(cpu.is_waiting_for_interrupt());
     assert_eq!(cpu.reg(0), 0x10A);
     assert_eq!(cpu.reg(2), 4);
     assert_eq!(cpu.reg(3), 0);
@@ -80,7 +80,7 @@ fn bare_metal_boot_jit_parity() {
     let interp = boot(false);
     let jit = boot(true);
 
-    assert!(jit.is_halted());
+    assert!(jit.is_waiting_for_interrupt());
     for reg in 0..31 {
         assert_eq!(jit.reg(reg), interp.reg(reg), "x{reg}");
     }

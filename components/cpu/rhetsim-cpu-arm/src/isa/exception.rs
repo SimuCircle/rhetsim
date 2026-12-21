@@ -49,16 +49,11 @@ impl ArchState {
 
     fn enter_exception(&mut self, kind: ExceptionKind, elr: u64) -> bool {
         let vector = self.sysregs.vbar_el1.wrapping_add(self.vector_offset(kind));
-        if self.sysregs.vbar_el1 == 0 && kind == ExceptionKind::Sync {
-            // Legacy bare-metal convention used by the existing CPU tests:
-            // without a programmed vector table SVC/undefined instructions
-            // halt the hart instead of branching into address zero.
-            self.halted = true;
-            return false;
-        }
         self.sysregs.elr_el1 = elr;
         self.sysregs.spsr_el1 = self.pstate.to_spsr();
         self.exclusive = None;
+        self.wfi = false;
+        self.wfi_pulse = false;
         self.pstate.el = ExceptionLevel::El1;
         self.pstate.sp_sel = true;
         self.pstate.daif |= 0x3C0;

@@ -242,7 +242,11 @@ fn boot_rejects_missing_dtb_empty_assets_and_unbacked_ranges() {
 
 #[test]
 fn secondary_hart_waits_on_spin_table_mailbox_until_released() {
-    let entrance: Vec<u8> = 0xD400_0001u32.to_le_bytes().to_vec(); // SVC #0
+    // MOVZ X0, #7; B .  (a small architectural body instead of a halt word)
+    let entrance: Vec<u8> = [0xD280_00E0u32, 0x1400_0000]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
     let dtb = [0xd0, 0x0d, 0xfe, 0xed];
     let ctx = boot_context(vec![
         asset(AssetKind::KERNEL, MEM_BASE + 0x2000, &entrance),
@@ -267,7 +271,7 @@ fn secondary_hart_waits_on_spin_table_mailbox_until_released() {
 
     secondary.mem_write(mailbox, 8, entry);
     secondary.exec(100).expect("released");
-    assert!(secondary.is_halted(), "SVC halts after release");
-    assert_eq!(secondary.pc(), entry);
-    assert_eq!(secondary.reg(0), 0);
+    assert!(!secondary.is_halted());
+    assert_eq!(secondary.reg(0), 7);
+    assert_eq!(secondary.pc(), entry + 4);
 }

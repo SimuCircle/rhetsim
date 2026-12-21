@@ -11,8 +11,8 @@ fn movz(rd: u32, imm16: u32, shift: u32) -> u32 {
     0xD280_0000 | ((shift / 16) << 21) | ((imm16 & 0xFFFF) << 5) | rd
 }
 
-fn svc(imm: u16) -> u32 {
-    0xD400_0001 | (u32::from(imm) << 5)
+fn wfi() -> u32 {
+    0xD503_207F
 }
 
 fn image(insns: &[u32]) -> Vec<u8> {
@@ -38,11 +38,15 @@ fn run_pair(insns: &[u32]) -> (ArmCpu, ArmCpu) {
     let mut jit = cpu_with(insns, true);
     jit.exec(5000).unwrap();
     assert!(
-        interp.is_halted(),
-        "interpreter did not halt at pc={:#x}",
+        interp.is_waiting_for_interrupt(),
+        "interpreter did not stop at WFI pc={:#x}",
         interp.pc()
     );
-    assert!(jit.is_halted(), "JIT did not halt at pc={:#x}", jit.pc());
+    assert!(
+        jit.is_waiting_for_interrupt(),
+        "JIT did not stop at WFI pc={:#x}",
+        jit.pc()
+    );
     for reg in 0..31 {
         assert_eq!(jit.reg(reg), interp.reg(reg), "x{reg}");
     }
@@ -59,7 +63,7 @@ fn run_with_init(insns: &[u32], jit: bool, init: &[(u64, u64)]) -> ArmCpu {
         cpu.mem_write(addr, 8, value);
     }
     cpu.exec(5000).unwrap();
-    assert!(cpu.is_halted(), "pc={:#x}", cpu.pc());
+    assert!(cpu.is_waiting_for_interrupt(), "pc={:#x}", cpu.pc());
     cpu
 }
 
@@ -128,7 +132,7 @@ fn scalar_fp_arithmetic_conversions_and_compare() {
         0x9E66_0272,          // fmov x18, d19
         0x9E66_0293,          // fmov x19, d20
         0x9E66_02B4,          // fmov x20, d21
-        svc(0),
+        wfi(),
     ];
     let (interp, jit) = run_pair(&insns);
     assert!(jit.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
@@ -184,7 +188,7 @@ fn fp_memory_and_vector_instructions() {
         movz(3, 0x3000, 0),
         0x4C00_786D, // st1 {v13.4s}, [x3]
         0x4C40_700E, // ld1 {v14.16b}, [x0]
-        svc(0),
+        wfi(),
     ];
     let init = [
         (0x1000u64, 0x0000_0002_0000_0001u64),
@@ -249,7 +253,7 @@ fn lse_atomics_and_cache_maintenance() {
         0xD280_0029, // movz x9, #1
         0xC8A9_7C48, // cas x9, x8, [x2]
         0xF940_004A, // ldr x10, [x2]
-        svc(0),
+        wfi(),
     ];
     let init = [(0x3000u64, 10u64)];
     let cpu = run_with_init(&insns, false, &init);
@@ -277,7 +281,7 @@ fn lse_subword_and_ldapr() {
         0xF8BF_C126, // ldapr x6, [x9]
         movz(7, 0x3018, 0),
         0x38BF_C0E8, // ldaprb w8, [x7]
-        svc(0),
+        wfi(),
     ];
     let init = [
         (0x3000u64, 0x1111_1111_1111_1112u64),
@@ -308,7 +312,7 @@ fn dc_zva_zeros_cache_line_and_ic_ivau_runs() {
         movz(1, 0x4000, 0),
         0xD50B_7521, // ic ivau, x1
         0xD508_751F, // ic iallu
-        svc(0),
+        wfi(),
     ];
     let mut cpu = cpu_with(&insns, false);
     let mut jit = cpu_with(&insns, true);
@@ -318,7 +322,7 @@ fn dc_zva_zeros_cache_line_and_ic_ivau_runs() {
         }
         target.mem_write(0x4040, 8, 0x5555_5555_5555_5555);
         target.exec(5000).unwrap();
-        assert!(target.is_halted());
+        assert!(target.is_waiting_for_interrupt());
     }
     assert_eq!(jit.read_memory(0x4000, 8), 0);
     for offset in 0..64u64 {
@@ -340,7 +344,7 @@ fn fp_load_store_pairs_and_prepost_index() {
         0xAD81_0C22, // stp q2, q3, [x1, #32]!
         0x3CC1_0406, // ldr q6, [x0], #16
         0x3D80_0426, // str q6, [x1, #16]
-        svc(0),
+        wfi(),
     ];
     let init = [
         (0x1000u64, 0x0000_0002_0000_0001u64),
@@ -383,7 +387,7 @@ fn fpcr_fpsr_and_nan_minmax() {
         movz(6, 0x80, 0),
         0xD51B_4426, // msr fpsr, x6
         0xD53B_4428, // mrs x8, fpsr
-        svc(0),
+        wfi(),
     ];
     let (interp, jit) = run_pair(&insns);
     assert!(jit.jit_stats().is_some_and(|(compiled, _, _)| compiled > 0));
@@ -418,7 +422,7 @@ fn vector_fp_ops_and_movi_modes() {
         0x3D80_1429, // str q9, [x1, #80]
         0x3D80_1823, // str q3, [x1, #96]
         0x3D80_1C22, // str q2, [x1, #112]
-        svc(0),
+        wfi(),
     ];
     let one = 1.0f32.to_bits();
     let two = 2.0f32.to_bits();
@@ -466,7 +470,7 @@ fn cas_subword_updates_only_selected_bytes() {
         0x5282_4687, // movz w7, #0x1234
         0x528A_CF08, // movz w8, #0x5678
         0x88A7_7CC8, // cas w7, w8, [x6]
-        svc(0),
+        wfi(),
     ];
     let init = [
         (0x3000u64, 0x1111_1111_1111_1112u64),
@@ -550,7 +554,7 @@ fn scalar_fma_and_vector_multiply_accumulate() {
         0x3D80_1C2F, // str q15, [x1, #112]
         0x3D80_2030, // str q16, [x1, #128]
         0x3D80_2433, // str q19, [x1, #144]
-        svc(0),
+        wfi(),
     ];
     let f32x4 = |lanes: [f32; 4]| -> [u64; 2] {
         [

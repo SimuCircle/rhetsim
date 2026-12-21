@@ -17,7 +17,7 @@
 //!   5. Writes "OK" to VirtIO console TX port
 //!   6. Enumerates PCIe device via ECAM, reads vendor/device ID
 //!   7. Writes 0xCAFEBABE to PCIe BAR0, reads back
-//!   8. Stores all results to DRAM, halts via SVC
+//!   8. Stores all results to DRAM, parks in WFI
 
 use rhetsim_bus_pci::{PciConfig, PciFunction, PciHostConfig, PciHostUnit};
 use rhetsim_core::backend::execution::ExecutionBackend;
@@ -72,8 +72,8 @@ fn str_x_uoff(rt: u32, rn: u32, byte_offset: u32) -> u32 {
     0xF9000000 | (((byte_offset / 8) & 0xFFF) << 10) | (rn << 5) | rt
 }
 
-fn svc0() -> u32 {
-    0xD4000001
+fn wfi() -> u32 {
+    0xD503_207F
 }
 
 struct NicEndpoint {
@@ -337,8 +337,8 @@ fn arm_soc_full_platform() {
         str_w_uoff(0, 5, 0),  // BAR[0] = 0xCAFEBABE
         ldr_w_uoff(0, 5, 0),  // readback
         str_w_uoff(0, 6, 20), // results[20]
-        // ── Halt ──────────────────────────────────────────────
-        svc0(),
+        // ── Park in WFI ───────────────────────────────────────
+        wfi(),
     ];
 
     let binary: Vec<u8> = prog.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -346,7 +346,10 @@ fn arm_soc_full_platform() {
 
     // ── Execute ───────────────────────────────────────────────
     let consumed = cpu.exec(500).expect("CPU exec");
-    assert!(cpu.is_halted(), "CPU should halt via SVC");
+    assert!(
+        cpu.is_waiting_for_interrupt(),
+        "CPU should stop at WFI after the program"
+    );
     assert_eq!(consumed, prog.len() as u64);
 
     // ── Verify UART output ────────────────────────────────────

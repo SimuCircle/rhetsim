@@ -70,8 +70,8 @@ fn build_arm_gpu_writer() -> Vec<u32> {
         0xB9001840, // STR W0, [X2, #24]  CMD_DST
         0xD2800020, // MOVZ X0, #1
         0xB9000040, // STR W0, [X2, #0]   DOORBELL
-        // Halt
-        0xD4000001, // SVC #0
+        // Park in WFI
+        0xD503207F, // WFI
     ]
 }
 
@@ -164,7 +164,7 @@ fn three_way_arm_rv_gpgpu() {
     let mut arm = ArmCpu::with_bus("arm-host", bus.clone(), arm_code_base);
     arm.set_sp(0x7F00);
     arm.exec(100).unwrap();
-    assert!(arm.is_halted(), "ARM should halt via SVC");
+    assert!(arm.is_waiting_for_interrupt(), "ARM should park in WFI");
 
     // Verify doorbell was rung
     assert!(gpu.ctrl().has_pending(), "GPU should have pending command");

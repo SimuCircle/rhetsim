@@ -233,6 +233,9 @@ impl ArchState {
             Instruction::Cbo { op, rs1 } => self.execute_cbo(mem, op, rs1),
             Instruction::TheadSync => {
                 if self.cpu_type.has_xthead_sync() {
+                    // th.sync orders memory and devices; model it as a full
+                    // host barrier just like FENCE in an SMP build.
+                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                     self.pc += self.insn_size;
                 } else {
                     let _ = self.illegal_insn();
@@ -501,6 +504,7 @@ impl ArchState {
                     return;
                 }
                 let (pc, mode) = self.csr.mret();
+                self.reservation = None;
                 self.trace_trap_return("mret", pc, mode);
                 self.pc = pc;
                 self.enter_priv(mode);
@@ -513,6 +517,7 @@ impl ArchState {
                     return;
                 }
                 let (pc, mode) = self.csr.sret();
+                self.reservation = None;
                 self.trace_trap_return("sret", pc, mode);
                 self.pc = pc;
                 self.enter_priv(mode);
@@ -563,6 +568,11 @@ impl ArchState {
                     mmu::AccessType::Store
                 };
                 let size = if funct3 == 2 { 4 } else { 8 };
+                if !va.is_multiple_of(size) {
+                    let cause = if funct5 == 0x02 { 4 } else { 6 };
+                    let _ = self.take_trap(cause, va);
+                    return;
+                }
                 let pa = match mem.translate(self, va, access, size) {
                     Ok(pa) => pa,
                     Err(fault) => {
@@ -705,15 +715,8 @@ impl ArchState {
                 let base = self.regs[rs1 as usize] & !0x3F;
                 for offset in (0..64).step_by(8) {
                     let va = base + offset;
-                    let pa = match mem.translate(self, va, mmu::AccessType::Store, 8) {
-                        Ok(pa) => pa,
-                        Err(fault) => {
-                            let _ = self.take_trap(fault.cause, fault.tval);
-                            return;
-                        }
-                    };
-                    if mem.phys_write_checked(self, pa, 8, 0).is_err() {
-                        let _ = self.take_trap(7, va);
+                    if let Err(fault) = mem.store(self, va, 8, 0) {
+                        let _ = self.take_trap(fault.cause, fault.tval);
                         return;
                     }
                 }

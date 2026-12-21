@@ -20,6 +20,7 @@ pub(crate) const STATE_FREGS: i32 = 304;
 pub(crate) const STATE_FCSR: i32 = 312;
 pub(crate) const STATE_FP_DIRTY: i32 = 320;
 pub(crate) const STATE_FS: i32 = 328;
+pub(crate) const STATE_RESERVATION: i32 = 336;
 
 #[repr(C)]
 pub struct JitCpuState {
@@ -42,6 +43,9 @@ pub struct JitCpuState {
     pub fp_dirty: u64,
     /// `mstatus.FS` (`MSTATUS_FS_MASK`); FP instructions trap when zero.
     pub fs: u64,
+    /// Nonzero when an LR reservation is active at block entry; the fast
+    /// store path is disabled so the helper can invalidate the reservation.
+    pub reservation_active: u64,
 }
 
 // The generated code accesses these fields at hard-coded offsets.
@@ -56,6 +60,7 @@ rhetsim_tcg::assert_state_offsets! {
     fcsr => 312,
     fp_dirty => 320,
     fs => 328,
+    reservation_active => 336,
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]

@@ -6,7 +6,7 @@
 //!   3. Test harness raises SPI 32 on the GIC
 //!   4. CPU takes IRQ exception, vectors to VBAR+0x280 (current EL, SPx)
 //!   5. Handler acknowledges (ICC_IAR1), sets flag, EOIs (ICC_EOIR1), ERETurns
-//!   6. CPU resumes, sees flag set, halts via SVC
+//!   6. CPU resumes, sees flag set, executes WFI
 
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
@@ -62,7 +62,7 @@ fn arm_gicv3_spi_interrupt() {
     // poll:
     //   LDR  X2, [X1]
     //   CBZ  X2, poll
-    //   SVC  #0
+    //   WFI
     let main_code: Vec<u32> = vec![
         0xD2840000, // MOVZ X0, #0x2000
         0xF2A80000, // MOVK X0, #0x4000, lsl #16
@@ -76,7 +76,7 @@ fn arm_gicv3_spi_interrupt() {
         0xF900003F, // STR XZR, [X1]
         0xF9400022, // LDR X2, [X1]        (poll)
         0xB4FFFFE2, // CBZ X2, -4          (back to LDR)
-        0xD4000001, // SVC #0
+        0xD503207F, // WFI
     ];
     let main_bytes: Vec<u8> = main_code.iter().flat_map(|w| w.to_le_bytes()).collect();
     for (i, &b) in main_bytes.iter().enumerate() {
@@ -126,16 +126,21 @@ fn arm_gicv3_spi_interrupt() {
     // Phase 1: run setup + enter poll loop
     cpu.exec(15).unwrap();
     assert!(!cpu.is_halted(), "CPU should be polling, not halted");
+    assert!(
+        !cpu.is_waiting_for_interrupt(),
+        "poll loop has not reached WFI"
+    );
 
     // Phase 2: send a single SPI 32 pulse (the handler does not deassert a
     // level line, so keep this one-shot flow edge-latched).
     gic.pulse(32).unwrap();
     assert!(gic.pending_irq(0).is_some(), "SPI 32 should be pending");
 
-    // Phase 3: handler fires, sets flag, ERET, main sees flag and halts
+    // Phase 3: handler fires, sets flag, ERET, main sees flag and parks in WFI
     cpu.exec(30).unwrap();
 
-    assert!(cpu.is_halted(), "CPU should have halted via SVC");
+    assert!(cpu.is_waiting_for_interrupt(), "CPU should park at WFI");
+    assert!(!cpu.is_halted());
     assert_eq!(cpu.reg(10), 32, "X10 should hold acknowledged INTID = 32");
     assert_eq!(cpu.reg(12), 1, "X12 = flag value = 1");
 }

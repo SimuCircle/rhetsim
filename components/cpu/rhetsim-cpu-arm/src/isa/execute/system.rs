@@ -195,7 +195,11 @@ impl ArchState {
             }
             Instruction::Wfi => match mem.wfi(self) {
                 StepOutcome::Halt => self.halted = true,
-                _ => self.pc += 4,
+                _ => {
+                    self.wfi = true;
+                    self.wfi_pulse = true;
+                    self.pc += 4;
+                }
             },
             Instruction::Unknown(_) => {
                 self.take_undefined_instruction();

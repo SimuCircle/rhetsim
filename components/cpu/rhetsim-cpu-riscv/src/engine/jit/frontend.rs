@@ -4,9 +4,10 @@ use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::InstBuilder;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
+use crate::isa::bitmanip::{bitmanip_imm_requirements, bitmanip_reg_requirements};
 use crate::isa::csr::MISA_EXT_MASK;
 use crate::isa::decode::{decode, decode_compressed, Instruction};
-use crate::isa::profile::RiscvCpuType;
+use crate::isa::profile::{IsaExtensions, RiscvCpuType};
 use rhetsim_tcg::engine::TcgEngine;
 use rhetsim_tcg::frontend::TcgFrontend;
 use rhetsim_tcg::host_backend::TcgHostBackend;
@@ -25,9 +26,10 @@ pub struct RiscvFrontend {
     compressed: bool,
     /// Current `misa` extension bits, updated after guest MISA writes.
     extensions: u64,
-    has_xthead_sync: bool,
     has_zicbom: bool,
     has_zicboz: bool,
+    bitmanip_implemented: IsaExtensions,
+    profile_has_b: bool,
     /// MTTCG mode: guest FENCE becomes a block exit so the interpreter emits
     /// a host store/load barrier.
     smp: bool,
@@ -41,9 +43,10 @@ impl RiscvFrontend {
         Self {
             compressed: cpu_type.has_compressed(),
             extensions: profile.misa() & MISA_EXT_MASK,
-            has_xthead_sync: cpu_type.has_xthead_sync(),
             has_zicbom: cpu_type.has_zicbom(),
             has_zicboz: cpu_type.has_zicboz(),
+            bitmanip_implemented: profile.implemented,
+            profile_has_b: profile.misa() & (1 << 1) != 0,
             smp: false,
             fb_ctx: FunctionBuilderContext::new(),
             tb_counter: 0,
@@ -67,6 +70,22 @@ impl RiscvFrontend {
 
     fn has_double(&self) -> bool {
         self.has_ext(3)
+    }
+
+    fn bitmanip_supported(&self, requirements: &[IsaExtensions]) -> bool {
+        if !requirements
+            .iter()
+            .any(|extension| self.bitmanip_implemented.contains(*extension))
+        {
+            return false;
+        }
+        let part_of_b = requirements.iter().any(|ext| {
+            matches!(
+                *ext,
+                IsaExtensions::ZBA | IsaExtensions::ZBB | IsaExtensions::ZBS
+            )
+        });
+        !(part_of_b && self.profile_has_b && !self.has_ext(1))
     }
 
     fn instruction_supported(&self, insn: &Instruction) -> bool {
@@ -113,7 +132,27 @@ impl RiscvFrontend {
             {
                 false
             }
-            Instruction::TheadSync => self.has_xthead_sync,
+            Instruction::Bitmanip {
+                opcode,
+                funct7,
+                funct3,
+                ..
+            } => match bitmanip_reg_requirements(*opcode, *funct7, *funct3) {
+                Some(requirements) => self.bitmanip_supported(requirements),
+                None => true,
+            },
+            Instruction::BitmanipImm {
+                opcode,
+                funct3,
+                funct12,
+                ..
+            } => match bitmanip_imm_requirements(*opcode, *funct3, *funct12) {
+                Some(requirements) => self.bitmanip_supported(requirements),
+                None => true,
+            },
+            // th.sync requires a host memory barrier; let the interpreter own
+            // blocks containing it rather than emitting a no-op.
+            Instruction::TheadSync => false,
             Instruction::Thead { .. } => false,
             _ => true,
         }

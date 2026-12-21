@@ -68,12 +68,27 @@ fn public_profiles_report_missing_features() {
         .profile()
         .declared
         .contains(IsaExtensions::V));
+    // V is declared by the hardware but only partially implemented: it stays
+    // visible in missing()/partial and is not advertised as fully implemented
+    // or in dts_isa.
+    assert!(RiscvCpuType::C908V
+        .profile()
+        .missing()
+        .contains(IsaExtensions::V));
+    assert!(RiscvCpuType::C908V
+        .profile()
+        .partial
+        .contains(IsaExtensions::V));
+    assert!(!RiscvCpuType::C908V
+        .profile()
+        .implemented
+        .contains(IsaExtensions::V));
     assert!(RiscvCpuType::C908V.has_vector());
     assert!(!RiscvCpuType::C908.has_vector());
     assert!(RiscvCpuType::C908V
         .profile()
         .dts_isa
-        .starts_with("rv64imafdcv_"));
+        .starts_with("rv64imafdc_"));
 }
 
 #[test]

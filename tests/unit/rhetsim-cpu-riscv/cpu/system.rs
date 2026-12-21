@@ -153,3 +153,45 @@ fn loader_reports_bounds_and_elf_validation_errors() {
     };
     assert!(bad_cpu.load_aux_image(&short_file, 0).is_err());
 }
+
+#[test]
+fn sv39_noncanonical_alias_traps_after_cached_translation() {
+    let mut cpu = sv39_perm_cpu();
+    // U-mode effective access through MPRV to the U page VA 0x1000.
+    cpu.csr_mut().mstatus = csr::MSTATUS_MPRV;
+    let lw_x6_0_x5: u32 = (5 << 15) | (2 << 12) | (6 << 7) | 0x03;
+    cpu.load_binary(&lw_x6_0_x5.to_le_bytes(), 0)
+        .expect("load lw");
+    cpu.set_reg(5, 0x1000);
+    cpu.set_pc(0);
+    cpu.exec(1).expect("canonical load");
+    assert_eq!(cpu.reg(6), 0x1122_3344);
+
+    // The 39-bit alias differs only in bits 63:39; it must page fault rather
+    // than reuse the cached low-VA translation.
+    let alias = (1u64 << 39) | 0x1000;
+    cpu.set_reg(5, alias);
+    cpu.set_reg(6, 0);
+    cpu.set_pc(0);
+    cpu.exec(1).expect("noncanonical load traps");
+    assert_eq!(cpu.csr().mcause, 13);
+    assert_eq!(cpu.csr().mtval, alias);
+    assert_eq!(cpu.reg(6), 0);
+}
+
+#[test]
+fn reserved_mpp_value_cannot_bypass_supervisor_page_check() {
+    let mut cpu = sv39_perm_cpu();
+    // Corrupt state: MPRV selects the reserved mode 2. Defensive sanitization
+    // clamps it to U-mode, so the supervisor-only page VA 0x2000 is denied.
+    cpu.csr_mut().mstatus = csr::MSTATUS_MPRV | (2 << 11);
+    let lw_x6_0_x5: u32 = (5 << 15) | (2 << 12) | (6 << 7) | 0x03;
+    cpu.load_binary(&lw_x6_0_x5.to_le_bytes(), 0)
+        .expect("load lw");
+    cpu.set_reg(5, 0x2000);
+    cpu.set_pc(0);
+    cpu.exec(1).expect("faulting load");
+    assert_eq!(cpu.csr().mcause, 13);
+    assert_eq!(cpu.csr().mtval, 0x2000);
+    assert_eq!(cpu.reg(6), 0);
+}

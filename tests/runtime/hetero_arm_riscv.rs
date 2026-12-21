@@ -21,7 +21,7 @@ const SHARED_DRAM_SIZE: usize = 64 * 1024;
 
 fn build_arm_writer() -> Vec<u32> {
     // AArch64 program that writes [10, 20, 30, 40] as u64s to DRAM at offsets 0, 8, 16, 24
-    // then stores 1 to offset 0x80 as a "ready" flag, then halts via SVC.
+    // then stores 1 to offset 0x80 as a "ready" flag, then parks in WFI.
     // X0 stays 0 (base address), X1 is the value register.
     vec![
         0xD2800141, // MOVZ X1, #10
@@ -35,7 +35,7 @@ fn build_arm_writer() -> Vec<u32> {
         0xD2800021, // MOVZ X1, #1
         0xD2801002, // MOVZ X2, #0x80
         0xF9000041, // STR X1, [X2, #0]
-        0xD4000001, // SVC #0
+        0xD503207F, // WFI
     ]
 }
 
@@ -108,11 +108,11 @@ fn hetero_arm_riscv_shared_dram() {
     arm.set_sp(0xF000);
 
     let mut steps = 0;
-    while !arm.is_halted() && steps < 100 {
+    while !arm.is_waiting_for_interrupt() && !arm.is_halted() && steps < 100 {
         arm.exec(1).unwrap();
         steps += 1;
     }
-    assert!(arm.is_halted(), "ARM should halt via SVC");
+    assert!(arm.is_waiting_for_interrupt(), "ARM should park in WFI");
     assert!(
         steps <= 20,
         "ARM program should complete quickly (got {} steps)",
@@ -187,7 +187,7 @@ fn hetero_arm_riscv_shared_dram() {
     let arm_reader: Vec<u32> = vec![
         0xD2802003, // MOVZ X3, #0x100
         0xF940006A, // LDR X10, [X3, #0]
-        0xD4000001, // SVC #0
+        0xD503207F, // WFI
     ];
     let arm_read_base = 0xC000u64;
     for (i, insn) in arm_reader.iter().enumerate() {
@@ -205,11 +205,14 @@ fn hetero_arm_riscv_shared_dram() {
     arm2.set_pc(arm_read_base);
 
     let mut steps2 = 0;
-    while !arm2.is_halted() && steps2 < 100 {
+    while !arm2.is_waiting_for_interrupt() && !arm2.is_halted() && steps2 < 100 {
         arm2.exec(1).unwrap();
         steps2 += 1;
     }
-    assert!(arm2.is_halted(), "ARM reader should halt via SVC");
+    assert!(
+        arm2.is_waiting_for_interrupt(),
+        "ARM reader should park in WFI"
+    );
     assert_eq!(
         arm2.reg(10),
         100,

@@ -474,3 +474,130 @@ fn test_wfi_traps_when_tw_set() {
     assert_eq!(cpu.csr().mepc, 0x8000_0000);
     assert_eq!(cpu.pc(), 0x8000_0100);
 }
+
+fn sc_i(op: u32, rd: u32, f3: u32, rs1: u32, imm: i32) -> u32 {
+    ((imm as u32 & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op
+}
+
+fn sc_s(imm: i32, rs2: u32, rs1: u32, f3: u32) -> u32 {
+    let imm = imm as u32;
+    ((imm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | 0x23
+}
+
+fn sc_amo(f5: u32, rd: u32, f3: u32, rs1: u32, rs2: u32) -> u32 {
+    (f5 << 27) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x2F
+}
+
+fn sc_ram_with(insns: &[u32], extra: &[(u64, u32)]) -> RiscvCpu {
+    let mut cpu = cpu_with_ram("sc-amo", 8192, 0);
+    for (i, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (i * 4) as u64)
+            .expect("load code");
+    }
+    for &(offset, insn) in extra {
+        cpu.load_binary(&insn.to_le_bytes(), offset)
+            .expect("load extra");
+    }
+    cpu.set_pc(0);
+    cpu
+}
+
+#[test]
+fn lr_sc_checks_size_value_and_store_invalidation() {
+    let ecall = 0x0000_0073;
+    let insns = [
+        sc_i(0x13, 2, 0, 0, 0x400), // addi x2, x0, 0x400
+        sc_i(0x13, 1, 0, 0, 42),    // addi x1, x0, 42
+        sc_s(0, 1, 2, 2),           // sw x1, 0(x2)
+        sc_amo(0x02, 3, 2, 2, 0),   // lr.w x3, (x2)
+        sc_i(0x13, 4, 0, 0, 7),     // addi x4, x0, 7
+        sc_s(0, 4, 2, 2),           // sw x4, 0(x2) -> invalidates reservation
+        sc_amo(0x03, 5, 2, 2, 4),   // sc.w x5, x4, (x2) -> fail
+        sc_amo(0x02, 3, 2, 2, 0),   // lr.w x3, (x2)
+        sc_amo(0x03, 6, 3, 2, 1),   // sc.d x6, x1, (x2) -> size mismatch fail
+        sc_amo(0x02, 3, 2, 2, 0),   // lr.w x3, (x2)
+        sc_i(0x13, 7, 0, 0, 99),    // addi x7, x0, 99
+        sc_amo(0x03, 8, 2, 2, 7),   // sc.w x8, x7, (x2) -> succeed
+        sc_i(0x03, 9, 2, 2, 0),     // lw x9, 0(x2)
+        ecall,
+    ];
+    let mut cpu = sc_ram_with(&insns, &[]);
+    cpu.exec(50).unwrap();
+    assert_eq!(cpu.reg(5), 1, "store between LR/SC invalidates");
+    assert_eq!(cpu.reg(6), 1, "SC width mismatch fails");
+    assert_eq!(cpu.reg(8), 0, "fresh LR/SC succeeds");
+    assert_eq!(cpu.reg(9), 99, "successful SC wrote new value");
+    assert_eq!(cpu.reg(3), 7, "second LR observed stored value");
+}
+
+#[test]
+fn sc_fails_if_memory_changed_externally() {
+    let ecall = 0x0000_0073;
+    let insns = [
+        sc_i(0x13, 2, 0, 0, 0x400),
+        sc_i(0x13, 1, 0, 0, 42),
+        sc_s(0, 1, 2, 2),
+        sc_amo(0x02, 3, 2, 2, 0), // lr.w x3, (x2) -> value 42
+        sc_i(0x13, 4, 0, 0, 99),
+        sc_amo(0x03, 5, 2, 2, 4), // sc.w x5, x4, (x2)
+        ecall,
+    ];
+    let mut cpu = sc_ram_with(&insns, &[]);
+    cpu.exec(5).unwrap();
+    assert_eq!(cpu.reg(3), 42);
+    // Simulate a DMA/device write that bypasses the CPU store path.
+    cpu.phys_write(0x400, 4, 77);
+    cpu.exec(1).unwrap();
+    assert_eq!(cpu.reg(5), 1, "changed value must fail SC");
+    assert_eq!(cpu.phys_read(0x400, 4), 77);
+}
+
+#[test]
+fn trap_invalidates_lr_reservation() {
+    // Handler at 0x200 sets a marker and advances mepc by 4 before MRET.
+    let handler = [
+        sc_i(0x13, 7, 0, 0, 0x55),
+        (0x341 << 20) | (2 << 12) | (6 << 7) | 0x73, // csrrs x6, mepc, x0
+        sc_i(0x13, 6, 0, 6, 4),
+        (0x341 << 20) | (6 << 15) | (1 << 12) | 0x73, // csrrw x0, mepc, x6
+        0x3020_0073,                                  // mret
+    ];
+    let insns = [
+        sc_i(0x13, 2, 0, 0, 0x400),
+        sc_i(0x13, 1, 0, 0, 42),
+        sc_s(0, 1, 2, 2),
+        sc_amo(0x02, 3, 2, 2, 0), // lr.w
+        0x0000_0073,              // ecall -> trap clears reservation
+        sc_amo(0x03, 5, 2, 2, 1), // sc.w must fail
+        0x0000_006F,              // jal x0, 0 (self loop)
+    ];
+    let mut cpu = sc_ram_with(&insns, &[(0x200, 0)]);
+    for (i, insn) in handler.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), 0x200 + (i * 4) as u64)
+            .unwrap();
+    }
+    cpu.csr_mut().mtvec = 0x200;
+    cpu.exec(200).unwrap();
+    assert_eq!(cpu.reg(7), 0x55, "trap handler ran");
+    assert_eq!(cpu.reg(5), 1, "trap invalidated LR reservation");
+    assert_eq!(cpu.phys_read(0x400, 4), 42);
+}
+
+#[test]
+fn amo_and_lr_sc_reject_misaligned_addresses() {
+    let setup = [sc_i(0x13, 2, 0, 0, 0x402), sc_i(0x13, 1, 0, 0, 1)];
+    for (name, insn, cause) in [
+        ("lr.w", sc_amo(0x02, 3, 2, 2, 0), 4u64),
+        ("sc.w", sc_amo(0x03, 3, 2, 2, 1), 6u64),
+        ("amoadd.w", sc_amo(0x00, 3, 2, 2, 1), 6u64),
+        ("lr.d", sc_amo(0x02, 3, 3, 2, 0), 4u64),
+        ("sc.d", sc_amo(0x03, 3, 3, 2, 1), 6u64),
+        ("amoadd.d", sc_amo(0x00, 3, 3, 2, 1), 6u64),
+    ] {
+        let mut cpu = sc_ram_with(&[setup[0], setup[1], insn], &[]);
+        cpu.exec(20).unwrap();
+        assert_eq!(cpu.csr().mcause, cause, "{name}");
+        assert_eq!(cpu.csr().mtval, 0x402, "{name}");
+        assert_eq!(cpu.reg(3), 0, "{name}: rd must not be written");
+    }
+}

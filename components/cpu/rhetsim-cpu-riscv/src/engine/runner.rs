@@ -123,7 +123,7 @@ impl RiscvCpu {
                 return 1;
             }
         };
-        if cpu.write_segments(&segments, val).is_err() {
+        if cpu.write_segments_reserved(&segments, val).is_err() {
             cpu.jit_fault = Some((7, va));
             // SAFETY: `fault_out` is the host-owned fault slot.
             unsafe {
@@ -146,8 +146,8 @@ impl RiscvCpu {
         let base = base & !0x3F;
         for offset in (0..64).step_by(8) {
             let va = base + offset;
-            let pa = match cpu.translate(va, mmu::AccessType::Store, 8) {
-                Ok(pa) => pa,
+            let segments = match cpu.translate_segments(va, mmu::AccessType::Store, 8) {
+                Ok(segments) => segments,
                 Err(f) => {
                     cpu.jit_fault = Some((f.cause, f.tval));
                     // SAFETY: `fault_out` is the host-owned fault slot from
@@ -158,7 +158,7 @@ impl RiscvCpu {
                     return 1;
                 }
             };
-            if cpu.phys_write_checked(pa, 8, 0).is_err() {
+            if cpu.write_segments_reserved(&segments, 0).is_err() {
                 cpu.jit_fault = Some((7, va));
                 // SAFETY: `fault_out` is the host-owned fault slot.
                 unsafe {
@@ -193,6 +193,7 @@ impl RiscvCpu {
             fcsr: self.csr.fcsr as u64,
             fp_dirty: 0,
             fs: self.csr.mstatus & csr::MSTATUS_FS_MASK,
+            reservation_active: u64::from(self.arch.reservation.is_some()),
         };
 
         // SAFETY: `self` outlives `jit.execute`; the engine has been moved
@@ -309,6 +310,7 @@ impl RiscvCpu {
                     self.illegal_insn();
                 } else {
                     let (pc, mode) = self.csr.mret();
+                    self.arch.reservation = None;
                     self.trace_trap_return("mret", pc, mode);
                     self.pc = pc;
                     self.enter_priv(mode);
@@ -325,6 +327,7 @@ impl RiscvCpu {
                     self.illegal_insn();
                 } else {
                     let (pc, mode) = self.csr.sret();
+                    self.arch.reservation = None;
                     self.trace_trap_return("sret", pc, mode);
                     self.pc = pc;
                     self.enter_priv(mode);

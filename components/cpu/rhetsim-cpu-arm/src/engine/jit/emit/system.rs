@@ -116,7 +116,13 @@ pub(super) fn emit_system(
                     let value = builder.ins().band_imm_s(value, 0x3C0);
                     store_state(builder, ctx.state_ptr, STATE_DAIF, value);
                 }
-                SYSREG_VBAR_EL1 => store_state(builder, ctx.state_ptr, STATE_VBAR, value),
+                SYSREG_VBAR_EL1 => {
+                    // The bottom 11 bits are RES0; match the interpreter's
+                    // VBAR_EL1 WARL mask.
+                    let mask = iconst(builder, !0x7FFu64);
+                    let value = builder.ins().band(value, mask);
+                    store_state(builder, ctx.state_ptr, STATE_VBAR, value);
+                }
                 SYSREG_ELR_EL1 => store_state(builder, ctx.state_ptr, STATE_ELR, value),
                 SYSREG_SPSR_EL1 => store_state(builder, ctx.state_ptr, STATE_SPSR, value),
                 _ => return Some(false),
@@ -125,6 +131,25 @@ pub(super) fn emit_system(
         Instruction::Eret => {
             let target = load_state(builder, ctx.state_ptr, STATE_ELR);
             let spsr = load_state(builder, ctx.state_ptr, STATE_SPSR);
+            // Match the interpreter: a reserved SPSR mode is an undefined
+            // instruction trap rather than a PSTATE update.
+            let mode = builder.ins().band_imm_s(spsr, 0xF);
+            let is_el0 = builder.ins().icmp_imm_s(IntCC::Equal, mode, 0);
+            let is_el1t = builder.ins().icmp_imm_s(IntCC::Equal, mode, 4);
+            let is_el1h = builder.ins().icmp_imm_s(IntCC::Equal, mode, 5);
+            let ok01 = builder.ins().bor(is_el0, is_el1t);
+            let mode_ok = builder.ins().bor(ok01, is_el1h);
+            let valid_block = builder.create_block();
+            let invalid_block = builder.create_block();
+            builder
+                .ins()
+                .brif(mode_ok, valid_block, &[], invalid_block, &[]);
+            builder.switch_to_block(invalid_block);
+            builder.seal_block(invalid_block);
+            emit_exit_const(builder, ctx, insn_pc, EXIT_UNDEFINED);
+            builder.ins().jump(ctx.exit_block, &[]);
+            builder.switch_to_block(valid_block);
+            builder.seal_block(valid_block);
             let nzcv = builder.ins().band_imm_s(spsr, 0xF000_0000);
             store_state(builder, ctx.state_ptr, STATE_NZCV, nzcv);
             let daif = builder.ins().band_imm_s(spsr, 0x3C0);
@@ -135,7 +160,11 @@ pub(super) fn emit_system(
             builder.ins().jump(ctx.exit_block, &[]);
             return Some(true);
         }
-        Instruction::Wfi => {}
+        Instruction::Wfi => {
+            emit_exit_const(builder, ctx, insn_pc.wrapping_add(4), EXIT_WFI);
+            builder.ins().jump(ctx.exit_block, &[]);
+            return Some(true);
+        }
         Instruction::Nop => {}
         Instruction::Svc { .. } => {
             emit_exit_const(builder, ctx, insn_pc, EXIT_SVC);

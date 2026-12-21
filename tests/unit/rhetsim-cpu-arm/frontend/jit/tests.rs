@@ -69,7 +69,10 @@ fn run(insns: &[u32]) -> ArmJitState {
     };
     for _ in 0..1000 {
         engine.execute(&mut state, &mut context, &fetch);
-        if state.exit_reason == EXIT_SVC {
+        if matches!(
+            state.exit_reason,
+            EXIT_SVC | EXIT_WFI | EXIT_FAULT | EXIT_UNDEFINED
+        ) {
             break;
         }
     }
@@ -189,7 +192,7 @@ fn msr_mrs_nzcv() {
 }
 
 #[test]
-fn wfi_advances() {
+fn wfi_exits_with_wfi_reason() {
     let state = run(&[
         0xD2800020, // MOVZ X0, #1
         0xD503207F, // WFI
@@ -197,7 +200,12 @@ fn wfi_advances() {
         0xD4000001,
     ]);
     assert_eq!(state.regs[0], 1);
-    assert_eq!(state.regs[1], 2);
+    assert_eq!(
+        state.regs[1], 0,
+        "WFI must stop before the next instruction"
+    );
+    assert_eq!(state.exit_reason, EXIT_WFI);
+    assert_eq!(state.pc, 8);
 }
 
 #[test]

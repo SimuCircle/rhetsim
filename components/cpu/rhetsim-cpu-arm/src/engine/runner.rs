@@ -1,7 +1,9 @@
 //! Interpreter loop and JIT step driver for the AArch64 CPU.
 
 use crate::cpu::state::ArmCpu;
-use crate::engine::jit::{ArmHelperContext, ArmJitState, EXIT_FAULT, EXIT_SVC};
+use crate::engine::jit::{
+    ArmHelperContext, ArmJitState, EXIT_FAULT, EXIT_SVC, EXIT_UNDEFINED, EXIT_WFI,
+};
 use crate::isa::arch::ExceptionLevel;
 use crate::isa::decode::{decode, Instruction};
 use crate::isa::memory::MemoryOps;
@@ -35,12 +37,6 @@ impl ArmCpu {
                 }
             }
         };
-        if raw == 0 {
-            // Legacy bare-metal halt word (also keeps existing hand-written
-            // test images terminating when execution falls off their end).
-            self.arch.halted = true;
-            return;
-        }
         let insn = decode(raw);
         self.arch.cur_raw = raw;
         let (state, mut ops) = self.split_for_isa();
@@ -153,15 +149,18 @@ impl ArmCpu {
             }
         } else if state.exit_reason == EXIT_SVC {
             self.exceptions += 1;
-            if self.arch.sysregs.vbar_el1 == 0 {
-                self.arch.halted = true;
-            } else {
-                let raw = self.mem_read(self.arch.pc, 4) as u32;
-                match decode(raw) {
-                    Instruction::Svc { imm } => self.arch.take_svc(imm),
-                    _ => self.arch.take_undefined_instruction(),
-                }
+            let raw = self.mem_read(self.arch.pc, 4) as u32;
+            self.arch.cur_raw = raw;
+            match decode(raw) {
+                Instruction::Svc { imm } => self.arch.take_svc(imm),
+                _ => self.arch.take_undefined_instruction(),
             }
+        } else if state.exit_reason == EXIT_WFI {
+            self.arch.wfi = true;
+            self.arch.wfi_pulse = true;
+        } else if state.exit_reason == EXIT_UNDEFINED {
+            self.exceptions += 1;
+            self.arch.take_undefined_instruction();
         }
         true
     }
@@ -177,12 +176,18 @@ impl ArmCpu {
                 continue;
             }
             let before = self.arch.insn_count;
+            self.arch.wfi_pulse = false;
             let used_jit = self.jit_step();
             if !used_jit {
                 self.step();
             }
             let ran = self.arch.insn_count - before;
             executed += ran.max(1);
+            // Stop at the WFI boundary so the hart parks before executing past
+            // it (and disabling interrupts again).
+            if self.arch.wfi_pulse {
+                break;
+            }
         }
         Ok(executed)
     }

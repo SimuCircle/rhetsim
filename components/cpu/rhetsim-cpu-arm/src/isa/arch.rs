@@ -112,6 +112,10 @@ pub struct ArchState {
     pub sysregs: SysRegFile,
     pub fp_simd: FpSimdState,
     pub halted: bool,
+    /// Hart executed WFI and is waiting for an interrupt wake-up.
+    pub wfi: bool,
+    /// WFI executed during the current exec slice (stop at the boundary).
+    pub wfi_pulse: bool,
     pub insn_count: u64,
     pub exclusive: Option<ExclusiveAccess>,
     pub cur_raw: u32,
@@ -128,6 +132,8 @@ impl ArchState {
             sysregs: SysRegFile::new(),
             fp_simd: FpSimdState::default(),
             halted: false,
+            wfi: false,
+            wfi_pulse: false,
             insn_count: 0,
             exclusive: None,
             cur_raw: 0,
@@ -143,6 +149,8 @@ impl ArchState {
         self.sysregs.reset();
         self.fp_simd = FpSimdState::default();
         self.halted = false;
+        self.wfi = false;
+        self.wfi_pulse = false;
         self.insn_count = 0;
         self.exclusive = None;
         self.cur_raw = 0;

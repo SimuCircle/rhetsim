@@ -7,7 +7,7 @@ use crate::isa::sysreg::SysRegFile;
 use rhetsim_kit::error::{RhetError, RhetResult};
 
 /// Format version stored in `UnitSnapshot::version`.
-pub const ARM_SNAPSHOT_VERSION: u32 = 2;
+pub const ARM_SNAPSHOT_VERSION: u32 = 3;
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"ARM64SNP";
 
@@ -59,6 +59,7 @@ fn snapshot_size() -> usize {
         + 32 * 2 * 64 / 8 // vector registers (32 x 128-bit)
         + 8 + 8 // fpcr, fpsr
         + 1 // halted
+        + 1 + 1 // wfi, wfi_pulse
         + 8 // insn_count
         + 1 + 8 + 1 + 8 // exclusive present, addr, size, value
         + 4 // cur_raw
@@ -120,6 +121,8 @@ pub(crate) fn save_arm_snapshot_data(cpu: &ArmCpu) -> Vec<u8> {
     data.extend_from_slice(&cpu.arch.fp_simd.fpcr.to_le_bytes());
     data.extend_from_slice(&cpu.arch.fp_simd.fpsr.to_le_bytes());
     data.push(cpu.arch.halted as u8);
+    data.push(cpu.arch.wfi as u8);
+    data.push(cpu.arch.wfi_pulse as u8);
     data.extend_from_slice(&cpu.arch.insn_count.to_le_bytes());
     match cpu.arch.exclusive {
         Some(exclusive) => {
@@ -204,6 +207,8 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> RhetResul
     let fpcr = reader.u64()?;
     let fpsr = reader.u64()?;
     let halted = reader.u8()? != 0;
+    let wfi = reader.u8()? != 0;
+    let wfi_pulse = reader.u8()? != 0;
     let insn_count = reader.u64()?;
     let exclusive_present = reader.u8()?;
     let exclusive_addr = reader.u64()?;
@@ -250,6 +255,8 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> RhetResul
     arch.fp_simd.fpcr = fpcr;
     arch.fp_simd.fpsr = fpsr;
     arch.halted = halted;
+    arch.wfi = wfi;
+    arch.wfi_pulse = wfi_pulse;
     arch.insn_count = insn_count;
     arch.exclusive = exclusive;
     arch.cur_raw = cur_raw;

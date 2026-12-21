@@ -199,6 +199,8 @@ pub const MIP_MEIP: u64 = 1 << 11;
 pub const MIP_LCOFI: u64 = 1 << 13;
 
 const SIE_MASK: u64 = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_LCOFI;
+/// Supervisor interrupt bits are delegatable; machine interrupts are not.
+const MIDELEG_MASK: u64 = SIE_MASK;
 const MIE_ALL: u64 = MIP_SSIP | MIP_MSIP | MIP_STIP | MIP_MTIP | MIP_SEIP | MIP_MEIP | MIP_LCOFI;
 
 /// M-mode can write software-injected interrupt bits:
@@ -312,7 +314,8 @@ impl CsrFile {
             mhpmcounter: [0; 32],
             misa: profile.misa(),
             misa_supported: profile.misa() & MISA_EXT_MASK,
-            has_vector: profile.implemented.contains(IsaExtensions::V),
+            has_vector: profile.implemented.contains(IsaExtensions::V)
+                || profile.partial.contains(IsaExtensions::V),
             mvendorid: profile.mvendorid,
             marchid: profile.marchid,
             mimpid: profile.mimpid,
@@ -449,7 +452,22 @@ impl CsrFile {
                 if !self.has_fp() {
                     val &= !MSTATUS_FS_MASK;
                 }
-                self.mstatus = (self.mstatus & !MSTATUS_WRITABLE) | (val & MSTATUS_WRITABLE);
+                // MPP is WARL: mode 2 is reserved. Preserve the previous legal
+                // value (or fall back to U when the old value is also bad).
+                let old_mpp = self.mstatus & MSTATUS_MPP_MASK;
+                let requested_mpp = val & MSTATUS_MPP_MASK;
+                let mpp = if requested_mpp == (2 << 11) {
+                    if old_mpp == (2 << 11) {
+                        0
+                    } else {
+                        old_mpp
+                    }
+                } else {
+                    requested_mpp
+                };
+                let mut next = (self.mstatus & !MSTATUS_WRITABLE) | (val & MSTATUS_WRITABLE);
+                next = (next & !MSTATUS_MPP_MASK) | mpp;
+                self.mstatus = next;
                 if !self.has_vector {
                     self.mstatus &= !MSTATUS_VS_MASK;
                 }
@@ -458,7 +476,7 @@ impl CsrFile {
                 }
             }
             MEDELEG => self.medeleg = val & self.medeleg_mask(),
-            MIDELEG => self.mideleg = val,
+            MIDELEG => self.mideleg = val & MIDELEG_MASK,
             MIE => self.mie = val & MIE_ALL,
             MTVEC => self.mtvec = val & !0x2,
             MCOUNTEREN => self.mcounteren = val & 0x7,
@@ -677,8 +695,9 @@ impl CsrFile {
             return None;
         }
 
-        let m_pending = pending & !self.mideleg;
-        let s_pending = pending & self.mideleg;
+        let delegated = self.mideleg & MIDELEG_MASK;
+        let m_pending = pending & !delegated;
+        let s_pending = pending & delegated;
 
         let m_global = priv_mode < PRV_M || (self.mstatus & MSTATUS_MIE != 0);
         let s_global = priv_mode < PRV_S || (priv_mode == PRV_S && self.mstatus & MSTATUS_SIE != 0);
@@ -728,7 +747,7 @@ impl CsrFile {
         let is_int = cause & MCAUSE_INTERRUPT != 0;
         let num = cause & !MCAUSE_INTERRUPT;
         if is_int {
-            (self.mideleg >> num) & 1 != 0
+            num < 64 && ((self.mideleg & MIDELEG_MASK) >> num) & 1 != 0
         } else {
             (self.medeleg >> num) & 1 != 0
         }
@@ -738,7 +757,14 @@ impl CsrFile {
         self.mepc = pc;
         self.mcause = cause;
         self.mtval = tval;
+        let prev_mode = if matches!(prev_mode, PRV_U | PRV_S | PRV_M) {
+            prev_mode
+        } else {
+            PRV_U
+        };
         let mie_bit = self.mstatus & MSTATUS_MIE;
+        // Per the privileged spec, MPRV is cleared by MRET/SRET returning to
+        // a mode less privileged than M, not by trap entry into M-mode.
         self.mstatus = (self.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP_MASK))
             | (if mie_bit != 0 { MSTATUS_MPIE } else { 0 })
             | ((prev_mode as u64) << 11);
@@ -770,10 +796,19 @@ impl CsrFile {
 
     pub fn mret(&mut self) -> (u64, u8) {
         let mpie = self.mstatus & MSTATUS_MPIE;
-        let mpp = ((self.mstatus & MSTATUS_MPP_MASK) >> 11) as u8;
-        self.mstatus = (self.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP_MASK))
+        let mpp = match ((self.mstatus & MSTATUS_MPP_MASK) >> 11) as u8 {
+            PRV_U => PRV_U,
+            PRV_S => PRV_S,
+            PRV_M => PRV_M,
+            _ => PRV_U,
+        };
+        let mut next = (self.mstatus & !(MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP_MASK))
             | (if mpie != 0 { MSTATUS_MIE } else { 0 })
             | MSTATUS_MPIE;
+        if mpp != PRV_M {
+            next &= !MSTATUS_MPRV;
+        }
+        self.mstatus = next;
         (self.epc_read(self.mepc), mpp)
     }
 
@@ -784,14 +819,18 @@ impl CsrFile {
         } else {
             PRV_U
         };
-        self.mstatus = (self.mstatus & !(MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP))
+        let mut next = (self.mstatus & !(MSTATUS_SIE | MSTATUS_SPIE | MSTATUS_SPP))
             | (if spie != 0 { MSTATUS_SIE } else { 0 })
             | MSTATUS_SPIE;
+        if spp != PRV_M {
+            next &= !MSTATUS_MPRV;
+        }
+        self.mstatus = next;
         (self.epc_read(self.sepc), spp)
     }
 
     pub fn state_size() -> usize {
-        106 * 8
+        109 * 8
     }
 
     pub fn save(&self) -> Vec<u8> {
@@ -832,6 +871,9 @@ impl CsrFile {
         for value in &self.pmpaddr {
             buf.extend_from_slice(&value.to_le_bytes());
         }
+        for &v in &[self.misa, self.mcounteren, self.scounteren] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
         buf
     }
 
@@ -850,6 +892,9 @@ impl CsrFile {
         };
 
         self.mstatus = r(0);
+        if self.mstatus & MSTATUS_MPP_MASK == (2 << 11) {
+            self.mstatus &= !MSTATUS_MPP_MASK;
+        }
         self.mie = r(8);
         self.mip = r(16);
         self.mtvec = r(24);
@@ -860,7 +905,7 @@ impl CsrFile {
 
         if data.len() >= 17 * 8 {
             self.medeleg = r(64);
-            self.mideleg = r(72);
+            self.mideleg = r(72) & MIDELEG_MASK;
             self.stvec = r(80);
             self.sscratch = r(88);
             self.sepc = r(96);
@@ -899,7 +944,7 @@ impl CsrFile {
             self.mhpmcounter = [0; 32];
         }
 
-        if data.len() >= Self::state_size() {
+        if data.len() >= 106 * 8 {
             self.mseccfg = r(696);
             self.pmpcfg[0] = r(704);
             self.pmpcfg[1] = r(712);
@@ -910,6 +955,19 @@ impl CsrFile {
             self.mseccfg = 0;
             self.pmpcfg = [0; 2];
             self.pmpaddr = [0; 16];
+        }
+
+        if data.len() >= Self::state_size() {
+            self.misa = MISA_MXL_RV64 | (r(848) & self.misa_supported);
+            self.has_vector = self.misa & (1 << 21) != 0;
+            self.mcounteren = r(856) & 0x7;
+            self.scounteren = r(864) & 0x7;
+        }
+        if !self.has_vector {
+            self.mstatus &= !MSTATUS_VS_MASK;
+        }
+        if !self.has_fp() {
+            self.mstatus &= !MSTATUS_FS_MASK;
         }
     }
 }

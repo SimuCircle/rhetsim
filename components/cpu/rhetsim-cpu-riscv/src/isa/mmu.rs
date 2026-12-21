@@ -36,7 +36,7 @@ pub struct PageFault {
 }
 
 impl PageFault {
-    fn new(access: AccessType, va: u64) -> Self {
+    pub(crate) fn new(access: AccessType, va: u64) -> Self {
         let cause = match access {
             AccessType::Fetch => 12,
             AccessType::Load => 13,
@@ -105,6 +105,18 @@ pub(crate) fn translate_sv39_perms(
     )
 }
 
+/// True when `va` is a canonical Sv39 virtual address (bits 63:39 equal
+/// bit 38). Non-canonical addresses must raise a page fault instead of
+/// aliasing the sign-extended low 39 bits.
+pub fn canonical_sv39(va: u64) -> bool {
+    let upper = va >> 39;
+    if (va >> 38) & 1 == 0 {
+        upper == 0
+    } else {
+        upper == (1u64 << 25) - 1
+    }
+}
+
 /// Fallible page-table walk; a bus error while reading a PTE propagates as a
 /// guest access fault instead of being treated as a zero PTE.
 pub(crate) fn translate_sv39_perms_checked(
@@ -116,9 +128,18 @@ pub(crate) fn translate_sv39_perms_checked(
     pte_attr_mask: u64,
     phys_read_u64: &dyn Fn(u64) -> Result<u64, PageFault>,
 ) -> Result<(u64, u8), PageFault> {
+    if !matches!(priv_mode, 0 | 1 | 3) {
+        return Err(PageFault::new(access, va));
+    }
     let mode = (satp >> 60) & 0xF;
+    if mode != 0 && mode != 8 {
+        return Err(PageFault::new(access, va));
+    }
     if mode == 0 || priv_mode == 3 {
         return Ok((va, PERM_R | PERM_W | PERM_X));
+    }
+    if !canonical_sv39(va) {
+        return Err(PageFault::new(access, va));
     }
 
     let root_ppn = satp & 0x0FFF_FFFF_FFFF;
@@ -221,6 +242,9 @@ fn check_perm_bits(
     mstatus: u64,
     va: u64,
 ) -> Result<(), PageFault> {
+    if !matches!(priv_mode, 0 | 1 | 3) {
+        return Err(PageFault::new(access, va));
+    }
     let u_bit = perm & PERM_U != 0;
     let sum = mstatus & MSTATUS_SUM != 0;
     let mxr = mstatus & MSTATUS_MXR != 0;

@@ -2,13 +2,14 @@
 
 use crate::cpu::memory::{
     access_world, phys_read_mem, phys_read_mem_checked, phys_write_mem, phys_write_mem_checked,
-    read_segments_mem, translate_mem, translate_segments_mem, write_segments_mem, AccessSegments,
+    read_segments_mem, translate_mem, translate_segments_mem, write_segments_reserved,
+    AccessSegments,
 };
 use crate::cpu::state::MttcgContext;
 use crate::cpu::trap::check_interrupt_state;
 use crate::cpu::wfi::time_value;
 use crate::engine::jit::JitEngine;
-use crate::isa::arch::ArchState;
+use crate::isa::arch::{ArchState, Reservation};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
 use rhetsim_kit::bus::mem_bus::MemBus;
@@ -168,8 +169,15 @@ impl MemoryOps for CpuOps<'_> {
         value: u64,
     ) -> Result<(), PageFault> {
         let segments = self.translate_segments(state, va, AccessType::Store, size as u64)?;
-        write_segments_mem(self.bus, self.initiator, state, &segments, value)
-            .map_err(|_| PageFault::access_fault(AccessType::Store, va))
+        write_segments_reserved(
+            self.bus,
+            self.initiator,
+            state,
+            self.mttcg,
+            &segments,
+            value,
+        )
+        .map_err(|_| PageFault::access_fault(AccessType::Store, va))
     }
 
     fn amo(&mut self, state: &mut ArchState, funct5: u8, funct3: u8, rd: u8, src2: u64, pa: u64) {
@@ -186,6 +194,8 @@ impl MemoryOps for CpuOps<'_> {
         pa: u64,
     ) -> RhetResult<()> {
         let is_word = funct3 == 2;
+        let byte_size = if is_word { 4usize } else { 8usize };
+        let bit_mask = if is_word { 0xFFFF_FFFFu64 } else { u64::MAX };
 
         if let Some(monitor) = self.mttcg.as_ref().map(|ctx| Arc::clone(&ctx.monitor)) {
             let size = if is_word {
@@ -196,32 +206,82 @@ impl MemoryOps for CpuOps<'_> {
             let hart = state.csr.mhartid;
             match funct5 {
                 0x02 => {
-                    // LR: load and register a reservation.
-                    let raw = self.phys_atomic_load(state, pa, size)?;
+                    // LR: load and register a reservation keyed by hart/PA/size.
+                    // Holding the monitor across load+reserve prevents a store
+                    // from slipping between the load and the epoch snapshot.
+                    let raw = {
+                        let mut reservation = monitor.lock();
+                        let raw = self.phys_atomic_load(state, pa, size)?;
+                        reservation.reserve(hart, pa, byte_size as u8, raw & bit_mask);
+                        raw
+                    };
+                    let masked = raw & bit_mask;
                     let val = if is_word {
                         raw as i32 as i64 as u64
                     } else {
                         raw
                     };
-                    monitor.lock().reserve(hart, pa, size as u8, raw);
+                    state.reservation = Some(Reservation {
+                        pa,
+                        size: byte_size as u8,
+                        value: masked,
+                    });
                     state.set_rd(rd, val);
                 }
                 0x03 => {
-                    // SC: succeed only if the reservation is still valid and
-                    // the compare-exchange matches the value loaded by LR.
+                    // SC: the local reservation must still exist (traps and
+                    // overlapping stores clear it), the monitor must have no
+                    // newer store/AMO/SC epoch, and the memory value must
+                    // still match. The store itself is an independent atomic
+                    // write; success never depends on a CAS against the
+                    // LR-loaded value, so value ABA cannot fake success.
+                    let local = state.reservation.take();
+                    let expected = match local {
+                        Some(res) if res.pa == pa && res.size as usize == byte_size => {
+                            Some(res.value & bit_mask)
+                        }
+                        _ => None,
+                    };
                     let mut reservation = monitor.lock();
-                    let success = match reservation.check_reservation(hart, pa, size as u8) {
-                        Some(expected) => {
-                            let old = self.phys_atomic_cas(state, pa, size, expected, src2)?;
-                            if old == expected {
-                                reservation.sc_done();
-                                true
-                            } else {
-                                false
+                    let mut success = false;
+                    if let Some(expected) = expected {
+                        if let Some(observed) =
+                            reservation.check_reservation(hart, pa, byte_size as u8)
+                        {
+                            if observed & bit_mask == expected {
+                                match self.phys_atomic_load(state, pa, size) {
+                                    Ok(current) => {
+                                        let current = current & bit_mask;
+                                        if current == expected {
+                                            match self.phys_atomic_cas(
+                                                state,
+                                                pa,
+                                                size,
+                                                current,
+                                                src2 & bit_mask,
+                                            ) {
+                                                Ok(old) if old & bit_mask == current => {
+                                                    reservation.sc_done();
+                                                    success = true;
+                                                }
+                                                Ok(_) => {}
+                                                Err(error) => {
+                                                    reservation.clear(hart);
+                                                    drop(reservation);
+                                                    return Err(error);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        reservation.clear(hart);
+                                        drop(reservation);
+                                        return Err(error);
+                                    }
+                                }
                             }
                         }
-                        None => false,
-                    };
+                    }
                     reservation.clear(hart);
                     drop(reservation);
                     state.set_rd(rd, if success { 0 } else { 1 });
@@ -240,40 +300,55 @@ impl MemoryOps for CpuOps<'_> {
                     state.set_rd(rd, old);
                 }
             }
-            state.reservation = None;
+            if funct5 != 0x02 {
+                state.reservation = None;
+            }
             return Ok(());
         }
 
         match funct5 {
             0x02 => {
                 // LR
-                let size = if is_word { 4 } else { 8 };
-                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, size)?;
+                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, byte_size)?;
                 let val = if is_word {
                     raw as i32 as i64 as u64
                 } else {
                     raw
                 };
                 state.set_rd(rd, val);
-                state.reservation = Some(pa);
+                state.reservation = Some(Reservation {
+                    pa,
+                    size: byte_size as u8,
+                    value: raw & bit_mask,
+                });
             }
             0x03 => {
-                // SC
-                if state.reservation == Some(pa) {
-                    let size = if is_word { 4 } else { 8 };
-                    let result =
-                        phys_write_mem_checked(self.bus, self.initiator, state, pa, size, src2);
-                    state.reservation = None;
-                    result?;
-                    state.set_rd(rd, 0);
-                } else {
-                    state.set_rd(rd, 1);
+                // SC: check address, size and value, then write atomically in
+                // this single-thread path. Any mismatch is a normal SC failure.
+                let reservation = state.reservation.take();
+                let mut success = false;
+                if let Some(res) = reservation {
+                    if res.pa == pa && res.size as usize == byte_size {
+                        let raw =
+                            phys_read_mem_checked(self.bus, self.initiator, state, pa, byte_size)?;
+                        if raw & bit_mask == res.value & bit_mask {
+                            phys_write_mem_checked(
+                                self.bus,
+                                self.initiator,
+                                state,
+                                pa,
+                                byte_size,
+                                src2 & bit_mask,
+                            )?;
+                            success = true;
+                        }
+                    }
                 }
-                state.reservation = None;
+                state.set_rd(rd, if success { 0 } else { 1 });
             }
             _ => {
-                let size = if is_word { 4 } else { 8 };
-                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, size)?;
+                state.reservation = None;
+                let raw = phys_read_mem_checked(self.bus, self.initiator, state, pa, byte_size)?;
                 let (old, new_val) = if is_word {
                     let old = raw as i32 as i64 as u64;
                     let s2 = src2 as i32;
@@ -307,7 +382,7 @@ impl MemoryOps for CpuOps<'_> {
                     };
                     (old, nv)
                 };
-                phys_write_mem_checked(self.bus, self.initiator, state, pa, size, new_val)?;
+                phys_write_mem_checked(self.bus, self.initiator, state, pa, byte_size, new_val)?;
                 state.set_rd(rd, old);
             }
         }

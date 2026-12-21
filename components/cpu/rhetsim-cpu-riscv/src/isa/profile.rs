@@ -146,8 +146,11 @@ pub struct CpuProfile {
     pub vendor: &'static str,
     /// Extensions the real CPU advertises.
     pub declared: IsaExtensions,
-    /// Extensions this simulator currently implements for the profile.
+    /// Extensions this simulator fully implements for the profile.
     pub implemented: IsaExtensions,
+    /// Extensions with an explicitly limited/partial implementation. These are
+    /// not advertised in `dts_isa` and remain visible through `missing()`.
+    pub partial: IsaExtensions,
     pub dts_isa: &'static str,
     pub dts_compatible: &'static [&'static str],
     pub mvendorid: u64,
@@ -161,12 +164,18 @@ impl CpuProfile {
         self.declared.difference(self.implemented)
     }
 
+    /// Extensions that are declared but neither fully implemented nor
+    /// explicitly accepted as partial.
+    pub fn missing_required(&self) -> IsaExtensions {
+        self.missing().difference(self.partial)
+    }
+
     pub fn is_implemented(&self) -> bool {
         self.missing().is_empty()
     }
 
     pub fn misa(&self) -> u64 {
-        self.implemented.misa()
+        self.implemented.union(self.partial).misa()
     }
 }
 
@@ -188,6 +197,7 @@ const RHETSIM_IMA_PROFILE: CpuProfile = CpuProfile {
     vendor: "RhetSim",
     declared: RHETSIM_IMA_IMPLEMENTED,
     implemented: RHETSIM_IMA_IMPLEMENTED,
+    partial: IsaExtensions::NONE,
     dts_isa: "rv64ima",
     dts_compatible: &["rhetsim,rv64ima"],
     mvendorid: 0,
@@ -224,6 +234,7 @@ pub const VIRT_PROFILE: CpuProfile = CpuProfile {
     vendor: "RhetSim",
     declared: RHETSIM_VIRT_IMPLEMENTED,
     implemented: RHETSIM_VIRT_IMPLEMENTED,
+    partial: IsaExtensions::NONE,
     dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf",
     dts_compatible: &["rhetsim,virt"],
     mvendorid: 0,
@@ -255,6 +266,7 @@ pub const U74_PROFILE: CpuProfile = CpuProfile {
         .union(IsaExtensions::ZBA)
         .union(IsaExtensions::ZBB)
         .union(IsaExtensions::SSCOFPMF),
+    partial: IsaExtensions::NONE,
     dts_isa: "rv64gc_zba_zbb_sscofpmf",
     dts_compatible: &["sifive,u74"],
     mvendorid: 0x489,
@@ -291,6 +303,7 @@ pub const C908_PROFILE: CpuProfile = CpuProfile {
     vendor: "T-Head",
     declared: C908_IMPLEMENTED,
     implemented: C908_IMPLEMENTED,
+    partial: IsaExtensions::NONE,
     dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync",
     dts_compatible: &["thead,c908"],
     mvendorid: 0x5b7,
@@ -301,18 +314,19 @@ pub const C908_PROFILE: CpuProfile = CpuProfile {
 /// C908 with the 128-bit RVV 1.0 vector unit (the K230 big core, aligned with
 /// QEMU `thead-c908v`).
 ///
-/// Only a subset of the vector ISA is implemented today; the vector
-/// execution gate in `rhetsim-cpu-riscv` requires this profile bit, and every
-/// unsupported encoding must trap illegal instead of aliasing another
-/// instruction.
-const C908V_IMPLEMENTED: IsaExtensions = C908_IMPLEMENTED.union(IsaExtensions::V);
+/// Only a subset of the vector ISA is implemented today, so V is declared as
+/// hardware capability and recorded in `partial`, not claimed in `implemented`
+/// or `dts_isa`. The execution gate still accepts the partial subset and every
+/// unsupported encoding traps illegal instead of aliasing another instruction.
+const C908V_DECLARED: IsaExtensions = C908_IMPLEMENTED.union(IsaExtensions::V);
 
 pub const C908V_PROFILE: CpuProfile = CpuProfile {
     name: "c908v",
     vendor: "T-Head",
-    declared: C908V_IMPLEMENTED,
-    implemented: C908V_IMPLEMENTED,
-    dts_isa: "rv64imafdcv_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync",
+    declared: C908V_DECLARED,
+    implemented: C908_IMPLEMENTED,
+    partial: IsaExtensions::V,
+    dts_isa: "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkc_zkt_zicbom_zicboz_zihintpause_svinval_svnapot_svpbmt_sstc_sscofpmf_xtheadba_xtheadbb_xtheadbs_xtheadcmo_xtheadcondmov_xtheadfmemidx_xtheadfmv_xtheadmac_xtheadmemidx_xtheadmempair_xtheadsync",
     dts_compatible: &["thead,c908"],
     mvendorid: 0x5b7,
     marchid: 0x8d143000,
@@ -436,7 +450,8 @@ impl RiscvCpuType {
 
     /// True when the profile implements the vector extension.
     pub fn has_vector(self) -> bool {
-        self.profile().implemented.contains(IsaExtensions::V)
+        let profile = self.profile();
+        profile.implemented.contains(IsaExtensions::V) || profile.partial.contains(IsaExtensions::V)
     }
 
     /// True when the profile implements single-precision floating point (F).
@@ -475,9 +490,10 @@ impl RiscvCpuType {
         self.profile().misa()
     }
 
-    /// Reject a profile whose declared extensions are not all implemented.
+    /// Reject a profile whose declared extensions are neither implemented
+    /// nor explicitly accepted as partial.
     pub fn ensure_implemented(self) -> Result<(), String> {
-        let missing = self.profile().missing();
+        let missing = self.profile().missing_required();
         if missing.is_empty() {
             Ok(())
         } else {
@@ -508,6 +524,8 @@ pub struct RiscvCpuProfile {
     pub declared: IsaExtensions,
     /// Extensions this simulator implements for the profile.
     pub implemented: IsaExtensions,
+    /// Extensions with an explicitly partial implementation.
+    pub partial: IsaExtensions,
     /// Device-tree `riscv,isa` string.
     pub dts_isa: String,
     /// Device-tree compatible strings.
@@ -540,6 +558,7 @@ impl RiscvCpuProfile {
             vendor: "RhetSim".to_string(),
             declared: implemented,
             implemented,
+            partial: IsaExtensions::NONE,
             summary: format!("RhetSim — {dts_isa}"),
             dts_isa,
             dts_compatible: Vec::new(),
@@ -564,6 +583,7 @@ impl RiscvCpuProfile {
             vendor: profile.vendor.to_string(),
             declared: profile.declared,
             implemented: profile.implemented,
+            partial: profile.partial,
             dts_isa: profile.dts_isa.to_string(),
             dts_compatible: profile
                 .dts_compatible
@@ -602,14 +622,15 @@ impl RiscvCpuProfile {
         ProfileDescriptor::new(self.name.clone(), &aliases, self.summary.clone())
     }
 
-    /// Extensions declared but not implemented by this profile.
+    /// Extensions declared but not fully implemented by this profile.
     pub fn missing(&self) -> IsaExtensions {
         self.declared.difference(self.implemented)
     }
 
-    /// Reject a profile whose declared extensions are not all implemented.
+    /// Reject a profile whose declared extensions are neither implemented
+    /// nor explicitly accepted as partial.
     pub fn ensure_implemented(&self) -> Result<(), String> {
-        let missing = self.missing();
+        let missing = self.missing().difference(self.partial);
         if missing.is_empty() {
             Ok(())
         } else {
@@ -623,7 +644,7 @@ impl RiscvCpuProfile {
 
     /// `misa` value for this profile.
     pub fn misa(&self) -> u64 {
-        self.implemented.misa()
+        self.implemented.union(self.partial).misa()
     }
 }
 

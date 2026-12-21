@@ -62,6 +62,7 @@ fn execute(block: &CompiledBlock) -> [u64; 32] {
         fcsr: 0,
         fp_dirty: 0,
         fs: 0,
+        reservation_active: 0,
     };
     let mut context = HelperContext::new(std::ptr::null_mut(), no_load, no_store);
     context.read_tlb = read_tlb.as_mut_ptr() as *mut std::ffi::c_void;

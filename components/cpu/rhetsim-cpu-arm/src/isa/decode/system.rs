@@ -85,8 +85,14 @@ pub(super) fn decode_system(insn: u32) -> Option<Instruction> {
     if insn == 0xD503201F {
         return Some(Instruction::Nop);
     }
-    if insn == 0xD503207F || insn == 0xD503205F {
+    // WFI waits for an interrupt (modeled as real wait state). WFE waits for
+    // an event; without a modeled event register it is a hint/no-op so
+    // spin-table holding-pen loops keep polling memory.
+    if insn == 0xD503207F {
         return Some(Instruction::Wfi);
+    }
+    if insn == 0xD503205F {
+        return Some(Instruction::Nop);
     }
     if insn == 0xD503209F || insn == 0xD50320BF {
         return Some(Instruction::Nop);

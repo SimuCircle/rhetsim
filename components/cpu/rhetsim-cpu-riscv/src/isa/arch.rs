@@ -27,6 +27,14 @@ pub(crate) fn priv_name(mode: u8) -> &'static str {
     }
 }
 
+/// LR/SC reservation: physical address, access width and value loaded by LR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reservation {
+    pub pa: u64,
+    pub size: u8,
+    pub value: u64,
+}
+
 /// Architectural state of one RISC-V hart.
 pub struct ArchState {
     pub cpu_type: RiscvCpuType,
@@ -36,7 +44,7 @@ pub struct ArchState {
     pub pc: u64,
     pub halted: bool,
     pub csr: CsrFile,
-    pub reservation: Option<u64>,
+    pub reservation: Option<Reservation>,
     pub priv_mode: u8,
     pub insn_size: u64,
     pub insn_count: u64,
@@ -152,7 +160,14 @@ impl ArchState {
     }
 
     /// Switch privilege level; translation caches are mode-sensitive.
+    /// Reserved modes are clamped to U-mode so malformed state cannot bypass
+    /// page-table permission checks.
     pub(crate) fn enter_priv(&mut self, mode: u8) {
+        let mode = if matches!(mode, csr::PRV_U | csr::PRV_S | csr::PRV_M) {
+            mode
+        } else {
+            csr::PRV_U
+        };
         if mode != self.priv_mode {
             self.priv_mode = mode;
             self.tlb.flush();
@@ -176,7 +191,10 @@ impl ArchState {
             && self.priv_mode == csr::PRV_M
             && self.csr.mstatus & csr::MSTATUS_MPRV != 0
         {
-            ((self.csr.mstatus & csr::MSTATUS_MPP_MASK) >> 11) as u8
+            match ((self.csr.mstatus & csr::MSTATUS_MPP_MASK) >> 11) as u8 {
+                csr::PRV_S | csr::PRV_M => ((self.csr.mstatus & csr::MSTATUS_MPP_MASK) >> 11) as u8,
+                _ => csr::PRV_U,
+            }
         } else {
             self.priv_mode
         }
@@ -202,8 +220,9 @@ impl ArchState {
     }
 
     pub(crate) fn take_trap(&mut self, cause: u64, tval: u64) -> StepOutcome {
-        // Any trap wakes a hart parked in WFI.
+        // Any trap wakes a hart parked in WFI and invalidates LR/SC state.
         self.wfi = false;
+        self.reservation = None;
         let delegated = self.priv_mode <= csr::PRV_S && self.csr.is_delegated(cause);
 
         let is_interrupt = cause & (1u64 << 63) != 0;

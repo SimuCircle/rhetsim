@@ -259,7 +259,8 @@ fn decode_barriers_and_cache_hints() {
         }
     );
     assert_eq!(decode(0xD5033F5F), Instruction::Clrex);
-    assert_eq!(decode(0xD503205F), Instruction::Wfi);
+    assert_eq!(decode(0xD503205F), Instruction::Nop); // WFE: event hint
+    assert_eq!(decode(0xD503207F), Instruction::Wfi);
 }
 
 #[test]
