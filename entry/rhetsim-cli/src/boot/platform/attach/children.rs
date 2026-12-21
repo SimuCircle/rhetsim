@@ -84,19 +84,12 @@ pub(super) fn attach_children(
             hart_irq_providers(child_domain)
         };
         let child_view = DomainView::at(expanded, child_path).map_err(|error| error.to_string())?;
-        let (child_dram_base, child_dram_size) =
-            rhetsim_manifest::boot_plan::domain_dram(&child_view, &prep.catalog);
-        let child_dram_host = if is_shared {
-            Arc::clone(&root.root_dram_host)
-        } else {
-            child_domain
-                .host_memory
-                .values()
-                .find(|host| host.base() == child_dram_base && host.size() == child_dram_size)
-                .or_else(|| child_domain.host_memory.values().next())
-                .cloned()
-                .ok_or_else(|| format!("child '{}' has no host memory", child_path.as_str()))?
-        };
+        if child_domain.host_memory.is_empty() {
+            return Err(format!(
+                "child '{}' has no host memory",
+                child_path.as_str()
+            ));
+        }
         let power_state = built
             .platform
             .power_state(child_path)
@@ -121,25 +114,14 @@ pub(super) fn attach_children(
             }
         }
         let child_multi = child_cpus.len() > 1;
-        if is_shared {
-            if prep.local_core_view {
-                for (hart, unit) in child_cpus.iter_mut().enumerate() {
-                    if let Some(control) =
-                        unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
-                    {
-                        control
-                            .configure_boot_handoff(hart, None, true)
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
-            }
-        } else if !child_multi {
-            let (ptr, base, size) = child_dram_host.host_info();
-            for unit in &mut child_cpus {
+        if is_shared && prep.local_core_view {
+            for (hart, unit) in child_cpus.iter_mut().enumerate() {
                 if let Some(control) =
                     unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
                 {
-                    control.set_direct_memory(ptr, base, size);
+                    control
+                        .configure_boot_handoff(hart, None, true)
+                        .map_err(|error| error.to_string())?;
                 }
             }
         }

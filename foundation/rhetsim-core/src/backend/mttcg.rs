@@ -38,6 +38,12 @@ pub trait MttcgHart: Send + 'static {
     }
     /// Wire this hart into the shared clock and the host fence epoch.
     fn enable_mttcg(&mut self, clock: Arc<AtomicU64>, fence_epoch: Arc<AtomicU64>);
+    /// Drop any single-thread raw direct-memory fast-TLB handle before the
+    /// engine runs this hart on a worker thread. Free-running harts always
+    /// execute on worker threads, so raw guest-RAM pointers would race with
+    /// supervisor-thread device polling; all guest accesses must use the
+    /// synchronized MemBus instead.
+    fn disable_direct_memory(&mut self) {}
 
     /// Platform-shared atomic monitor, when this hart provides one. The
     /// runtime takes the first hart's handle and distributes it to every

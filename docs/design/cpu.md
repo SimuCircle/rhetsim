@@ -165,9 +165,11 @@ harts = 1
   ISA 语义。
 - MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
   per-hart 锁；deterministic scope 按 quantum 顺序执行。MTTCG 只有 Safe
-  模式（原 fast/direct-DRAM 宣称已移除）：启用时清除单线程 JIT fast-TLB
-  的 direct-memory 句柄并走 MemBus 同步路径，避免多 hart 并发裸指针访问
-  共享 RAM；`RiscvCpu` 不再依赖 `unsafe impl Send/Sync`。
+  模式（原 fast/direct-DRAM 宣称已移除）：free-running 引擎在执行前无条件
+  清除单线程 JIT fast-TLB 的 direct-memory 句柄（无论 hart 数与
+  `MttcgConfig::enabled`），所有 guest 访问走 MemBus 同步路径，避免 worker
+  线程与 supervisor 设备轮询并发裸指针访问共享 RAM；`RiscvCpu` 不再依赖
+  `unsafe impl Send/Sync`。
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
   语义由 `ExecutionBackend`、`MttcgHart`、CPU 组件内的 `CpuProfile` 与
   组件内部实现承载。

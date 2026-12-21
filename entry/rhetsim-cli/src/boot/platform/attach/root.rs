@@ -335,19 +335,9 @@ pub(super) fn attach_root(
             MttcgMode::Safe
         };
         let root_multi = root_cpus.len() > 1;
-        // Direct-memory fast TLB stays a single-thread optimization only;
-        // multi-hart MTTCG clears it in `enable_mttcg` and uses MemBus.
-        let use_direct = !root_multi;
-        if use_direct {
-            let (ptr, base, size) = root_dram_host.host_info();
-            for unit in &mut root_cpus {
-                if let Some(control) =
-                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
-                {
-                    control.set_direct_memory(ptr, base, size);
-                }
-            }
-        }
+        // Boot harts run in the threaded free-running engine, so the
+        // single-thread direct-memory fast TLB must stay disabled; all guest
+        // RAM accesses go through the synchronized MemBus.
         let mut big_entry = None;
         if let Some(big) = &prep.big_core {
             if root_cpus.len() < 2 {

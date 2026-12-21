@@ -640,6 +640,14 @@ pub fn run_mttcg_boot(
         .map(|_| Arc::new(HartStatus::new()))
         .collect();
 
+    // Free-running harts always execute on worker threads while the engine
+    // supervisor polls host devices. Drop any single-thread raw direct-memory
+    // fast-TLB handle unconditionally; `config.enabled` only controls the
+    // shared-monitor policy and is not a memory-safety switch.
+    for cpu in cpus.iter_mut() {
+        cpu.disable_direct_memory();
+    }
+
     if config.enabled {
         // Share one atomic monitor across the scope: AMO/LR/SC serialization
         // and reservation epochs must span harts. The first provider's handle

@@ -259,9 +259,17 @@ impl RiscvCpu {
             // raw fast-TLB path would be a data race on shared guest RAM, so
             // drop the direct-memory handle and invalidate cached entries; all
             // accesses then go through the synchronized MemBus.
-            self.dram_host_ptr = None;
-            self.arch.flush_fast_tlb();
+            self.disable_direct_memory();
         }
+    }
+
+    /// Drop the single-thread raw direct-memory fast-TLB handle and flush
+    /// cached direct entries. The free-running engine calls this for every
+    /// hart before spawning worker threads, regardless of whether MTTCG
+    /// shared-monitor policy is enabled.
+    pub fn disable_direct_memory(&mut self) {
+        self.dram_host_ptr = None;
+        self.arch.flush_fast_tlb();
     }
 
     pub fn is_mttcg(&self) -> bool {

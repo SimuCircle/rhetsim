@@ -98,6 +98,10 @@ impl MttcgHart for RiscvMttcgHart {
             .enable_mttcg(clock, fence_epoch, self.monitor.clone());
     }
 
+    fn disable_direct_memory(&mut self) {
+        self.cpu.disable_direct_memory();
+    }
+
     fn atomic_monitor_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         Some(Arc::clone(&self.monitor) as Arc<dyn std::any::Any + Send + Sync>)
     }

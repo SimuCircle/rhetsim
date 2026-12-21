@@ -445,6 +445,7 @@ struct StepHart {
     executed: u64,
     limit: u64,
     halted: bool,
+    direct_memory_cleared: Option<Arc<AtomicBool>>,
 }
 
 impl StepHart {
@@ -453,7 +454,13 @@ impl StepHart {
             executed: 0,
             limit,
             halted: false,
+            direct_memory_cleared: None,
         }
+    }
+
+    fn with_direct_memory_tracker(mut self, cleared: Arc<AtomicBool>) -> Self {
+        self.direct_memory_cleared = Some(cleared);
+        self
     }
 }
 
@@ -500,9 +507,50 @@ impl MttcgHart for StepHart {
 
     fn enable_mttcg(&mut self, _clock: Arc<AtomicU64>, _fence_epoch: Arc<AtomicU64>) {}
 
+    fn disable_direct_memory(&mut self) {
+        if let Some(cleared) = &self.direct_memory_cleared {
+            cleared.store(true, Ordering::Release);
+        }
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
+}
+
+#[test]
+fn free_running_engine_disables_direct_memory_when_shared_policy_is_off() {
+    let cleared = Arc::new(AtomicBool::new(false));
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(
+        StepHart::new(2).with_direct_memory_tracker(Arc::clone(&cleared)),
+    )];
+    let mut config = config();
+    config.enabled = false;
+    let (_, result) = run_mttcg_boot(
+        harts,
+        platform,
+        rhetsim_runtime::mttcg::MttcgBootSpec {
+            stop: Arc::new(AtomicBool::new(false)),
+            max_steps: 2,
+            interactive: false,
+            config: &config,
+            mode: MttcgMode::Safe,
+            tuning: &tuning(),
+            console_out: &mut None,
+            all_output: &mut Vec::new(),
+            poll_io: None,
+            device_poll: None,
+            device_next_event: None,
+            timeline: None,
+            fence_epoch: Arc::new(AtomicU64::new(0)),
+        },
+    );
+    assert_eq!(result.expect("single-hart run").steps, 2);
+    assert!(
+        cleared.load(Ordering::Acquire),
+        "worker-thread execution must clear raw direct-memory handles even when config.enabled is false"
+    );
 }
 
 #[test]
