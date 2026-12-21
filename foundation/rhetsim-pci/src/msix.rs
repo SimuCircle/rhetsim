@@ -208,13 +208,12 @@ impl MsixTable {
         (self.pending >> (offset * 8)) as u8
     }
 
-    /// Write a PBA byte at BAR-relative `offset` (write-1-to-clear).
-    pub fn write_pba_byte(&mut self, offset: u64, value: u8) {
-        if offset >= 8 {
-            return;
-        }
-        self.pending &= !(u64::from(value) << (offset * 8));
-    }
+    /// Write a PBA byte at BAR-relative `offset`.
+    ///
+    /// The Pending Bit Array is read-only to the guest (PCIe MSI-X spec); the
+    /// device clears a pending bit only when it delivers the message. Guest
+    /// writes are ignored.
+    pub fn write_pba_byte(&mut self, _offset: u64, _value: u8) {}
 
     /// Clear table entries and pending bits.
     pub fn reset(&mut self) {

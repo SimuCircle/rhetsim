@@ -79,3 +79,130 @@ fn firmware_acpi_adds_viot_when_requested() {
         .expect("FACS bytes in firmware ACPI blob");
     assert!(facs > 36 + 8 * 5);
 }
+
+fn find_table<'a>(tables: &'a rhetsim_acpi::AcpiTableSet, signature: &[u8; 4]) -> &'a [u8] {
+    tables
+        .tables()
+        .iter()
+        .find(|table| &table.signature == signature)
+        .map(|table| table.data.as_slice())
+        .expect("ACPI table present")
+}
+
+#[test]
+fn mcfg_and_dsdt_follow_pci_host_windows() {
+    let windows = rhetsim_pci::PciHostWindows {
+        ecam_base: 0x3000_0000,
+        ecam_size: 0x0020_0000, // two buses
+        mmio_base: 0x4000_0000,
+        mmio_size: 0x0800_0000,
+        mmio64_base: Some(0x1_0000_0000),
+        mmio64_size: Some(0x1000_0000),
+    };
+    let tables = table_set_with_windows(1, None, Some(windows)).expect("tables");
+    let mcfg = find_table(&tables, b"MCFG");
+    assert_eq!(
+        u64::from_le_bytes(mcfg[44..52].try_into().unwrap()),
+        windows.ecam_base
+    );
+    assert_eq!(mcfg[54], 0);
+    assert_eq!(mcfg[55], 1, "2 MiB ECAM covers buses 0..=1");
+
+    let dsdt = find_table(&tables, b"DSDT");
+    // WordBusNumber: max bus 1, length 2.
+    assert!(dsdt.windows(16).any(|window| {
+        window
+            == [
+                0x88, 0x0d, 0x00, 0x02, 0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x02, 0x00,
+            ]
+    }));
+    // Memory32Fixed: 0x4000_0000 + 0x0800_0000.
+    assert!(dsdt.windows(12).any(|window| {
+        window[..4] == [0x86, 0x09, 0x00, 0x01]
+            && u32::from_le_bytes(window[4..8].try_into().unwrap()) == 0x4000_0000
+            && u32::from_le_bytes(window[8..12].try_into().unwrap()) == 0x0800_0000
+    }));
+    // QWordMemory descriptor for the 64-bit window.
+    let mut expected = vec![0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x01];
+    expected.extend_from_slice(&0u64.to_le_bytes());
+    expected.extend_from_slice(&0x1_0000_0000u64.to_le_bytes());
+    expected.extend_from_slice(&(0x1_0000_0000u64 + 0x1000_0000 - 1).to_le_bytes());
+    expected.extend_from_slice(&0u64.to_le_bytes());
+    expected.extend_from_slice(&0x1000_0000u64.to_le_bytes());
+    assert!(
+        dsdt.windows(expected.len())
+            .any(|window| window == expected),
+        "DSDT must contain the configured QWordMemory window"
+    );
+}
+
+#[test]
+fn default_windows_match_pci_host_defaults() {
+    let tables = table_set(1, None).expect("tables");
+    let mcfg = find_table(&tables, b"MCFG");
+    assert_eq!(
+        u64::from_le_bytes(mcfg[44..52].try_into().unwrap()),
+        0xE000_0000
+    );
+    assert_eq!(mcfg[55], 15);
+    let fw = firmware_acpi(1, None).expect("firmware");
+    assert!(fw.tables.windows(4).any(|w| w == b"MCFG"));
+
+    let dsdt = find_table(&tables, b"DSDT");
+    assert_eq!(u32_at(dsdt, 4), 352);
+    // Default PciHostConfig/PciHostWindows 1 GiB MMIO at 0x4000_0000.
+    assert!(dsdt.windows(12).any(|window| {
+        window[..4] == [0x86, 0x09, 0x00, 0x01]
+            && u32::from_le_bytes(window[4..8].try_into().unwrap()) == 0x4000_0000
+            && u32::from_le_bytes(window[8..12].try_into().unwrap()) == 0x4000_0000
+    }));
+    assert!(
+        !dsdt
+            .windows(6)
+            .any(|window| window == [0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x01]),
+        "no 64-bit window when mmio64 is not configured"
+    );
+}
+
+#[test]
+fn describer_derives_windows_from_pci_unit_config() {
+    use rhetsim_kit::system_desc::{
+        SystemDescBoard, SystemDescCtx, SystemDescUnit, SystemDescriber,
+    };
+    let unit = SystemDescUnit {
+        id: "pci0".to_string(),
+        roles: Vec::new(),
+        config: serde_json::json!({
+            "ecam_base": 0x3000_0000u64,
+            "ecam_size": 0x0030_0000u64,
+            "mmio_base": 0x5000_0000u64,
+            "mmio_size": 0x0100_0000u64,
+        }),
+        window: None,
+        irq: None,
+        irq_parent: None,
+        irqs: Vec::new(),
+        interrupt_spec: None,
+        hart_index: None,
+    };
+    let mut tables = rhetsim_acpi::AcpiTableSet::new();
+    let ctx = SystemDescCtx {
+        units: std::slice::from_ref(&unit),
+        board: SystemDescBoard::default(),
+    };
+    let mut describer = AcpiDescriber::new(1, None);
+    describer.describe(&ctx, &mut tables).expect("describe");
+    let mcfg = find_table(&tables, b"MCFG");
+    assert_eq!(
+        u64::from_le_bytes(mcfg[44..52].try_into().unwrap()),
+        0x3000_0000
+    );
+    assert_eq!(mcfg[55], 2, "3 MiB ECAM covers buses 0..=2");
+    let dsdt = find_table(&tables, b"DSDT");
+    assert!(dsdt.windows(12).any(|window| {
+        window[..4] == [0x86, 0x09, 0x00, 0x01]
+            && u32::from_le_bytes(window[4..8].try_into().unwrap()) == 0x5000_0000
+            && u32::from_le_bytes(window[8..12].try_into().unwrap()) == 0x0100_0000
+    }));
+}

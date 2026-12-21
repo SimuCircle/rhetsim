@@ -332,6 +332,8 @@ fn arm_soc_full_platform() {
         ldr_w_uoff(0, 4, 0),  // ECAM[0] = vendor|device
         str_w_uoff(0, 6, 16), // results[16]
         // ── Part 9: Write 0xCAFEBABE to PCIe BAR, readback ───
+        movz(0, 2, 0),
+        str_w_uoff(0, 4, 4), // ECAM+4: COMMAND.MEMORY_ENABLE
         movz(0, 0xBABE, 0),
         movk(0, 0xCAFE, 16),
         str_w_uoff(0, 5, 0),  // BAR[0] = 0xCAFEBABE

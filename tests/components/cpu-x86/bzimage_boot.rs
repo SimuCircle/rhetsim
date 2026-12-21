@@ -272,11 +272,20 @@ fn acpi_tables_are_valid() {
     );
     assert_ne!(u64::from_le_bytes(fadt[0x84..0x8c].try_into().unwrap()), 0);
     let _ = fadt_addr;
-    assert_eq!(u32::from_le_bytes(dsdt[4..8].try_into().unwrap()), 399);
+    assert_eq!(u32::from_le_bytes(dsdt[4..8].try_into().unwrap()), 352);
     assert!(dsdt[36..].windows(4).any(|name| name == b"_S5_"));
     assert!(dsdt[36..].windows(4).any(|name| name == b"PCI0"));
     assert!(dsdt[36..].windows(4).any(|name| name == b"_PRT"));
-    assert!(dsdt[36..].contains(&0x8a)); // QWordMemory descriptor
+    // Default PciHostWindows exposes a 1 GiB 32-bit MMIO window at
+    // 0x4000_0000 and no 64-bit window.
+    assert!(dsdt[36..].windows(12).any(|window| {
+        window[..4] == [0x86, 0x09, 0x00, 0x01]
+            && u32::from_le_bytes(window[4..8].try_into().unwrap()) == 0x4000_0000
+            && u32::from_le_bytes(window[8..12].try_into().unwrap()) == 0x4000_0000
+    }));
+    assert!(!dsdt[36..]
+        .windows(6)
+        .any(|window| window == [0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x01]));
     assert!(dsdt[36..]
         .windows(4)
         .any(|id| id == [0x41, 0xd0, 0x0a, 0x08])); // PNP0A08

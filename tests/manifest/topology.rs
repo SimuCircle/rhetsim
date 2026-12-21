@@ -1292,7 +1292,7 @@ fn write_mixed_dtb(dir: &Path, name: &str, isas: &[&str]) -> PathBuf {
         cpus.add_child(cpu);
     }
     root.add_child(cpus);
-    let bytes = Fdt { root }.to_bytes().expect("serialize dtb");
+    let bytes = Fdt::new(root).to_bytes().expect("serialize dtb");
     let path = dir.join(name);
     std::fs::write(&path, bytes).expect("write dtb");
     path

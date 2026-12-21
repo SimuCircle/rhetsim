@@ -4,6 +4,7 @@ use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::service::SharedServices;
 use rhetsim_core::sync::MutexExt;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::config::{PciConfig, MAX_VFS};
@@ -28,6 +29,35 @@ pub const ROOT_PORT_GSI_BASE: u8 = 16;
 pub const ROOT_PORT_DEFAULT_INTX_IRQ_BASE: u32 = 32;
 /// Number of controller IRQ lines reserved per root port.
 pub const ROOT_PORT_INTX_LINES: u32 = 4;
+/// Memory/config windows exposed by a PCI host bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PciHostWindows {
+    /// ECAM (MMCONFIG) window base.
+    pub ecam_base: u64,
+    /// ECAM window size (1 MiB per bus).
+    pub ecam_size: u64,
+    /// 32-bit PCI MMIO window base.
+    pub mmio_base: u64,
+    /// 32-bit PCI MMIO window size.
+    pub mmio_size: u64,
+    /// Optional 64-bit prefetchable MMIO window base.
+    pub mmio64_base: Option<u64>,
+    /// Optional 64-bit prefetchable MMIO window size.
+    pub mmio64_size: Option<u64>,
+}
+
+impl Default for PciHostWindows {
+    fn default() -> Self {
+        Self {
+            ecam_base: ECAM_BASE,
+            ecam_size: ECAM_SIZE,
+            mmio_base: 0x4000_0000,
+            mmio_size: 0x4000_0000,
+            mmio64_base: None,
+            mmio64_size: None,
+        }
+    }
+}
 pub(super) const ROOT_PORT_FIRST_BUS: u8 = 1;
 
 /// Service key for a machine host's shared [`PciHost`].
@@ -71,10 +101,13 @@ pub struct PciHost {
     /// x86 ICH9 LPC (00:1f.0); firmware such as OVMF reads its PMBASE.
     lpc: Option<HostBridge>,
     pub(super) root_ports: Vec<RootPort>,
-    /// Base of the ECAM (MMCONFIG) window; x86 defaults to [`ECAM_BASE`].
-    ecam_base: u64,
+    /// ECAM and MMIO windows advertised to firmware/guests.
+    windows: PciHostWindows,
     /// Controller IRQ number of root-port 0 INTA (default 32, RISC-V PLIC).
     intx_irq_base: u32,
+    /// VIOT range start bus keyed by virtio-iommu unit id, used to derive the
+    /// endpoint id bound to dependent devices' DMA ports.
+    iommu_ranges: BTreeMap<String, u8>,
     /// Optional sink for root-port INTx hotplug interrupts.
     pub(super) slot_irq_handler: Option<Box<dyn FnMut(u8, bool) + Send>>,
     /// Current level driven to each root port's INTx line.
@@ -128,8 +161,12 @@ impl PciHost {
             },
             lpc: None,
             root_ports: Vec::new(),
-            ecam_base,
+            windows: PciHostWindows {
+                ecam_base,
+                ..PciHostWindows::default()
+            },
             intx_irq_base: ROOT_PORT_DEFAULT_INTX_IRQ_BASE,
+            iommu_ranges: BTreeMap::new(),
             slot_irq_handler: None,
             slot_irq_levels: [false; MAX_ROOT_PORTS],
             endpoint_irq_sink: None,
@@ -139,6 +176,34 @@ impl PciHost {
     /// Set the controller IRQ number used for root-port 0 INTA.
     pub fn set_intx_irq_base(&mut self, base: u32) {
         self.intx_irq_base = base;
+    }
+
+    /// The controller IRQ number used for root-port 0 INTA.
+    pub fn intx_irq_base(&self) -> u32 {
+        self.intx_irq_base
+    }
+
+    /// Replace the ECAM and MMIO window configuration.
+    pub fn set_windows(&mut self, windows: PciHostWindows) {
+        self.windows = windows;
+    }
+
+    /// Current ECAM and MMIO window configuration.
+    pub fn windows(&self) -> PciHostWindows {
+        self.windows
+    }
+
+    /// Record the VIOT bus range of a virtio-iommu function allocated at
+    /// `bdf`: devices on buses `(bdf.0, 255]` map to endpoint ids relative to
+    /// `bdf.0 + 1`.
+    pub fn register_iommu_range(&mut self, id: &str, bdf: (u8, u8, u8)) {
+        self.iommu_ranges
+            .insert(id.to_string(), bdf.0.wrapping_add(1));
+    }
+
+    /// First bus covered by the virtio-iommu unit `id`, if registered.
+    pub fn iommu_range_start_bus(&self, id: &str) -> Option<u8> {
+        self.iommu_ranges.get(id).copied()
     }
 
     /// Wire endpoint and root-port slot interrupts to `sink`.
@@ -297,9 +362,9 @@ impl PciHost {
     }
 
     fn decode_ecam(&self, addr: u64, len: usize) -> Option<((u8, u8, u8), usize)> {
-        let offset = addr.checked_sub(self.ecam_base)?;
+        let offset = addr.checked_sub(self.windows.ecam_base)?;
         let end = offset.checked_add(len as u64)?;
-        if end > ECAM_SIZE {
+        if end > self.windows.ecam_size {
             return None;
         }
         let register = (offset & 0xfff) as usize;
@@ -506,9 +571,20 @@ impl PciHost {
                 continue;
             }
             for endpoint in port.functions.iter_mut().flatten() {
+                // PCI COMMAND.MEMORY_ENABLE (bit 1) gates BAR decode.
+                if endpoint.config_read(0x04, 2) & 0x2 == 0 {
+                    continue;
+                }
                 if let Some((base, size)) = endpoint.bar0() {
-                    if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
-                        return endpoint.mmio_read(addr - base, data);
+                    if base != 0 {
+                        if let Some(offset) = addr.checked_sub(base) {
+                            if offset
+                                .checked_add(data.len() as u64)
+                                .is_some_and(|end| end <= size)
+                            {
+                                return endpoint.mmio_read(offset, data);
+                            }
+                        }
                     }
                 }
             }
@@ -521,8 +597,15 @@ impl PciHost {
                 for index in 0..MAX_VFS {
                     let aperture = endpoint.sriov_vf_bar0(index);
                     if let Some((base, size)) = aperture {
-                        if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
-                            return endpoint.sriov_vf_mmio_read(index, addr - base, data);
+                        if base != 0 && endpoint.sriov_vf_config_read(index, 0x04, 2) & 0x2 != 0 {
+                            if let Some(offset) = addr.checked_sub(base) {
+                                if offset
+                                    .checked_add(data.len() as u64)
+                                    .is_some_and(|end| end <= size)
+                                {
+                                    return endpoint.sriov_vf_mmio_read(index, offset, data);
+                                }
+                            }
                         }
                     }
                 }
@@ -540,9 +623,19 @@ impl PciHost {
                 continue;
             }
             for endpoint in port.functions.iter_mut().flatten() {
+                if endpoint.config_read(0x04, 2) & 0x2 == 0 {
+                    continue;
+                }
                 if let Some((base, size)) = endpoint.bar0() {
-                    if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
-                        return endpoint.mmio_write(addr - base, data);
+                    if base != 0 {
+                        if let Some(offset) = addr.checked_sub(base) {
+                            if offset
+                                .checked_add(data.len() as u64)
+                                .is_some_and(|end| end <= size)
+                            {
+                                return endpoint.mmio_write(offset, data);
+                            }
+                        }
                     }
                 }
             }
@@ -555,8 +648,15 @@ impl PciHost {
                 for index in 0..MAX_VFS {
                     let aperture = endpoint.sriov_vf_bar0(index);
                     if let Some((base, size)) = aperture {
-                        if base != 0 && addr >= base && addr + data.len() as u64 <= base + size {
-                            return endpoint.sriov_vf_mmio_write(index, addr - base, data);
+                        if base != 0 && endpoint.sriov_vf_config_read(index, 0x04, 2) & 0x2 != 0 {
+                            if let Some(offset) = addr.checked_sub(base) {
+                                if offset
+                                    .checked_add(data.len() as u64)
+                                    .is_some_and(|end| end <= size)
+                                {
+                                    return endpoint.sriov_vf_mmio_write(index, offset, data);
+                                }
+                            }
                         }
                     }
                 }

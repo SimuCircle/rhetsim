@@ -35,6 +35,8 @@ pub struct Gicd {
     enable: RwLock<Vec<u32>>,  // set-enable bits, indexed by word (INTID/32)
     pending: RwLock<Vec<u32>>, // pending bits
     active: RwLock<Vec<u32>>,  // active bits
+    group: RwLock<Vec<u32>>,   // IGROUPR bits (1 = Group 1, 0 = Group 0)
+    active_owner: RwLock<Vec<Option<u8>>>, // hart that activated each SPI
     spi_level: RwLock<Vec<bool>>, // level-triggered SPI line state
     priority: RwLock<Vec<u8>>, // per-INTID priority
     target_affinity: RwLock<Vec<u32>>, // IROUTER affinity field per SPI
@@ -67,6 +69,8 @@ impl Gicd {
             enable: RwLock::new(vec![0u32; words]),
             pending: RwLock::new(vec![0u32; words]),
             active: RwLock::new(vec![0u32; words]),
+            group: RwLock::new(vec![0u32; words]),
+            active_owner: RwLock::new(vec![None; num_spis]),
             spi_level: RwLock::new(vec![false; num_spis]),
             priority: RwLock::new(vec![0xFFu8; total]),
             target_affinity: RwLock::new(vec![0u32; num_spis]),
@@ -87,6 +91,16 @@ impl Gicd {
         } else {
             self.control &= !CTLR_GROUP_MASK;
         }
+    }
+
+    /// Group 0 delivery enabled (GICD_CTLR.EnableGrp0).
+    pub fn group0_enabled(&self) -> bool {
+        self.control & 1 != 0
+    }
+
+    /// Group 1 delivery enabled (GICD_CTLR.EnableGrp1NS or EnableGrp1S).
+    pub fn group1_enabled(&self) -> bool {
+        self.control & 0x6 != 0
     }
 
     pub fn control(&self) -> u32 {
@@ -120,6 +134,41 @@ impl Gicd {
         (self.enable.read_or_recover()[word] >> bit) & 1 != 0
     }
 
+    /// Program GICD_IGROUPR for SPI `intid` (true = Group 1).
+    pub fn set_spi_group(&self, intid: usize, group1: bool) {
+        if intid < 32 || intid >= self.num_intids() {
+            return;
+        }
+        let word = intid / 32;
+        let bit = intid % 32;
+        let mut v = self.group.write_or_recover();
+        if group1 {
+            v[word] |= 1 << bit;
+        } else {
+            v[word] &= !(1 << bit);
+        }
+    }
+
+    pub fn is_spi_group1(&self, intid: usize) -> bool {
+        if intid < 32 || intid >= self.num_intids() {
+            return false;
+        }
+        let word = intid / 32;
+        let bit = intid % 32;
+        (self.group.read_or_recover()[word] >> bit) & 1 != 0
+    }
+
+    fn group_valid_mask(&self, word: usize) -> u32 {
+        let mut mask = 0u32;
+        for bit in 0..32 {
+            let intid = word * 32 + bit;
+            if (32..self.num_intids()).contains(&intid) {
+                mask |= 1 << bit;
+            }
+        }
+        mask
+    }
+
     pub fn set_spi_pending(&self, intid: usize, pend: bool) {
         if intid < 32 || intid >= self.num_intids() {
             return;
@@ -149,11 +198,16 @@ impl Gicd {
         }
         let word = intid / 32;
         let bit = intid % 32;
-        let mut v = self.active.write_or_recover();
-        if act {
-            v[word] |= 1 << bit;
-        } else {
-            v[word] &= !(1 << bit);
+        {
+            let mut v = self.active.write_or_recover();
+            if act {
+                v[word] |= 1 << bit;
+            } else {
+                v[word] &= !(1 << bit);
+            }
+        }
+        if !act {
+            self.active_owner.write_or_recover()[intid - 32] = None;
         }
     }
 
@@ -164,6 +218,37 @@ impl Gicd {
         let word = intid / 32;
         let bit = intid % 32;
         (self.active.read_or_recover()[word] >> bit) & 1 != 0
+    }
+
+    /// Mark SPI `intid` active and record `cpu` as its owner.
+    pub fn activate_spi(&self, intid: usize, cpu: u8) {
+        if intid < 32 || intid >= self.num_intids() {
+            return;
+        }
+        self.set_spi_active(intid, true);
+        self.active_owner.write_or_recover()[intid - 32] = Some(cpu);
+    }
+
+    /// Deactivate SPI `intid` only when it is active and was acknowledged by
+    /// `cpu`. Returns whether deactivation happened.
+    pub fn deactivate_spi(&self, intid: usize, cpu: u8) -> bool {
+        if intid < 32 || intid >= self.num_intids() {
+            return false;
+        }
+        let idx = intid - 32;
+        let mut owner = self.active_owner.write_or_recover();
+        if owner[idx] != Some(cpu) {
+            return false;
+        }
+        let mut active = self.active.write_or_recover();
+        let word = intid / 32;
+        let bit = intid % 32;
+        if active[word] & (1 << bit) == 0 {
+            return false;
+        }
+        active[word] &= !(1 << bit);
+        owner[idx] = None;
+        true
     }
 
     /// Track the physical line level of a level-sensitive SPI so EOI can
@@ -224,10 +309,21 @@ impl Gicd {
         )
     }
 
-    /// Find the highest-priority pending+enabled SPI targeted at `cpu`.
-    /// Returns (intid, priority) or None.
+    /// Find the highest-priority pending+enabled SPI targeted at `cpu`,
+    /// honoring the currently enabled groups.
     pub fn highest_pending_spi(&self, cpu: u8) -> Option<(usize, u8)> {
-        if !self.is_enabled() {
+        self.highest_pending_spi_in_group(cpu, self.group0_enabled(), self.group1_enabled())
+    }
+
+    /// Find the highest-priority pending+enabled SPI targeted at `cpu` whose
+    /// group is enabled.
+    pub fn highest_pending_spi_in_group(
+        &self,
+        cpu: u8,
+        allow_group0: bool,
+        allow_group1: bool,
+    ) -> Option<(usize, u8)> {
+        if !self.is_enabled() || (!allow_group0 && !allow_group1) {
             return None;
         }
         let enable = self.enable.read_or_recover();
@@ -236,6 +332,7 @@ impl Gicd {
         let prio = self.priority.read_or_recover();
         let target = self.target_affinity.read_or_recover();
         let irm = self.routing_mode.read_or_recover();
+        let group = self.group.read_or_recover();
 
         let mut best: Option<(usize, u8)> = None;
         for intid in 32..self.num_intids() {
@@ -249,6 +346,13 @@ impl Gicd {
                 continue;
             }
             if active[w] & mask != 0 {
+                continue;
+            }
+            let is_group1 = group[w] & mask != 0;
+            if is_group1 && !allow_group1 {
+                continue;
+            }
+            if !is_group1 && !allow_group0 {
                 continue;
             }
             let idx = intid - 32;
@@ -267,11 +371,27 @@ impl Gicd {
         match offset {
             0x0000 => u64::from(self.control),
             0x0004 => {
-                let it_lines = (self.num_intids().div_ceil(32) - 1) as u64;
-                // 32 + num_spis INTIDs need 7 identifier bits for 64 SPIs.
-                (it_lines & 0x1F) | (6u64 << 19)
+                let num_intids = self.num_intids();
+                let it_lines = (num_intids.div_ceil(32) - 1) as u64;
+                // IDbits is the number of identifier bits minus one.
+                let id_bits = (usize::BITS - (num_intids - 1).leading_zeros())
+                    .saturating_sub(1)
+                    .min(0x1F);
+                (it_lines & 0x1F) | (u64::from(id_bits) << 19)
             }
             0xFFE8 => 0x30, // GICD_PIDR2: GICv3 architecture
+            o if (0x0080..0x0100).contains(&o) => {
+                let word = ((o - 0x0080) / 4) as usize;
+                if word == 0 {
+                    // GICD_IGROUPR0 (SGI/PPI) is RAZ/WI; GICR owns those bits.
+                    0
+                } else {
+                    self.group
+                        .read_or_recover()
+                        .get(word)
+                        .map_or(0, |value| u64::from(*value))
+                }
+            }
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
                 let v = self.enable.read_or_recover();
@@ -315,6 +435,16 @@ impl Gicd {
     pub fn write_reg(&mut self, offset: u64, val: u64) {
         match offset {
             0x0000 => self.set_control(val as u32),
+            o if (0x0080..0x0100).contains(&o) => {
+                let word = ((o - 0x0080) / 4) as usize;
+                if word > 0 {
+                    let mask = self.group_valid_mask(word);
+                    let mut group = self.group.write_or_recover();
+                    if word < group.len() {
+                        group[word] = (val as u32) & mask;
+                    }
+                }
+            }
             o if (0x0100..0x0180).contains(&o) => {
                 let word = ((o - 0x0100) / 4) as usize;
                 let mut v = self.enable.write_or_recover();
@@ -367,6 +497,8 @@ impl Gicd {
         self.enable.write_or_recover().fill(0);
         self.pending.write_or_recover().fill(0);
         self.active.write_or_recover().fill(0);
+        self.group.write_or_recover().fill(0);
+        self.active_owner.write_or_recover().fill(None);
         self.spi_level.write_or_recover().fill(false);
         self.priority.write_or_recover().fill(0xFF);
         self.target_affinity.write_or_recover().fill(0);

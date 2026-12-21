@@ -175,6 +175,8 @@ fn arm_gicv3_generic_timer_ppi_interrupt() {
 
     let dram = Arc::new(Dram::with_base("dram0", DRAM_SIZE, DRAM_BASE));
     let gic = Arc::new(Gicv3::new("gic0", 1, 64, GIC_BASE));
+    gic.gicd.write().unwrap().set_control(0x2); // EnableGrp1NS
+    gic.gicrs[0].set_group(1 << 30);
     gic.gicrs[0].set_enable(30, true); // EL1 physical timer PPI
     gic.gicrs[0].set_priority(30, 0x40);
 

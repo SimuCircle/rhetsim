@@ -13,6 +13,7 @@ pub struct Gicc {
     pmr: u8,
     bpr: u8,
     group1_enabled: bool,
+    eoimode: bool,
 }
 
 impl Gicc {
@@ -22,6 +23,7 @@ impl Gicc {
             pmr: 0,
             bpr: 0,
             group1_enabled: false,
+            eoimode: false,
         }
     }
 
@@ -50,9 +52,19 @@ impl Gicc {
         self.group1_enabled = en;
     }
 
+    /// ICC_CTLR_EL1.EOImode: when set, EOIR1 only drops priority and
+    /// ICC_DIR_EL1 performs deactivation.
+    pub fn eoimode(&self) -> bool {
+        self.eoimode
+    }
+    pub fn set_eoimode(&mut self, enabled: bool) {
+        self.eoimode = enabled;
+    }
+
     pub fn reset(&mut self) {
         self.pmr = 0;
         self.bpr = 0;
         self.group1_enabled = false;
+        self.eoimode = false;
     }
 }

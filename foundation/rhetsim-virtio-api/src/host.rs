@@ -245,10 +245,48 @@ pub fn attach_generic_virtio_pci(
     guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
     msi: Arc<dyn MsiSender>,
 ) -> RhetResult<(u8, u8, u8)> {
+    attach_generic_virtio_pci_bound(host, gsi, backend, guest_mem, msi, None, None)
+}
+
+/// Attach a virtio-pci function to a generic `PciHost` and bind its boundary
+/// DMA port stream to the VIOT endpoint id derived from the allocated BDF.
+///
+/// `iommu_id` names the virtio-iommu unit whose range covers this function;
+/// its range start bus is the bus after the iommu function's BDF.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_generic_virtio_pci_bound(
+    host: &Arc<std::sync::Mutex<PciHost>>,
+    gsi: u32,
+    backend: Box<dyn VirtioBackend>,
+    guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
+    msi: Arc<dyn MsiSender>,
+    iommu_id: Option<&str>,
+    dma_port: Option<&DmaPortGuestMem>,
+) -> RhetResult<(u8, u8, u8)> {
     let mut pci = host.lock_or_recover();
     let bdf = pci.next_bdf().ok_or_else(|| {
         RhetError::InvalidConfig("no free PCIe root port for virtio-pci function".into())
     })?;
+    if let Some(iommu_id) = iommu_id {
+        let start_bus = pci.iommu_range_start_bus(iommu_id).ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "unknown virtio-iommu unit '{iommu_id}'; declare the iommu before dependent devices"
+            ))
+        })?;
+        if bdf.0 < start_bus {
+            return Err(RhetError::InvalidConfig(format!(
+                "PCI bus {} is outside the VIOT range of virtio-iommu '{iommu_id}' (starting at bus {start_bus})",
+                bdf.0
+            )));
+        }
+        let port = dma_port.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-iommu '{iommu_id}' requires a boundary DmaPort binding"
+            ))
+        })?;
+        port.set_stream(viot_endpoint(bdf, start_bus))
+            .map_err(port_fault)?;
+    }
     let function = crate::transport::pci_function(bdf, gsi, backend, guest_mem, msi)?;
     pci.add_device(function)?;
     Ok(bdf)

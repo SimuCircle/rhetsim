@@ -7,14 +7,20 @@ use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, Comp
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::iommu::{DomainId, IommuPerms, IommuProgram};
 use rhetsim_kit::mem::GuestMem;
+use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u64 = 1 << 0;
 const VIRTIO_IOMMU_F_MAP_UNMAP: u64 = 1 << 2;
+const VIRTIO_IOMMU_MAP_F_READ: u32 = 1 << 0;
+const VIRTIO_IOMMU_MAP_F_WRITE: u32 = 1 << 1;
+const VIRTIO_IOMMU_MAP_F_EXEC: u32 = 1 << 2;
+const VIRTIO_IOMMU_MAP_F_KNOWN: u32 =
+    VIRTIO_IOMMU_MAP_F_READ | VIRTIO_IOMMU_MAP_F_WRITE | VIRTIO_IOMMU_MAP_F_EXEC;
 pub const VIRTIO_IOMMU_S_OK: u8 = 0x00;
-const VIRTIO_IOMMU_S_UNSUPP: u8 = 0x02;
-const VIRTIO_IOMMU_S_INVAL: u8 = 0x04;
+pub const VIRTIO_IOMMU_S_UNSUPP: u8 = 0x02;
+pub const VIRTIO_IOMMU_S_INVAL: u8 = 0x04;
 pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 /// Per-descriptor and per-request cap for guest-supplied virtio-iommu data.
 const MAX_REQUEST_LEN: usize = 1 << 20;
@@ -25,11 +31,16 @@ fn iommu_debug() -> bool {
 
 pub struct VirtioIommu {
     program: Arc<dyn IommuProgram>,
+    /// Endpoints attached through this device; reset detaches only these.
+    attached_endpoints: Mutex<Vec<u32>>,
 }
 
 impl VirtioIommu {
     pub fn new(program: Arc<dyn IommuProgram>) -> Self {
-        Self { program }
+        Self {
+            program,
+            attached_endpoints: Mutex::new(Vec::new()),
+        }
     }
 
     fn config_byte(&self, offset: u64) -> u8 {
@@ -68,6 +79,12 @@ impl VirtioIommu {
                 if self.program.attach(endpoint, DomainId(domain)).is_err() {
                     return VIRTIO_IOMMU_S_INVAL;
                 }
+                {
+                    let mut attached = self.attached_endpoints.lock_or_recover();
+                    if !attached.contains(&endpoint) {
+                        attached.push(endpoint);
+                    }
+                }
             }
             0x02 => {
                 // DETACH: same layout as ATTACH.
@@ -81,6 +98,9 @@ impl VirtioIommu {
                 if self.program.detach(endpoint).is_err() {
                     return VIRTIO_IOMMU_S_INVAL;
                 }
+                self.attached_endpoints
+                    .lock_or_recover()
+                    .retain(|&attached| attached != endpoint);
             }
             0x03 => {
                 // MAP: head(4) domain(4) virt_start(8) virt_end(8)
@@ -92,23 +112,25 @@ impl VirtioIommu {
                 let virt_start = u64::from_le_bytes(request[8..16].try_into().unwrap());
                 let virt_end_inclusive = u64::from_le_bytes(request[16..24].try_into().unwrap());
                 let phys_start = u64::from_le_bytes(request[24..32].try_into().unwrap());
+                let flags = u32::from_le_bytes(request[32..36].try_into().unwrap());
+                if flags & !VIRTIO_IOMMU_MAP_F_KNOWN != 0 {
+                    return VIRTIO_IOMMU_S_INVAL;
+                }
                 let Some(virt_end) = virt_end_inclusive.checked_add(1) else {
                     return VIRTIO_IOMMU_S_INVAL;
                 };
+                let perms = IommuPerms {
+                    read: flags & VIRTIO_IOMMU_MAP_F_READ != 0,
+                    write: flags & VIRTIO_IOMMU_MAP_F_WRITE != 0,
+                };
                 if iommu_debug() {
                     eprintln!(
-                        "iommu: map domain {domain} virt {virt_start:#x}..{virt_end:#x} phys {phys_start:#x}"
+                        "iommu: map domain {domain} virt {virt_start:#x}..{virt_end:#x} phys {phys_start:#x} flags={flags:#x}"
                     );
                 }
                 if self
                     .program
-                    .map(
-                        DomainId(domain),
-                        virt_start,
-                        virt_end,
-                        phys_start,
-                        IommuPerms::rw(),
-                    )
+                    .map(DomainId(domain), virt_start, virt_end, phys_start, perms)
                     .is_err()
                 {
                     return VIRTIO_IOMMU_S_INVAL;
@@ -215,7 +237,14 @@ impl VirtioBackend for VirtioIommu {
     }
 
     fn reset(&mut self) {
-        self.program.clear();
+        // The TranslationDomain state is shared with other devices; detach
+        // only endpoints attached through this virtio-iommu instance and
+        // leave every other stream and domain intact.
+        let endpoints = std::mem::take(&mut *self.attached_endpoints.lock_or_recover());
+        for endpoint in endpoints {
+            self.program.reset_stream(endpoint);
+            let _ = self.program.detach(endpoint);
+        }
     }
 }
 
@@ -346,13 +375,16 @@ impl Unit for VirtioIommuUnit {
                 ))
             })?;
             let mem: Arc<dyn GuestMem> = Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world));
-            rhetsim_virtio_api::host::attach_generic_virtio_iommu(
+            let bdf = rhetsim_virtio_api::host::attach_generic_virtio_iommu(
                 &pci_host,
                 line.irq_num,
                 program,
                 mem,
                 msi,
             )?;
+            pci_host
+                .lock_or_recover()
+                .register_iommu_range(self.id.as_str(), bdf);
             return Ok(());
         }
         Err(RhetError::InvalidConfig(format!(

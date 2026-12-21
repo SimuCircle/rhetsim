@@ -229,6 +229,15 @@ pub struct SystemDescWindow {
     pub size: Option<u64>,
 }
 
+/// One IRQ line routed from a unit to an interrupt controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemDescIrq {
+    /// Interrupt controller line/INTID.
+    pub irq: u32,
+    /// Interrupt controller unit id routing this line, when known.
+    pub parent: Option<String>,
+}
+
 /// Generic view of one unit for system description.
 #[derive(Debug, Clone)]
 pub struct SystemDescUnit {
@@ -244,6 +253,8 @@ pub struct SystemDescUnit {
     pub irq: Option<u32>,
     /// Interrupt controller unit id routing this unit's IRQ, when known.
     pub irq_parent: Option<String>,
+    /// All explicitly routed IRQ lines for this unit, in declaration order.
+    pub irqs: Vec<SystemDescIrq>,
     /// Declared interrupt specifier encoding for controller units.
     pub interrupt_spec: Option<InterruptSpecEncoding>,
     /// Hart index for machine-core units (executable boot cores).
@@ -254,6 +265,22 @@ impl SystemDescUnit {
     /// Whether the unit's class declares `role`.
     pub fn has_role(&self, role: ComponentRole) -> bool {
         self.roles.contains(&role)
+    }
+
+    /// Explicitly routed IRQ lines, falling back to the primary
+    /// `irq`/`irq_parent` pair when no list was populated.
+    pub fn irq_lines(&self) -> Vec<SystemDescIrq> {
+        if !self.irqs.is_empty() {
+            return self.irqs.clone();
+        }
+        self.irq
+            .map(|irq| {
+                vec![SystemDescIrq {
+                    irq,
+                    parent: self.irq_parent.clone(),
+                }]
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -305,15 +332,19 @@ impl<'a> SystemDescCtx<'a> {
             .unwrap_or_default()
     }
 
-    /// Primary interrupt controller unit: the first `IrqProvider` that is not
-    /// also a `TimerSource` (an external interrupt controller such as a PLIC),
-    /// falling back to the first `IrqProvider`.
+    /// Primary interrupt controller unit: the first `IrqProvider` that
+    /// declares an interrupt specifier encoding (for example GICv3), then the
+    /// first `IrqProvider` that is not a `TimerSource` (PLIC), falling back
+    /// to the first `IrqProvider`.
     pub fn primary_irq_provider(&self) -> Option<&SystemDescUnit> {
         self.units
             .iter()
-            .find(|unit| {
-                unit.has_role(ComponentRole::IrqProvider)
-                    && !unit.has_role(ComponentRole::TimerSource)
+            .find(|unit| unit.has_role(ComponentRole::IrqProvider) && unit.interrupt_spec.is_some())
+            .or_else(|| {
+                self.units.iter().find(|unit| {
+                    unit.has_role(ComponentRole::IrqProvider)
+                        && !unit.has_role(ComponentRole::TimerSource)
+                })
             })
             .or_else(|| {
                 self.units
@@ -321,6 +352,75 @@ impl<'a> SystemDescCtx<'a> {
                     .find(|unit| unit.has_role(ComponentRole::IrqProvider))
             })
     }
+}
+
+/// Emit standard interrupt properties for `irqs` using `spec_for` to resolve
+/// each line's parent encoding.
+///
+/// When every IRQ shares one parent (or none), `interrupt-parent` +
+/// `interrupts` are emitted with concatenated specifiers. Mixed parents use
+/// `interrupts-extended`.
+pub fn set_interrupt_properties_with(
+    out: &mut dyn SystemDescSink,
+    path: &str,
+    irqs: &[SystemDescIrq],
+    spec_for: &dyn Fn(Option<&str>) -> InterruptSpecEncoding,
+) -> RhetResult<()> {
+    if irqs.is_empty() {
+        return Ok(());
+    }
+    let first_parent = irqs[0].parent.as_deref();
+    if irqs
+        .iter()
+        .all(|line| line.parent.as_deref() == first_parent)
+    {
+        if let Some(parent) = first_parent {
+            out.set_property(
+                path,
+                "interrupt-parent",
+                PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(
+                    parent.to_string(),
+                ))]),
+            )?;
+        }
+        let mut cells = Vec::new();
+        for line in irqs {
+            let spec = spec_for(line.parent.as_deref());
+            cells.extend(spec.encode(line.irq));
+        }
+        out.set_property(path, "interrupts", PropValue::cells(&cells))?;
+    } else {
+        let mut cells = Vec::new();
+        for line in irqs {
+            if let Some(parent) = line.parent.as_deref() {
+                cells.push(CellValue::Phandle(PhandleRef::unit(parent.to_string())));
+                for cell in spec_for(Some(parent)).encode(line.irq) {
+                    cells.push(CellValue::Cell(cell));
+                }
+            }
+        }
+        if !cells.is_empty() {
+            out.set_property(path, "interrupts-extended", PropValue::cell_refs(cells))?;
+        }
+    }
+    Ok(())
+}
+
+/// Emit interrupt properties using the parent provider encodings in `ctx`.
+pub fn set_interrupt_properties(
+    out: &mut dyn SystemDescSink,
+    path: &str,
+    irqs: &[SystemDescIrq],
+    ctx: &SystemDescCtx<'_>,
+    spec_override: Option<InterruptSpecEncoding>,
+) -> RhetResult<()> {
+    set_interrupt_properties_with(out, path, irqs, &|parent| {
+        spec_override.unwrap_or_else(|| {
+            parent
+                .map(|id| ctx.interrupt_spec_for(id))
+                .unwrap_or_default()
+        })
+    })
 }
 
 /// Sink receiving component contributions.

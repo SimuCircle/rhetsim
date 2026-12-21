@@ -8,8 +8,8 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_virtio_api::host::{
-    attach_generic_virtio_pci, find_generic_pci_host, find_virtio_pci_host, generic_pci_msi_sender,
-    VirtioPciAttach,
+    attach_generic_virtio_pci_bound, find_generic_pci_host, find_virtio_pci_host,
+    generic_pci_msi_sender, VirtioPciAttach,
 };
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::fs::File;
@@ -231,6 +231,7 @@ impl Unit for VirtioRngPciUnit {
             let msi = generic_pci_msi_sender(&line, route);
             let backend: Box<dyn VirtioBackend> = Box::new(VirtioRng::new()?);
             let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
+            let mut dma_port: Option<rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
                     RhetError::InvalidConfig(format!(
@@ -249,11 +250,13 @@ impl Unit for VirtioRngPciUnit {
                         bus, ctx.world,
                     ),
                 ));
-                Arc::new(rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
+                let port = rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem::new(
                     lookup,
                     format!("{}.dma", self.id),
                     rhetsim_kit::security::SecurityWorld::Normal,
-                ))
+                );
+                dma_port = Some(port.clone());
+                Arc::new(port)
             } else {
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
                     RhetError::InvalidConfig(format!(
@@ -274,7 +277,15 @@ impl Unit for VirtioRngPciUnit {
             } else {
                 backend
             };
-            attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
+            attach_generic_virtio_pci_bound(
+                &pci_host,
+                line.irq_num,
+                backend,
+                mem,
+                msi,
+                self.iommu.as_deref(),
+                dma_port.as_ref(),
+            )?;
             return Ok(());
         }
         Err(RhetError::InvalidConfig(format!(

@@ -56,7 +56,15 @@ v1 保持 **functional translation domain**：
   `DmaPort` 可在运行时按 VIOT endpoint id 重绑 stream；
 - 挂接 virtio-iommu 的 endpoint 仅在驱动协商 `VIRTIO_F_ACCESS_PLATFORM`
   后使用翻译后的 `DmaPortGuestMem`；未协商时使用 identity 视图（见
-  `docs/design/virtio.md` VQ-AP1）；
+  `docs/design/virtio.md` VQ-AP1）；DPU inner virtio-blk 配置了平台
+  IOMMU 时强制翻译，无 identity 旁路；
+- virtio-iommu MAP 解析 `flags`（READ=1 / WRITE=2 / EXEC=4，未知位返回
+  INVAL）并写入映射权限；ATTACH 记录 endpoint，reset 只对通过该实例
+  attach 的 endpoint 执行 stream reset + detach，不触碰共享域里的其他
+  stream；通用 `PciHost` 上的 virtio-iommu 通过 `register_iommu_range`
+  发布占用起始总线，依赖它的 endpoint 必须与 iommu 同 host 且 BDF 起始
+  总线不低于该值，realize 时绑定 `viot_endpoint(bdf, start_bus)`，ATTACH
+  之前访问 fail-closed；
 - expanded manifest 必须显式包含 `TranslationDomain` boundary 与
   `DmaPort`；author manifest 的 `iommu = "<iommu unit>"` 糖由 expander
   合成对应 boundary 和每个 requester 的 `<unit>.dma` 端口；

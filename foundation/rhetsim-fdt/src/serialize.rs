@@ -33,8 +33,14 @@ pub fn to_bytes(fdt: &Fdt) -> Result<Vec<u8>> {
     let strings_len = u32::try_from(strings.len())
         .map_err(|_| FdtError::invalid("strings block exceeds 4 GiB"))?;
 
+    let mem_rsvmap_len = (fdt.mem_reserve.len() + 1)
+        .checked_mul(MEM_RSVMAP_SIZE)
+        .and_then(|len| u32::try_from(len).ok())
+        .ok_or_else(|| FdtError::invalid("memory reserve map exceeds 4 GiB"))?;
     let off_mem_rsvmap = HEADER_SIZE as u32;
-    let off_struct = off_mem_rsvmap + MEM_RSVMAP_SIZE as u32;
+    let off_struct = off_mem_rsvmap
+        .checked_add(mem_rsvmap_len)
+        .ok_or_else(|| FdtError::invalid("structure offset overflow"))?;
     let off_strings = off_struct
         .checked_add(structure_len)
         .ok_or_else(|| FdtError::invalid("structure offset overflow"))?;
@@ -53,11 +59,15 @@ pub fn to_bytes(fdt: &Fdt) -> Result<Vec<u8>> {
     push_be32(&mut out, off_mem_rsvmap);
     push_be32(&mut out, 17);
     push_be32(&mut out, 16);
-    push_be32(&mut out, 0);
+    push_be32(&mut out, fdt.boot_cpuid_phys);
     push_be32(&mut out, strings_len);
     push_be32(&mut out, structure_len);
     debug_assert_eq!(out.len(), HEADER_SIZE);
 
+    for (address, size) in &fdt.mem_reserve {
+        out.extend_from_slice(&address.to_be_bytes());
+        out.extend_from_slice(&size.to_be_bytes());
+    }
     out.extend_from_slice(&[0u8; MEM_RSVMAP_SIZE]);
     out.extend_from_slice(&structure);
     out.extend_from_slice(&strings);

@@ -172,10 +172,14 @@ fn cpu_enumerates_and_accesses_pcie_devices() {
         0x301000B7, // LUI  x1, 0x30100        ; x1 = 0x30100000 (ECAM + 0x100000)
         0x0000A283, // LW   x5, 0(x1)          ; x5 = vendor|device ID
         0x00552023, // SW   x5, 0(x10)         ; results[0] = dev0 ID
+        0x00200313, // ADDI x6, x0, 2          ; x6 = COMMAND.MEMORY_ENABLE
+        0x0060A223, // SW   x6, 4(x1)          ; enable memory decode on dev0
         // --- Read device 1 config: bus 2 dev 0 fn 0 → ECAM 0x30200000 ---
         0x302000B7, // LUI  x1, 0x30200        ; x1 = 0x30000000 + 0x200000
         0x0000A283, // LW   x5, 0(x1)          ; x5 = vendor|device ID
         0x00552223, // SW   x5, 4(x10)         ; results[4] = dev1 ID
+        0x00200313, // ADDI x6, x0, 2          ; x6 = COMMAND.MEMORY_ENABLE
+        0x0060A223, // SW   x6, 4(x1)          ; enable memory decode on dev1
         // --- Write 0x12345678 to device 0 BAR0 ---
         // LUI x1, 0x12345 → x1 = 0x12345000
         // ADDI x1, x1, 0x678 → x1 = 0x12345678

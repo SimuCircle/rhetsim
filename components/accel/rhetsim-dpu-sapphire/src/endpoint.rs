@@ -21,6 +21,7 @@ use rhetsim_virtio_api::{
     validate_negotiated_features, virtio_function, VirtioBackend, VirtioDesc, VirtioPciFunction,
     VIRTIO_F_ACCESS_PLATFORM,
 };
+const VIRTQ_DESC_F_WRITE: u16 = 2;
 use std::sync::{Arc, Mutex};
 
 /// Prepared endpoint inputs resolved once at component construction.
@@ -189,10 +190,9 @@ fn build_endpoint_functions(
             Box::new(fallback)
         };
         let backend: Box<dyn VirtioBackend> = if context.translation.is_some() {
-            Box::new(AccessPlatformBackend::with_identity(
-                backend,
-                Arc::clone(&context.guest_mem) as Arc<dyn GuestMem>,
-            ))
+            // A platform IOMMU always translates this function's DMA; never
+            // fall back to identity memory when ACCESS_PLATFORM is unnegotiated.
+            Box::new(AccessPlatformBackend::new(backend))
         } else {
             backend
         };
@@ -211,11 +211,40 @@ fn build_endpoint_functions(
     Ok(functions)
 }
 
+/// Translate a descriptor chain through the platform IOMMU. Translation is
+/// mandatory whenever a platform translation is configured, regardless of the
+/// negotiated `VIRTIO_F_ACCESS_PLATFORM` bit; device-writable descriptors use
+/// write permission and all others use read permission.
+fn translate_chain(
+    chain: &[VirtioDesc],
+    translation: Option<&(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
+) -> RhetResult<Vec<crate::VirtioChainDesc>> {
+    chain
+        .iter()
+        .map(|desc| {
+            let addr = if let Some((program, endpoint)) = translation {
+                let access = if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
+                    IommuAccess::Write
+                } else {
+                    IommuAccess::Read
+                };
+                program.translate(*endpoint, desc.addr, u64::from(desc.len), access)?
+            } else {
+                desc.addr
+            };
+            Ok(crate::VirtioChainDesc {
+                addr,
+                len: desc.len,
+                flags: u32::from(desc.flags),
+            })
+        })
+        .collect()
+}
+
 struct InnerVirtioBlk {
     service: Arc<crate::VirtioService>,
     fallback: SramVirtioBlk,
     translation: Option<(Arc<dyn rhetsim_kit::iommu::IommuProgram>, u32)>,
-    access_platform: bool,
 }
 
 impl InnerVirtioBlk {
@@ -228,7 +257,6 @@ impl InnerVirtioBlk {
             service,
             fallback,
             translation,
-            access_platform: false,
         }
     }
 }
@@ -268,41 +296,109 @@ impl VirtioBackend for InnerVirtioBlk {
         if !self.service.ready() {
             return self.fallback.handle(queue, chain, mem);
         }
-        let descs: Vec<crate::VirtioChainDesc> = chain
-            .iter()
-            .map(|desc| {
-                let addr = match (&self.translation, self.access_platform) {
-                    (Some((program, endpoint)), true) => program.translate(
-                        *endpoint,
-                        desc.addr,
-                        u64::from(desc.len),
-                        IommuAccess::Read,
-                    )?,
-                    _ => desc.addr,
-                };
-                Ok(crate::VirtioChainDesc {
-                    addr,
-                    len: desc.len,
-                    flags: u32::from(desc.flags),
-                })
-            })
-            .collect::<RhetResult<Vec<_>>>()?;
+        let descs = translate_chain(chain, self.translation.as_ref())?;
         self.service.submit(queue, &descs).map(Some)
     }
 
     fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
         validate_negotiated_features(self.features(), features)?;
-        self.access_platform =
-            self.translation.is_some() && features & VIRTIO_F_ACCESS_PLATFORM != 0;
         Ok(())
     }
 
     fn reset(&mut self) {
-        self.access_platform = false;
         self.fallback.reset();
     }
 
     fn stats(&self) -> Option<rhetsim_virtio_api::BackendStats> {
         self.fallback.stats()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rhetsim_kit::iommu::{DomainId, IommuPerms, IommuProgram, TranslationState};
+
+    fn chain() -> Vec<VirtioDesc> {
+        vec![
+            VirtioDesc {
+                addr: 0x1000,
+                len: 16,
+                flags: 0,
+            },
+            VirtioDesc {
+                addr: 0x1100,
+                len: 8,
+                flags: VIRTQ_DESC_F_WRITE,
+            },
+        ]
+    }
+
+    fn map(
+        state: &TranslationState,
+        domain: DomainId,
+        start: u64,
+        end: u64,
+        phys: u64,
+        read: bool,
+        write: bool,
+    ) {
+        IommuProgram::map(state, domain, start, end, phys, IommuPerms { read, write }).unwrap();
+    }
+
+    #[test]
+    fn translate_chain_is_mandatory_and_direction_aware() {
+        let state = Arc::new(TranslationState::new());
+        state.attach(7, DomainId(1)).unwrap();
+        // Write-only mapping: the read descriptor must fail.
+        map(&state, DomainId(1), 0x1000, 0x2000, 0x8000, false, true);
+        let program: Arc<dyn IommuProgram> = state.clone();
+        let translation = (program, 7);
+        let error = translate_chain(&chain(), Some(&translation)).unwrap_err();
+        assert!(
+            matches!(error, RhetError::PermissionDenied(_)),
+            "read descriptor on write-only mapping must fail: {error:?}"
+        );
+
+        // Read+write mapping translates both descriptors and keeps flags.
+        map(&state, DomainId(2), 0x1000, 0x2000, 0xa000, true, true);
+        state.attach(7, DomainId(2)).unwrap();
+        let translated = translate_chain(&chain(), Some(&translation)).unwrap();
+        assert_eq!(translated[0].addr, 0xa000);
+        assert_eq!(translated[1].addr, 0xa100);
+        assert_eq!(translated[1].flags, u32::from(VIRTQ_DESC_F_WRITE));
+
+        // Without translation the helper keeps identity addresses.
+        let identity = translate_chain(&chain(), None).unwrap();
+        assert_eq!(identity[0].addr, 0x1000);
+        assert_eq!(identity[1].addr, 0x1100);
+    }
+
+    #[test]
+    fn translate_chain_requires_write_permission_for_writable_descriptor() {
+        let state = Arc::new(TranslationState::new());
+        state.attach(3, DomainId(2)).unwrap();
+        map(&state, DomainId(2), 0x4000, 0x5000, 0x9000, true, false);
+        let program: Arc<dyn IommuProgram> = state;
+        let translation = (program, 3);
+        let descs = vec![
+            VirtioDesc {
+                addr: 0x4000,
+                len: 8,
+                flags: 0,
+            },
+            VirtioDesc {
+                addr: 0x4010,
+                len: 8,
+                flags: VIRTQ_DESC_F_WRITE,
+            },
+        ];
+        let error = translate_chain(&descs, Some(&translation)).unwrap_err();
+        assert!(
+            matches!(error, RhetError::PermissionDenied(_)),
+            "writable descriptor on read-only mapping must fail: {error:?}"
+        );
+        let read_only = translate_chain(&descs[..1], Some(&translation)).unwrap();
+        assert_eq!(read_only[0].addr, 0x9000);
     }
 }

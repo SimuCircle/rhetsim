@@ -6,8 +6,9 @@ use rhetsim_kit::mem::MemAccessSize;
 #[test]
 fn spi_raise_and_acknowledge() {
     let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
-    // Enable distributor
-    gic.gicd.write().unwrap().set_enabled(true);
+    // Enable Group 1 NS delivery and configure SPI 32 as Group 1.
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicd.write().unwrap().set_spi_group(32, true);
     // Enable SPI 32, priority 0x40, routed to CPU 0
     gic.gicd.read().unwrap().set_spi_enable(32, true);
     gic.gicd.read().unwrap().set_spi_priority(32, 0x40);
@@ -34,9 +35,11 @@ fn spi_raise_and_acknowledge() {
 #[test]
 fn sgi_pending_and_ack() {
     let gic = Gicv3::new("gic0", 2, 32, 0x0800_0000);
+    gic.gicd.write().unwrap().set_control(0x2);
     gic.giccs.write().unwrap()[0].set_group1_enabled(true);
     gic.giccs.write().unwrap()[0].set_pmr(0xFF);
-    // Enable SGI 5 on CPU 0
+    // Enable SGI 5 as Group 1 on CPU 0
+    gic.gicrs[0].set_group(0xFFFF_FFFF);
     gic.gicrs[0].set_enable(5, true);
     gic.gicrs[0].set_priority(5, 0x20);
     // Send SGI
@@ -50,11 +53,12 @@ fn sgi_pending_and_ack() {
 #[test]
 fn priority_ordering() {
     let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
-    gic.gicd.write().unwrap().set_enabled(true);
+    gic.gicd.write().unwrap().set_control(0x2);
     gic.giccs.write().unwrap()[0].set_group1_enabled(true);
     gic.giccs.write().unwrap()[0].set_pmr(0xFF);
     // SPI 32 prio 0x80, SPI 33 prio 0x20
     for intid in [32, 33] {
+        gic.gicd.write().unwrap().set_spi_group(intid, true);
         gic.gicd.read().unwrap().set_spi_enable(intid, true);
         gic.gicd.read().unwrap().set_spi_target(intid, 0);
     }
@@ -72,7 +76,8 @@ fn priority_ordering() {
 #[test]
 fn pmr_masks_low_priority() {
     let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-    gic.gicd.write().unwrap().set_enabled(true);
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicd.write().unwrap().set_spi_group(32, true);
     gic.giccs.write().unwrap()[0].set_group1_enabled(true);
     gic.giccs.write().unwrap()[0].set_pmr(0x40);
     gic.gicd.read().unwrap().set_spi_enable(32, true);
@@ -204,9 +209,11 @@ fn mem_mapped_gicv3_linux_discovery_and_byte_lanes() {
 #[test]
 fn sgi_send_private_irq_targets_affinity_and_broadcast() {
     let gic = Gicv3::new("gic0", 3, 32, 0x0800_0000);
+    gic.gicd.write().unwrap().set_control(0x2);
     for cpu in 0..3 {
         gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
         gic.giccs.write().unwrap()[cpu].set_pmr(0xFF);
+        gic.gicrs[cpu].set_group(0xFFFF_FFFF);
         for intid in 0..16 {
             gic.gicrs[cpu].set_enable(intid, true);
             gic.gicrs[cpu].set_priority(intid, 0x20);
@@ -260,6 +267,13 @@ fn iro_uter_affinity_is_in_high_word_and_routes_spi() {
     gic.write(0x0000, MemAccessSize::U32, 0x12).unwrap();
     assert_eq!(gic.read(0x0000, MemAccessSize::U32).unwrap(), 0x12);
     gic.write(0x0104, MemAccessSize::U32, 1).unwrap(); // enable SPI 32
+    gic.write(0x0084, MemAccessSize::U32, 1).unwrap(); // SPI 32 -> Group 1
+    assert!(gic.gicd.read().unwrap().is_spi_group1(32));
+    assert_eq!(
+        gic.read(0x0084, MemAccessSize::U32).unwrap(),
+        1,
+        "GICD_IGROUPR1 bit 0 selects Group 1 for SPI 32"
+    );
     gic.write(0x0420, MemAccessSize::U8, 0x40).unwrap(); // priority
     for cpu in 0..2 {
         gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
@@ -306,9 +320,11 @@ fn gicd_ctlr_preserves_are_and_masks_reserved_bits() {
 #[test]
 fn cross_redistributor_and_distributor_priority_orders_globally() {
     let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-    gic.gicd.write().unwrap().set_enabled(true);
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicd.write().unwrap().set_spi_group(32, true);
     gic.giccs.write().unwrap()[0].set_group1_enabled(true);
     gic.giccs.write().unwrap()[0].set_pmr(0xFF);
+    gic.gicrs[0].set_group(0xFFFF_FFFF);
     gic.gicrs[0].set_enable(0, true);
     gic.gicrs[0].set_priority(0, 0x80);
     gic.gicd.read().unwrap().set_spi_enable(32, true);
@@ -390,4 +406,197 @@ fn gicv3_validates_configuration_without_assertions() {
     // Compatibility constructor clamps instead of asserting.
     let gic = Gicv3::new("gic0", 0, 989, 0);
     assert_eq!(gic.pending_irq(0), None);
+}
+
+#[test]
+fn group_gating_blocks_mismatched_groups_for_spi_and_sgi() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    gic.giccs.write().unwrap()[0].set_group1_enabled(true);
+    gic.giccs.write().unwrap()[0].set_pmr(0xFF);
+    gic.gicd.read().unwrap().set_spi_enable(32, true);
+    gic.gicd.read().unwrap().set_spi_priority(32, 0x40);
+    gic.gicd.read().unwrap().set_spi_target(32, 0);
+    gic.raise(32).unwrap();
+
+    // GICD_CTLR disables all groups -> no delivery.
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.acknowledge(0), 1023);
+
+    // Group 1 enabled but SPI 32 is still Group 0 (IGROUPR reset).
+    gic.gicd.write().unwrap().set_control(0x2);
+    assert_eq!(gic.pending_irq(0), None);
+    assert_eq!(gic.acknowledge(0), 1023);
+
+    // Program SPI 32 into Group 1: now deliverable.
+    gic.write(0x0084, MemAccessSize::U32, 1).unwrap();
+    assert!(gic.gicd.read().unwrap().is_spi_group1(32));
+    assert_eq!(gic.pending_irq(0), Some(32));
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.eoi(0, 32);
+
+    // Moving it back to Group 0 hides it while only Group 1 is enabled...
+    gic.write(0x0084, MemAccessSize::U32, 0).unwrap();
+    assert_eq!(gic.pending_irq(0), None);
+    // ...and EnableGrp0 makes the Group 0 interrupt deliverable.
+    gic.gicd.write().unwrap().set_control(0x1);
+    assert_eq!(gic.pending_irq(0), Some(32));
+    gic.acknowledge(0);
+    gic.eoi(0, 32);
+    gic.lower(32).unwrap();
+
+    // SGI/PPI path also respects GICD_CTLR and GICR_IGROUPR0.
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicrs[0].set_enable(5, true);
+    gic.gicrs[0].set_priority(5, 0x20);
+    gic.send_sgi(0, 5);
+    assert_eq!(
+        gic.pending_irq(0),
+        None,
+        "group 0 while only group 1 enabled"
+    );
+    gic.gicrs[0].set_group(1 << 5);
+    assert_eq!(gic.pending_irq(0), Some(5));
+    gic.gicd.write().unwrap().set_control(0x2);
+    assert_eq!(gic.pending_irq(0), Some(5));
+    gic.gicd.write().unwrap().set_control(0);
+    assert_eq!(gic.pending_irq(0), None, "SGI suppressed by GICD_CTLR=0");
+    assert_eq!(gic.acknowledge(0), 1023);
+    gic.gicd.write().unwrap().set_control(0x2);
+    assert_eq!(gic.acknowledge(0), 5);
+    gic.eoi(0, 5);
+}
+
+#[test]
+fn gicd_typer_id_bits_match_configured_spi_count() {
+    let gic = Gicv3::new("gic0", 1, 64, 0x0800_0000);
+    let typer = gic.read(0x0004, MemAccessSize::U32).unwrap();
+    assert_eq!((typer >> 19) & 0x1F, 6, "96 INTIDs need 7 ID bits");
+
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    let typer = gic.read(0x0004, MemAccessSize::U32).unwrap();
+    assert_eq!((typer >> 19) & 0x1F, 5, "64 INTIDs need 6 ID bits");
+
+    let gic = Gicv3::new("gic0", 1, 988, 0x0800_0000);
+    let typer = gic.read(0x0004, MemAccessSize::U32).unwrap();
+    assert_eq!(typer & 0x1F, 31, "1020 INTIDs -> 32 ITLine words");
+    assert_eq!((typer >> 19) & 0x1F, 9, "1020 INTIDs need 10 ID bits");
+}
+
+#[test]
+fn u128_priority_access_is_rejected_without_panicking() {
+    let gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
+    assert!(matches!(
+        gic.read(0x0400, MemAccessSize::U128),
+        Err(rhetsim_core::error::RhetError::InvalidAccessSize(16))
+    ));
+    assert!(matches!(
+        gic.write(0x0400, MemAccessSize::U128, 0),
+        Err(rhetsim_core::error::RhetError::InvalidAccessSize(16))
+    ));
+    let sgi_base = GICD_SIZE + 0x10000;
+    assert!(gic.read(sgi_base + 0x0400, MemAccessSize::U128).is_err());
+    assert!(gic
+        .write(sgi_base + 0x0400, MemAccessSize::U128, 0)
+        .is_err());
+}
+
+#[test]
+fn concurrent_acknowledge_claims_broadcast_spi_once() {
+    use std::sync::Arc;
+    let gic = Arc::new(Gicv3::new("gic0", 2, 32, 0x0800_0000));
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicd.write().unwrap().set_spi_group(32, true);
+    gic.gicd.read().unwrap().set_spi_enable(32, true);
+    gic.gicd.read().unwrap().set_spi_priority(32, 0x40);
+    gic.gicd.read().unwrap().set_spi_route(32, 0, true); // broadcast (IRM)
+    for cpu in 0..2 {
+        gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
+        gic.giccs.write().unwrap()[cpu].set_pmr(0xFF);
+    }
+    gic.pulse(32).unwrap();
+
+    let mut handles = Vec::new();
+    for cpu in 0..2 {
+        let gic = Arc::clone(&gic);
+        handles.push(std::thread::spawn(move || gic.acknowledge(cpu)));
+    }
+    let results: Vec<u32> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("ack thread"))
+        .collect();
+    let mut sorted = results.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, vec![32, 1023], "results: {results:?}");
+}
+
+#[test]
+fn eoi_requires_active_owner_and_supports_eoimode_dir() {
+    let gic = Gicv3::new("gic0", 2, 32, 0x0800_0000);
+    gic.gicd.write().unwrap().set_control(0x2);
+    gic.gicd.write().unwrap().set_spi_group(32, true);
+    gic.gicd.read().unwrap().set_spi_enable(32, true);
+    gic.gicd.read().unwrap().set_spi_priority(32, 0x40);
+    gic.gicd.read().unwrap().set_spi_target(32, 0);
+    for cpu in 0..2 {
+        gic.giccs.write().unwrap()[cpu].set_group1_enabled(true);
+        gic.giccs.write().unwrap()[cpu].set_pmr(0xFF);
+    }
+    gic.raise(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 32);
+    assert!(gic.gicd.read().unwrap().is_spi_active(32));
+
+    // A different hart cannot EOI another hart's active SPI.
+    gic.eoi(1, 32);
+    assert!(gic.gicd.read().unwrap().is_spi_active(32));
+    assert_eq!(gic.pending_irq(0), None);
+
+    // The owner's EOI deactivates and re-pends the still-asserted level.
+    gic.eoi(0, 32);
+    assert!(!gic.gicd.read().unwrap().is_spi_active(32));
+    assert_eq!(gic.pending_irq(0), Some(32));
+    // A second EOI for an inactive interrupt is ignored.
+    gic.eoi(0, 32);
+    assert!(!gic.gicd.read().unwrap().is_spi_active(32));
+
+    // EOImode=1: EOIR1 only drops priority, ICC_DIR_EL1 deactivates.
+    gic.lower(32).unwrap();
+    gic.raise(32).unwrap();
+    assert_eq!(gic.acknowledge(0), 32);
+    gic.write_icc_reg(0, 0xC664, 2);
+    assert_eq!(gic.read_icc_reg(0, 0xC664), 2);
+    gic.raise(32).unwrap();
+    gic.write_icc_reg(0, 0xC661, 32); // EOIR1
+    assert!(gic.gicd.read().unwrap().is_spi_active(32));
+    gic.write_icc_reg(0, 0xC659, 32); // DIR
+    assert!(!gic.gicd.read().unwrap().is_spi_active(32));
+    assert_eq!(gic.pending_irq(0), Some(32));
+
+    // Invalid INTIDs and inactive SGIs are ignored safely.
+    gic.eoi(0, 2000);
+    gic.eoi(0, 3);
+}
+
+#[test]
+fn gicv3_typed_config_rejects_typos_and_bad_ranges() {
+    let class = rhetsim_intc_gicv3::gicv3_class().expect("GICv3 class");
+    assert!(class
+        .validate_config_value(&serde_json::json!({
+            "num_cpus": 2,
+            "num_irqs": 64,
+            "base": 0x0800_0000u64
+        }))
+        .is_ok());
+    assert!(class.validate_config_value(&serde_json::json!({})).is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_cpu": 2}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_cpus": "two"}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_cpus": 0}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_irqs": 989}))
+        .is_err());
 }

@@ -17,7 +17,7 @@ use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     SystemDescCtx, SystemDescFormat, SystemDescFormats, SystemDescSink, SystemDescriber,
 };
-use rhetsim_pci::{ECAM_BASE, ECAM_BUSES};
+use rhetsim_pci::{PciHostWindows, ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE};
 
 pub use rhetsim_acpi::{checksum, LOADER_ADD_CHECKSUM, LOADER_ADD_POINTER, LOADER_ENTRY_SIZE};
 
@@ -119,55 +119,216 @@ fn madt(cpu_count: usize) -> Vec<u8> {
     table
 }
 
-fn mcfg() -> Vec<u8> {
+/// Number of 1 MiB ECAM bus windows described by `ecam_size`.
+fn ecam_bus_count(windows: &PciHostWindows) -> u16 {
+    let buses = windows.ecam_size.saturating_add(0x000f_ffff) >> 20;
+    buses.clamp(1, 256) as u16
+}
+
+fn mcfg(windows: PciHostWindows) -> Vec<u8> {
     let mut table = table_header(b"MCFG", 1, 44 + 16);
-    put_u64(&mut table, 44, ECAM_BASE);
+    put_u64(&mut table, 44, windows.ecam_base);
     put_u16(&mut table, 52, 0); // PCI segment group
     table[54] = 0; // start bus
-    table[55] = (ECAM_BUSES - 1) as u8;
+    table[55] = (ecam_bus_count(&windows) - 1) as u8;
     finish(&mut table);
     table
 }
 
-fn dsdt() -> Vec<u8> {
-    // Scope(\_SB) { Device(PCI0) { _HID PNP0A08 (PCIe bus), _CID PNP0A03, _UID 0, _OSC
-    // (PCIe UUID, revision 1, grants PCIe capability control), _PRT mapping
-    // INTA# of the PCIe root ports at 00:04.0-00:1c.0 to GSIs 16-22, _CRS:
-    // buses 0-15, 0xCF8 config ports, a small I/O window, a 256 MiB 32-bit
-    // MMIO window and a 512 MiB 64-bit MMIO window at 0x100000000 } }, plus
-    // Name(\_S5, Package(2) { 0, 0 }). Compiled from ASL with iasl.
-    //
-    // The _OSC method is the minimal PCIe negotiation Linux needs before it
-    // treats the host bridge as a PCIe root complex.
-    const AML: [u8; 363] = [
-        0x10, 0x40, 0x16, 0x5f, 0x53, 0x42, 0x5f, 0x5b, 0x82, 0x48, 0x15, 0x50, 0x43, 0x49, 0x30,
+/// Append an AML PkgLength for `content_len` bytes following the length
+/// field. The encoded value includes the length field itself.
+fn push_pkg_length(out: &mut Vec<u8>, content_len: usize) {
+    let mut extra = 0usize;
+    loop {
+        let total = content_len + 1 + extra;
+        let needed = if total <= 0x3f {
+            0
+        } else if total <= 0xfff {
+            1
+        } else if total <= 0xf_ffff {
+            2
+        } else {
+            3
+        };
+        if needed == extra {
+            match extra {
+                0 => out.push(total as u8),
+                1 => {
+                    out.push(0x40 | (total & 0x0f) as u8);
+                    out.push((total >> 4) as u8);
+                }
+                2 => {
+                    out.push(0x80 | (total & 0x0f) as u8);
+                    out.push((total >> 4) as u8);
+                    out.push((total >> 12) as u8);
+                }
+                _ => {
+                    out.push(0xC0 | (total & 0x0f) as u8);
+                    out.push((total >> 4) as u8);
+                    out.push((total >> 12) as u8);
+                    out.push((total >> 20) as u8);
+                }
+            }
+            return;
+        }
+        extra = needed;
+    }
+}
+
+fn push_aml_const(out: &mut Vec<u8>, value: u32) {
+    if value == 0 {
+        out.push(0x00); // ZeroOp
+    } else if value <= 0xff {
+        out.push(0x0a); // BytePrefix
+        out.push(value as u8);
+    } else if value <= 0xffff {
+        out.push(0x0b); // WordPrefix
+        out.extend_from_slice(&(value as u16).to_le_bytes());
+    } else {
+        out.push(0x0c); // DWordPrefix
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// `_PRT` mapping each PCIe root port INTA# to its GSI.
+fn dsdt_prt() -> Vec<u8> {
+    let mut entries = Vec::new();
+    for (index, device) in ROOT_PORT_DEVICES.iter().enumerate() {
+        let address = (u32::from(*device) << 16) | 0xffff;
+        let gsi = u32::from(ROOT_PORT_GSI_BASE) + index as u32;
+        let mut entry = Vec::new();
+        entry.push(0x04); // Package(4) element count
+        entry.push(0x0c); // DWordPrefix
+        entry.extend_from_slice(&address.to_le_bytes());
+        entry.push(0x00); // pin
+        entry.push(0x00); // source index
+        push_aml_const(&mut entry, gsi);
+        let mut package = Vec::new();
+        package.push(0x12);
+        push_pkg_length(&mut package, entry.len());
+        package.extend_from_slice(&entry);
+        entries.push(package);
+    }
+    let mut inner = Vec::new();
+    inner.push(entries.len() as u8);
+    for entry in entries {
+        inner.extend_from_slice(&entry);
+    }
+    let mut body = vec![0x12]; // PackageOp
+    push_pkg_length(&mut body, inner.len());
+    body.extend_from_slice(&inner);
+    body
+}
+
+/// AML resource template for `_CRS`.
+fn dsdt_crs(windows: PciHostWindows) -> Vec<u8> {
+    let mut descriptors = Vec::new();
+    // WordBusNumber: bus 0..(ecam_buses-1), length = ecam_buses.
+    let bus_count = ecam_bus_count(&windows);
+    descriptors.extend_from_slice(&[
+        0x88, 0x0d, 0x00, // WordBusNumber, length 13
+        0x02, // bus number range
+        0x0c, // ResourceProducer | MinFixed | MaxFixed | PosDecode
+        0x00,
+    ]);
+    descriptors.extend_from_slice(&0u16.to_le_bytes()); // granularity
+    descriptors.extend_from_slice(&0u16.to_le_bytes()); // min bus
+    descriptors.extend_from_slice(&(bus_count - 1).to_le_bytes()); // max bus
+    descriptors.extend_from_slice(&0u16.to_le_bytes()); // translation
+    descriptors.extend_from_slice(&bus_count.to_le_bytes()); // length
+
+    // Legacy CF8/CFC config I/O ports and the small PCIe I/O window.
+    descriptors.extend_from_slice(&[0x47, 0x01, 0xf8, 0x0c, 0xf8, 0x0c, 0x01, 0x08]);
+    descriptors.extend_from_slice(&[0x47, 0x01, 0x00, 0x10, 0xfe, 0x10, 0x01, 0xff]);
+
+    let push_qword_memory = |out: &mut Vec<u8>, base: u64, size: u64| {
+        out.extend_from_slice(&[0x8a, 0x2b, 0x00]); // QWordMemory, length 43
+        out.extend_from_slice(&[0x00, 0x0c, 0x01]);
+        out.extend_from_slice(&0u64.to_le_bytes()); // granularity
+        out.extend_from_slice(&base.to_le_bytes());
+        let max = base.saturating_add(size).saturating_sub(1);
+        out.extend_from_slice(&max.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes()); // translation
+        out.extend_from_slice(&size.to_le_bytes());
+    };
+
+    let mmio_end = windows.mmio_base.saturating_add(windows.mmio_size);
+    if windows.mmio_size <= u64::from(u32::MAX)
+        && windows.mmio_base <= u64::from(u32::MAX)
+        && mmio_end <= 0x1_0000_0000
+    {
+        // Memory32Fixed.
+        descriptors.extend_from_slice(&[0x86, 0x09, 0x00, 0x01]);
+        descriptors.extend_from_slice(&(windows.mmio_base as u32).to_le_bytes());
+        descriptors.extend_from_slice(&(windows.mmio_size as u32).to_le_bytes());
+    } else {
+        push_qword_memory(&mut descriptors, windows.mmio_base, windows.mmio_size);
+    }
+    if let (Some(base), Some(size)) = (windows.mmio64_base, windows.mmio64_size) {
+        push_qword_memory(&mut descriptors, base, size);
+    }
+    descriptors.extend_from_slice(&[0x79, 0x00]); // EndTag; checksum 0
+
+    let mut crs = vec![0x08, 0x5f, 0x43, 0x52, 0x53, 0x11]; // Name(_CRS, Buffer
+    let mut buffer = Vec::new();
+    if descriptors.len() <= 0xff {
+        buffer.push(0x0a);
+        buffer.push(descriptors.len() as u8);
+    } else if descriptors.len() <= 0xffff {
+        buffer.push(0x0b);
+        buffer.extend_from_slice(&(descriptors.len() as u16).to_le_bytes());
+    } else {
+        buffer.push(0x0c);
+        buffer.extend_from_slice(&(descriptors.len() as u32).to_le_bytes());
+    }
+    buffer.extend_from_slice(&descriptors);
+    push_pkg_length(&mut crs, buffer.len());
+    crs.extend_from_slice(&buffer);
+    crs
+}
+
+fn dsdt(windows: PciHostWindows) -> Vec<u8> {
+    // Scope(\_SB) { Device(PCI0) { _HID, _CID, _UID, _OSC, _PRT, _CRS } }
+    // plus root-level Name(\_S5, Package(2) { 0, 0 }). The _OSC method is
+    // fixed AML compiled from ASL with iasl; all topology-dependent tables
+    // are generated from the active PciHostWindows configuration.
+    const HID_CID_UID: &[u8] = &[
         0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c, 0x41, 0xd0, 0x0a, 0x08, 0x08, 0x5f, 0x43, 0x49, 0x44,
-        0x0c, 0x41, 0xd0, 0x0a, 0x03, 0x08, 0x5f, 0x55, 0x49, 0x44, 0x00, 0x14, 0x44, 0x07, 0x5f,
-        0x4f, 0x53, 0x43, 0x0c, 0x8a, 0x6b, 0x00, 0x43, 0x44, 0x57, 0x31, 0xa0, 0x46, 0x05, 0x93,
-        0x68, 0x11, 0x13, 0x0a, 0x10, 0x5b, 0x4d, 0xdb, 0x33, 0xf7, 0x1f, 0x1c, 0x40, 0x96, 0x57,
-        0x74, 0x41, 0xc0, 0x3d, 0xd7, 0x66, 0xa0, 0x30, 0x93, 0x69, 0x01, 0xa0, 0x1e, 0x93, 0x6a,
-        0x0a, 0x03, 0x8a, 0x6b, 0x0a, 0x08, 0x43, 0x44, 0x57, 0x33, 0x7b, 0x43, 0x44, 0x57, 0x33,
-        0x0a, 0x10, 0x43, 0x44, 0x57, 0x33, 0x70, 0x00, 0x43, 0x44, 0x57, 0x31, 0xa1, 0x0c, 0x7d,
-        0x43, 0x44, 0x57, 0x31, 0x0a, 0x10, 0x43, 0x44, 0x57, 0x31, 0xa1, 0x0c, 0x7d, 0x43, 0x44,
-        0x57, 0x31, 0x0a, 0x08, 0x43, 0x44, 0x57, 0x31, 0xa1, 0x0c, 0x7d, 0x43, 0x44, 0x57, 0x31,
-        0x0a, 0x04, 0x43, 0x44, 0x57, 0x31, 0xa4, 0x6b, 0x08, 0x5f, 0x50, 0x52, 0x54, 0x12, 0x47,
-        0x05, 0x07, 0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x04, 0x00, 0x00, 0x00, 0x0a, 0x10, 0x12,
-        0x0b, 0x04, 0x0c, 0xff, 0xff, 0x08, 0x00, 0x00, 0x00, 0x0a, 0x11, 0x12, 0x0b, 0x04, 0x0c,
-        0xff, 0xff, 0x0c, 0x00, 0x00, 0x00, 0x0a, 0x12, 0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x10,
-        0x00, 0x00, 0x00, 0x0a, 0x13, 0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x14, 0x00, 0x00, 0x00,
-        0x0a, 0x14, 0x12, 0x0b, 0x04, 0x0c, 0xff, 0xff, 0x18, 0x00, 0x00, 0x00, 0x0a, 0x15, 0x12,
-        0x0b, 0x04, 0x0c, 0xff, 0xff, 0x1c, 0x00, 0x00, 0x00, 0x0a, 0x16, 0x08, 0x5f, 0x43, 0x52,
-        0x53, 0x11, 0x40, 0x06, 0x0a, 0x5c, 0x88, 0x0d, 0x00, 0x02, 0x0c, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x0f, 0x00, 0x00, 0x00, 0x10, 0x00, 0x47, 0x01, 0xf8, 0x0c, 0xf8, 0x0c, 0x01, 0x08,
-        0x47, 0x01, 0x00, 0x10, 0xfe, 0x10, 0x01, 0xff, 0x86, 0x09, 0x00, 0x01, 0x00, 0x00, 0x00,
-        0x80, 0x00, 0x00, 0x00, 0x10, 0x8a, 0x2b, 0x00, 0x00, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff,
-        0x1f, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x79, 0x00, 0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x04,
-        0x02, 0x00, 0x00,
+        0x0c, 0x41, 0xd0, 0x0a, 0x03, 0x08, 0x5f, 0x55, 0x49, 0x44, 0x00,
     ];
-    let mut table = table_header(b"DSDT", 2, 36 + AML.len());
-    table[36..].copy_from_slice(&AML);
+    const OSC_METHOD: &[u8] = &[
+        0x14, 0x44, 0x07, 0x5f, 0x4f, 0x53, 0x43, 0x0c, 0x8a, 0x6b, 0x00, 0x43, 0x44, 0x57, 0x31,
+        0xa0, 0x46, 0x05, 0x93, 0x68, 0x11, 0x13, 0x0a, 0x10, 0x5b, 0x4d, 0xdb, 0x33, 0xf7, 0x1f,
+        0x1c, 0x40, 0x96, 0x57, 0x74, 0x41, 0xc0, 0x3d, 0xd7, 0x66, 0xa0, 0x30, 0x93, 0x69, 0x01,
+        0xa0, 0x1e, 0x93, 0x6a, 0x0a, 0x03, 0x8a, 0x6b, 0x0a, 0x08, 0x43, 0x44, 0x57, 0x33, 0x7b,
+        0x43, 0x44, 0x57, 0x33, 0x0a, 0x10, 0x43, 0x44, 0x57, 0x33, 0x70, 0x00, 0x43, 0x44, 0x57,
+        0x33, 0xa1, 0x0c, 0x7d, 0x43, 0x44, 0x57, 0x31, 0x0a, 0x10, 0x43, 0x44, 0x57, 0x33, 0xa1,
+        0x0c, 0x7d, 0x43, 0x44, 0x57, 0x31, 0x0a, 0x08, 0x43, 0x44, 0x57, 0x33, 0xa1, 0x0c, 0x7d,
+        0x43, 0x44, 0x57, 0x31, 0x0a, 0x04, 0x43, 0x44, 0x57, 0x33, 0xa4, 0x6b,
+    ];
+    const S5: &[u8] = &[0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x04, 0x02, 0x00, 0x00];
+
+    let mut prt = vec![0x08, 0x5f, 0x50, 0x52, 0x54]; // Name(_PRT,
+    prt.extend_from_slice(&dsdt_prt());
+    let mut device_body = b"PCI0".to_vec();
+    device_body.extend_from_slice(HID_CID_UID);
+    device_body.extend_from_slice(OSC_METHOD);
+    device_body.extend_from_slice(&prt);
+    device_body.extend_from_slice(&dsdt_crs(windows));
+
+    let mut device = vec![0x5b, 0x82]; // DeviceOp
+    push_pkg_length(&mut device, device_body.len());
+    device.extend_from_slice(&device_body);
+
+    let mut scope_body = b"_SB_".to_vec();
+    scope_body.extend_from_slice(&device);
+    let mut aml = vec![0x10]; // ScopeOp
+    push_pkg_length(&mut aml, scope_body.len());
+    aml.extend_from_slice(&scope_body);
+    aml.extend_from_slice(S5);
+
+    let mut table = table_header(b"DSDT", 2, 36 + aml.len());
+    table[36..].copy_from_slice(&aml);
     finish(&mut table);
     table
 }
@@ -204,6 +365,7 @@ pub fn viot(iommu_bdf: u16) -> Vec<u8> {
 pub struct AcpiDescriber {
     cpu_count: usize,
     viot_iommu_bdf: Option<u16>,
+    pci_windows: Option<PciHostWindows>,
 }
 
 impl AcpiDescriber {
@@ -212,8 +374,55 @@ impl AcpiDescriber {
         Self {
             cpu_count,
             viot_iommu_bdf,
+            pci_windows: None,
         }
     }
+
+    /// Override the PCIe ECAM/MMIO windows described by MCFG and DSDT.
+    pub fn with_pci_windows(mut self, windows: PciHostWindows) -> Self {
+        self.pci_windows = Some(windows);
+        self
+    }
+}
+
+/// Derive PCI host windows from a manifest PCI host unit config in `ctx`.
+fn pci_windows_from_ctx(ctx: &SystemDescCtx<'_>) -> Option<PciHostWindows> {
+    for unit in ctx.units {
+        let Some(object) = unit.config.as_object() else {
+            continue;
+        };
+        if ![
+            "ecam_base",
+            "ecam_size",
+            "mmio_base",
+            "mmio_size",
+            "mmio64_base",
+            "mmio64_size",
+            "x86_lpc",
+        ]
+        .iter()
+        .any(|key| object.contains_key(*key))
+        {
+            continue;
+        }
+        let value = |key: &str, default: u64| {
+            object
+                .get(key)
+                .and_then(|value| value.as_u64())
+                .unwrap_or(default)
+        };
+        let mmio64_base = object.get("mmio64_base").and_then(|value| value.as_u64());
+        let mmio64_size = object.get("mmio64_size").and_then(|value| value.as_u64());
+        return Some(PciHostWindows {
+            ecam_base: value("ecam_base", 0x3000_0000),
+            ecam_size: value("ecam_size", 0x0100_0000),
+            mmio_base: value("mmio_base", 0x4000_0000),
+            mmio_size: value("mmio_size", 0x4000_0000),
+            mmio64_base,
+            mmio64_size,
+        });
+    }
+    None
 }
 
 impl SystemDescriber for AcpiDescriber {
@@ -223,7 +432,7 @@ impl SystemDescriber for AcpiDescriber {
 
     fn describe(
         &mut self,
-        _ctx: &SystemDescCtx<'_>,
+        ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
     ) -> RhetResult<()> {
         if self.cpu_count == 0 || self.cpu_count > 256 {
@@ -232,11 +441,15 @@ impl SystemDescriber for AcpiDescriber {
                 self.cpu_count
             )));
         }
+        let windows = self
+            .pci_windows
+            .or_else(|| pci_windows_from_ctx(ctx))
+            .unwrap_or_default();
         out.add_acpi_table(*b"FACP", fadt())?;
         out.add_acpi_table(*b"APIC", madt(self.cpu_count))?;
-        out.add_acpi_table(*b"DSDT", dsdt())?;
+        out.add_acpi_table(*b"DSDT", dsdt(windows))?;
         out.add_acpi_table(*b"FACS", facs())?;
-        out.add_acpi_table(*b"MCFG", mcfg())?;
+        out.add_acpi_table(*b"MCFG", mcfg(windows))?;
         if let Some(bdf) = self.viot_iommu_bdf {
             out.add_acpi_table(*b"VIOT", viot(bdf))?;
         }
@@ -246,7 +459,19 @@ impl SystemDescriber for AcpiDescriber {
 
 /// Collect the x86 ACPI tables through the `SystemDescriber` contract.
 pub fn table_set(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> RhetResult<AcpiTableSet> {
-    let mut describer = AcpiDescriber::new(cpu_count, viot_iommu_bdf);
+    table_set_with_windows(cpu_count, viot_iommu_bdf, None)
+}
+
+/// Collect x86 ACPI tables using explicit PCI host windows when provided.
+pub fn table_set_with_windows(
+    cpu_count: usize,
+    viot_iommu_bdf: Option<u16>,
+    windows: Option<PciHostWindows>,
+) -> RhetResult<AcpiTableSet> {
+    let mut describer = match windows {
+        Some(windows) => AcpiDescriber::new(cpu_count, viot_iommu_bdf).with_pci_windows(windows),
+        None => AcpiDescriber::new(cpu_count, viot_iommu_bdf),
+    };
     let mut tables = AcpiTableSet::new();
     let ctx = SystemDescCtx {
         units: &[],
@@ -261,12 +486,14 @@ pub fn table_set(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> RhetResult<Ac
 /// When `viot_iommu_bdf` is set, a VIOT table associates PCI buses 2-15 with
 /// that virtio-iommu PCI function. Returns the RSDP address to store in
 /// `boot_params.acpi_rsdp_addr`.
-pub(crate) fn install(
+pub(crate) fn install_with_windows(
     cpu: &mut KvmCpu,
     cpu_count: usize,
     viot_iommu_bdf: Option<u16>,
+    windows: Option<PciHostWindows>,
 ) -> RhetResult<u64> {
-    let layout = table_set(cpu_count, viot_iommu_bdf)?.memory_layout(RSDP_ADDR)?;
+    let layout =
+        table_set_with_windows(cpu_count, viot_iommu_bdf, windows)?.memory_layout(RSDP_ADDR)?;
     for (address, bytes) in &layout.regions {
         cpu.load(*address, bytes)?;
     }
@@ -276,6 +503,15 @@ pub(crate) fn install(
 /// Build the ACPI tables and QEMU loader script for an OVMF firmware boot.
 pub fn firmware_acpi(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> RhetResult<FirmwareAcpi> {
     table_set(cpu_count, viot_iommu_bdf)?.firmware_layout()
+}
+
+/// Build firmware ACPI tables using explicit PCI host windows.
+pub fn firmware_acpi_with_windows(
+    cpu_count: usize,
+    viot_iommu_bdf: Option<u16>,
+    windows: PciHostWindows,
+) -> RhetResult<FirmwareAcpi> {
+    table_set_with_windows(cpu_count, viot_iommu_bdf, Some(windows))?.firmware_layout()
 }
 
 /// System description behavior formats for the x86 CPU class.

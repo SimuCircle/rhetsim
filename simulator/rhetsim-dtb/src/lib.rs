@@ -9,7 +9,7 @@
 use rhetsim_fdt::{Fdt, Node, Property, PropertyKind};
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use thiserror::Error;
 
@@ -43,6 +43,7 @@ struct PendingProperty {
 pub struct DtbWriter {
     root: Node,
     pending: Vec<PendingProperty>,
+    bindings: BTreeMap<String, String>,
 }
 
 impl Default for DtbWriter {
@@ -57,20 +58,39 @@ impl DtbWriter {
         Self {
             root: Node::new(""),
             pending: Vec::new(),
+            bindings: BTreeMap::new(),
         }
     }
 
     /// Resolve pending properties/phandles and return the finalized tree.
     pub fn build_tree(&self) -> Result<Fdt, DtbError> {
         let mut root = self.root.clone();
-        let mut phandles: BTreeMap<String, (String, u32)> = BTreeMap::new();
-        let mut next_phandle = 1u32;
+        let mut numeric_phandles: BTreeMap<String, u32> = BTreeMap::new();
+        let mut max_phandle = 0u32;
 
-        // Pass 1: register symbolic phandles. A property named "phandle"
+        // Pass 1a: collect explicit numeric phandle properties so symbolic
+        // allocations never collide with them and references can reuse them.
+        for pending in &self.pending {
+            if pending.name != "phandle" && pending.name != "linux,phandle" {
+                continue;
+            }
+            if let PropValue::Cells(cells) = &pending.value {
+                if let Some(value) = cells.first().copied() {
+                    if value != 0 {
+                        numeric_phandles.insert(pending.path.clone(), value);
+                        max_phandle = max_phandle.max(value);
+                    }
+                }
+            }
+        }
+        let mut next_phandle = max_phandle.checked_add(1).unwrap_or(1);
+        let mut phandles: BTreeMap<String, (String, u32)> = BTreeMap::new();
+
+        // Pass 1b: register symbolic phandles. A property named "phandle"
         // whose value is a single symbolic reference declares the node's
         // phandle key.
         for pending in &self.pending {
-            if pending.name != "phandle" {
+            if pending.name != "phandle" && pending.name != "linux,phandle" {
                 continue;
             }
             let PropValue::CellRefs(cells) = &pending.value else {
@@ -92,10 +112,62 @@ impl DtbWriter {
                 }
                 continue;
             }
-            phandles.insert(key, (pending.path.clone(), next_phandle));
-            next_phandle = next_phandle
-                .checked_add(1)
-                .ok_or_else(|| DtbError::invalid("phandle overflow"))?;
+            let number = if let Some(existing) = numeric_phandles.get(&pending.path) {
+                *existing
+            } else {
+                let number = next_phandle;
+                next_phandle = next_phandle
+                    .checked_add(1)
+                    .ok_or_else(|| DtbError::invalid("phandle overflow"))?;
+                number
+            };
+            phandles.insert(key, (pending.path.clone(), number));
+        }
+
+        // Pass 1c: resolve unit/node bindings registered by describers even
+        // when the target node declared its phandle numerically (or not at
+        // all, in which case one is allocated and emitted). Only bindings
+        // actually referenced by a pending property get a phandle.
+        let mut referenced_keys = BTreeSet::new();
+        for pending in &self.pending {
+            if let PropValue::CellRefs(cells) = &pending.value {
+                for cell in cells {
+                    if let CellValue::Phandle(reference) = cell {
+                        referenced_keys.insert(phandle_key(reference));
+                    }
+                }
+            }
+        }
+        let mut auto_phandles: Vec<(String, u32)> = Vec::new();
+        for (key, path) in &self.bindings {
+            if !referenced_keys.contains(key) || phandles.contains_key(key) {
+                continue;
+            }
+            let number = if let Some(existing) = numeric_phandles.get(path) {
+                *existing
+            } else if let Some((_, existing)) = phandles.values().find(|(p, _)| p == path) {
+                *existing
+            } else {
+                let number = next_phandle;
+                next_phandle = next_phandle
+                    .checked_add(1)
+                    .ok_or_else(|| DtbError::invalid("phandle overflow"))?;
+                number
+            };
+            if !numeric_phandles.contains_key(path)
+                && !auto_phandles.iter().any(|(p, _)| p == path)
+                && !self.pending.iter().any(|pending| {
+                    pending.path == *path
+                        && (pending.name == "phandle" || pending.name == "linux,phandle")
+                })
+            {
+                auto_phandles.push((path.clone(), number));
+            }
+            phandles.insert(key.clone(), (path.clone(), number));
+        }
+        for (path, number) in auto_phandles {
+            let node = node_at_mut(&mut root, &path)?;
+            node.set_property(Property::cells("phandle", &[number]));
         }
 
         // Pass 2: apply properties in insertion order (last write wins).
@@ -137,7 +209,7 @@ impl DtbWriter {
             node.set_property(property);
         }
 
-        Ok(Fdt { root })
+        Ok(Fdt::new(root))
     }
 
     /// Resolve and serialize the tree as a DTB blob.
@@ -195,6 +267,16 @@ impl SystemDescSink for DtbWriter {
         Err(RhetError::InvalidConfig(
             "DTB sink does not accept ACPI tables".to_string(),
         ))
+    }
+
+    fn bind_unit(&mut self, unit_id: &str, path: &str) {
+        self.bindings
+            .insert(format!("unit:{unit_id}"), path.to_string());
+    }
+
+    fn bind_node(&mut self, unit_id: &str, name: &str, path: &str) {
+        self.bindings
+            .insert(format!("node:{unit_id}/{name}"), path.to_string());
     }
 }
 

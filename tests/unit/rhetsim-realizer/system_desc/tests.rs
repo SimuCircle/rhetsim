@@ -687,6 +687,90 @@ connections = [{ from = "uart0", to = "gic0", irq = 33 }]
     );
     let serial = fdt.find("/soc/serial@10000000").expect("serial node");
     assert_eq!(serial.cells("interrupt-parent"), Some(vec![gic_phandle]));
+    assert_eq!(
+        serial.cells("interrupts"),
+        Some(vec![0, 1, 4]),
+        "UART IRQ 33 encodes as GIC SPI 1 from the provider spec"
+    );
+}
+
+#[test]
+fn gic_describer_rejects_fewer_cpus_than_harts() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-gic-too-few-cpus"
+
+[[units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[units.config]
+base = 0x08000000
+num_cpus = 1
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+
+[[units]]
+id = "cpu1"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+"#,
+    )
+    .expect("manifest");
+    let error = build_error(&manifest);
+    assert!(
+        error.contains("GICv3 'gic0' num_cpus 1 is smaller than the 2 CPU units"),
+        "{error}"
+    );
+}
+
+#[test]
+fn multi_irq_unit_describes_every_line() {
+    let manifest: Manifest = toml::from_str(
+        r#"
+name = "arm-multi-irq"
+
+[[units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[units.config]
+base = 0x08000000
+num_cpus = 1
+
+[[units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[units.config]
+mem_base = 0x80000000
+
+[[units]]
+id = "uart0"
+kind = "rhetsim-io-uart"
+[units.config]
+base = 0x10000000
+
+[[buses]]
+kind = "irq"
+id = "irq-bus"
+connections = [
+  { from = "uart0", to = "gic0", irq = 33 },
+  { from = "uart0", to = "gic0", irq = 35 },
+]
+"#,
+    )
+    .expect("manifest");
+    let fdt =
+        generate_dtb_tree(&manifest, &catalog(), &options("rhetsim,arm-multi")).expect("tree");
+    let serial = fdt.find("/soc/serial@10000000").expect("serial");
+    assert_eq!(
+        serial.cells("interrupts"),
+        Some(vec![0, 1, 4, 0, 3, 4]),
+        "both routed lines are emitted as GIC specifiers"
+    );
 }
 
 #[test]

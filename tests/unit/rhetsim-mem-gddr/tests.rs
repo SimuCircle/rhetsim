@@ -96,3 +96,15 @@ fn test_gddr_rejects_u128_access() {
         "{write}"
     );
 }
+
+#[test]
+fn checked_bounds_reject_large_offsets_without_panicking() {
+    let mem = Gddr::with_base("test-gddr", 64, 0x8000_0000);
+    for offset in [u64::MAX, u64::MAX - 3, u64::MAX - 7, 1 << 63] {
+        assert!(mem.read(offset, MemAccessSize::U64).is_err());
+        assert!(mem.write(offset, MemAccessSize::U64, 1).is_err());
+        let mut buf = [0u8; 8];
+        assert!(mem.read_bulk(offset, &mut buf).is_err());
+        assert!(mem.write_bulk(offset, &buf).is_err());
+    }
+}

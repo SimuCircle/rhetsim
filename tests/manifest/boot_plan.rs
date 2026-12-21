@@ -734,6 +734,27 @@ fn virtual_catalog() -> ComponentCatalog {
             UnitCaps::ADDRESSABLE,
             &[ComponentRole::Console][..],
         ),
+        (
+            "rhetsim-cpu-arm",
+            ComponentBehavior::new(),
+            UnitCaps::EXECUTABLE,
+            &[ComponentRole::Executable][..],
+        ),
+        (
+            "rhetsim-intc-gicv3",
+            ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: vec![rhetsim_kit::system_desc::SystemDescFormat::Dtb],
+                    interrupt_spec: Some(rhetsim_kit::system_desc::InterruptSpecEncoding::ArmGicV3),
+                },
+            ),
+            UnitCaps::ADDRESSABLE,
+            &[
+                ComponentRole::TimerSource,
+                ComponentRole::IrqProvider,
+                ComponentRole::SystemDescriber,
+            ][..],
+        ),
     ] {
         catalog
             .insert(virtual_class(kind, behavior, caps, roles))
@@ -790,6 +811,110 @@ firmware_addr = 0x90000000
             .as_deref()
             .unwrap_or("")
             .contains("does not support unit kind"),
+        "{:?}",
+        child.reason
+    );
+}
+
+const ARM_GIC_CHILD_UNITS: &str = r#"
+[[domains.units]]
+id = "dram0"
+kind = "rhetsim-mem-dram"
+[domains.units.config]
+base = 0x90000000
+size_mb = 1
+
+[[domains.units]]
+id = "gic0"
+kind = "rhetsim-intc-gicv3"
+[domains.units.config]
+base = 0x94000000
+num_cpus = 1
+
+[[domains.units]]
+id = "uart0"
+kind = "acme-console"
+[domains.units.config]
+base = 0x96000000
+
+[[domains.units]]
+id = "cpu0"
+kind = "rhetsim-cpu-arm"
+[domains.units.config]
+mem_base = 0x90000000
+
+[[domains.buses]]
+kind = "mem"
+id = "arm-bus"
+initiators = ["cpu0"]
+targets = [
+  { unit = "dram0", base = 0x90000000, size = 1048576 },
+  { unit = "gic0", base = 0x94000000, size = 196608 },
+  { unit = "uart0", base = 0x96000000, size = 4096 },
+]
+
+[[domains.buses]]
+kind = "irq"
+id = "arm-irq"
+connections = [{ from = "uart0", to = "gic0", irq = 33 }]
+"#;
+
+#[test]
+fn active_child_accepts_arm_gicv3_as_controller_and_timer() {
+    let expanded = load(
+        "",
+        &active_child(
+            r#"{ local = "deterministic" }"#,
+            r#"
+[domains.boot]
+firmware = "dpu.bin"
+firmware_addr = 0x90000000
+"#,
+            ARM_GIC_CHILD_UNITS,
+        ),
+    );
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
+    let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
+    assert!(child.runnable, "{:?}", child.reason);
+}
+
+#[test]
+fn active_child_rejects_too_few_gicv3_cpus() {
+    let units = ARM_GIC_CHILD_UNITS.replace(
+        r#"kind = "rhetsim-cpu-arm"
+[domains.units.config]
+mem_base = 0x90000000"#,
+        r#"kind = "rhetsim-cpu-arm"
+[domains.units.config]
+mem_base = 0x90000000
+
+[[domains.units]]
+id = "cpu1"
+kind = "rhetsim-cpu-arm"
+[domains.units.config]
+mem_base = 0x90000000"#,
+    );
+    let expanded = load(
+        "",
+        &active_child(
+            r#"{ local = "deterministic" }"#,
+            r#"
+[domains.boot]
+firmware = "dpu.bin"
+firmware_addr = 0x90000000
+"#,
+            &units,
+        ),
+    );
+    let plan = plan_boot_assets(&expanded, Path::new("."), &virtual_catalog()).expect("plan");
+    let child = plan.domain(&DomainPath::new("dpu0")).expect("child");
+    assert!(!child.runnable);
+    assert!(
+        child
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("GICv3 num_cpus 1 is smaller than the 2 CPU units"),
         "{:?}",
         child.reason
     );

@@ -237,3 +237,18 @@ fn corrupted_qcow2_images_never_panic() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cow_overlay_rejects_a_different_base_of_the_same_size() {
+    let dir = temp_dir("same-size-mismatch");
+    let overlay = dir.join("disk.cow");
+    let first = Box::new(rhetsim_disk_image::MemoryDisk::new(vec![0x11; 2048]));
+    CowDisk::open(first, &overlay).unwrap();
+    let second = Box::new(rhetsim_disk_image::MemoryDisk::new(vec![0x22; 2048]));
+    let error = CowDisk::open(second, &overlay).err().expect("mismatch");
+    assert!(
+        error.to_string().contains("does not match"),
+        "unexpected error: {error}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

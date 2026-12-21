@@ -9,12 +9,12 @@
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_dtb::{DtbOverlay, DtbWriter};
 use rhetsim_fdt::Fdt;
-use rhetsim_kit::behavior::{class_has_role, memory_size_from_config};
+use rhetsim_kit::behavior::memory_size_from_config;
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::system_desc::{
-    PropValue, SystemDescBoard, SystemDescCtx, SystemDescFormats, SystemDescSink, SystemDescUnit,
-    SystemDescWindow,
+    PropValue, SystemDescBoard, SystemDescCtx, SystemDescFormats, SystemDescIrq, SystemDescSink,
+    SystemDescUnit, SystemDescWindow,
 };
 use rhetsim_kit::ComponentRole;
 use rhetsim_manifest::boot_plan::{DEFAULT_DRAM_BASE, DEFAULT_DRAM_SIZE};
@@ -232,10 +232,18 @@ pub fn apply_dtb_overlay(
 
 fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<SystemDescUnit> {
     let unique_irq_provider = view.units().iter().find_map(|unit| {
-        let default_irq_provider =
-            class_has_role(Some(catalog), &unit.kind, ComponentRole::IrqProvider)
-                && !class_has_role(Some(catalog), &unit.kind, ComponentRole::TimerSource);
-        default_irq_provider.then(|| unit.id.clone())
+        let class = catalog.get(&unit.kind)?;
+        let provider = class.roles.contains(&ComponentRole::IrqProvider);
+        let has_spec = class
+            .behavior
+            .system_description
+            .as_ref()
+            .and_then(|description| description.interrupt_spec)
+            .is_some();
+        // A TimerSource provider without its own interrupt specifier is a
+        // CLINT-style private timer, not the external interrupt controller.
+        let external = provider && (!class.roles.contains(&ComponentRole::TimerSource) || has_spec);
+        external.then(|| unit.id.clone())
     });
     let mut hart_index = 0usize;
     view.units()
@@ -267,20 +275,25 @@ fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<Sy
                     }
                 }
             }
-            let mut irq = None;
-            let mut irq_parent = None;
+            let mut irqs = Vec::new();
             for bus in view.buses() {
                 if let BusDesc::Irq { connections, .. } = bus {
-                    if let Some(connection) = connections
-                        .iter()
-                        .find(|connection| connection.from == unit.id)
-                    {
-                        irq = connection.irq;
-                        irq_parent = Some(connection.to.clone());
-                        break;
+                    for connection in connections.iter().filter(|c| c.from == unit.id) {
+                        if let Some(irq) = connection.irq {
+                            let line = SystemDescIrq {
+                                irq,
+                                parent: Some(connection.to.clone()),
+                            };
+                            if !irqs.contains(&line) {
+                                irqs.push(line);
+                            }
+                        }
                     }
                 }
             }
+            let first = irqs.first();
+            let irq = first.map(|line| line.irq);
+            let mut irq_parent = first.and_then(|line| line.parent.clone());
             if irq_parent.is_none()
                 && roles.contains(&ComponentRole::IrqSource)
                 && !roles.contains(&ComponentRole::IrqProvider)
@@ -294,6 +307,7 @@ fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<Sy
                 window: memory_window,
                 irq,
                 irq_parent,
+                irqs,
                 interrupt_spec,
                 hart_index: hart,
             }

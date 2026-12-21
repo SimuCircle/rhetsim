@@ -211,6 +211,8 @@ fn manifest_irq_domain_routes_virtio_msix_to_plic() {
     let mut id = [0u8; 4];
     assert!(host.ecam_read(endpoint, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x1042_1af4);
+    // Enable COMMAND.MEMORY_ENABLE so the BAR is decoded.
+    assert!(host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes()));
 
     // Assign BAR0 and program MSI-X vector 0: addr in the platform MSI
     // window, data = routed INTID 5, unmasked entry.

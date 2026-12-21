@@ -18,10 +18,10 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{
     IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
 };
-use rhetsim_kit::sync::RwLockExt;
+use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub const GICD_SIZE: u64 = 0x10000;
 const GICR_FRAME_SIZE: u64 = 0x20000; // RD_base + SGI_base, each 64 KiB
@@ -47,6 +47,9 @@ pub struct Gicv3 {
     pub giccs: Arc<RwLock<Vec<Gicc>>>,
     /// Platform system-counter ticks consumed by the ARM Generic Timer.
     clock: Arc<AtomicU64>,
+    /// Serializes acknowledge/activate selection across harts so a broadcast
+    /// pending interrupt is claimed by exactly one hart.
+    claim_lock: Arc<Mutex<()>>,
 }
 
 impl Clone for Gicv3 {
@@ -60,6 +63,7 @@ impl Clone for Gicv3 {
             gicrs: Arc::clone(&self.gicrs),
             giccs: Arc::clone(&self.giccs),
             clock: Arc::clone(&self.clock),
+            claim_lock: Arc::clone(&self.claim_lock),
         }
     }
 }
@@ -108,6 +112,7 @@ impl Gicv3 {
             gicrs: Arc::new(gicrs),
             giccs: Arc::new(RwLock::new(giccs)),
             clock: Arc::new(AtomicU64::new(0)),
+            claim_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -119,6 +124,23 @@ impl Gicv3 {
         Self::total_size_for(self.num_cpus)
     }
 
+    /// Group enables for `cpu`: `(allow_group0, allow_group1)`.
+    /// Group 1 requires both a GICD group-1 enable and the CPU interface
+    /// IGRPEN1; Group 0 requires only GICD_CTLR.EnableGrp0 in this model.
+    fn group_enables(&self, cpu: usize) -> (bool, bool) {
+        let gicd = self.gicd.read_or_recover();
+        let allow0 = gicd.group0_enabled();
+        let g1_ctlr = gicd.group1_enabled();
+        let any = gicd.is_enabled();
+        drop(gicd);
+        let g1_cpu = self
+            .giccs
+            .read_or_recover()
+            .get(cpu)
+            .is_some_and(|gicc| gicc.group1_enabled());
+        (allow0 && any, g1_ctlr && g1_cpu)
+    }
+
     /// Highest-priority pending interrupt across GICR (SGI/PPI) and GICD
     /// (SPI) for `cpu`. Lower priority value wins; ties go to the lower
     /// INTID. Returns `(intid, priority, is_spi)`.
@@ -126,12 +148,16 @@ impl Gicv3 {
         if cpu >= self.num_cpus {
             return None;
         }
+        let (allow0, allow1) = self.group_enables(cpu);
+        if !allow0 && !allow1 {
+            return None;
+        }
         let redist = self.gicrs[cpu]
-            .highest_pending()
+            .highest_pending_in_group(allow0, allow1)
             .map(|(intid, prio)| (intid as u32, prio, false));
         let spi = {
             let gicd = self.gicd.read_or_recover();
-            gicd.highest_pending_spi(cpu as u8)
+            gicd.highest_pending_spi_in_group(cpu as u8, allow0, allow1)
                 .map(|(intid, prio)| (intid as u32, prio, true))
         };
         match (redist, spi) {
@@ -154,11 +180,7 @@ impl Gicv3 {
         if cpu >= self.num_cpus {
             return None;
         }
-        let giccs = self.giccs.read_or_recover();
-        if !giccs[cpu].group1_enabled() {
-            return None;
-        }
-        let pmr = giccs[cpu].pmr();
+        let pmr = self.giccs.read_or_recover()[cpu].pmr();
         let (intid, prio, _) = self.select_pending(cpu)?;
         (prio < pmr).then_some(intid)
     }
@@ -168,12 +190,8 @@ impl Gicv3 {
         if cpu >= self.num_cpus {
             return 1023;
         } // spurious
-        let giccs = self.giccs.read_or_recover();
-        if !giccs[cpu].group1_enabled() {
-            return 1023;
-        }
-        let pmr = giccs[cpu].pmr();
-        drop(giccs);
+        let _claim = self.claim_lock.lock_or_recover();
+        let pmr = self.giccs.read_or_recover()[cpu].pmr();
 
         let Some((intid, prio, is_spi)) = self.select_pending(cpu) else {
             return 1023;
@@ -185,7 +203,7 @@ impl Gicv3 {
         if is_spi {
             let gicd = self.gicd.read_or_recover();
             gicd.set_spi_pending(intid, false);
-            gicd.set_spi_active(intid, true);
+            gicd.activate_spi(intid, cpu as u8);
         } else {
             self.gicrs[cpu].set_pending(intid, false);
             self.gicrs[cpu].set_active(intid, true);
@@ -193,21 +211,45 @@ impl Gicv3 {
         intid as u32
     }
 
-    /// End of interrupt (ICC_EOIR1 write): deactivates the interrupt. A
-    /// level-sensitive SPI that is still asserted is re-pended by the gateway.
-    pub fn eoi(&self, cpu: usize, intid: u32) {
+    /// Deactivate an interrupt previously acknowledged on `cpu` and re-pend
+    /// a level-sensitive SPI that is still asserted. Returns whether the
+    /// interrupt was active and owned by `cpu`.
+    pub fn deactivate(&self, cpu: usize, intid: u32) -> bool {
+        if cpu >= self.num_cpus {
+            return false;
+        }
         let intid = intid as usize;
         if intid < 32 {
-            if cpu < self.num_cpus {
-                self.gicrs[cpu].set_active(intid, false);
+            if !self.gicrs[cpu].is_active(intid) {
+                return false;
             }
-        } else if intid >= 32 && intid < 32 + self.num_spis {
-            let gicd = self.gicd.read_or_recover();
-            gicd.set_spi_active(intid, false);
+            self.gicrs[cpu].set_active(intid, false);
+            true
+        } else if intid < 32 + self.num_spis {
+            let gicd = self.gicd.write_or_recover();
+            if !gicd.deactivate_spi(intid, cpu as u8) {
+                return false;
+            }
             if gicd.is_spi_level(intid) {
                 gicd.set_spi_pending(intid, true);
             }
+            true
+        } else {
+            false
         }
+    }
+
+    /// End of interrupt (ICC_EOIR1 write). With EOImode=0 this deactivates
+    /// the interrupt; with EOImode=1 it only drops priority and the caller
+    /// must use ICC_DIR_EL1 (or [`Gicv3::deactivate`]) to deactivate.
+    pub fn eoi(&self, cpu: usize, intid: u32) {
+        if cpu >= self.num_cpus {
+            return;
+        }
+        if self.giccs.read_or_recover()[cpu].eoimode() {
+            return;
+        }
+        self.deactivate(cpu, intid);
     }
 
     /// Read ICC system register (called by CPU on MRS).
@@ -220,6 +262,14 @@ impl Gicv3 {
             0xC660 => self.acknowledge(cpu) as u64, // ICC_IAR1_EL1
             0xC230 => self.giccs.read_or_recover()[cpu].pmr() as u64, // ICC_PMR_EL1
             0xC663 => self.giccs.read_or_recover()[cpu].bpr() as u64, // ICC_BPR1_EL1
+            0xC664 => {
+                // ICC_CTLR_EL1: EOImode is bit 1.
+                if self.giccs.read_or_recover()[cpu].eoimode() {
+                    2
+                } else {
+                    0
+                }
+            }
             0xC667 => {
                 // ICC_IGRPEN1_EL1
                 if self.giccs.read_or_recover()[cpu].group1_enabled() {
@@ -240,7 +290,12 @@ impl Gicv3 {
         match reg {
             0xC230 => self.giccs.write_or_recover()[cpu].set_pmr(val as u8),
             0xC663 => self.giccs.write_or_recover()[cpu].set_bpr(val as u8),
-            0xC661 => self.eoi(cpu, val as u32), // ICC_EOIR1_EL1
+            0xC664 => self.giccs.write_or_recover()[cpu].set_eoimode(val & 2 != 0), // ICC_CTLR_EL1
+            0xC661 => self.eoi(cpu, val as u32),                                    // ICC_EOIR1_EL1
+            0xC659 => {
+                // ICC_DIR_EL1: explicit deactivate.
+                self.deactivate(cpu, val as u32);
+            }
             0xC667 => {
                 // ICC_IGRPEN1_EL1
                 self.giccs.write_or_recover()[cpu].set_group1_enabled(val & 1 != 0);
@@ -251,7 +306,10 @@ impl Gicv3 {
 
     pub fn configure_spi(&self, intid: usize, priority: u8, target_cpu: u8) {
         let mut gicd = self.gicd.write_or_recover();
-        gicd.set_enabled(true);
+        // Configure as Group 1 NS and enable Group 1 delivery.
+        let control = gicd.control() | 0x2;
+        gicd.set_control(control);
+        gicd.set_spi_group(intid, true);
         gicd.set_spi_enable(intid, true);
         gicd.set_spi_priority(intid, priority);
         gicd.set_spi_target(intid, target_cpu);
@@ -369,6 +427,22 @@ impl IrqController for Gicv3 {
         Gicv3::eoi(self, hart as usize, intid);
     }
 
+    fn deactivate_interrupt(&self, hart: u32, intid: u32) {
+        Gicv3::deactivate(self, hart as usize, intid);
+    }
+
+    fn eoi_mode(&self, hart: u32) -> bool {
+        let hart = hart as usize;
+        hart < self.num_cpus && self.giccs.read_or_recover()[hart].eoimode()
+    }
+
+    fn set_eoi_mode(&self, hart: u32, enabled: bool) {
+        let hart = hart as usize;
+        if hart < self.num_cpus {
+            self.giccs.write_or_recover()[hart].set_eoimode(enabled);
+        }
+    }
+
     fn priority_mask(&self, hart: u32) -> u8 {
         let hart = hart as usize;
         if hart >= self.num_cpus {
@@ -457,6 +531,9 @@ impl MemTarget for Gicv3 {
     }
 
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        if matches!(size, MemAccessSize::U128) {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let bytes = access_bytes(size);
         if offset < GICD_SIZE {
             let gicd = self.gicd.read_or_recover();
@@ -538,6 +615,9 @@ impl MemTarget for Gicv3 {
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        if matches!(size, MemAccessSize::U128) {
+            return Err(RhetError::InvalidAccessSize(16));
+        }
         let bytes = access_bytes(size);
         if offset < GICD_SIZE {
             if (0x0400..0x0800).contains(&offset) && bytes > 1 {

@@ -160,6 +160,14 @@ impl PciHostUnit {
         let size = end - base;
         let mut pci_host = PciHost::with_ecam_base(config.ecam_base);
         pci_host.set_intx_irq_base(config.intx_irq_base);
+        pci_host.set_windows(rhetsim_pci::PciHostWindows {
+            ecam_base: config.ecam_base,
+            ecam_size: config.ecam_size,
+            mmio_base: config.mmio_base,
+            mmio_size: config.mmio_size,
+            mmio64_base: config.mmio64_base,
+            mmio64_size: config.mmio64_size,
+        });
         if config.x86_lpc {
             pci_host.enable_x86_lpc();
         }

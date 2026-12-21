@@ -162,6 +162,13 @@ x86 machine 设备全部是 `ComponentClass` 单元，由 expanded manifest 显�
 - XSDT 与普通 ACPI 表的 checksum 槽先清零，loader 在指针重定位后通过
   `ADD_CHECKSUM` 填充（XSDT checksum 覆盖整个 XSDT block）；FACS 不参与。
 
+ACPI 的 MCFG 与 DSDT 资源（`_CRS`/`_PRT`）不再写死：`rhetsim-pci` 的
+`PciHostWindows` 由 `PciHostUnit` 按 `PciHostConfig` 写入，x86 ACPI
+describer 从 pci unit 配置（或显式 windows）生成 ECAM/MCFG、总线范围、
+32/64-bit MMIO window，KVM `fw_cfg` 与 `bzImage` 路径使用 host 上报的同一
+组 windows 生成表与 E820 reserved ECAM 范围，保证 guest 看到的窗口与
+`PciHost` 解码一致。
+
 ### 4.3 外设与 DMA
 
 - virtio-pci、inner SoC/DPU、加速器等是**独立组件**；

@@ -2,8 +2,8 @@
 
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
-    CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
-    SystemDescSink, SystemDescUnit, SystemDescriber,
+    set_interrupt_properties, InterruptSpecEncoding, PropValue, SystemDescCtx, SystemDescFormat,
+    SystemDescFormats, SystemDescIrq, SystemDescSink, SystemDescUnit, SystemDescriber,
 };
 use rhetsim_kit::ComponentRole;
 
@@ -21,9 +21,8 @@ struct UartDescriber {
     base: u64,
     size: u64,
     reg_shift: u32,
-    irq: u32,
-    irq_parent: Option<String>,
-    irq_cells: u32,
+    irqs: Vec<SystemDescIrq>,
+    irq_cells: Option<InterruptSpecEncoding>,
 }
 
 pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
@@ -47,19 +46,35 @@ pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> 
         .window
         .and_then(|window| window.size)
         .unwrap_or(DEFAULT_SIZE);
+    let irq_cells = match unit
+        .config
+        .get("irq_cells")
+        .and_then(|value| value.as_u64())
+    {
+        Some(1) => Some(InterruptSpecEncoding::Linear),
+        Some(3) => Some(InterruptSpecEncoding::ArmGicV3),
+        Some(other) => {
+            return Err(RhetError::InvalidConfig(format!(
+                "UART '{}': irq_cells {other} is invalid; expected 1 or 3",
+                unit.id
+            )))
+        }
+        None => None,
+    };
+    let mut irqs = unit.irq_lines();
+    if irqs.is_empty() {
+        irqs.push(SystemDescIrq {
+            irq: unit.irq.unwrap_or(DEFAULT_IRQ),
+            parent: unit.irq_parent.clone(),
+        });
+    }
     Ok(Box::new(UartDescriber {
         unit_id: unit.id.clone(),
         base,
         size,
         reg_shift,
-        irq: unit.irq.unwrap_or(DEFAULT_IRQ),
-        irq_parent: unit.irq_parent.clone(),
-        irq_cells: unit
-            .config
-            .get("irq_cells")
-            .and_then(|value| value.as_u64())
-            .map(|value| value as u32)
-            .unwrap_or(1),
+        irqs,
+        irq_cells,
     }))
 }
 
@@ -87,27 +102,7 @@ impl SystemDescriber for UartDescriber {
             "clock-frequency",
             PropValue::cells(&[CLOCK_FREQUENCY]),
         )?;
-        if let Some(parent) = &self.irq_parent {
-            out.set_property(
-                &path,
-                "interrupt-parent",
-                PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(parent.clone()))]),
-            )?;
-        }
-        if self.irq_cells == 3 {
-            // GIC-style interrupt specifier derived from the controller INTID:
-            // SPI (0) / PPI (1) / SGI (2), local number, level-high (4).
-            let (kind, number) = if self.irq >= 32 {
-                (0, self.irq - 32)
-            } else if self.irq >= 16 {
-                (1, self.irq - 16)
-            } else {
-                (2, self.irq)
-            };
-            out.set_property(&path, "interrupts", PropValue::cells(&[kind, number, 4]))?;
-        } else {
-            out.set_property(&path, "interrupts", PropValue::cells(&[self.irq]))?;
-        }
+        set_interrupt_properties(out, &path, &self.irqs, ctx, self.irq_cells)?;
         out.set_property(&path, "reg-shift", PropValue::cells(&[self.reg_shift]))?;
         let reg_width = if self.reg_shift > 0 { 4 } else { 1 };
         out.set_property(&path, "reg-io-width", PropValue::cells(&[reg_width]))?;

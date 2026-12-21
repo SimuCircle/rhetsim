@@ -306,6 +306,9 @@ fn multifunction_config_and_mmio_routing() {
     let endpoint0 = ECAM_BASE + (u64::from(bdf.0) << 20);
     assert!(host.ecam_write(endpoint0 + 0x10, &0x8000_0000u32.to_le_bytes()));
     assert!(host.ecam_write(endpoint + 0x10, &0x8000_1000u32.to_le_bytes()));
+    // BAR routing also requires COMMAND.MEMORY_ENABLE.
+    assert!(host.ecam_write(endpoint0 + 0x04, &2u16.to_le_bytes()));
+    assert!(host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes()));
     let mut value = [0u8; 4];
     assert!(host.mmio_read(0x8000_0000, &mut value));
     assert_eq!(u32::from_le_bytes(value), 0);
@@ -426,6 +429,9 @@ fn sriov_vfs_follow_slot_presence_and_power() {
     let mut id = [0u8; 4];
     assert!(host.ecam_read(vf, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
+    // VF BAR routing is gated by the VF's COMMAND.MEMORY_ENABLE bit.
+    assert!(!host.mmio_write(0x8000_2000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.ecam_write(vf + 0x04, &2u16.to_le_bytes()));
     let mut value = [0u8; 4];
     assert!(host.mmio_write(0x8000_2000, &0x1122_3344u32.to_le_bytes()));
     assert!(host.mmio_read(0x8000_2000, &mut value));
@@ -615,8 +621,9 @@ fn msix_table_capability_and_pba_use_device_offsets() {
     table.set_pending(1);
     assert_eq!(table.read_pba_byte(0), 0x02);
     assert_eq!(table.descriptor(0).expect("desc").data, 0x40);
+    // The PBA is read-only to the guest; guest writes do not clear pending.
     table.write_pba_byte(0, 0x02);
-    assert_eq!(table.pending(), 0);
+    assert_eq!(table.pending(), 0x02);
 
     table.write_table_byte(12, 1);
     assert!(table.is_masked(0));
@@ -677,4 +684,32 @@ fn randomized_config_ecam_and_mmio_accesses_do_not_panic() {
             }
         }
     }
+}
+
+#[test]
+fn command_memory_enable_gates_bar_mmio_routing() {
+    let mut host = PciHost::new();
+    let bdf = host.next_bdf().expect("first root port");
+    host.add_device(Box::new(TestEndpoint::new(bdf))).unwrap();
+    let endpoint = ECAM_BASE + (u64::from(bdf.0) << 20);
+    assert!(host.ecam_write(endpoint + 0x10, &0x8000_0000u32.to_le_bytes()));
+
+    // Memory decoding is disabled after reset: BAR is not routed.
+    let mut value = [0u8; 4];
+    assert!(!host.mmio_write(0x8000_0000, &0x1122_3344u32.to_le_bytes()));
+    assert!(!host.mmio_read(0x8000_0000, &mut value));
+
+    // Enable memory space decoding; the BAR now routes.
+    assert!(host.ecam_write(endpoint + 0x04, &2u16.to_le_bytes()));
+    assert!(host.mmio_write(0x8000_0000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x8000_0000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
+
+    // Clearing MEMORY_ENABLE stops routing again.
+    assert!(host.ecam_write(endpoint + 0x04, &0u16.to_le_bytes()));
+    assert!(!host.mmio_read(0x8000_0000, &mut value));
+
+    // Truncated/overflowing BAR windows never match.
+    assert!(!host.mmio_read(u64::MAX, &mut value));
+    assert!(!host.mmio_write(u64::MAX - 1, &[0u8; 4]));
 }

@@ -95,6 +95,13 @@ impl Gicr {
         }
     }
 
+    pub fn is_active(&self, intid: usize) -> bool {
+        if intid >= 32 {
+            return false;
+        }
+        (*self.active.read_or_recover() >> intid) & 1 != 0
+    }
+
     pub fn set_priority(&self, intid: usize, prio: u8) {
         if intid >= 32 {
             return;
@@ -109,14 +116,31 @@ impl Gicr {
         self.priority.read_or_recover()[intid]
     }
 
-    /// Find highest-priority pending+enabled SGI/PPI on this PE.
+    /// Find highest-priority pending+enabled SGI/PPI on this PE, ignoring
+    /// group enables.
     pub fn highest_pending(&self) -> Option<(usize, u8)> {
+        self.highest_pending_in_group(true, true)
+    }
+
+    /// Find the highest-priority pending+enabled SGI/PPI whose group is
+    /// enabled. IGROUPR0 bit 0 selects Group 0, bit 1 selects Group 1.
+    pub fn highest_pending_in_group(
+        &self,
+        allow_group0: bool,
+        allow_group1: bool,
+    ) -> Option<(usize, u8)> {
+        if !allow_group0 && !allow_group1 {
+            return None;
+        }
         let enable = *self.enable.read_or_recover();
         let pending = *self.pending.read_or_recover();
         let active = *self.active.read_or_recover();
         let prio = self.priority.read_or_recover();
+        let group = *self.group.read_or_recover();
+        let allowed =
+            (if allow_group0 { !group } else { 0 }) | (if allow_group1 { group } else { 0 });
 
-        let candidates = enable & pending & !active;
+        let candidates = enable & pending & !active & allowed;
         if candidates == 0 {
             return None;
         }

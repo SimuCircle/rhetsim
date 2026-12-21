@@ -209,18 +209,43 @@ fn msix_table_writes_are_atomic_per_access() {
 }
 
 #[test]
-fn pba_write_clears_pending_bits() {
+fn pba_is_read_only_and_entry_update_replays_pending() {
     let (mut dev, msi) = msix_device();
     write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x30, 1);
     dev.signal_vector(0);
-    // Guest clears the pending bit through the PBA write.
+    // Guest PBA writes are ignored: pending stays set and nothing is sent.
     let mut clear = [0u8; 8];
     clear[0] = 1;
     assert!(dev.mmio_write(MSIX_PBA_OFFSET, &clear));
     let mut pba = [0u8; 8];
     assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
-    assert_eq!(pba[0] & 1, 0);
+    assert_eq!(pba[0] & 1, 1);
     assert!(msi.sends.lock().unwrap().is_empty());
+
+    // Updating and unmasking the entry replays the pending vector with the
+    // new address/data and clears the pending bit on delivery.
+    write_msix_entry(&mut dev, 0, 0xFEE0_1000, 0x44, 0);
+    assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x44)]);
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 0);
+}
+
+#[test]
+fn pending_on_unaddressed_entry_replays_when_entry_is_addressed() {
+    let (mut dev, msi) = msix_device();
+    // Entry is unmasked but has no message address, so the vector pends.
+    write_msix_entry(&mut dev, 0, 0, 0x30, 0);
+    dev.signal_vector(0);
+    assert!(msi.sends.lock().unwrap().is_empty());
+    let mut pba = [0u8; 8];
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 1);
+
+    // Writing the complete entry without a mask transition still replays.
+    write_msix_entry(&mut dev, 0, 0xFEE0_0000, 0x44, 0);
+    assert_eq!(&*msi.sends.lock().unwrap(), &[(0, 0x44)]);
+    assert!(dev.mmio_read(MSIX_PBA_OFFSET, &mut pba));
+    assert_eq!(pba[0] & 1, 0);
 }
 
 struct FakeHostUnit {
@@ -485,15 +510,19 @@ fn intx_asserts_until_the_isr_is_read() {
     let recorder = Arc::new(RecordingMsi::default());
     let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
     let mut dev = VirtioPci::new((0, 1, 0), Box::new(TestBackend), mem, recorder.clone());
+    // Host assigns the INTx GSI; the guest can change Interrupt Line but it
+    // must not reroute interrupts.
+    dev.set_interrupt_line(16);
     assert_eq!(dev.config_read(0x3d, 1), 1); // INTA#
-    dev.config_write(0x3c, 1, 17); // Interrupt Line = GSI 17
+    dev.config_write(0x3c, 1, 17); // Guest writes Interrupt Line = 17.
+    assert_eq!(dev.config_read(0x3c, 1), 17);
     dev.signal_vector(VIRTIO_MSI_NO_VECTOR);
     dev.signal_vector(VIRTIO_MSI_NO_VECTOR);
-    assert_eq!(&*recorder.lines.lock().unwrap(), &[(17, true)]);
+    assert_eq!(&*recorder.lines.lock().unwrap(), &[(16, true)]);
 
     let mut isr = [0u8; 1];
     assert!(dev.mmio_read(ISR_OFFSET, &mut isr));
-    assert_eq!(&*recorder.lines.lock().unwrap(), &[(17, true), (17, false)]);
+    assert_eq!(&*recorder.lines.lock().unwrap(), &[(16, true), (16, false)]);
 }
 
 #[test]

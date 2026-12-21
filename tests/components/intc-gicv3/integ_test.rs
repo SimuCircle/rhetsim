@@ -158,13 +158,23 @@ irq = 32
     )
     .expect("SPI 32 priority");
     bus.write(
-        GIC_BASE + 0x6000,
+        GIC_BASE + 0x6000 + 32 * 8,
         MemAccessSize::U64,
         0,
         0,
         SecurityWorld::Root,
     )
     .expect("route SPI 32 to CPU 0");
+    assert_eq!(
+        bus.read(
+            GIC_BASE + 0x6000 + 32 * 8,
+            MemAccessSize::U64,
+            0,
+            SecurityWorld::Root
+        )
+        .expect("GICD_IROUTER32"),
+        0
+    );
 
     assert_eq!(
         bus.read(GIC_BASE, MemAccessSize::U32, 0, SecurityWorld::Root)

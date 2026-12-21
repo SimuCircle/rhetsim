@@ -240,12 +240,61 @@ fn msip_and_ssip_respect_byte_lanes_and_width() {
 #[test]
 fn clint_validates_configuration_without_assertions() {
     assert!(Clint::try_new("clint0", 0, 0x200_0000).is_err());
-    assert!(Clint::try_new("clint0", 4096, 0x200_0000).is_err());
+    assert!(Clint::try_new("clint0", 1025, 0x200_0000).is_err());
+    assert!(Clint::try_new("clint0", 1024, 0x200_0000).is_ok());
     assert!(Clint::try_new("clint0", 1, u64::MAX - 8).is_err());
     assert!(Clint::try_new("clint0", 1, 0x200_0000).is_ok());
 
     let clint = Clint::new("clint0", 0, 0);
     assert_eq!(clint.num_harts(), 1);
     let clint = Clint::new("clint0", usize::MAX, 0);
-    assert_eq!(clint.num_harts(), 4095);
+    assert_eq!(clint.num_harts(), 1024);
+}
+
+#[test]
+fn supervisor_windows_cover_every_hart_up_to_the_limit() {
+    let clint = Clint::new("clint0", 1024, 0);
+    // The last SSIP slot sits immediately before STIMECMP_BASE.
+    clint
+        .write(SSIP_BASE + 4 * 1023, MemAccessSize::U32, 1)
+        .unwrap();
+    assert!(clint.ssoft_pending(1023));
+    // Programming stimecmp for the last hart does not alias SSIP.
+    clint
+        .write(STIMECMP_BASE + 8 * 1023, MemAccessSize::U64, 42)
+        .unwrap();
+    assert_eq!(clint.stimecmp(1023), 42);
+    assert!(clint.ssoft_pending(1023));
+    assert!(
+        clint
+            .read(SSIP_BASE + 4 * 1023, MemAccessSize::U32)
+            .unwrap()
+            & 1
+            == 1
+    );
+}
+
+#[test]
+fn clint_typed_config_rejects_typos_and_bad_ranges() {
+    let class = rhetsim_intc_clint::clint_class().expect("CLINT class");
+    assert!(class
+        .validate_config_value(&serde_json::json!({
+            "num_harts": 2,
+            "base": 0x0200_0000u64,
+            "local_core_view": true
+        }))
+        .is_ok());
+    assert!(class.validate_config_value(&serde_json::json!({})).is_ok());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_hart": 2}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_harts": "two"}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_harts": 0}))
+        .is_err());
+    assert!(class
+        .validate_config_value(&serde_json::json!({"num_harts": 1025}))
+        .is_err());
 }

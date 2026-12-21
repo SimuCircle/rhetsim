@@ -50,6 +50,13 @@ fn encode(data: &mut [u8], off: usize, size: MemAccessSize, val: u64) {
     }
 }
 
+/// Validate a guest `offset` plus `nbytes` against a backing buffer length.
+fn checked_range(offset: u64, nbytes: usize, len: usize) -> Option<(usize, usize)> {
+    let start = usize::try_from(offset).ok()?;
+    let end = start.checked_add(nbytes)?;
+    (end <= len).then_some((start, end))
+}
+
 pub struct Dram {
     id: UnitId,
     base: u64,
@@ -112,7 +119,9 @@ impl Dram {
                     .checked_add(out.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ))?;
         out.copy_from_slice(&data[start..start + out.len()]);
         Ok(())
     }
@@ -127,7 +136,9 @@ impl Dram {
                     .checked_add(bytes.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ))?;
         data[start..start + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
@@ -188,22 +199,22 @@ impl MemTarget for Dram {
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         Ok(decode(&data, off, size))
     }
 
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         encode(&mut data, off, size, val);
         Ok(())
     }
@@ -222,11 +233,11 @@ impl MemTarget for Dram {
     ) -> RhetResult<u64> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         let old = decode(&data, off, size);
         encode(&mut data, off, size, apply_atomic_op(old, src, size, op));
         Ok(old)
@@ -241,11 +252,11 @@ impl MemTarget for Dram {
     ) -> RhetResult<u64> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         let old = decode(&data, off, size);
         if old == (expected & access_mask(size)) {
             encode(&mut data, off, size, new);
@@ -255,21 +266,23 @@ impl MemTarget for Dram {
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
-        buf.copy_from_slice(&data[off..off + buf.len()]);
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        buf.copy_from_slice(&data[off..end]);
         Ok(())
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
-        data[off..off + buf.len()].copy_from_slice(buf);
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        data[off..end].copy_from_slice(buf);
         Ok(())
     }
 }
@@ -294,12 +307,18 @@ impl DramTransaction {
         }
     }
 
-    fn offset_of(&self, addr: u64) -> RhetResult<u64> {
+    fn offset_of(&self, addr: u64, bytes: u64) -> RhetResult<u64> {
         let base = self.target.base();
-        if addr < base {
+        let offset = addr
+            .checked_sub(base)
+            .ok_or(RhetError::AddressNotMapped(addr))?;
+        let end = offset
+            .checked_add(bytes)
+            .ok_or(RhetError::AddressNotMapped(addr))?;
+        if end > self.target.size() {
             return Err(RhetError::AddressNotMapped(addr));
         }
-        Ok(addr - base)
+        Ok(offset)
     }
 
     fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
@@ -310,7 +329,7 @@ impl DramTransaction {
                 initiator: _,
                 world: _,
             } => {
-                let offset = self.offset_of(addr)?;
+                let offset = self.offset_of(addr, size as u64)?;
                 let value = self.target.read(offset, size)?;
                 let bytes = size as u64;
                 let queued = self.queue.pending() as u32;
@@ -324,7 +343,7 @@ impl DramTransaction {
                 initiator: _,
                 world: _,
             } => {
-                let offset = self.offset_of(addr)?;
+                let offset = self.offset_of(addr, size as u64)?;
                 self.target.write(offset, size, value)?;
                 let bytes = size as u64;
                 let queued = self.queue.pending() as u32;

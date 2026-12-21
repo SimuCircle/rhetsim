@@ -2,8 +2,8 @@
 
 use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::system_desc::{
-    CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
-    SystemDescSink, SystemDescUnit, SystemDescriber,
+    set_interrupt_properties, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
+    SystemDescIrq, SystemDescSink, SystemDescUnit, SystemDescriber,
 };
 use rhetsim_virtio_api::VIRTIO_MMIO_SIZE;
 
@@ -17,8 +17,7 @@ struct VirtioMmioDescriber {
     unit_id: String,
     base: u64,
     size: u64,
-    irq: u32,
-    irq_parent: Option<String>,
+    irqs: Vec<SystemDescIrq>,
     compatibles: &'static [&'static str],
 }
 
@@ -31,12 +30,18 @@ pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> 
         .window
         .and_then(|window| window.size)
         .unwrap_or(VIRTIO_MMIO_SIZE);
+    let mut irqs = unit.irq_lines();
+    if irqs.is_empty() {
+        irqs.push(SystemDescIrq {
+            irq: unit.irq.unwrap_or(0),
+            parent: unit.irq_parent.clone(),
+        });
+    }
     Ok(Box::new(VirtioMmioDescriber {
         unit_id: unit.id.clone(),
         base,
         size,
-        irq: unit.irq.unwrap_or(0),
-        irq_parent: unit.irq_parent.clone(),
+        irqs,
         compatibles: &["virtio,mmio"],
     }))
 }
@@ -48,7 +53,7 @@ impl SystemDescriber for VirtioMmioDescriber {
 
     fn describe(
         &mut self,
-        _ctx: &SystemDescCtx<'_>,
+        ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
     ) -> RhetResult<()> {
         let path = format!("/soc/virtio_mmio@{:x}", self.base);
@@ -60,14 +65,7 @@ impl SystemDescriber for VirtioMmioDescriber {
             "reg",
             PropValue::cells(&address_size_cells(self.base, self.size)),
         )?;
-        if let Some(parent) = &self.irq_parent {
-            out.set_property(
-                &path,
-                "interrupt-parent",
-                PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(parent.clone()))]),
-            )?;
-        }
-        out.set_property(&path, "interrupts", PropValue::cells(&[self.irq]))?;
+        set_interrupt_properties(out, &path, &self.irqs, ctx, None)?;
         Ok(())
     }
 }

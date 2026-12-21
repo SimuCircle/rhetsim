@@ -31,6 +31,8 @@ pub struct DtbOverlay {
     pending: Vec<PendingProperty>,
     phandles: BTreeMap<String, u32>,
     next_phandle: u32,
+    mem_reserve: Vec<(u64, u64)>,
+    boot_cpuid_phys: u32,
 }
 
 impl DtbOverlay {
@@ -50,6 +52,8 @@ impl DtbOverlay {
             pending: Vec::new(),
             phandles: BTreeMap::new(),
             next_phandle: max.saturating_add(1).max(1),
+            mem_reserve: fdt.mem_reserve.clone(),
+            boot_cpuid_phys: fdt.boot_cpuid_phys,
         }
     }
 
@@ -64,7 +68,11 @@ impl DtbOverlay {
             let node = node_at_mut(&mut self.root, &item.path)?;
             node.set_property(property);
         }
-        Ok(Fdt { root: self.root })
+        Ok(Fdt {
+            root: self.root,
+            mem_reserve: self.mem_reserve,
+            boot_cpuid_phys: self.boot_cpuid_phys,
+        })
     }
 
     fn references_created_node(&self, value: &PropValue) -> bool {

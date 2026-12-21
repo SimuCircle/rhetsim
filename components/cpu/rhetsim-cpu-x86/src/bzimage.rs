@@ -10,7 +10,6 @@
 
 use crate::KvmCpu;
 use rhetsim_kit::error::{RhetError, RhetResult};
-use rhetsim_pci::{ECAM_BASE, ECAM_SIZE};
 
 /// Conventional boot-params (zero page) address.
 pub const BOOT_PARAMS_ADDR: u64 = 0x10000;
@@ -241,8 +240,14 @@ impl<'a> BzImage<'a> {
             put_u32(&mut boot_params, RAMDISK_IMAGE_OFFSET, addr as u32);
             put_u32(&mut boot_params, RAMDISK_SIZE_OFFSET, size as u32);
         }
+        let windows = cpu.pci_windows();
         if options.acpi {
-            let rsdp = crate::acpi::install(cpu, options.cpu_count, options.viot_iommu_bdf)?;
+            let rsdp = crate::acpi::install_with_windows(
+                cpu,
+                options.cpu_count,
+                options.viot_iommu_bdf,
+                Some(windows),
+            )?;
             boot_params[ACPI_RSDP_ADDR_OFFSET..ACPI_RSDP_ADDR_OFFSET + 8]
                 .copy_from_slice(&rsdp.to_le_bytes());
         }
@@ -251,7 +256,7 @@ impl<'a> BzImage<'a> {
             (0u64, 0x9fc00u64, E820_RAM),
             (0x9fc00, 0x100000 - 0x9fc00, E820_RESERVED),
             (0x100000, memory - 0x100000, E820_RAM),
-            (ECAM_BASE, ECAM_SIZE, E820_RESERVED),
+            (windows.ecam_base, windows.ecam_size, E820_RESERVED),
         ];
         boot_params[E820_ENTRIES_OFFSET] = e820.len() as u8;
         for (index, (addr, size, kind)) in e820.iter().enumerate() {

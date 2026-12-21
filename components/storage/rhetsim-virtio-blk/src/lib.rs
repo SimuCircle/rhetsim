@@ -23,6 +23,9 @@ const MAX_DESC_LEN: usize = 16 << 20;
 
 pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 pub const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
+pub const VIRTIO_BLK_S_OK: u8 = 0;
+pub const VIRTIO_BLK_S_IOERR: u8 = 1;
+pub const VIRTIO_BLK_S_UNSUPP: u8 = 2;
 
 pub struct VirtioBlk {
     disk: Box<dyn BlockDevice>,
@@ -98,7 +101,7 @@ impl VirtioBackend for VirtioBlk {
         else {
             return Ok(Some(0));
         };
-        let mut status = 0u8;
+        let mut status = VIRTIO_BLK_S_OK;
         let mut written = 1u32;
         let offset = sector.saturating_mul(SECTOR_SIZE as u64);
         match request {
@@ -109,12 +112,12 @@ impl VirtioBackend for VirtioBlk {
                         continue;
                     }
                     if desc.len as usize > MAX_DESC_LEN {
-                        status = 1;
+                        status = VIRTIO_BLK_S_IOERR;
                         break;
                     }
                     let mut buffer = vec![0u8; desc.len as usize];
                     if self.disk.read_at(position, &mut buffer).is_err() {
-                        status = 1;
+                        status = VIRTIO_BLK_S_IOERR;
                         break;
                     }
                     mem.write_guest(desc.addr, &buffer)?;
@@ -138,7 +141,7 @@ impl VirtioBackend for VirtioBlk {
                     }
                     let data = mem.read_guest(desc.addr, desc.len as usize)?;
                     if self.disk.write_at(position, &data).is_err() {
-                        status = 1;
+                        status = VIRTIO_BLK_S_IOERR;
                         break;
                     }
                     position += data.len() as u64;
@@ -146,10 +149,10 @@ impl VirtioBackend for VirtioBlk {
             }
             4 => {
                 if self.disk.flush().is_err() {
-                    status = 1;
+                    status = VIRTIO_BLK_S_IOERR;
                 }
             }
-            _ => status = 1,
+            _ => status = VIRTIO_BLK_S_UNSUPP,
         }
         mem.write_guest(chain[status_index].addr, &[status])?;
         Ok(Some(if request == 0 { written } else { 1 }))

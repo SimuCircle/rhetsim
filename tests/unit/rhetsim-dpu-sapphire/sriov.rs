@@ -119,7 +119,9 @@ fn virtio_net_vfs_expose_virtio_config_and_route_mmio() {
     assert!(device.sriov_vf_mmio_read(0, 0x14, &mut status));
     assert_eq!(status[0], 0);
 
-    // The host bridge routes the VF aperture to the virtio model.
+    // The host bridge routes the VF aperture to the virtio model only after
+    // the VF enables memory decoding in the VF command register.
+    device.sriov_vf_config_write(0, 0x04, 2, 0x2);
     host.add_device(Box::new(device)).expect("add device");
     let mut value = [0u8; 2];
     assert!(host.mmio_read(u64::from(base) + 0x12, &mut value));

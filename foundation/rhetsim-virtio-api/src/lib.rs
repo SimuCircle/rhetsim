@@ -11,10 +11,10 @@ pub mod net;
 pub mod transport;
 
 pub use host::{
-    attach_generic_virtio_iommu, attach_generic_virtio_pci, find_generic_pci_host,
-    find_virtio_pci_host, generic_pci_msi_sender, PcieEndpointAttach, PcieEndpointAttached,
-    PcieEndpointBuilder, PcieEndpointContext, PcieEndpointTranslation, VirtioPciAttach,
-    VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
+    attach_generic_virtio_iommu, attach_generic_virtio_pci, attach_generic_virtio_pci_bound,
+    find_generic_pci_host, find_virtio_pci_host, generic_pci_msi_sender, PcieEndpointAttach,
+    PcieEndpointAttached, PcieEndpointBuilder, PcieEndpointContext, PcieEndpointTranslation,
+    VirtioPciAttach, VirtioPciAttached, VirtioPciHost, VirtioPciHostHandle,
 };
 pub use iommu::{viot_endpoint, AccessPlatformBackend, VIRTIO_F_ACCESS_PLATFORM};
 pub use net::{net_backend, NetBackendKind, VirtioNetOps, VIRTIO_NET_PROVIDERS};

@@ -1,6 +1,6 @@
 //! RISC-V CLINT (Core Local Interruptor)
 //!
-//! Memory map (per-hart, up to 4095 harts):
+//! Memory map (per-hart, up to 1024 harts):
 //!   0x0000 ..= 0x3FFF  msip[hart]      (4 bytes each, bit 0 = MSIP)
 //!   0x4000 ..= 0xBFF7  mtimecmp[hart]   (8 bytes each)
 //!   0xBFF8 ..= 0xBFFF  mtime            (8 bytes, shared)
@@ -33,7 +33,7 @@ pub const MTIMECMP_BASE: u64 = 0x4000;
 pub const MTIME_OFFSET: u64 = 0xBFF8;
 pub const SSIP_BASE: u64 = 0xC000;
 pub const STIMECMP_BASE: u64 = 0xD000;
-const MAX_HARTS: usize = 4095;
+const MAX_HARTS: usize = 1024;
 
 pub struct Clint {
     id: UnitId,
@@ -686,6 +686,47 @@ impl TimerSource for ClintProvider {
     }
 }
 
+/// Typed manifest configuration for the CLINT.
+#[derive(Debug, Clone, serde::Deserialize, rhetsim_kit::ComponentConfig)]
+#[serde(deny_unknown_fields)]
+#[config(validate = "validate_clint_config")]
+pub struct ClintConfig {
+    /// Number of harts served by the CLINT.
+    #[serde(default = "default_num_harts")]
+    pub num_harts: usize,
+    /// CLINT base address.
+    #[serde(default = "default_base")]
+    pub base: u64,
+    /// K230 per-core local M/S view.
+    #[serde(default)]
+    pub local_core_view: bool,
+}
+
+fn default_num_harts() -> usize {
+    1
+}
+
+fn default_base() -> u64 {
+    0x0200_0000
+}
+
+fn validate_clint_config(config: &ClintConfig) -> Result<(), String> {
+    if config.num_harts == 0 || config.num_harts > MAX_HARTS {
+        return Err(format!(
+            "CLINT num_harts {} is outside 1..={MAX_HARTS}",
+            config.num_harts
+        ));
+    }
+    let size = STIMECMP_BASE + 8 * config.num_harts as u64;
+    if config.base > u64::MAX - size {
+        return Err(format!(
+            "CLINT base {:#x} overflows the address space",
+            config.base
+        ));
+    }
+    Ok(())
+}
+
 /// Component class metadata and factory for the CLINT.
 pub fn clint_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-intc-clint", ComponentCategory::InterruptController)
@@ -703,25 +744,16 @@ pub fn clint_class() -> Result<ComponentClass, ComponentError> {
             ComponentRole::IrqProvider,
             ComponentRole::SystemDescriber,
         ])
+        .config::<ClintConfig>()
         .system_describer(system_desc::describer)
         .unit_factory(|ctx| {
-            let num_harts = ctx
-                .config
-                .get("num_harts")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(1) as usize;
-            let base = ctx
-                .config
-                .get("base")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0x0200_0000);
-            let clint = Arc::new(Clint::try_new(ctx.id.as_str(), num_harts, base)?);
-            let local_core_view = ctx
-                .config
-                .get("local_core_view")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            clint.set_local_core_view(local_core_view);
+            let config = ctx.config::<ClintConfig>()?;
+            let clint = Arc::new(Clint::try_new(
+                ctx.id.as_str(),
+                config.num_harts,
+                config.base,
+            )?);
+            clint.set_local_core_view(config.local_core_view);
             Ok(Box::new(ClintUnit::new(clint)))
         })
         .build()

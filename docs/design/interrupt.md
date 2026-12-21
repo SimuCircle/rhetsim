@@ -47,11 +47,22 @@ v1 functional：
   中显式声明（默认 false）。
 - **GICv3**：distributor/redistributor/CPU interface 的现有功能范围。
   GICD_IROUTER 从 bits[63:32] 解码 affinity、bit31 为 IRM；GICD_CTLR 保留
-  ARE/分组使能等可写位并屏蔽保留位；level SPI 在 EOI 后若 line 仍 assert
-  则重挂，ACK 前或 EOI 前撤除则清 pending；GICR SGI/PPI 与 GICD SPI 按
-  (priority, INTID) 统一比较优先级；`pulse`（MSI/边沿）锁存 pending 并在
-  ACK/EOI 后自清除；`Gicv3::try_new`/`Gicd::try_new` 校验 CPU/SPI 数量与
-  基址溢出，工厂不再 assert。
+  ARE/分组使能（EnableGrp0/1NS/1S）等可写位并屏蔽保留位；SPI/PPI/SGI
+  分组由 GICD_IGROUPR 按 INTID 保存，pending 选择同时检查 GICD 组使能与
+  GICC IGRPEN1（Group 1 需要两侧使能，Group 0 需要 GICD EnableGrp0）；
+  GICD_TYPER IDbits 按配置 `num_irqs` 动态计算（`ceil(log2(n))-1`）；
+  level SPI 在 deactivate/EOI 后若 line 仍 assert 则重挂，ACK 前或 EOI
+  前撤除则清 pending；跨 CPU 并发 broadcast ACK 由 claim 锁串行化，
+  active 状态记录 owner CPU，EOI/DIR 只接受 owner 的 deactivate 并可要求
+  先 deactivate 后 EOI（`ICC_CTLR_EL1.EOImode` + `ICC_DIR_EL1`）；EOI 前
+  需按 active 归属校验，非 owner EOI 不改变状态；GICR SGI/PPI 与 GICD SPI
+  按 (priority, INTID) 统一比较优先级并受分组过滤；`pulse`（MSI/边沿）
+  锁存 pending 并在 ACK/EOI 后自清除；`Gicv3::try_new`/`Gicd::try_new`
+  校验 CPU/SPI 数量与基址溢出，工厂使用类型化 `Gicv3Config`
+  （`num_cpus`/`num_irqs`/`base`）校验且 describer 检查 `num_cpus` 不小于
+  平台 hart 数；U128 MMIO 访问显式拒绝。CLINT 使用类型化 `ClintConfig`
+  （`num_harts`/`base`/`local_core_view`），最大 hart 数与 SSIP/stimecmp
+  窗口一致为 1024。
 
 只声明 / test double：
 
@@ -91,7 +102,9 @@ MSI-X 行为：
 - 清除 function mask 或 entry mask 时重放 pending（且仅重放当前可投递的
   条目）；BAR 表写对整次访问原子生效，只有条目从 masked 变为 unmasked 才
   重放，不允许半写条目触发；
-- PBA 字节按 `vector/8` 索引，读返回 pending 位，写 1 清除 pending。
+- PBA 字节按 `vector/8` 索引，读返回 pending 位；PBA 对 guest 只读，写被
+  忽略（pending 仅由可投递状态变化/重放维护）；table 写入后重放当前可投递
+  的 pending 条目。
 
 不做：
 
@@ -161,7 +174,15 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
   `<0xf800 0 0 7>` 匹配 root-port device bits 与 pin；PCI DT `ranges`
   发出 32/64-bit memory window，并支持配置 64-bit prefetchable 窗口
   （`mmio64_base`/`mmio64_size`，flag `0x43000000`）；
-- PCIe config 的 Interrupt Pin/Line 和 swizzle 功能可用；
+- PCIe config 的 Interrupt Pin/Line 和 swizzle 功能可用；Interrupt Line
+  （0x3c）只是 guest 可写的信息字段，INTx 路由始终使用 host 在 attach 时
+  分配的不可变 GSI/slot line，不读取 guest 写入的 config 值；
+- 通用 PCI host 仅当 `COMMAND.MEMORY_ENABLE`（0x04 bit1）置位时解码 BAR
+  MMIO（VF BAR 同样检查 VF command），BAR 偏移使用 checked 运算；
+- DT 单元的多条 IRQ 连接全部输出，同一 parent 用 `interrupts`、混合
+  parent 用 `interrupts-extended`；GICv3 父节点使用 3-cell
+  `[type, intid, flags]` specifier；ARM 平台同时识别 GIC 作为 timer 与
+  interrupt provider，避免把「clint」角色误判为 PLIC 统计；
 - 热插拔按 `docs/design/hotplug.md` 的 R1 使用 **slot 固定的 INTx line**；
   平台在 slot 初始化前把根域 IRQ sink/root-port handler 接到共享
   `PciHost`，并把固定 slot INTx 注册到真实根域 `IrqRouter`；
@@ -230,4 +251,5 @@ endpoint 的 manifest IRQ line 以 pulse 投递。x86 KVM host 仍走
 | IRQ-IE1 | CPU polled level；边沿源 latch pending；claim/complete/EOI 按控制器 |
 | IRQ-IX1 | INTx 按 slot/root port 显式声明；hotplug 固定 slot INTx |
 | IRQ-IX2 | PCI DT 父中断 specifier 按控制器声明的 encoding 泛化（PLIC 1 cell / GICv3 3 cells）；mask 0xf800/7；`ranges` 支持 64 位窗口 |
+| IRQ-IX3 | INTx 路由使用 host 分配的不可变 GSI/slot line，忽略 guest 可写 Interrupt Line；BAR MMIO 受 COMMAND.MEMORY_ENABLE 门控 |
 | IRQ-EVID | IRQ 事件 canonical；remap/checker 进 evidence（A6） |

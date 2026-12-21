@@ -156,8 +156,14 @@ pub fn open_disk(path: &Path) -> RhetResult<Box<dyn BlockDevice>> {
             path.display()
         ))
     })?;
+    // A raw image may coincidentally start with the qcow2 magic; only treat
+    // it as qcow2 when the version field is 2 or 3 as well.
+    let mut version = [0u8; 4];
+    let is_qcow2 = u32::from_be_bytes(magic) == qcow2::QCOW2_MAGIC
+        && file.read_exact(&mut version).is_ok()
+        && matches!(u32::from_be_bytes(version), 2 | 3);
     drop(file);
-    if u32::from_be_bytes(magic) == qcow2::QCOW2_MAGIC {
+    if is_qcow2 {
         let base: Box<dyn BlockDevice> = Box::new(Qcow2Disk::open(path)?);
         Ok(Box::new(CowDisk::open(base, &cow_overlay_path(path))?))
     } else {

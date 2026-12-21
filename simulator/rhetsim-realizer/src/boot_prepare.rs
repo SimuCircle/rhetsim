@@ -13,7 +13,9 @@ use rhetsim_core::digest::sha256;
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_dtb::DtbOverlay;
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
-use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
+use rhetsim_kit::system_desc::{
+    set_interrupt_properties_with, InterruptSpecEncoding, PropValue, SystemDescIrq, SystemDescSink,
+};
 use rhetsim_kit::DomainPath;
 use rhetsim_manifest::boot_plan::DEFAULT_DTB_OFFSET;
 use rhetsim_manifest::expanded::ExpandedManifest;
@@ -292,8 +294,19 @@ pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> RhetResult<Vec<u8>> {
         None,
         Some(board_cpus),
     )?;
+    let view = DomainView::at(expanded, path)?;
+    let interrupt_spec_for = |parent: &str| -> InterruptSpecEncoding {
+        view.units()
+            .iter()
+            .find(|unit| unit.id == parent)
+            .and_then(|unit| catalog.get(&unit.kind))
+            .and_then(|class| class.behavior.system_description.as_ref())
+            .and_then(|description| description.interrupt_spec)
+            .unwrap_or_default()
+    };
     for node in boundary_nodes {
-        add_boundary_node(&mut overlay, node)?;
+        let spec = node.irq_parent.map(interrupt_spec_for).unwrap_or_default();
+        add_boundary_node(&mut overlay, node, spec)?;
     }
     let tree = overlay
         .finish()
@@ -302,7 +315,11 @@ pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> RhetResult<Vec<u8>> {
         .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))
 }
 
-fn add_boundary_node(overlay: &mut DtbOverlay, spec: &BoundaryDtNode<'_>) -> RhetResult<()> {
+fn add_boundary_node(
+    overlay: &mut DtbOverlay,
+    spec: &BoundaryDtNode<'_>,
+    interrupt_spec: InterruptSpecEncoding,
+) -> RhetResult<()> {
     let path = format!("/soc/channel@{:x}", spec.base);
     overlay.add_node(&path)?;
     overlay.set_property(
@@ -316,14 +333,11 @@ fn add_boundary_node(overlay: &mut DtbOverlay, spec: &BoundaryDtNode<'_>) -> Rhe
         PropValue::cells(&address_size_cells(spec.base, spec.size)),
     )?;
     if let (Some(irq), Some(parent)) = (spec.irq, spec.irq_parent) {
-        overlay.set_property(
-            &path,
-            "interrupt-parent",
-            PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit(
-                parent.to_string(),
-            ))]),
-        )?;
-        overlay.set_property(&path, "interrupts", PropValue::cells(&[irq]))?;
+        let line = [SystemDescIrq {
+            irq,
+            parent: Some(parent.to_string()),
+        }];
+        set_interrupt_properties_with(overlay, &path, &line, &|_| interrupt_spec)?;
     }
     overlay.set_property(
         &path,

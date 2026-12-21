@@ -214,3 +214,18 @@ fn randomized_descriptor_chains_do_not_panic() {
         let _ = blk.handle(0, &chain, &mem);
     }
 }
+
+#[test]
+fn unsupported_request_type_returns_unsupp() {
+    let mem = TestMem::new(0x4000);
+    let mut blk = VirtioBlk::new(vec![0x11; 1024]);
+    let mut header = [0u8; 16];
+    header[0..4].copy_from_slice(&9u32.to_le_bytes()); // GET_ID (unsupported)
+    mem.write_guest(0x1000, &header).unwrap();
+    let chain = [descriptor(0x1000, 16, false), descriptor(0x2200, 1, true)];
+    assert_eq!(blk.handle(0, &chain, &mem).unwrap(), Some(1));
+    assert_eq!(
+        mem.read_guest(0x2200, 1).unwrap(),
+        vec![VIRTIO_BLK_S_UNSUPP]
+    );
+}

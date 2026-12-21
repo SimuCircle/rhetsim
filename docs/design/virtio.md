@@ -68,8 +68,11 @@
   `VIRTIO_F_ACCESS_PLATFORM` 后才使用经 IOMMU 翻译的 `DmaPortGuestMem`。
 - 包装器协商时先按自身 feature 集合校验，再把去掉/保留 ACCESS_PLATFORM
   的掩码转发内层后端；reset 清除协商状态回到 identity。
-- DPU inner virtio-blk 在自身提供 ACCESS_PLATFORM 时同样按协商位决定是否
-  翻译描述符地址；未协商时走 identity 视图。
+- DPU inner virtio-blk 在配置了平台 IOMMU 时**强制**翻译描述符地址：不提供
+  identity 旁路，也不依赖 `VIRTIO_F_ACCESS_PLATFORM` 协商位（设备仍声明该
+  feature）；描述符按自身 `VIRTQ_DESC_F_WRITE` 标志选择翻译方向
+  （device-writable 为 Write，其余为 Read），翻译失败使请求返回错误；reset 清除内层 fallback
+  状态，不恢复 identity。未配置平台 IOMMU 时走 fallback guest 视图。
 
 ## 6. 设备长度上限与宿主 RX 有界队列（VQ-CAP1）
 
@@ -90,5 +93,5 @@
 | VQ-ERR1 | 坏链/后端错误发布 used 项并推进，错误状态字节写入最后可写描述符，队列不 wedge |
 | VQ-ORDER1 | entry -> release fence -> used.idx -> seqcst fence；写失败不推进 last_avail |
 | VQ-FEAT1 | FEATURES_OK 校验子集+VERSION_1 并通知后端；DRIVER_OK 依赖 FEATURES_OK；EVENT_IDX 仅按提供位协商 |
-| VQ-AP1 | 未协商 ACCESS_PLATFORM 使用 identity 视图；协商后才启用翻译路径 |
+| VQ-AP1 | 通用 endpoint 未协商 ACCESS_PLATFORM 使用 identity 视图，协商后启用翻译路径；DPU inner virtio-blk 有平台 IOMMU 时强制按描述符方向翻译 |
 | VQ-CAP1 | net/console/iommu 描述符与请求上限；宿主 RX 队列统一 1024 上限 |

@@ -467,6 +467,8 @@ pub struct VirtioNet {
     mac: [u8; 6],
     backend: Box<dyn NetBackend>,
     stats: BackendStats,
+    /// Received frame held back because the guest RX buffer was too small.
+    pending_rx: Option<Vec<u8>>,
 }
 
 impl VirtioNet {
@@ -476,6 +478,7 @@ impl VirtioNet {
             mac,
             backend: Box::new(NullBackend),
             stats: BackendStats::default(),
+            pending_rx: None,
         }
     }
 
@@ -488,6 +491,7 @@ impl VirtioNet {
             mac,
             backend: kind.build(kicker)?,
             stats: BackendStats::default(),
+            pending_rx: None,
         })
     }
 
@@ -496,6 +500,7 @@ impl VirtioNet {
             mac,
             backend,
             stats: BackendStats::default(),
+            pending_rx: None,
         }
     }
 
@@ -555,7 +560,7 @@ impl VirtioNet {
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
     ) -> RhetResult<Option<u32>> {
-        let Some(frame) = self.backend.receive() else {
+        let Some(frame) = self.pending_rx.take().or_else(|| self.backend.receive()) else {
             return Ok(None);
         };
         if std::env::var_os("RHETSIM_VIRTIO_DEBUG").is_some() {
@@ -564,11 +569,14 @@ impl VirtioNet {
         let capacity: usize = chain
             .iter()
             .filter(|desc| desc.flags & VIRTQ_DESC_F_WRITE != 0)
-            .map(|desc| desc.len as usize)
-            .sum();
-        let total = VIRTIO_NET_HDR_LEN + frame.len();
+            .fold(0usize, |total, desc| {
+                total.saturating_add(desc.len as usize)
+            });
+        let total = VIRTIO_NET_HDR_LEN.saturating_add(frame.len());
         if capacity < total {
-            // Drop the frame; leave the guest buffer available for a later one.
+            // Keep the frame queued in the device; deliver it once the guest
+            // posts an RX buffer large enough.
+            self.pending_rx = Some(frame);
             return Ok(None);
         }
         let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
@@ -648,6 +656,7 @@ impl VirtioBackend for VirtioNet {
 
     fn reset(&mut self) {
         self.stats = BackendStats::default();
+        self.pending_rx = None;
     }
 
     fn stats(&self) -> Option<BackendStats> {

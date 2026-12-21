@@ -4,9 +4,8 @@
   "required": ["num_cpus"],
   "additionalProperties": false,
   "properties": {
-    "num_cpus":    { "type": "integer", "minimum": 1, "maximum": 256 },
-    "gicd_base":   { "type": "integer" },
-    "gicr_stride": { "type": "integer", "default": 131072 },
-    "its_enable":  { "type": "boolean", "default": false }
+    "num_cpus": { "type": "integer", "minimum": 1, "maximum": 256 },
+    "num_irqs": { "type": "integer", "minimum": 0, "maximum": 988, "default": 64 },
+    "base":     { "type": "integer", "default": 134217728 }
   }
 }

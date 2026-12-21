@@ -9,6 +9,13 @@ use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use rhetsim_kit::{BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::{Arc, RwLock};
 
+/// Validate a guest `offset` plus `nbytes` against a backing buffer length.
+fn checked_range(offset: u64, nbytes: usize, len: usize) -> Option<(usize, usize)> {
+    let start = usize::try_from(offset).ok()?;
+    let end = start.checked_add(nbytes)?;
+    (end <= len).then_some((start, end))
+}
+
 pub struct Gddr {
     id: UnitId,
     base: u64,
@@ -91,11 +98,11 @@ impl MemTarget for Gddr {
     fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         let val = match size {
             MemAccessSize::U8 => data[off] as u64,
             MemAccessSize::U16 => {
@@ -121,11 +128,11 @@ impl MemTarget for Gddr {
     fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        let nbytes = size as usize;
-        if off + nbytes > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
+        let Some((off, _)) = checked_range(offset, size as usize, data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
         match size {
             MemAccessSize::U8 => data[off] = val as u8,
             MemAccessSize::U16 => data[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
@@ -138,21 +145,23 @@ impl MemTarget for Gddr {
 
     fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
-        buf.copy_from_slice(&data[off..off + buf.len()]);
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        buf.copy_from_slice(&data[off..end]);
         Ok(())
     }
 
     fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
-        let off = offset as usize;
-        if off + buf.len() > data.len() {
-            return Err(RhetError::AddressNotMapped(self.base + offset));
-        }
-        data[off..off + buf.len()].copy_from_slice(buf);
+        let Some((off, end)) = checked_range(offset, buf.len(), data.len()) else {
+            return Err(RhetError::AddressNotMapped(
+                self.base.saturating_add(offset),
+            ));
+        };
+        data[off..end].copy_from_slice(buf);
         Ok(())
     }
 }

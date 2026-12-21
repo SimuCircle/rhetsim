@@ -327,3 +327,39 @@ fn socket_transmit_does_not_block_on_stalled_peer() {
     drop(backend);
     stall.join().unwrap();
 }
+
+#[test]
+fn rx_buffer_too_small_keeps_frame_for_a_later_larger_buffer() {
+    let mem = TestMem::new(0x4000);
+    let frame = b"KEEP_ME";
+    let mut packet = vec![0u8; VIRTIO_NET_HDR_LEN];
+    packet.extend_from_slice(frame);
+    mem.write_guest(0x1000, &packet).unwrap();
+
+    let mut net = VirtioNet::with_kind(
+        [0x52, 0x54, 0, 0x12, 0x34, 0x56],
+        NetBackendKind::Loopback,
+        null_kicker(),
+    )
+    .unwrap();
+    let tx = [descriptor(0x1000, packet.len() as u32, false)];
+    assert_eq!(net.handle(1, &tx, &mem).unwrap(), Some(0));
+
+    // Too small for header + frame: leave the chain available and keep the
+    // frame queued in the device instead of dropping it.
+    let small = [descriptor(0x2000, 4, true)];
+    assert_eq!(net.handle(0, &small, &mem).unwrap(), None);
+    assert_eq!(net.stats().frames_rx, 0);
+
+    let large = [descriptor(0x2200, 2048, true)];
+    assert_eq!(
+        net.handle(0, &large, &mem).unwrap(),
+        Some((VIRTIO_NET_HDR_LEN + frame.len()) as u32)
+    );
+    let received = mem
+        .read_guest(0x2200, VIRTIO_NET_HDR_LEN + frame.len())
+        .unwrap();
+    assert_eq!(&received[VIRTIO_NET_HDR_LEN..], frame);
+    assert_eq!(net.stats().frames_rx, 1);
+    assert_eq!(net.stats().bytes_rx, frame.len() as u64);
+}

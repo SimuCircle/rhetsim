@@ -14,6 +14,7 @@ use rhetsim_kit::behavior::{
 };
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::registry::DomainPath;
+use rhetsim_kit::system_desc::InterruptSpecEncoding;
 use rhetsim_kit::{ComponentRole, ExecutionBinding};
 use std::path::{Path, PathBuf};
 
@@ -380,13 +381,31 @@ fn default_offset(kind: &AssetKind) -> u64 {
     }
 }
 
-/// Boot role declared by the class: catalog metadata first, reference
-/// defaults second (catalog-less planning paths).
-/// External interrupt controller (PLIC-style): an IrqProvider that does not
-/// also declare TimerSource (CLINT-style providers do both).
+/// Interrupt specifier encoding declared by the class, when any.
+fn interrupt_spec_of(catalog: &ComponentCatalog, kind: &str) -> Option<InterruptSpecEncoding> {
+    catalog
+        .get(kind)
+        .and_then(|class| class.behavior.system_description.as_ref())
+        .and_then(|description| description.interrupt_spec)
+}
+
+/// ARM GICv3-style controller (also exposes the generic-timer clock as a
+/// TimerSource, but is the external interrupt controller).
+fn is_gic(catalog: &ComponentCatalog, kind: &str) -> bool {
+    interrupt_spec_of(catalog, kind) == Some(InterruptSpecEncoding::ArmGicV3)
+}
+
+/// CLINT-style private timer provider: an IrqProvider that also declares
+/// TimerSource and is not an external interrupt controller.
+fn is_clint(catalog: &ComponentCatalog, kind: &str) -> bool {
+    class_has_role(Some(catalog), kind, ComponentRole::TimerSource)
+        && class_has_role(Some(catalog), kind, ComponentRole::IrqProvider)
+        && !is_gic(catalog, kind)
+}
+
+/// External interrupt controller (PLIC or GIC).
 fn is_plic(catalog: &ComponentCatalog, kind: &str) -> bool {
-    class_has_role(Some(catalog), kind, ComponentRole::IrqProvider)
-        && !class_has_role(Some(catalog), kind, ComponentRole::TimerSource)
+    class_has_role(Some(catalog), kind, ComponentRole::IrqProvider) && !is_clint(catalog, kind)
 }
 
 fn boot_role(catalog: &ComponentCatalog, kind: &str, role: ComponentRole) -> bool {
@@ -676,20 +695,37 @@ fn active_child_reason(
     let mut plic = 0usize;
     let mut uart = 0usize;
     for unit in units {
+        let mut recognized = false;
         if boot_role(catalog, &unit.kind, ComponentRole::Executable) {
             cpu += 1;
-        } else if boot_role(catalog, &unit.kind, ComponentRole::MainMemory) {
+            recognized = true;
+        }
+        if boot_role(catalog, &unit.kind, ComponentRole::MainMemory) {
             dram += 1;
-        } else if boot_role(catalog, &unit.kind, ComponentRole::TimerSource) {
+            recognized = true;
+        }
+        if boot_role(catalog, &unit.kind, ComponentRole::TimerSource) {
+            // Counts every timer source, including a GIC's generic-timer
+            // clock; a GIC also counts as the external controller below.
             clint += 1;
-        } else if is_plic(catalog, &unit.kind) {
+            recognized = true;
+        }
+        if is_plic(catalog, &unit.kind) {
             plic += 1;
-        } else if boot_role(catalog, &unit.kind, ComponentRole::Console) {
+            recognized = true;
+        }
+        if boot_role(catalog, &unit.kind, ComponentRole::Console) {
             uart += 1;
+            recognized = true;
+        }
         // Composite child domains may add adapter-owned bridge/service or
         // extra memory units alongside the bootable machine core.
-        } else if auxiliary_of(Some(catalog), &unit.kind) || declares_memory(catalog, &unit.kind) {
-        } else {
+        if !recognized
+            && (auxiliary_of(Some(catalog), &unit.kind) || declares_memory(catalog, &unit.kind))
+        {
+            recognized = true;
+        }
+        if !recognized {
             return Some(format!(
                 "active child boot does not support unit kind '{}'",
                 unit.kind
@@ -722,35 +758,50 @@ fn active_child_reason(
             return Some(reason);
         }
     }
-    let clint_unit = view
+    let timer_unit = view
         .units()
         .iter()
         .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::TimerSource))
         .expect("unit counts were checked above");
-    let num_harts = clint_unit
-        .config
-        .get("num_harts")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    if num_harts < cpu as u64 {
-        return Some(format!(
-            "active child CLINT num_harts {num_harts} is smaller than the {cpu} CPU units"
-        ));
+    if is_gic(catalog, &timer_unit.kind) {
+        let num_cpus = timer_unit
+            .config
+            .get("num_cpus")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1);
+        if num_cpus < cpu as u64 {
+            return Some(format!(
+                "active child GICv3 num_cpus {num_cpus} is smaller than the {cpu} CPU units"
+            ));
+        }
+    } else {
+        let num_harts = timer_unit
+            .config
+            .get("num_harts")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1);
+        if num_harts < cpu as u64 {
+            return Some(format!(
+                "active child CLINT num_harts {num_harts} is smaller than the {cpu} CPU units"
+            ));
+        }
     }
     let plic_unit = view
         .units()
         .iter()
         .find(|unit| is_plic(catalog, &unit.kind))
         .expect("unit counts were checked above");
-    let num_contexts = plic_unit
-        .config
-        .get("num_contexts")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(2);
-    if num_contexts < (cpu as u64) * 2 {
-        return Some(format!(
-            "active child PLIC num_contexts {num_contexts} is smaller than 2 x {cpu} harts"
-        ));
+    if !is_gic(catalog, &plic_unit.kind) {
+        let num_contexts = plic_unit
+            .config
+            .get("num_contexts")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(2);
+        if num_contexts < (cpu as u64) * 2 {
+            return Some(format!(
+                "active child PLIC num_contexts {num_contexts} is smaller than 2 x {cpu} harts"
+            ));
+        }
     }
     let mem_buses = view
         .buses()
@@ -810,15 +861,17 @@ fn active_child_reason(
             .iter()
             .find(|unit| is_plic(catalog, &unit.kind))
             .expect("unit counts were checked above");
-        let sources = plic
-            .config
-            .get("num_sources")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(64);
-        if uart_irq >= sources {
-            return Some(format!(
-                "active child UART IRQ {uart_irq} is outside PLIC sources 1..{sources}"
-            ));
+        if !is_gic(catalog, &plic.kind) {
+            let sources = plic
+                .config
+                .get("num_sources")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(64);
+            if uart_irq >= sources {
+                return Some(format!(
+                    "active child UART IRQ {uart_irq} is outside PLIC sources 1..{sources}"
+                ));
+            }
         }
     }
 
@@ -948,35 +1001,50 @@ fn shared_active_child_reason(
         return Some("shared-device kernel boot requires a provider UART".to_string());
     }
     let group_cpus = shared_device_group_cpus(view.expanded(), &provider_path, catalog);
-    let clint = provider
+    let timer = provider
         .units()
         .iter()
         .find(|unit| boot_role(catalog, &unit.kind, ComponentRole::TimerSource))
-        .expect("shared-device provider CLINT was checked above");
-    let num_harts = clint
-        .config
-        .get("num_harts")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    if num_harts < group_cpus as u64 {
-        return Some(format!(
-            "shared-device CLINT num_harts {num_harts} is smaller than the {group_cpus} CPU units sharing the provider"
-        ));
+        .expect("shared-device provider timer was checked above");
+    if is_gic(catalog, &timer.kind) {
+        let num_cpus = timer
+            .config
+            .get("num_cpus")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1);
+        if num_cpus < group_cpus as u64 {
+            return Some(format!(
+                "shared-device GICv3 num_cpus {num_cpus} is smaller than the {group_cpus} CPU units sharing the provider"
+            ));
+        }
+    } else {
+        let num_harts = timer
+            .config
+            .get("num_harts")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(1);
+        if num_harts < group_cpus as u64 {
+            return Some(format!(
+                "shared-device CLINT num_harts {num_harts} is smaller than the {group_cpus} CPU units sharing the provider"
+            ));
+        }
     }
     let plic = provider
         .units()
         .iter()
         .find(|unit| is_plic(catalog, &unit.kind))
-        .expect("shared-device provider PLIC was checked above");
-    let num_contexts = plic
-        .config
-        .get("num_contexts")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(2);
-    if num_contexts < (group_cpus as u64) * 2 {
-        return Some(format!(
-            "shared-device PLIC num_contexts {num_contexts} is smaller than 2 x {group_cpus} harts"
-        ));
+        .expect("shared-device provider interrupt controller was checked above");
+    if !is_gic(catalog, &plic.kind) {
+        let num_contexts = plic
+            .config
+            .get("num_contexts")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(2);
+        if num_contexts < (group_cpus as u64) * 2 {
+            return Some(format!(
+                "shared-device PLIC num_contexts {num_contexts} is smaller than 2 x {group_cpus} harts"
+            ));
+        }
     }
 
     if dram_size == 0 {

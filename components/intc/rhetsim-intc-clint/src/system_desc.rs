@@ -1,12 +1,13 @@
 //! RISC-V CLINT system description contributor.
 
+use crate::ClintConfig;
+use rhetsim_kit::config::ComponentConfig;
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
 };
 
-const DEFAULT_BASE: u64 = 0x0200_0000;
 const DEFAULT_SIZE: u64 = 0x1_0000;
 
 pub fn behavior_formats() -> Vec<SystemDescFormat> {
@@ -21,16 +22,18 @@ struct ClintDescriber {
 }
 
 pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
-    let num_harts = unit
-        .config
-        .get("num_harts")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    let base = unit
-        .window
-        .map(|window| window.base)
-        .or_else(|| unit.config.get("base").and_then(|value| value.as_u64()))
-        .unwrap_or(DEFAULT_BASE);
+    let value = if unit.config.is_null() {
+        serde_json::json!({})
+    } else {
+        unit.config.clone()
+    };
+    let config: ClintConfig = serde_json::from_value(value).map_err(|error| {
+        RhetError::InvalidConfig(format!("CLINT '{}': invalid config: {error}", unit.id))
+    })?;
+    config
+        .validate()
+        .map_err(|error| RhetError::InvalidConfig(format!("CLINT '{}': {error}", unit.id)))?;
+    let base = unit.window.map(|window| window.base).unwrap_or(config.base);
     let size = unit
         .window
         .and_then(|window| window.size)
@@ -39,7 +42,7 @@ pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> 
         unit_id: unit.id.clone(),
         base,
         size,
-        num_harts,
+        num_harts: config.num_harts as u64,
     }))
 }
 

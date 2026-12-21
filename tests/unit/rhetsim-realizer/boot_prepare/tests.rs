@@ -22,7 +22,7 @@ fn base_dtb() -> Vec<u8> {
     soc.add_child(plic);
     let mut root = Node::new("");
     root.add_child(soc);
-    Fdt { root }.to_bytes().expect("build base DTB")
+    Fdt::new(root).to_bytes().expect("build base DTB")
 }
 
 fn dtb_with_memory(base: u64, size: u64) -> Vec<u8> {
@@ -31,7 +31,7 @@ fn dtb_with_memory(base: u64, size: u64) -> Vec<u8> {
     memory.set_property(Property::cells("reg", &address_size_cells(base, size)));
     let mut root = Node::new("");
     root.add_child(memory);
-    Fdt { root }.to_bytes().expect("build memory DTB")
+    Fdt::new(root).to_bytes().expect("build memory DTB")
 }
 
 fn dtb_memory_reg(data: &[u8]) -> Option<(u64, u64)> {
@@ -350,7 +350,7 @@ fn overlay_keeps_board_cpu_topology_and_existing_plic_irqs() {
     let mut root = Node::new("");
     root.add_child(cpus);
     root.add_child(soc);
-    let data = Fdt { root }.to_bytes().expect("board dtb");
+    let data = Fdt::new(root).to_bytes().expect("board dtb");
 
     let patched = patch_root_dtb(RootDtbPatch {
         data: &data,
@@ -619,4 +619,89 @@ targets = [
         Some(vec![0, 0x80C0_0006])
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn patch_root_dtb_preserves_mem_reserve_and_boot_cpuid_phys() {
+    let mut plic = Node::new("interrupt-controller@c000000");
+    plic.set_property(Property::cells("phandle", &[7]));
+    let mut soc = Node::new("soc");
+    soc.add_child(plic);
+    let mut root = Node::new("");
+    root.add_child(soc);
+    let mut base = Fdt::new(root);
+    base.mem_reserve = vec![(0x8000_0000, 0x10000)];
+    base.boot_cpuid_phys = 1;
+    let data = base.to_bytes().expect("base dtb");
+    let expanded = expanded_with_unit("");
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &data,
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &ComponentCatalog::new(),
+        bootargs: Some("console=ttyS0"),
+        initrd: None,
+        boundary_nodes: &[],
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x4000_0000,
+    })
+    .expect("patch DTB");
+    let fdt = Fdt::parse(&patched).expect("parse");
+    assert_eq!(fdt.mem_reserve, vec![(0x8000_0000, 0x10000)]);
+    assert_eq!(fdt.boot_cpuid_phys, 1);
+}
+
+#[test]
+fn boundary_dtb_encodes_gic_interrupt_specifier() {
+    let expanded = expanded_with_unit("\n[[domains.units]]\nid = \"gic0\"\nkind = \"test-gic\"\n");
+    let mut catalog = ComponentCatalog::new();
+    let class = ComponentClass::builder("test-gic", ComponentCategory::InterruptController)
+        .roles(&[ComponentRole::IrqProvider, ComponentRole::SystemDescriber])
+        .behavior(
+            rhetsim_kit::ComponentBehavior::new().with_system_description(
+                rhetsim_kit::system_desc::SystemDescriptionBehavior {
+                    formats: vec![rhetsim_kit::system_desc::SystemDescFormat::Dtb],
+                    interrupt_spec: Some(rhetsim_kit::system_desc::InterruptSpecEncoding::ArmGicV3),
+                },
+            ),
+        )
+        .system_describer(|unit: &SystemDescUnit| {
+            Ok(Box::new(FakeIntcDescriber {
+                unit_id: unit.id.clone(),
+            }))
+        })
+        .unit_factory(|_| {
+            Err(rhetsim_core::error::RhetError::InvalidConfig(
+                "test describer only".to_string(),
+            ))
+        })
+        .build()
+        .expect("test GIC class");
+    catalog.insert(class).expect("insert test GIC class");
+    let specs = [BoundaryDtNode {
+        base: 0x3000_2000,
+        size: 0x1000,
+        irq: Some(33),
+        irq_parent: Some("gic0"),
+        boundary_id: "mbox2",
+        side: "a",
+    }];
+    let patched = patch_root_dtb(RootDtbPatch {
+        data: &base_dtb(),
+        expanded: &expanded,
+        path: &DomainPath::root(),
+        catalog: &catalog,
+        bootargs: None,
+        initrd: None,
+        boundary_nodes: &specs,
+        memory_size: None,
+        dram_base: 0x8000_0000,
+        dram_size: 0x4000_0000,
+    })
+    .expect("patch DTB");
+    let fdt = Fdt::parse(&patched).expect("parse");
+    let node = fdt.find("/soc/channel@30002000").expect("channel node");
+    // GIC SPI 1 (INTID 33) -> [type 0, number 1, level-high 4].
+    assert_eq!(node.cells("interrupts"), Some(vec![0, 1, 4]));
 }

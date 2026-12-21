@@ -73,3 +73,55 @@ fn identifies_a_high_capacity_card() {
         OCR_HIGH_CAPACITY as u64
     );
 }
+
+#[test]
+fn pio_buffer_honors_access_width() {
+    let dev = device();
+    dev.write(0x04, MemAccessSize::U16, 4).unwrap(); // block size 4
+    dev.write(0x06, MemAccessSize::U16, 1).unwrap(); // block count 1
+    command(&dev, 0x1820, 0); // CMD24 (WRITE_BLOCK) with data
+    dev.write(0x20, MemAccessSize::U16, 0x2211).unwrap();
+    dev.write(0x20, MemAccessSize::U8, 0x33).unwrap();
+    dev.write(0x20, MemAccessSize::U8, 0x44).unwrap();
+
+    // Read the same sector back through PIO with mixed widths.
+    dev.write(0x0C, MemAccessSize::U16, 0x10).unwrap(); // data transfer direction = read
+    command(&dev, 0x1120, 0); // CMD17 (READ_SINGLE_BLOCK) with data
+    assert_eq!(dev.read(0x20, MemAccessSize::U16).unwrap(), 0x2211);
+    assert_eq!(dev.read(0x20, MemAccessSize::U8).unwrap(), 0x33);
+    assert_eq!(dev.read(0x20, MemAccessSize::U8).unwrap(), 0x44);
+}
+
+struct FailingWriteDisk;
+
+impl rhetsim_disk_image::BlockDevice for FailingWriteDisk {
+    fn sector_count(&self) -> u64 {
+        8
+    }
+    fn read_at(&mut self, _offset: u64, buf: &mut [u8]) -> rhetsim_core::error::RhetResult<()> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write_at(&mut self, _offset: u64, _data: &[u8]) -> rhetsim_core::error::RhetResult<()> {
+        Err(rhetsim_core::error::RhetError::Internal(
+            "simulated write error".into(),
+        ))
+    }
+    fn flush(&mut self) -> rhetsim_core::error::RhetResult<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn disk_write_error_raises_interrupt_error() {
+    let dev = Sdhci::new("sdhci0", 0x9158_0000, Some(Box::new(FailingWriteDisk)));
+    dev.write(0x04, MemAccessSize::U16, 4).unwrap();
+    dev.write(0x06, MemAccessSize::U16, 1).unwrap();
+    command(&dev, 0x1820, 0); // CMD24 (WRITE_BLOCK) with data
+    dev.write(0x20, MemAccessSize::U32, 0x1122_3344).unwrap();
+    let ints = dev.read(SDHCI_INT_STATUS, MemAccessSize::U32).unwrap();
+    assert!(
+        ints & INT_ERROR as u64 != 0,
+        "disk write failure must raise INT_ERROR"
+    );
+}

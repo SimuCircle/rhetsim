@@ -108,6 +108,8 @@ fn absent_function_reads_all_ones() {
 #[test]
 fn mmio_window_routes_to_endpoint_bar() {
     let unit = host_with_endpoint();
+    unit.write(0x10_0004, MemAccessSize::U16, 0x0002)
+        .expect("enable memory decode");
     let mmio_offset = DEV_BAR - unit.base();
     unit.write(mmio_offset, MemAccessSize::U32, 0x1234_5678)
         .expect("bar write");
@@ -154,6 +156,8 @@ fn hidden_slot_mmio_reads_zero_and_ignores_writes() {
         host.set_slot_presence(bdf, true).expect("presence");
         host.set_slot_power(bdf, true).expect("power on");
     }
+    unit.write(0x10_0004, MemAccessSize::U16, 0x0002)
+        .expect("enable memory decode");
     unit.write(mmio_offset, MemAccessSize::U32, 0x1234_5678)
         .expect("visible write");
     assert_eq!(

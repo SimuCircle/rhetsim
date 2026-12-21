@@ -82,7 +82,8 @@ impl KvmCpu {
         cpu_count: usize,
         viot_iommu_bdf: Option<u16>,
     ) -> RhetResult<()> {
-        let acpi = crate::acpi::firmware_acpi(cpu_count, viot_iommu_bdf)?;
+        let windows = self.pci_windows();
+        let acpi = crate::acpi::firmware_acpi_with_windows(cpu_count, viot_iommu_bdf, windows)?;
         let fw_cfg = self.host.fw_cfg().ok_or_else(|| {
             RhetError::InvalidConfig(
                 "x86 firmware boot requires a rhetsim-x86-fw-cfg unit".to_string(),
@@ -345,6 +346,11 @@ impl KvmCpu {
     /// BDF of the first attached IOMMU for the ACPI VIOT table.
     pub(crate) fn viot_iommu_bdf(&self) -> Option<u16> {
         self.host.viot_iommu_bdf()
+    }
+
+    /// PCIe ECAM/MMIO windows of this VM's PCI host bridge.
+    pub(crate) fn pci_windows(&self) -> rhetsim_pci::PciHostWindows {
+        self.host.pci.lock_or_recover().windows()
     }
 
     /// Whether a virtio-console unit claimed host stdin.

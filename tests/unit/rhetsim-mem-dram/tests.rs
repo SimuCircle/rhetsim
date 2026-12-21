@@ -268,3 +268,78 @@ fn test_dram_rejects_u128_access() {
         );
     }
 }
+
+#[test]
+fn checked_bounds_reject_large_offsets_without_panicking() {
+    let dram = Dram::with_base("test-dram", 64, 0x8000_0000);
+    for offset in [
+        u64::MAX,
+        u64::MAX - 3,
+        u64::MAX - 7,
+        0xffff_ffff_ffff_fff0,
+        1 << 63,
+    ] {
+        assert!(dram.read(offset, MemAccessSize::U64).is_err());
+        assert!(dram.write(offset, MemAccessSize::U64, 1).is_err());
+        assert!(dram.atomic_load(offset, MemAccessSize::U32).is_err());
+        assert!(dram
+            .atomic_rmw(offset, MemAccessSize::U32, AtomicOp::Add, 1)
+            .is_err());
+        assert!(dram.atomic_cas(offset, MemAccessSize::U32, 0, 1).is_err());
+        let mut buf = [0u8; 8];
+        assert!(dram.read_bulk(offset, &mut buf).is_err());
+        assert!(dram.write_bulk(offset, &buf).is_err());
+    }
+    // An error address computed from base + offset must not overflow.
+    let high = Dram::with_base("high-dram", 64, u64::MAX - 8);
+    assert!(high.read(u64::MAX, MemAccessSize::U8).is_err());
+    assert!(high.write(u64::MAX, MemAccessSize::U8, 0).is_err());
+}
+
+#[test]
+fn dram_transaction_rejects_out_of_range_and_overflowing_addresses() {
+    let dram = Arc::new(Dram::with_base("dram", 0x1000, 0x1000));
+    let engine = DramTransaction::new(
+        Arc::clone(&dram) as Arc<dyn MemTarget>,
+        MemoryTiming::new(100, 10, 4),
+    );
+    for (addr, size) in [
+        (0x1fff, MemAccessSize::U64),
+        (0x2000, MemAccessSize::U8),
+        (u64::MAX, MemAccessSize::U8),
+        (u64::MAX - 3, MemAccessSize::U64),
+        (0, MemAccessSize::U32),
+    ] {
+        let read = engine
+            .submit(
+                Request::new(RequestOp::MemRead {
+                    addr,
+                    size,
+                    initiator: 0,
+                    world: SecurityWorld::Normal,
+                })
+                .at(0),
+            )
+            .expect_err("out-of-range read must fail");
+        assert!(matches!(
+            read,
+            rhetsim_core::error::RhetError::AddressNotMapped(_)
+        ));
+        let write = engine
+            .submit(
+                Request::new(RequestOp::MemWrite {
+                    addr,
+                    size,
+                    value: 0,
+                    initiator: 0,
+                    world: SecurityWorld::Normal,
+                })
+                .at(0),
+            )
+            .expect_err("out-of-range write must fail");
+        assert!(matches!(
+            write,
+            rhetsim_core::error::RhetError::AddressNotMapped(_)
+        ));
+    }
+}

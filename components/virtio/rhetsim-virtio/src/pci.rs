@@ -84,6 +84,9 @@ pub struct VirtioPci {
     common: CommonCfg,
     queues: Vec<Queue>,
     isr: u8,
+    /// Host-assigned legacy INTx GSI used for routing. Never read back from
+    /// the guest-writable Interrupt Line configuration register.
+    intx_gsi: Option<u32>,
     /// GSI currently asserted through the legacy INTx line.
     intx_line: Option<u32>,
     /// Direct level-triggered INTx line (RISC-V PLIC, tests).
@@ -148,6 +151,7 @@ impl VirtioPci {
             queues: (0..num_queues).map(|_| Queue::new()).collect(),
             isr: 0,
             msix,
+            intx_gsi: None,
             intx_line: None,
             intx: None,
         }
@@ -159,9 +163,14 @@ impl VirtioPci {
         self.intx = Some(line);
     }
 
-    /// Set the legacy INTx Interrupt Line register (the `_PRT` GSI).
+    /// Assign the host INTx GSI for routing and load it as the initial
+    /// Interrupt Line register value (`_PRT` GSI).
+    ///
+    /// The Interrupt Line register stays guest-writable as required by PCI,
+    /// but its value is never used to select the host interrupt line.
     pub fn set_interrupt_line(&mut self, line: u8) {
         self.config.data_mut()[0x3c] = line;
+        self.intx_gsi = Some(u32::from(line));
     }
 
     /// Mark this function as part of a multifunction device.
@@ -446,8 +455,7 @@ impl VirtioPci {
         }
     }
 
-    /// Assert the legacy INTx line using the GSI the guest programmed into the
-    /// Interrupt Line register.
+    /// Assert the legacy INTx line on the host-assigned GSI.
     fn assert_intx(&mut self) {
         if let Some(line) = &self.intx {
             let _ = line.raise();
@@ -457,17 +465,15 @@ impl VirtioPci {
             return;
         }
         let pin = self.config.read(0x3d, 1) as u8;
-        let line = self.config.read(0x3c, 1) as u8;
+        let Some(gsi) = self.intx_gsi else {
+            return;
+        };
         if std::env::var_os("RHETSIM_INTX_DEBUG").is_some() {
-            eprintln!(
-                "virtio-intx assert bdf={:?} pin={pin} line={line}",
-                self.bdf
-            );
+            eprintln!("virtio-intx assert bdf={:?} pin={pin} gsi={gsi}", self.bdf);
         }
-        if pin == 0 || line == 0 || line == 0xff {
+        if pin == 0 {
             return;
         }
-        let gsi = u32::from(line);
         if self.msi.set_irq_line(gsi, true).is_ok() {
             self.intx_line = Some(gsi);
         }
@@ -590,26 +596,15 @@ impl PciFunction for VirtioPci {
             return true;
         }
         if (MSIX_TABLE_OFFSET..MSIX_PBA_OFFSET).contains(&offset) {
-            let before: Vec<bool> = (0..self.msix.vectors())
-                .map(|index| self.msix.is_masked(index))
-                .collect();
             // Apply the whole access before any replay so a multi-byte or
             // spanning write can never trigger a half-written table entry.
             self.msix
                 .write_table_bytes(offset - MSIX_TABLE_OFFSET, data);
-            let unmasked =
-                (0..self.msix.vectors()).any(|index| before[index] && !self.msix.is_masked(index));
-            if unmasked {
-                self.replay_msix_pending();
-            }
+            self.replay_msix_pending();
             return true;
         }
         if (MSIX_PBA_OFFSET..MSIX_PBA_OFFSET + 0x800).contains(&offset) {
-            for (index, byte) in data.iter().enumerate() {
-                self.msix
-                    .write_pba_byte(offset + index as u64 - MSIX_PBA_OFFSET, *byte);
-            }
-            self.replay_msix_pending();
+            // PBA is read-only to the guest; pending bits clear only on delivery.
             return true;
         }
         if offset < NOTIFY_OFFSET {
@@ -1008,6 +1003,7 @@ impl Unit for VirtioPciUnit {
             // configured, else pulse the manifest-declared endpoint IRQ line.
             let msi = rhetsim_virtio_api::host::generic_pci_msi_sender(&line, route);
             let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
+            let mut dma_port = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
                     RhetError::InvalidConfig(format!(
@@ -1022,11 +1018,9 @@ impl Unit for VirtioPciUnit {
                     ))
                 })?;
                 identity_mem = Some(Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world)));
-                Arc::new(DmaPortGuestMem::new(
-                    lookup,
-                    format!("{}.dma", self.id),
-                    ctx.world,
-                ))
+                let port = DmaPortGuestMem::new(lookup, format!("{}.dma", self.id), ctx.world);
+                dma_port = Some(port.clone());
+                Arc::new(port)
             } else {
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
                     RhetError::InvalidConfig(format!(
@@ -1048,6 +1042,33 @@ impl Unit for VirtioPciUnit {
                     self.id
                 ))
             })?;
+            if let Some(iommu_id) = self.iommu.as_deref() {
+                let start_bus = host.iommu_range_start_bus(iommu_id).ok_or_else(|| {
+                    RhetError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': unknown virtio-iommu unit '{iommu_id}'; declare the iommu before dependent devices",
+                        self.id
+                    ))
+                })?;
+                if bdf.0 < start_bus {
+                    return Err(RhetError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': bus {} is outside the VIOT range of virtio-iommu '{iommu_id}' (starting at bus {start_bus})",
+                        self.id, bdf.0
+                    )));
+                }
+                let port = dma_port.as_ref().ok_or_else(|| {
+                    RhetError::InvalidConfig(format!(
+                        "virtio-pci unit '{}': iommu '{iommu_id}' requires a boundary DmaPort",
+                        self.id
+                    ))
+                })?;
+                port.set_stream(rhetsim_virtio_api::viot_endpoint(bdf, start_bus))
+                    .map_err(|fault| {
+                        RhetError::InvalidConfig(format!(
+                            "virtio-pci unit '{}': DMA port stream binding failed: {fault}",
+                            self.id
+                        ))
+                    })?;
+            }
             let mut device = VirtioPci::new(bdf, backend, mem, msi);
             device.set_intx_line(line);
             host.add_device(Box::new(device))?;

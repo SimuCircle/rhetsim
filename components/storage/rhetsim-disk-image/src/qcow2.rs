@@ -318,8 +318,48 @@ impl BlockDevice for Qcow2Disk {
 }
 
 const COW_MAGIC: &[u8; 8] = b"RHCOW01\0";
-const COW_VERSION: u32 = 1;
+const COW_VERSION: u32 = 2;
 const COW_HEADER_LEN: u64 = 64;
+
+/// Hash of representative sectors of the base image, persisted in the COW
+/// header so an overlay cannot be paired with a different base of the same
+/// virtual size.
+fn base_fingerprint(base: &mut dyn BlockDevice) -> RhetResult<u64> {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    fn mix(hash: &mut u64, bytes: &[u8]) {
+        for &byte in bytes {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    }
+    let sectors = base.sector_count();
+    let mut hash = FNV_OFFSET;
+    mix(&mut hash, &sectors.to_le_bytes());
+    let mut read_sector = |sector: u64, hash: &mut u64| -> RhetResult<()> {
+        let mut buf = [0u8; SECTOR_SIZE];
+        base.read_at(sector * SECTOR_SIZE as u64, &mut buf)?;
+        mix(hash, &buf);
+        Ok(())
+    };
+    if sectors <= 256 {
+        for sector in 0..sectors {
+            read_sector(sector, &mut hash)?;
+        }
+    } else {
+        for sector in 0..32 {
+            read_sector(sector, &mut hash)?;
+        }
+        for sector in (sectors - 32)..sectors {
+            read_sector(sector, &mut hash)?;
+        }
+        for step in 0..64u64 {
+            let sector = step * (sectors - 1) / 63;
+            read_sector(sector, &mut hash)?;
+        }
+    }
+    Ok(hash)
+}
 
 /// The default overlay path for a qcow2 image: `<image>.cow`.
 pub fn cow_overlay_path(image: &Path) -> PathBuf {
@@ -343,11 +383,12 @@ pub struct CowDisk {
 }
 
 impl CowDisk {
-    pub fn open(base: Box<dyn BlockDevice>, path: &Path) -> RhetResult<Self> {
+    pub fn open(mut base: Box<dyn BlockDevice>, path: &Path) -> RhetResult<Self> {
         let size = base.sector_count() * SECTOR_SIZE as u64;
         if size == 0 {
             return Err(invalid("cannot create a COW overlay for an empty disk"));
         }
+        let fingerprint = base_fingerprint(base.as_mut())?;
         let sectors = size / SECTOR_SIZE as u64;
         let bitmap_len = sectors.div_ceil(8);
         let data_offset = (COW_HEADER_LEN + bitmap_len).div_ceil(4096) * 4096;
@@ -366,7 +407,7 @@ impl CowDisk {
                             path.display()
                         ))
                     })?;
-                let header = Self::encode_header(size, bitmap_len, data_offset);
+                let header = Self::encode_header(size, bitmap_len, data_offset, fingerprint);
                 file.write_all_at(&header, 0).map_err(|error| {
                     RhetError::Internal(format!(
                         "write COW overlay header '{}': {error}",
@@ -414,11 +455,13 @@ impl CowDisk {
         let stored_size = u64::from_le_bytes(header[16..24].try_into().unwrap());
         let stored_bitmap = u64::from_le_bytes(header[24..32].try_into().unwrap());
         let stored_data = u64::from_le_bytes(header[32..40].try_into().unwrap());
+        let stored_fingerprint = u64::from_le_bytes(header[40..48].try_into().unwrap());
         if version != COW_VERSION
             || stored_size != size
             || stored_bitmap != bitmap_len
             || stored_data < COW_HEADER_LEN + bitmap_len
             || stored_data % SECTOR_SIZE as u64 != 0
+            || stored_fingerprint != fingerprint
         {
             return Err(invalid(format!(
                 "COW overlay '{}' does not match this disk; remove it to start over",
@@ -447,6 +490,7 @@ impl CowDisk {
         size: u64,
         bitmap_len: u64,
         data_offset: u64,
+        fingerprint: u64,
     ) -> [u8; COW_HEADER_LEN as usize] {
         let mut header = [0u8; COW_HEADER_LEN as usize];
         header[..8].copy_from_slice(COW_MAGIC);
@@ -454,6 +498,7 @@ impl CowDisk {
         header[16..24].copy_from_slice(&size.to_le_bytes());
         header[24..32].copy_from_slice(&bitmap_len.to_le_bytes());
         header[32..40].copy_from_slice(&data_offset.to_le_bytes());
+        header[40..48].copy_from_slice(&fingerprint.to_le_bytes());
         header
     }
 

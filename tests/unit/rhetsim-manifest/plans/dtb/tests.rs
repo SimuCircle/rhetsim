@@ -46,7 +46,7 @@ fn counts_device_type_cpus_and_ignores_cpu_map() {
     }
     cpus.add_child(Node::new("cpu-map"));
     root.add_child(cpus);
-    let fdt = Fdt { root };
+    let fdt = Fdt::new(root);
     assert_eq!(count_cpu_nodes(&fdt), 4);
 }
 
@@ -58,14 +58,12 @@ fn falls_back_to_cpu_node_names() {
     cpus.add_child(Node::new("cpu@1"));
     cpus.add_child(Node::new("cpu-map"));
     root.add_child(cpus);
-    let fdt = Fdt { root };
+    let fdt = Fdt::new(root);
     assert_eq!(count_cpu_nodes(&fdt), 2);
 }
 
 #[test]
 fn missing_cpus_counts_zero() {
-    let fdt = Fdt {
-        root: Node::new(""),
-    };
+    let fdt = Fdt::new(Node::new(""));
     assert_eq!(count_cpu_nodes(&fdt), 0);
 }

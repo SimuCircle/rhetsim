@@ -1,12 +1,13 @@
 //! GICv3 system description contributor.
 
+use crate::Gicv3Config;
+use rhetsim_kit::config::ComponentConfig;
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
 };
 
-const DEFAULT_BASE: u64 = 0x0800_0000;
 const GICD_SIZE: u64 = 0x10000;
 const GICR_STRIDE: u64 = 0x20000;
 
@@ -21,31 +22,22 @@ pub fn behavior_formats() -> Vec<SystemDescFormat> {
 }
 
 pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
-    let num_cpus = unit
-        .config
-        .get("num_cpus")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(1);
-    if num_cpus == 0 || num_cpus > 256 {
-        return Err(RhetError::InvalidConfig(format!(
-            "GICv3 '{}': num_cpus {num_cpus} must be in 1..=256",
-            unit.id
-        )));
-    }
-    let base = unit
-        .window
-        .map(|window| window.base)
-        .or_else(|| unit.config.get("base").and_then(|value| value.as_u64()))
-        .or_else(|| {
-            unit.config
-                .get("gicd_base")
-                .and_then(|value| value.as_u64())
-        })
-        .unwrap_or(DEFAULT_BASE);
+    let value = if unit.config.is_null() {
+        serde_json::json!({})
+    } else {
+        unit.config.clone()
+    };
+    let config: Gicv3Config = serde_json::from_value(value).map_err(|error| {
+        RhetError::InvalidConfig(format!("GICv3 '{}': invalid config: {error}", unit.id))
+    })?;
+    config
+        .validate()
+        .map_err(|error| RhetError::InvalidConfig(format!("GICv3 '{}': {error}", unit.id)))?;
+    let base = unit.window.map(|window| window.base).unwrap_or(config.base);
     Ok(Box::new(Gicv3Describer {
         unit_id: unit.id.clone(),
         base,
-        num_cpus,
+        num_cpus: config.num_cpus as u64,
     }))
 }
 
@@ -56,9 +48,17 @@ impl SystemDescriber for Gicv3Describer {
 
     fn describe(
         &mut self,
-        _ctx: &SystemDescCtx<'_>,
+        ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
     ) -> RhetResult<()> {
+        let harts = ctx.harts();
+        let needed = harts.len() as u64;
+        if self.num_cpus < needed {
+            return Err(RhetError::InvalidConfig(format!(
+                "GICv3 '{}' num_cpus {} is smaller than the {needed} CPU units",
+                self.unit_id, self.num_cpus
+            )));
+        }
         let path = format!("/soc/interrupt-controller@{:x}", self.base);
         out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;

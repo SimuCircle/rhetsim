@@ -259,12 +259,13 @@ impl State {
         self.int_status |= bits;
     }
 
-    fn buffer_port_read(&mut self) -> u32 {
+    fn buffer_port_read(&mut self, width: usize) -> u32 {
         if !self.transfer_active || !self.read_transfer {
             return 0;
         }
+        let width = width.clamp(1, 4);
         let remaining = self.buffer.len().saturating_sub(self.buffer_pos);
-        let take = remaining.min(4);
+        let take = remaining.min(width);
         let mut value = 0u32;
         for i in 0..take {
             value |= (self.buffer[self.buffer_pos + i] as u32) << (8 * i);
@@ -276,19 +277,25 @@ impl State {
         value
     }
 
-    fn buffer_port_write(&mut self, value: u32) {
+    fn buffer_port_write(&mut self, value: u32, width: usize) {
         if !self.transfer_active || self.read_transfer {
             return;
         }
+        let width = width.clamp(1, 4);
         let remaining = self.buffer.len().saturating_sub(self.buffer_pos);
-        let take = remaining.min(4);
+        let take = remaining.min(width);
         for i in 0..take {
             self.buffer[self.buffer_pos + i] = (value >> (8 * i)) as u8;
         }
         self.buffer_pos += take;
         if self.buffer_pos >= self.buffer.len() {
             if let Some(disk) = self.disk.as_mut() {
-                let _ = disk.write_at(self.data_lba * SECTOR_SIZE as u64, &self.buffer);
+                if disk
+                    .write_at(self.data_lba * SECTOR_SIZE as u64, &self.buffer)
+                    .is_err()
+                {
+                    self.set_ints(INT_ERROR);
+                }
             }
             self.transfer_active = false;
         }
@@ -523,7 +530,7 @@ impl MemTarget for Sdhci {
             return Ok(0);
         }
         let value = match offset {
-            SDHCI_BUFFER => state.buffer_port_read() as u64,
+            SDHCI_BUFFER => state.buffer_port_read(width) as u64,
             SDHCI_PRESENT_STATE => state.present_state() as u64,
             SDHCI_INT_STATUS => state.int_status as u64,
             SDHCI_CAPABILITIES => state.capabilities() as u64,
@@ -558,7 +565,7 @@ impl MemTarget for Sdhci {
         }
         match offset {
             SDHCI_BUFFER => {
-                state.buffer_port_write(val as u32);
+                state.buffer_port_write(val as u32, width);
             }
             SDHCI_INT_STATUS => {
                 state.int_status &= !(val as u32);

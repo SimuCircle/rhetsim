@@ -35,6 +35,21 @@ pub type Result<T> = std::result::Result<T, FdtError>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fdt {
     pub root: Node,
+    /// `/memreserve/` entries as `(address, size)` pairs.
+    pub mem_reserve: Vec<(u64, u64)>,
+    /// Header `boot_cpuid_phys` field.
+    pub boot_cpuid_phys: u32,
+}
+
+impl Fdt {
+    /// Create an FDT with an empty memory reserve map and boot CPU 0.
+    pub fn new(root: Node) -> Self {
+        Self {
+            root,
+            mem_reserve: Vec::new(),
+            boot_cpuid_phys: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

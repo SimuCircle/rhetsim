@@ -35,9 +35,13 @@ pub fn parse(data: &[u8]) -> Result<Fdt> {
 
     let off_struct = be32(data, 8)? as usize;
     let off_strings = be32(data, 12)? as usize;
-    if off_struct >= totalsize || off_strings > totalsize {
+    let off_mem_rsvmap = be32(data, 16)? as usize;
+    if off_struct >= totalsize || off_strings > totalsize || off_mem_rsvmap >= totalsize {
         return Err(FdtError::invalid("header offsets out of range"));
     }
+    let boot_cpuid_phys = be32(data, 28)?;
+
+    let mem_reserve = parse_mem_reserve(data, off_mem_rsvmap, totalsize)?;
 
     let mut pos = off_struct;
     let root = parse_node(data, &mut pos, off_strings, totalsize, 0)?;
@@ -55,7 +59,32 @@ pub fn parse(data: &[u8]) -> Result<Fdt> {
         }
     }
 
-    Ok(Fdt { root })
+    Ok(Fdt {
+        root,
+        mem_reserve,
+        boot_cpuid_phys,
+    })
+}
+
+fn parse_mem_reserve(data: &[u8], start: usize, totalsize: usize) -> Result<Vec<(u64, u64)>> {
+    let mut entries = Vec::new();
+    let mut offset = start;
+    loop {
+        let end = offset
+            .checked_add(16)
+            .ok_or_else(|| FdtError::invalid("memory reserve map offset overflow"))?;
+        if end > totalsize || end > data.len() {
+            return Err(FdtError::invalid("truncated memory reserve map"));
+        }
+        let address = be64(data, offset)?;
+        let size = be64(data, offset + 8)?;
+        if address == 0 && size == 0 {
+            break;
+        }
+        entries.push((address, size));
+        offset = end;
+    }
+    Ok(entries)
 }
 
 fn parse_node(
@@ -147,9 +176,9 @@ fn read_token(data: &[u8], pos: &mut usize, limit: usize) -> Result<u32> {
 }
 
 fn read_node_name(data: &[u8], pos: &mut usize, limit: usize) -> Result<String> {
-    let name = cstr_at(data, *pos, limit)?;
+    let (name, raw_len) = cstr_at_with_len(data, *pos, limit)?;
     let end = pos
-        .checked_add(name.len())
+        .checked_add(raw_len)
         .and_then(|value| value.checked_add(1))
         .ok_or_else(|| FdtError::invalid("node name offset overflow"))?;
     *pos = align4(end);
@@ -157,6 +186,10 @@ fn read_node_name(data: &[u8], pos: &mut usize, limit: usize) -> Result<String> 
 }
 
 fn cstr_at(data: &[u8], start: usize, limit: usize) -> Result<String> {
+    Ok(cstr_at_with_len(data, start, limit)?.0)
+}
+
+fn cstr_at_with_len(data: &[u8], start: usize, limit: usize) -> Result<(String, usize)> {
     let end_limit = limit.min(data.len());
     if start >= end_limit {
         return Err(FdtError::invalid(format!(
@@ -167,7 +200,17 @@ fn cstr_at(data: &[u8], start: usize, limit: usize) -> Result<String> {
         .iter()
         .position(|&byte| byte == 0)
         .ok_or_else(|| FdtError::invalid(format!("unterminated string at offset {start}")))?;
-    Ok(String::from_utf8_lossy(&data[start..start + len]).into_owned())
+    let name = String::from_utf8_lossy(&data[start..start + len]).into_owned();
+    Ok((name, len))
+}
+
+fn be64(data: &[u8], offset: usize) -> Result<u64> {
+    let bytes = data
+        .get(offset..offset + 8)
+        .ok_or_else(|| FdtError::invalid(format!("truncated at offset {offset}")))?;
+    Ok(u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]))
 }
 
 fn be32(data: &[u8], offset: usize) -> Result<u32> {

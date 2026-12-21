@@ -183,6 +183,20 @@ pub trait IrqController: Send + Sync {
     /// Complete an interrupt previously acknowledged on `hart`.
     fn end_of_interrupt(&self, hart: u32, intid: u32);
 
+    /// Deactivate an acknowledged interrupt without a priority drop
+    /// (`ICC_DIR_EL1` when `EOImode` is set). Defaults to EOI completion.
+    fn deactivate_interrupt(&self, hart: u32, intid: u32) {
+        self.end_of_interrupt(hart, intid);
+    }
+
+    /// Whether EOImode splits EOI priority drop from explicit deactivation.
+    fn eoi_mode(&self, _hart: u32) -> bool {
+        false
+    }
+
+    /// Configure EOImode for `hart`.
+    fn set_eoi_mode(&self, _hart: u32, _enabled: bool) {}
+
     /// Priority mask for `hart` (controller-defined scale; 0 masks all).
     fn priority_mask(&self, _hart: u32) -> u8 {
         0

@@ -184,7 +184,7 @@ fn overlay_preserves_existing_phandle_properties() {
     soc.add_child(plic);
     let mut root = Node::new("");
     root.add_child(soc);
-    let data = Fdt { root }.to_bytes().expect("base dtb");
+    let data = Fdt::new(root).to_bytes().expect("base dtb");
 
     let mut overlay = DtbOverlay::from_bytes(&data).expect("overlay");
     overlay.bind_unit("cpu0", "/soc/interrupt-controller@c000000");
@@ -214,4 +214,103 @@ fn overlay_preserves_existing_phandle_properties() {
         .expect("plic");
     assert_eq!(plic.cells("interrupts-extended"), Some(vec![7, 9]));
     assert_eq!(plic.cells("new-prop"), Some(vec![7]));
+}
+
+#[test]
+fn writer_respects_numeric_phandles_and_unit_bindings() {
+    let mut writer = DtbWriter::new();
+    writer.add_node("/soc/intc").expect("intc");
+    writer
+        .set_property("/soc/intc", "phandle", PropValue::cells(&[7]))
+        .expect("numeric phandle");
+    writer.bind_unit("intc0", "/soc/intc");
+
+    writer.add_node("/soc/auto").expect("auto");
+    writer.bind_unit("auto0", "/soc/auto");
+
+    writer.add_node("/soc/uart").expect("uart");
+    writer
+        .set_property(
+            "/soc/uart",
+            "interrupts-extended",
+            PropValue::cell_refs(vec![
+                CellValue::Phandle(PhandleRef::unit("intc0")),
+                CellValue::Cell(5),
+                CellValue::Phandle(PhandleRef::unit("auto0")),
+                CellValue::Cell(6),
+            ]),
+        )
+        .expect("extended refs");
+    writer
+        .set_property(
+            "/soc/auto",
+            "phandle",
+            PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit("auto0"))]),
+        )
+        .expect("symbolic phandle");
+
+    let tree = writer.build_tree().expect("tree");
+    let intc_phandle = tree.find("/soc/intc").unwrap().cells("phandle").unwrap()[0];
+    let auto_phandle = tree.find("/soc/auto").unwrap().cells("phandle").unwrap()[0];
+    assert_eq!(intc_phandle, 7, "numeric phandle preserved");
+    assert_ne!(
+        auto_phandle, intc_phandle,
+        "allocated phandle avoids collision"
+    );
+    assert_eq!(
+        tree.find("/soc/uart").unwrap().cells("interrupts-extended"),
+        Some(vec![7, 5, auto_phandle, 6])
+    );
+}
+
+#[test]
+fn writer_allocates_phandle_for_bound_node_without_declaration() {
+    let mut writer = DtbWriter::new();
+    writer.add_node("/soc/intc").expect("intc");
+    writer.bind_unit("intc0", "/soc/intc");
+    writer.add_node("/soc/uart").expect("uart");
+    writer
+        .set_property(
+            "/soc/uart",
+            "interrupt-parent",
+            PropValue::cell_refs(vec![CellValue::Phandle(PhandleRef::unit("intc0"))]),
+        )
+        .expect("ref");
+
+    let tree = writer.build_tree().expect("tree");
+    let phandle = tree
+        .find("/soc/intc")
+        .unwrap()
+        .cells("phandle")
+        .expect("allocated phandle")[0];
+    assert_ne!(phandle, 0);
+    assert_eq!(
+        tree.find("/soc/uart").unwrap().cells("interrupt-parent"),
+        Some(vec![phandle])
+    );
+}
+
+#[test]
+fn overlay_preserves_mem_reserve_and_boot_cpuid_phys() {
+    let mut root = Node::new("");
+    let mut soc = Node::new("soc");
+    soc.add_child(Node::new("intc"));
+    root.add_child(soc);
+    let mut base = Fdt::new(root);
+    base.mem_reserve = vec![(0x8000_0000, 0x2000)];
+    base.boot_cpuid_phys = 3;
+    let data = base.to_bytes().expect("base dtb");
+
+    let mut overlay = DtbOverlay::from_bytes(&data).expect("overlay");
+    overlay.add_node("/soc/new").expect("node");
+    overlay
+        .set_property("/soc/new", "status", PropValue::string("okay"))
+        .expect("property");
+    let tree = overlay.finish().expect("finish");
+    assert_eq!(tree.mem_reserve, vec![(0x8000_0000, 0x2000)]);
+    assert_eq!(tree.boot_cpuid_phys, 3);
+    let bytes = tree.to_bytes().expect("serialize");
+    assert_eq!(u32::from_be_bytes(bytes[28..32].try_into().unwrap()), 3);
+    let parsed = Fdt::parse(&bytes).expect("parse");
+    assert_eq!(parsed.mem_reserve, vec![(0x8000_0000, 0x2000)]);
 }
