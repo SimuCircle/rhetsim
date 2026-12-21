@@ -240,7 +240,9 @@ pub fn check(csr: &CsrFile, mode: u8, addr: u64, size: u64, access: AccessType) 
     let mseccfg = csr.mseccfg;
     let mml = mseccfg & MSECCFG_MML != 0;
     let need = pmp_access_bit(access);
-    let end = addr.wrapping_add(size.max(1) - 1);
+    let Some(end) = addr.checked_add(size.max(1) - 1) else {
+        return false;
+    };
 
     let mut num_rules = 0usize;
     for i in 0..NUM_ENTRIES {
@@ -258,15 +260,17 @@ pub fn check(csr: &CsrFile, mode: u8, addr: u64, size: u64, access: AccessType) 
         let Some((start, range_end)) = entry_range(cfg, csr.pmpaddr[i], prev) else {
             continue;
         };
-        let start_in = addr >= start && addr <= range_end;
-        let end_in = end >= start && end <= range_end;
-        if start_in != end_in {
-            // Partially inside a rule: deny, as required by the PMP spec.
-            return false;
+        // The lowest-numbered entry overlapping any byte of the access
+        // decides it. That entry must contain the whole access; a partial
+        // overlap (including an access interval that encloses a small rule
+        // with both endpoints outside it) is denied per the PMP spec.
+        if addr > range_end || end < start {
+            continue;
         }
-        if start_in && end_in {
+        if addr >= start && end <= range_end {
             return entry_perms(cfg, mode, mml) & need == need;
         }
+        return false;
     }
 
     default_perms(mode, access, mseccfg) & need == need

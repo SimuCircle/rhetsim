@@ -32,6 +32,25 @@ fn napot_region_permissions() {
 }
 
 #[test]
+fn access_enclosing_locked_rule_is_denied() {
+    // 4-byte locked NA4 R-only rule at 0x1000. An 8-byte access spanning
+    // 0x0FFC..0x1003 already fails, but a 16-byte access aligned so both
+    // endpoints lie outside the rule (0x0FFC..0x100B) must fail too instead
+    // of falling through to M-mode default permissions.
+    let mut csr = CsrFile::new(0);
+    csr.pmpaddr[0] = 0x1000 >> 2;
+    csr.pmpcfg[0] = 0x91; // L | NA4 | R
+    assert!(check(&csr, PRV_M, 0x0FFC, 4, AccessType::Load));
+    assert!(!check(&csr, PRV_M, 0x0FFC, 8, AccessType::Load));
+    assert!(!check(&csr, PRV_M, 0x0FFC, 16, AccessType::Load));
+    assert!(!check(&csr, PRV_M, 0x0FFC, 16, AccessType::Store));
+    // Fully inside and fully outside keep their normal decisions.
+    assert!(check(&csr, PRV_M, 0x1000, 4, AccessType::Load));
+    assert!(!check(&csr, PRV_M, 0x1000, 4, AccessType::Store));
+    assert!(check(&csr, PRV_M, 0x2000, 4, AccessType::Load));
+}
+
+#[test]
 fn locked_entry_restricts_m_mode() {
     // A locked R-only region at 0x2000 limits M-mode stores.
     let mut csr = CsrFile::new(0);
