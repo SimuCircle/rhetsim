@@ -173,7 +173,9 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - 进度/完成通过 Session 事件流推送：`slot.ready`、
   `slot.plug.completed`、`slot.unplug.completed`、`slot.error`。
 - `slot list` / `slot status` 同步返回当前状态。
-- `power`/`attention` 即使很快也走事件，语义统一。
+- `power`/`attention` 即使很快也走事件，语义统一；内部触发/初始化的
+  `slot.ready`/自动上电事件 `request_id` 为空，不占用用户命令 ID 空间，
+  也不与 `cmd-0` 关联。
 - 单线程 Session 不被长操作阻塞（等 child domain ready 不能阻塞
   handler）。
 

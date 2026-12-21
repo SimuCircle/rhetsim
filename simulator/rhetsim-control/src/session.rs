@@ -616,17 +616,13 @@ impl Session {
         for completion in completions {
             let kind = completion.event_kind();
             let detail = crate::execute::slot_completion_detail(&completion);
-            self.record_event_correlated(
-                kind,
-                &format!("cmd-{}", completion.request_id),
-                detail.clone(),
-            );
-            self.push_event(
-                kind,
-                Audience::Dev,
-                Some(RequestId(completion.request_id)),
-                Some(detail),
-            );
+            let request_id = completion.request_id.map(RequestId);
+            if let Some(id) = request_id {
+                self.record_event_correlated(kind, &format!("cmd-{}", id.0), detail.clone());
+            } else {
+                self.record_event(kind, detail.clone());
+            }
+            self.push_event(kind, Audience::Dev, request_id, Some(detail));
             if let Some(evidence) = self.slot_evidence.as_mut() {
                 if let Some(slot) = evidence
                     .current

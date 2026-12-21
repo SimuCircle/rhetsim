@@ -215,8 +215,10 @@ pub enum SlotOutcome {
 /// Completion produced by advancing the slot state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotCompletion {
-    /// Correlated session request id.
-    pub request_id: u64,
+    /// Correlated session request id; `None` for internal/initial events
+    /// (ready/auto-power) that are not tied to a user command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<u64>,
     /// Slot id.
     pub slot: String,
     /// Action name.

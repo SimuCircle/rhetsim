@@ -315,3 +315,84 @@ fn shutdown_finish_error_is_reported_and_still_destroys() {
     assert!(error.contains("finish failed"), "{error}");
     assert_eq!(session.state(), SessionState::Destroyed);
 }
+
+struct HotplugRuntime {
+    completions: Vec<rhetsim_control::SlotCompletion>,
+}
+
+impl SessionRuntime for HotplugRuntime {
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn step(&mut self, budget_ns: u64) -> Result<u64, String> {
+        Ok(budget_ns)
+    }
+
+    fn now_ns(&self) -> u64 {
+        0
+    }
+
+    fn reset_requested(&mut self) -> bool {
+        false
+    }
+
+    fn hotplug_step(&mut self) -> Vec<rhetsim_control::SlotCompletion> {
+        std::mem::take(&mut self.completions)
+    }
+}
+
+#[test]
+fn internal_hotplug_completion_does_not_collide_with_request_id_zero() {
+    use rhetsim_control::{RequestId, SlotPowerState, SlotPresence, SlotSnapshot};
+    use rhetsim_control::{SlotAttention, SlotCompletion, SlotLifecycle, SlotOutcome};
+    let mut session = Session::with_builtins();
+    let state = SlotSnapshot {
+        id: "slot0".to_string(),
+        template: "endpoint".to_string(),
+        domain: None,
+        bdf: None,
+        intx: None,
+        window: None,
+        presence: SlotPresence::Absent,
+        power: SlotPowerState::Off,
+        attention: SlotAttention::Idle,
+        state: SlotLifecycle::Absent,
+        child_kind: None,
+        pending_action: None,
+    };
+    session.attach_runtime(Box::new(HotplugRuntime {
+        completions: vec![SlotCompletion {
+            request_id: None,
+            slot: "slot0".to_string(),
+            action: "ready".to_string(),
+            outcome: SlotOutcome::Completed,
+            detail: "domain ready".to_string(),
+            forced: false,
+            state,
+        }],
+    }));
+    session.run().unwrap();
+    let id = session
+        .submit(Audience::User, "status", Value::Null)
+        .unwrap();
+    assert_eq!(id.0, 0, "first user command id is zero");
+    session.tick(1).unwrap();
+    let events = session.take_events();
+    let ready = events
+        .iter()
+        .find(|event| event.kind == "slot.ready")
+        .expect("slot.ready event");
+    assert_eq!(
+        ready.request_id, None,
+        "internal completion must not be correlated with cmd-0"
+    );
+    assert!(events
+        .iter()
+        .filter(|event| event.kind == "slot.ready")
+        .all(|event| event.request_id != Some(RequestId(0))));
+}

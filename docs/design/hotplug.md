@@ -115,7 +115,9 @@ Slot Status/Control 寄存器是这三个轴的投影；interlock、power indica
 
 ### 3.4 power 语义（PW1）
 
-- power off = quiesce + 禁用 config/BAR 路由（config 读回全 F）+ 重置
+- power off = quiesce + 禁用 config/BAR 路由（config 读回全 F）+ 重置；
+  quiesce 未 Ready 时保持 pending/超时报错，控制器与 `PciHost` slot
+  `power_on` 同步，失败回滚；H2 卸载移除子域发布的 `SharedServices` 条目
   endpoint 状态；endpoint **仍然 realized**，因为物理 presence 没变。
 - power on = endpoint 复位到默认状态，config 可见，BAR 未分配，guest
   重新枚举。

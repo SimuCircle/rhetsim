@@ -73,6 +73,8 @@ pub(super) struct DomainSlotContainer {
     function_unit: Option<Arc<Mutex<Box<dyn Unit>>>>,
     attached: bool,
     child_kind: String,
+    power_state: UnitPowerState,
+    owned_service_keys: Vec<String>,
 }
 
 impl DomainSlotContainer {
@@ -104,6 +106,22 @@ impl DomainSlotContainer {
             function_unit: None,
             attached: false,
             child_kind,
+            power_state: UnitPowerState::Off,
+            owned_service_keys: Vec::new(),
+        }
+    }
+
+    fn release_owned_services(&mut self) {
+        for key in self.owned_service_keys.drain(..) {
+            let _ = self.services.remove(&key);
+        }
+    }
+
+    fn cleanup_new_services(&self, before: &std::collections::BTreeSet<String>) {
+        for key in self.services.keys() {
+            if !before.contains(&key) {
+                let _ = self.services.remove(&key);
+            }
         }
     }
 
@@ -178,16 +196,29 @@ impl HotplugContainer for DomainSlotContainer {
         if let Some(timeline) = self.timeline.clone() {
             realizer = realizer.with_timeline(timeline);
         }
-        let mut runtime = realizer
-            .realize_hotplug_domain(HotplugDomainRequest {
-                path: self.domain_path.clone(),
-                template: &self.template,
-                manifest_dir: &self.manifest_dir,
-                scope_id: self.scope_id,
-                services: &self.services,
-                binding: slot_binding(spec),
-            })
-            .map_err(|error| error.to_string())?;
+        let before: std::collections::BTreeSet<String> = self.services.keys().into_iter().collect();
+        let runtime = match realizer.realize_hotplug_domain(HotplugDomainRequest {
+            path: self.domain_path.clone(),
+            template: &self.template,
+            manifest_dir: &self.manifest_dir,
+            scope_id: self.scope_id,
+            services: &self.services,
+            binding: slot_binding(spec),
+        }) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.cleanup_new_services(&before);
+                return Err(error.to_string());
+            }
+        };
+        let added_keys: Vec<String> = self
+            .services
+            .keys()
+            .into_iter()
+            .filter(|key| !before.contains(key))
+            .collect();
+        let mut runtime = runtime;
+        self.owned_service_keys = added_keys;
         let function_id = self.domain_path.qualify(&self.template.pcie_function);
         let function_unit = runtime.domain.units.get(&function_id).ok_or_else(|| {
             format!(
@@ -263,29 +294,45 @@ impl HotplugContainer for DomainSlotContainer {
             .as_ref()
             .ok_or_else(|| format!("slot '{}': H2 function unit missing", spec.id))?
             .clone();
-        {
-            let mut guard = unit.lock_or_recover();
-            let state = if on {
-                UnitPowerState::On
-            } else {
-                UnitPowerState::Off
-            };
-            guard
-                .set_power(state)
-                .map_err(|error| format!("slot '{}' power: {error}", spec.id))?;
-        }
         let host = env
             .host
             .as_deref_mut()
             .ok_or_else(|| format!("slot '{}': no PCI host", spec.id))?;
+        let previous = self.power_state;
+        let state = if on {
+            UnitPowerState::On
+        } else {
+            UnitPowerState::Off
+        };
+        {
+            let mut guard = unit.lock_or_recover();
+            guard
+                .set_power(state)
+                .map_err(|error| format!("slot '{}' power: {error}", spec.id))?;
+        }
         let binding = slot_binding(spec);
-        let mut guard = unit.lock_or_recover();
-        let endpoint = guard
-            .capability_mut::<SlotEndpointCapability>()
-            .ok_or_else(|| format!("slot '{}': H2 function unit is not a SlotEndpoint", spec.id))?;
-        endpoint
-            .set_power(host, &binding, on)
-            .map_err(|error| format!("slot '{}' power: {error}", spec.id))
+        let endpoint_result = {
+            let mut guard = unit.lock_or_recover();
+            match guard.capability_mut::<SlotEndpointCapability>() {
+                Some(endpoint) => endpoint.set_power(host, &binding, on),
+                None => Err(rhetsim_core::error::RhetError::InvalidState(format!(
+                    "slot '{}': H2 function unit is not a SlotEndpoint",
+                    spec.id
+                ))),
+            }
+        };
+        if let Err(error) = endpoint_result {
+            {
+                let mut guard = unit.lock_or_recover();
+                let _ = guard.set_power(previous);
+                if let Some(endpoint) = guard.capability_mut::<SlotEndpointCapability>() {
+                    let _ = endpoint.set_power(host, &binding, previous == UnitPowerState::On);
+                }
+            }
+            return Err(format!("slot '{}' power: {error}", spec.id));
+        }
+        self.power_state = state;
+        Ok(())
     }
 
     fn attention(
@@ -350,6 +397,7 @@ impl HotplugContainer for DomainSlotContainer {
             }
         }
         self.attached = false;
+        self.release_owned_services();
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
@@ -374,6 +422,7 @@ impl HotplugContainer for DomainSlotContainer {
         self.runtime = None;
         self.function_unit = None;
         self.ready_gate = None;
+        self.release_owned_services();
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),

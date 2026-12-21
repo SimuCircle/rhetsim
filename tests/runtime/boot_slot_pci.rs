@@ -153,11 +153,21 @@ kind = "rhetsim-misc-hotplug-ready"
 after_polls = 1
 value = 1
 
+[[domain_templates.units]]
+id = "inner_mem"
+kind = "rhetsim-mem-dram"
+[domain_templates.units.config]
+base = 536870912
+size = 4096
+
 [[domain_templates.buses]]
 kind = "mem"
 id = "dom-bus"
 initiators = ["func0"]
-targets = []
+
+[[domain_templates.buses.targets]]
+unit = "inner_mem"
+base = 536870912
 
 [[slots]]
 id = "slot0"
@@ -225,7 +235,17 @@ base = 2147483648
     let second = built.hotplug_step();
     assert_eq!(second.len(), 2, "{second:?}");
     assert_eq!(second[0].event_kind(), "slot.ready");
+    assert_eq!(second[0].request_id, Some(1));
     assert_eq!(second[1].outcome, rhetsim_control::SlotOutcome::Completed);
+    assert!(
+        built
+            .platform
+            .services
+            .keys()
+            .iter()
+            .any(|key| key.starts_with("mem_target:") && key.contains("hotplug_slot0")),
+        "H2 plug must publish its domain services"
+    );
     assert_eq!(
         built
             .hotplug
@@ -312,6 +332,15 @@ base = 2147483648
             .unwrap()
             .presence,
         rhetsim_control::SlotPresence::Absent
+    );
+    assert!(
+        !built
+            .platform
+            .services
+            .keys()
+            .iter()
+            .any(|key| key.starts_with("mem_target:") && key.contains("hotplug_slot0")),
+        "H2 unplug must remove its domain services"
     );
 
     // Replug creates a fresh child domain and ready generation.
@@ -543,6 +572,12 @@ base = 2147483648
     let completions = built.hotplug_step();
     assert_eq!(completions.len(), 2, "{completions:?}");
     assert_eq!(completions[0].event_kind(), "slot.ready");
+    assert!(
+        completions
+            .iter()
+            .all(|completion| completion.request_id.is_none()),
+        "initial ready/auto-power completions must not use the user request-id space"
+    );
     assert_eq!(
         completions[1].outcome,
         rhetsim_control::SlotOutcome::Completed

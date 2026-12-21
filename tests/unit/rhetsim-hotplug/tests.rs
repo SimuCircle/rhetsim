@@ -219,7 +219,14 @@ fn plug_power_attention_and_unplug_lifecycle() {
     let events = log.lock().unwrap().clone();
     assert_eq!(
         events,
-        vec!["realize", "power:on", "quiesce", "unrealize", "shutdown"]
+        vec![
+            "realize",
+            "power:on",
+            "quiesce",
+            "power:off",
+            "unrealize",
+            "shutdown",
+        ]
     );
 }
 
@@ -516,6 +523,8 @@ fn slot_endpoint_hooks_follow_lifecycle_order() {
             "power:on",
             "endpoint-power:true",
             "endpoint-attention:true",
+            "power:off",
+            "endpoint-power:false",
             "detach",
             "unrealize",
             "shutdown",
@@ -574,7 +583,7 @@ fn guest_requests_use_the_controller_queue_and_policy() {
     assert!(plugged.request_id >= (1u64 << 63));
     let completions = env_step(&mut controller);
     assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0].request_id, plugged.request_id);
+    assert_eq!(completions[0].request_id, Some(plugged.request_id));
     assert_eq!(completions[0].outcome, SlotOutcome::Completed);
     // Guest requests follow the same pending-slot denial policy.
     assert!(
@@ -616,7 +625,7 @@ fn guest_denials_are_observable_completions() {
         .expect("policy rejection");
     assert_eq!(rejected.outcome, SlotOutcome::Error);
     assert!(rejected.detail.contains("disabled"));
-    assert!(rejected.request_id >= (1u64 << 63));
+    assert!(rejected.request_id.unwrap() >= (1u64 << 63));
 }
 
 #[test]
@@ -636,4 +645,59 @@ fn per_slot_quiesce_timeout_overrides_controller_default() {
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0].outcome, SlotOutcome::Error);
     assert!(completions[0].detail.contains("quiesce timeout after 1"));
+}
+
+#[test]
+fn power_off_quiesces_before_cutting_power() {
+    let behavior = Behavior {
+        quiesce: QuiesceStatus::Ready,
+        fail_realize: false,
+        fail_power: false,
+    };
+    let (mut controller, log) = controller(vec![spec("slot0")], behavior, 2);
+    controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+    env_step(&mut controller);
+    controller.submit(request(2, "slot0", SlotAction::PowerOn));
+    env_step(&mut controller);
+    log.lock().unwrap().clear();
+    controller.submit(request(3, "slot0", SlotAction::PowerOff));
+    let completions = env_step(&mut controller);
+    assert_eq!(completions[0].event_kind(), "slot.power.completed");
+    assert_eq!(
+        controller.slot_status("slot0").unwrap().power,
+        SlotPowerState::Off
+    );
+    let events = log.lock().unwrap().clone();
+    assert_eq!(events, vec!["quiesce", "power:off"]);
+}
+
+#[test]
+fn power_off_quiesce_pending_retries_then_times_out_without_cutting_power() {
+    let behavior = Behavior {
+        quiesce: QuiesceStatus::Pending,
+        fail_realize: false,
+        fail_power: false,
+    };
+    let (mut controller, log) = controller(vec![spec("slot0")], behavior, 2);
+    controller.submit(request(1, "slot0", SlotAction::Plug { template: None }));
+    env_step(&mut controller);
+    controller.submit(request(2, "slot0", SlotAction::PowerOn));
+    env_step(&mut controller);
+    log.lock().unwrap().clear();
+    controller.submit(request(3, "slot0", SlotAction::PowerOff));
+    assert!(env_step(&mut controller).is_empty());
+    assert_eq!(
+        controller.slot_status("slot0").unwrap().power,
+        SlotPowerState::On
+    );
+    let completions = env_step(&mut controller);
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].outcome, SlotOutcome::Error);
+    assert!(completions[0].detail.contains("quiesce timeout"));
+    let status = controller.slot_status("slot0").unwrap();
+    assert_eq!(status.power, SlotPowerState::On);
+    assert_eq!(status.state, SlotLifecycle::Active);
+    let events = log.lock().unwrap().clone();
+    assert_eq!(events, vec!["quiesce", "quiesce"]);
+    assert!(!events.iter().any(|event| event == "power:off"));
 }

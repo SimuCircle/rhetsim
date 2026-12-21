@@ -23,7 +23,7 @@ impl HotplugController {
     pub(super) fn step_plug(
         &mut self,
         id: &str,
-        request_id: u64,
+        request_id: Option<u64>,
         env: &mut SlotRealizeEnv<'_>,
     ) -> Vec<SlotCompletion> {
         let (spec, template) = {
@@ -145,7 +145,7 @@ impl HotplugController {
                         false,
                     )];
                 }
-                let auto_power = request_id == 0 && spec.initial_power == SlotPowerState::On;
+                let auto_power = request_id.is_none() && spec.initial_power == SlotPowerState::On;
                 if auto_power {
                     if let Err(error) = slot
                         .child
@@ -202,7 +202,7 @@ impl HotplugController {
     pub(super) fn step_unplug(
         &mut self,
         id: &str,
-        request_id: u64,
+        request_id: Option<u64>,
         force: bool,
         pending: &PendingAction,
         env: &mut SlotRealizeEnv<'_>,
@@ -226,6 +226,22 @@ impl HotplugController {
             {
                 slot.lifecycle = SlotLifecycle::Detaching;
                 return None;
+            }
+            if slot.power != SlotPowerState::Off {
+                if let Some(child) = slot.child.as_mut() {
+                    if let Err(error) = child.power(&spec, false, env) {
+                        slot.settle_lifecycle();
+                        return Some(complete_slot(
+                            slot,
+                            request_id,
+                            "unplug",
+                            SlotOutcome::Error,
+                            format!("power off failed: {error}"),
+                            force,
+                        ));
+                    }
+                }
+                slot.power = SlotPowerState::Off;
             }
             let mut failure: Option<String> = None;
             if let Some(child) = slot.child.as_mut() {
@@ -295,12 +311,43 @@ impl HotplugController {
     pub(super) fn step_power(
         &mut self,
         id: &str,
-        request_id: u64,
+        request_id: Option<u64>,
         on: bool,
+        pending: &PendingAction,
         env: &mut SlotRealizeEnv<'_>,
-    ) -> SlotCompletion {
-        let slot = self.slots.get_mut(id).expect("pending slot exists");
+    ) -> Option<SlotCompletion> {
+        let slot = self.slots.get_mut(id)?;
         let spec = slot.spec.clone();
+        if !on {
+            let status = slot
+                .child
+                .as_mut()
+                .map(|child| child.quiesce(&spec))
+                .unwrap_or(QuiesceStatus::Ready);
+            if status != QuiesceStatus::Ready {
+                let timeout_steps = spec.effective_quiesce_timeout(self.timeout_steps);
+                let timed_out = pending.ticks + 1 >= timeout_steps;
+                if timed_out {
+                    slot.settle_lifecycle();
+                    return Some(complete_slot(
+                        slot,
+                        request_id,
+                        "power",
+                        SlotOutcome::Error,
+                        format!(
+                            "power off quiesce timeout after {} step(s) (quiesce={})",
+                            timeout_steps,
+                            status.name()
+                        ),
+                        false,
+                    ));
+                }
+                if let Some(pending) = slot.pending.as_mut() {
+                    pending.ticks += 1;
+                }
+                return None;
+            }
+        }
         let state = if on {
             rhetsim_core::unit::UnitPowerState::On
         } else {
@@ -318,25 +365,25 @@ impl HotplugController {
                     SlotPowerState::Off
                 };
                 slot.settle_lifecycle();
-                complete_slot(
+                Some(complete_slot(
                     slot,
                     request_id,
                     "power",
                     SlotOutcome::Completed,
                     format!("power {}", slot.power.name()),
                     false,
-                )
+                ))
             }
             Err(error) => {
                 slot.settle_lifecycle();
-                complete_slot(
+                Some(complete_slot(
                     slot,
                     request_id,
                     "power",
                     SlotOutcome::Error,
                     format!("power {} failed: {error}", state.name()),
                     false,
-                )
+                ))
             }
         }
     }
@@ -344,7 +391,7 @@ impl HotplugController {
     pub(super) fn step_attention(
         &mut self,
         id: &str,
-        request_id: u64,
+        request_id: Option<u64>,
         asserted: bool,
         env: &mut SlotRealizeEnv<'_>,
     ) -> SlotCompletion {
@@ -388,7 +435,7 @@ impl HotplugController {
 
 fn complete_slot(
     slot: &mut SlotRuntime,
-    request_id: u64,
+    request_id: Option<u64>,
     action: &str,
     outcome: SlotOutcome,
     detail: String,

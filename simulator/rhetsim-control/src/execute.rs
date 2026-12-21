@@ -209,9 +209,11 @@ impl BuiltPlatform {
 }
 
 pub(crate) fn slot_completion_detail(completion: &SlotCompletion) -> String {
+    let request_id = completion
+        .request_id
+        .map_or_else(|| "none".to_string(), |id| id.to_string());
     format!(
-        "request_id={} slot={} action={} forced={} presence={} power={} attention={} state={} detail={}",
-        completion.request_id,
+        "request_id={request_id} slot={} action={} forced={} presence={} power={} attention={} state={} detail={}",
         completion.slot,
         completion.action,
         completion.forced,

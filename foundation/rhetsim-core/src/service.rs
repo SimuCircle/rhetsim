@@ -75,6 +75,15 @@ impl SharedServices {
         self.replace(key, value)
     }
 
+    /// Remove a service entry previously published under `key`.
+    ///
+    /// Dynamic domains use this to release the keys they registered when the
+    /// domain is unrealized; keys owned by the root/platform are never
+    /// touched unless explicitly named by their owner.
+    pub fn remove(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.inner.lock_or_recover().remove(key)
+    }
+
     /// Look up a type-erased value.
     pub fn get(&self, key: &str) -> Option<Arc<dyn Any + Send + Sync>> {
         let services = self.inner.lock_or_recover();

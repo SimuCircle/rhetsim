@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(super) struct PendingAction {
-    pub(super) request_id: u64,
+    pub(super) request_id: Option<u64>,
     pub(super) action: SlotAction,
     pub(super) ticks: u64,
 }
@@ -187,7 +187,7 @@ impl HotplugController {
                     slot.lifecycle = SlotLifecycle::WaitingReady;
                     slot.child = Some(child);
                     slot.pending = Some(PendingAction {
-                        request_id: 0,
+                        request_id: None,
                         action: SlotAction::Plug { template: None },
                         ticks: 0,
                     });
@@ -326,7 +326,7 @@ impl HotplugController {
         };
         debug_assert!(admit);
         slot.pending = Some(PendingAction {
-            request_id: request.request_id,
+            request_id: Some(request.request_id),
             action: request.action,
             ticks: 0,
         });
@@ -358,7 +358,7 @@ impl HotplugController {
         }
         let slot = self.slots.get(&submit.slot)?;
         Some(SlotCompletion {
-            request_id: submit.request_id,
+            request_id: Some(submit.request_id),
             slot: submit.slot.clone(),
             action: submit.action.clone(),
             outcome: SlotOutcome::Error,
@@ -383,7 +383,7 @@ impl HotplugController {
         let request_id = (1u64 << 63) | self.guest_request_seq;
         let runtime = self.slots.get(slot)?;
         Some(SlotCompletion {
-            request_id,
+            request_id: Some(request_id),
             slot: slot.to_string(),
             action: action.name().to_string(),
             outcome: SlotOutcome::Error,
@@ -427,10 +427,18 @@ impl HotplugController {
                     }
                 }
                 SlotAction::PowerOn => {
-                    completions.push(self.step_power(&id, pending.request_id, true, env));
+                    if let Some(completion) =
+                        self.step_power(&id, pending.request_id, true, &pending, env)
+                    {
+                        completions.push(completion);
+                    }
                 }
                 SlotAction::PowerOff => {
-                    completions.push(self.step_power(&id, pending.request_id, false, env));
+                    if let Some(completion) =
+                        self.step_power(&id, pending.request_id, false, &pending, env)
+                    {
+                        completions.push(completion);
+                    }
                 }
                 SlotAction::Attention { asserted } => {
                     completions.push(self.step_attention(&id, pending.request_id, asserted, env));
