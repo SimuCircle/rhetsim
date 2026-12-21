@@ -6,7 +6,7 @@
 //! guest acknowledges them through `InterruptACK`.
 
 use crate::virtqueue;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
@@ -394,7 +394,7 @@ impl Unit for VirtioMmioUnit {
         self.kind
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.mmio.read_or_recover().is_some() {
             return Ok(());
         }
@@ -402,9 +402,9 @@ impl Unit for VirtioMmioUnit {
             .backend
             .lock_or_recover()
             .take()
-            .ok_or_else(|| OmniError::InvalidState("virtio backend already consumed".into()))?;
+            .ok_or_else(|| RhetError::InvalidState("virtio backend already consumed".into()))?;
         let bus = ctx.mem_bus.clone().ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "virtio unit '{}' requires a memory bus for DMA",
                 self.id
             ))
@@ -423,7 +423,7 @@ impl Unit for VirtioMmioUnit {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         if let Some(mmio) = self.mmio.read_or_recover().clone() {
             mmio.reset_state();
         }
@@ -476,18 +476,18 @@ impl MemTarget for VirtioMmioUnit {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let mmio =
             self.mmio.read_or_recover().clone().ok_or_else(|| {
-                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+                RhetError::InvalidState("virtio-mmio unit is not realized".into())
             })?;
         mmio.read(offset, size)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mmio =
             self.mmio.read_or_recover().clone().ok_or_else(|| {
-                OmniError::InvalidState("virtio-mmio unit is not realized".into())
+                RhetError::InvalidState("virtio-mmio unit is not realized".into())
             })?;
         mmio.write(offset, size, val)
     }
@@ -506,7 +506,7 @@ impl MemTarget for VirtioMmio {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
         let value = match size {
             MemAccessSize::U8 => {
@@ -526,7 +526,7 @@ impl MemTarget for VirtioMmio {
                 low | (high << 32)
             }
             MemAccessSize::U128 => {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "virtio-mmio does not support 128-bit MMIO accesses".into(),
                 ))
             }
@@ -534,7 +534,7 @@ impl MemTarget for VirtioMmio {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         if offset >= CONFIG_SPACE {
             // Device configuration is read-only for the block device.
@@ -556,7 +556,7 @@ impl MemTarget for VirtioMmio {
                 self.write_word(&mut state, offset + 4, (val >> 32) as u32);
             }
             MemAccessSize::U128 => {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "virtio-mmio does not support 128-bit MMIO accesses".into(),
                 ))
             }

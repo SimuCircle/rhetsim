@@ -7,7 +7,7 @@
 //! applied to functional-only peripherals without failing the whole run.
 
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::manifest::FidelityRequest;
 
 fn supported_names(supported: &[FidelityLevel]) -> String {
@@ -25,7 +25,7 @@ pub fn resolve_fidelity(
     request: Option<FidelityRequest>,
     supported: &[FidelityLevel],
     warnings: &mut Vec<String>,
-) -> OmniResult<FidelityLevel> {
+) -> RhetResult<FidelityLevel> {
     let Some(request) = request else {
         return Ok(supported
             .first()
@@ -54,7 +54,7 @@ pub fn resolve_fidelity(
         ));
         return Ok(fallback);
     }
-    Err(OmniError::InvalidConfig(format!(
+    Err(RhetError::InvalidConfig(format!(
         "unit '{}' requests fidelity '{}' ({}) but component '{}' supports: {}",
         id,
         request.name(),

@@ -4,7 +4,7 @@ use crate::cpu::state::ArmCpu;
 use crate::cpu::unit::{set_sysreg_list, sysreg_list};
 use crate::isa::arch::{ArchState, ExceptionLevel};
 use crate::isa::sysreg::SysRegFile;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 
 /// Format version stored in `UnitSnapshot::version`.
 pub const ARM_SNAPSHOT_VERSION: u32 = 2;
@@ -21,28 +21,28 @@ impl<'a> SnapshotReader<'a> {
         Self { data, offset: 0 }
     }
 
-    fn bytes(&mut self, len: usize) -> OmniResult<&'a [u8]> {
+    fn bytes(&mut self, len: usize) -> RhetResult<&'a [u8]> {
         let end = self
             .offset
             .checked_add(len)
             .filter(|end| *end <= self.data.len())
-            .ok_or_else(|| OmniError::SnapshotError("truncated AArch64 snapshot".into()))?;
+            .ok_or_else(|| RhetError::SnapshotError("truncated AArch64 snapshot".into()))?;
         let bytes = &self.data[self.offset..end];
         self.offset = end;
         Ok(bytes)
     }
 
-    fn u8(&mut self) -> OmniResult<u8> {
+    fn u8(&mut self) -> RhetResult<u8> {
         Ok(self.bytes(1)?[0])
     }
 
-    fn u32(&mut self) -> OmniResult<u32> {
+    fn u32(&mut self) -> RhetResult<u32> {
         let mut buf = [0u8; 4];
         buf.copy_from_slice(self.bytes(4)?);
         Ok(u32::from_le_bytes(buf))
     }
 
-    fn u64(&mut self) -> OmniResult<u64> {
+    fn u64(&mut self) -> RhetResult<u64> {
         let mut buf = [0u8; 8];
         buf.copy_from_slice(self.bytes(8)?);
         Ok(u64::from_le_bytes(buf))
@@ -84,13 +84,13 @@ fn write_opt_u64(data: &mut Vec<u8>, value: Option<u64>) {
     }
 }
 
-fn read_opt_u64(reader: &mut SnapshotReader<'_>, label: &str) -> OmniResult<Option<u64>> {
+fn read_opt_u64(reader: &mut SnapshotReader<'_>, label: &str) -> RhetResult<Option<u64>> {
     let present = reader.u8()?;
     let value = reader.u64()?;
     match present {
         0 => Ok(None),
         1 => Ok(Some(value)),
-        other => Err(OmniError::SnapshotError(format!(
+        other => Err(RhetError::SnapshotError(format!(
             "AArch64 snapshot has invalid {label} flag {other}"
         ))),
     }
@@ -150,9 +150,9 @@ pub(crate) fn save_arm_snapshot_data(cpu: &ArmCpu) -> Vec<u8> {
     data
 }
 
-pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResult<()> {
+pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> RhetResult<()> {
     if data.len() != snapshot_size() {
-        return Err(OmniError::SnapshotError(format!(
+        return Err(RhetError::SnapshotError(format!(
             "AArch64 snapshot size {} does not match expected {}",
             data.len(),
             snapshot_size()
@@ -160,7 +160,7 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResul
     }
     let mut reader = SnapshotReader::new(data);
     if reader.bytes(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC.as_slice() {
-        return Err(OmniError::SnapshotError(
+        return Err(RhetError::SnapshotError(
             "AArch64 snapshot magic mismatch".into(),
         ));
     }
@@ -175,7 +175,7 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResul
         0 => ExceptionLevel::El0,
         1 => ExceptionLevel::El1,
         other => {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "AArch64 snapshot has invalid exception level {other}"
             )));
         }
@@ -184,7 +184,7 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResul
         0 => false,
         1 => true,
         other => {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "AArch64 snapshot has invalid SP selection flag {other}"
             )));
         }
@@ -217,7 +217,7 @@ pub(crate) fn load_arm_snapshot_data(cpu: &mut ArmCpu, data: &[u8]) -> OmniResul
             value: exclusive_value,
         }),
         other => {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "AArch64 snapshot has invalid exclusive flag {other}"
             )));
         }

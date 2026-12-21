@@ -5,7 +5,7 @@
 
 use crate::machine_provider::MachineRegistry;
 use rhetsim_core::backend::BackendKind;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_manifest::{FidelityRequest, ManifestDocument};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -137,7 +137,7 @@ pub struct ResolvedSource {
 
 impl ManifestSource {
     /// Resolve a quick provider or a manifest file into a document.
-    pub fn resolve(&self, registry: &MachineRegistry) -> OmniResult<ResolvedSource> {
+    pub fn resolve(&self, registry: &MachineRegistry) -> RhetResult<ResolvedSource> {
         match self {
             ManifestSource::Quick { machine, overrides } => {
                 let provider = registry.resolve(machine)?;
@@ -170,7 +170,7 @@ impl ManifestSource {
 
 impl Request {
     /// Resolve the manifest document behind this request.
-    pub fn resolve(&self, registry: &MachineRegistry) -> OmniResult<ResolvedSource> {
+    pub fn resolve(&self, registry: &MachineRegistry) -> RhetResult<ResolvedSource> {
         match self {
             Request::Quick { machine, overrides } => ManifestSource::Quick {
                 machine: machine.clone(),

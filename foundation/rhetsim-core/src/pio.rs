@@ -6,7 +6,7 @@
 //! differ (for example byte reset writes at 0xCF9 and dword PCI config writes
 //! at 0xCF8); the bus tries each matching device until one reports handled.
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::sync::RwLockExt;
 use std::sync::{Arc, RwLock};
 
@@ -53,16 +53,16 @@ impl PioBus {
     }
 
     /// Attach `device` for `[base, base + size)` in the 16-bit port space.
-    pub fn attach(&self, base: u16, size: u16, device: Arc<dyn IoPortDevice>) -> OmniResult<()> {
+    pub fn attach(&self, base: u16, size: u16, device: Arc<dyn IoPortDevice>) -> RhetResult<()> {
         if size == 0 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "PIO region size must be non-zero".into(),
             ));
         }
         let start = u32::from(base);
         let end = start + u32::from(size);
         if end > 0x1_0000 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PIO region {base:#x}+{size:#x} exceeds the 16-bit port space"
             )));
         }
@@ -130,11 +130,11 @@ impl std::fmt::Debug for PioBus {
 /// machine-level side effects (IRQ lines, S5 poweroff, reset).
 pub trait PioHost: Send + Sync {
     /// Attach `device` to `[base, base + size)` on this host's PIO bus.
-    fn attach_pio(&self, base: u16, size: u16, device: Arc<dyn IoPortDevice>) -> OmniResult<()>;
+    fn attach_pio(&self, base: u16, size: u16, device: Arc<dyn IoPortDevice>) -> RhetResult<()>;
     /// Drive one IRQ/GSI line level.
-    fn set_irq_line(&self, line: u32, level: bool) -> OmniResult<()>;
+    fn set_irq_line(&self, line: u32, level: bool) -> RhetResult<()>;
     /// Request a machine power transition from a port device.
-    fn request_power(&self, action: PioPowerAction) -> OmniResult<()>;
+    fn request_power(&self, action: PioPowerAction) -> RhetResult<()>;
 }
 
 /// Type-erased wrapper exposed through a typed `shared::<PioHostHandle>()` handle when a unit hosts

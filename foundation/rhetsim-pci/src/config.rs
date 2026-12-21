@@ -1,6 +1,6 @@
 //! PCI configuration space and SR-IOV capability state.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 
 /// Maximum VFs modeled per PF (the P1 scope is 1–4).
 pub const MAX_VFS: usize = 4;
@@ -388,9 +388,9 @@ impl PciConfig {
     /// `cap_offset + 0x08`. The FLR capability bit (Device Capabilities bit
     /// 28) is set here and a guest write of Device Control bit 15 sets the
     /// [`PciConfig::take_flr`] latch after self-clearing.
-    pub fn enable_flr(&mut self, cap_offset: usize) -> OmniResult<()> {
+    pub fn enable_flr(&mut self, cap_offset: usize) -> RhetResult<()> {
         if cap_offset + 0x10 > CONFIG_SPACE_SIZE || self.data[cap_offset] != 0x10 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no PCIe capability at {cap_offset:#x} for FLR"
             )));
         }
@@ -426,7 +426,7 @@ impl PciConfig {
         initial_vfs: u16,
         vf_device_id: u16,
         vf_bar0_size: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.enable_sriov_with_layout(pf_bdf, initial_vfs, vf_device_id, vf_bar0_size, 1, 1)
     }
 
@@ -442,20 +442,20 @@ impl PciConfig {
         vf_bar0_size: u32,
         vf_offset: u16,
         vf_stride: u16,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let initial_vfs = initial_vfs.min(MAX_VFS as u16);
         if initial_vfs == 0 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "SR-IOV requires at least one VF".to_string(),
             ));
         }
         if vf_bar0_size < 0x1000 || !vf_bar0_size.is_power_of_two() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid VF BAR0 size {vf_bar0_size:#x} (power of two, >= 0x1000)"
             )));
         }
         if vf_offset == 0 || vf_stride == 0 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "SR-IOV VF offset and stride must be non-zero".to_string(),
             ));
         }

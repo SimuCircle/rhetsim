@@ -9,7 +9,7 @@ use crate::isa::pmp;
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace as trace_cat;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::security::SecurityWorld;
 
@@ -83,7 +83,7 @@ pub(crate) fn phys_read_mem_checked(
     state: &ArchState,
     addr: u64,
     size: usize,
-) -> OmniResult<u64> {
+) -> RhetResult<u64> {
     bus.read(
         addr,
         access_size(size),
@@ -108,7 +108,7 @@ pub(crate) fn phys_write_mem_checked(
     addr: u64,
     size: usize,
     val: u64,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     bus.write(
         addr,
         access_size(size),
@@ -234,7 +234,7 @@ fn read_physical_segment_mem(
     state: &ArchState,
     mut pa: u64,
     mut len: u64,
-) -> OmniResult<u64> {
+) -> RhetResult<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
     while len > 0 {
@@ -271,7 +271,7 @@ fn write_physical_segment_mem(
     mut pa: u64,
     mut len: u64,
     mut value: u64,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     while len > 0 {
         let chunk = if len >= 8 {
             8
@@ -298,7 +298,7 @@ pub(crate) fn read_segments_mem(
     initiator: u32,
     state: &ArchState,
     segments: &AccessSegments,
-) -> OmniResult<u64> {
+) -> RhetResult<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
     for segment in segments.iter() {
@@ -315,7 +315,7 @@ pub(crate) fn write_segments_mem(
     state: &ArchState,
     segments: &AccessSegments,
     value: u64,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let mut shift = 0u32;
     for segment in segments.iter() {
         let part = if shift >= 64 {
@@ -340,7 +340,7 @@ impl RiscvCpu {
         phys_write_mem(&self.bus, self.initiator, &self.arch, addr, size, val);
     }
 
-    pub(crate) fn phys_read_checked(&self, addr: u64, size: usize) -> OmniResult<u64> {
+    pub(crate) fn phys_read_checked(&self, addr: u64, size: usize) -> RhetResult<u64> {
         phys_read_mem_checked(&self.bus, self.initiator, &self.arch, addr, size)
     }
 
@@ -349,7 +349,7 @@ impl RiscvCpu {
         addr: u64,
         size: usize,
         val: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         phys_write_mem_checked(&self.bus, self.initiator, &self.arch, addr, size, val)
     }
 
@@ -378,7 +378,7 @@ impl RiscvCpu {
         ops.translate_segments(arch, va, access, size)
     }
 
-    pub(crate) fn read_segments(&self, segments: &AccessSegments) -> OmniResult<u64> {
+    pub(crate) fn read_segments(&self, segments: &AccessSegments) -> RhetResult<u64> {
         read_segments_mem(&self.bus, self.initiator, &self.arch, segments)
     }
 
@@ -386,7 +386,7 @@ impl RiscvCpu {
         &mut self,
         segments: &AccessSegments,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         write_segments_mem(&self.bus, self.initiator, &self.arch, segments, value)
     }
 }

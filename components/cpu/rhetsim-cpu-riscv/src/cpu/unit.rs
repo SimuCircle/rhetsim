@@ -5,7 +5,7 @@ use crate::cpu::state::RiscvCpu;
 use crate::engine::jit::JitEngine;
 use crate::engine::mttcg::RiscvMttcgHart;
 use rhetsim_kit::boot::MachineCoreControl;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, SnapshotStore, Unit, UnitId};
 
@@ -42,7 +42,7 @@ impl MachineCoreControl for RiscvCpu {
         hart_index: usize,
         aux_entry: Option<u64>,
         local_core_view: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if local_core_view {
             self.csr_mut().mhartid = 0;
             self.set_reg(10, 0);
@@ -70,7 +70,7 @@ impl Unit for RiscvCpu {
         "rhetsim-cpu-riscv"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         // The platform assigns executable-unit indices; use it as the guest
         // hart id and bus initiator.
         if let Some(hart) = ctx.hart_id {
@@ -83,7 +83,7 @@ impl Unit for RiscvCpu {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.arch.reset(self.mem_base);
         self.stip_line_owned = false;
         self.ssip_line_owned = false;
@@ -102,7 +102,7 @@ impl Unit for RiscvCpu {
 }
 
 impl SnapshotStore for RiscvCpu {
-    fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
+    fn save_snapshot(&self) -> RhetResult<UnitSnapshot> {
         Ok(UnitSnapshot {
             unit_id: self.id.clone(),
             version: RISCV_SNAPSHOT_VERSION,
@@ -110,15 +110,15 @@ impl SnapshotStore for RiscvCpu {
         })
     }
 
-    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> OmniResult<()> {
+    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> RhetResult<()> {
         if snap.unit_id != self.id {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "RISC-V snapshot unit id '{}' does not match '{}'",
                 snap.unit_id, self.id
             )));
         }
         if snap.version != RISCV_SNAPSHOT_VERSION {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "unsupported RISC-V snapshot version {} (expected {})",
                 snap.version, RISCV_SNAPSHOT_VERSION
             )));

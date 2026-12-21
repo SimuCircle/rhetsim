@@ -7,7 +7,7 @@
 //! `ready_ns` breakdown and declarative traffic class.
 
 use rhetsim_core::bus::timing_coordinator::{SharedTimingModel, TimingAdvance, TimingCoordinator};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::TimerSource;
 use rhetsim_core::qos::{QosCompletion, TimedQosAdapter};
 use rhetsim_core::sync::MutexExt;
@@ -121,7 +121,7 @@ impl SerializedTimingPoller {
         &self,
         timer: &dyn TimerSource,
         ns_per_tick: u64,
-    ) -> OmniResult<TimingAdvance> {
+    ) -> RhetResult<TimingAdvance> {
         let _guard = self.lock.lock_or_recover();
         let ticks = timer.time_ticks();
         self.coordinator.advance_ticks(ticks, ns_per_tick)

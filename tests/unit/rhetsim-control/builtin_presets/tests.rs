@@ -2,7 +2,7 @@ use rhetsim_control::builtin_presets::*;
 use rhetsim_control::machine_provider::MachineProvider;
 use rhetsim_control::request::Overrides;
 use rhetsim_control::request::{MachineRef, X86Overrides};
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_manifest::manifest::BootRoute;
 use rhetsim_manifest::manifest::BusDesc;
 use rhetsim_manifest::manifest::Manifest;
@@ -453,7 +453,7 @@ fn x86_provider_classifies_bzimage_payload_and_reports_io_errors() {
     let error = X86QuickProvider
         .build(&overrides)
         .expect_err("missing payload accepted");
-    assert!(matches!(error, OmniError::Io(_)), "{error}");
+    assert!(matches!(error, RhetError::Io(_)), "{error}");
     assert!(error.to_string().contains("read x86 payload"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }

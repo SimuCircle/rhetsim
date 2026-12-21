@@ -3,7 +3,7 @@
 use crate::cpu::state::RiscvCpu;
 use crate::isa::csr;
 use rhetsim_kit::backend::execution::{DebugBackend, StepResult};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use std::collections::BTreeSet;
 
 /// Debug register IDs: `x0..x31` are `0..31`, `f0..f31` are `32..63`, and
@@ -27,8 +27,8 @@ pub(crate) struct DebugState {
     pub(crate) breakpoints: BTreeSet<u64>,
 }
 
-fn unknown_debug_reg(reg_id: u64) -> OmniError {
-    OmniError::InvalidConfig(format!("unknown RISC-V debug register id 0x{reg_id:x}"))
+fn unknown_debug_reg(reg_id: u64) -> RhetError {
+    RhetError::InvalidConfig(format!("unknown RISC-V debug register id 0x{reg_id:x}"))
 }
 
 fn debug_csr_addr(reg_id: u64) -> Option<u16> {
@@ -90,7 +90,7 @@ impl RiscvCpu {
 }
 
 impl DebugBackend for RiscvCpu {
-    fn read_reg(&self, reg_id: u64) -> OmniResult<u64> {
+    fn read_reg(&self, reg_id: u64) -> RhetResult<u64> {
         if reg_id <= DEBUG_REG_X31 {
             return Ok(self.arch.regs[reg_id as usize]);
         }
@@ -105,7 +105,7 @@ impl DebugBackend for RiscvCpu {
                 .arch
                 .csr
                 .read(addr, self.time())
-                .ok_or(OmniError::NotSupported("RISC-V CSR read"));
+                .ok_or(RhetError::NotSupported("RISC-V CSR read"));
         }
         if let Some((reg, word)) = debug_vreg_slot(reg_id) {
             return Ok(self.arch.vregs[reg][word]);
@@ -113,7 +113,7 @@ impl DebugBackend for RiscvCpu {
         Err(unknown_debug_reg(reg_id))
     }
 
-    fn write_reg(&mut self, reg_id: u64, val: u64) -> OmniResult<()> {
+    fn write_reg(&mut self, reg_id: u64, val: u64) -> RhetResult<()> {
         if reg_id <= DEBUG_REG_X31 {
             if reg_id != 0 {
                 self.arch.regs[reg_id as usize] = val;
@@ -143,19 +143,19 @@ impl DebugBackend for RiscvCpu {
         self.arch.pc
     }
 
-    fn insert_breakpoint(&mut self, addr: u64) -> OmniResult<()> {
+    fn insert_breakpoint(&mut self, addr: u64) -> RhetResult<()> {
         self.debug.breakpoints.insert(addr);
         Ok(())
     }
 
-    fn remove_breakpoint(&mut self, addr: u64) -> OmniResult<()> {
+    fn remove_breakpoint(&mut self, addr: u64) -> RhetResult<()> {
         self.debug.breakpoints.remove(&addr);
         Ok(())
     }
 
-    fn single_step(&mut self) -> OmniResult<StepResult> {
+    fn single_step(&mut self) -> RhetResult<StepResult> {
         if self.arch.halted {
-            return Err(OmniError::InvalidState(
+            return Err(RhetError::InvalidState(
                 "cannot single-step a halted RISC-V CPU".into(),
             ));
         }

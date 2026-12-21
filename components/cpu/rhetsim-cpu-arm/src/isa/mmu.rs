@@ -7,7 +7,7 @@
 use crate::isa::arch::ExceptionLevel;
 use crate::isa::sysreg::SysRegFile;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{AddressTranslator, MemAccessKind, MemAccessSize};
 use rhetsim_kit::security::SecurityWorld;
 use std::sync::{Arc, Mutex};
@@ -521,7 +521,7 @@ fn access_from_kind(kind: MemAccessKind) -> AccessType {
 }
 
 impl AddressTranslator for ArmMmu {
-    fn translate_s1(&self, va: u64, asid: u16, access: MemAccessKind) -> OmniResult<u64> {
+    fn translate_s1(&self, va: u64, asid: u16, access: MemAccessKind) -> RhetResult<u64> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let config = inner.config;
         if !config.enabled() {
@@ -536,14 +536,14 @@ impl AddressTranslator for ArmMmu {
             Some(asid),
         )
         .map_err(|fault| {
-            OmniError::PermissionDenied(format!(
+            RhetError::PermissionDenied(format!(
                 "AArch64 stage-1 fault at VA 0x{:x}: fsc=0x{:x} level={}",
                 fault.va, fault.fsc, fault.level
             ))
         })
     }
 
-    fn translate_s2(&self, ipa: u64, _vmid: u16, _access: MemAccessKind) -> OmniResult<u64> {
+    fn translate_s2(&self, ipa: u64, _vmid: u16, _access: MemAccessKind) -> RhetResult<u64> {
         Ok(ipa)
     }
 

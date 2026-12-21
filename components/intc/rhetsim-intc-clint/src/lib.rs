@@ -15,7 +15,7 @@ pub mod system_desc;
 
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::diag::trace as trace_cat;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{
     IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
@@ -56,15 +56,15 @@ pub struct Clint {
 
 impl Clint {
     /// Fallible constructor for the component factory/config path.
-    pub fn try_new(id: &str, num_harts: usize, base: u64) -> OmniResult<Self> {
+    pub fn try_new(id: &str, num_harts: usize, base: u64) -> RhetResult<Self> {
         if num_harts == 0 || num_harts > MAX_HARTS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "CLINT num_harts {num_harts} is outside 1..={MAX_HARTS}"
             )));
         }
         let size = Self::window_size_for(num_harts);
         if base > u64::MAX - size {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "CLINT base {base:#x} overflows the address space"
             )));
         }
@@ -162,7 +162,7 @@ impl Clint {
 
     /// Clear all CLINT state using interior mutability (used by wrappers that
     /// share an `Arc<Clint>`).
-    pub fn reset_state(&self) -> OmniResult<()> {
+    pub fn reset_state(&self) -> RhetResult<()> {
         self.mtime.store(0, Ordering::Relaxed);
         let mut msip = self.msip.write_or_recover();
         msip.fill(0);
@@ -296,7 +296,7 @@ impl Unit for Clint {
         "riscv-clint"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_state()
     }
 }
@@ -320,7 +320,7 @@ impl MemTarget for Clint {
         self.window_size()
     }
 
-    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
+    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> RhetResult<u64> {
         self.read(self.local_offset(offset, initiator), size)
     }
 
@@ -330,11 +330,11 @@ impl MemTarget for Clint {
         size: MemAccessSize,
         val: u64,
         initiator: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.write(self.local_offset(offset, initiator), size, val)
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         if (MTIME_OFFSET..MTIME_OFFSET + 8).contains(&offset) {
             let mtime = self.mtime.load(Ordering::Relaxed);
             let byte_off = (offset - MTIME_OFFSET) as usize;
@@ -384,7 +384,7 @@ impl MemTarget for Clint {
         Ok(0)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         if (MTIME_OFFSET..MTIME_OFFSET + 8).contains(&offset) {
             let byte_off = (offset - MTIME_OFFSET) as usize;
             let mut old = self.mtime.load(Ordering::Relaxed);
@@ -476,10 +476,10 @@ impl MemTarget for Clint {
 }
 
 impl IrqSink for Clint {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         let hart = irq_num as usize;
         if hart >= self.num_harts {
-            return Err(OmniError::IrqNotFound(format!(
+            return Err(RhetError::IrqNotFound(format!(
                 "hart {} out of range",
                 hart
             )));
@@ -493,10 +493,10 @@ impl IrqSink for Clint {
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         let hart = irq_num as usize;
         if hart >= self.num_harts {
-            return Err(OmniError::IrqNotFound(format!(
+            return Err(RhetError::IrqNotFound(format!(
                 "hart {} out of range",
                 hart
             )));
@@ -565,11 +565,11 @@ impl Unit for ClintUnit {
         "rhetsim-intc-clint"
     }
 
-    fn realize(&mut self, _ctx: &mut rhetsim_kit::unit::RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut rhetsim_kit::unit::RealizeCtx) -> RhetResult<()> {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.inner.reset_state()
     }
 }

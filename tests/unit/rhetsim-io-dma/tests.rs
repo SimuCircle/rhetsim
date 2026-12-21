@@ -3,7 +3,7 @@ use rhetsim_kit::backend::transaction::Request;
 use rhetsim_kit::backend::transaction::RequestOp;
 use rhetsim_kit::backend::TransactionEngine;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::mem::MemAttrs;
 use rhetsim_kit::prelude::MemTarget;
@@ -185,7 +185,7 @@ fn test_irq_observes_completed_dma_write() {
     }
 
     impl rhetsim_kit::rhetsim_core::irq::IrqSink for VisibilitySink {
-        fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+        fn raise(&self, _irq_num: u32) -> RhetResult<()> {
             self.observed.store(
                 self.bus
                     .read(0x100, MemAccessSize::U8, 0, SecurityWorld::Normal)
@@ -195,7 +195,7 @@ fn test_irq_observes_completed_dma_write() {
             Ok(())
         }
 
-        fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+        fn lower(&self, _irq_num: u32) -> RhetResult<()> {
             Ok(())
         }
 
@@ -231,11 +231,11 @@ fn test_irq_on_completion() {
         raised: AtomicU32,
     }
     impl rhetsim_kit::rhetsim_core::irq::IrqSink for MockSink {
-        fn raise(&self, irq_num: u32) -> OmniResult<()> {
+        fn raise(&self, irq_num: u32) -> RhetResult<()> {
             self.raised.store(irq_num + 1, Ordering::SeqCst);
             Ok(())
         }
-        fn lower(&self, _: u32) -> OmniResult<()> {
+        fn lower(&self, _: u32) -> RhetResult<()> {
             Ok(())
         }
         fn irq_count(&self) -> u32 {

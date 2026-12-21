@@ -176,7 +176,7 @@ impl Unit for Com1Unit {
         COM1_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_console_uart(Arc::clone(&self.uart));
         {
@@ -196,7 +196,7 @@ impl Unit for Com1Unit {
         )
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         {
             let mut uart = self.uart.lock_or_recover();
             uart.reset();

@@ -6,7 +6,7 @@
 //! [`ConsoleInput`] and delivered to receive buffers when the guest polls.
 
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
@@ -163,7 +163,7 @@ impl VirtioConsole {
         }
     }
 
-    pub fn receive(&self, chain: &[VirtioDesc], mem: &dyn GuestMem) -> OmniResult<Option<u32>> {
+    pub fn receive(&self, chain: &[VirtioDesc], mem: &dyn GuestMem) -> RhetResult<Option<u32>> {
         let Some(input) = self.input.as_ref() else {
             return Ok(None);
         };
@@ -173,7 +173,7 @@ impl VirtioConsole {
                 continue;
             }
             if desc.len as usize > MAX_DESC_LEN {
-                return Err(OmniError::InvalidState(
+                return Err(RhetError::InvalidState(
                     "virtio-console descriptor exceeds the 1MiB cap".to_string(),
                 ));
             }
@@ -234,7 +234,7 @@ impl VirtioBackend for VirtioConsole {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         match queue {
             RX_QUEUE => self.receive(chain, mem),
             TX_QUEUE => {
@@ -243,7 +243,7 @@ impl VirtioBackend for VirtioConsole {
                         continue;
                     }
                     if desc.len as usize > MAX_DESC_LEN {
-                        return Err(OmniError::InvalidState(
+                        return Err(RhetError::InvalidState(
                             "virtio-console TX descriptor exceeds the 1MiB cap".to_string(),
                         ));
                     }
@@ -331,7 +331,7 @@ impl Unit for VirtioConsolePciUnit {
         VIRTIO_CONSOLE_PCI_KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
             host.prepare_host_io();
             host.claim_host_stdin();
@@ -341,7 +341,7 @@ impl Unit for VirtioConsolePciUnit {
             let backend = VirtioConsole::with_shared_stdin(input);
             let dma_port = if self.iommu.is_some() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                         self.id
                     ))
@@ -371,7 +371,7 @@ impl Unit for VirtioConsolePciUnit {
                 Some(domain) => {
                     let stream = self.stream_id.unwrap_or(0);
                     Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "virtio-console '{}': IrqDomain boundary '{}' is not realized",
                             self.id, domain
                         ))
@@ -386,13 +386,13 @@ impl Unit for VirtioConsolePciUnit {
             let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-console '{}': iommu '{}' requires a boundary DmaPort",
                         self.id, iommu_id
                     ))
                 })?;
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-console '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -409,7 +409,7 @@ impl Unit for VirtioConsolePciUnit {
                 ))
             } else {
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-console '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -430,7 +430,7 @@ impl Unit for VirtioConsolePciUnit {
             attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
             return Ok(());
         }
-        Err(OmniError::InvalidConfig(format!(
+        Err(RhetError::InvalidConfig(format!(
             "virtio-console '{}': host unit '{}' does not expose a virtio-pci host interface",
             self.id, self.host_id
         )))

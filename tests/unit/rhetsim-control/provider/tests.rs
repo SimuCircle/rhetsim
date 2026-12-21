@@ -1,8 +1,8 @@
 use rhetsim_control::machine_provider::*;
 use rhetsim_control::request::MachineRef;
 use rhetsim_control::request::Overrides;
-use rhetsim_core::error::OmniError;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetError;
+use rhetsim_core::error::RhetResult;
 use rhetsim_manifest::Manifest;
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ impl MachineProvider for DummyProvider {
         &["dummy-alias"]
     }
 
-    fn build(&self, _overrides: &Overrides) -> OmniResult<Manifest> {
-        Err(OmniError::InvalidConfig("dummy provider".to_string()))
+    fn build(&self, _overrides: &Overrides) -> RhetResult<Manifest> {
+        Err(RhetError::InvalidConfig("dummy provider".to_string()))
     }
 }
 

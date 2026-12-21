@@ -1,6 +1,6 @@
 //! PowerBus — 电源域管理总线
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::unit::UnitId;
 use std::sync::Arc;
 
@@ -18,11 +18,11 @@ pub enum PowerState {
 /// 电源信号接收端
 pub trait PowerSink: Send + Sync {
     /// 上电
-    fn power_on(&self) -> OmniResult<()>;
+    fn power_on(&self) -> RhetResult<()>;
     /// 下电
-    fn power_off(&self) -> OmniResult<()>;
+    fn power_off(&self) -> RhetResult<()>;
     /// 进入保持模式
-    fn enter_retention(&self) -> OmniResult<()>;
+    fn enter_retention(&self) -> RhetResult<()>;
     /// 查询当前电源状态
     fn power_state(&self) -> PowerState;
 }
@@ -62,30 +62,30 @@ impl PowerBus {
     }
 
     /// 给目标 Unit 上电
-    pub fn power_on(&self, target: &UnitId) -> OmniResult<()> {
+    pub fn power_on(&self, target: &UnitId) -> RhetResult<()> {
         self.find(target)?.power_on()
     }
 
     /// 给目标 Unit 下电
-    pub fn power_off(&self, target: &UnitId) -> OmniResult<()> {
+    pub fn power_off(&self, target: &UnitId) -> RhetResult<()> {
         self.find(target)?.power_off()
     }
 
     /// 让目标 Unit 进入保持模式
-    pub fn enter_retention(&self, target: &UnitId) -> OmniResult<()> {
+    pub fn enter_retention(&self, target: &UnitId) -> RhetResult<()> {
         self.find(target)?.enter_retention()
     }
 
     /// 查询目标 Unit 的电源状态
-    pub fn state(&self, target: &UnitId) -> OmniResult<PowerState> {
+    pub fn state(&self, target: &UnitId) -> RhetResult<PowerState> {
         Ok(self.find(target)?.power_state())
     }
 
-    fn find(&self, target: &UnitId) -> OmniResult<&dyn PowerSink> {
+    fn find(&self, target: &UnitId) -> RhetResult<&dyn PowerSink> {
         self.sinks
             .iter()
             .find(|(id, _)| id == target)
             .map(|(_, s)| s.as_ref())
-            .ok_or_else(|| crate::error::OmniError::UnitNotFound(target.to_string()))
+            .ok_or_else(|| crate::error::RhetError::UnitNotFound(target.to_string()))
     }
 }

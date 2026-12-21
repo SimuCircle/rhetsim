@@ -6,7 +6,7 @@ use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::mem::{validate_access_size, DirectMemory, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
@@ -46,7 +46,7 @@ impl Unit for Sram {
         "rhetsim-mem-sram"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
@@ -73,13 +73,13 @@ impl MemTarget for Sram {
         self.data.read_or_recover().len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         let val = match size {
             MemAccessSize::U8 => data[off] as u64,
@@ -103,13 +103,13 @@ impl MemTarget for Sram {
         Ok(val)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         match size {
             MemAccessSize::U8 => data[off] = val as u8,
@@ -121,21 +121,21 @@ impl MemTarget for Sram {
         Ok(())
     }
 
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         buf.copy_from_slice(&data[off..off + buf.len()]);
         Ok(())
     }
 
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         data[off..off + buf.len()].copy_from_slice(buf);
         Ok(())
@@ -152,11 +152,11 @@ impl HostMemory for Sram {
         MemTarget::size(self)
     }
 
-    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         self.read_bulk(offset, out)
     }
 
-    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         self.write_bulk(offset, data)
     }
 

@@ -145,14 +145,14 @@ fn x86_behavior() -> rhetsim_kit::behavior::ComponentBehavior {
 #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
 fn x86_system_describer(
     unit: &rhetsim_kit::system_desc::SystemDescUnit,
-) -> rhetsim_kit::error::OmniResult<Box<dyn rhetsim_kit::system_desc::SystemDescriber>> {
+) -> rhetsim_kit::error::RhetResult<Box<dyn rhetsim_kit::system_desc::SystemDescriber>> {
     let value = if unit.config.is_null() {
         serde_json::json!({})
     } else {
         unit.config.clone()
     };
     let config: crate::config::X86CpuConfig = serde_json::from_value(value).map_err(|error| {
-        rhetsim_kit::error::OmniError::InvalidConfig(format!(
+        rhetsim_kit::error::RhetError::InvalidConfig(format!(
             "x86 CPU '{}': invalid config: {error}",
             unit.id
         ))
@@ -194,7 +194,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
 {
     use rhetsim_kit::backend::timing::FidelityLevel;
     use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentRole};
-    use rhetsim_kit::error::OmniError;
+    use rhetsim_kit::error::RhetError;
     use rhetsim_kit::unit::UnitCaps;
     ComponentClass::builder("rhetsim-cpu-x86", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
@@ -210,7 +210,7 @@ pub fn x86_class() -> Result<rhetsim_kit::class::ComponentClass, rhetsim_kit::cl
         .fidelities(&[FidelityLevel::Functional])
         .models(&[kvm_model()])
         .unit_factory(|_ctx| {
-            Err(OmniError::NotSupported(
+            Err(RhetError::NotSupported(
                 "x86 KVM requires an x86_64 host with the kvm feature",
             ))
         })

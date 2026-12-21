@@ -4,7 +4,7 @@
 use rhetsim_control::execute::build_platform;
 use rhetsim_control::{RunOptions, SchedulerRuntime, SessionRuntime};
 use rhetsim_core::checker::CheckerMode;
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_core::host::{ExitKind, ExitRequest};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::UnitId;
@@ -277,7 +277,7 @@ fn unsupported_description_format_is_rejected_by_catalog_and_conformance() {
             ComponentRole::BootProtocol,
             ComponentRole::SystemDescriber,
         ])
-        .unit_factory(|_| Err(OmniError::InvalidConfig("unused".to_string())))
+        .unit_factory(|_| Err(RhetError::InvalidConfig("unused".to_string())))
         .build()
     {
         Ok(_) => panic!("mismatched system description format must be rejected"),

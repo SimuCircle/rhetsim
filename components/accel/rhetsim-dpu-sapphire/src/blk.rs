@@ -1,7 +1,7 @@
 //! In-memory virtio-blk backend over the endpoint's virtio SRAM.
 
 use crate::memory::DpuMemory;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_virtio_api::{BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::sync::Arc;
@@ -57,7 +57,7 @@ impl VirtioBackend for SramVirtioBlk {
         _queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         if chain.len() < 2 {
             return Ok(Some(0));
         }

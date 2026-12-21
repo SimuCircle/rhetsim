@@ -10,7 +10,7 @@ use crate::boot::load_boot_context;
 use crate::system_desc::apply_dtb_overlay;
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::digest::sha256;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_dtb::DtbOverlay;
 use rhetsim_fdt::{ChosenPatch, Fdt, Node, Property};
 use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
@@ -57,7 +57,7 @@ pub struct BootContextRequest<'a, 'nodes> {
 /// [`SystemDescriber`](rhetsim_kit::system_desc::SystemDescriber)
 /// contributions are applied as an overlay that adds missing nodes while
 /// preserving existing board nodes and properties.
-pub fn prepare_boot_context(request: BootContextRequest<'_, '_>) -> OmniResult<BootContext> {
+pub fn prepare_boot_context(request: BootContextRequest<'_, '_>) -> RhetResult<BootContext> {
     let BootContextRequest {
         expanded,
         path,
@@ -110,16 +110,16 @@ fn prepare_root_context(
     boundary_nodes: &[BoundaryDtNode<'_>],
     catalog: &rhetsim_kit::ComponentCatalog,
     memory_override: Option<u64>,
-) -> OmniResult<BootContext> {
+) -> RhetResult<BootContext> {
     let (dram_base, dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
     let initrd = match ctx.asset(AssetKind::INITRD) {
         Some(asset) => {
             let end = asset
                 .addr
                 .checked_add(asset.data.len() as u64)
-                .ok_or_else(|| OmniError::InvalidConfig("initrd address overflow".to_string()))?;
+                .ok_or_else(|| RhetError::InvalidConfig("initrd address overflow".to_string()))?;
             if asset.addr < dram_base || end > dram_base.saturating_add(dram_size) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "initrd 0x{:08X}..0x{:08X} does not fit DRAM 0x{:08X}..0x{:08X}",
                     asset.addr,
                     end,
@@ -150,7 +150,7 @@ fn prepare_root_context(
             dram_base,
             dram_size,
         })
-        .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
+        .map_err(|err| RhetError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
         replace_dtb_asset(&mut ctx, &dtb, patched);
         return Ok(ctx);
     }
@@ -165,7 +165,7 @@ fn prepare_root_context(
     };
     let generated =
         crate::system_desc::generate_domain_dtb(expanded, view.path(), catalog, &options)
-            .map_err(|error| OmniError::InvalidConfig(format!("root DTB: {error}")))?;
+            .map_err(|error| RhetError::InvalidConfig(format!("root DTB: {error}")))?;
     let patched = patch_root_dtb(RootDtbPatch {
         data: &generated,
         expanded,
@@ -178,7 +178,7 @@ fn prepare_root_context(
         dram_base,
         dram_size,
     })
-    .map_err(|err| OmniError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
+    .map_err(|err| RhetError::InvalidConfig(format!("failed to patch DTB: {err}")))?;
     info!(
         target: "boot",
         "  DTB     @ 0x{:08X}  ({} bytes, generated)",
@@ -260,7 +260,7 @@ pub struct RootDtbPatch<'a, 'nodes> {
 
 /// Apply generic root DTB preparation: `/chosen`, explicit memory override,
 /// component describer overlay and boundary channel nodes.
-pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> OmniResult<Vec<u8>> {
+pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> RhetResult<Vec<u8>> {
     let RootDtbPatch {
         data,
         expanded,
@@ -274,15 +274,15 @@ pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> OmniResult<Vec<u8>> {
         dram_size,
     } = patch;
     let mut fdt = Fdt::parse(data)
-        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+        .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))?;
     let board_cpus = rhetsim_manifest::dtb::count_cpu_nodes(&fdt);
     fdt.patch_chosen(&ChosenPatch {
         bootargs: bootargs.map(str::to_string),
         initrd,
     })
-    .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+    .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))?;
     apply_memory_override(&mut fdt, memory_size, dram_base, dram_size)
-        .map_err(OmniError::InvalidConfig)?;
+        .map_err(RhetError::InvalidConfig)?;
     let mut overlay = DtbOverlay::from_fdt(&fdt);
     apply_dtb_overlay(
         expanded,
@@ -297,12 +297,12 @@ pub fn patch_root_dtb(patch: RootDtbPatch<'_, '_>) -> OmniResult<Vec<u8>> {
     }
     let tree = overlay
         .finish()
-        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))?;
+        .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))?;
     tree.to_bytes()
-        .map_err(|error| OmniError::InvalidConfig(format!("patch DTB: {error}")))
+        .map_err(|error| RhetError::InvalidConfig(format!("patch DTB: {error}")))
 }
 
-fn add_boundary_node(overlay: &mut DtbOverlay, spec: &BoundaryDtNode<'_>) -> OmniResult<()> {
+fn add_boundary_node(overlay: &mut DtbOverlay, spec: &BoundaryDtNode<'_>) -> RhetResult<()> {
     let path = format!("/soc/channel@{:x}", spec.base);
     overlay.add_node(&path)?;
     overlay.set_property(
@@ -375,7 +375,7 @@ fn prepare_child_context(
     mut ctx: BootContext,
     cpu_count: usize,
     catalog: &rhetsim_kit::ComponentCatalog,
-) -> OmniResult<BootContext> {
+) -> RhetResult<BootContext> {
     let (dram_base, _dram_size) = rhetsim_manifest::boot_plan::domain_dram(view, catalog);
     let kernel = ctx.asset(AssetKind::KERNEL).cloned();
     let firmware = ctx.asset(AssetKind::FIRMWARE).cloned();
@@ -425,9 +425,9 @@ fn prepare_child_context(
     let (bytes, generated) = match explicit.clone() {
         Some(dtb) => {
             let nodes = rhetsim_manifest::dtb::count_cpu_nodes_bytes(&dtb.data)
-                .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
+                .map_err(|error| RhetError::InvalidConfig(format!("child DTB: {error}")))?;
             if nodes != cpu_count {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "child DTB has {nodes} CPU node(s) but the domain has {cpu_count}"
                 )));
             }
@@ -440,7 +440,7 @@ fn prepare_child_context(
                     initrd: Some(initrd.unwrap_or((0, 0))),
                 },
             )
-            .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
+            .map_err(|error| RhetError::InvalidConfig(format!("child DTB: {error}")))?;
             (patched, false)
         }
         None => {
@@ -480,7 +480,7 @@ fn generate_child_dtb(
     initrd: Option<(u64, u64)>,
     catalog: &rhetsim_kit::ComponentCatalog,
     _dtb_addr: u64,
-) -> OmniResult<Vec<u8>> {
+) -> RhetResult<Vec<u8>> {
     let options = crate::system_desc::SystemDtbOptions {
         model: Some(format!("rhetsim,{}", view.expanded().name)),
         bootargs: Some(bootargs.to_string()),
@@ -488,8 +488,8 @@ fn generate_child_dtb(
     };
     let bytes =
         crate::system_desc::generate_domain_dtb(view.expanded(), view.path(), catalog, &options)
-            .map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
-    Fdt::parse(&bytes).map_err(|error| OmniError::InvalidConfig(format!("child DTB: {error}")))?;
+            .map_err(|error| RhetError::InvalidConfig(format!("child DTB: {error}")))?;
+    Fdt::parse(&bytes).map_err(|error| RhetError::InvalidConfig(format!("child DTB: {error}")))?;
     Ok(bytes)
 }
 

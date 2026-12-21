@@ -3,7 +3,7 @@
 use super::{Scheduler, SchedulerState, SchedulerStats, ScopedUnit};
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::sync_bus::SyncBus;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::ClockDomain;
 use rhetsim_core::unit::UnitId;
@@ -18,7 +18,7 @@ impl Scheduler {
         })
     }
 
-    pub(super) fn has_timed_units(&mut self) -> OmniResult<bool> {
+    pub(super) fn has_timed_units(&mut self) -> RhetResult<bool> {
         for scoped in &self.units {
             if !self.scope_is_clocked(scoped.scope) {
                 continue;
@@ -33,7 +33,7 @@ impl Scheduler {
         Ok(false)
     }
 
-    pub(super) fn ensure_auto_buses(&mut self, quantum_ns: u64) -> OmniResult<()> {
+    pub(super) fn ensure_auto_buses(&mut self, quantum_ns: u64) -> RhetResult<()> {
         let scopes: Vec<u32> = self
             .scopes
             .iter()
@@ -147,7 +147,7 @@ impl Scheduler {
             .min()
     }
 
-    fn advance_clocked_buses(&mut self, target: u64) -> OmniResult<()> {
+    fn advance_clocked_buses(&mut self, target: u64) -> RhetResult<()> {
         let scopes = &self.scopes;
         for scoped in &mut self.sync_buses {
             if scopes
@@ -177,7 +177,7 @@ impl Scheduler {
         total_ns: u64,
         quantum_ns: u64,
         stop: &mut F,
-    ) -> OmniResult<SchedulerStats>
+    ) -> RhetResult<SchedulerStats>
     where
         F: FnMut() -> bool,
     {
@@ -237,7 +237,7 @@ impl Scheduler {
                 idle += 1;
                 if idle > 1024 {
                     self.state = SchedulerState::Idle;
-                    return Err(OmniError::Internal(format!(
+                    return Err(RhetError::Internal(format!(
                         "scheduler: timed participant made no progress at {now} ns"
                     )));
                 }
@@ -260,7 +260,7 @@ impl Scheduler {
         scopes: &[ExecutionScope],
         quantum_ns: u64,
         budget: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         if budget == 0 {
             return Ok(0);
         }

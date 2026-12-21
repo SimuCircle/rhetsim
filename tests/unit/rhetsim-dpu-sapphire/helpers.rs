@@ -8,7 +8,7 @@ pub(crate) struct Recorder {
 }
 
 impl MsiSender for Recorder {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         self.sent.lock().unwrap().push(*desc);
         Ok(())
     }
@@ -55,7 +55,7 @@ pub(crate) fn test_firmware() -> Option<Arc<Vec<u8>>> {
 pub(crate) fn test_device(
     bdf: (u8, u8, u8),
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<RiscvSocDevice> {
+) -> RhetResult<RiscvSocDevice> {
     RiscvSocDevice::new_with_options(
         bdf,
         msi,
@@ -105,28 +105,28 @@ impl MockGuest {
 }
 
 impl GuestMem for MockGuest {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(len)
-            .ok_or_else(|| OmniError::Internal("guest range overflow".into()))?;
+            .ok_or_else(|| RhetError::Internal("guest range overflow".into()))?;
         let mem = self.mem.lock().unwrap();
         if end > mem.len() {
-            return Err(OmniError::Internal("guest read out of bounds".into()));
+            return Err(RhetError::Internal("guest read out of bounds".into()));
         }
         Ok(mem[start..end].to_vec())
     }
 
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(data.len())
-            .ok_or_else(|| OmniError::Internal("guest range overflow".into()))?;
+            .ok_or_else(|| RhetError::Internal("guest range overflow".into()))?;
         let mut mem = self.mem.lock().unwrap();
         if end > mem.len() {
-            return Err(OmniError::Internal("guest write out of bounds".into()));
+            return Err(RhetError::Internal("guest write out of bounds".into()));
         }
         mem[start..end].copy_from_slice(data);
         Ok(())

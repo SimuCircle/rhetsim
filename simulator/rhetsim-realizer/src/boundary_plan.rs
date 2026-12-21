@@ -14,7 +14,7 @@ use crate::boundary_ext::{
 use crate::dma_port::{DmaPort, DmaPortRegistry};
 use crate::realizer::DomainRuntime;
 use rhetsim_core::dma_port::DmaPortLookup;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::function_reset::{FunctionResetLookup, FunctionResetSink};
 use rhetsim_core::iommu::{
     DomainId, IommuPerms, IommuProgram, TranslationDomainLookup, TranslationState,
@@ -145,7 +145,7 @@ pub(crate) struct BoundaryViewBinding {
 
 impl BoundarySet {
     /// Build boundary runtimes and distribute side views to their domains.
-    pub(crate) fn build(expanded: &ExpandedManifest, plans: &[DomainPlan<'_>]) -> OmniResult<Self> {
+    pub(crate) fn build(expanded: &ExpandedManifest, plans: &[DomainPlan<'_>]) -> RhetResult<Self> {
         let mut set = Self::default();
         // Translation and IRQ domain state must exist before a PCIe function
         // or a DMA port references it, so build the shared state in a prepass
@@ -197,7 +197,7 @@ impl BoundarySet {
                             )?;
                             if let Some(sink) = &route.irq_sink {
                                 let domain = owner_domain.ok_or_else(|| {
-                                    OmniError::InvalidConfig(format!(
+                                    RhetError::InvalidConfig(format!(
                                         "IRQ domain boundary '{}' has no side A domain for route sink '{}'",
                                         desc.id, sink
                                     ))
@@ -206,7 +206,7 @@ impl BoundarySet {
                                     .iter()
                                     .find(|plan| plan.domain.id == domain)
                                     .ok_or_else(|| {
-                                        OmniError::InvalidConfig(format!(
+                                        RhetError::InvalidConfig(format!(
                                             "IRQ domain boundary '{}' route sink domain '{}' is unknown",
                                             desc.id, domain
                                         ))
@@ -234,7 +234,7 @@ impl BoundarySet {
         set.pending_irq_routes = pending_irq_routes;
         for desc in &expanded.boundaries {
             let [side_desc_a, side_desc_b] = desc.sides.as_slice() else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "boundary '{}' must declare exactly two sides",
                     desc.id
                 )));
@@ -445,28 +445,28 @@ impl BoundarySet {
                 let target_side = port.target_side.index();
                 let requester_plan = plan_for(plans, &desc.sides[requester_side].domain)
                     .ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "DMA port '{}': unknown requester domain '{}'",
                             port.id, desc.sides[requester_side].domain
                         ))
                     })?;
                 let target_plan =
                     plan_for(plans, &desc.sides[target_side].domain).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "DMA port '{}': unknown target domain '{}'",
                             port.id, desc.sides[target_side].domain
                         ))
                     })?;
                 let translation = match &port.translation {
                     Some(id) => Some(translations.get(id).cloned().ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "DMA port '{}': unknown translation domain '{id}'",
                             port.id
                         ))
                     })?),
                     None if port.identity => None,
                     None => {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "DMA port '{}': set `identity` or reference a translation domain",
                             port.id
                         )))
@@ -532,7 +532,7 @@ impl BoundarySet {
         &mut self,
         domain: &DomainPath,
         units: &UnitRegistry,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let mut remaining = Vec::with_capacity(self.pending_irq_routes.len());
         for route in std::mem::take(&mut self.pending_irq_routes) {
             if &route.domain != domain {
@@ -546,7 +546,7 @@ impl BoundarySet {
                         .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
                 })
                 .ok_or_else(|| {
-                    OmniError::RealizeFailed(format!(
+                    RhetError::RealizeFailed(format!(
                         "IRQ domain boundary '{}': route sink '{}' is not an IrqSink",
                         route.boundary_id, route.sink_id
                     ))
@@ -560,7 +560,7 @@ impl BoundarySet {
     }
 
     /// Publish boundary registries into the realization-wide service table.
-    pub(crate) fn publish_services(&self, services: &SharedServices) -> OmniResult<()> {
+    pub(crate) fn publish_services(&self, services: &SharedServices) -> RhetResult<()> {
         let dma: Arc<dyn DmaPortLookup> = Arc::clone(&self.dma_ports) as Arc<dyn DmaPortLookup>;
         let translation: Arc<dyn TranslationDomainLookup> =
             Arc::clone(&self.translation_domains) as Arc<dyn TranslationDomainLookup>;
@@ -643,7 +643,7 @@ impl BoundarySet {
     }
 
     /// Arm every boundary after all domains have been realized.
-    pub(crate) fn arm(&mut self) -> OmniResult<()> {
+    pub(crate) fn arm(&mut self) -> RhetResult<()> {
         for boundary in &mut self.runtimes {
             boundary.arm()?;
         }
@@ -684,12 +684,12 @@ fn resolve_side(
     side: &BoundarySideDesc,
     side_id: BoundarySideId,
     plans: &[DomainPlan<'_>],
-) -> OmniResult<(BoundarySide, String)> {
+) -> RhetResult<(BoundarySide, String)> {
     let plan = plans
         .iter()
         .find(|plan| plan.domain.id == side.domain)
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "boundary '{}' side {}: unknown domain '{}'",
                 boundary.id,
                 side_id.name(),
@@ -716,12 +716,12 @@ fn resolve_side_without_bus(
     side: &BoundarySideDesc,
     side_id: BoundarySideId,
     plans: &[DomainPlan<'_>],
-) -> OmniResult<BoundarySide> {
+) -> RhetResult<BoundarySide> {
     let plan = plans
         .iter()
         .find(|plan| plan.domain.id == side.domain)
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "boundary '{}' side {}: unknown domain '{}'",
                 boundary.id,
                 side_id.name(),
@@ -744,7 +744,7 @@ fn resolve_mem_bus(
     side: &BoundarySideDesc,
     side_id: &BoundarySideId,
     plan: &DomainPlan<'_>,
-) -> OmniResult<String> {
+) -> RhetResult<String> {
     let mem_buses: Vec<&str> = plan
         .domain
         .buses
@@ -756,7 +756,7 @@ fn resolve_mem_bus(
         .collect();
     match side.bus.as_deref() {
         Some(id) if mem_buses.contains(&id) => Ok(id.to_string()),
-        Some(id) => Err(OmniError::InvalidConfig(format!(
+        Some(id) => Err(RhetError::InvalidConfig(format!(
             "boundary '{}' side {}: bus '{}' is not a memory bus in domain '{}'",
             boundary.id,
             side_id.name(),
@@ -764,13 +764,13 @@ fn resolve_mem_bus(
             plan.path.as_str()
         ))),
         None if mem_buses.len() == 1 => Ok(mem_buses[0].to_string()),
-        None if mem_buses.is_empty() => Err(OmniError::InvalidConfig(format!(
+        None if mem_buses.is_empty() => Err(RhetError::InvalidConfig(format!(
             "boundary '{}' side {}: domain '{}' has no memory bus for the window",
             boundary.id,
             side_id.name(),
             plan.path.as_str()
         ))),
-        None => Err(OmniError::InvalidConfig(format!(
+        None => Err(RhetError::InvalidConfig(format!(
             "boundary '{}' side {}: domain '{}' has multiple memory buses; set `bus`",
             boundary.id,
             side_id.name(),

@@ -34,12 +34,12 @@ impl Default for KvmServiceConfig {
 pub(crate) fn resolve_host(
     services: &SharedServices,
     host_id: &str,
-) -> OmniResult<Arc<KvmHostServices>> {
+) -> RhetResult<Arc<KvmHostServices>> {
     services
         .get_typed::<KvmHostService>(&kvm_host_service_key(host_id))
         .map(|service| Arc::clone(&service.0))
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "x86 device requires machine host '{host_id}' exposing KVM attach services"
             ))
         })
@@ -166,7 +166,7 @@ impl Unit for KvmServiceUnit {
         KVM_SERVICE_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.host = Some(resolve_host(&self.services, &self.host_id)?);
         Ok(())
     }

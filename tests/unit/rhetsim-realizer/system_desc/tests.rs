@@ -1,5 +1,5 @@
 use rhetsim_fdt::Fdt;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::system_desc::{
     PropValue, SystemDescCtx, SystemDescFormats, SystemDescSink, SystemDescUnit, SystemDescriber,
 };
@@ -513,7 +513,7 @@ impl SystemDescriber for VirtualCpuDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         out.add_node("/")?;
         out.set_property("/", "compatible", PropValue::string("virtual,cpu"))?;
         out.add_node("/cpus")?;
@@ -544,7 +544,7 @@ fn virtual_class() -> ComponentClass {
         ])
         .system_describer(|_unit: &SystemDescUnit| Ok(Box::new(VirtualCpuDescriber)))
         .unit_factory(|_ctx| {
-            Err(rhetsim_kit::error::OmniError::InvalidConfig(
+            Err(rhetsim_kit::error::RhetError::InvalidConfig(
                 "virtual test class does not instantiate units".to_string(),
             ))
         })

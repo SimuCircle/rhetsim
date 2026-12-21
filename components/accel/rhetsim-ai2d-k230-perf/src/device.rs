@@ -29,7 +29,7 @@ use rhetsim_ai2d_k230_model_api::{
 use rhetsim_kit::backend::timing::{TimingKind, TimingModel};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{sample as sample_metric, MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
@@ -60,7 +60,7 @@ impl DeviceClock {
         }
     }
 
-    fn advance_to(&self, now_ns: u64) -> OmniResult<()> {
+    fn advance_to(&self, now_ns: u64) -> RhetResult<()> {
         if let Self::Ns(clock) = self {
             if now_ns > clock.now_ns() {
                 clock.advance_to(now_ns)?;
@@ -463,7 +463,7 @@ impl Unit for Ai2dPerf {
         "rhetsim-k230-ai2d"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
@@ -475,7 +475,7 @@ impl Unit for Ai2dPerf {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         *self.state.write_or_recover() = PerfState::default();
         self.events.store(0, Ordering::Relaxed);
         if let Some(line) = &self.irq_line {
@@ -636,7 +636,7 @@ impl SharedTimingModel for Ai2dPerf {
             .map(|tick| tick.saturating_mul(self.ns_per_tick))
     }
 
-    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+    fn advance_ns(&self, now_ns: u64) -> RhetResult<()> {
         self.clock.advance_to(now_ns)?;
         let now_tick = now_ns / self.ns_per_tick.max(1);
         self.poll(now_tick);
@@ -657,7 +657,7 @@ impl TimingModel for Ai2dPerf {
         SharedTimingModel::next_event_ns(self)
     }
 
-    fn advance(&mut self, now_ns: u64) -> OmniResult<()> {
+    fn advance(&mut self, now_ns: u64) -> RhetResult<()> {
         SharedTimingModel::advance_ns(self, now_ns)
     }
 
@@ -683,7 +683,7 @@ impl MemTarget for Ai2dPerf {
         MMIO_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
@@ -695,7 +695,7 @@ impl MemTarget for Ai2dPerf {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let n = (size as usize).min(8);
         let start = offset as usize;
         let end = start + n;

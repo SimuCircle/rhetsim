@@ -5,7 +5,7 @@
 //! sides to runtime grants.
 
 use crate::power_manager::PowerManager;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::{BoundaryId, PowerGrant};
 use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest};
 
@@ -13,7 +13,7 @@ use rhetsim_manifest::expanded::{DomainPlan, ExpandedManifest};
 pub(crate) fn build_power_manager(
     expanded: &ExpandedManifest,
     plans: &[DomainPlan<'_>],
-) -> OmniResult<PowerManager> {
+) -> RhetResult<PowerManager> {
     let domains = plans
         .iter()
         .map(|plan| {
@@ -27,13 +27,13 @@ pub(crate) fn build_power_manager(
     let mut grants = Vec::with_capacity(expanded.power_grants.len());
     for desc in &expanded.power_grants {
         let boundary = expanded.boundary(&desc.boundary).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "power grant references unknown boundary '{}'",
                 desc.boundary
             ))
         })?;
         let side = boundary.sides.get(desc.side.index()).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "power grant for boundary '{}' references side {} but the boundary declares {} sides",
                 desc.boundary,
                 desc.side.name(),
@@ -44,7 +44,7 @@ pub(crate) fn build_power_manager(
             .iter()
             .find(|plan| plan.domain.id == side.domain)
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "power grant for boundary '{}' side {}: unknown requester domain '{}'",
                     desc.boundary,
                     desc.side.name(),
@@ -55,7 +55,7 @@ pub(crate) fn build_power_manager(
             .iter()
             .find(|plan| plan.domain.id == desc.target)
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "power grant for boundary '{}' references unknown target domain '{}'",
                     desc.boundary, desc.target
                 ))

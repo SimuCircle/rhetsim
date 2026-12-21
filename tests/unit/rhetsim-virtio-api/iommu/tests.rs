@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::GuestMem;
 use rhetsim_virtio_api::iommu::*;
 use rhetsim_virtio_api::VirtioBackend;
@@ -34,7 +34,7 @@ impl VirtioBackend for RxBackend {
         _queue: u16,
         _chain: &[rhetsim_virtio_api::VirtioDesc],
         _mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         Ok(None)
     }
     fn reset(&mut self) {}
@@ -56,11 +56,11 @@ fn access_platform_backend_forwards_rx_queue_info() {
 struct TagMem(u8);
 
 impl GuestMem for TagMem {
-    fn read_guest(&self, _addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, _addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         Ok(vec![self.0; len])
     }
 
-    fn write_guest(&self, _addr: u64, _bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, _addr: u64, _bytes: &[u8]) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -91,7 +91,7 @@ impl VirtioBackend for MemRecordingBackend {
         _queue: u16,
         _chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         let tag = mem.read_guest(0, 1)?[0];
         self.seen.lock().unwrap().push(tag);
         Ok(Some(1))

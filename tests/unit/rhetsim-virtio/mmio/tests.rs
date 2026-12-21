@@ -1,5 +1,5 @@
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetError;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::mem::MemTarget;
@@ -27,16 +27,16 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let data = self.data.lock().unwrap();
         let start = usize::try_from(addr)
             .ok()
             .filter(|start| start.checked_add(len).is_some_and(|end| end <= data.len()))
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         Ok(data[start..start + len].to_vec())
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let mut data = self.data.lock().unwrap();
         let start = usize::try_from(addr)
             .ok()
@@ -45,7 +45,7 @@ impl GuestMem for TestMem {
                     .checked_add(bytes.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         data[start..start + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
@@ -82,7 +82,7 @@ impl VirtioBackend for RecordingBackend {
         _queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(status) = chain.iter().find(|desc| desc.flags & 2 != 0) {
             mem.write_guest(status.addr, &[0u8])?;
@@ -98,11 +98,11 @@ struct RecordingSink {
 }
 
 impl IrqSink for RecordingSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.lines.lock().unwrap().push((irq_num, true));
         Ok(())
     }
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.lines.lock().unwrap().push((irq_num, false));
         Ok(())
     }

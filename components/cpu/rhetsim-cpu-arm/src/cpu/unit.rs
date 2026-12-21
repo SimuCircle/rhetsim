@@ -8,7 +8,7 @@ use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::boot::MachineCoreControl;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::metrics::{MetricSample, MetricsSource};
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, SnapshotStore, Unit, UnitId};
@@ -89,7 +89,7 @@ impl MachineCoreControl for ArmCpu {
         hart_index: usize,
         aux_entry: Option<u64>,
         _local_core_view: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if let Some(entry) = aux_entry {
             if hart_index > 0 {
                 self.arch.set_pc(entry);
@@ -117,7 +117,7 @@ impl Unit for ArmCpu {
         "rhetsim-cpu-arm"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Some(hart) = ctx.hart_id {
             self.hart_id = hart;
             self.wire_hart_services(ctx, hart);
@@ -126,7 +126,7 @@ impl Unit for ArmCpu {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.arch.reset(self.mem_base);
         self.timer_ppi_asserted = [false; 2];
         self.spin_table_wait = None;
@@ -143,7 +143,7 @@ impl Unit for ArmCpu {
 }
 
 impl SnapshotStore for ArmCpu {
-    fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
+    fn save_snapshot(&self) -> RhetResult<UnitSnapshot> {
         Ok(UnitSnapshot {
             unit_id: self.id.clone(),
             version: ARM_SNAPSHOT_VERSION,
@@ -151,15 +151,15 @@ impl SnapshotStore for ArmCpu {
         })
     }
 
-    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> OmniResult<()> {
+    fn load_snapshot(&mut self, snap: &UnitSnapshot) -> RhetResult<()> {
         if snap.unit_id != self.id {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "AArch64 snapshot unit id '{}' does not match '{}'",
                 snap.unit_id, self.id
             )));
         }
         if snap.version != ARM_SNAPSHOT_VERSION {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "unsupported AArch64 snapshot version {} (expected {})",
                 snap.version, ARM_SNAPSHOT_VERSION
             )));
@@ -248,11 +248,11 @@ impl MetricsSource for ArmCpu {
 }
 
 impl ExecutionBackend for ArmCpu {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         self.exec_budget(budget_ns)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Unit::reset(self)
     }
 
@@ -260,15 +260,15 @@ impl ExecutionBackend for ArmCpu {
         true
     }
 
-    fn pause(&mut self) -> OmniResult<()> {
+    fn pause(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn resume(&mut self) -> OmniResult<()> {
+    fn resume(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
         let mut state = Vec::with_capacity(OLD_STATE_LEN + EXT_HEADER_LEN + 25 * 8);
         for r in &self.arch.x {
             state.extend_from_slice(&r.to_le_bytes());
@@ -296,9 +296,9 @@ impl ExecutionBackend for ArmCpu {
         Ok(state)
     }
 
-    fn load_state(&mut self, data: &[u8]) -> OmniResult<()> {
+    fn load_state(&mut self, data: &[u8]) -> RhetResult<()> {
         if data.len() < OLD_STATE_LEN {
-            return Err(OmniError::SnapshotError("aarch64 state too short".into()));
+            return Err(RhetError::SnapshotError("aarch64 state too short".into()));
         }
         let mut arch = ArchState::new(self.mem_base);
         let read_u64 = |off: usize| -> u64 {

@@ -10,7 +10,7 @@ use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel, ModelDesc,
     ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemoryTiming;
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{ComponentBuildCtx, MetricDesc, MetricKind, MetricUnit};
@@ -78,7 +78,7 @@ pub struct GpgpuConfig {
     pub queue_depth: Option<u32>,
 }
 
-fn build_gpgpu(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<Box<dyn Unit>> {
+fn build_gpgpu(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<GpgpuConfig>()?;
     let vram_size = config.vram_size.unwrap_or(64 * 1024) as usize;
     if level == FidelityLevel::Functional {

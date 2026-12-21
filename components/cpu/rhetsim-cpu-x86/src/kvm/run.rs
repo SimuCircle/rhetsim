@@ -31,12 +31,12 @@ impl KvmCpu {
     /// Run until the guest halts (or an unsupported exit is encountered).
     ///
     /// Returns the number of KVM exits handled.
-    pub fn run(&mut self) -> OmniResult<u64> {
+    pub fn run(&mut self) -> RhetResult<u64> {
         if self.halted || self.paused {
             return Ok(0);
         }
         if self.vcpus.len() != 1 {
-            return Err(OmniError::NotSupported(
+            return Err(RhetError::NotSupported(
                 "use run_smp for a multi-vCPU x86 VM",
             ));
         }
@@ -48,7 +48,7 @@ impl KvmCpu {
         result
     }
 
-    fn run_one(&mut self, vcpu: &mut VcpuFd) -> OmniResult<u64> {
+    fn run_one(&mut self, vcpu: &mut VcpuFd) -> RhetResult<u64> {
         self.run_one_inner(vcpu, None, None)
     }
 
@@ -57,7 +57,7 @@ impl KvmCpu {
         vcpu: &mut VcpuFd,
         deadline: Option<Instant>,
         expired: Option<&WakeLatch>,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let _rx_guard = self.rx.register();
         let _ack = SliceAck(expired);
         let mut exits = 0u64;
@@ -109,7 +109,7 @@ impl KvmCpu {
                         );
                     }
                 }
-                return Err(OmniError::Timeout(format!(
+                return Err(RhetError::Timeout(format!(
                     "x86 vCPU exceeded {} exits without halting",
                     self.max_exits
                 )));
@@ -182,18 +182,18 @@ impl KvmCpu {
                 }
                 VcpuExit::Shutdown => {
                     self.halted = true;
-                    return Err(OmniError::Internal(
+                    return Err(RhetError::Internal(
                         "x86 vCPU shutdown (triple fault?)".into(),
                     ));
                 }
                 VcpuExit::FailEntry(reason, cpu) => {
-                    return Err(OmniError::Internal(format!(
+                    return Err(RhetError::Internal(format!(
                         "x86 vCPU entry failed: reason={reason:#x} cpu={cpu}"
                     )));
                 }
                 VcpuExit::Intr => {}
                 other => {
-                    return Err(OmniError::Internal(format!(
+                    return Err(RhetError::Internal(format!(
                         "unhandled x86 KVM exit: {other:?}"
                     )));
                 }
@@ -216,33 +216,33 @@ impl KvmCpu {
         self.host.console_output()
     }
 
-    fn poll_virtio_rx(&self) -> OmniResult<()> {
+    fn poll_virtio_rx(&self) -> RhetResult<()> {
         self.host.poll_pci_rx()
     }
 
-    fn mmio_read(&self, addr: u64, data: &mut [u8]) -> OmniResult<()> {
+    fn mmio_read(&self, addr: u64, data: &mut [u8]) -> RhetResult<()> {
         {
             let mut pci = self.host.pci.lock_or_recover();
             if pci.mmio_read(addr, data) {
                 return Ok(());
             }
         }
-        let bus = self.bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-        let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+        let bus = self.bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
+        let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
         let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
         data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
         Ok(())
     }
 
-    fn mmio_write(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn mmio_write(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         {
             let mut pci = self.host.pci.lock_or_recover();
             if pci.mmio_write(addr, data) {
                 return Ok(());
             }
         }
-        let bus = self.bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-        let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+        let bus = self.bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
+        let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
         let mut bytes = [0u8; 8];
         bytes[..data.len()].copy_from_slice(data);
         bus.write(

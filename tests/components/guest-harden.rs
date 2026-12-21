@@ -5,7 +5,7 @@ use rhetsim_gpgpu_hetero::{cmd_proc, Gpgpu};
 use rhetsim_io_dma::DmaEngine;
 use rhetsim_kit::backend::transaction::{Request, RequestOp, TransactionEngine};
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_mem_dram::Dram;
@@ -286,7 +286,7 @@ fn gpgpu_kernel_dimensions_and_vector_lengths_are_bounded() {
             .submit_kernel(0, grid, block)
             .expect_err("oversized or zero kernel dimensions must be rejected");
         assert!(
-            matches!(error, OmniError::InvalidConfig(_)),
+            matches!(error, RhetError::InvalidConfig(_)),
             "grid={grid:?} block={block:?}: {error:?}"
         );
     }
@@ -446,26 +446,26 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let data = self.data.lock().unwrap();
-        let start = usize::try_from(addr).map_err(|_| OmniError::AddressNotMapped(addr))?;
+        let start = usize::try_from(addr).map_err(|_| RhetError::AddressNotMapped(addr))?;
         let end = start
             .checked_add(len)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         data.get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let mut data = self.data.lock().unwrap();
-        let start = usize::try_from(addr).map_err(|_| OmniError::AddressNotMapped(addr))?;
+        let start = usize::try_from(addr).map_err(|_| RhetError::AddressNotMapped(addr))?;
         let end = start
             .checked_add(bytes.len())
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         let slice = data
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         slice.copy_from_slice(bytes);
         Ok(())
     }
@@ -501,7 +501,7 @@ impl VirtioBackend for RecordingBackend {
         _queue: u16,
         _chain: &[VirtioDesc],
         _mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         self.calls += 1;
         Ok(Some(4))
     }
@@ -672,10 +672,10 @@ impl VirtioBackend for FailingFirstBackend {
         _queue: u16,
         _chain: &[VirtioDesc],
         _mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         self.calls += 1;
         if self.calls == 1 {
-            Err(OmniError::InvalidState("backend rejected request".into()))
+            Err(RhetError::InvalidState("backend rejected request".into()))
         } else {
             Ok(Some(4))
         }
@@ -741,16 +741,16 @@ struct FaultyMem {
 }
 
 impl GuestMem for FaultyMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         self.inner.read_guest(addr, len)
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         if addr == self.idx_addr {
             *self.entry_before_idx.lock().unwrap() = self.inner.read_guest(self.entry_addr, 8).ok();
         }
         if *self.fail_write.lock().unwrap() == Some(addr) {
-            return Err(OmniError::InvalidState("injected guest-write fault".into()));
+            return Err(RhetError::InvalidState("injected guest-write fault".into()));
         }
         self.inner.write_guest(addr, bytes)
     }

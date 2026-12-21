@@ -13,7 +13,7 @@
 
 use crate::KvmCpu;
 use rhetsim_acpi::{AcpiTableSet, FirmwareAcpi};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     SystemDescCtx, SystemDescFormat, SystemDescFormats, SystemDescSink, SystemDescriber,
 };
@@ -225,9 +225,9 @@ impl SystemDescriber for AcpiDescriber {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if self.cpu_count == 0 || self.cpu_count > 256 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid ACPI CPU count {}",
                 self.cpu_count
             )));
@@ -245,7 +245,7 @@ impl SystemDescriber for AcpiDescriber {
 }
 
 /// Collect the x86 ACPI tables through the `SystemDescriber` contract.
-pub fn table_set(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> OmniResult<AcpiTableSet> {
+pub fn table_set(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> RhetResult<AcpiTableSet> {
     let mut describer = AcpiDescriber::new(cpu_count, viot_iommu_bdf);
     let mut tables = AcpiTableSet::new();
     let ctx = SystemDescCtx {
@@ -265,7 +265,7 @@ pub(crate) fn install(
     cpu: &mut KvmCpu,
     cpu_count: usize,
     viot_iommu_bdf: Option<u16>,
-) -> OmniResult<u64> {
+) -> RhetResult<u64> {
     let layout = table_set(cpu_count, viot_iommu_bdf)?.memory_layout(RSDP_ADDR)?;
     for (address, bytes) in &layout.regions {
         cpu.load(*address, bytes)?;
@@ -274,7 +274,7 @@ pub(crate) fn install(
 }
 
 /// Build the ACPI tables and QEMU loader script for an OVMF firmware boot.
-pub fn firmware_acpi(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> OmniResult<FirmwareAcpi> {
+pub fn firmware_acpi(cpu_count: usize, viot_iommu_bdf: Option<u16>) -> RhetResult<FirmwareAcpi> {
     table_set(cpu_count, viot_iommu_bdf)?.firmware_layout()
 }
 

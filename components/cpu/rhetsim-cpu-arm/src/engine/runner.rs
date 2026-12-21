@@ -6,7 +6,7 @@ use crate::isa::arch::ExceptionLevel;
 use crate::isa::decode::{decode, Instruction};
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::AccessType;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 
 impl ArmCpu {
     fn step(&mut self) {
@@ -166,7 +166,7 @@ impl ArmCpu {
         true
     }
 
-    pub(crate) fn exec_budget(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    pub(crate) fn exec_budget(&mut self, budget_ns: u64) -> RhetResult<u64> {
         let mut executed = 0u64;
         while executed < budget_ns && !self.halted {
             if !self.poll_spin_table_release() {

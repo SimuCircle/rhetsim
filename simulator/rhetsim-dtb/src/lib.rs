@@ -7,7 +7,7 @@
 //! in `rhetsim-fdt`.
 
 use rhetsim_fdt::{Fdt, Node, Property, PropertyKind};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -159,9 +159,9 @@ fn phandle_key(reference: &PhandleRef) -> String {
 }
 
 impl SystemDescSink for DtbWriter {
-    fn add_node(&mut self, path: &str) -> OmniResult<()> {
+    fn add_node(&mut self, path: &str) -> RhetResult<()> {
         if !path.starts_with('/') {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "DTB node path must start with '/': '{path}'"
             )));
         }
@@ -172,14 +172,14 @@ impl SystemDescSink for DtbWriter {
             }
             node = node
                 .child_mut(segment)
-                .ok_or_else(|| OmniError::Internal(format!("node '{segment}' was just created")))?;
+                .ok_or_else(|| RhetError::Internal(format!("node '{segment}' was just created")))?;
         }
         Ok(())
     }
 
-    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> OmniResult<()> {
+    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> RhetResult<()> {
         if let Err(error) = node_at(&self.root, path) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "DTB property target '{path}' does not exist: {error}"
             )));
         }
@@ -191,8 +191,8 @@ impl SystemDescSink for DtbWriter {
         Ok(())
     }
 
-    fn add_acpi_table(&mut self, _signature: [u8; 4], _table: Vec<u8>) -> OmniResult<()> {
-        Err(OmniError::InvalidConfig(
+    fn add_acpi_table(&mut self, _signature: [u8; 4], _table: Vec<u8>) -> RhetResult<()> {
+        Err(RhetError::InvalidConfig(
             "DTB sink does not accept ACPI tables".to_string(),
         ))
     }

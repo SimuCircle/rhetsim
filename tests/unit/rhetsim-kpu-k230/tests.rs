@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::MemTarget;
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::mem::{MemAccessSize, MemAttrs};
@@ -29,7 +29,7 @@ impl MemTarget for Ram {
     fn size(&self) -> u64 {
         self.data.read().expect("ram").len() as u64
     }
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read().expect("ram");
         let start = offset as usize;
         let mut value = 0u64;
@@ -38,7 +38,7 @@ impl MemTarget for Ram {
         }
         Ok(value)
     }
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut data = self.data.write().expect("ram");
         let start = offset as usize;
         for i in 0..size as usize {

@@ -4,7 +4,7 @@
 //! `DATA_OUTPUT` and reads the pin state back from `DATA_INPUT`.  Outputs
 //! reflect their programmed level; inputs read 0.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -80,7 +80,7 @@ impl Unit for K230Gpio {
         "rhetsim-io-gpio-k230"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut inner = self.inner.lock_or_recover();
         *inner = Inner {
             data_output: 0,
@@ -113,7 +113,7 @@ impl MemTarget for K230Gpio {
         0x1000
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let inner = self.inner.lock_or_recover();
         let word = Self::read_register(&inner, offset & !0x3);
         let shift = (offset & 0x3) * 8;
@@ -126,7 +126,7 @@ impl MemTarget for K230Gpio {
         Ok((u64::from(word) >> shift) & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;

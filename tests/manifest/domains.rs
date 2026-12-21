@@ -3,7 +3,7 @@
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
@@ -71,11 +71,11 @@ impl MemTarget for TestRam {
         self.size
     }
 
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
 
-    fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> RhetResult<()> {
         Ok(())
     }
 }

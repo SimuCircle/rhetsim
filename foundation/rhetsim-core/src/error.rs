@@ -1,13 +1,13 @@
-//! OmniError — 统一错误类型
+//! RhetError — 统一错误类型
 
 use thiserror::Error;
 
 /// RhetSim 统一结果类型
-pub type OmniResult<T> = Result<T, OmniError>;
+pub type RhetResult<T> = Result<T, RhetError>;
 
 /// RhetSim 统一错误枚举
 #[derive(Debug, Error)]
-pub enum OmniError {
+pub enum RhetError {
     /// 地址未映射
     #[error("address not mapped: {0:#x}")]
     AddressNotMapped(u64),
@@ -84,3 +84,9 @@ pub enum OmniError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+/// Backward-compatible alias for [`RhetError`].
+pub type OmniError = RhetError;
+
+/// Backward-compatible alias for [`RhetResult`].
+pub type OmniResult<T> = RhetResult<T>;

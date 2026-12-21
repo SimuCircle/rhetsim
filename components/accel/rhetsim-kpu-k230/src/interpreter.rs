@@ -21,7 +21,7 @@
 //! diagnosable fault instead of hanging.
 
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 use rhetsim_kit::security::SecurityWorld;
 
 pub use rhetsim_kpu_k230_model_api::state::{
@@ -89,7 +89,7 @@ impl Stop {
 #[derive(Debug)]
 pub enum Fault {
     /// Instruction fetch or data access failed on the memory bus.
-    Memory { pc: u32, error: OmniError },
+    Memory { pc: u32, error: RhetError },
     /// The opcode is not in the ISA table.
     UnknownInstruction { pc: u32, opcode: u8 },
     /// The instruction is decoded but its execution is not modeled yet.

@@ -4,7 +4,7 @@ use crate::host::{find_virtio_pci_host, VirtioPciAttach};
 use crate::{DmaPortGuestMem, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::iommu::{DomainId, IommuPerms, IommuProgram};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
@@ -165,7 +165,7 @@ impl VirtioBackend for VirtioIommu {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         if queue != 0 {
             return Ok(None);
         }
@@ -176,18 +176,18 @@ impl VirtioBackend for VirtioIommu {
         let mut write: Option<(u64, u32)> = None;
         for desc in chain {
             let len = usize::try_from(desc.len).map_err(|_| {
-                OmniError::InvalidConfig("virtio-iommu descriptor length overflow".into())
+                RhetError::InvalidConfig("virtio-iommu descriptor length overflow".into())
             })?;
             if len > MAX_REQUEST_LEN {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "virtio-iommu descriptor length {len} exceeds the 1MiB cap"
                 )));
             }
             total_len = total_len.checked_add(len).ok_or_else(|| {
-                OmniError::InvalidConfig("virtio-iommu request length overflow".into())
+                RhetError::InvalidConfig("virtio-iommu request length overflow".into())
             })?;
             if total_len > MAX_REQUEST_LEN {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "virtio-iommu request exceeds the 1MiB cap".into(),
                 ));
             }
@@ -201,13 +201,13 @@ impl VirtioBackend for VirtioIommu {
             return Ok(None);
         };
         if write_len < 4 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "virtio-iommu status descriptor shorter than 4 bytes".into(),
             ));
         }
         let status_offset = u64::from(write_len - 4);
         let status_addr = write_addr.checked_add(status_offset).ok_or_else(|| {
-            OmniError::InvalidConfig("virtio-iommu status address overflow".into())
+            RhetError::InvalidConfig("virtio-iommu status address overflow".into())
         })?;
         let status = self.handle_request(&request, total_len);
         mem.write_guest(status_addr, &[status])?;
@@ -297,13 +297,13 @@ impl Unit for VirtioIommuUnit {
         crate::VIRTIO_IOMMU_PCI_KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         let boundary = self
             .translation_domain
             .as_deref()
             .unwrap_or(self.id.as_str());
         let program = ctx.translation_domain(boundary).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "virtio-iommu '{}': TranslationDomain boundary '{}' is not realized",
                 self.id, boundary
             ))
@@ -330,7 +330,7 @@ impl Unit for VirtioIommuUnit {
                 Some(domain) => {
                     let stream = self.stream_id.unwrap_or(0);
                     Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "virtio-iommu '{}': IrqDomain boundary '{}' is not realized",
                             self.id, domain
                         ))
@@ -340,7 +340,7 @@ impl Unit for VirtioIommuUnit {
             };
             let msi = rhetsim_virtio_api::host::generic_pci_msi_sender(&line, route);
             let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "virtio-iommu '{}' requires a memory bus for DMA",
                     self.id
                 ))
@@ -355,7 +355,7 @@ impl Unit for VirtioIommuUnit {
             )?;
             return Ok(());
         }
-        Err(OmniError::InvalidConfig(format!(
+        Err(RhetError::InvalidConfig(format!(
             "virtio-iommu '{}': host unit '{}' does not expose a virtio-pci host interface",
             self.id, self.host_id
         )))

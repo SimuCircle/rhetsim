@@ -1,5 +1,5 @@
 use rhetsim_core::bus::irq_bus::IrqRouter;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::registry::UnitRegistry;
 use rhetsim_core::unit::QuiesceStatus;
 use rhetsim_core::unit::RealizeCtx;
@@ -33,10 +33,10 @@ impl Unit for TestUnit {
         "test-slot-child"
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         self.log.lock().unwrap().push("realize".to_string());
         if self.behavior.fail_realize {
-            Err(rhetsim_core::error::OmniError::RealizeFailed(
+            Err(rhetsim_core::error::RhetError::RealizeFailed(
                 "injected realize failure".to_string(),
             ))
         } else {
@@ -44,7 +44,7 @@ impl Unit for TestUnit {
         }
     }
 
-    fn unrealize(&mut self) -> OmniResult<()> {
+    fn unrealize(&mut self) -> RhetResult<()> {
         self.log.lock().unwrap().push("unrealize".to_string());
         Ok(())
     }
@@ -54,13 +54,13 @@ impl Unit for TestUnit {
         self.behavior.quiesce
     }
 
-    fn set_power(&mut self, state: UnitPowerState) -> OmniResult<()> {
+    fn set_power(&mut self, state: UnitPowerState) -> RhetResult<()> {
         self.log
             .lock()
             .unwrap()
             .push(format!("power:{}", state.name()));
         if self.behavior.fail_power {
-            Err(rhetsim_core::error::OmniError::NotSupported(
+            Err(rhetsim_core::error::RhetError::NotSupported(
                 "injected power failure",
             ))
         } else {
@@ -68,7 +68,7 @@ impl Unit for TestUnit {
         }
     }
 
-    fn shutdown(&mut self) -> OmniResult<()> {
+    fn shutdown(&mut self) -> RhetResult<()> {
         self.log.lock().unwrap().push("shutdown".to_string());
         Ok(())
     }
@@ -354,17 +354,17 @@ impl Unit for EndpointUnit {
         "test-slot-endpoint"
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         self.log.lock().unwrap().push("realize".to_string());
         Ok(())
     }
 
-    fn unrealize(&mut self) -> OmniResult<()> {
+    fn unrealize(&mut self) -> RhetResult<()> {
         self.log.lock().unwrap().push("unrealize".to_string());
         Ok(())
     }
 
-    fn set_power(&mut self, state: UnitPowerState) -> OmniResult<()> {
+    fn set_power(&mut self, state: UnitPowerState) -> RhetResult<()> {
         self.log
             .lock()
             .unwrap()
@@ -372,7 +372,7 @@ impl Unit for EndpointUnit {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> OmniResult<()> {
+    fn shutdown(&mut self) -> RhetResult<()> {
         self.log.lock().unwrap().push("shutdown".to_string());
         Ok(())
     }
@@ -387,19 +387,19 @@ rhetsim_kit::unit::unit_capabilities! {
 }
 
 impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
-    fn attach(&mut self, _host: &mut dyn std::any::Any, binding: &SlotBinding) -> OmniResult<()> {
+    fn attach(&mut self, _host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
         self.log.lock().unwrap().push(format!(
             "attach:bdf={:?}:intx={:?}",
             binding.bdf, binding.intx
         ));
         if self.fail_attach {
-            return Err(rhetsim_core::error::OmniError::NotSupported(
+            return Err(rhetsim_core::error::RhetError::NotSupported(
                 "injected attach failure",
             ));
         }
         Ok(())
     }
-    fn detach(&mut self, _host: &mut dyn std::any::Any, _binding: &SlotBinding) -> OmniResult<()> {
+    fn detach(&mut self, _host: &mut dyn std::any::Any, _binding: &SlotBinding) -> RhetResult<()> {
         self.log.lock().unwrap().push("detach".to_string());
         Ok(())
     }
@@ -408,13 +408,13 @@ impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
         _host: &mut dyn std::any::Any,
         _binding: &SlotBinding,
         on: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.log
             .lock()
             .unwrap()
             .push(format!("endpoint-power:{on}"));
         if self.fail_power && on {
-            return Err(rhetsim_core::error::OmniError::NotSupported(
+            return Err(rhetsim_core::error::RhetError::NotSupported(
                 "injected endpoint power failure",
             ));
         }
@@ -425,7 +425,7 @@ impl rhetsim_core::unit::SlotEndpoint for EndpointUnit {
         _host: &mut dyn std::any::Any,
         _binding: &SlotBinding,
         asserted: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.log
             .lock()
             .unwrap()

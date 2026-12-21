@@ -1,6 +1,6 @@
 //! 16550 UART system description contributor.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -26,14 +26,14 @@ struct UartDescriber {
     irq_cells: u32,
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let reg_shift = unit
         .config
         .get("reg_shift")
         .and_then(|value| value.as_u64())
         .map(|value| {
             u32::try_from(value).map_err(|_| {
-                OmniError::InvalidConfig(format!("UART '{}': reg_shift does not fit u32", unit.id))
+                RhetError::InvalidConfig(format!("UART '{}': reg_shift does not fit u32", unit.id))
             })
         })
         .transpose()?
@@ -72,7 +72,7 @@ impl SystemDescriber for UartDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = format!("/soc/serial@{:x}", self.base);
         out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;

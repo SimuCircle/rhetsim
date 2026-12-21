@@ -1,7 +1,7 @@
 //! MemBus — 地址总线
 
 use crate::checker::{Checker, Violation};
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::mem::{
     validate_access_size, AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget,
 };
@@ -123,7 +123,7 @@ impl MemBus {
         size: MemAccessSize,
         kind: MemAccessKind,
         initiator_id: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.check_access_inner(addr, size, kind, false, initiator_id)
     }
 
@@ -132,7 +132,7 @@ impl MemBus {
         addr: u64,
         size: MemAccessSize,
         initiator_id: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.check_access_inner(addr, size, MemAccessKind::Write, true, initiator_id)
     }
 
@@ -143,7 +143,7 @@ impl MemBus {
         kind: MemAccessKind,
         require_read: bool,
         initiator_id: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         validate_access_size(size)?;
         // The checker records violations; its Fail mode can still abort the
         // access. Enforcement below is independent of the checker mode, so
@@ -167,7 +167,7 @@ impl MemBus {
                         detail: format!("no mapping covers {addr:#x}"),
                     })?;
                 }
-                return Err(OmniError::AddressNotMapped(addr));
+                return Err(RhetError::AddressNotMapped(addr));
             }
         };
 
@@ -190,7 +190,7 @@ impl MemBus {
 
         let offset = addr
             .checked_sub(mapping.base)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         let end = offset.checked_add(width);
         if end.is_none_or(|end| end > mapping.size) {
             if let Some(checker) = &checker {
@@ -208,7 +208,7 @@ impl MemBus {
                     ),
                 })?;
             }
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
 
         if require_read && !mapping.attrs.readable {
@@ -222,7 +222,7 @@ impl MemBus {
                     detail: "atomic access to an unreadable mapping".to_string(),
                 })?;
             }
-            return Err(OmniError::PermissionDenied(format!(
+            return Err(RhetError::PermissionDenied(format!(
                 "atomic access to unreadable mapping at {addr:#x}"
             )));
         }
@@ -237,7 +237,7 @@ impl MemBus {
                     detail: "write to a read-only mapping".to_string(),
                 })?;
             }
-            return Err(OmniError::PermissionDenied(format!(
+            return Err(RhetError::PermissionDenied(format!(
                 "write to read-only mapping at {addr:#x}"
             )));
         } else if kind == MemAccessKind::Read && !mapping.attrs.readable {
@@ -251,7 +251,7 @@ impl MemBus {
                     detail: "read from an unreadable mapping".to_string(),
                 })?;
             }
-            return Err(OmniError::PermissionDenied(format!(
+            return Err(RhetError::PermissionDenied(format!(
                 "read from unreadable mapping at {addr:#x}"
             )));
         }
@@ -266,27 +266,27 @@ impl MemBus {
         base: u64,
         attrs: MemAttrs,
         visible_to: Option<Vec<u32>>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let size = target.size();
         if size == 0 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "mapping at {base:#x} has zero size"
             )));
         }
         let end = base
             .checked_add(size)
-            .ok_or_else(|| OmniError::InvalidConfig(format!("mapping at {base:#x} overflows")))?;
+            .ok_or_else(|| RhetError::InvalidConfig(format!("mapping at {base:#x} overflows")))?;
         if self.overlap_policy == OverlapPolicy::Strict {
             let overlaps = |m: &MemMapping| {
                 let m_end = m.base.saturating_add(m.size);
                 base < m_end && m.base < end
             };
             if self.mappings.iter().any(overlaps) {
-                return Err(OmniError::AddressOverlap(base, end));
+                return Err(RhetError::AddressOverlap(base, end));
             }
             let dynamic = self.dynamic_mappings.read_or_recover();
             if dynamic.iter().any(overlaps) {
-                return Err(OmniError::AddressOverlap(base, end));
+                return Err(RhetError::AddressOverlap(base, end));
             }
         }
         self.mappings.push(MemMapping {
@@ -300,7 +300,7 @@ impl MemBus {
     }
 
     /// 移除指定基址的映射
-    pub fn unmap(&mut self, base: u64) -> OmniResult<()> {
+    pub fn unmap(&mut self, base: u64) -> RhetResult<()> {
         self.mappings.retain(|m| m.base != base);
         Ok(())
     }
@@ -316,15 +316,15 @@ impl MemBus {
         base: u64,
         attrs: MemAttrs,
         visible_to: Option<Vec<u32>>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let size = target.size();
         if size == 0 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "dynamic mapping at {base:#x} has zero size"
             )));
         }
         let end = base.checked_add(size).ok_or_else(|| {
-            OmniError::InvalidConfig(format!("dynamic mapping at {base:#x} overflows"))
+            RhetError::InvalidConfig(format!("dynamic mapping at {base:#x} overflows"))
         })?;
         let overlaps = |m: &MemMapping| {
             let m_end = m.base.saturating_add(m.size);
@@ -334,7 +334,7 @@ impl MemBus {
         // cannot both pass the overlap check.
         let mut dynamic = self.dynamic_mappings.write_or_recover();
         if self.mappings.iter().any(overlaps) || dynamic.iter().any(overlaps) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "dynamic mapping at {base:#x}..{end:#x} overlaps an existing mapping"
             )));
         }
@@ -349,7 +349,7 @@ impl MemBus {
     }
 
     /// Remove a runtime-added mapping by base address.
-    pub fn unmap_dynamic(&self, base: u64) -> OmniResult<()> {
+    pub fn unmap_dynamic(&self, base: u64) -> RhetResult<()> {
         self.dynamic_mappings
             .write_or_recover()
             .retain(|m| m.base != base);
@@ -363,7 +363,7 @@ impl MemBus {
         size: MemAccessSize,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
@@ -378,7 +378,7 @@ impl MemBus {
         val: u64,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.check_access(addr, size, MemAccessKind::Write, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
@@ -397,18 +397,18 @@ impl MemBus {
         len: usize,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<Vec<u8>> {
+    ) -> RhetResult<Vec<u8>> {
         let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < len {
             let cur = addr
                 .checked_add(done as u64)
-                .ok_or(OmniError::AddressNotMapped(addr))?;
+                .ok_or(RhetError::AddressNotMapped(addr))?;
             let mapping = self.find(cur, initiator_id)?;
             self.check_access(cur, MemAccessSize::U8, MemAccessKind::Read, initiator_id)?;
             self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
-                .map_err(|_| OmniError::AddressNotMapped(cur))?;
+                .map_err(|_| RhetError::AddressNotMapped(cur))?;
             let chunk = room.min(len - done);
             chunks.push((mapping, cur, chunk));
             done += chunk;
@@ -435,18 +435,18 @@ impl MemBus {
         data: &[u8],
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < data.len() {
             let cur = addr
                 .checked_add(done as u64)
-                .ok_or(OmniError::AddressNotMapped(addr))?;
+                .ok_or(RhetError::AddressNotMapped(addr))?;
             let mapping = self.find(cur, initiator_id)?;
             self.check_access(cur, MemAccessSize::U8, MemAccessKind::Write, initiator_id)?;
             self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
-                .map_err(|_| OmniError::AddressNotMapped(cur))?;
+                .map_err(|_| RhetError::AddressNotMapped(cur))?;
             let chunk = room.min(data.len() - done);
             chunks.push((mapping, cur, chunk));
             done += chunk;
@@ -468,7 +468,7 @@ impl MemBus {
         size: MemAccessSize,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.check_access(addr, size, MemAccessKind::Read, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
@@ -484,7 +484,7 @@ impl MemBus {
         src: u64,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.check_atomic_access(addr, size, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
@@ -500,7 +500,7 @@ impl MemBus {
         new: u64,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.check_atomic_access(addr, size, initiator_id)?;
         self.check_security(addr, initiator_id, world)?;
         let m = self.find(addr, initiator_id)?;
@@ -512,7 +512,7 @@ impl MemBus {
     /// The cloned mappings reference the same device/memory targets, so a
     /// sharing execution domain observes one owner state while keeping its
     /// own address-space table. Dynamic runtime mappings are not copied.
-    pub fn copy_static_mappings_into(&self, dest: &mut MemBus) -> OmniResult<()> {
+    pub fn copy_static_mappings_into(&self, dest: &mut MemBus) -> RhetResult<()> {
         for mapping in &self.mappings {
             dest.map(
                 Arc::clone(&mapping.target),
@@ -544,7 +544,7 @@ impl MemBus {
             .collect()
     }
 
-    fn find(&self, addr: u64, initiator_id: u32) -> OmniResult<MemMapping> {
+    fn find(&self, addr: u64, initiator_id: u32) -> RhetResult<MemMapping> {
         let matches = |m: &&MemMapping| {
             addr >= m.base
                 && addr < m.base + m.size
@@ -564,7 +564,7 @@ impl MemBus {
             .rev()
             .find(matches)
             .cloned()
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
     /// Check that `world` may access the mapping at `addr` as `initiator_id`.
@@ -576,7 +576,7 @@ impl MemBus {
         addr: u64,
         initiator_id: u32,
         world: SecurityWorld,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let mapping = self.find(addr, initiator_id)?;
         let allowed = match mapping.attrs.security {
             MemSecurity::NonSecure => true,
@@ -586,7 +586,7 @@ impl MemBus {
         if allowed {
             Ok(())
         } else {
-            Err(OmniError::SecurityViolation(
+            Err(RhetError::SecurityViolation(
                 format!("{world:?}"),
                 format!("{:?}", mapping.attrs.security),
             ))

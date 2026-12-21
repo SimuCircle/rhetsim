@@ -6,7 +6,7 @@
 
 use crate::evidence::{canonical_sha256, EVIDENCE_DIGEST_ALG};
 use rhetsim_core::checker::{Checker, CheckerMode, Violation, ViolationSummary};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_kit::conformance::{
@@ -73,7 +73,7 @@ impl CrossModelChecker {
     }
 
     /// Compare model observations, record violations and fail in `Fail` mode.
-    pub fn check(&self, observations: &[CrossModelObservation]) -> OmniResult<()> {
+    pub fn check(&self, observations: &[CrossModelObservation]) -> RhetResult<()> {
         if self.mode == CheckerMode::Off {
             return Ok(());
         }
@@ -83,7 +83,7 @@ impl CrossModelChecker {
         }
         if self.mode == CheckerMode::Fail {
             if let Some(first) = violations.first() {
-                return Err(OmniError::CheckerViolation(format!("cross-model: {first}")));
+                return Err(RhetError::CheckerViolation(format!("cross-model: {first}")));
             }
         }
         Ok(())

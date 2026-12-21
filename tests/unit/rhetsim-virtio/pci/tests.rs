@@ -1,5 +1,5 @@
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetError;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::prelude::Unit;
 use rhetsim_kit::rhetsim_core::irq::MsiDesc;
@@ -26,26 +26,26 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let data = self.data.lock().unwrap();
         let start = addr as usize;
         let end = start
             .checked_add(len)
-            .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest read overflow".into()))?;
         data.get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let mut data = self.data.lock().unwrap();
         let start = addr as usize;
         let end = start
             .checked_add(bytes.len())
-            .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest write overflow".into()))?;
         let slice = data
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         slice.copy_from_slice(bytes);
         Ok(())
     }
@@ -54,7 +54,7 @@ impl GuestMem for TestMem {
 struct NoMsi;
 
 impl MsiSender for NoMsi {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, _desc: &MsiDesc) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -87,7 +87,7 @@ impl VirtioBackend for TestBackend {
         _queue: u16,
         _chain: &[VirtioDesc],
         _mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         Ok(Some(0))
     }
 
@@ -107,7 +107,7 @@ struct VecMsi {
 }
 
 impl MsiSender for VecMsi {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         self.sends.lock().unwrap().push((desc.vector, desc.data));
         Ok(())
     }
@@ -231,10 +231,10 @@ struct FakeHostUnit {
 struct NoIrqSink;
 
 impl rhetsim_kit::rhetsim_core::irq::IrqSink for NoIrqSink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         Ok(())
     }
     fn irq_count(&self) -> u32 {
@@ -393,10 +393,10 @@ impl VirtioBackend for FeatureRecordingBackend {
         _queue: u16,
         _chain: &[VirtioDesc],
         _mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         Ok(Some(0))
     }
-    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+    fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
         rhetsim_virtio_api::validate_negotiated_features(self.features, features)?;
         *self.negotiated.lock().unwrap() = Some(features);
         Ok(())
@@ -470,11 +470,11 @@ struct RecordingMsi {
 }
 
 impl MsiSender for RecordingMsi {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, _desc: &MsiDesc) -> RhetResult<()> {
         Ok(())
     }
 
-    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
         self.lines.lock().unwrap().push((gsi, level));
         Ok(())
     }

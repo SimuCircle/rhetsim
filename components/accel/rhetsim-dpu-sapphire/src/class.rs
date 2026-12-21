@@ -15,7 +15,7 @@ use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, CompositeClassDesc,
     CompositeExpandCtx, CompositePortDesc, ModelDesc,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::BoundaryKind;
 use rhetsim_kit::ComponentBuildCtx;
@@ -119,12 +119,12 @@ fn validate_dpu_config(config: &DpuConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_dpu_config(value: &serde_json::Value) -> OmniResult<DpuConfig> {
+fn parse_dpu_config(value: &serde_json::Value) -> RhetResult<DpuConfig> {
     let empty = serde_json::Value::Object(serde_json::Map::new());
     let raw = if value.is_null() { &empty } else { value };
     let config: DpuConfig = serde_json::from_value(raw.clone())
-        .map_err(|error| OmniError::InvalidConfig(format!("invalid DPU config: {error}")))?;
-    config.validate().map_err(OmniError::InvalidConfig)?;
+        .map_err(|error| RhetError::InvalidConfig(format!("invalid DPU config: {error}")))?;
+    config.validate().map_err(RhetError::InvalidConfig)?;
     Ok(config)
 }
 
@@ -133,7 +133,7 @@ fn parse_dpu_config(value: &serde_json::Value) -> OmniResult<DpuConfig> {
 #[serde(deny_unknown_fields)]
 pub struct DpuSocConfig {}
 
-fn boot_assets_json(config: &DpuConfig) -> OmniResult<serde_json::Value> {
+fn boot_assets_json(config: &DpuConfig) -> RhetResult<serde_json::Value> {
     if let Some(dir) = &config.inner_os {
         let dir = Path::new(dir);
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
@@ -162,7 +162,7 @@ fn boot_assets_json(config: &DpuConfig) -> OmniResult<serde_json::Value> {
 }
 
 /// Rust factory generating the real-unit child domain from `DpuConfig`.
-pub fn dpu_child_domain(ctx: &CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> {
+pub fn dpu_child_domain(ctx: &CompositeExpandCtx<'_>) -> RhetResult<serde_json::Value> {
     let config = parse_dpu_config(ctx.config)?;
     let inner_os = config.inner_os.is_some();
     let dram_size = if inner_os {
@@ -294,7 +294,7 @@ pub fn dpu_class() -> Result<ComponentClass, ComponentError> {
         .build()
 }
 
-fn build_dpu_unit(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn build_dpu_unit(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let config = parse_dpu_config(ctx.config)?;
     let inner_os = config.inner_os.is_some();
     let inner_uart_log = config
@@ -312,13 +312,13 @@ fn build_dpu_unit(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let child_id = composite_child_id(ctx.domain, ctx.id.as_str());
     let boundary_id = format!("{child_id}.{PCIE_PORT_SUFFIX}");
     let lookup = ctx.function_reset.as_ref().ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "PCIe endpoint '{}': platform function-reset routing is unavailable",
             ctx.id
         ))
     })?;
     let flr_sink = lookup.function_reset(&boundary_id).ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "PCIe endpoint '{}': pcie_function boundary '{boundary_id}' was not realized",
             ctx.id
         ))

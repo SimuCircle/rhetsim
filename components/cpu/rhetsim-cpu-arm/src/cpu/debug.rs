@@ -8,7 +8,7 @@ use crate::isa::sysreg::{
     SYSREG_SPSEL,
 };
 use rhetsim_kit::backend::execution::{DebugBackend, StepResult};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use std::collections::BTreeSet;
 
 /// Register IDs follow the CPU-as-unit debug contract: X0..X31 are 0..31
@@ -36,8 +36,8 @@ pub(crate) struct DebugState {
     pub(crate) breakpoints: BTreeSet<u64>,
 }
 
-fn unknown_debug_reg(reg_id: u64) -> OmniError {
-    OmniError::InvalidConfig(format!("unknown AArch64 debug register id 0x{reg_id:x}"))
+fn unknown_debug_reg(reg_id: u64) -> RhetError {
+    RhetError::InvalidConfig(format!("unknown AArch64 debug register id 0x{reg_id:x}"))
 }
 
 fn debug_sysreg_encoding(reg_id: u64) -> Option<u16> {
@@ -54,7 +54,7 @@ fn debug_vreg_slot(reg_id: u64) -> Option<(usize, usize)> {
 }
 
 impl ArmCpu {
-    fn debug_read_sysreg(&self, encoding: u16) -> OmniResult<u64> {
+    fn debug_read_sysreg(&self, encoding: u16) -> RhetResult<u64> {
         match encoding {
             SYSREG_NZCV => Ok(u64::from(self.arch.pstate.nzcv)),
             SYSREG_DAIF => Ok(u64::from(self.arch.pstate.daif)),
@@ -109,11 +109,11 @@ impl ArmCpu {
                         None
                     }
                 })
-                .ok_or(OmniError::NotSupported("AArch64 system register read")),
+                .ok_or(RhetError::NotSupported("AArch64 system register read")),
         }
     }
 
-    fn debug_write_sysreg(&mut self, encoding: u16, value: u64) -> OmniResult<()> {
+    fn debug_write_sysreg(&mut self, encoding: u16, value: u64) -> RhetResult<()> {
         match encoding {
             SYSREG_NZCV => {
                 self.arch.pstate.nzcv = (value as u32) & 0xF000_0000;
@@ -127,7 +127,7 @@ impl ArmCpu {
                 self.arch.pstate.sp_sel = value & 1 != 0;
                 Ok(())
             }
-            SYSREG_CURRENTEL => Err(OmniError::NotSupported("CURRENTEL read-only")),
+            SYSREG_CURRENTEL => Err(RhetError::NotSupported("CURRENTEL read-only")),
             SYSREG_FPCR => {
                 self.arch.fp_simd.fpcr = value;
                 Ok(())
@@ -160,13 +160,13 @@ impl ArmCpu {
                 }
                 Ok(())
             }
-            _ => Err(OmniError::NotSupported("AArch64 system register write")),
+            _ => Err(RhetError::NotSupported("AArch64 system register write")),
         }
     }
 }
 
 impl DebugBackend for ArmCpu {
-    fn read_reg(&self, reg_id: u64) -> OmniResult<u64> {
+    fn read_reg(&self, reg_id: u64) -> RhetResult<u64> {
         if reg_id <= DEBUG_REG_X30 {
             return Ok(self.arch.x[reg_id as usize]);
         }
@@ -189,7 +189,7 @@ impl DebugBackend for ArmCpu {
         Err(unknown_debug_reg(reg_id))
     }
 
-    fn write_reg(&mut self, reg_id: u64, val: u64) -> OmniResult<()> {
+    fn write_reg(&mut self, reg_id: u64, val: u64) -> RhetResult<()> {
         if reg_id <= DEBUG_REG_X30 {
             self.arch.x[reg_id as usize] = val;
             return Ok(());
@@ -221,19 +221,19 @@ impl DebugBackend for ArmCpu {
         self.arch.pc
     }
 
-    fn insert_breakpoint(&mut self, addr: u64) -> OmniResult<()> {
+    fn insert_breakpoint(&mut self, addr: u64) -> RhetResult<()> {
         self.debug.breakpoints.insert(addr);
         Ok(())
     }
 
-    fn remove_breakpoint(&mut self, addr: u64) -> OmniResult<()> {
+    fn remove_breakpoint(&mut self, addr: u64) -> RhetResult<()> {
         self.debug.breakpoints.remove(&addr);
         Ok(())
     }
 
-    fn single_step(&mut self) -> OmniResult<StepResult> {
+    fn single_step(&mut self) -> RhetResult<StepResult> {
         if self.arch.halted {
-            return Err(OmniError::InvalidState(
+            return Err(RhetError::InvalidState(
                 "cannot single-step a halted AArch64 CPU".into(),
             ));
         }

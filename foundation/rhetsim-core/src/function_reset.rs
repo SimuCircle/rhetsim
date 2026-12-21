@@ -5,14 +5,14 @@
 //! contract lives in `rhetsim-core` so devices that do not depend on the
 //! component crate (such as the RISC-V SoC endpoint) can receive a sink.
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use std::sync::Arc;
 
 /// Receiver for a function-level reset (PCIe FLR).
 pub trait FunctionResetSink: Send + Sync {
     /// Reset the function's translation/IRQ state without touching the
     /// device domain or its harts.
-    fn reset_function(&self) -> OmniResult<()>;
+    fn reset_function(&self) -> RhetResult<()>;
 }
 
 /// Resolve the function-reset sink of a `pcie_function` boundary.

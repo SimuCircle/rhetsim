@@ -3,7 +3,7 @@
 //! 用于 NPU/DPU 等加速器与内存之间的大块数据传输，
 //! 与 MemBus 分离以避免 MMIO 路径的开销。
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 
 /// 数据传输令牌（异步操作句柄）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,10 +26,10 @@ pub trait DataEndpoint: Send + Sync {
     fn endpoint_id(&self) -> u32;
 
     /// 生产者：提交一批数据传输请求
-    fn produce(&self, desc: DataDesc) -> OmniResult<DataToken>;
+    fn produce(&self, desc: DataDesc) -> RhetResult<DataToken>;
 
     /// 消费者：取回处理结果
-    fn consume(&self, token: DataToken) -> OmniResult<DataResult>;
+    fn consume(&self, token: DataToken) -> RhetResult<DataResult>;
 
     /// 轮询：是否有数据/结果就绪
     fn poll_ready(&self) -> bool;

@@ -7,7 +7,7 @@
 use crate::fwcfg::FwCfg;
 use crate::kvm::KvmHostServices;
 use crate::uart::Serial8250;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::host::{ConsoleIo, ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::pio::{IoPortDevice, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;

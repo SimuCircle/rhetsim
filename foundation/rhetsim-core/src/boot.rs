@@ -4,7 +4,7 @@
 //! the owning domain's boot description into component build contexts) and
 //! architecture machine cores.
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::unit::BootStep;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -101,15 +101,15 @@ impl BootContext {
 /// OpenSBI/Linux, x86 bzImage/flat/firmware reset).
 pub trait BootProtocol: Send {
     /// Validate `ctx` against this architecture and prepare the machine core.
-    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()>;
+    fn prepare_boot(&mut self, ctx: &BootContext) -> RhetResult<()>;
 
     /// Load an auxiliary boot image (for example a secondary-core firmware)
     /// into the machine memory at `addr`, returning its entry address.
     ///
     /// Protocols that do not support auxiliary images return
-    /// [`OmniError::NotSupported`](crate::error::OmniError::NotSupported).
-    fn load_aux_image(&mut self, _data: &[u8], _addr: u64) -> OmniResult<u64> {
-        Err(crate::error::OmniError::NotSupported(
+    /// [`RhetError::NotSupported`](crate::error::RhetError::NotSupported).
+    fn load_aux_image(&mut self, _data: &[u8], _addr: u64) -> RhetResult<u64> {
+        Err(crate::error::RhetError::NotSupported(
             "boot protocol does not support auxiliary images",
         ))
     }
@@ -142,7 +142,7 @@ pub trait MachineCoreControl: Send {
         _hart_index: usize,
         _aux_entry: Option<u64>,
         _local_core_view: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         Ok(())
     }
 

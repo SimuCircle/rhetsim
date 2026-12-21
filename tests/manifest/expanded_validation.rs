@@ -640,7 +640,7 @@ fn virtual_memory_kind_resolves_overlap_check_from_metadata() {
                 .explicit_caps(UnitCaps::ADDRESSABLE)
                 .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
                 .memory_factory(|_| {
-                    Err(rhetsim_core::error::OmniError::InvalidConfig(
+                    Err(rhetsim_core::error::RhetError::InvalidConfig(
                         "probe".into(),
                     ))
                 })

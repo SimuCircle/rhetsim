@@ -5,7 +5,7 @@
 //! without a component dependency in `rhetsim-core`.
 
 use crate::bus::mem_bus::MemBus;
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::host::HostMemory;
 use crate::mem::GuestMem;
 use crate::security::SecurityWorld;
@@ -221,23 +221,23 @@ impl DmaPortGuestMem {
     }
 }
 
-fn port_fault(fault: DmaFault, addr: u64) -> OmniError {
+fn port_fault(fault: DmaFault, addr: u64) -> RhetError {
     match fault {
-        DmaFault::Translation(iova) => OmniError::AddressNotMapped(iova),
+        DmaFault::Translation(iova) => RhetError::AddressNotMapped(iova),
         DmaFault::Permission => {
-            OmniError::PermissionDenied(format!("DMA access denied at {addr:#x}"))
+            RhetError::PermissionDenied(format!("DMA access denied at {addr:#x}"))
         }
         DmaFault::Target | DmaFault::NotReady | DmaFault::Reset => {
-            OmniError::InvalidState(fault.to_string())
+            RhetError::InvalidState(fault.to_string())
         }
         DmaFault::UnknownPort(_) | DmaFault::NotSupported => {
-            OmniError::InvalidConfig(fault.to_string())
+            RhetError::InvalidConfig(fault.to_string())
         }
     }
 }
 
 impl GuestMem for DmaPortGuestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         match &self.backing {
             Backing::Port {
                 lookup,
@@ -253,20 +253,20 @@ impl GuestMem for DmaPortGuestMem {
                 let size = memory.size();
                 let end = addr
                     .checked_add(len as u64)
-                    .ok_or(OmniError::AddressNotMapped(addr))?;
+                    .ok_or(RhetError::AddressNotMapped(addr))?;
                 if addr < base || end > base.saturating_add(size) {
-                    return Err(OmniError::AddressNotMapped(addr));
+                    return Err(RhetError::AddressNotMapped(addr));
                 }
                 let mut out = vec![0u8; len];
                 memory.read_bytes(addr - base, &mut out)?;
                 Ok(out)
             }
             Backing::Bus { bus, world } => bus.read_bytes(addr, len, 0, *world),
-            Backing::Unavailable => Err(OmniError::AddressNotMapped(addr)),
+            Backing::Unavailable => Err(RhetError::AddressNotMapped(addr)),
         }
     }
 
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         match &self.backing {
             Backing::Port {
                 lookup,
@@ -282,14 +282,14 @@ impl GuestMem for DmaPortGuestMem {
                 let size = memory.size();
                 let end = addr
                     .checked_add(data.len() as u64)
-                    .ok_or(OmniError::AddressNotMapped(addr))?;
+                    .ok_or(RhetError::AddressNotMapped(addr))?;
                 if addr < base || end > base.saturating_add(size) {
-                    return Err(OmniError::AddressNotMapped(addr));
+                    return Err(RhetError::AddressNotMapped(addr));
                 }
                 memory.write_bytes(addr - base, data)
             }
             Backing::Bus { bus, world } => bus.write_bytes(addr, data, 0, *world),
-            Backing::Unavailable => Err(OmniError::AddressNotMapped(addr)),
+            Backing::Unavailable => Err(RhetError::AddressNotMapped(addr)),
         }
     }
 }

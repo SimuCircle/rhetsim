@@ -1,6 +1,6 @@
 //! MemTarget adapter for a unit held by the unit registry.
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::mem::{AtomicOp, MemAccessSize, MemTarget};
 use crate::sync::MutexExt;
 use crate::unit::Unit;
@@ -20,12 +20,12 @@ impl UnitMemTarget {
         Self { unit }
     }
 
-    fn with_target<R>(&self, f: impl FnOnce(&dyn MemTarget) -> R) -> OmniResult<R> {
+    fn with_target<R>(&self, f: impl FnOnce(&dyn MemTarget) -> R) -> RhetResult<R> {
         let guard = self.unit.lock_or_recover();
         let target = guard
             .capability::<crate::unit::MemTargetCapability>()
             .ok_or_else(|| {
-                OmniError::Internal(format!("unit '{}' is not addressable", guard.id()))
+                RhetError::Internal(format!("unit '{}' is not addressable", guard.id()))
             })?;
         Ok(f(target))
     }
@@ -44,15 +44,15 @@ impl MemTarget for UnitMemTarget {
         self.with_target(|target| target.size()).unwrap_or(0)
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.with_target(|target| target.read(offset, size))?
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         self.with_target(|target| target.write(offset, size, value))?
     }
 
-    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
+    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> RhetResult<u64> {
         self.with_target(|target| target.read_from(offset, size, initiator))?
     }
 
@@ -62,11 +62,11 @@ impl MemTarget for UnitMemTarget {
         size: MemAccessSize,
         value: u64,
         initiator: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.with_target(|target| target.write_from(offset, size, value, initiator))?
     }
 
-    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.with_target(|target| target.atomic_load(offset, size))?
     }
 
@@ -76,7 +76,7 @@ impl MemTarget for UnitMemTarget {
         size: MemAccessSize,
         op: AtomicOp,
         src: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.with_target(|target| target.atomic_rmw(offset, size, op, src))?
     }
 
@@ -86,15 +86,15 @@ impl MemTarget for UnitMemTarget {
         size: MemAccessSize,
         expected: u64,
         new: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.with_target(|target| target.atomic_cas(offset, size, expected, new))?
     }
 
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         self.with_target(|target| target.read_bulk(offset, buf))?
     }
 
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         self.with_target(|target| target.write_bulk(offset, buf))?
     }
 }

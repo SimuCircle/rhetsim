@@ -1,21 +1,21 @@
 //! ExecutionBackend / DebugBackend — 执行后端接口
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 
 /// 所有"会动"的硬件单元的统一执行接口。
 /// CPU、NPU、DPU、DMA 引擎都实现此 trait。
 pub trait ExecutionBackend: Send + Sync {
     /// 执行一段时间，返回实际消耗的纳秒数
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64>;
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64>;
 
     /// 复位执行状态
-    fn reset(&mut self) -> OmniResult<()>;
+    fn reset(&mut self) -> RhetResult<()>;
 
     /// 序列化状态（用于快照/迁移）
-    fn save_state(&self) -> OmniResult<Vec<u8>>;
+    fn save_state(&self) -> RhetResult<Vec<u8>>;
 
     /// 反序列化并恢复状态
-    fn load_state(&mut self, data: &[u8]) -> OmniResult<()>;
+    fn load_state(&mut self, data: &[u8]) -> RhetResult<()>;
 
     /// Backend 名称（用于日志/调试）
     fn backend_name(&self) -> &'static str;
@@ -26,13 +26,13 @@ pub trait ExecutionBackend: Send + Sync {
     }
 
     /// 暂停执行
-    fn pause(&mut self) -> OmniResult<()> {
-        Err(crate::error::OmniError::NotSupported("pause"))
+    fn pause(&mut self) -> RhetResult<()> {
+        Err(crate::error::RhetError::NotSupported("pause"))
     }
 
     /// 恢复执行
-    fn resume(&mut self) -> OmniResult<()> {
-        Err(crate::error::OmniError::NotSupported("resume"))
+    fn resume(&mut self) -> RhetResult<()> {
+        Err(crate::error::RhetError::NotSupported("resume"))
     }
 
     /// 上报事件（VM exit、中断等）
@@ -44,22 +44,22 @@ pub trait ExecutionBackend: Send + Sync {
 /// 调试接口扩展（CPU 类 Unit 实现）
 pub trait DebugBackend: ExecutionBackend {
     /// 读取寄存器
-    fn read_reg(&self, reg_id: u64) -> OmniResult<u64>;
+    fn read_reg(&self, reg_id: u64) -> RhetResult<u64>;
 
     /// 写入寄存器
-    fn write_reg(&mut self, reg_id: u64, val: u64) -> OmniResult<()>;
+    fn write_reg(&mut self, reg_id: u64, val: u64) -> RhetResult<()>;
 
     /// 当前 PC
     fn pc(&self) -> u64;
 
     /// 插入断点
-    fn insert_breakpoint(&mut self, addr: u64) -> OmniResult<()>;
+    fn insert_breakpoint(&mut self, addr: u64) -> RhetResult<()>;
 
     /// 移除断点
-    fn remove_breakpoint(&mut self, addr: u64) -> OmniResult<()>;
+    fn remove_breakpoint(&mut self, addr: u64) -> RhetResult<()>;
 
     /// 单步执行
-    fn single_step(&mut self) -> OmniResult<StepResult>;
+    fn single_step(&mut self) -> RhetResult<StepResult>;
 }
 
 /// 单步执行结果

@@ -409,7 +409,7 @@ fn arm_soc_full_platform() {
 //   0x100  TX data port    (W)   byte appended to tx_buf
 //   0x108  RX data port    (R)   byte popped from rx_buf (0 if empty)
 
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::sync::RwLockExt;
 use rhetsim_core::unit::{Unit, UnitId};
 use std::collections::VecDeque;
@@ -493,7 +493,7 @@ impl Unit for MmioConsole {
         "virtio-console"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut st = self.state.write_or_recover();
         st.status = 0;
         st.interrupt_status = 0;
@@ -525,7 +525,7 @@ impl MemTarget for MmioConsole {
         REG_SIZE
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let st = self.state.read_or_recover();
         Ok(match offset {
             REG_MAGIC => VIRTIO_MAGIC as u64,
@@ -545,7 +545,7 @@ impl MemTarget for MmioConsole {
         })
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         match offset {
             REG_DEVICE_FEATURES_SEL | REG_DRIVER_FEATURES_SEL => {}
             REG_DRIVER_FEATURES => {

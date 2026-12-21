@@ -5,7 +5,7 @@
 //! (IOMMU/checker visibility).
 
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::RealizeCtx;
@@ -47,24 +47,24 @@ impl DmaClient {
     }
 
     /// Read `len` bytes.
-    pub fn read_bytes(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    pub fn read_bytes(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         self.bus.read_bytes(addr, len, self.initiator, self.world)
     }
 
     /// Write `data` bytes.
-    pub fn write_bytes(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write_bytes(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         self.bus.write_bytes(addr, data, self.initiator, self.world)
     }
 
     /// Read one little-endian u32.
-    pub fn read_u32(&self, addr: u64) -> OmniResult<u32> {
+    pub fn read_u32(&self, addr: u64) -> RhetResult<u32> {
         self.bus
             .read(addr, MemAccessSize::U32, self.initiator, self.world)
             .map(|value| value as u32)
     }
 
     /// Write one little-endian u32.
-    pub fn write_u32(&self, addr: u64, value: u32) -> OmniResult<()> {
+    pub fn write_u32(&self, addr: u64, value: u32) -> RhetResult<()> {
         self.bus.write(
             addr,
             MemAccessSize::U32,

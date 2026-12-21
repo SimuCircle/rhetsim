@@ -19,7 +19,7 @@ use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc, ModelGuarantees,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::service::SharedServices;
@@ -32,10 +32,10 @@ pub(crate) const SERVICE_KIND: &str = "rhetsim-dpu-sapphire-service";
 pub(crate) const DOORBELL_KIND: &str = "rhetsim-dpu-sapphire-doorbell";
 pub(crate) const HOSTWIN_KIND: &str = "rhetsim-dpu-sapphire-hostwin";
 
-fn bridge_for(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Arc<DpuBridge>> {
+fn bridge_for(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Arc<DpuBridge>> {
     let key = DpuBridge::service_key(ctx.domain.as_str());
     ctx.services.get_typed::<DpuBridge>(&key).ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "DPU child unit '{}' in domain '{}' has no composite bridge",
             ctx.id,
             ctx.domain.as_str()
@@ -61,11 +61,11 @@ impl Unit for DpuSocUnit {
         super::DPU_SOC_KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         let domain = self.domain.as_str().to_string();
         let dram = bridge::DpuBridge::host_memory_for_domain(&self.services, &domain, "dram0")
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "DPU child domain '{}' has no dram0 host memory",
                     self.domain.as_str()
                 ))
@@ -74,7 +74,7 @@ impl Unit for DpuSocUnit {
         let sram =
             bridge::DpuBridge::host_memory_for_domain(&self.services, &domain, "virtio_sram0")
                 .ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "DPU child domain '{}' has no virtio_sram0 host memory",
                         self.domain.as_str()
                     ))
@@ -124,7 +124,7 @@ impl Unit for DpuSocUnit {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         if let Some(service) = self.bridge.service() {
             service.reset();
         }
@@ -159,7 +159,7 @@ impl Unit for DpuServiceUnit {
         SERVICE_KIND
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         if let Some(service) = self.bridge.service() {
             service.reset();
         }
@@ -223,7 +223,7 @@ impl MemTarget for DpuDoorbellUnit {
         DOORBELL_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         if offset == INNER_DOORBELL_HOST_VALUE {
             let value = self
                 .bridge
@@ -236,7 +236,7 @@ impl MemTarget for DpuDoorbellUnit {
         }
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, _val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, _val: u64) -> RhetResult<()> {
         match offset {
             INNER_DOORBELL_RING_MSI => {
                 if let Some(state) = self.bridge.state() {
@@ -312,16 +312,16 @@ impl MemTarget for DpuHostWindowUnit {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let Some((guest, _)) = self.bridge.guest() else {
-            return Err(OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset));
+            return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         };
         let len = Self::access_len(size);
         let end = offset
             .checked_add(len as u64)
-            .ok_or_else(|| OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset))?;
+            .ok_or_else(|| RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset))?;
         if end > self.size {
-            return Err(OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset));
+            return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         }
         let bytes = guest.read_guest(offset, len)?;
         Ok(u64::from_le_bytes(
@@ -336,16 +336,16 @@ impl MemTarget for DpuHostWindowUnit {
         ))
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let Some((guest, _)) = self.bridge.guest() else {
-            return Err(OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset));
+            return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         };
         let len = Self::access_len(size);
         let end = offset
             .checked_add(len as u64)
-            .ok_or_else(|| OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset))?;
+            .ok_or_else(|| RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset))?;
         if end > self.size {
-            return Err(OmniError::AddressNotMapped(HOST_WINDOW_BASE + offset));
+            return Err(RhetError::AddressNotMapped(HOST_WINDOW_BASE + offset));
         }
         let bytes = val.to_le_bytes();
         if len > bytes.len() {
@@ -361,7 +361,7 @@ impl MemTarget for DpuHostWindowUnit {
 fn register_bridge_unit<T>(
     kind: &str,
     roles: &[ComponentRole],
-    build: fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>>,
+    build: fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>>,
 ) -> Result<ComponentClass, ComponentError>
 where
     T: rhetsim_kit::unit::UnitCapsSchema,

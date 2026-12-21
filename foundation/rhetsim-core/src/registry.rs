@@ -1,6 +1,6 @@
 //! UnitRegistry — 全局单元注册表
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::sync::MutexExt;
 use crate::unit::{Unit, UnitCaps, UnitId};
 use std::collections::BTreeMap;
@@ -27,20 +27,20 @@ impl UnitRegistry {
     }
 
     /// 注册一个 Unit，拒绝重复 ID。
-    pub fn try_register(&mut self, unit: Box<dyn Unit>) -> OmniResult<UnitId> {
+    pub fn try_register(&mut self, unit: Box<dyn Unit>) -> RhetResult<UnitId> {
         let id = unit.id().clone();
         if self.units.contains_key(&id) {
-            return Err(OmniError::UnitAlreadyExists(id.to_string()));
+            return Err(RhetError::UnitAlreadyExists(id.to_string()));
         }
         self.units.insert(id.clone(), Arc::new(Mutex::new(unit)));
         Ok(id)
     }
 
     /// Register an already-shared unit handle, rejecting duplicate IDs.
-    pub fn try_register_shared(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) -> OmniResult<UnitId> {
+    pub fn try_register_shared(&mut self, unit: Arc<Mutex<Box<dyn Unit>>>) -> RhetResult<UnitId> {
         let id = unit.lock_or_recover().id().clone();
         if self.units.contains_key(&id) {
-            return Err(OmniError::UnitAlreadyExists(id.to_string()));
+            return Err(RhetError::UnitAlreadyExists(id.to_string()));
         }
         self.units.insert(id.clone(), unit);
         Ok(id)

@@ -10,7 +10,7 @@ use rhetsim_ai2d_k230_perf::timing::Ai2dTiming;
 use rhetsim_kit::backend::timing::TimingKind;
 use rhetsim_kit::backend::timing::TimingModel;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::mem::MemAttrs;
 use rhetsim_kit::mem::MemTarget;
@@ -51,7 +51,7 @@ impl MemTarget for Ram {
     fn size(&self) -> u64 {
         self.data.read().unwrap().len() as u64
     }
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read().unwrap();
         let start = offset as usize;
         let mut value = 0u64;
@@ -60,7 +60,7 @@ impl MemTarget for Ram {
         }
         Ok(value)
     }
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut data = self.data.write().unwrap();
         let start = offset as usize;
         for i in 0..size as usize {
@@ -76,11 +76,11 @@ struct Sink {
 }
 
 impl IrqSink for Sink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.raises.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.lowers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

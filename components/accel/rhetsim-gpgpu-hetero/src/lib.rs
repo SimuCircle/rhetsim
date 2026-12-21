@@ -14,7 +14,7 @@ use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::backend::transaction::{
     Completion, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::Arc;
@@ -72,7 +72,7 @@ impl Gpgpu {
         entry: u64,
         grid: [u32; 3],
         block: [u32; 3],
-    ) -> OmniResult<Completion> {
+    ) -> RhetResult<Completion> {
         self.ctrl.submit(Request::new(RequestOp::Kernel {
             entry,
             grid,
@@ -87,7 +87,7 @@ impl Gpgpu {
         entry: u64,
         grid: [u32; 3],
         block: [u32; 3],
-    ) -> OmniResult<TransactionId> {
+    ) -> RhetResult<TransactionId> {
         self.ctrl.submit_async(Request::new(RequestOp::Kernel {
             entry,
             grid,
@@ -98,11 +98,11 @@ impl Gpgpu {
 }
 
 impl TransactionEngine for Gpgpu {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.ctrl.submit(request)
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.ctrl.submit_async(request)
     }
 
@@ -124,7 +124,7 @@ impl Unit for Gpgpu {
         KIND
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.ctrl.reset();
         self.vram.reset()
     }
@@ -173,20 +173,20 @@ impl MetricsSource for Gpgpu {
 }
 
 impl ExecutionBackend for Gpgpu {
-    fn exec(&mut self, _budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, _budget_ns: u64) -> RhetResult<u64> {
         self.ctrl.process_command()
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Unit::reset(self)
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
-        Err(OmniError::NotSupported("gpgpu snapshot"))
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
+        Err(RhetError::NotSupported("gpgpu snapshot"))
     }
 
-    fn load_state(&mut self, _data: &[u8]) -> OmniResult<()> {
-        Err(OmniError::NotSupported("gpgpu snapshot"))
+    fn load_state(&mut self, _data: &[u8]) -> RhetResult<()> {
+        Err(RhetError::NotSupported("gpgpu snapshot"))
     }
 
     fn backend_name(&self) -> &'static str {

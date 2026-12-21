@@ -5,7 +5,7 @@
 //! container, checksum handling, memory layout and QEMU fw_cfg linker/loader
 //! script generation.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{PropValue, SystemDescSink};
 
 /// Standard ACPI table header length.
@@ -91,15 +91,15 @@ impl AcpiTableSet {
     }
 
     /// Add one table after validating its signature and header length.
-    pub fn add_table(&mut self, signature: [u8; 4], data: Vec<u8>) -> OmniResult<()> {
+    pub fn add_table(&mut self, signature: [u8; 4], data: Vec<u8>) -> RhetResult<()> {
         if data.len() < HEADER_LEN {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "ACPI table '{}' is shorter than the {HEADER_LEN}-byte header",
                 String::from_utf8_lossy(&signature)
             )));
         }
         if data[0..4] != signature {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "ACPI table signature mismatch: expected {}, table header has {}",
                 String::from_utf8_lossy(&signature),
                 String::from_utf8_lossy(&data[0..4])
@@ -107,14 +107,14 @@ impl AcpiTableSet {
         }
         let declared = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
         if declared != data.len() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "ACPI table '{}' declares length {declared}, payload is {} bytes",
                 String::from_utf8_lossy(&signature),
                 data.len()
             )));
         }
         if self.tables.iter().any(|table| table.signature == signature) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "duplicate ACPI table signature '{}'",
                 String::from_utf8_lossy(&signature)
             )));
@@ -134,7 +134,7 @@ impl AcpiTableSet {
     ///
     /// The returned regions are ready to be loaded at their absolute guest
     /// addresses; `rsdp_addr` is the address to publish to the guest.
-    pub fn memory_layout(&self, base: u64) -> OmniResult<MemoryAcpi> {
+    pub fn memory_layout(&self, base: u64) -> RhetResult<MemoryAcpi> {
         let mut tables = self.tables.clone();
         let xsdt_tables: Vec<usize> = tables
             .iter()
@@ -197,7 +197,7 @@ impl AcpiTableSet {
         for (slot, index) in xsdt_tables.iter().enumerate() {
             let addr = base + table_offsets[*index];
             let addr32 = u32::try_from(addr).map_err(|_| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "ACPI table '{}' address {addr:#x} does not fit the RSDT 32-bit entry",
                     String::from_utf8_lossy(&tables[*index].signature)
                 ))
@@ -211,7 +211,7 @@ impl AcpiTableSet {
         let rsdt_addr = base + rsdt_off;
         let xsdt_addr = base + xsdt_off;
         let rsdt_addr32 = u32::try_from(rsdt_addr).map_err(|_| {
-            OmniError::InvalidConfig(format!("RSDT address {rsdt_addr:#x} does not fit u32"))
+            RhetError::InvalidConfig(format!("RSDT address {rsdt_addr:#x} does not fit u32"))
         })?;
         let mut rsdp = vec![0u8; 36];
         rsdp[0..8].copy_from_slice(b"RSD PTR ");
@@ -238,7 +238,7 @@ impl AcpiTableSet {
 
     /// Build the QEMU fw_cfg `etc/acpi/tables` blob and `etc/table-loader`
     /// script for firmware boots.
-    pub fn firmware_layout(&self) -> OmniResult<FirmwareAcpi> {
+    pub fn firmware_layout(&self) -> RhetResult<FirmwareAcpi> {
         let tables: Vec<AcpiTable> = self.tables.clone();
         let xsdt_indices: Vec<usize> = tables
             .iter()
@@ -365,19 +365,19 @@ impl AcpiTableSet {
 }
 
 impl SystemDescSink for AcpiTableSet {
-    fn add_node(&mut self, _path: &str) -> OmniResult<()> {
-        Err(OmniError::InvalidConfig(
+    fn add_node(&mut self, _path: &str) -> RhetResult<()> {
+        Err(RhetError::InvalidConfig(
             "ACPI sink does not accept device-tree nodes".to_string(),
         ))
     }
 
-    fn set_property(&mut self, _path: &str, _name: &str, _value: PropValue) -> OmniResult<()> {
-        Err(OmniError::InvalidConfig(
+    fn set_property(&mut self, _path: &str, _name: &str, _value: PropValue) -> RhetResult<()> {
+        Err(RhetError::InvalidConfig(
             "ACPI sink does not accept device-tree properties".to_string(),
         ))
     }
 
-    fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> OmniResult<()> {
+    fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> RhetResult<()> {
         self.add_table(signature, table)
     }
 }

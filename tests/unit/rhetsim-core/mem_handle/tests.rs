@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::mem_handle::*;
 use rhetsim_core::unit::{Unit, UnitId};
@@ -20,13 +20,13 @@ impl MemTarget for InitiatorTarget {
     fn size(&self) -> u64 {
         0x1000
     }
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
-    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> RhetResult<()> {
         Ok(())
     }
-    fn read_from(&self, _offset: u64, _size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
+    fn read_from(&self, _offset: u64, _size: MemAccessSize, initiator: u32) -> RhetResult<u64> {
         self.last_initiator.store(initiator, Ordering::Relaxed);
         Ok(u64::from(initiator))
     }
@@ -36,7 +36,7 @@ impl MemTarget for InitiatorTarget {
         _size: MemAccessSize,
         _val: u64,
         initiator: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.last_initiator.store(initiator, Ordering::Relaxed);
         Ok(())
     }

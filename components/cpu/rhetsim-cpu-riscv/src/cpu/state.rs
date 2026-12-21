@@ -9,7 +9,7 @@ use crate::engine::jit::JitEngine;
 use crate::isa::arch::ArchState;
 use crate::isa::profile::RiscvCpuType;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use rhetsim_kit::unit::UnitId;
@@ -119,25 +119,25 @@ impl RiscvCpu {
 
     /// Load `data` at `offset` bytes from `mem_base`, returning an error
     /// instead of truncating or silently dropping bus write failures.
-    pub fn load_binary(&mut self, data: &[u8], offset: u64) -> OmniResult<()> {
+    pub fn load_binary(&mut self, data: &[u8], offset: u64) -> RhetResult<()> {
         let id = self.id.as_str().to_string();
         self.validate_load_range(offset, data.len() as u64)?;
         let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
             ))
         })?;
         let world = access_world(self.priv_mode);
         for (i, &byte) in data.iter().enumerate() {
             let current = addr.checked_add(i as u64).ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "RISC-V CPU '{id}': load address overflows at offset 0x{offset:x}"
                 ))
             })?;
             self.bus
                 .write(current, MemAccessSize::U8, byte as u64, 0, world)
                 .map_err(|error| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{id}': load failed at 0x{current:x}: {error}"
                     ))
                 })?;
@@ -145,15 +145,15 @@ impl RiscvCpu {
         Ok(())
     }
 
-    pub(crate) fn validate_load_range(&self, offset: u64, len: u64) -> OmniResult<()> {
+    pub(crate) fn validate_load_range(&self, offset: u64, len: u64) -> RhetResult<()> {
         let id = self.id.as_str();
         let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{id}': load offset 0x{offset:x} overflows address space"
             ))
         })?;
         let end = addr.checked_add(len).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{id}': load range overflows at 0x{offset:x}"
             ))
         })?;
@@ -173,7 +173,7 @@ impl RiscvCpu {
                 })
                 .max_by_key(|mapping| mapping.base)
             else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "RISC-V CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
                 )));
             };
@@ -184,35 +184,35 @@ impl RiscvCpu {
             cursor = next;
         }
         if cursor < end {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{id}': load range [0x{addr:x}..0x{end:x}) is not backed by writable memory"
             )));
         }
         Ok(())
     }
 
-    pub(crate) fn fill_zero(&mut self, offset: u64, len: u64) -> OmniResult<()> {
+    pub(crate) fn fill_zero(&mut self, offset: u64, len: u64) -> RhetResult<()> {
         if len == 0 {
             return Ok(());
         }
         let id = self.id.as_str().to_string();
         self.validate_load_range(offset, len)?;
         let addr = self.mem_base.checked_add(offset).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{id}': zero-fill offset 0x{offset:x} overflows address space"
             ))
         })?;
         let world = access_world(self.priv_mode);
         for i in 0..len {
             let current = addr.checked_add(i).ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "RISC-V CPU '{id}': zero-fill address overflows at offset 0x{offset:x}"
                 ))
             })?;
             self.bus
                 .write(current, MemAccessSize::U8, 0, 0, world)
                 .map_err(|error| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{id}': zero-fill failed at 0x{current:x}: {error}"
                     ))
                 })?;

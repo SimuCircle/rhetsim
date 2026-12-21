@@ -3,7 +3,7 @@
 use super::error::{catch_panic, take_error};
 use super::host::HostEnv;
 use super::library::PluginLibrary;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqKind, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::sync::MutexExt;
@@ -114,7 +114,7 @@ pub(super) fn create_plugin_unit(
     irq_ports: Vec<String>,
     caps: UnitCaps,
     library: Arc<PluginLibrary>,
-) -> OmniResult<Box<dyn Unit>> {
+) -> RhetResult<Box<dyn Unit>> {
     let clock = ctx.clock();
     let irq_descs = irq_descs(&irq_ports);
     let env = HostEnv::new(
@@ -129,7 +129,7 @@ pub(super) fn create_plugin_unit(
         "{}".to_string()
     } else {
         serde_json::to_string(ctx.config)
-            .map_err(|error| OmniError::InvalidConfig(format!("serialize config: {error}")))?
+            .map_err(|error| RhetError::InvalidConfig(format!("serialize config: {error}")))?
     };
     let id_text = ctx.id.as_str().to_string();
     let mut bytes = [0u8; 512];
@@ -159,12 +159,12 @@ pub(super) fn create_plugin_unit(
             message
         };
         return Err(if code == RH_ERR_INVALID_CONFIG {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (plugin kind '{kind}'): {message}",
                 ctx.id
             ))
         } else {
-            OmniError::RealizeFailed(format!(
+            RhetError::RealizeFailed(format!(
                 "unit '{}' (plugin kind '{kind}') create failed: {message}",
                 ctx.id
             ))
@@ -182,17 +182,17 @@ pub(super) fn create_plugin_unit(
     }))
 }
 
-fn map_plugin_status(code: i32, message: String, offset: Option<u64>) -> OmniError {
+fn map_plugin_status(code: i32, message: String, offset: Option<u64>) -> RhetError {
     match code {
-        RH_ERR_NOT_SUPPORTED => OmniError::NotSupported("plugin operation"),
-        RH_ERR_INVALID_CONFIG => OmniError::InvalidConfig(message),
-        RH_ERR_INVALID_ARG => OmniError::InvalidConfig(message),
-        RH_ERR_ADDRESS => OmniError::AddressNotMapped(offset.unwrap_or(0)),
-        RH_ERR_IRQ => OmniError::IrqNotFound(message),
-        RH_ERR_BUSY => OmniError::Busy(message),
-        RH_ERR_INVALID_STATE => OmniError::InvalidState(message),
-        RH_ERR_PANIC => OmniError::Internal(format!("plugin panicked: {message}")),
-        _ => OmniError::Internal(format!("plugin error {code}: {message}")),
+        RH_ERR_NOT_SUPPORTED => RhetError::NotSupported("plugin operation"),
+        RH_ERR_INVALID_CONFIG => RhetError::InvalidConfig(message),
+        RH_ERR_INVALID_ARG => RhetError::InvalidConfig(message),
+        RH_ERR_ADDRESS => RhetError::AddressNotMapped(offset.unwrap_or(0)),
+        RH_ERR_IRQ => RhetError::IrqNotFound(message),
+        RH_ERR_BUSY => RhetError::Busy(message),
+        RH_ERR_INVALID_STATE => RhetError::InvalidState(message),
+        RH_ERR_PANIC => RhetError::Internal(format!("plugin panicked: {message}")),
+        _ => RhetError::Internal(format!("plugin error {code}: {message}")),
     }
 }
 
@@ -200,7 +200,7 @@ fn call_plugin_status(
     context: &str,
     offset: Option<u64>,
     call: impl FnOnce(*mut RhErrorV1) -> i32,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let mut bytes = [0u8; 512];
     let mut error = RhErrorV1::with_buffer(&mut bytes);
     let status = match catch_panic(|| call(&mut error)) {
@@ -231,7 +231,7 @@ impl Unit for PluginUnit {
         self.kind
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         {
             let mut state = self.env.state.lock_or_recover();
             state.mem_bus = ctx.mem_bus.clone();
@@ -252,7 +252,7 @@ impl Unit for PluginUnit {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         if let Some(reset) = self.ops.reset {
             let handle = self.handle;
             call_plugin_status(&format!("unit '{}' reset", self.id), None, |error| {
@@ -307,9 +307,9 @@ impl MemTarget for PluginUnit {
         }
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let Some(read) = self.ops.mmio_read else {
-            return Err(OmniError::NotSupported("plugin MMIO read"));
+            return Err(RhetError::NotSupported("plugin MMIO read"));
         };
         let width = access_bytes(size)?;
         let handle = self.handle;
@@ -326,9 +326,9 @@ impl MemTarget for PluginUnit {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let Some(write) = self.ops.mmio_write else {
-            return Err(OmniError::NotSupported("plugin MMIO write"));
+            return Err(RhetError::NotSupported("plugin MMIO write"));
         };
         let width = access_bytes(size)?;
         let handle = self.handle;
@@ -344,12 +344,12 @@ impl MemTarget for PluginUnit {
     }
 }
 
-fn access_bytes(size: MemAccessSize) -> OmniResult<u32> {
+fn access_bytes(size: MemAccessSize) -> RhetResult<u32> {
     match size {
         MemAccessSize::U8 => Ok(1),
         MemAccessSize::U16 => Ok(2),
         MemAccessSize::U32 => Ok(4),
         MemAccessSize::U64 => Ok(8),
-        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+        MemAccessSize::U128 => Err(RhetError::InvalidAccessSize(16)),
     }
 }

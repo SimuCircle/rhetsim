@@ -7,7 +7,7 @@
 mod support;
 
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_cpu_x86::{CpuMode, KvmCpu};
 use std::sync::{Arc, Mutex};
@@ -42,12 +42,12 @@ impl MemTarget for MockMmio {
         MMIO_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.reads.lock().unwrap().push((offset, size));
         Ok(0xcafe_babe)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let _ = size;
         self.writes.lock().unwrap().push((offset, val));
         Ok(())
@@ -118,7 +118,7 @@ fn mmio_without_bus_is_an_error() {
 
     let error = cpu.run().expect_err("MMIO without a bus must fail");
     assert!(
-        matches!(error, rhetsim_core::error::OmniError::AddressNotMapped(addr) if addr == MMIO_BASE),
+        matches!(error, rhetsim_core::error::RhetError::AddressNotMapped(addr) if addr == MMIO_BASE),
         "unexpected error: {error}"
     );
 }

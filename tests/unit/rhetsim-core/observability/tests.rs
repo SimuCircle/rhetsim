@@ -1,6 +1,6 @@
 use rhetsim_core::checker::Checker;
 use rhetsim_core::checker::{CheckerMode, MemChecker};
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_core::metrics::sample;
 use rhetsim_core::metrics::MetricSample;
 use rhetsim_core::metrics::MetricsSource;
@@ -105,7 +105,7 @@ fn error_injector_test_double_feeds_checker_and_ras() {
     let error = injector
         .inject(ErrorInjection::new("npu0", "injected_fault", 0x3000))
         .expect_err("fail-mode checker must reject injected error");
-    assert!(matches!(error, OmniError::CheckerViolation(_)));
+    assert!(matches!(error, RhetError::CheckerViolation(_)));
     assert_eq!(injector.count(), 1);
     assert!(injector.inject(ErrorInjection::new("", "bad", 0)).is_err());
     injector.clear();

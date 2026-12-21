@@ -2,7 +2,7 @@
 
 use super::{Scheduler, SchedulerState, ScopeRunState, ScopedSyncBus, ScopedUnit, UnitArc};
 use rhetsim_core::bus::sync_bus::SyncBus;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_kit::{DomainPath, ExecutionScope, ExecutionScopeKind, ScopeOrigin};
@@ -120,9 +120,9 @@ impl Scheduler {
         self.scopes.iter_mut().find(|handle| handle.id() == scope)
     }
 
-    fn scope_mut(&mut self, scope: u32) -> OmniResult<&mut ExecutionScope> {
+    fn scope_mut(&mut self, scope: u32) -> RhetResult<&mut ExecutionScope> {
         self.scope_handle_mut(scope)
-            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))
+            .ok_or_else(|| RhetError::UnitNotFound(format!("scope {scope}")))
     }
 
     /// Scope lifecycle state, if registered.
@@ -130,7 +130,7 @@ impl Scheduler {
         self.scope_handle(scope).map(ExecutionScope::state)
     }
 
-    fn notify_scope_pause(&self, scope: u32) -> OmniResult<()> {
+    fn notify_scope_pause(&self, scope: u32) -> RhetResult<()> {
         for scoped in &self.units {
             if scoped.scope != scope {
                 continue;
@@ -147,7 +147,7 @@ impl Scheduler {
         Ok(())
     }
 
-    fn notify_scope_resume(&self, scope: u32) -> OmniResult<()> {
+    fn notify_scope_resume(&self, scope: u32) -> RhetResult<()> {
         for scoped in &self.units {
             if scoped.scope != scope {
                 continue;
@@ -165,7 +165,7 @@ impl Scheduler {
     }
 
     /// Created -> Running.
-    pub fn start_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn start_scope(&mut self, scope: u32) -> RhetResult<()> {
         self.scope_mut(scope)?.start()?;
         self.record(
             "scheduler.scope",
@@ -175,7 +175,7 @@ impl Scheduler {
     }
 
     /// Running -> Paused.
-    pub fn pause_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn pause_scope(&mut self, scope: u32) -> RhetResult<()> {
         self.scope_mut(scope)?.pause()?;
         self.record(
             "scheduler.scope",
@@ -186,7 +186,7 @@ impl Scheduler {
     }
 
     /// Paused -> Running.
-    pub fn resume_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn resume_scope(&mut self, scope: u32) -> RhetResult<()> {
         self.scope_mut(scope)?.resume()?;
         self.record(
             "scheduler.scope",
@@ -199,16 +199,16 @@ impl Scheduler {
     /// Restart a Created/Stopped/Paused scope into Running (power-on after a
     /// power cycle or reset). Free-running progress is cleared; a scope that
     /// was Stopped cold-boots its harts/assets before running again.
-    pub fn restart_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn restart_scope(&mut self, scope: u32) -> RhetResult<()> {
         let previous = self
             .scope_state(scope)
-            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))?;
+            .ok_or_else(|| RhetError::UnitNotFound(format!("scope {scope}")))?;
         match previous {
             ScopeRunState::Created => self.scope_mut(scope)?.start()?,
             ScopeRunState::Stopped => self.scope_mut(scope)?.restart()?,
             ScopeRunState::Paused => self.scope_mut(scope)?.resume()?,
             ScopeRunState::Running => {
-                return Err(OmniError::InvalidState(format!(
+                return Err(RhetError::InvalidState(format!(
                     "scope {scope}: {} -> {}",
                     previous.name(),
                     ScopeRunState::Running.name()
@@ -225,7 +225,7 @@ impl Scheduler {
                 if let Some(state) = self.free_running.get_mut(&scope) {
                     lifecycle
                         .cold_boot(&mut state.spec.harts)
-                        .map_err(OmniError::InvalidState)?;
+                        .map_err(RhetError::InvalidState)?;
                 }
             }
         }
@@ -235,7 +235,7 @@ impl Scheduler {
 
     /// Stop a scope without firing power-off lifecycle hooks (used for run
     /// teardown, where the realized platform is still inspected afterwards).
-    pub fn stop_scope_preserving_state(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn stop_scope_preserving_state(&mut self, scope: u32) -> RhetResult<()> {
         self.scope_mut(scope)?.stop()?;
         self.record(
             "scheduler.scope",
@@ -246,10 +246,10 @@ impl Scheduler {
 
     /// Any non-stopped state -> Stopped. A running free-running scope
     /// discards its state on power-off.
-    pub fn stop_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn stop_scope(&mut self, scope: u32) -> RhetResult<()> {
         let previous = self
             .scope_state(scope)
-            .ok_or_else(|| OmniError::UnitNotFound(format!("scope {scope}")))?;
+            .ok_or_else(|| RhetError::UnitNotFound(format!("scope {scope}")))?;
         self.scope_mut(scope)?.stop()?;
         self.record(
             "scheduler.scope",
@@ -260,7 +260,7 @@ impl Scheduler {
                 if let Some(state) = self.free_running.get_mut(&scope) {
                     lifecycle
                         .power_off(&mut state.spec.harts)
-                        .map_err(OmniError::InvalidState)?;
+                        .map_err(RhetError::InvalidState)?;
                 }
             }
         }
@@ -274,7 +274,7 @@ impl Scheduler {
         &mut self,
         scope: u32,
         previous: ScopeRunState,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let Some(current) = self.scope_state(scope) else {
             return Ok(());
         };
@@ -286,7 +286,7 @@ impl Scheduler {
                 if let Some(state) = self.free_running.get_mut(&scope) {
                     lifecycle
                         .power_off(&mut state.spec.harts)
-                        .map_err(OmniError::InvalidState)?;
+                        .map_err(RhetError::InvalidState)?;
                 }
             }
             return Ok(());
@@ -300,7 +300,7 @@ impl Scheduler {
                         if let Some(state) = self.free_running.get_mut(&scope) {
                             lifecycle
                                 .cold_boot(&mut state.spec.harts)
-                                .map_err(OmniError::InvalidState)?;
+                                .map_err(RhetError::InvalidState)?;
                         }
                     }
                 }
@@ -319,13 +319,13 @@ impl Scheduler {
 
     /// Cold-boot a free-running scope after an in-place reset: clear slice
     /// progress and discard/reload its backend state through the lifecycle.
-    pub fn cold_boot_scope(&mut self, scope: u32) -> OmniResult<()> {
+    pub fn cold_boot_scope(&mut self, scope: u32) -> RhetResult<()> {
         self.reset_free_running_progress(scope);
         if let Some(lifecycle) = self.lifecycles.get(&scope).cloned() {
             if let Some(state) = self.free_running.get_mut(&scope) {
                 lifecycle
                     .cold_boot(&mut state.spec.harts)
-                    .map_err(OmniError::InvalidState)?;
+                    .map_err(RhetError::InvalidState)?;
             }
         }
         Ok(())

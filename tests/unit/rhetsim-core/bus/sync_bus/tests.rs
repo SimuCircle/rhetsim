@@ -2,7 +2,7 @@ use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::backend::timing::TimingModel;
 use rhetsim_core::bus::sync_bus::*;
 use rhetsim_core::checker::Checker;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::unit::Unit;
 use rhetsim_core::unit::UnitId;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ impl TimingModel for MockTiming {
         self.next
     }
 
-    fn advance(&mut self, now_ns: u64) -> OmniResult<()> {
+    fn advance(&mut self, now_ns: u64) -> RhetResult<()> {
         self.advances
             .lock()
             .expect("advance log poisoned")
@@ -165,7 +165,7 @@ impl TimingModel for OrderTiming {
         None
     }
 
-    fn advance(&mut self, _now_ns: u64) -> OmniResult<()> {
+    fn advance(&mut self, _now_ns: u64) -> RhetResult<()> {
         self.log.lock().expect("order log poisoned").push(self.name);
         Ok(())
     }

@@ -15,7 +15,7 @@ fn catalog_with_dram() -> ComponentCatalog {
     let dram = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Memory)
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .memory_factory(|_| {
-            Err(rhetsim_core::error::OmniError::InvalidConfig(
+            Err(rhetsim_core::error::RhetError::InvalidConfig(
                 "probe".into(),
             ))
         })

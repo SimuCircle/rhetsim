@@ -7,7 +7,7 @@ use crate::trace::{Trace, TraceSink};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::service::SharedServices;
 use rhetsim_core::time::TimelineHandle;
 use rhetsim_core::unit::UnitId;
@@ -55,7 +55,7 @@ pub struct ComponentBuildCtx<'a> {
 
 impl ComponentBuildCtx<'_> {
     /// Decode the raw config into the component's typed configuration.
-    pub fn config<C: ComponentConfig>(&self) -> OmniResult<C> {
+    pub fn config<C: ComponentConfig>(&self) -> RhetResult<C> {
         let empty = serde_json::Value::Object(serde_json::Map::new());
         let value = if self.config.is_null() {
             &empty
@@ -63,13 +63,13 @@ impl ComponentBuildCtx<'_> {
             self.config
         };
         let config: C = serde_json::from_value(value.clone()).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): {error}",
                 self.id, self.kind
             ))
         })?;
         config.validate().map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): {error}",
                 self.id, self.kind
             ))

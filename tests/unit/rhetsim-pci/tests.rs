@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::irq::MsiDesc;
 use rhetsim_core::irq::MsiSender;
@@ -11,14 +11,14 @@ struct SinkLog {
 }
 
 impl IrqSink for SinkLog {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.raises.lock().unwrap().push(irq_num);
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         Ok(())
     }
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         self.pulses.lock().unwrap().push(irq_num);
         Ok(())
     }

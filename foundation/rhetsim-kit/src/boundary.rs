@@ -8,7 +8,7 @@
 
 use crate::power::{DomainPowerState, PowerAction};
 use crate::registry::DomainPath;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::qos::{QosCompletion, QosProfile, QosRequest};
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::unit::UnitId;
@@ -437,21 +437,21 @@ pub trait Boundary: Send {
     /// Current lifecycle state.
     fn state(&self) -> BoundaryState;
     /// Arm the boundary after both side views are realized.
-    fn arm(&mut self) -> OmniResult<()>;
+    fn arm(&mut self) -> RhetResult<()>;
     /// Quiesce boundary requests.
-    fn quiesce(&mut self) -> OmniResult<()>;
+    fn quiesce(&mut self) -> RhetResult<()>;
     /// Clear shared state and deassert outstanding IRQ lines.
-    fn reset(&mut self) -> OmniResult<()>;
+    fn reset(&mut self) -> RhetResult<()>;
 
     /// Drain guest power requests; boundary kinds without a power mailbox
     /// return an empty list.
-    fn take_power_requests(&mut self) -> OmniResult<Vec<BoundaryPowerRequest>> {
+    fn take_power_requests(&mut self) -> RhetResult<Vec<BoundaryPowerRequest>> {
         Ok(Vec::new())
     }
 
     /// Latch a power completion into the requesting side's status register.
-    fn complete_power_request(&mut self, _completion: BoundaryPowerCompletion) -> OmniResult<()> {
-        Err(OmniError::NotSupported("boundary power completion"))
+    fn complete_power_request(&mut self, _completion: BoundaryPowerCompletion) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary power completion"))
     }
 
     /// Publish the peer domain's power state for `side`'s POWER_STATE read.
@@ -459,13 +459,13 @@ pub trait Boundary: Send {
         &mut self,
         _side: BoundarySideId,
         _state: DomainPowerState,
-    ) -> OmniResult<()> {
-        Err(OmniError::NotSupported("boundary power state"))
+    ) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary power state"))
     }
 
     /// Read a boundary-owned observation without consuming protocol state.
-    fn probe(&self, _side: BoundarySideId, _probe: &BoundaryProbe) -> OmniResult<u64> {
-        Err(OmniError::NotSupported("boundary probe"))
+    fn probe(&self, _side: BoundarySideId, _probe: &BoundaryProbe) -> RhetResult<u64> {
+        Err(RhetError::NotSupported("boundary probe"))
     }
 
     /// Runtime timed QoS adapter of fabric-port boundaries (A3); other
@@ -475,8 +475,8 @@ pub trait Boundary: Send {
     }
 
     /// Function-level reset (PCIe FLR), not a domain or device reset.
-    fn reset_function(&mut self, _side: BoundarySideId) -> OmniResult<()> {
-        Err(OmniError::NotSupported("boundary function reset"))
+    fn reset_function(&mut self, _side: BoundarySideId) -> RhetResult<()> {
+        Err(RhetError::NotSupported("boundary function reset"))
     }
 
     /// Declared QoS timing profile, when this boundary enforces one.
@@ -486,8 +486,8 @@ pub trait Boundary: Send {
 
     /// Plan deterministic request completions against this boundary's QoS
     /// contract/test double.
-    fn qos_plan(&self, _requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
-        Err(OmniError::NotSupported("boundary QoS"))
+    fn qos_plan(&self, _requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
+        Err(RhetError::NotSupported("boundary QoS"))
     }
 
     /// Declarative traffic class label for this boundary's QoS traffic.
@@ -496,7 +496,7 @@ pub trait Boundary: Send {
     }
 
     /// Security world presented on a side.
-    fn security_world(&self, _side: BoundarySideId) -> OmniResult<MemSecurity> {
-        Err(OmniError::NotSupported("boundary security world"))
+    fn security_world(&self, _side: BoundarySideId) -> RhetResult<MemSecurity> {
+        Err(RhetError::NotSupported("boundary security world"))
     }
 }

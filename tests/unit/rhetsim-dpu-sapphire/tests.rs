@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 // Link anchors for the dev-dependency crates' linkme registrations.
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::rhetsim_core::irq::MsiDesc;
 use rhetsim_kit::time::{ClockDomain, Timeline};
 use rhetsim_pci::PciHost;

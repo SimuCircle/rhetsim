@@ -24,7 +24,7 @@ pub use transport::{
     VirtioPciBindings, VirtioTransportOps, VIRTIO_TRANSPORT_PROVIDERS,
 };
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::GuestMem;
 
 /// Component class kind for a host-attached virtio-iommu PCI function.
@@ -52,15 +52,15 @@ pub const VIRTIO_STATUS_FAILED: u8 = 128;
 ///
 /// Modern virtio transports require `VIRTIO_F_VERSION_1`; unsupported bits are
 /// rejected instead of silently masked.
-pub fn validate_negotiated_features(supported: u64, requested: u64) -> OmniResult<()> {
+pub fn validate_negotiated_features(supported: u64, requested: u64) -> RhetResult<()> {
     let unsupported = requested & !supported;
     if unsupported != 0 {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "virtio driver requested unsupported features {unsupported:#x} (device offers {supported:#x})"
         )));
     }
     if requested & VIRTIO_F_VERSION_1 == 0 {
-        return Err(OmniError::InvalidConfig(
+        return Err(RhetError::InvalidConfig(
             "virtio driver must negotiate VIRTIO_F_VERSION_1".to_string(),
         ));
     }
@@ -161,7 +161,7 @@ pub trait VirtioBackend: Send {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>>;
+    ) -> RhetResult<Option<u32>>;
     fn reset(&mut self);
 
     /// Validate and apply the driver-negotiated feature subset.
@@ -170,7 +170,7 @@ pub trait VirtioBackend: Send {
     /// default requires a subset of [`Self::features`] including
     /// `VIRTIO_F_VERSION_1`; wrappers/devices may override to record the
     /// negotiated mask or reject invalid combinations.
-    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+    fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
         validate_negotiated_features(self.features(), features)
     }
 

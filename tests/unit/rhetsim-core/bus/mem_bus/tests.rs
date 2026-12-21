@@ -1,6 +1,6 @@
 use rhetsim_core::bus::mem_bus::*;
 use rhetsim_core::checker::{CheckerMode, MemChecker};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::access_mask;
 use rhetsim_core::mem::AtomicOp;
 use rhetsim_core::mem::MemAccessSize;
@@ -38,7 +38,7 @@ impl MemTarget for TestRam {
         self.data.read().expect("test ram").len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read().expect("test ram");
         let mut value = 0u64;
         for i in 0..size as usize {
@@ -47,7 +47,7 @@ impl MemTarget for TestRam {
         Ok(value & access_mask(size))
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut data = self.data.write().expect("test ram");
         for i in 0..size as usize {
             data[offset as usize + i] = (val >> (i * 8)) as u8;
@@ -299,14 +299,14 @@ fn unaligned_accesses_still_enforce_bounds_and_permissions() {
         .read(0x10ff, MemAccessSize::U32, 0, SecurityWorld::Normal)
         .expect_err("misaligned out-of-bounds read");
     assert!(
-        matches!(error, OmniError::AddressNotMapped(0x10ff)),
+        matches!(error, RhetError::AddressNotMapped(0x10ff)),
         "{error}"
     );
     let error = bus
         .write(0x10ff, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
         .expect_err("misaligned out-of-bounds write");
     assert!(
-        matches!(error, OmniError::AddressNotMapped(0x10ff)),
+        matches!(error, RhetError::AddressNotMapped(0x10ff)),
         "{error}"
     );
 
@@ -314,7 +314,7 @@ fn unaligned_accesses_still_enforce_bounds_and_permissions() {
     let error = bus
         .write(0x2001, MemAccessSize::U32, 1, 0, SecurityWorld::Normal)
         .expect_err("misaligned read-only write");
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn atomic_ops_require_both_read_and_write_permissions() {
         bus.atomic_cas(0x1000, MemAccessSize::U32, 0, 1, 0, SecurityWorld::Normal)
             .expect_err("atomic cas on write-only"),
     ] {
-        assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+        assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
     }
 
     // Read-only mappings support atomic load but not RMW/CAS.
@@ -384,7 +384,7 @@ fn atomic_ops_require_both_read_and_write_permissions() {
         bus.atomic_cas(0x2000, MemAccessSize::U32, 0, 1, 0, SecurityWorld::Normal)
             .expect_err("atomic cas on ro"),
     ] {
-        assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+        assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
     }
 
     assert_eq!(
@@ -425,7 +425,7 @@ fn map_enforces_strict_overlap_and_shadow_allows_alias() {
         )
         .expect_err("overlapping strict mapping");
     assert!(
-        matches!(error, OmniError::AddressOverlap(0x10f0, 0x11f0)),
+        matches!(error, RhetError::AddressOverlap(0x10f0, 0x11f0)),
         "{error}"
     );
     bus.map(
@@ -495,7 +495,7 @@ fn u128_accesses_are_rejected_by_mem_bus() {
         None,
     )
     .expect("map");
-    let results: [OmniResult<()>; 5] = [
+    let results: [RhetResult<()>; 5] = [
         bus.read(0x1000, MemAccessSize::U128, 0, SecurityWorld::Normal)
             .map(|_| ()),
         bus.write(0x1000, MemAccessSize::U128, 0, 0, SecurityWorld::Normal),
@@ -515,6 +515,6 @@ fn u128_accesses_are_rejected_by_mem_bus() {
     ];
     for result in results {
         let error = result.expect_err("u128 must be rejected");
-        assert!(matches!(error, OmniError::InvalidAccessSize(16)), "{error}");
+        assert!(matches!(error, RhetError::InvalidAccessSize(16)), "{error}");
     }
 }

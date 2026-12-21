@@ -25,7 +25,7 @@ impl MemTarget for Ram {
     fn size(&self) -> u64 {
         self.data.read().expect("ram").len() as u64
     }
-    fn read(&self, offset: u64, size: MemAccessSize) -> rhetsim_core::error::OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> rhetsim_core::error::RhetResult<u64> {
         let data = self.data.read().expect("ram");
         let start = offset as usize;
         let mut value = 0u64;
@@ -39,7 +39,7 @@ impl MemTarget for Ram {
         offset: u64,
         size: MemAccessSize,
         value: u64,
-    ) -> rhetsim_core::error::OmniResult<()> {
+    ) -> rhetsim_core::error::RhetResult<()> {
         let mut data = self.data.write().expect("ram");
         let start = offset as usize;
         for index in 0..size as usize {
@@ -47,7 +47,7 @@ impl MemTarget for Ram {
         }
         Ok(())
     }
-    fn write_bulk(&self, offset: u64, bytes: &[u8]) -> rhetsim_core::error::OmniResult<()> {
+    fn write_bulk(&self, offset: u64, bytes: &[u8]) -> rhetsim_core::error::RhetResult<()> {
         let mut data = self.data.write().expect("ram");
         let start = offset as usize;
         data[start..start + bytes.len()].copy_from_slice(bytes);

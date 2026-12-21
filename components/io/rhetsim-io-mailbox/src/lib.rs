@@ -8,7 +8,7 @@
 //! (sources 109..112 on the K230); the line is shared by both directions,
 //! which matches the SoC wiring used by the vendor IPCM driver.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::MutexExt;
@@ -165,7 +165,7 @@ impl Unit for Mailbox {
         "rhetsim-io-mailbox"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         for group in 0..MAILBOX_GROUPS {
             if let Ok(line) = ctx.irq_router.get_line(self.id(), &format!("irq{group}")) {
                 self.set_irq_line(group, line);
@@ -174,7 +174,7 @@ impl Unit for Mailbox {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         {
             let mut state = self.state.lock_or_recover();
             for group in state.iter_mut() {
@@ -221,7 +221,7 @@ impl MemTarget for Mailbox {
         MAILBOX_WINDOW_SIZE
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         // Read-to-acquire hardware semaphores.  The RT-Smart hardlock driver
         // maps this array at `MAILBOX_BASE + 0xA0`.
         if let Some(num) = hardlock_index(offset) {
@@ -254,7 +254,7 @@ impl MemTarget for Mailbox {
         Ok(value as u64)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> RhetResult<()> {
         if let Some(num) = hardlock_index(offset) {
             let mut locks = self.hardlocks.lock_or_recover();
             locks[num] = value != 0;

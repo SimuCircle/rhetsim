@@ -1,6 +1,6 @@
 //! virtio-blk MMIO system description contributor.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -22,7 +22,7 @@ struct VirtioMmioDescriber {
     compatibles: &'static [&'static str],
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let base = unit
         .window
         .map(|window| window.base)
@@ -50,7 +50,7 @@ impl SystemDescriber for VirtioMmioDescriber {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = format!("/soc/virtio_mmio@{:x}", self.base);
         out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;

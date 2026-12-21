@@ -2,7 +2,7 @@
 
 use crate::isa::profile::RiscvProfileTable;
 use crate::system::config::RiscvCpuConfig;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -20,7 +20,7 @@ struct RiscvCpuDescriber {
 }
 
 /// Factory for one RISC-V CPU unit describer using the built-in profiles.
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     describer_with_profiles(unit, Arc::new(RiscvProfileTable::builtin()))
 }
 
@@ -28,9 +28,9 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
 pub fn describer_with_profiles(
     unit: &SystemDescUnit,
     profiles: Arc<RiscvProfileTable>,
-) -> OmniResult<Box<dyn SystemDescriber>> {
+) -> RhetResult<Box<dyn SystemDescriber>> {
     let hart_index = unit.hart_index.ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "RISC-V CPU '{}': unit is not an executable boot core",
             unit.id
         ))
@@ -57,10 +57,10 @@ impl SystemDescriber for RiscvCpuDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let harts = ctx.harts();
         if harts.is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "RISC-V CPU description requires at least one executable boot core".to_string(),
             ));
         }
@@ -85,10 +85,10 @@ impl SystemDescriber for RiscvCpuDescriber {
         }
 
         let config = RiscvCpuConfig::from_json_with_profiles(&self.config, &self.profiles)
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         let profile = config
             .resolved_profile(&self.profiles)
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         let isa = profile.dts_isa.clone();
         let index = self.hart_index;
         let cpu_path = format!("/cpus/cpu@{index}");
@@ -143,7 +143,7 @@ impl SystemDescriber for RiscvCpuDescriber {
     }
 }
 
-fn cpu_sockets(harts: &[&SystemDescUnit]) -> OmniResult<Option<Vec<u32>>> {
+fn cpu_sockets(harts: &[&SystemDescUnit]) -> RhetResult<Option<Vec<u32>>> {
     let mut sockets = Vec::with_capacity(harts.len());
     let mut unassigned = Vec::new();
     for unit in harts {
@@ -154,13 +154,13 @@ fn cpu_sockets(harts: &[&SystemDescUnit]) -> OmniResult<Option<Vec<u32>>> {
             }
             Some(value) => {
                 let socket = value.as_u64().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "CPU unit '{}' has a 'socket' value that is not an unsigned integer",
                         unit.id
                     ))
                 })?;
                 let socket = u32::try_from(socket).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "CPU unit '{}' has a 'socket' value that does not fit u32",
                         unit.id
                     ))
@@ -173,7 +173,7 @@ fn cpu_sockets(harts: &[&SystemDescUnit]) -> OmniResult<Option<Vec<u32>>> {
         return Ok(None);
     }
     if let Some(id) = unassigned.first() {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "CPU unit '{id}' has no 'socket' but other CPUs declare one; \
              set 'socket' on every CPU or on none"
         )));
@@ -185,7 +185,7 @@ fn cpu_sockets(harts: &[&SystemDescUnit]) -> OmniResult<Option<Vec<u32>>> {
         .max()
         .map_or(0, |max| max as usize + 1);
     if socket_count > harts.len() {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "CPU socket ids imply {socket_count} sockets but there are only {} CPUs",
             harts.len()
         )));
@@ -195,7 +195,7 @@ fn cpu_sockets(harts: &[&SystemDescUnit]) -> OmniResult<Option<Vec<u32>>> {
         seen[*socket as usize] = true;
     }
     if let Some(gap) = seen.iter().position(|seen| !seen) {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "CPU sockets must be numbered contiguously from 0; socket {gap} has no CPU"
         )));
     }
@@ -206,7 +206,7 @@ fn add_cpu_map(
     out: &mut dyn SystemDescSink,
     sockets: &[u32],
     cpu_phandles: &[PhandleRef],
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let socket_count = sockets
         .iter()
         .copied()

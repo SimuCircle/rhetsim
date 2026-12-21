@@ -2,7 +2,7 @@ use rhetsim_control::free_running::*;
 use rhetsim_core::backend::mttcg::MttcgHart;
 use rhetsim_core::backend::mttcg::MttcgPlatform;
 use rhetsim_core::boot::BootContext;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::unit::Unit;
 use rhetsim_core::unit::UnitId;
 use rhetsim_runtime::mttcg::MttcgClock;
@@ -77,7 +77,7 @@ impl Unit for MockUnit {
         self.kind
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -351,7 +351,7 @@ fn endpoint_catalog(
         let class = rhetsim_kit::ComponentClass::builder(*kind, rhetsim_kit::ComponentCategory::Io)
             .roles(roles)
             .unit_factory(|_| {
-                Err(rhetsim_core::error::OmniError::InvalidConfig(
+                Err(rhetsim_core::error::RhetError::InvalidConfig(
                     "probe".into(),
                 ))
             })

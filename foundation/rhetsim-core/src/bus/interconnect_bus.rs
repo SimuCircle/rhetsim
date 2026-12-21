@@ -2,7 +2,7 @@
 //!
 //! 覆盖：多卡 GPU 互联、NUMA 多路服务器、CXL 内存、片上 NoC。
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::unit::UnitId;
 
 /// 寻址模式
@@ -66,11 +66,11 @@ pub trait InterconnectBackend: Send + Sync {
     /// 后端名称
     fn name(&self) -> &'static str;
     /// 节点间读取
-    fn read(&self, src: &UnitId, dst: &UnitId, addr: u64, buf: &mut [u8]) -> OmniResult<()>;
+    fn read(&self, src: &UnitId, dst: &UnitId, addr: u64, buf: &mut [u8]) -> RhetResult<()>;
     /// 节点间写入
-    fn write(&self, src: &UnitId, dst: &UnitId, addr: u64, buf: &[u8]) -> OmniResult<()>;
+    fn write(&self, src: &UnitId, dst: &UnitId, addr: u64, buf: &[u8]) -> RhetResult<()>;
     /// 节点间原子操作
-    fn atomic(&self, src: &UnitId, dst: &UnitId, addr: u64, op: AtomicOp) -> OmniResult<u64>;
+    fn atomic(&self, src: &UnitId, dst: &UnitId, addr: u64, op: AtomicOp) -> RhetResult<u64>;
 }
 
 /// PCIe P2P 后端
@@ -79,13 +79,13 @@ impl InterconnectBackend for PciePeerBackend {
     fn name(&self) -> &'static str {
         "pcie-peer"
     }
-    fn read(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
+    fn read(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &mut [u8]) -> RhetResult<()> {
         Ok(())
     }
-    fn write(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &[u8]) -> OmniResult<()> {
+    fn write(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &[u8]) -> RhetResult<()> {
         Ok(())
     }
-    fn atomic(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _op: AtomicOp) -> OmniResult<u64> {
+    fn atomic(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _op: AtomicOp) -> RhetResult<u64> {
         Ok(0)
     }
 }
@@ -96,13 +96,13 @@ impl InterconnectBackend for DirectFabricBackend {
     fn name(&self) -> &'static str {
         "direct-fabric"
     }
-    fn read(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &mut [u8]) -> OmniResult<()> {
+    fn read(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &mut [u8]) -> RhetResult<()> {
         Ok(())
     }
-    fn write(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &[u8]) -> OmniResult<()> {
+    fn write(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _buf: &[u8]) -> RhetResult<()> {
         Ok(())
     }
-    fn atomic(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _op: AtomicOp) -> OmniResult<u64> {
+    fn atomic(&self, _src: &UnitId, _dst: &UnitId, _addr: u64, _op: AtomicOp) -> RhetResult<u64> {
         Ok(0)
     }
 }

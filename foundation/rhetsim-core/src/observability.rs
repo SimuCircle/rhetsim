@@ -9,7 +9,7 @@
 //! and checker/violation faces.
 
 use crate::checker::{Checker, Violation};
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::metrics::{MetricDesc, MetricSample, MetricsSource};
 use crate::sync::MutexExt;
@@ -116,11 +116,11 @@ pub trait Pmu: Send + Sync {
     /// Declared PMU events.
     fn events(&self) -> &[PmuEventDesc];
     /// Enable counting for `code`.
-    fn enable(&self, code: u32) -> OmniResult<()>;
+    fn enable(&self, code: u32) -> RhetResult<()>;
     /// Disable counting for `code`.
-    fn disable(&self, code: u32) -> OmniResult<()>;
+    fn disable(&self, code: u32) -> RhetResult<()>;
     /// Record `delta` increments for `code` (ignored while disabled).
-    fn record(&self, code: u32, delta: u64) -> OmniResult<()>;
+    fn record(&self, code: u32, delta: u64) -> RhetResult<()>;
     /// Sample enabled PMU events on the shared metric shape.
     fn sample(&self) -> Vec<MetricSample>;
     /// Reset counters to zero.
@@ -175,11 +175,11 @@ impl TestPmu {
         ])
     }
 
-    fn known(&self, code: u32) -> OmniResult<()> {
+    fn known(&self, code: u32) -> RhetResult<()> {
         if self.events.iter().any(|event| event.code == code) {
             Ok(())
         } else {
-            Err(OmniError::InvalidConfig(format!(
+            Err(RhetError::InvalidConfig(format!(
                 "unknown PMU event code {code}"
             )))
         }
@@ -207,19 +207,19 @@ impl Pmu for TestPmu {
         &self.events
     }
 
-    fn enable(&self, code: u32) -> OmniResult<()> {
+    fn enable(&self, code: u32) -> RhetResult<()> {
         self.known(code)?;
         self.enabled.lock_or_recover().insert(code, true);
         Ok(())
     }
 
-    fn disable(&self, code: u32) -> OmniResult<()> {
+    fn disable(&self, code: u32) -> RhetResult<()> {
         self.known(code)?;
         self.enabled.lock_or_recover().insert(code, false);
         Ok(())
     }
 
-    fn record(&self, code: u32, delta: u64) -> OmniResult<()> {
+    fn record(&self, code: u32, delta: u64) -> RhetResult<()> {
         self.known(code)?;
         let enabled = self
             .enabled
@@ -321,7 +321,7 @@ impl RasEvent {
 /// RAS reporting interface (◐ v1: interface + test double).
 pub trait Ras: Send + Sync {
     /// Record one RAS event.
-    fn report(&self, event: RasEvent) -> OmniResult<()>;
+    fn report(&self, event: RasEvent) -> RhetResult<()>;
     /// Recorded RAS events in insertion order.
     fn events(&self) -> Vec<RasEvent>;
     /// Drop all recorded events.
@@ -347,7 +347,7 @@ impl TestRas {
 }
 
 impl Ras for TestRas {
-    fn report(&self, event: RasEvent) -> OmniResult<()> {
+    fn report(&self, event: RasEvent) -> RhetResult<()> {
         self.events.lock_or_recover().push(event);
         Ok(())
     }
@@ -404,7 +404,7 @@ impl ErrorInjection {
 /// Error-injection interface (◐ v1: interface + test double).
 pub trait ErrorInjector: Send + Sync {
     /// Inject one error request.
-    fn inject(&self, injection: ErrorInjection) -> OmniResult<()>;
+    fn inject(&self, injection: ErrorInjection) -> RhetResult<()>;
     /// Recorded injections in insertion order.
     fn injections(&self) -> Vec<ErrorInjection>;
     /// Drop all recorded injections.
@@ -473,14 +473,14 @@ impl TestErrorInjector {
 }
 
 impl ErrorInjector for TestErrorInjector {
-    fn inject(&self, injection: ErrorInjection) -> OmniResult<()> {
+    fn inject(&self, injection: ErrorInjection) -> RhetResult<()> {
         if injection.target.trim().is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "error injection target must not be empty".to_string(),
             ));
         }
         if injection.kind.trim().is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "error injection kind must not be empty".to_string(),
             ));
         }

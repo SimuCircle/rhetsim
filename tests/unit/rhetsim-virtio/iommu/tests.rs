@@ -1,5 +1,5 @@
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetError;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::iommu::DomainId;
 use rhetsim_kit::iommu::IommuPerms;
 use rhetsim_kit::iommu::IommuProgram;
@@ -15,23 +15,23 @@ use std::sync::Mutex;
 struct RwMem(Mutex<Vec<u8>>);
 
 impl GuestMem for RwMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let bytes = self.0.lock().unwrap();
-        let start = usize::try_from(addr).map_err(|_| OmniError::AddressNotMapped(addr))?;
+        let start = usize::try_from(addr).map_err(|_| RhetError::AddressNotMapped(addr))?;
         bytes
             .get(start..start + len)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         let mut bytes = self.0.lock().unwrap();
-        let start = usize::try_from(addr).map_err(|_| OmniError::AddressNotMapped(addr))?;
+        let start = usize::try_from(addr).map_err(|_| RhetError::AddressNotMapped(addr))?;
         let end = start
             .checked_add(data.len())
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         if end > bytes.len() {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         bytes[start..end].copy_from_slice(data);
         Ok(())

@@ -2,7 +2,7 @@
 //!
 //! 与 ExecutionBackend 正交，描述 Unit 如何参与全局时间推进。
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 
 /// 时序模型接口 — 由 SyncBus 协调混合精度仿真。
 ///
@@ -13,7 +13,7 @@ pub trait TimingModel: Send + Sync {
     fn next_event_ns(&self) -> Option<u64>;
 
     /// 通知 Unit 时间已推进到 `now_ns`
-    fn advance(&mut self, now_ns: u64) -> OmniResult<()>;
+    fn advance(&mut self, now_ns: u64) -> RhetResult<()>;
 
     /// 时序精度类型
     fn timing_kind(&self) -> TimingKind;

@@ -27,7 +27,7 @@ impl Realizer {
         root_boot: Option<&BootDesc>,
         ctx: &DomainRealizeContext<'_>,
         out: &mut DomainRealizeOutputs<'_>,
-    ) -> OmniResult<Vec<DomainRuntime>> {
+    ) -> RhetResult<Vec<DomainRuntime>> {
         let mut domains = Vec::with_capacity(plans.len());
         for plan in plans {
             let boot = if plan.path.is_root() {
@@ -46,7 +46,7 @@ impl Realizer {
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
         author: Option<&Manifest>,
-    ) -> OmniResult<Platform> {
+    ) -> RhetResult<Platform> {
         let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
@@ -84,7 +84,7 @@ impl Realizer {
         let manifest = match author {
             Some(manifest) => manifest.clone(),
             None => expanded.root_manifest().ok_or_else(|| {
-                rhetsim_core::error::OmniError::RealizeFailed(
+                rhetsim_core::error::RhetError::RealizeFailed(
                     "expanded manifest has no root domain".to_string(),
                 )
             })?,
@@ -115,7 +115,7 @@ impl Realizer {
         ctx: &DomainRealizeContext<'_>,
         out: &mut DomainRealizeOutputs<'_>,
         prior_domains: &[DomainRuntime],
-    ) -> OmniResult<DomainRuntime> {
+    ) -> RhetResult<DomainRuntime> {
         let boundary_views = out.boundary_set.take_bindings(&plan.path);
         self.realize_domain_with_bindings(plan, boot, ctx, out, boundary_views, prior_domains)
     }
@@ -128,7 +128,7 @@ impl Realizer {
         out: &mut DomainRealizeOutputs<'_>,
         mut boundary_views: Vec<BoundaryViewBinding>,
         prior_domains: &[DomainRuntime],
-    ) -> OmniResult<DomainRuntime> {
+    ) -> RhetResult<DomainRuntime> {
         let expanded = ctx.expanded;
         let manifest_dir = ctx.manifest_dir;
         let scope_plan = ctx.scope_plan;
@@ -143,7 +143,7 @@ impl Realizer {
         let path = &plan.path;
         for desc in &domain.units {
             if self.class(&desc.kind).is_none() {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     desc.kind,
                     path.qualify(&desc.id)
@@ -163,7 +163,7 @@ impl Realizer {
                     .iter()
                     .find(|runtime| runtime.path == binding.provider)
                     .ok_or_else(|| {
-                        rhetsim_core::error::OmniError::RealizeFailed(format!(
+                        rhetsim_core::error::RhetError::RealizeFailed(format!(
                             "domain '{}': shared-device provider '{}' is not realized",
                             path.as_str(),
                             binding.provider.as_str()
@@ -246,7 +246,7 @@ impl Realizer {
         let mut host_memory: BTreeMap<String, Arc<dyn HostMemory>> = BTreeMap::new();
         for desc in &domain.units {
             let class = self.class(&desc.kind).ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     desc.kind,
                     path.qualify(&desc.id)
@@ -302,7 +302,7 @@ impl Realizer {
         for desc in &domain.units {
             let id = path.qualify(&desc.id);
             let class = self.class(&desc.kind).ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     desc.kind, id
                 ))
@@ -350,14 +350,14 @@ impl Realizer {
                 continue;
             };
             let view_unit_id = unit_reg.try_register_shared(unit).map_err(|error| {
-                rhetsim_core::error::OmniError::RealizeFailed(format!(
+                rhetsim_core::error::RhetError::RealizeFailed(format!(
                     "boundary view '{}': {error}",
                     binding.view_id
                 ))
             })?;
             realize_order.push(view_unit_id);
             let unit = unit_reg.get(&binding.view_id).ok_or_else(|| {
-                rhetsim_core::error::OmniError::RealizeFailed(format!(
+                rhetsim_core::error::RhetError::RealizeFailed(format!(
                     "boundary view '{}' was not registered",
                     binding.view_id
                 ))
@@ -400,14 +400,14 @@ impl Realizer {
                         Some(target) => {
                             bus.map(Arc::clone(&target), target_desc.base, MemAttrs::rw(), None)
                                 .map_err(|error| {
-                                    rhetsim_core::error::OmniError::InvalidConfig(format!(
+                                    rhetsim_core::error::RhetError::InvalidConfig(format!(
                                         "mem bus '{id}': map '{}' at 0x{:x}: {error}",
                                         target_desc.unit, target_desc.base
                                     ))
                                 })?;
                         }
                         None => {
-                            return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                            return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                                 "mem bus '{id}': target '{}' is not a registered memory or addressable unit",
                                 target_desc.unit
                             )));
@@ -420,7 +420,7 @@ impl Realizer {
                             .get(view.view_id.as_str())
                             .cloned()
                             .ok_or_else(|| {
-                                rhetsim_core::error::OmniError::RealizeFailed(format!(
+                                rhetsim_core::error::RhetError::RealizeFailed(format!(
                                     "boundary view '{}': window target is missing",
                                     view.view_id
                                 ))
@@ -491,7 +491,7 @@ impl Realizer {
         for desc in &domain.units {
             let id = path.qualify(&desc.id);
             let class = self.class(&desc.kind).ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     desc.kind, id
                 ))

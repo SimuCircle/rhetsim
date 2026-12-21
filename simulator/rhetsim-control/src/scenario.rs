@@ -29,7 +29,7 @@
 //! actual loaded versions/digests are recorded in evidence `ips`.
 
 use crate::request::ResolvedSource;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::ManifestDocument;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -98,32 +98,32 @@ impl Default for ScenarioMeta {
 }
 
 impl ScenarioMeta {
-    fn validate(self) -> OmniResult<Self> {
+    fn validate(self) -> RhetResult<Self> {
         if self.schema_version != SCENARIO_SCHEMA_VERSION {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "unsupported scenario schema_version {} (expected {})",
                 self.schema_version, SCENARIO_SCHEMA_VERSION
             )));
         }
         if self.run.quantum_ns == Some(0) {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "scenario run quantum_ns must be greater than 0".to_string(),
             ));
         }
         let mut seen_markers = std::collections::BTreeSet::new();
         for marker in &self.markers {
             if marker.is_empty() {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "scenario marker must not be empty".to_string(),
                 ));
             }
             if marker.contains('\n') || marker.contains('\r') {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "scenario marker '{marker}' must be a single line"
                 )));
             }
             if !seen_markers.insert(marker.as_str()) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "scenario marker '{marker}' is declared more than once"
                 )));
             }
@@ -131,7 +131,7 @@ impl ScenarioMeta {
         let mut seen_ips = std::collections::BTreeSet::new();
         for spec in &self.ips {
             let Some((name, version)) = spec.split_once('@') else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "scenario IP reference '{spec}' must have the form name@version"
                 )));
             };
@@ -140,12 +140,12 @@ impl ScenarioMeta {
                 || version.contains('@')
                 || spec.chars().any(char::is_whitespace)
             {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "scenario IP reference '{spec}' must have the form name@version"
                 )));
             }
             if !seen_ips.insert(spec.as_str()) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "scenario IP reference '{spec}' is declared more than once"
                 )));
             }
@@ -204,21 +204,21 @@ impl ScenarioProvider {
     }
 
     /// Parse the optional `[scenario]` metadata from scenario TOML text.
-    pub fn parse_meta(source: &str) -> OmniResult<ScenarioMeta> {
+    pub fn parse_meta(source: &str) -> RhetResult<ScenarioMeta> {
         let value: toml::Value =
-            toml::from_str(source).map_err(|error| OmniError::InvalidConfig(error.to_string()))?;
+            toml::from_str(source).map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
         match value.get("scenario") {
             None => Ok(ScenarioMeta::default()),
             Some(table) => table
                 .clone()
                 .try_into::<ScenarioMeta>()
-                .map_err(|error: toml::de::Error| OmniError::InvalidConfig(error.to_string()))?
+                .map_err(|error: toml::de::Error| RhetError::InvalidConfig(error.to_string()))?
                 .validate(),
         }
     }
 
     /// Load a scenario file into a resolved manifest source.
-    pub fn load(path: &Path) -> OmniResult<ResolvedSource> {
+    pub fn load(path: &Path) -> RhetResult<ResolvedSource> {
         let toml_source = match path.extension().and_then(|ext| ext.to_str()) {
             Some("toml") | None => Some(std::fs::read_to_string(path)?),
             _ => None,
@@ -230,7 +230,7 @@ impl ScenarioProvider {
         let document: ManifestDocument = match &toml_source {
             Some(source) => {
                 let mut value: toml::Value = toml::from_str(source)
-                    .map_err(|error| OmniError::InvalidConfig(error.to_string()))?;
+                    .map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
                 let is_expanded =
                     value.get("schema_version").is_some() || value.get("domains").is_some();
                 if is_expanded {
@@ -241,7 +241,7 @@ impl ScenarioProvider {
                         table.remove("scenario");
                     }
                     let stripped = toml::to_string(&value)
-                        .map_err(|error| OmniError::InvalidConfig(error.to_string()))?;
+                        .map_err(|error| RhetError::InvalidConfig(error.to_string()))?;
                     rhetsim_manifest::loader::load_document_from_str(&stripped)?.document
                 } else {
                     rhetsim_manifest::loader::load_document_from_file(path)?.document

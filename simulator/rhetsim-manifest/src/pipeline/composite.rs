@@ -10,7 +10,7 @@ use crate::expanded::{
     ExpandedUnit,
 };
 use crate::manifest::BusDesc;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::ExecutionBinding;
 use rhetsim_kit::{BoundaryKind, ComponentCatalog, CompositeExpandCtx, CompositePortDesc};
@@ -48,7 +48,7 @@ struct DomainTemplate {
 pub fn expand_composites(
     expanded: &ExpandedManifest,
     catalog: &ComponentCatalog,
-) -> OmniResult<ExpandedManifest> {
+) -> RhetResult<ExpandedManifest> {
     let mut result = expanded.clone();
     let mut domain_ids: BTreeSet<String> = result.domains.iter().map(|d| d.id.clone()).collect();
     let mut boundary_ids: BTreeSet<String> = result
@@ -61,7 +61,7 @@ pub fn expand_composites(
     for domain in &parent_domains {
         for unit in &domain.units {
             let Some(class) = catalog.get(&unit.kind) else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     unit.kind,
                     DomainPath::new(domain.id.clone()).qualify(&unit.id)
@@ -83,7 +83,7 @@ pub fn expand_composites(
                 if is_own_child {
                     continue;
                 }
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "composite unit '{}' in domain '{}' would create existing domain '{}'",
                     unit.id, domain.id, child_id
                 )));
@@ -97,7 +97,7 @@ pub fn expand_composites(
                         config: &unit.config,
                     })
                     .map_err(|error| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "component class '{}' unit '{}': composite child domain: {error}",
                             unit.kind, unit.id
                         ))
@@ -106,7 +106,7 @@ pub fn expand_composites(
             };
             let template: DomainTemplate =
                 serde_json::from_value(child_domain).map_err(|error| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "component class '{}': invalid composite child domain: {error}",
                         unit.kind
                     ))
@@ -117,7 +117,7 @@ pub fn expand_composites(
             for port in &composite.ports {
                 let boundary_id = format!("{child_id}.{}", port.suffix);
                 if !boundary_ids.insert(boundary_id.clone()) {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "composite unit '{}' would create existing boundary '{boundary_id}'",
                         unit.id
                     )));
@@ -169,16 +169,16 @@ fn port_boundary(
     owner_unit: &str,
     child_units: &BTreeSet<&str>,
     port: &CompositePortDesc,
-) -> OmniResult<BoundaryDesc> {
+) -> RhetResult<BoundaryDesc> {
     let (view_a, view_b) = match (port.kind, port.declarative) {
         (BoundaryKind::PcieFunction, false) => {
             let child_view = port.child_view.as_deref().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "composite port '{boundary_id}' is a pcie_function and requires child_view"
                 ))
             })?;
             if !child_units.contains(child_view) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "composite port '{boundary_id}': child_view '{child_view}' is not a unit in domain '{child_domain}'"
                 )));
             }
@@ -186,7 +186,7 @@ fn port_boundary(
         }
         (BoundaryKind::Channel, true) => (None, None),
         (kind, _) => {
-            return Err(OmniError::NotSupported(if kind == BoundaryKind::Channel {
+            return Err(RhetError::NotSupported(if kind == BoundaryKind::Channel {
                 "composite channel ports must be declarative in A5"
             } else {
                 "only pcie_function and declarative channel composite ports are supported in A5"

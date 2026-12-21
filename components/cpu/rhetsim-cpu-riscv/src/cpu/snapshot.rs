@@ -3,7 +3,7 @@
 use crate::cpu::state::RiscvCpu;
 use crate::isa::csr::CsrFile;
 use crate::isa::profile::RiscvCpuType;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 
 /// Format version stored in `UnitSnapshot::version`.
 pub const RISCV_SNAPSHOT_VERSION: u32 = 1;
@@ -50,28 +50,28 @@ impl<'a> SnapshotReader<'a> {
         Self { data, offset: 0 }
     }
 
-    fn bytes(&mut self, len: usize) -> OmniResult<&'a [u8]> {
+    fn bytes(&mut self, len: usize) -> RhetResult<&'a [u8]> {
         let end = self
             .offset
             .checked_add(len)
             .filter(|end| *end <= self.data.len())
-            .ok_or_else(|| OmniError::SnapshotError("truncated RISC-V snapshot".into()))?;
+            .ok_or_else(|| RhetError::SnapshotError("truncated RISC-V snapshot".into()))?;
         let bytes = &self.data[self.offset..end];
         self.offset = end;
         Ok(bytes)
     }
 
-    fn u8(&mut self) -> OmniResult<u8> {
+    fn u8(&mut self) -> RhetResult<u8> {
         Ok(self.bytes(1)?[0])
     }
 
-    fn u32(&mut self) -> OmniResult<u32> {
+    fn u32(&mut self) -> RhetResult<u32> {
         let mut buf = [0u8; 4];
         buf.copy_from_slice(self.bytes(4)?);
         Ok(u32::from_le_bytes(buf))
     }
 
-    fn u64(&mut self) -> OmniResult<u64> {
+    fn u64(&mut self) -> RhetResult<u64> {
         let mut buf = [0u8; 8];
         buf.copy_from_slice(self.bytes(8)?);
         Ok(u64::from_le_bytes(buf))
@@ -127,9 +127,9 @@ impl RiscvCpu {
         data
     }
 
-    pub(crate) fn load_snapshot_data(&mut self, data: &[u8]) -> OmniResult<()> {
+    pub(crate) fn load_snapshot_data(&mut self, data: &[u8]) -> RhetResult<()> {
         if data.len() != snapshot_size() {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "RISC-V snapshot size {} does not match expected {}",
                 data.len(),
                 snapshot_size()
@@ -137,13 +137,13 @@ impl RiscvCpu {
         }
         let mut reader = SnapshotReader::new(data);
         if reader.bytes(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC.as_slice() {
-            return Err(OmniError::SnapshotError(
+            return Err(RhetError::SnapshotError(
                 "RISC-V snapshot magic mismatch".into(),
             ));
         }
         let cpu_type_tag = reader.u8()?;
         if cpu_type_tag != snapshot_cpu_type_tag(self.arch.cpu_type) {
-            return Err(OmniError::SnapshotError(
+            return Err(RhetError::SnapshotError(
                 "RISC-V snapshot CPU profile mismatch".into(),
             ));
         }
@@ -166,7 +166,7 @@ impl RiscvCpu {
         let halted = reader.u8()? != 0;
         let priv_mode = reader.u8()?;
         if !matches!(priv_mode, 0 | 1 | 3) {
-            return Err(OmniError::SnapshotError(format!(
+            return Err(RhetError::SnapshotError(format!(
                 "RISC-V snapshot has invalid privilege mode {priv_mode}"
             )));
         }

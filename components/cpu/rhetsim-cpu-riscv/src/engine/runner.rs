@@ -10,7 +10,7 @@ use crate::isa::mmu;
 use crate::isa::pmp;
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::diag::trace as trace_cat;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::unit::Unit;
 use std::sync::atomic::Ordering;
 
@@ -406,7 +406,7 @@ impl RiscvCpu {
 }
 
 impl ExecutionBackend for RiscvCpu {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         let mut executed = 0u64;
         // Irq-line syncing is not free; a block only runs a handful of
         // instructions, so poll every 1024 instructions instead of per block.
@@ -463,7 +463,7 @@ impl ExecutionBackend for RiscvCpu {
         Ok(executed)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Unit::reset(self)
     }
 
@@ -471,15 +471,15 @@ impl ExecutionBackend for RiscvCpu {
         true
     }
 
-    fn pause(&mut self) -> OmniResult<()> {
+    fn pause(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn resume(&mut self) -> OmniResult<()> {
+    fn resume(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
         let csr_data = self.csr.save();
         let mut state = Vec::with_capacity(32 * 8 + 8 + 1 + 1 + csr_data.len() + 32 * 8);
         for r in &self.regs {
@@ -495,10 +495,10 @@ impl ExecutionBackend for RiscvCpu {
         Ok(state)
     }
 
-    fn load_state(&mut self, data: &[u8]) -> OmniResult<()> {
+    fn load_state(&mut self, data: &[u8]) -> RhetResult<()> {
         let min_size = 32 * 8 + 8 + 1;
         if data.len() < min_size {
-            return Err(OmniError::SnapshotError("riscv state too short".into()));
+            return Err(RhetError::SnapshotError("riscv state too short".into()));
         }
         for (i, reg) in self.regs.iter_mut().enumerate() {
             let off = i * 8;

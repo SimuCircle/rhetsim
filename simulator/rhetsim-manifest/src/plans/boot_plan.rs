@@ -7,7 +7,7 @@
 use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use crate::manifest::{AssetKind, BootDesc, BusDesc};
 use crate::view::DomainView;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_kit::behavior::{
     auxiliary_of, class_has_role, memory_base_from_config, memory_behavior_of,
     memory_size_from_config,
@@ -135,7 +135,7 @@ pub fn plan_boot_assets(
     expanded: &ExpandedManifest,
     manifest_dir: &Path,
     catalog: &ComponentCatalog,
-) -> OmniResult<BootAssetPlan> {
+) -> RhetResult<BootAssetPlan> {
     expanded.check_boot_selection()?;
     let plans = expanded.domain_plan()?;
     let root_boot = expanded.root_boot();
@@ -1011,7 +1011,7 @@ fn shared_active_child_reason(
 pub fn validate_boot_requirements(
     view: &DomainView<'_>,
     catalog: &ComponentCatalog,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let expanded = view.expanded();
     let mut domains: Vec<DomainView<'_>> = vec![view.clone()];
     if let Ok(plans) = expanded.domain_plan() {
@@ -1051,7 +1051,7 @@ pub fn validate_boot_requirements(
                     .filter(|unit| class_has_role(Some(catalog), &unit.kind, requirement.role))
                     .count();
                 if (providers as u32) < requirement.min {
-                    return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                         "boot requires a {} unit in domain '{}' (found {providers}, need {})",
                         requirement.role.name(),
                         provider.path().as_str(),
@@ -1070,7 +1070,7 @@ pub fn validate_boot_requirements(
                     })
                 });
                 if !declared {
-                    return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                    return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                         "boot requires a {} asset",
                         requirement.kind.name()
                     )));
@@ -1079,7 +1079,7 @@ pub fn validate_boot_requirements(
         }
     }
     if !boot_core_found {
-        return Err(rhetsim_core::error::OmniError::InvalidConfig(
+        return Err(rhetsim_core::error::RhetError::InvalidConfig(
             "boot requires at least one bootable executable unit (Executable + BootProtocol)"
                 .to_string(),
         ));

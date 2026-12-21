@@ -4,13 +4,13 @@ use crate::cpu::state::RiscvCpu;
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 
 impl RiscvCpu {
     /// Guest-address to memory-offset conversion for asset materialization.
-    fn mem_offset(&self, addr: u64, label: &str) -> OmniResult<u64> {
+    fn mem_offset(&self, addr: u64, label: &str) -> RhetResult<u64> {
         addr.checked_sub(self.mem_base).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{}': {} address 0x{addr:x} is below mem_base 0x{:x}",
                 self.id.as_str(),
                 label,
@@ -20,10 +20,10 @@ impl RiscvCpu {
     }
 
     /// Load a raw or ELF image at `addr`; returns `(entry, is_elf)`.
-    fn load_image_bytes(&mut self, data: &[u8], addr: u64) -> OmniResult<(u64, bool)> {
+    fn load_image_bytes(&mut self, data: &[u8], addr: u64) -> RhetResult<(u64, bool)> {
         if data.len() >= 4 && &data[..4] == b"\x7fELF" {
             let elf = Elf::parse(data).map_err(|error| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "RISC-V CPU '{}': parse firmware ELF: {error}",
                     self.id.as_str()
                 ))
@@ -33,7 +33,7 @@ impl RiscvCpu {
                     continue;
                 }
                 if phdr.p_filesz > phdr.p_memsz {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF PT_LOAD filesz {} exceeds memsz {}",
                         self.id.as_str(),
                         phdr.p_filesz,
@@ -44,25 +44,25 @@ impl RiscvCpu {
                     continue;
                 }
                 let file_offset = usize::try_from(phdr.p_offset).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF segment offset does not fit host usize",
                         self.id.as_str()
                     ))
                 })?;
                 let file_size = usize::try_from(phdr.p_filesz).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF segment filesz does not fit host usize",
                         self.id.as_str()
                     ))
                 })?;
                 let file_end = file_offset.checked_add(file_size).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF segment offset overflows",
                         self.id.as_str()
                     ))
                 })?;
                 if file_end > data.len() {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': ELF PT_LOAD segment exceeds file size",
                         self.id.as_str()
                     )));
@@ -75,7 +75,7 @@ impl RiscvCpu {
                 let bss_len = phdr.p_memsz - phdr.p_filesz;
                 if bss_len > 0 {
                     let bss_offset = offset.checked_add(phdr.p_filesz).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "RISC-V CPU '{}': ELF BSS offset overflows",
                             self.id.as_str()
                         ))
@@ -98,9 +98,9 @@ impl BootProtocol for RiscvCpu {
     /// protocol validates every declared asset, materializes it into this
     /// hart's memory view and records the entry PC and DTB address for the
     /// realize-time handoff.
-    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+    fn prepare_boot(&mut self, ctx: &BootContext) -> RhetResult<()> {
         let firmware = ctx.asset(AssetKind::FIRMWARE).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "RISC-V CPU '{}': boot requires a firmware asset",
                 self.id.as_str()
             ))
@@ -113,7 +113,7 @@ impl BootProtocol for RiscvCpu {
         ] {
             if let Some(asset) = ctx.asset(kind) {
                 if asset.data.is_empty() {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "RISC-V CPU '{}': {} asset '{}' is empty",
                         self.id.as_str(),
                         kind,
@@ -140,7 +140,7 @@ impl BootProtocol for RiscvCpu {
         Ok(())
     }
 
-    fn load_aux_image(&mut self, data: &[u8], addr: u64) -> OmniResult<u64> {
+    fn load_aux_image(&mut self, data: &[u8], addr: u64) -> RhetResult<u64> {
         self.load_image_bytes(data, addr).map(|(entry, _)| entry)
     }
 }

@@ -5,7 +5,7 @@ use crate::vram_ctrl::GpgpuVram;
 use rhetsim_kit::backend::transaction::{
     Completion, CompletionQueue, Request, RequestOp, TransactionEngine, TransactionId,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget, MemoryTiming};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -185,7 +185,7 @@ impl GpgpuCtrl {
         while self.queue.pop().is_some() {}
     }
 
-    pub fn process_command(&self) -> OmniResult<u64> {
+    pub fn process_command(&self) -> RhetResult<u64> {
         if !self.has_pending() {
             return Ok(0);
         }
@@ -226,7 +226,7 @@ impl GpgpuCtrl {
         }
     }
 
-    fn execute(&self, id: TransactionId, request: Request) -> OmniResult<Completion> {
+    fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
         self.status.store(STATUS_BUSY, Ordering::Release);
         let completion = match request.op {
             RequestOp::Kernel {
@@ -272,14 +272,14 @@ impl GpgpuCtrl {
             }
             _ => {
                 self.status.store(STATUS_IDLE, Ordering::Release);
-                return Err(OmniError::NotSupported("gpgpu transaction op"));
+                return Err(RhetError::NotSupported("gpgpu transaction op"));
             }
         };
         self.status.store(STATUS_DONE, Ordering::Release);
         Ok(completion)
     }
 
-    fn exec_accel(&self, opcode: u32, args: [u64; 4]) -> OmniResult<u64> {
+    fn exec_accel(&self, opcode: u32, args: [u64; 4]) -> RhetResult<u64> {
         match opcode {
             OP_VECTOR_ADD => self.exec_vector_op(true, args[0], args[1], args[2], args[3]),
             OP_VECTOR_MUL => self.exec_vector_op(false, args[0], args[1], args[2], args[3]),
@@ -294,13 +294,13 @@ impl GpgpuCtrl {
         src_a_off: u64,
         src_b_off: u64,
         dst_off: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         if len == 0 {
             return Ok(0);
         }
         let bytes = len
             .checked_mul(4)
-            .ok_or_else(|| OmniError::InvalidConfig("gpgpu vector length overflows".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("gpgpu vector length overflows".into()))?;
         let vram_size = self.vram.size();
         for (label, base) in [
             ("source A", src_a_off),
@@ -309,9 +309,9 @@ impl GpgpuCtrl {
         ] {
             let end = base
                 .checked_add(bytes)
-                .ok_or(OmniError::AddressNotMapped(base))?;
+                .ok_or(RhetError::AddressNotMapped(base))?;
             if end > vram_size {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "gpgpu vector {label} range {base:#x}..{end:#x} exceeds VRAM size {vram_size:#x}"
                 )));
             }
@@ -319,7 +319,7 @@ impl GpgpuCtrl {
         for i in 0..len {
             let off = i
                 .checked_mul(4)
-                .ok_or_else(|| OmniError::InvalidConfig("gpgpu vector offset overflow".into()))?;
+                .ok_or_else(|| RhetError::InvalidConfig("gpgpu vector offset overflow".into()))?;
             let a = self.vram.read_u32(src_a_off + off).unwrap_or(0);
             let b = self.vram.read_u32(src_b_off + off).unwrap_or(0);
             let result = if is_add {
@@ -337,19 +337,19 @@ impl GpgpuCtrl {
         kern_addr: u64,
         grid_dim: u32,
         block_dim: u32,
-    ) -> OmniResult<KernelStats> {
+    ) -> RhetResult<KernelStats> {
         if grid_dim == 0 || block_dim == 0 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "gpgpu kernel grid and block dimensions must be non-zero".into(),
             ));
         }
         let total_threads = u64::from(grid_dim)
             .checked_mul(u64::from(block_dim))
             .ok_or_else(|| {
-                OmniError::InvalidConfig("gpgpu kernel thread count overflows".into())
+                RhetError::InvalidConfig("gpgpu kernel thread count overflows".into())
             })?;
         if total_threads > MAX_KERNEL_THREADS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "gpgpu kernel launch of {grid_dim} blocks x {block_dim} threads exceeds {MAX_KERNEL_THREADS} threads"
             )));
         }
@@ -388,7 +388,7 @@ impl GpgpuCtrl {
                 break;
             }
             if total_steps >= MAX_KERNEL_STEPS {
-                return Err(OmniError::Timeout(format!(
+                return Err(RhetError::Timeout(format!(
                     "gpgpu kernel exceeded {MAX_KERNEL_STEPS} warp steps"
                 )));
             }
@@ -403,12 +403,12 @@ impl GpgpuCtrl {
 }
 
 impl TransactionEngine for GpgpuCtrl {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.queue
             .complete_now(request, |id, request| self.execute(id, request))
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.queue
             .queue_now(request, |id, request| self.execute(id, request))
     }
@@ -433,7 +433,7 @@ impl MemTarget for GpgpuCtrl {
         256
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let val = match offset {
             CMD_STATUS => self.status.load(Ordering::Acquire),
             CMD_OP => self.op.load(Ordering::Acquire),
@@ -449,7 +449,7 @@ impl MemTarget for GpgpuCtrl {
         Ok(val as u64)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         let v = val as u32;
         match offset {
             CMD_DOORBELL => {

@@ -1,6 +1,6 @@
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetError;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kpu_k230::interpreter::*;
@@ -37,7 +37,7 @@ impl MemTarget for TestRam {
         self.data.read().expect("test ram").len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read().expect("test ram");
         let start = offset as usize;
         let mut value = 0u64;
@@ -45,7 +45,7 @@ impl MemTarget for TestRam {
             let byte = data
                 .get(start + i)
                 .copied()
-                .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+                .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
             value |= u64::from(byte) << (i * 8);
         }
         let mask = match size {
@@ -57,13 +57,13 @@ impl MemTarget for TestRam {
         Ok(value & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut data = self.data.write().expect("test ram");
         let start = offset as usize;
         for i in 0..size as usize {
             let byte = data
                 .get_mut(start + i)
-                .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+                .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
             *byte = (val >> (i * 8)) as u8;
         }
         Ok(())

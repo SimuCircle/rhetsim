@@ -9,7 +9,7 @@
 //! models SMMU command queues, ITS/LPI/vGIC, a cycle-accurate NoC or
 //! TrustZone world switching.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::{DeviceId, IrqRemapTable, TranslationState};
 use rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_core::qos::{
@@ -25,26 +25,26 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-fn arm_state(state: &mut BoundaryState, id: &BoundaryId) -> OmniResult<()> {
+fn arm_state(state: &mut BoundaryState, id: &BoundaryId) -> RhetResult<()> {
     match state {
         BoundaryState::Created | BoundaryState::Quiesced => {
             *state = BoundaryState::Armed;
             Ok(())
         }
-        BoundaryState::Armed => Err(OmniError::InvalidState(format!(
+        BoundaryState::Armed => Err(RhetError::InvalidState(format!(
             "boundary '{}' is already armed",
             id
         ))),
     }
 }
 
-fn quiesce_state(state: &mut BoundaryState, id: &BoundaryId) -> OmniResult<()> {
+fn quiesce_state(state: &mut BoundaryState, id: &BoundaryId) -> RhetResult<()> {
     match state {
         BoundaryState::Armed => {
             *state = BoundaryState::Quiesced;
             Ok(())
         }
-        _ => Err(OmniError::InvalidState(format!(
+        _ => Err(RhetError::InvalidState(format!(
             "boundary '{}' is not armed",
             id
         ))),
@@ -129,10 +129,10 @@ impl FabricPortBoundary {
     }
 
     /// Plan deterministic request completions against the attached QoS model.
-    pub fn plan_qos(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+    pub fn plan_qos(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
         match &self.qos {
             Some(qos) => qos.plan(requests),
-            None => Err(OmniError::NotSupported("fabric QoS is not declared")),
+            None => Err(RhetError::NotSupported("fabric QoS is not declared")),
         }
     }
 
@@ -165,15 +165,15 @@ impl Boundary for FabricPortBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
@@ -185,7 +185,7 @@ impl Boundary for FabricPortBoundary {
         self.qos_class.as_deref()
     }
 
-    fn qos_plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+    fn qos_plan(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
         self.plan_qos(requests)
     }
 
@@ -249,15 +249,15 @@ impl Boundary for TranslationDomainBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.translation.clear();
         Ok(())
     }
@@ -303,9 +303,9 @@ impl IrqDomainState {
         intid: u32,
         desc: MsiDesc,
         line: Option<IrqLine>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if vector >= self.vectors {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "IRQ domain vector {vector} outside 0..{}",
                 self.vectors
             )));
@@ -313,9 +313,9 @@ impl IrqDomainState {
         let end = self
             .intid_base
             .checked_add(self.vectors)
-            .ok_or_else(|| OmniError::InvalidConfig("IRQ domain INTID range overflows".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("IRQ domain INTID range overflows".into()))?;
         if intid < self.intid_base || intid >= end {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "INTID {intid} outside {:#x}..{end:#x}",
                 self.intid_base
             )));
@@ -331,10 +331,10 @@ impl IrqDomainState {
     /// The manifest names a domain-local sink; the realizer resolves it once
     /// the sink unit exists and binds the line here. The line's IRQ number is
     /// the routed INTID.
-    pub fn bind_line(&self, stream: u32, vector: u32, line: IrqLine) -> OmniResult<()> {
+    pub fn bind_line(&self, stream: u32, vector: u32, line: IrqLine) -> RhetResult<()> {
         let mut routes = self.routes();
         let route = routes.get_mut(&(stream, vector)).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "IRQ domain route stream {stream:#x} vector {vector} is not programmed"
             ))
         })?;
@@ -342,29 +342,29 @@ impl IrqDomainState {
         Ok(())
     }
 
-    fn routed_intid(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+    fn routed_intid(&self, stream: u32, vector: u32) -> RhetResult<u32> {
         let routes = self.routes();
         routes
             .get(&(stream, vector))
             .map(|route| route.intid)
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "stream {stream:#x} vector {vector} has no IRQ route"
                 ))
             })
     }
 
-    fn pulse_route(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+    fn pulse_route(&self, stream: u32, vector: u32) -> RhetResult<u32> {
         let route = {
             let routes = self.routes();
             routes.get(&(stream, vector)).cloned().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "stream {stream:#x} vector {vector} has no IRQ route"
                 ))
             })?
         };
         let line = route.line.as_ref().ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "IRQ route stream {stream:#x} vector {vector} has no irq_sink target"
             ))
         })?;
@@ -375,7 +375,7 @@ impl IrqDomainState {
     }
 
     /// Deliver `(stream, vector)`, returning the routed INTID.
-    pub fn deliver(&self, stream: u32, vector: u32) -> OmniResult<u32> {
+    pub fn deliver(&self, stream: u32, vector: u32) -> RhetResult<u32> {
         let _ = self.remap.lookup(DeviceId(stream), vector)?;
         self.pulse_route(stream, vector)
     }
@@ -386,12 +386,12 @@ impl IrqDomainState {
     /// must lie in the platform MSI window and its data word must equal the
     /// routed INTID; then the target sink is pulsed at that INTID. Illegal or
     /// unwired routes return an error instead of being silently dropped.
-    pub fn deliver_msi(&self, stream: u32, desc: &MsiDesc) -> OmniResult<u32> {
+    pub fn deliver_msi(&self, stream: u32, desc: &MsiDesc) -> RhetResult<u32> {
         desc.validate_message()?;
         let _ = self.remap.lookup(DeviceId(stream), desc.vector)?;
         let intid = self.routed_intid(stream, desc.vector)?;
         if desc.data != intid {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "MSI data {:#x} does not match routed INTID {intid} for stream {stream:#x} vector {}",
                 desc.data, desc.vector
             )));
@@ -432,7 +432,7 @@ impl RemapMsiSender {
 }
 
 impl MsiSender for RemapMsiSender {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         self.state.deliver_msi(self.stream, desc).map(|_| ())
     }
 }
@@ -492,15 +492,15 @@ impl Boundary for IrqDomainBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.irq.clear();
         Ok(())
     }
@@ -531,7 +531,7 @@ impl SecurityBoundary {
     /// side, Secure memory needs the Secure side, Realm memory needs the
     /// Realm side. (Root exists only at the platform level and never
     /// crosses a boundary, so it has no counterpart here.)
-    pub fn check(&self, side: BoundarySideId, required: MemSecurity) -> OmniResult<()> {
+    pub fn check(&self, side: BoundarySideId, required: MemSecurity) -> RhetResult<()> {
         let world = self.worlds[side.index()];
         let allowed = match required {
             MemSecurity::NonSecure => true,
@@ -541,7 +541,7 @@ impl SecurityBoundary {
         if allowed {
             Ok(())
         } else {
-            Err(OmniError::PermissionDenied(format!(
+            Err(RhetError::PermissionDenied(format!(
                 "boundary '{}' side {} ({:?}) cannot access {:?} memory",
                 self.id,
                 side.name(),
@@ -573,19 +573,19 @@ impl Boundary for SecurityBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn security_world(&self, side: BoundarySideId) -> OmniResult<MemSecurity> {
+    fn security_world(&self, side: BoundarySideId) -> RhetResult<MemSecurity> {
         Ok(self.worlds[side.index()])
     }
 }
@@ -641,7 +641,7 @@ impl PcieFunctionRouting {
 }
 
 impl FunctionResetSink for PcieFunctionRouting {
-    fn reset_function(&self) -> OmniResult<()> {
+    fn reset_function(&self) -> RhetResult<()> {
         if let Some(translation) = &self.translation {
             translation.reset_stream(self.stream);
         }
@@ -713,26 +713,26 @@ impl Boundary for PcieFunctionBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.power_states = [DomainPowerState::On; 2];
         self.state = BoundaryState::Created;
         Ok(())
     }
 
-    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         self.power_states[side.index()] = state;
         Ok(())
     }
 
-    fn reset_function(&mut self, _side: BoundarySideId) -> OmniResult<()> {
+    fn reset_function(&mut self, _side: BoundarySideId) -> RhetResult<()> {
         self.routing.reset_function()
     }
 }
@@ -745,7 +745,7 @@ pub trait ExternalTransport: Send {
     /// Stable transport/adapter name.
     fn name(&self) -> &str;
     /// Exchange one request/response frame.
-    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>>;
+    fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>>;
 }
 
 /// Deterministic in-process loopback transport used by tests.
@@ -765,7 +765,7 @@ impl ExternalTransport for LoopbackTransport {
         &self.name
     }
 
-    fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+    fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>> {
         Ok(request.to_vec())
     }
 }
@@ -806,7 +806,7 @@ impl ExternalDomainBoundary {
     }
 
     /// Perform one deterministic request/response exchange with the transport.
-    pub fn exchange(&self, request: &[u8]) -> OmniResult<Vec<u8>> {
+    pub fn exchange(&self, request: &[u8]) -> RhetResult<Vec<u8>> {
         let response = self.transport.exchange(request)?;
         self.roundtrips.fetch_add(1, Ordering::AcqRel);
         Ok(response)
@@ -839,29 +839,29 @@ impl Boundary for ExternalDomainBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         arm_state(&mut self.state, &self.id)
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         quiesce_state(&mut self.state, &self.id)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.power_states = [DomainPowerState::On; 2];
         self.state = BoundaryState::Created;
         Ok(())
     }
 
-    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         self.power_states[side.index()] = state;
         Ok(())
     }
 
-    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> OmniResult<u64> {
+    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
         match probe {
             BoundaryProbe::ExternalRoundTrips => Ok(self.roundtrips()),
-            BoundaryProbe::DataRegister { .. } => Err(OmniError::NotSupported(
+            BoundaryProbe::DataRegister { .. } => Err(RhetError::NotSupported(
                 "external_domain boundary has no shared data register",
             )),
         }

@@ -7,7 +7,7 @@
 //! declarations in the source text. Parse errors that already carry a line
 //! (TOML / JSON deserializers) are prefixed without re-parsing.
 
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 
 /// Original source text of one manifest/layer file.
 #[derive(Debug, Clone)]
@@ -60,13 +60,13 @@ impl SourceIndex {
         }
     }
 
-    pub(crate) fn annotate_error(&self, error: OmniError) -> OmniError {
+    pub(crate) fn annotate_error(&self, error: RhetError) -> RhetError {
         match error {
-            OmniError::InvalidConfig(message) => {
-                OmniError::InvalidConfig(self.annotate_message(&message))
+            RhetError::InvalidConfig(message) => {
+                RhetError::InvalidConfig(self.annotate_message(&message))
             }
-            OmniError::RealizeFailed(message) => {
-                OmniError::RealizeFailed(self.annotate_message(&message))
+            RhetError::RealizeFailed(message) => {
+                RhetError::RealizeFailed(self.annotate_message(&message))
             }
             other => other,
         }

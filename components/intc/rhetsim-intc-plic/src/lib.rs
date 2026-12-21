@@ -25,7 +25,7 @@ use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
 use rhetsim_kit::rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink};
@@ -168,14 +168,14 @@ impl Plic {
         num_sources: usize,
         num_contexts: usize,
         base: u64,
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         if num_sources == 0 || num_sources > MAX_SOURCES {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PLIC num_sources {num_sources} is outside 1..={MAX_SOURCES}"
             )));
         }
         if num_contexts == 0 || num_contexts > MAX_CONTEXTS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PLIC num_contexts {num_contexts} is outside 1..={MAX_CONTEXTS}"
             )));
         }
@@ -271,7 +271,7 @@ impl Plic {
     }
 
     /// Clear all PLIC state using interior mutability.
-    pub fn reset_state(&self) -> OmniResult<()> {
+    pub fn reset_state(&self) -> RhetResult<()> {
         let mut state = self.state.write_or_recover();
         state.priority.fill(0);
         state.pending.fill(0);
@@ -344,7 +344,7 @@ impl Unit for Plic {
         "rhetsim-intc-plic"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_state()
     }
 }
@@ -371,7 +371,7 @@ impl MemTarget for Plic {
         plic_size(self.num_contexts)
     }
 
-    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> OmniResult<u64> {
+    fn read_from(&self, offset: u64, size: MemAccessSize, initiator: u32) -> RhetResult<u64> {
         self.read(self.local_offset(offset, initiator), size)
     }
 
@@ -381,11 +381,11 @@ impl MemTarget for Plic {
         size: MemAccessSize,
         val: u64,
         initiator: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.write(self.local_offset(offset, initiator), size, val)
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.read_or_recover();
 
         // Priority registers
@@ -443,7 +443,7 @@ impl MemTarget for Plic {
         Ok(0)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         let auto_complete = self.auto_complete_claims.load(Ordering::Relaxed);
         let changed = {
             let mut state = self.state.write_or_recover();
@@ -548,15 +548,15 @@ impl Plic {
 }
 
 impl IrqSink for Plic {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().raise(irq_num)
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().lower(irq_num)
     }
 
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().pulse(irq_num)
     }
 
@@ -593,9 +593,9 @@ impl PlicSink {
 }
 
 impl PlicSink {
-    fn validate_source(&self, irq_num: u32) -> OmniResult<usize> {
+    fn validate_source(&self, irq_num: u32) -> RhetResult<usize> {
         if irq_num == 0 || irq_num as usize > self.num_sources {
-            return Err(OmniError::IrqNotFound(format!(
+            return Err(RhetError::IrqNotFound(format!(
                 "source {} out of range",
                 irq_num
             )));
@@ -605,7 +605,7 @@ impl PlicSink {
 }
 
 impl IrqSink for PlicSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         let idx = self.validate_source(irq_num)?;
         {
             let mut state = self.state.write_or_recover();
@@ -619,7 +619,7 @@ impl IrqSink for PlicSink {
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         let idx = self.validate_source(irq_num)?;
         {
             let mut state = self.state.write_or_recover();
@@ -633,7 +633,7 @@ impl IrqSink for PlicSink {
         Ok(())
     }
 
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         let idx = self.validate_source(irq_num)?;
         {
             let mut state = self.state.write_or_recover();
@@ -698,11 +698,11 @@ impl Unit for PlicUnit {
         "rhetsim-intc-plic"
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.inner.reset_state()
     }
 }

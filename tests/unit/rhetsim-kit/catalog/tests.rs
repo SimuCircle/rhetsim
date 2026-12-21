@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::catalog::*;
 use rhetsim_kit::class::ComponentClass;
@@ -35,7 +35,7 @@ struct WithSchema {
 fn dummy_class(kind: &str) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
         .roles(&[ComponentRole::MmioDevice])
-        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
+        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> RhetResult<Box<dyn Unit>> {
             Ok(Box::new(Dummy { id: ctx.id.clone() }))
         })
         .build()
@@ -56,7 +56,7 @@ fn catalog_sorts_kinds_and_rejects_duplicates() {
 fn descriptors_expose_schema_and_source() {
     let class = ComponentClass::builder("with-schema", ComponentCategory::Misc)
         .config::<WithSchema>()
-        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
+        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> RhetResult<Box<dyn Unit>> {
             Ok(Box::new(Dummy { id: ctx.id.clone() }))
         })
         .build()
@@ -77,7 +77,7 @@ fn descriptors_expose_schema_and_source() {
 fn malformed_schema_is_rejected() {
     let error = match ComponentClass::builder("bad-schema", ComponentCategory::Misc)
         .schema("{not json")
-        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
+        .unit_factory(|ctx: &ComponentBuildCtx<'_>| -> RhetResult<Box<dyn Unit>> {
             Ok(Box::new(Dummy { id: ctx.id.clone() }))
         })
         .build()

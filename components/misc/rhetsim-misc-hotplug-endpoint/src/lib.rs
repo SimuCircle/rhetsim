@@ -58,11 +58,11 @@ impl Unit for HotplugEndpoint {
         }
     }
 
-    fn set_power(&mut self, _state: UnitPowerState) -> rhetsim_kit::error::OmniResult<()> {
+    fn set_power(&mut self, _state: UnitPowerState) -> rhetsim_kit::error::RhetResult<()> {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> rhetsim_kit::error::OmniResult<()> {
+    fn shutdown(&mut self) -> rhetsim_kit::error::RhetResult<()> {
         Ok(())
     }
 }

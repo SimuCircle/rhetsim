@@ -1,7 +1,7 @@
 //! NPU functional tests: queue, INT8 GEMM, softmax, errors and queue wrap.
 
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, IrqSink};
 use rhetsim_kit::security::SecurityWorld;
@@ -33,12 +33,12 @@ struct Sink {
 }
 
 impl IrqSink for Sink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.raises.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.lowers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

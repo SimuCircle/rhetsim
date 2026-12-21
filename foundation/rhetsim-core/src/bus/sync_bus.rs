@@ -6,7 +6,7 @@
 
 use crate::backend::timing::TimingKind;
 use crate::checker::{Checker, Violation};
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::sync::MutexExt;
 use crate::time::{ClockDomain, TimelineHandle};
@@ -168,7 +168,7 @@ impl SyncBus {
     ///
     /// Time is monotonic: moving backwards is rejected. Participants are
     /// notified in deterministic insertion order.
-    pub fn advance_to(&mut self, now_ns: u64) -> OmniResult<()> {
+    pub fn advance_to(&mut self, now_ns: u64) -> RhetResult<()> {
         if now_ns < self.current_time_ns {
             let detail = format!(
                 "sync bus '{}': time would move backwards ({} -> {} ns)",
@@ -184,7 +184,7 @@ impl SyncBus {
                     detail: detail.clone(),
                 });
             }
-            return Err(OmniError::Internal(detail));
+            return Err(RhetError::Internal(detail));
         }
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
@@ -225,14 +225,14 @@ impl SyncBus {
     }
 
     /// 推进一个时间量子，并通知参与者。
-    pub fn tick(&mut self) -> OmniResult<u64> {
+    pub fn tick(&mut self) -> RhetResult<u64> {
         let next = self.current_time_ns.saturating_add(self.time_quantum_ns);
         self.advance_to(next)?;
         Ok(next)
     }
 
     /// 按最小 next-event 推进到 `deadline_ns`，返回经过的时间。
-    pub fn run_until(&mut self, deadline_ns: u64) -> OmniResult<u64> {
+    pub fn run_until(&mut self, deadline_ns: u64) -> RhetResult<u64> {
         if deadline_ns <= self.current_time_ns {
             return Ok(0);
         }
@@ -255,7 +255,7 @@ impl SyncBus {
                 self.advance_to(now)?;
                 idle += 1;
                 if idle > 1024 {
-                    return Err(OmniError::Internal(format!(
+                    return Err(RhetError::Internal(format!(
                         "sync bus '{}': participant made no progress at {now} ns",
                         self.id
                     )));

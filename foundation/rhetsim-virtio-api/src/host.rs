@@ -3,7 +3,7 @@
 use crate::iommu::viot_endpoint;
 use crate::{RxKicker, VirtioBackend};
 use rhetsim_core::dma_port::{DmaFault, DmaPortGuestMem};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::{IommuAccess, IommuProgram};
 use rhetsim_core::irq::{IrqLine, MsiSender};
 use rhetsim_core::sync::MutexExt;
@@ -73,7 +73,7 @@ impl PcieEndpointTranslation {
     }
 
     /// Guest-memory view for one function, bound to its VIOT endpoint id.
-    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> OmniResult<Arc<DmaPortGuestMem>> {
+    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> RhetResult<Arc<DmaPortGuestMem>> {
         let mem = self.port.clone();
         mem.set_stream(self.endpoint_id(bdf)).map_err(port_fault)?;
         Ok(Arc::new(mem))
@@ -86,17 +86,17 @@ impl PcieEndpointTranslation {
         addr: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.program
             .translate(self.endpoint_id(bdf), addr, len, access)
     }
 }
 
-fn port_fault(fault: DmaFault) -> OmniError {
+fn port_fault(fault: DmaFault) -> RhetError {
     match fault {
-        DmaFault::Translation(iova) => OmniError::AddressNotMapped(iova),
-        DmaFault::Permission => OmniError::PermissionDenied("DMA port access denied".into()),
-        other => OmniError::InvalidConfig(other.to_string()),
+        DmaFault::Translation(iova) => RhetError::AddressNotMapped(iova),
+        DmaFault::Permission => RhetError::PermissionDenied("DMA port access denied".into()),
+        other => RhetError::InvalidConfig(other.to_string()),
     }
 }
 
@@ -121,7 +121,7 @@ pub struct PcieEndpointContext {
 impl PcieEndpointContext {
     /// Guest-memory view for one function, translated through the bound
     /// TranslationDomain when present.
-    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> OmniResult<Arc<DmaPortGuestMem>> {
+    pub fn endpoint_memory(&self, bdf: (u8, u8, u8)) -> RhetResult<Arc<DmaPortGuestMem>> {
         match &self.translation {
             Some(translation) => translation.endpoint_memory(bdf),
             None => Ok(Arc::clone(&self.guest_mem)),
@@ -131,7 +131,7 @@ impl PcieEndpointContext {
 
 /// Builder invoked by the host with the allocated endpoint context.
 pub type PcieEndpointBuilder =
-    Box<dyn FnOnce(&PcieEndpointContext) -> OmniResult<Vec<Box<dyn PciFunction>>> + Send + 'static>;
+    Box<dyn FnOnce(&PcieEndpointContext) -> RhetResult<Vec<Box<dyn PciFunction>>> + Send + 'static>;
 
 /// Transport interface implemented by machine cores that host virtio-pci.
 pub trait VirtioPciHost: Send + Sync {
@@ -150,7 +150,7 @@ pub trait VirtioPciHost: Send + Sync {
         id: &str,
         backend: Box<dyn VirtioBackend>,
         attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached>;
+    ) -> RhetResult<VirtioPciAttached>;
 
     /// Attach a virtio-iommu function programming the shared TranslationDomain
     /// boundary `program`; dependent devices name `id` in their
@@ -160,7 +160,7 @@ pub trait VirtioPciHost: Send + Sync {
         id: &str,
         program: Arc<dyn IommuProgram>,
         attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached>;
+    ) -> RhetResult<VirtioPciAttached>;
 
     /// Allocate a root port, invoke `build` with the host context, and mount
     /// every returned PCIe function.
@@ -169,7 +169,7 @@ pub trait VirtioPciHost: Send + Sync {
         id: &str,
         attach: &PcieEndpointAttach,
         build: PcieEndpointBuilder,
-    ) -> OmniResult<PcieEndpointAttached>;
+    ) -> RhetResult<PcieEndpointAttached>;
 }
 
 /// Wrapper type identifying a unit's typed `VirtioPciHost` shared handle.
@@ -219,7 +219,7 @@ struct GenericPciMsiSender {
 }
 
 impl MsiSender for GenericPciMsiSender {
-    fn send_msi(&self, desc: &rhetsim_core::irq::MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &rhetsim_core::irq::MsiDesc) -> RhetResult<()> {
         match &self.route {
             Some(route) => route.send_msi(desc),
             None => IrqSinkMsiSender::new(Arc::clone(&self.line.sink), Some(self.line.irq_num))
@@ -227,7 +227,7 @@ impl MsiSender for GenericPciMsiSender {
         }
     }
 
-    fn set_irq_line(&self, _gsi: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, _gsi: u32, level: bool) -> RhetResult<()> {
         if level {
             self.line.sink.raise(self.line.irq_num)
         } else {
@@ -244,10 +244,10 @@ pub fn attach_generic_virtio_pci(
     backend: Box<dyn VirtioBackend>,
     guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<(u8, u8, u8)> {
+) -> RhetResult<(u8, u8, u8)> {
     let mut pci = host.lock_or_recover();
     let bdf = pci.next_bdf().ok_or_else(|| {
-        OmniError::InvalidConfig("no free PCIe root port for virtio-pci function".into())
+        RhetError::InvalidConfig("no free PCIe root port for virtio-pci function".into())
     })?;
     let function = crate::transport::pci_function(bdf, gsi, backend, guest_mem, msi)?;
     pci.add_device(function)?;
@@ -262,10 +262,10 @@ pub fn attach_generic_virtio_iommu(
     program: Arc<dyn IommuProgram>,
     guest_mem: Arc<dyn rhetsim_core::mem::GuestMem>,
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<(u8, u8, u8)> {
+) -> RhetResult<(u8, u8, u8)> {
     let mut pci = host.lock_or_recover();
     let bdf = pci.next_bdf().ok_or_else(|| {
-        OmniError::InvalidConfig("no free PCIe root port for virtio-iommu function".into())
+        RhetError::InvalidConfig("no free PCIe root port for virtio-iommu function".into())
     })?;
     let function = crate::transport::iommu_function(bdf, gsi, program, guest_mem, msi)?;
     pci.add_device(function)?;

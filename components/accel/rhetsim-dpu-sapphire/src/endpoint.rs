@@ -8,7 +8,7 @@ use crate::blk::SramVirtioBlk;
 use crate::bridge::DpuBridge;
 use crate::class::KIND;
 use crate::{RiscvSocDevice, RiscvSocOptions, VfNetConfig};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::function_reset::FunctionResetSink;
 use rhetsim_kit::iommu::IommuAccess;
 use rhetsim_kit::mem::GuestMem;
@@ -50,12 +50,12 @@ impl Unit for DpuEndpointUnit {
         KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         let prepared = self.prepared.lock_or_recover().take().ok_or_else(|| {
-            OmniError::InvalidState(format!("PCIe endpoint '{}' was already realized", self.id))
+            RhetError::InvalidState(format!("PCIe endpoint '{}' was already realized", self.id))
         })?;
         let host = find_virtio_pci_host(ctx.registry, &self.host_id).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "PCIe endpoint '{}': host unit '{}' does not expose a PCIe host interface",
                 self.id, self.host_id
             ))
@@ -63,7 +63,7 @@ impl Unit for DpuEndpointUnit {
         host.prepare_host_io();
         let dma_port = if self.iommu.is_some() {
             let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "PCIe endpoint '{}': iommu requires a boundary DmaPort",
                     self.id
                 ))
@@ -135,7 +135,7 @@ impl DpuEndpointUnit {
 fn build_endpoint_functions(
     context: &PcieEndpointContext,
     prepared: PreparedDpu,
-) -> OmniResult<Vec<Box<dyn PciFunction>>> {
+) -> RhetResult<Vec<Box<dyn PciFunction>>> {
     let bdf = context.bdf;
     let bridge = Arc::clone(&prepared.bridge);
     let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
@@ -182,7 +182,7 @@ fn build_endpoint_functions(
         });
         let backend: Box<dyn VirtioBackend> = if prepared.virtio_inner {
             let service = service.ok_or_else(|| {
-                OmniError::InvalidConfig("inner virtio service was not created".into())
+                RhetError::InvalidConfig("inner virtio service was not created".into())
             })?;
             Box::new(InnerVirtioBlk::new(service, fallback, translation))
         } else {
@@ -201,7 +201,7 @@ fn build_endpoint_functions(
             virtio_function((bdf.0, 0, 1), backend, mem, Arc::clone(&context.msi))?;
         function.set_multifunction();
         function.set_interrupt_line(u8::try_from(context.interrupt_line).map_err(|_| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "PCIe endpoint interrupt line {} exceeds 255",
                 context.interrupt_line
             ))
@@ -264,7 +264,7 @@ impl VirtioBackend for InnerVirtioBlk {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         if !self.service.ready() {
             return self.fallback.handle(queue, chain, mem);
         }
@@ -286,11 +286,11 @@ impl VirtioBackend for InnerVirtioBlk {
                     flags: u32::from(desc.flags),
                 })
             })
-            .collect::<OmniResult<Vec<_>>>()?;
+            .collect::<RhetResult<Vec<_>>>()?;
         self.service.submit(queue, &descs).map(Some)
     }
 
-    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+    fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
         validate_negotiated_features(self.features(), features)?;
         self.access_platform =
             self.translation.is_some() && features & VIRTIO_F_ACCESS_PLATFORM != 0;

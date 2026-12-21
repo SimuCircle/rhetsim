@@ -10,7 +10,7 @@ use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::bus::sync_bus::SyncBus;
 use rhetsim_kit::conformance::CanonicalEvent;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::security::SecurityWorld;
@@ -84,7 +84,7 @@ impl RecordingIrqSink {
 }
 
 impl IrqSink for RecordingIrqSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.raised.lock_or_recover().push(irq_num);
         let transition = {
             let mut asserted = self.asserted.lock_or_recover();
@@ -98,7 +98,7 @@ impl IrqSink for RecordingIrqSink {
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.lowered.lock_or_recover().push(irq_num);
         let transition = {
             let mut asserted = self.asserted.lock_or_recover();
@@ -200,12 +200,12 @@ impl MemTarget for TestRam {
         self.data.read_or_recover().len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read_or_recover();
-        let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
+        let start = usize::try_from(offset).map_err(|_| RhetError::AddressNotMapped(offset))?;
         let width = size as usize;
         if start + width > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
+            return Err(RhetError::AddressNotMapped(offset));
         }
         let mut value = 0u64;
         for index in 0..width {
@@ -214,12 +214,12 @@ impl MemTarget for TestRam {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
-        let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
+        let start = usize::try_from(offset).map_err(|_| RhetError::AddressNotMapped(offset))?;
         let width = size as usize;
         if start + width > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
+            return Err(RhetError::AddressNotMapped(offset));
         }
         for index in 0..width {
             data[start + index] = (value >> (index * 8)) as u8;
@@ -499,22 +499,22 @@ impl TestPlatform {
     }
 
     /// MMIO read from the first DUT.
-    pub fn mmio_read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    pub fn mmio_read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.mmio_read_at(self.dut_id(), offset, size)
     }
 
     /// MMIO write to the first DUT.
-    pub fn mmio_write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    pub fn mmio_write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         self.mmio_write_at(self.dut_id(), offset, size, value)
     }
 
     /// MMIO read from a specific DUT.
-    pub fn mmio_read_at(&self, id: &UnitId, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    pub fn mmio_read_at(&self, id: &UnitId, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let bus = self.bus()?;
         let base = *self
             .mem_bases
             .get(id)
-            .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
+            .ok_or_else(|| RhetError::UnitNotFound(id.to_string()))?;
         let value = bus.read(base + offset, size, 0, SecurityWorld::Root)?;
         self.canonical.lock_or_recover().push(CanonicalEvent::mmio(
             id.as_str(),
@@ -533,12 +533,12 @@ impl TestPlatform {
         offset: u64,
         size: MemAccessSize,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let bus = self.bus()?;
         let base = *self
             .mem_bases
             .get(id)
-            .ok_or_else(|| OmniError::UnitNotFound(id.to_string()))?;
+            .ok_or_else(|| RhetError::UnitNotFound(id.to_string()))?;
         self.canonical.lock_or_recover().push(CanonicalEvent::mmio(
             id.as_str(),
             format!(
@@ -550,12 +550,12 @@ impl TestPlatform {
     }
 
     /// Read through the domain bus (DMA RAM addresses).
-    pub fn bus_read(&self, addr: u64, size: MemAccessSize) -> OmniResult<u64> {
+    pub fn bus_read(&self, addr: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.bus()?.read(addr, size, 0, SecurityWorld::Root)
     }
 
     /// Write through the domain bus (DMA RAM addresses).
-    pub fn bus_write(&self, addr: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    pub fn bus_write(&self, addr: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         self.bus()?.write(addr, size, value, 0, SecurityWorld::Root)
     }
 
@@ -624,33 +624,33 @@ impl TestPlatform {
     }
 
     /// Reset the first DUT.
-    pub fn reset(&self) -> OmniResult<()> {
+    pub fn reset(&self) -> RhetResult<()> {
         let unit = self
             .platform
             .unit(self.dut_id())
-            .ok_or_else(|| OmniError::UnitNotFound(self.dut_id().to_string()))?;
+            .ok_or_else(|| RhetError::UnitNotFound(self.dut_id().to_string()))?;
         let result = unit.lock_or_recover().reset();
         result
     }
 
     /// Unrealize the first DUT.
-    pub fn unrealize(&self) -> OmniResult<()> {
+    pub fn unrealize(&self) -> RhetResult<()> {
         let unit = self
             .platform
             .unit(self.dut_id())
-            .ok_or_else(|| OmniError::UnitNotFound(self.dut_id().to_string()))?;
+            .ok_or_else(|| RhetError::UnitNotFound(self.dut_id().to_string()))?;
         let result = unit.lock_or_recover().unrealize();
         result
     }
 
-    fn bus(&self) -> OmniResult<&MemBus> {
+    fn bus(&self) -> RhetResult<&MemBus> {
         self.platform
             .domains
             .iter()
             .find(|domain| domain.path.is_root())
             .and_then(|domain| domain.buses.mem_buses.get("sys-bus"))
             .map(|bus| bus.as_ref())
-            .ok_or(OmniError::NotSupported("platform has no sys-bus"))
+            .ok_or(RhetError::NotSupported("platform has no sys-bus"))
     }
 }
 

@@ -43,15 +43,15 @@ fn smp_mmio_read(
     bus: &Option<Arc<MemBus>>,
     addr: u64,
     data: &mut [u8],
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     {
         let mut pci = host.pci.lock_or_recover();
         if pci.mmio_read(addr, data) {
             return Ok(());
         }
     }
-    let bus = bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-    let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+    let bus = bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
+    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
     let value = bus.read(addr, size, MMIO_INITIATOR, SecurityWorld::Normal)?;
     data.copy_from_slice(&value.to_le_bytes()[..data.len()]);
     Ok(())
@@ -62,15 +62,15 @@ fn smp_mmio_write(
     bus: &Option<Arc<MemBus>>,
     addr: u64,
     data: &[u8],
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     {
         let mut pci = host.pci.lock_or_recover();
         if pci.mmio_write(addr, data) {
             return Ok(());
         }
     }
-    let bus = bus.as_ref().ok_or(OmniError::AddressNotMapped(addr))?;
-    let size = mmio_size(data.len()).ok_or(OmniError::InvalidAccessSize(data.len() as u8))?;
+    let bus = bus.as_ref().ok_or(RhetError::AddressNotMapped(addr))?;
+    let size = mmio_size(data.len()).ok_or(RhetError::InvalidAccessSize(data.len() as u8))?;
     let mut bytes = [0u8; 8];
     bytes[..data.len()].copy_from_slice(data);
     bus.write(
@@ -82,7 +82,7 @@ fn smp_mmio_write(
     )
 }
 
-fn smp_poll_rx(shared: &SmpShared) -> OmniResult<()> {
+fn smp_poll_rx(shared: &SmpShared) -> RhetResult<()> {
     shared.host.poll_pci_rx()
 }
 
@@ -266,12 +266,12 @@ impl KvmCpu {
         &mut self,
         timeout: Duration,
         on_output: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if self.paused {
             return Ok(());
         }
         if self.vcpus.is_empty() {
-            return Err(OmniError::Internal("x86 VM has no vCPUs".into()));
+            return Err(RhetError::Internal("x86 VM has no vCPUs".into()));
         }
         install_stop_signal();
         let shared = Arc::new(SmpShared {
@@ -318,7 +318,7 @@ impl KvmCpu {
             {
                 let error = shared.error.lock_or_recover();
                 if let Some(message) = error.as_ref() {
-                    result = Err(OmniError::Internal(message.clone()));
+                    result = Err(RhetError::Internal(message.clone()));
                     break;
                 }
             }
@@ -363,7 +363,7 @@ impl KvmCpu {
             match thread.join() {
                 Ok(vcpu) => restored.push(vcpu),
                 Err(_) => {
-                    result = Err(OmniError::Internal("x86 vCPU thread panicked".into()));
+                    result = Err(RhetError::Internal("x86 vCPU thread panicked".into()));
                 }
             }
         }

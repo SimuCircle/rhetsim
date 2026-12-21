@@ -75,7 +75,7 @@ struct CountingSink {
 }
 
 impl FunctionResetSink for CountingSink {
-    fn reset_function(&self) -> OmniResult<()> {
+    fn reset_function(&self) -> RhetResult<()> {
         self.resets.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

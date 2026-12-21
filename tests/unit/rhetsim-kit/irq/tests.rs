@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_kit::irq::*;
@@ -12,12 +12,12 @@ struct RecordingSink {
 }
 
 impl IrqSink for RecordingSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.raised.lock().expect("raised").push(irq_num);
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.lowered.lock().expect("lowered").push(irq_num);
         Ok(())
     }

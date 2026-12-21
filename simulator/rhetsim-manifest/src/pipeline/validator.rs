@@ -12,7 +12,7 @@ use crate::expanded::{
 use crate::expander::Expander;
 use crate::layers::ResolvedLayers;
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::slot::{SlotPowerState, SlotSpec};
 use rhetsim_core::unit::{BootStep, UnitCaps};
 use rhetsim_kit::behavior::{memory_behavior_of, memory_size_from_config};
@@ -59,7 +59,7 @@ impl Validator {
         Self
     }
 
-    pub fn validate(&self, manifest: &Manifest) -> OmniResult<ValidationReport> {
+    pub fn validate(&self, manifest: &Manifest) -> RhetResult<ValidationReport> {
         self.validate_impl(manifest, None)
     }
 
@@ -69,7 +69,7 @@ impl Validator {
         &self,
         manifest: &Manifest,
         catalog: &ComponentCatalog,
-    ) -> OmniResult<ValidationReport> {
+    ) -> RhetResult<ValidationReport> {
         let mut report = self.validate_impl(manifest, Some(catalog))?;
         for unit in &manifest.units {
             if catalog.get(&unit.kind).is_none() {
@@ -94,7 +94,7 @@ impl Validator {
         &self,
         manifest: &Manifest,
         catalog: Option<&ComponentCatalog>,
-    ) -> OmniResult<ValidationReport> {
+    ) -> RhetResult<ValidationReport> {
         let mut report = ValidationReport::default();
 
         if manifest.name.is_empty() {
@@ -125,13 +125,13 @@ impl Validator {
 
     /// Validate a layered composition structurally; CPU profile validation is
     /// performed by the CPU component classes through `validate_config`.
-    pub fn validate_layered(&self, resolved: &ResolvedLayers) -> OmniResult<ValidationReport> {
+    pub fn validate_layered(&self, resolved: &ResolvedLayers) -> RhetResult<ValidationReport> {
         self.validate(&resolved.manifest)
     }
 
     /// Validate an expanded v2 manifest: domain tree, per-domain namespaces,
     /// local references and cross-domain isolation.
-    pub fn validate_expanded(&self, manifest: &ExpandedManifest) -> OmniResult<ValidationReport> {
+    pub fn validate_expanded(&self, manifest: &ExpandedManifest) -> RhetResult<ValidationReport> {
         self.validate_expanded_impl(manifest, None)
     }
 
@@ -142,7 +142,7 @@ impl Validator {
         &self,
         manifest: &ExpandedManifest,
         catalog: Option<&ComponentCatalog>,
-    ) -> OmniResult<ValidationReport> {
+    ) -> RhetResult<ValidationReport> {
         let mut report = ValidationReport::default();
         if manifest.schema_version != EXPANDED_SCHEMA_VERSION {
             report.errors.push(format!(
@@ -342,7 +342,7 @@ impl Validator {
         &self,
         manifest: &ExpandedManifest,
         catalog: &ComponentCatalog,
-    ) -> OmniResult<ValidationReport> {
+    ) -> RhetResult<ValidationReport> {
         let mut report = self.validate_expanded_impl(manifest, Some(catalog))?;
         if !report.is_ok() {
             return Ok(report);

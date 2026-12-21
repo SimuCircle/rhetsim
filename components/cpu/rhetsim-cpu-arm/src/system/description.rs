@@ -2,7 +2,7 @@
 
 use crate::isa::profile::ArmProfileTable;
 use crate::system::config::{ArmCpuConfig, DEFAULT_MEM_BASE, SPIN_TABLE_HART_STRIDE};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -18,7 +18,7 @@ struct ArmCpuDescriber {
 }
 
 /// Factory for one AArch64 CPU unit describer using the built-in profiles.
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     describer_with_profiles(unit, Arc::new(ArmProfileTable::builtin()))
 }
 
@@ -26,18 +26,18 @@ pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> 
 pub fn describer_with_profiles(
     unit: &SystemDescUnit,
     profiles: Arc<ArmProfileTable>,
-) -> OmniResult<Box<dyn SystemDescriber>> {
+) -> RhetResult<Box<dyn SystemDescriber>> {
     let hart_index = unit.hart_index.ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "AArch64 CPU '{}': unit is not an executable boot core",
             unit.id
         ))
     })?;
     let config = ArmCpuConfig::from_json_with_profiles(&unit.config, &profiles)
-        .map_err(OmniError::InvalidConfig)?;
+        .map_err(RhetError::InvalidConfig)?;
     let compatible = config
         .resolved_compatible_from(&profiles)
-        .map_err(OmniError::InvalidConfig)?;
+        .map_err(RhetError::InvalidConfig)?;
     let mem_base = config.resolved_mem_base(DEFAULT_MEM_BASE);
     Ok(Box::new(ArmCpuDescriber {
         unit_id: unit.id.clone(),
@@ -62,10 +62,10 @@ impl SystemDescriber for ArmCpuDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let harts = ctx.harts();
         if harts.is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "AArch64 CPU description requires at least one executable boot core".to_string(),
             ));
         }

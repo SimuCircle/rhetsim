@@ -4,7 +4,7 @@
 //! the bus mapping (mapped range, alignment, access attributes). It can record
 //! violations in warn mode or fail the access in fail mode.
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::sync::MutexExt;
 use std::sync::Mutex;
@@ -90,12 +90,12 @@ pub trait Checker: Send + Sync {
     fn violations(&self) -> Vec<Violation>;
 
     /// Record a violation and fail the access in fail mode.
-    fn report(&self, violation: Violation) -> OmniResult<()> {
+    fn report(&self, violation: Violation) -> RhetResult<()> {
         let message = violation.to_string();
         let mode = self.mode();
         self.record(violation);
         if mode == CheckerMode::Fail {
-            Err(OmniError::CheckerViolation(message))
+            Err(RhetError::CheckerViolation(message))
         } else {
             Ok(())
         }

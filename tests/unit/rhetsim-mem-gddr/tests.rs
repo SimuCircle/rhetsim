@@ -88,11 +88,11 @@ fn test_gddr_rejects_u128_access() {
         .write(0, MemAccessSize::U128, 0)
         .expect_err("write u128");
     assert!(
-        matches!(read, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        matches!(read, rhetsim_core::error::RhetError::InvalidAccessSize(16)),
         "{read}"
     );
     assert!(
-        matches!(write, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+        matches!(write, rhetsim_core::error::RhetError::InvalidAccessSize(16)),
         "{write}"
     );
 }

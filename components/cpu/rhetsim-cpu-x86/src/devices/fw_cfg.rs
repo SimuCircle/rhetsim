@@ -51,7 +51,7 @@ impl Unit for FwCfgUnit {
         FW_CFG_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_fw_cfg(Arc::clone(&self.fw_cfg));
         host.attach_pio(

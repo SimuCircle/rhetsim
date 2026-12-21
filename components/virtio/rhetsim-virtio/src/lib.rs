@@ -32,7 +32,7 @@ pub use rhetsim_virtio_api::{
     VIRTIO_IOMMU_PCI_KIND, VIRTIO_MMIO_SIZE,
 };
 
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 
 static TRANSPORT_OPS: rhetsim_virtio_api::VirtioTransportOps =
     rhetsim_virtio_api::VirtioTransportOps {
@@ -66,11 +66,11 @@ fn make_pci_function(
     backend: Box<dyn VirtioBackend>,
     guest_mem: std::sync::Arc<dyn rhetsim_kit::mem::GuestMem>,
     msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_kit::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+) -> rhetsim_kit::error::RhetResult<Box<dyn rhetsim_pci::PciFunction>> {
     let mut device = pci::VirtioPci::new(bdf, backend, guest_mem, msi);
     device.set_interrupt_line(
         u8::try_from(gsi).map_err(|_| {
-            OmniError::InvalidConfig(format!("virtio device GSI {gsi} exceeds 255"))
+            RhetError::InvalidConfig(format!("virtio device GSI {gsi} exceeds 255"))
         })?,
     );
     Ok(Box::new(device))
@@ -81,7 +81,7 @@ fn make_virtio_function(
     backend: Box<dyn VirtioBackend>,
     guest_mem: std::sync::Arc<dyn rhetsim_kit::mem::GuestMem>,
     msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_kit::error::OmniResult<Box<dyn rhetsim_virtio_api::VirtioPciFunction>> {
+) -> rhetsim_kit::error::RhetResult<Box<dyn rhetsim_virtio_api::VirtioPciFunction>> {
     Ok(Box::new(pci::VirtioPci::new(bdf, backend, guest_mem, msi)))
 }
 
@@ -91,7 +91,7 @@ fn make_iommu_function(
     program: std::sync::Arc<dyn rhetsim_kit::iommu::IommuProgram>,
     guest_mem: std::sync::Arc<dyn rhetsim_kit::mem::GuestMem>,
     msi: std::sync::Arc<dyn rhetsim_kit::rhetsim_core::irq::MsiSender>,
-) -> rhetsim_kit::error::OmniResult<Box<dyn rhetsim_pci::PciFunction>> {
+) -> rhetsim_kit::error::RhetResult<Box<dyn rhetsim_pci::PciFunction>> {
     make_pci_function(
         bdf,
         gsi,

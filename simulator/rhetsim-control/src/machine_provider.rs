@@ -1,7 +1,7 @@
 //! Machine-provider contract and registry.
 
 use crate::request::{MachineRef, Overrides};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::Manifest;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ pub trait MachineProvider: Send + Sync {
 
     /// Build the author manifest. This is pure data production; realization
     /// and execution happen in `execute`.
-    fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
+    fn build(&self, overrides: &Overrides) -> RhetResult<Manifest>;
 
     /// Prebuilt machine device tree bytes defined by this machine preset.
     ///
@@ -73,16 +73,16 @@ impl MachineRegistry {
     }
 
     /// Register a provider. Duplicate names or aliases are rejected.
-    pub fn register(&mut self, provider: Arc<dyn MachineProvider>) -> OmniResult<()> {
+    pub fn register(&mut self, provider: Arc<dyn MachineProvider>) -> RhetResult<()> {
         let name = provider.name().to_string();
         if self.providers.contains_key(&name) || self.aliases.contains_key(&name) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "machine provider '{name}' is already registered"
             )));
         }
         for alias in provider.aliases() {
             if self.providers.contains_key(*alias) || self.aliases.contains_key(*alias) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "machine provider alias '{alias}' is already registered"
                 )));
             }
@@ -104,10 +104,10 @@ impl MachineRegistry {
     }
 
     /// Resolve a [`MachineRef`], reporting the registered names on failure.
-    pub fn resolve(&self, machine: &MachineRef) -> OmniResult<Arc<dyn MachineProvider>> {
+    pub fn resolve(&self, machine: &MachineRef) -> RhetResult<Arc<dyn MachineProvider>> {
         self.get(machine.as_str()).ok_or_else(|| {
             let names = self.names().join(", ");
-            OmniError::InvalidConfig(format!("unknown machine '{machine}' (registered: {names})"))
+            RhetError::InvalidConfig(format!("unknown machine '{machine}' (registered: {names})"))
         })
     }
 

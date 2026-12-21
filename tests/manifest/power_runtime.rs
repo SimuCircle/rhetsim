@@ -1,7 +1,7 @@
 //! F1.6 — platform PowerManager integration tests.
 
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{RunGate, RunGatePhase, Unit, UnitCaps, UnitId};
@@ -320,12 +320,12 @@ fn unauthorized_power_request_is_denied() {
             Ok(()) => panic!("suspend is not granted"),
             Err(error) => error,
         };
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
     let error = match platform.request_power("mbox0", BoundarySideId::B, &dpu(), PowerAction::Off) {
         Ok(()) => panic!("side b is not granted"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn host_set_power_bypasses_grants() {
             Ok(()) => panic!("suspend is not granted"),
             Err(error) => error,
         };
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
     platform
         .set_power(&dpu(), PowerAction::Suspend)
         .expect("host suspend");
@@ -356,7 +356,7 @@ fn always_on_cannot_be_powered_off() {
         Ok(()) => panic!("always_on off must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
     assert_eq!(platform.power_state(&dpu()), Some(DomainPowerState::On));
 }
 
@@ -396,7 +396,7 @@ fn invalid_power_state_is_rejected() {
         Ok(()) => panic!("on while on must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::InvalidState(_)), "{error}");
+    assert!(matches!(error, RhetError::InvalidState(_)), "{error}");
     platform
         .request_power("mbox0", BoundarySideId::A, &dpu(), PowerAction::Off)
         .expect("off");
@@ -404,7 +404,7 @@ fn invalid_power_state_is_rejected() {
         Ok(()) => panic!("off while off must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::InvalidState(_)), "{error}");
+    assert!(matches!(error, RhetError::InvalidState(_)), "{error}");
 }
 
 #[test]
@@ -418,7 +418,7 @@ fn begin_twice_reports_busy() {
         Ok(_) => panic!("second begin must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::Busy(_)), "{error}");
+    assert!(matches!(error, RhetError::Busy(_)), "{error}");
     platform.power.finish(&transition, true);
 }
 
@@ -477,7 +477,7 @@ fn shared_scope_power_transition_is_rejected() {
         Ok(()) => panic!("shared scope must reject power transitions"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::NotSupported(_)), "{error}");
+    assert!(matches!(error, RhetError::NotSupported(_)), "{error}");
     assert_eq!(platform.power_state(&dpu()), Some(DomainPowerState::On));
 }
 

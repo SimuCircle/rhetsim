@@ -7,7 +7,7 @@
 use crate::machine_provider::{MachineProvider, MachineRegistry};
 use crate::request::{MachineRef, Overrides};
 use rhetsim_core::backend::BackendKind;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_manifest::layers::load_layered_from_strs;
 use rhetsim_manifest::manifest::{
     BootRoute, BusDesc, IrqConnectionDesc, Manifest, MemTargetDesc, MemoryDesc, UnitDesc,
@@ -103,11 +103,11 @@ impl MachineProvider for RiscvQuickProvider {
         Some(self.default_cpu)
     }
 
-    fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
+    fn build(&self, overrides: &Overrides) -> RhetResult<Manifest> {
         let mut manifest =
             load_layered_from_strs(self.machine, self.board, self.soc, self.profile)?;
         apply_riscv_overrides(&mut manifest, self.name, overrides)
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         Ok(manifest)
     }
 
@@ -150,9 +150,9 @@ impl MachineProvider for X86QuickProvider {
         Some("x86_64")
     }
 
-    fn build(&self, overrides: &Overrides) -> OmniResult<Manifest> {
+    fn build(&self, overrides: &Overrides) -> RhetResult<Manifest> {
         let bzimage = x86_payload_is_bzimage(overrides)?;
-        build_x86_manifest(overrides, bzimage).map_err(OmniError::InvalidConfig)
+        build_x86_manifest(overrides, bzimage).map_err(RhetError::InvalidConfig)
     }
 }
 
@@ -175,7 +175,7 @@ fn x86_payload_path(overrides: &Overrides) -> Option<&std::path::Path> {
         .or(overrides.kernel.as_deref())
 }
 
-fn x86_payload_is_bzimage(overrides: &Overrides) -> OmniResult<bool> {
+fn x86_payload_is_bzimage(overrides: &Overrides) -> RhetResult<bool> {
     let Some(path) = x86_payload_path(overrides) else {
         return Ok(false);
     };

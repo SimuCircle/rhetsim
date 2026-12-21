@@ -56,7 +56,7 @@ let value = exclusive.get_mut_or_recover();
   `data` 非空；UTF-8/空串在转换为字符串时拒绝；
 - host 侧所有 entry/vtable 调用（entry、validate_config、create、
   realize、reset、mmio_read/mmio_write、mmio_size、destroy）用
-  `catch_unwind` 隔离，捕获到的 panic 转成 `RH_ERR_PANIC`/`OmniError`；
+  `catch_unwind` 隔离，捕获到的 panic 转成 `RH_ERR_PANIC`/`RhetError`；
   插件侧仍必须在导出边界内捕获 panic（独立 Rust cdylib 的 panic 跨 FFI
   边界不受宿主 `catch_unwind` 保护）；
 - host 回调（`log`/`now_ns`/`trace_emit`/`dma_read`/`dma_write`/

@@ -19,7 +19,7 @@ fn class_with(models: Vec<ModelDesc>, fidelities: &[FidelityLevel]) -> Component
     let mut class = ComponentClass::builder("test-evidence", ComponentCategory::Misc)
         .version("1.0.0")
         .unit_factory(|_ctx| {
-            Err(rhetsim_kit::rhetsim_core::error::OmniError::NotSupported(
+            Err(rhetsim_kit::rhetsim_core::error::RhetError::NotSupported(
                 "test class",
             ))
         })

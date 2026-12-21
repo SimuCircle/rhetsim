@@ -6,7 +6,7 @@ mod support;
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{
     DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
@@ -23,21 +23,21 @@ struct CountingUnit {
 }
 
 impl ExecutionBackend for CountingUnit {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.consumed.fetch_add(budget_ns, Ordering::SeqCst);
         Ok(budget_ns)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
         Ok(Vec::new())
     }
 
-    fn load_state(&mut self, _data: &[u8]) -> OmniResult<()> {
+    fn load_state(&mut self, _data: &[u8]) -> RhetResult<()> {
         Ok(())
     }
 
@@ -75,7 +75,7 @@ impl TimingModel for PeriodicModel {
         Some(self.next)
     }
 
-    fn advance(&mut self, now_ns: u64) -> OmniResult<()> {
+    fn advance(&mut self, now_ns: u64) -> RhetResult<()> {
         while self.next <= now_ns {
             self.fired.lock().expect("fired").push(self.next);
             self.next = self.next.saturating_add(self.period);

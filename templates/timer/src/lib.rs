@@ -107,14 +107,14 @@ impl Unit for Timer {
         "component-timer"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Some(irq) = IrqOutput::resolve(ctx.irq_router, self.id(), "irq") {
             self.irq = irq;
         }
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.bank().reset();
         *self.state() = TimerState::default();
         let _ = self.irq.lower();
@@ -152,7 +152,7 @@ impl MemTarget for Timer {
         0x100
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         match offset {
             timer_regs::STATUS => {
                 self.update_irq();
@@ -173,7 +173,7 @@ impl MemTarget for Timer {
         }
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         match offset {
             timer_regs::CTRL => {
                 self.bank().write_at(offset, size, value)?;

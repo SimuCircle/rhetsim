@@ -5,14 +5,14 @@ use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
 };
 
-fn build_ai2d(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn build_ai2d(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<Ai2dConfig>()?;
     let base = config.base.unwrap_or(0x8040_0C00);
     let initiator = config.initiator_id.unwrap_or(3);

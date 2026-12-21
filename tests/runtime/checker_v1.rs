@@ -11,7 +11,7 @@
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::checker::{Checker, CheckerMode, MemChecker, Violation, ViolationSummary};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::{DeviceId, DomainId, Iommu, IommuAccess, IommuPerms};
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::{GuestMem, MemAccessSize, MemAttrs, MemTarget};
@@ -94,11 +94,11 @@ impl MemTarget for TestRam {
         self.size
     }
 
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
 
-    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -181,7 +181,7 @@ fn memory_cases(cases: &mut Vec<Case>, recorded: &mut Vec<Violation>) {
         .read(0x3000, MemAccessSize::U32, 2, SecurityWorld::Root)
         .expect_err("fail mode must reject");
     assert!(
-        matches!(error, OmniError::CheckerViolation(_)),
+        matches!(error, RhetError::CheckerViolation(_)),
         "expected CheckerViolation, got {error:?}"
     );
     push_case(
@@ -326,30 +326,30 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(len)
-            .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest read overflow".into()))?;
         self.data
             .lock()
             .unwrap()
             .get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(bytes.len())
-            .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest write overflow".into()))?;
         let mut data = self.data.lock().unwrap();
         let slice = data
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         slice.copy_from_slice(bytes);
         Ok(())
     }
@@ -359,11 +359,11 @@ impl GuestMem for TestMem {
 struct FaultyMem;
 
 impl GuestMem for FaultyMem {
-    fn read_guest(&self, addr: u64, _len: usize) -> OmniResult<Vec<u8>> {
-        Err(OmniError::AddressNotMapped(addr))
+    fn read_guest(&self, addr: u64, _len: usize) -> RhetResult<Vec<u8>> {
+        Err(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, _addr: u64, _bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, _addr: u64, _bytes: &[u8]) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -371,7 +371,7 @@ impl GuestMem for FaultyMem {
 struct NoMsi;
 
 impl MsiSender for NoMsi {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, _desc: &MsiDesc) -> RhetResult<()> {
         Ok(())
     }
 }

@@ -4,7 +4,7 @@ use super::device::{RiscvSocDevice, State};
 use super::msix;
 use super::regs::*;
 use rhetsim_kit::checker::{Checker, Violation};
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 use rhetsim_kit::iommu::{DeviceId, DomainId, IommuAccess, IommuPerms};
 use rhetsim_kit::rhetsim_core::irq::MsiDesc;
 use rhetsim_kit::sync::MutexExt;
@@ -19,9 +19,9 @@ impl RiscvSocDevice {
         &self,
         vector: u32,
         desc: MsiDesc,
-    ) -> rhetsim_kit::error::OmniResult<()> {
+    ) -> rhetsim_kit::error::RhetResult<()> {
         if vector as usize >= MSIX_VECTORS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
                 MSIX_VECTORS - 1
             )));
@@ -33,15 +33,15 @@ impl RiscvSocDevice {
     }
 
     /// Look up the programmed remap entry.
-    pub fn irq_remap(&self, vector: u32) -> rhetsim_kit::error::OmniResult<MsiDesc> {
+    pub fn irq_remap(&self, vector: u32) -> rhetsim_kit::error::RhetResult<MsiDesc> {
         let state = self.state.lock_or_recover();
         state.irq_remap.lookup(DeviceId(state.device_id), vector)
     }
 
     /// Inject one MSI-X vector from the host side (diagnostics/fault tests).
-    pub fn raise_msi_vector(&self, vector: u32) -> rhetsim_kit::error::OmniResult<()> {
+    pub fn raise_msi_vector(&self, vector: u32) -> rhetsim_kit::error::RhetResult<()> {
         if vector as usize >= MSIX_VECTORS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
                 MSIX_VECTORS - 1
             )));
@@ -52,7 +52,7 @@ impl RiscvSocDevice {
 
     /// Function-level reset (FLR): invalidate this function's interrupt
     /// remaps and pending MSI-X bits.
-    pub fn reset_function(&self) -> rhetsim_kit::error::OmniResult<()> {
+    pub fn reset_function(&self) -> rhetsim_kit::error::RhetResult<()> {
         let device = {
             let mut state = self.state.lock_or_recover();
             state.irq_remap.invalidate_device(DeviceId(state.device_id));
@@ -77,7 +77,7 @@ impl RiscvSocDevice {
     }
 
     /// FLR for one VF: detach its IOMMU domain and invalidate only its IRQs.
-    pub fn reset_vf(&self, vf: usize) -> rhetsim_kit::error::OmniResult<()> {
+    pub fn reset_vf(&self, vf: usize) -> rhetsim_kit::error::RhetResult<()> {
         let device = {
             let mut state = self.state.lock_or_recover();
             reset_vf_locked(&mut state, vf)
@@ -104,7 +104,7 @@ impl RiscvSocDevice {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> rhetsim_kit::error::OmniResult<()> {
+    ) -> rhetsim_kit::error::RhetResult<()> {
         let device = self.ensure_vf_attached(vf)?;
         let state = self.state.lock_or_recover();
         state
@@ -120,7 +120,7 @@ impl RiscvSocDevice {
         inner_addr: u64,
         len: u32,
         op: u32,
-    ) -> rhetsim_kit::error::OmniResult<()> {
+    ) -> rhetsim_kit::error::RhetResult<()> {
         let device = self.ensure_vf_attached(vf)?;
         let access = if op == DMA_OP_COPY_D2H {
             IommuAccess::Write
@@ -136,7 +136,7 @@ impl RiscvSocDevice {
         self.dma
             .copy_translated(pa, inner_addr, len, op)
             .map_err(|code| {
-                OmniError::Internal(format!("VF {vf} DMA failed with status code {code}"))
+                RhetError::Internal(format!("VF {vf} DMA failed with status code {code}"))
             })
     }
 
@@ -146,9 +146,9 @@ impl RiscvSocDevice {
         vf: usize,
         vector: u32,
         desc: MsiDesc,
-    ) -> rhetsim_kit::error::OmniResult<()> {
+    ) -> rhetsim_kit::error::RhetResult<()> {
         if vector as usize >= MSIX_VECTORS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "MSI-X vector {vector} is out of range (max {})",
                 MSIX_VECTORS - 1
             )));
@@ -159,14 +159,14 @@ impl RiscvSocDevice {
     }
 
     /// Look up a VF's remapped interrupt.
-    pub fn vf_irq(&self, vf: usize, vector: u32) -> rhetsim_kit::error::OmniResult<MsiDesc> {
+    pub fn vf_irq(&self, vf: usize, vector: u32) -> rhetsim_kit::error::RhetResult<MsiDesc> {
         let device = self.vf_device_id(vf)?;
         let state = self.state.lock_or_recover();
         state.irq_remap.lookup(DeviceId(device), vector)
     }
 
     /// Inject a VF interrupt through its remap entry.
-    pub fn raise_vf_msi(&self, vf: usize, vector: u32) -> rhetsim_kit::error::OmniResult<()> {
+    pub fn raise_vf_msi(&self, vf: usize, vector: u32) -> rhetsim_kit::error::RhetResult<()> {
         let device = self.vf_device_id(vf)?;
         let (sender, desc) = {
             let state = self.state.lock_or_recover();
@@ -192,21 +192,21 @@ impl RiscvSocDevice {
         self.state.lock_or_recover().dma_checker.violations()
     }
 
-    fn vf_device_id(&self, vf: usize) -> rhetsim_kit::error::OmniResult<u32> {
+    fn vf_device_id(&self, vf: usize) -> rhetsim_kit::error::RhetResult<u32> {
         let state = self.state.lock_or_recover();
         let bdf = state
             .config
             .sriov_vf_bdf(vf)
-            .ok_or_else(|| OmniError::InvalidConfig(format!("SR-IOV VF {vf} is not enabled")))?;
+            .ok_or_else(|| RhetError::InvalidConfig(format!("SR-IOV VF {vf} is not enabled")))?;
         Ok(bdf_device_id(bdf))
     }
 
-    fn ensure_vf_attached(&self, vf: usize) -> rhetsim_kit::error::OmniResult<u32> {
+    fn ensure_vf_attached(&self, vf: usize) -> rhetsim_kit::error::RhetResult<u32> {
         let mut state = self.state.lock_or_recover();
         let bdf = state
             .config
             .sriov_vf_bdf(vf)
-            .ok_or_else(|| OmniError::InvalidConfig(format!("SR-IOV VF {vf} is not enabled")))?;
+            .ok_or_else(|| RhetError::InvalidConfig(format!("SR-IOV VF {vf} is not enabled")))?;
         let device = bdf_device_id(bdf);
         if state.vf_attached[vf] != Some(device) {
             if let Some(old) = state.vf_attached[vf].take() {

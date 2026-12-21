@@ -1,5 +1,5 @@
 use rhetsim_core::backend::execution::ExecutionBackend;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use std::collections::HashSet;
 
@@ -37,7 +37,7 @@ impl DebugSession {
         self.breakpoints.clear();
     }
 
-    pub fn step(&self, backend: &mut dyn ExecutionBackend) -> OmniResult<u64> {
+    pub fn step(&self, backend: &mut dyn ExecutionBackend) -> RhetResult<u64> {
         backend.exec(1)
     }
 
@@ -46,7 +46,7 @@ impl DebugSession {
         backend: &mut dyn ExecutionBackend,
         pc_fn: impl Fn() -> u64,
         max_steps: u64,
-    ) -> OmniResult<(u64, Option<u64>)> {
+    ) -> RhetResult<(u64, Option<u64>)> {
         let mut total = 0u64;
         while total < max_steps {
             backend.exec(1)?;
@@ -64,7 +64,7 @@ impl DebugSession {
         target: &dyn MemTarget,
         offset: u64,
         len: usize,
-    ) -> OmniResult<Vec<u8>> {
+    ) -> RhetResult<Vec<u8>> {
         let mut buf = vec![0u8; len];
         for (i, b) in buf.iter_mut().enumerate() {
             *b = target.read(offset + i as u64, MemAccessSize::U8)? as u8;

@@ -23,7 +23,7 @@ use rhetsim_core::bus::{
     reset_bus::ResetBus,
     sync_bus::SyncBus,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
@@ -112,7 +112,7 @@ impl Realizer {
     }
 
     /// 组装平台；相对路径以当前目录为基准（兼容旧调用）。
-    pub fn realize(&self, manifest: &Manifest) -> OmniResult<Platform> {
+    pub fn realize(&self, manifest: &Manifest) -> RhetResult<Platform> {
         self.realize_with_dir(manifest, Path::new(""))
     }
 
@@ -121,11 +121,11 @@ impl Realizer {
         &self,
         manifest: &Manifest,
         manifest_dir: &Path,
-    ) -> OmniResult<Platform> {
+    ) -> RhetResult<Platform> {
         let validator = Validator::new();
         let report = validator.validate_with_catalog(manifest, &self.catalog)?;
         if !report.is_ok() {
-            return Err(rhetsim_core::error::OmniError::RealizeFailed(
+            return Err(rhetsim_core::error::RhetError::RealizeFailed(
                 report.errors.join("; "),
             ));
         }
@@ -134,13 +134,13 @@ impl Realizer {
         self.realize_expanded_domains(&expanded, manifest_dir, Some(manifest))
     }
 
-    fn check_expanded_with_catalog(&self, expanded: &ExpandedManifest) -> OmniResult<()> {
+    fn check_expanded_with_catalog(&self, expanded: &ExpandedManifest) -> RhetResult<()> {
         let validator = Validator::new();
         let report = validator.validate_expanded_with_catalog(expanded, &self.catalog)?;
         if report.is_ok() {
             Ok(())
         } else {
-            Err(rhetsim_core::error::OmniError::RealizeFailed(
+            Err(rhetsim_core::error::RhetError::RealizeFailed(
                 report.errors.join("; "),
             ))
         }
@@ -159,9 +159,9 @@ impl Realizer {
         path: &DomainPath,
         manifest_dir: &Path,
         views: Vec<BootBoundaryView>,
-    ) -> OmniResult<DomainRuntime> {
+    ) -> RhetResult<DomainRuntime> {
         if path.is_root() {
-            return Err(rhetsim_core::error::OmniError::InvalidConfig(
+            return Err(rhetsim_core::error::RhetError::InvalidConfig(
                 "realize_child_domain_with_views requires a non-root domain".to_string(),
             ));
         }
@@ -174,7 +174,7 @@ impl Realizer {
             .iter()
             .find(|plan| &plan.path == path)
             .ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "expanded manifest has no child domain '{}'",
                     path.as_str()
                 ))
@@ -215,7 +215,7 @@ impl Realizer {
         &self,
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
-    ) -> OmniResult<Platform> {
+    ) -> RhetResult<Platform> {
         self.realize_expanded_domains(expanded, manifest_dir, None)
     }
 
@@ -226,7 +226,7 @@ impl Realizer {
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
         author: &Manifest,
-    ) -> OmniResult<Platform> {
+    ) -> RhetResult<Platform> {
         self.realize_expanded_domains(expanded, manifest_dir, Some(author))
     }
 
@@ -242,7 +242,7 @@ impl Realizer {
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
         reserved: &[DomainPath],
-    ) -> OmniResult<Platform> {
+    ) -> RhetResult<Platform> {
         let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
@@ -314,7 +314,7 @@ impl Realizer {
         let dma_ports = boundary_set.dma_registry();
         let power = build_power_manager(&expanded, &plans)?;
         let manifest = expanded.root_manifest().ok_or_else(|| {
-            rhetsim_core::error::OmniError::RealizeFailed(
+            rhetsim_core::error::RhetError::RealizeFailed(
                 "expanded manifest has no root domain".to_string(),
             )
         })?;
@@ -348,7 +348,7 @@ impl Realizer {
         &self,
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
-    ) -> OmniResult<DomainRuntime> {
+    ) -> RhetResult<DomainRuntime> {
         self.realize_root_domain_with_views(expanded, manifest_dir, Vec::new())
     }
 
@@ -362,7 +362,7 @@ impl Realizer {
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
         views: Vec<BootBoundaryView>,
-    ) -> OmniResult<DomainRuntime> {
+    ) -> RhetResult<DomainRuntime> {
         let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
@@ -372,7 +372,7 @@ impl Realizer {
             .iter()
             .find(|plan| plan.path.is_root())
             .ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(
+                rhetsim_core::error::RhetError::InvalidConfig(
                     "expanded manifest has no root domain".to_string(),
                 )
             })?
@@ -421,7 +421,7 @@ impl Realizer {
         &self,
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
-    ) -> OmniResult<ChildDomains> {
+    ) -> RhetResult<ChildDomains> {
         self.realize_child_domains_for_boot(expanded, manifest_dir, &[])
     }
 
@@ -437,7 +437,7 @@ impl Realizer {
         expanded: &ExpandedManifest,
         manifest_dir: &Path,
         booted: &[DomainPath],
-    ) -> OmniResult<ChildDomains> {
+    ) -> RhetResult<ChildDomains> {
         let expanded = rhetsim_manifest::composite::expand_composites(expanded, &self.catalog)?;
         self.check_expanded_with_catalog(&expanded)?;
         let scope_plan = plan_scopes(&expanded, &self.catalog)?;
@@ -445,7 +445,7 @@ impl Realizer {
         let shared_plan = SharedPlan::build(&plans, &self.catalog)?;
         for path in booted {
             if path.is_root() || !plans.iter().any(|plan| &plan.path == path) {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "booted child domain '{}' is not a non-root domain",
                     path.as_str()
                 )));

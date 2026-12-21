@@ -1,6 +1,6 @@
 //! PCI host bridge, root ports, ECAM window and device MMIO routing.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::service::SharedServices;
 use rhetsim_core::sync::MutexExt;
@@ -36,7 +36,7 @@ pub fn publish_pci_host(
     services: &SharedServices,
     host_id: &str,
     host: Arc<Mutex<PciHost>>,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     services.replace(
         pci_host_service_key(host_id),
         host as Arc<dyn std::any::Any + Send + Sync>,
@@ -168,25 +168,25 @@ impl PciHost {
     }
 
     /// Attach a function at the BDF's root port and function index.
-    pub fn add_device(&mut self, device: Box<dyn PciFunction>) -> OmniResult<()> {
+    pub fn add_device(&mut self, device: Box<dyn PciFunction>) -> RhetResult<()> {
         let (bus, device_number, function) = device.bdf();
         let port = self
             .root_ports
             .iter_mut()
             .find(|port| port.secondary() == bus)
-            .ok_or_else(|| OmniError::InvalidConfig(format!("no PCIe root port on bus {bus}")))?;
+            .ok_or_else(|| RhetError::InvalidConfig(format!("no PCIe root port on bus {bus}")))?;
         if device_number != 0 || function as usize >= port.functions.len() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid endpoint BDF {bus:02x}:{device_number:02x}.{function}"
             )));
         }
         if port.slot.is_some() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PCIe bus {bus} is a declared hotplug slot; use bind_slot_function"
             )));
         }
         if port.functions[function as usize].is_some() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PCIe function {bus:02x}:{device_number:02x}.{function} is already occupied"
             )));
         }
@@ -540,8 +540,8 @@ impl PciHost {
         }
     }
 
-    pub fn lock_error() -> OmniError {
-        OmniError::Internal("PCI bus lock poisoned".into())
+    pub fn lock_error() -> RhetError {
+        RhetError::Internal("PCI bus lock poisoned".into())
     }
 }
 
@@ -599,14 +599,14 @@ pub struct PciEcamTarget {
     pub size: u64,
 }
 
-fn mem_access_len(size: rhetsim_core::mem::MemAccessSize) -> OmniResult<usize> {
+fn mem_access_len(size: rhetsim_core::mem::MemAccessSize) -> RhetResult<usize> {
     use rhetsim_core::mem::MemAccessSize;
     match size {
         MemAccessSize::U8 => Ok(1),
         MemAccessSize::U16 => Ok(2),
         MemAccessSize::U32 => Ok(4),
         MemAccessSize::U64 => Ok(8),
-        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+        MemAccessSize::U128 => Err(RhetError::InvalidAccessSize(16)),
     }
 }
 
@@ -620,13 +620,13 @@ impl rhetsim_core::mem::MemTarget for PciEcamTarget {
     fn size(&self) -> u64 {
         self.size
     }
-    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> RhetResult<u64> {
         let len = mem_access_len(size)?;
         let mut data = [0u8; 8];
         let addr = self.base + offset;
         let mut pci = self.pci.lock_or_recover();
         if !pci.ecam_read(addr, &mut data[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(u64::from_le_bytes(data))
     }
@@ -635,13 +635,13 @@ impl rhetsim_core::mem::MemTarget for PciEcamTarget {
         offset: u64,
         size: rhetsim_core::mem::MemAccessSize,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let len = mem_access_len(size)?;
         let bytes = value.to_le_bytes();
         let addr = self.base + offset;
         let mut pci = self.pci.lock_or_recover();
         if !pci.ecam_write(addr, &bytes[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(())
     }
@@ -667,13 +667,13 @@ impl rhetsim_core::mem::MemTarget for PciMmioTarget {
     fn size(&self) -> u64 {
         self.size
     }
-    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: rhetsim_core::mem::MemAccessSize) -> RhetResult<u64> {
         let len = mem_access_len(size)?;
         let mut data = [0u8; 8];
         let addr = self.base + offset;
         let mut pci = self.pci.lock_or_recover();
         if !pci.mmio_read(addr, &mut data[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(u64::from_le_bytes(data))
     }
@@ -682,13 +682,13 @@ impl rhetsim_core::mem::MemTarget for PciMmioTarget {
         offset: u64,
         size: rhetsim_core::mem::MemAccessSize,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let len = mem_access_len(size)?;
         let bytes = value.to_le_bytes();
         let addr = self.base + offset;
         let mut pci = self.pci.lock_or_recover();
         if !pci.mmio_write(addr, &bytes[..len]) {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(())
     }

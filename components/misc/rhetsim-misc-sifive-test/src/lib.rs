@@ -9,7 +9,7 @@
 
 pub mod system_desc;
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -101,11 +101,11 @@ impl MemTarget for SiFiveTest {
         SIFIVE_TEST_SIZE
     }
 
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> RhetResult<()> {
         if offset == 0 {
             match value as u32 {
                 FINISHER_FAIL => self.request_code(REQUEST_FAILURE),
@@ -148,7 +148,7 @@ impl Unit for SiFiveTestUnit {
         "rhetsim-misc-sifive-test"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.inner.reset_state();
         Ok(())
     }

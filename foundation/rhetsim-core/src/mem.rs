@@ -1,6 +1,6 @@
 //! MemTarget / AddressTranslator — 内存子系统接口
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::security::MemSecurity;
 
 /// 内存访问粒度
@@ -158,9 +158,9 @@ impl MemAttrs {
 /// implement it over a DRAM `MemTarget`. Addresses are guest physical.
 pub trait GuestMem: Send + Sync {
     /// Read `len` bytes from guest physical address `addr`.
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>>;
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>>;
     /// Write `data` to guest physical address `addr`.
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()>;
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()>;
 }
 
 /// 可被地址访问的单元 — 必须线程安全，read 不修改可观察状态
@@ -175,13 +175,13 @@ pub trait MemTarget: Send + Sync {
     fn size(&self) -> u64;
 
     /// 从目标地址空间读取
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64>;
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64>;
     /// 向目标地址空间写入
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()>;
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()>;
 
     /// 携带访问发起者（hart 序号或 DMA 设备 id）的读取。需要按发起者区分
     /// 本地视图的目标（如 K230 的 CLINT/PLIC）覆盖此方法；默认忽略发起者。
-    fn read_from(&self, offset: u64, size: MemAccessSize, _initiator: u32) -> OmniResult<u64> {
+    fn read_from(&self, offset: u64, size: MemAccessSize, _initiator: u32) -> RhetResult<u64> {
         self.read(offset, size)
     }
 
@@ -192,12 +192,12 @@ pub trait MemTarget: Send + Sync {
         size: MemAccessSize,
         val: u64,
         _initiator: u32,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.write(offset, size, val)
     }
 
     /// 原子读取。默认实现等价于 `read`；RAM 类目标应覆盖为真正的原子访问。
-    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         self.read(offset, size)
     }
 
@@ -209,7 +209,7 @@ pub trait MemTarget: Send + Sync {
         size: MemAccessSize,
         op: AtomicOp,
         src: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let old = self.read(offset, size)?;
         let new = apply_atomic_op(old, src, size, op);
         self.write(offset, size, new)?;
@@ -224,7 +224,7 @@ pub trait MemTarget: Send + Sync {
         size: MemAccessSize,
         expected: u64,
         new: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let mask = access_mask(size);
         let old = self.read(offset, size)? & mask;
         if old == (expected & mask) {
@@ -234,7 +234,7 @@ pub trait MemTarget: Send + Sync {
     }
 
     /// 批量读（DMA / TCG 块操作优化路径）
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         for (i, b) in buf.iter_mut().enumerate() {
             *b = self.read(offset + i as u64, MemAccessSize::U8)? as u8;
         }
@@ -242,7 +242,7 @@ pub trait MemTarget: Send + Sync {
     }
 
     /// 批量写
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         for (i, b) in buf.iter().enumerate() {
             self.write(offset + i as u64, MemAccessSize::U8, *b as u64)?;
         }
@@ -259,9 +259,9 @@ pub trait MemTarget: Send + Sync {
 ///
 /// A 128-bit access cannot round-trip through the `u64` read/write API, so
 /// callers must reject it explicitly instead of silently truncating it.
-pub fn validate_access_size(size: MemAccessSize) -> OmniResult<()> {
+pub fn validate_access_size(size: MemAccessSize) -> RhetResult<()> {
     match size {
-        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+        MemAccessSize::U128 => Err(RhetError::InvalidAccessSize(16)),
         _ => Ok(()),
     }
 }
@@ -376,10 +376,10 @@ impl DirectMemory {
 /// 地址转换接口（MMU / IOMMU 接入点）
 pub trait AddressTranslator: Send + Sync {
     /// Stage-1：VA → IPA（Guest OS 页表，EL1 控制）
-    fn translate_s1(&self, va: u64, asid: u16, access: MemAccessKind) -> OmniResult<u64>;
+    fn translate_s1(&self, va: u64, asid: u16, access: MemAccessKind) -> RhetResult<u64>;
 
     /// Stage-2：IPA → PA（Hypervisor 页表，EL2 控制，P1 新增）
-    fn translate_s2(&self, ipa: u64, vmid: u16, access: MemAccessKind) -> OmniResult<u64>;
+    fn translate_s2(&self, ipa: u64, vmid: u16, access: MemAccessKind) -> RhetResult<u64>;
 
     /// 两阶段级联：VA → IPA → PA
     fn translate_s1s2(
@@ -388,7 +388,7 @@ pub trait AddressTranslator: Send + Sync {
         asid: u16,
         vmid: u16,
         access: MemAccessKind,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let ipa = self.translate_s1(va, asid, access)?;
         self.translate_s2(ipa, vmid, access)
     }

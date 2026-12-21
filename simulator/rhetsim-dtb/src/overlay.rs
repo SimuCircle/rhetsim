@@ -8,7 +8,7 @@
 //! phandle-bearing properties are updated after all contributions are known.
 
 use rhetsim_fdt::{Fdt, Node, Property};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{CellValue, PhandleRef, PropValue, SystemDescSink};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -170,9 +170,9 @@ fn phandle_key(reference: &PhandleRef) -> String {
 }
 
 impl SystemDescSink for DtbOverlay {
-    fn add_node(&mut self, path: &str) -> OmniResult<()> {
+    fn add_node(&mut self, path: &str) -> RhetResult<()> {
         if !path.starts_with('/') {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "DTB node path must start with '/': '{path}'"
             )));
         }
@@ -187,14 +187,14 @@ impl SystemDescSink for DtbOverlay {
             }
             node = node
                 .child_mut(segment)
-                .ok_or_else(|| OmniError::Internal(format!("node '{segment}' was just created")))?;
+                .ok_or_else(|| RhetError::Internal(format!("node '{segment}' was just created")))?;
         }
         Ok(())
     }
 
-    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> OmniResult<()> {
+    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> RhetResult<()> {
         if !self.node_exists(path) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "DTB property target '{path}' does not exist"
             )));
         }
@@ -208,7 +208,7 @@ impl SystemDescSink for DtbOverlay {
                             return Ok(());
                         }
                         self.phandle_for_path(path).map_err(|error| {
-                            OmniError::InvalidConfig(format!("DTB overlay: {error}"))
+                            RhetError::InvalidConfig(format!("DTB overlay: {error}"))
                         })?;
                         return Ok(());
                     }
@@ -260,13 +260,13 @@ impl SystemDescSink for DtbOverlay {
             PropValue::Bytes(bytes) => Property::bytes(name, bytes.clone()),
         };
         let node = node_at_mut(&mut self.root, path)
-            .map_err(|error| OmniError::InvalidConfig(format!("DTB overlay: {error}")))?;
+            .map_err(|error| RhetError::InvalidConfig(format!("DTB overlay: {error}")))?;
         node.set_property(property);
         Ok(())
     }
 
-    fn add_acpi_table(&mut self, _signature: [u8; 4], _table: Vec<u8>) -> OmniResult<()> {
-        Err(OmniError::InvalidConfig(
+    fn add_acpi_table(&mut self, _signature: [u8; 4], _table: Vec<u8>) -> RhetResult<()> {
+        Err(RhetError::InvalidConfig(
             "DTB overlay does not accept ACPI tables".to_string(),
         ))
     }

@@ -1,7 +1,7 @@
 use rhetsim_gpgpu_hetero::*;
 use rhetsim_kit::backend::ExecutionBackend;
 use rhetsim_kit::backend::TransactionEngine;
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget, MemoryTiming};
 use rhetsim_kit::metrics::MetricsSource;
 use rhetsim_kit::unit::Unit;
@@ -372,7 +372,7 @@ fn runaway_kernel_times_out_and_clears_pending() {
     gpu.ctrl().write(0x00, MemAccessSize::U32, 1).unwrap();
 
     let error = gpu.exec(1000).expect_err("runaway kernel should time out");
-    assert!(matches!(error, OmniError::Timeout(_)), "{error:?}");
+    assert!(matches!(error, RhetError::Timeout(_)), "{error:?}");
     assert_eq!(
         gpu.ctrl().read(0x04, MemAccessSize::U32).unwrap(),
         cmd_proc::STATUS_IDLE as u64
@@ -385,10 +385,10 @@ fn snapshot_reports_not_supported() {
     let mut gpu = Gpgpu::new("gpu0", 0x1000);
     assert!(matches!(
         ExecutionBackend::save_state(&gpu),
-        Err(OmniError::NotSupported(_))
+        Err(RhetError::NotSupported(_))
     ));
     assert!(matches!(
         ExecutionBackend::load_state(&mut gpu, &[]),
-        Err(OmniError::NotSupported(_))
+        Err(RhetError::NotSupported(_))
     ));
 }

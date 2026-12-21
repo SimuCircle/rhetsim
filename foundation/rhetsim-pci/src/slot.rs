@@ -1,6 +1,6 @@
 //! PCIe root-port hotplug slot state and operations.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqSink, MsiDesc, MsiSender};
 
 use super::host::{
@@ -97,7 +97,7 @@ impl IrqSinkMsiSender {
 }
 
 impl MsiSender for IrqSinkMsiSender {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         // Non-x86 platforms have no hardware MSI decoder: the message address
         // must lie in the platform MSI window and the data word carries the
         // target INTID/line. When the line is pinned (slot INTx), the data
@@ -106,7 +106,7 @@ impl MsiSender for IrqSinkMsiSender {
         let irq = match self.fixed_irq {
             Some(irq) if desc.data == irq => irq,
             Some(irq) => {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "MSI data {:#x} does not match pinned IRQ line {irq}",
                     desc.data
                 )));
@@ -114,14 +114,14 @@ impl MsiSender for IrqSinkMsiSender {
             None => desc.data,
         };
         if irq == 0 {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "MSI data must name a non-zero target IRQ".to_string(),
             ));
         }
         self.sink.pulse(irq)
     }
 
-    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
         let irq = self.fixed_irq.unwrap_or(gsi);
         if level {
             self.sink.raise(irq)
@@ -230,14 +230,14 @@ impl RootPort {
         bdf: (u8, u8, u8),
         window: Option<(u64, u64)>,
         guest_requests: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if self.slot.is_some() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "root port {index} already has a hotplug slot"
             )));
         }
         if self.functions.iter().any(Option::is_some) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "root port {index} already has an endpoint function"
             )));
         }
@@ -419,23 +419,23 @@ impl PciHost {
         bdf: (u8, u8, u8),
         window: Option<(u64, u64)>,
         guest_requests: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let (bus, device, function) = bdf;
         if bus == 0 || device != 0 || function > 7 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid slot endpoint BDF {bus:02x}:{device:02x}.{function}"
             )));
         }
         let index = usize::from(bus - ROOT_PORT_FIRST_BUS);
         if index >= MAX_ROOT_PORTS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "slot bus {bus} exceeds {} root ports",
                 MAX_ROOT_PORTS
             )));
         }
         if let Some(window) = window {
             if window.1 == 0 {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "slot {bus:02x}:{device:02x}.{function} MMIO window is zero"
                 )));
             }
@@ -450,9 +450,9 @@ impl PciHost {
         &mut self,
         bdf: (u8, u8, u8),
         device: Box<dyn PciFunction>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if device.bdf() != bdf {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "slot function BDF {:02x}:{:02x}.{} does not match slot BDF {:02x}:{:02x}.{}",
                 device.bdf().0,
                 device.bdf().1,
@@ -463,7 +463,7 @@ impl PciHost {
             )));
         }
         let Some(index) = self.slot_port_index(bdf) else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no declared slot at {:02x}:{:02x}.{}",
                 bdf.0, bdf.1, bdf.2
             )));
@@ -472,9 +472,9 @@ impl PciHost {
         let target = port
             .functions
             .get_mut(usize::from(bdf.2))
-            .ok_or_else(|| OmniError::InvalidConfig("invalid slot function".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("invalid slot function".into()))?;
         if target.is_some() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PCIe slot function {:02x}:{:02x}.{} is already occupied",
                 bdf.0, bdf.1, bdf.2
             )));
@@ -484,25 +484,25 @@ impl PciHost {
     }
 
     /// Detach a function from a declared slot before presence is removed.
-    pub fn detach_slot_function(&mut self, bdf: (u8, u8, u8)) -> OmniResult<()> {
+    pub fn detach_slot_function(&mut self, bdf: (u8, u8, u8)) -> RhetResult<()> {
         let Some(index) = self.slot_port_index(bdf) else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no declared slot at {:02x}:{:02x}.{}",
                 bdf.0, bdf.1, bdf.2
             )));
         };
         let port = &mut self.root_ports[index];
         let Some(slot) = port.functions.get_mut(usize::from(bdf.2)) else {
-            return Err(OmniError::InvalidConfig("invalid slot function".into()));
+            return Err(RhetError::InvalidConfig("invalid slot function".into()));
         };
         *slot = None;
         Ok(())
     }
 
     /// Set physical presence of a declared slot.
-    pub fn set_slot_presence(&mut self, bdf: (u8, u8, u8), present: bool) -> OmniResult<()> {
+    pub fn set_slot_presence(&mut self, bdf: (u8, u8, u8), present: bool) -> RhetResult<()> {
         let Some(index) = self.slot_port_index(bdf) else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no declared slot at {:02x}:{:02x}.{}",
                 bdf.0, bdf.1, bdf.2
             )));
@@ -525,9 +525,9 @@ impl PciHost {
     }
 
     /// Set power of a declared slot. Power requires presence.
-    pub fn set_slot_power(&mut self, bdf: (u8, u8, u8), on: bool) -> OmniResult<()> {
+    pub fn set_slot_power(&mut self, bdf: (u8, u8, u8), on: bool) -> RhetResult<()> {
         let Some(index) = self.slot_port_index(bdf) else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no declared slot at {:02x}:{:02x}.{}",
                 bdf.0, bdf.1, bdf.2
             )));
@@ -535,7 +535,7 @@ impl PciHost {
         {
             let slot = self.root_ports[index].slot.as_mut().expect("slot port");
             if on && !slot.present {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "slot {:02x}:{:02x}.{} is absent",
                     bdf.0, bdf.1, bdf.2
                 )));
@@ -550,9 +550,9 @@ impl PciHost {
     }
 
     /// Set attention indicator of a declared slot.
-    pub fn set_slot_attention(&mut self, bdf: (u8, u8, u8), asserted: bool) -> OmniResult<()> {
+    pub fn set_slot_attention(&mut self, bdf: (u8, u8, u8), asserted: bool) -> RhetResult<()> {
         let Some(index) = self.slot_port_index(bdf) else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "no declared slot at {:02x}:{:02x}.{}",
                 bdf.0, bdf.1, bdf.2
             )));

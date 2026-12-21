@@ -7,7 +7,7 @@
 
 use crate::expanded::{DomainPlan, ExpandedManifest, ExpandedUnit};
 use crate::manifest::{BootDesc, BusDesc, Manifest};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::registry::DomainPath;
 
 /// Read-only view of one domain's units and buses.
@@ -19,25 +19,25 @@ pub struct DomainView<'a> {
 
 impl<'a> DomainView<'a> {
     /// Select the root domain; validates the whole domain tree.
-    pub fn root(manifest: &'a ExpandedManifest) -> OmniResult<Self> {
+    pub fn root(manifest: &'a ExpandedManifest) -> RhetResult<Self> {
         let plans = manifest.domain_plan()?;
         let plan = plans
             .into_iter()
             .find(|plan| plan.path.is_root())
             .ok_or_else(|| {
-                OmniError::InvalidConfig("expanded manifest has no root domain".into())
+                RhetError::InvalidConfig("expanded manifest has no root domain".into())
             })?;
         Ok(Self { manifest, plan })
     }
 
     /// Select a domain by its canonical path; validates the whole domain tree.
-    pub fn at(manifest: &'a ExpandedManifest, path: &DomainPath) -> OmniResult<Self> {
+    pub fn at(manifest: &'a ExpandedManifest, path: &DomainPath) -> RhetResult<Self> {
         let plans = manifest.domain_plan()?;
         let plan = plans
             .into_iter()
             .find(|plan| &plan.path == path)
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "expanded manifest has no domain '{}'",
                     path.as_str()
                 ))

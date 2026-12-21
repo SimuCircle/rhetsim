@@ -9,7 +9,7 @@ use crate::regs::RegisterMap;
 use crate::system_desc::{SystemDescUnit, SystemDescriber, SystemDescriberFactory};
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::boot::BootContext;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::mem::MemTarget;
 use rhetsim_core::metrics::MetricDesc;
@@ -514,11 +514,11 @@ pub struct BuiltMemory {
 
 /// Factory for a behavior unit.
 pub type UnitFactory =
-    Arc<dyn Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync>;
+    Arc<dyn Fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> + Send + Sync>;
 
 /// Factory for a memory target.
 pub type MemoryFactory =
-    Arc<dyn Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync>;
+    Arc<dyn Fn(&ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> + Send + Sync>;
 
 /// Inputs available to a composite component's child-domain factory.
 pub struct CompositeExpandCtx<'a> {
@@ -536,14 +536,14 @@ pub struct CompositeExpandCtx<'a> {
 pub trait CompositeChildDomainFactory: Send + Sync {
     /// Return the expanded domain template (a `DomainDesc` object without
     /// id/parent) for the composite instance described by `ctx`.
-    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value>;
+    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> RhetResult<serde_json::Value>;
 }
 
 impl<F> CompositeChildDomainFactory for F
 where
-    F: Fn(&CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> + Send + Sync,
+    F: Fn(&CompositeExpandCtx<'_>) -> RhetResult<serde_json::Value> + Send + Sync,
 {
-    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> {
+    fn child_domain(&self, ctx: &CompositeExpandCtx<'_>) -> RhetResult<serde_json::Value> {
         self(ctx)
     }
 }
@@ -965,7 +965,7 @@ impl ComponentClassBuilder {
     /// Register the factory used when this class is realized at `level`.
     pub fn unit_model_factory<F>(mut self, level: FidelityLevel, factory: F) -> Self
     where
-        F: Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static,
+        F: Fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> + Send + Sync + 'static,
     {
         self.model_factories
             .insert(level, ComponentFactory::Unit(Arc::new(factory)));
@@ -975,7 +975,7 @@ impl ComponentClassBuilder {
     /// Register the memory factory used when this class is realized at `level`.
     pub fn memory_model_factory<F>(mut self, level: FidelityLevel, factory: F) -> Self
     where
-        F: Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync + 'static,
+        F: Fn(&ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> + Send + Sync + 'static,
     {
         self.model_factories
             .insert(level, ComponentFactory::Memory(Arc::new(factory)));
@@ -1038,7 +1038,7 @@ impl ComponentClassBuilder {
     /// Register the system description contributor factory.
     pub fn system_describer<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> + Send + Sync + 'static,
+        F: Fn(&SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> + Send + Sync + 'static,
     {
         self.system_describer = Some(Arc::new(factory));
         self
@@ -1046,7 +1046,7 @@ impl ComponentClassBuilder {
 
     pub fn unit_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static,
+        F: Fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> + Send + Sync + 'static,
     {
         self.factory = Some(ComponentFactory::Unit(Arc::new(factory)));
         self
@@ -1054,7 +1054,7 @@ impl ComponentClassBuilder {
 
     pub fn memory_factory<F>(mut self, factory: F) -> Self
     where
-        F: Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync + 'static,
+        F: Fn(&ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> + Send + Sync + 'static,
     {
         self.factory = Some(ComponentFactory::Memory(Arc::new(factory)));
         self
@@ -1069,7 +1069,7 @@ impl ComponentClassBuilder {
     /// Declare ports with a Rust child-domain factory invoked per instance.
     pub fn composite_factory<F>(mut self, ports: Vec<CompositePortDesc>, factory: F) -> Self
     where
-        F: Fn(&CompositeExpandCtx<'_>) -> OmniResult<serde_json::Value> + Send + Sync + 'static,
+        F: Fn(&CompositeExpandCtx<'_>) -> RhetResult<serde_json::Value> + Send + Sync + 'static,
     {
         self.composite = Some(CompositeClassDesc {
             child_domain: serde_json::Value::Null,

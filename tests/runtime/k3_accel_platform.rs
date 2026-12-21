@@ -2,7 +2,7 @@
 //! memory bus and their level IRQs are wired to PLIC sources 189/191.
 
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
@@ -22,12 +22,12 @@ struct SinkCore {
 }
 
 impl IrqSink for SinkCore {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.raises.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.lowers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -60,7 +60,7 @@ rhetsim_kit::unit::unit_capabilities! {
     }
 }
 
-fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
     let size = ctx
         .config
         .get("size")
@@ -79,7 +79,7 @@ fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     Ok(BuiltMemory { target, host: None })
 }
 
-fn sram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+fn sram_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
     let size = ctx
         .config
         .get("size")
@@ -98,7 +98,7 @@ fn sram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     Ok(BuiltMemory { target, host: None })
 }
 
-fn kpu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn kpu_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let base = ctx
         .config
         .get("base")
@@ -107,7 +107,7 @@ fn kpu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     Ok(Box::new(Kpu::new(ctx.id.as_str(), base)))
 }
 
-fn ai2d_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn ai2d_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let base = ctx
         .config
         .get("base")
@@ -124,7 +124,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     });
     let sink_factory = {
         let core = Arc::clone(&sink_core);
-        move |ctx: &ComponentBuildCtx<'_>| -> OmniResult<Box<dyn Unit>> {
+        move |ctx: &ComponentBuildCtx<'_>| -> RhetResult<Box<dyn Unit>> {
             Ok(Box::new(MockSink {
                 id: UnitId::new(ctx.id.as_str()),
                 core: Arc::clone(&core),
