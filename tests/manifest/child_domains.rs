@@ -16,24 +16,26 @@ use std::sync::Arc;
 
 struct ProbeUnit {
     id: UnitId,
-    caps: UnitCaps,
 }
 
 impl Unit for ProbeUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-probe"
     }
-    fn caps(&self) -> UnitCaps {
-        self.caps
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    ProbeUnit {
     }
 }
 
 fn probe_class(kind: &str, caps: UnitCaps, counter: Arc<AtomicU32>) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
         .models(&[
             ModelDesc::new("functional", FidelityLevel::Functional),
@@ -45,10 +47,7 @@ fn probe_class(kind: &str, caps: UnitCaps, counter: Arc<AtomicU32>) -> Component
         ])
         .unit_factory(move |ctx| {
             counter.fetch_add(1, Ordering::Relaxed);
-            Ok(Box::new(ProbeUnit {
-                id: ctx.id.clone(),
-                caps,
-            }))
+            Ok(Box::new(ProbeUnit { id: ctx.id.clone() }))
         })
         .build()
         .expect("probe class")

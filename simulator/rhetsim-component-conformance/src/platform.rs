@@ -15,7 +15,7 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
     Clock, ComponentCatalog, ComponentCategory, ComponentClass, ComponentRole, ExecutionBinding,
     TraceEvent, TraceSink,
@@ -241,13 +241,13 @@ impl Unit for SinkUnit {
     fn kind(&self) -> &'static str {
         "conformance-irq-sink"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SINK
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(self.sink.clone())
+unit_capabilities! {
+    SinkUnit {
+        irq_sink: |this| {
+            Some(this.sink.clone())
+        },
     }
 }
 
@@ -264,19 +264,19 @@ impl Unit for RamUnit {
     fn kind(&self) -> &'static str {
         "conformance-ram"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.ram.as_ref())
+unit_capabilities! {
+    RamUnit {
+        mem_target: |this| {
+            Some(this.ram.as_ref())
+        },
     }
 }
 
 fn sink_class(sink: Arc<RecordingIrqSink>) -> ComponentClass {
     ComponentClass::builder("conformance-irq-sink", ComponentCategory::Misc)
-        .caps(UnitCaps::IRQ_SINK)
+        .unit_caps::<SinkUnit>()
         .roles(&[ComponentRole::IrqSink])
         .unit_factory(move |ctx| {
             Ok(Box::new(SinkUnit {
@@ -290,7 +290,7 @@ fn sink_class(sink: Arc<RecordingIrqSink>) -> ComponentClass {
 
 fn ram_class(ram: Arc<TestRam>) -> ComponentClass {
     ComponentClass::builder("conformance-ram", ComponentCategory::Memory)
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<RamUnit>()
         .roles(&[ComponentRole::Memory])
         .unit_factory(move |ctx| {
             Ok(Box::new(RamUnit {
@@ -568,7 +568,7 @@ impl TestPlatform {
     pub fn irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
         let unit = self.platform.unit(self.dut_id())?;
         let guard = unit.lock_or_recover();
-        guard.as_irq_sink()
+        guard.capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
     }
 
     /// DMA test RAM.

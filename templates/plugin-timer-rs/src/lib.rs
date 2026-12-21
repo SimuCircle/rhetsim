@@ -187,24 +187,6 @@ impl Unit for StaticTimerUnit {
         TIMER_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Some(irq) = IrqOutput::resolve(ctx.irq_router, &self.id, "irq") {
             self.irq = irq;
@@ -221,6 +203,23 @@ impl Unit for StaticTimerUnit {
         self.sync_irq(&model);
         let _ = self.irq.lower();
         Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    StaticTimerUnit {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 
@@ -281,7 +280,7 @@ fn size_bytes(size: MemAccessSize) -> OmniResult<u32> {
 pub fn static_timer_class() -> Result<ComponentClass, rhetsim_kit::ComponentError> {
     ComponentClass::builder(TIMER_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<StaticTimerUnit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)])
@@ -329,7 +328,7 @@ unsafe extern "C" fn plugin_create(
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            let config = parse_config(text)?;
+            let config = parse_config(&text)?;
             let unit = Box::new(PluginTimerUnit {
                 model: TimerModel::new(config.period_ns),
                 host,
@@ -356,7 +355,7 @@ unsafe extern "C" fn plugin_validate_config(config_json: RhStr, err: *mut RhErro
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_config(text).map(|_| ())
+            parse_config(&text).map(|_| ())
         })
     }
 }
@@ -474,7 +473,7 @@ unsafe extern "C" fn dma_create(
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_empty_config(text)?;
+            parse_empty_config(&text)?;
             let unit = Box::new(DmaUnit {
                 host,
                 src: 0,
@@ -503,7 +502,7 @@ unsafe extern "C" fn dma_validate_config(config_json: RhStr, err: *mut RhErrorV1
             let text = config_json.to_str().map_err(|error| {
                 PluginError::invalid_config(format!("config is not UTF-8: {error}"))
             })?;
-            parse_empty_config(text)
+            parse_empty_config(&text)
         })
     }
 }

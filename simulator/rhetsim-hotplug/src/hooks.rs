@@ -36,7 +36,8 @@ pub(super) fn attach_child(
 ) -> Result<(), String> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
-        if let Some(endpoint) = child.slot_endpoint() {
+        if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
+        {
             endpoint
                 .attach(host, &binding)
                 .map_err(|error| format!("slot '{}' attach: {error}", spec.id))?;
@@ -52,7 +53,8 @@ pub(super) fn detach_child(
 ) -> Result<(), String> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
-        if let Some(endpoint) = child.slot_endpoint() {
+        if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
+        {
             endpoint
                 .detach(host, &binding)
                 .map_err(|error| format!("slot '{}' detach: {error}", spec.id))?;
@@ -77,7 +79,8 @@ pub(super) fn power_child(
         .map_err(|error| format!("slot '{}' power {}: {error}", spec.id, state.name()))?;
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
-        if let Some(endpoint) = child.slot_endpoint() {
+        if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
+        {
             if let Err(error) = endpoint.set_power(host, &binding, on) {
                 let rollback = if on {
                     UnitPowerState::Off
@@ -104,7 +107,8 @@ pub(super) fn attention_child(
 ) -> Result<(), String> {
     let binding = slot_binding(spec);
     if let Some(host) = env.host.as_deref_mut() {
-        if let Some(endpoint) = child.slot_endpoint() {
+        if let Some(endpoint) = child.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
+        {
             endpoint
                 .set_attention(host, &binding, asserted)
                 .map_err(|error| format!("slot '{}' attention: {error}", spec.id))?;

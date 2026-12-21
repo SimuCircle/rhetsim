@@ -12,7 +12,7 @@ pub mod system_desc;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -148,21 +148,20 @@ impl Unit for SiFiveTestUnit {
         "rhetsim-misc-sifive-test"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.inner.as_ref())
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         self.inner.reset_state();
         Ok(())
     }
+}
 
-    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn ShutdownSink>)
+unit_capabilities! {
+    SiFiveTestUnit {
+        mem_target: |this| {
+            Some(this.inner.as_ref())
+        },
+        shutdown_sink: |this| {
+            Some(Arc::clone(&this.inner) as Arc<dyn ShutdownSink>)
+        },
     }
 }
 
@@ -178,7 +177,7 @@ pub fn sifive_test_class() -> Result<ComponentClass, ComponentError> {
                 },
             ),
         )
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<SiFiveTestUnit>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::SystemDescriber,

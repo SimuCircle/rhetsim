@@ -85,7 +85,7 @@ tests/       -> 所有层
 
 ```text
 foundation/
-├── rhetsim-core/                 # Unit/MemBus/IRQ/ExecutionBackend/TimeSource/Bus/QoS 契约
+├── rhetsim-core/                 # Unit 身份/生命周期 + capability 注册表 + MemBus/IRQ/... 契约
 ├── rhetsim-kit/                  # ComponentClass/registry/context/
 │                                 # lifecycle/scope/power/boundary 契约（Boundary 定义在此）
 ├── rhetsim-kit-macros/           # ComponentConfig/register_component 派生
@@ -100,6 +100,20 @@ foundation/
 └── rhetsim-plugin/               # Rust 插件作者 SDK（ABI 封装）
 ```
 
+- `rhetsim-core::capability` 是 Unit 横切能力的唯一注册表：`Unit` trait 只保留
+  身份与生命周期（`id`/`kind`/`realize`/`unrealize`/`reset`/`quiesce`/
+  `reset_on_domain_lifecycle`/`set_power`/`shutdown` 共 9 个方法），MMIO/IRQ/
+  执行/调试/快照/属性/host 服务等视图通过 `rhetsim_kit::unit::unit_capabilities!`
+  注册到每类型静态 `CapabilityTable`，调用方按类型查询
+  `capability::<T>()`/`capability_mut::<T>()`/`capability_owned::<T>()`/
+  `into_capability::<T>()`/`shared::<T>()`；宏同时实现对象安全的运行时
+  `UnitCapabilities` 与静态 `UnitCapsSchema::declared_caps()`，`UnitCaps`
+  由已注册视图派生并通过 `UnitCaps::of(&dyn Unit)` 查询；内置组件的
+  `ComponentClass` 使用 `.unit_caps::<Unit>()` 从同一 schema 派生 class caps，
+  插件/动态 class 保留 `.explicit_caps(descriptor)`。新增能力只扩展注册表与
+  查询 trait，不改 `Unit` 本体；`check-arch-contracts.py` 的
+  `UNIT-001`/`UNIT-002` 棘轮门禁锁定 `Unit` 方法集合并禁止 `impl Unit` 内
+  旧能力方法回归，插件 ABI v1 二进制契约保持不变。
 - `rhetsim-tcg` 只留公共 IR/优化/codegen；per-arch frontend（RISC-V/ARM/
   AArch64）在各自 CPU 组件。
 - CPU profile 表归 CPU 组件所有：RISC-V 在
@@ -113,7 +127,7 @@ foundation/
   `rhetsim-hotplug`；`rhetsim-hotplug` 保留运行时 controller/状态机。
 - `rhetsim-pci` 提供 `PciFunction`/`PciConfig`/slot/MSI-X 契约与通用 PCI
   host bridge 机制；`rhetsim-bus-pci` 组件保留 `PciHostUnit` class/unit
-  适配与注册。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
+  适配与注册（旧 `PcieRootComplex`/`PcieEndpoint` 模型已移除）。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
   `VirtioPciHost`、IOMMU translation 与 transport provider 契约；virtio-pci/
   virtio-mmio/virtio-iommu 实现留在 `rhetsim-virtio` 组件，通过
   `register_virtio_transport!` 绑定。IOMMU translation 状态归
@@ -133,7 +147,7 @@ foundation/
   `rhetsim-gpgpu-hetero` 共用；GICv3 模型在
   `components/intc/rhetsim-intc-gicv3`。
 - `rhetsim-core` 的 `ProfileHook`/`ProfileComposer` 是组件 profile 摘要与
-  报告契约：组件通过 `Unit::profile_hook` 暴露自身格式，组合报告由
+  报告契约：组件通过 `ProfileHookCapability` 暴露自身格式，组合报告由
   `rhetsim-builtin` 的 composer 实现；entry 只按 `ProfileDesc` 与 hook key
   驱动，不引用具体加速器/性能模型类型。
 - `rhetsim-kit` 的 `register_model_provider!`/`ModelProvider` 是独立
@@ -205,7 +219,7 @@ simulator/
   具体 kind；x86 默认伴随设备由 `ComponentBehavior.companions` 在
   `expand_with_catalog` 中通用展开。
 - 控制面端点走通用契约：console 通过 `ComponentRole::Console` +
-  `Unit::console_io()`/`console_writer()` 按 catalog role 与声明顺序发现；
+  `ConsoleIoCapability`/`ConsoleWriterCapability` 按 catalog role 与声明顺序发现；
   guest shutdown/reset 通过 `ShutdownSink`/`ExitRequest` 轮询（SiFiveTest、
   x86 ACPI S5/reset 等组件实现），平台不依赖具体 finisher 类型或硬编码
   console id。
@@ -215,13 +229,13 @@ simulator/
   CPU 按 catalog 的 `Executable` 角色发现，执行调优/局部核心视图经通用
   `MachineCoreControl` 契约，时间源走 `TimerSource`，PCI host 经 `Platform`
   暴露的 `SharedServices` 查找；MTTCG platform 复用 control 的
-  `free_running_platform`，hart adapter 复用组件的 `Unit::into_mttcg_hart`，
+  `free_running_platform`，hart adapter 通过 `MttcgHartCapability` 消耗式查询复用组件的 MTTCG hart 转换，
   架构辅助镜像经 `BootProtocol::load_aux_image` 加载，CLI 不再依赖具体 CPU/
   中断控制器类型或 downcast。
 - MachineProvider 注册表放 control 的模块；不再单独建
   `rhetsim-machines`。`builtin_presets.rs` 是允许保留 machine 名与 kind 模板数据的
   provider 实现模块；平台通用路径由 `scripts/check-arch-contracts.py` 静态
-  门禁检查（`ARCH-001..006` / `FOUND-001/002`，带 `--self-test` 与棘轮基线）。
+  门禁检查（`ARCH-001..006` / `FOUND-001/002` / `UNIT-001/002`，带 `--self-test` 与棘轮基线）。
 - 依赖：manifest、runtime、hotplug、ip、foundation 与 PCI host/slot 契约。
 
 ### 4.6 ip

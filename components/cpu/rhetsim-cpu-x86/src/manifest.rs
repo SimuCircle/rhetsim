@@ -10,15 +10,13 @@ use crate::bzimage::{BzImage, BzImageOptions};
 use crate::config::X86CpuConfig;
 use crate::{CpuMode, KvmCpu};
 use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
-use rhetsim_kit::backend::execution::{BackendKind, ExecutionBackend};
+use rhetsim_kit::backend::execution::BackendKind;
 use rhetsim_kit::boot::{AssetKind, BootContext};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{OmniError, OmniResult};
-use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::pio::PioHost;
-use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::service::{pio_host_service_key, PioHostService, SharedServices};
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::{BootProtocol, ComponentBuildCtx};
 use rhetsim_pci::PciHost;
 use std::sync::{Arc, Mutex};
@@ -183,7 +181,7 @@ enum X86BootPlan {
 
 /// Machine-core wrapper that defers boot finalization until all device units
 /// in the domain have completed `realize`.
-struct X86MachineUnit {
+pub(crate) struct X86MachineUnit {
     id: UnitId,
     cpu: KvmCpu,
     boot: Option<X86BootPlan>,
@@ -291,22 +289,6 @@ impl Unit for X86MachineUnit {
         "rhetsim-cpu-x86"
     }
 
-    fn caps(&self) -> UnitCaps {
-        self.cpu.caps()
-    }
-
-    fn shared_handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.cpu.shared_handle()
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        self.cpu.as_irq_sink()
-    }
-
-    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
-        Some(self.cpu.host_memory())
-    }
-
     fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
         self.finalize()
     }
@@ -314,21 +296,38 @@ impl Unit for X86MachineUnit {
     fn reset(&mut self) -> OmniResult<()> {
         <KvmCpu as Unit>::reset(&mut self.cpu)
     }
+}
 
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        self.cpu.execution_backend()
-    }
-
-    fn get_property(&self, key: &str) -> Option<String> {
-        self.cpu.get_property(key)
-    }
-
-    fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
-        self.cpu.set_property(key, value)
-    }
-
-    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
-        Some(self)
+unit_capabilities! {
+    X86MachineUnit {
+        irq_sink: |this| {
+            rhetsim_kit::unit::UnitExt::capability_owned::<
+                rhetsim_kit::unit::IrqSinkCapability,
+            >(&this.cpu)
+        },
+        host_memory: |this| {
+            rhetsim_kit::unit::UnitExt::capability_owned::<
+                rhetsim_kit::unit::HostMemoryCapability,
+            >(&this.cpu)
+        },
+        execution_backend: |this| {
+            rhetsim_kit::unit::UnitExt::capability_mut::<
+                rhetsim_kit::unit::ExecutionBackendCapability,
+            >(&mut this.cpu)
+        },
+        boot_protocol: |this| {
+            Some(this)
+        },
+        properties: |this| {
+            rhetsim_kit::unit::UnitExt::capability_mut::<
+                rhetsim_kit::unit::UnitPropertiesCapability,
+            >(&mut this.cpu)
+        },
+        shared<rhetsim_virtio_api::VirtioPciHostHandle>: |this| {
+            rhetsim_kit::unit::UnitExt::shared::<
+                rhetsim_virtio_api::VirtioPciHostHandle,
+            >(&this.cpu)
+        },
     }
 }
 

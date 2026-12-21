@@ -83,7 +83,10 @@ impl UnitRegistry {
     pub fn find_by_caps(&self, caps: UnitCaps) -> Vec<Arc<Mutex<Box<dyn Unit>>>> {
         self.units
             .values()
-            .filter(|u| u.lock_or_recover().caps().contains(caps))
+            .filter(|u| {
+                let guard = u.lock_or_recover();
+                UnitCaps::of(&**guard).contains(caps)
+            })
             .cloned()
             .collect()
     }

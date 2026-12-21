@@ -36,11 +36,9 @@ impl Unit for MockCpu {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "mock-cpu"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
     }
 
     fn reset(&mut self) -> OmniResult<()> {
@@ -48,9 +46,13 @@ impl Unit for MockCpu {
         self.halted = false;
         Ok(())
     }
+}
 
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
+rhetsim_kit::unit::unit_capabilities! {
+    MockCpu {
+        execution_backend: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -106,7 +108,7 @@ impl ExecutionBackend for MockCpu {
 pub fn mock_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-cpu-mock", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
+        .explicit_caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
         .unit_factory(|ctx| Ok(Box::new(MockCpu::new(ctx.id.as_str()))))
         .build()
@@ -204,23 +206,19 @@ impl Unit for MockMttcgCpu {
     fn kind(&self) -> &'static str {
         MTTCG_KIND
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
-
-    fn into_mttcg_hart(
-        self: Box<Self>,
-        _hart: usize,
-        platform: Arc<dyn MttcgPlatform>,
-    ) -> Option<Box<dyn MttcgHart>> {
-        Some(Box::new(MockMttcgHart {
-            halted: false,
-            waiting: true,
-            pending: false,
-            deadline: 5,
-            platform,
-        }))
+rhetsim_kit::unit::unit_capabilities! {
+    MockMttcgCpu {
+        mttcg_hart: |_this, _hart, platform| {
+            Some(Box::new(MockMttcgHart {
+                halted: false,
+                waiting: true,
+                pending: false,
+                deadline: 5,
+                platform,
+            }))
+        },
     }
 }
 
@@ -228,7 +226,7 @@ impl Unit for MockMttcgCpu {
 pub fn mock_mttcg_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(MTTCG_KIND, ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::EXECUTABLE)
+        .explicit_caps(UnitCaps::EXECUTABLE)
         .roles(&[ComponentRole::Executable])
         .unit_factory(|ctx| Ok(Box::new(MockMttcgCpu { id: ctx.id.clone() })))
         .build()

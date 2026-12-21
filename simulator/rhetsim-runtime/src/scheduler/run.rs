@@ -150,7 +150,9 @@ impl Scheduler {
                 continue;
             }
             let mut unit = scoped.unit.lock_or_recover();
-            if let Some(backend) = unit.execution_backend() {
+            if let Some(backend) =
+                unit.capability_mut::<rhetsim_kit::unit::ExecutionBackendCapability>()
+            {
                 let consumed = backend.exec(quantum_ns)?;
                 stats.total_ns_elapsed += consumed;
             }

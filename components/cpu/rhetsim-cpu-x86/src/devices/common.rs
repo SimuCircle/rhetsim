@@ -161,31 +161,35 @@ impl Unit for KvmServiceUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         KVM_SERVICE_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SINK
-    }
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        // IRQ buses are wired before `Unit::realize`, so resolve the machine
-        // host service lazily from the services table when needed.
-        let host = self
-            .host
-            .clone()
-            .or_else(|| resolve_host(&self.services, &self.host_id).ok())?;
-        Some(Arc::clone(&host.irq_sink) as Arc<dyn IrqSink>)
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         self.host = Some(resolve_host(&self.services, &self.host_id)?);
         Ok(())
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    KvmServiceUnit {
+        irq_sink: |this| {
+            // IRQ buses are wired before `Unit::realize`, so resolve the machine
+            // host service lazily from the services table when needed.
+            let host = this
+                .host
+                .clone()
+                .or_else(|| resolve_host(&this.services, &this.host_id).ok())?;
+            Some(Arc::clone(&host.irq_sink) as Arc<dyn IrqSink>)
+        },
+    }
+}
+
 pub(super) fn build_kvm_service_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KVM_SERVICE_KIND, ComponentCategory::InterruptController)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::IRQ_SINK)
+        .unit_caps::<KvmServiceUnit>()
         .roles(&[ComponentRole::IrqSink])
         .config::<KvmServiceConfigSpec>()
         .unit_factory(|ctx| {

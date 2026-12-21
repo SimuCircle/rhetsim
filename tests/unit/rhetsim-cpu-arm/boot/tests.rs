@@ -39,7 +39,6 @@ fn realize(cpu: &mut ArmCpu, hart: u32) {
     let mut irq = IrqRouter::new();
     let registry = UnitRegistry::new();
     let mut ctx = RealizeCtx {
-        mem_space: None,
         mem_bus: None,
         dma_ports: None,
         translation_domains: None,

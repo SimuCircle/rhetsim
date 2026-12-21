@@ -1,7 +1,7 @@
 use rhetsim_core::irq::IrqLineSource;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemTarget;
-use rhetsim_core::unit::Unit;
+use rhetsim_core::unit::{IrqSinkCapability, Unit, UnitExt};
 use rhetsim_intc_plic::*;
 use rhetsim_kit::mem::MemAccessSize;
 use std::sync::atomic::Ordering;
@@ -251,7 +251,7 @@ fn test_wake_hook_fires() {
 #[test]
 fn sink_handle_shares_pending_state() {
     let plic = Plic::new("plic0", 64, 2, 0x0C00_0000);
-    let sink = Unit::as_irq_sink(&plic).expect("sink");
+    let sink = plic.capability_owned::<IrqSinkCapability>().expect("sink");
     sink.raise(10).unwrap();
     let pending = plic.read(PENDING_BASE, MemAccessSize::U32).unwrap();
     assert_eq!(pending & (1 << 10), 1 << 10);

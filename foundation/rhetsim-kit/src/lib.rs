@@ -124,7 +124,9 @@ pub mod prelude {
         MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource,
     };
     pub use rhetsim_core::profile::{ProfileHook, ProfileReportRequest};
-    pub use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+    pub use rhetsim_core::unit::{
+        RealizeCtx, Unit, UnitCapabilities, UnitCaps, UnitCapsSchema, UnitExt, UnitId,
+    };
 }
 
 #[doc(hidden)]

@@ -28,26 +28,26 @@ impl Unit for TestIrqSource {
     fn kind(&self) -> &'static str {
         "test-irq-source"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SOURCE
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
+rhetsim_kit::unit::unit_capabilities! {
+    TestIrqSource {
+        irq_source_descs: |_this| Some({
+            static DESCS: OnceLock<Vec<IrqSourceDesc>> = OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 
 fn source_class() -> ComponentClass {
     ComponentClass::builder("test-irq-source", ComponentCategory::InterruptController)
         .version("0.1.0")
-        .caps(UnitCaps::IRQ_SOURCE)
+        .explicit_caps(UnitCaps::IRQ_SOURCE)
         .roles(&[ComponentRole::IrqSource])
         .unit_factory(|ctx| Ok(Box::new(TestIrqSource { id: ctx.id.clone() })))
         .build()

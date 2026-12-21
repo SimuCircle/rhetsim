@@ -155,9 +155,7 @@ fn manifest_irq_domain_routes_virtio_msix_to_plic() {
         .expect("plic0 unit")
         .lock()
         .expect("plic unit lock")
-        .shared_handle()
-        .expect("plic handle")
-        .downcast::<Plic>()
+        .shared::<Plic>()
         .expect("Plic handle");
     let host = rhetsim_pci::find_any_pci_host(&platform.services).expect("generic PciHost");
 

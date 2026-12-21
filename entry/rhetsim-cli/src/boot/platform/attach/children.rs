@@ -113,7 +113,9 @@ pub(super) fn attach_children(
         }
         if prep.jit_disabled {
             for unit in &mut child_cpus {
-                if let Some(control) = unit.as_machine_control() {
+                if let Some(control) =
+                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+                {
                     control.set_jit_enabled(false);
                 }
             }
@@ -122,7 +124,9 @@ pub(super) fn attach_children(
         if is_shared {
             if prep.local_core_view {
                 for (hart, unit) in child_cpus.iter_mut().enumerate() {
-                    if let Some(control) = unit.as_machine_control() {
+                    if let Some(control) =
+                        unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+                    {
                         control
                             .configure_boot_handoff(hart, None, true)
                             .map_err(|error| error.to_string())?;
@@ -132,13 +136,15 @@ pub(super) fn attach_children(
         } else if !child_multi {
             let (ptr, base, size) = child_dram_host.host_info();
             for unit in &mut child_cpus {
-                if let Some(control) = unit.as_machine_control() {
+                if let Some(control) =
+                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+                {
                     control.set_direct_memory(ptr, base, size);
                 }
             }
         }
         let child_entry = child_cpus[0]
-            .as_machine_control()
+            .capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
             .and_then(|control| control.entry_pc())
             .unwrap_or(0);
         let boot_desc = child_view.boot().cloned().unwrap_or_default();

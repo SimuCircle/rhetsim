@@ -7,12 +7,11 @@ use crate::engine::mttcg::ArmMttcgHart;
 use crate::isa::arch::ArchState;
 use crate::isa::sysreg::SysRegFile;
 use rhetsim_kit::backend::execution::ExecutionBackend;
-use rhetsim_kit::backend::mttcg::MttcgPlatform;
-use rhetsim_kit::boot::{BootProtocol, MachineCoreControl};
+use rhetsim_kit::boot::MachineCoreControl;
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::metrics::{MetricSample, MetricsSource};
 use rhetsim_kit::rhetsim_core::snapshot::UnitSnapshot;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, SnapshotStore, Unit, UnitId};
 
 pub(crate) const OLD_STATE_LEN: usize = 31 * 8 + 8 + 8 + 4 + 1;
 const EXT_HEADER_LEN: usize = 4 + 8 + 8 + 1 + 1;
@@ -113,17 +112,37 @@ impl Unit for ArmCpu {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-cpu-arm"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE
+
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+        if let Some(hart) = ctx.hart_id {
+            self.hart_id = hart;
+            self.wire_hart_services(ctx, hart);
+        }
+        self.apply_boot_handoff();
+        Ok(())
     }
 
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
+    fn reset(&mut self) -> OmniResult<()> {
+        self.arch.reset(self.mem_base);
+        self.timer_ppi_asserted = [false; 2];
+        self.spin_table_wait = None;
+        self.jit_fault = None;
+        self.mmu.flush_all();
+        self.tlb_invalidations = 0;
+        self.exceptions = 0;
+        self.interrupts = 0;
+        if let Some(jit) = self.jit.as_mut() {
+            jit.invalidate_all();
+        }
+        Ok(())
     }
+}
 
+impl SnapshotStore for ArmCpu {
     fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
         Ok(UnitSnapshot {
             unit_id: self.id.clone(),
@@ -147,49 +166,31 @@ impl Unit for ArmCpu {
         }
         load_arm_snapshot_data(self, &snap.data)
     }
+}
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
-        if let Some(hart) = ctx.hart_id {
-            self.hart_id = hart;
-            self.wire_hart_services(ctx, hart);
-        }
-        self.apply_boot_handoff();
-        Ok(())
-    }
-
-    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
-        Some(self)
-    }
-
-    fn as_machine_control(&mut self) -> Option<&mut dyn MachineCoreControl> {
-        Some(self)
-    }
-
-    fn into_mttcg_hart(
-        self: Box<Self>,
-        hart: usize,
-        platform: std::sync::Arc<dyn MttcgPlatform>,
-    ) -> Option<Box<dyn rhetsim_kit::backend::mttcg::MttcgHart>> {
-        Some(Box::new(ArmMttcgHart::new(*self, hart, platform)))
-    }
-
-    fn reset(&mut self) -> OmniResult<()> {
-        self.arch.reset(self.mem_base);
-        self.timer_ppi_asserted = [false; 2];
-        self.spin_table_wait = None;
-        self.jit_fault = None;
-        self.mmu.flush_all();
-        self.tlb_invalidations = 0;
-        self.exceptions = 0;
-        self.interrupts = 0;
-        if let Some(jit) = self.jit.as_mut() {
-            jit.invalidate_all();
-        }
-        Ok(())
-    }
-
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
+unit_capabilities! {
+    ArmCpu {
+        execution_backend: |this| {
+            Some(this)
+        },
+        debug_backend: |this| {
+            Some(this)
+        },
+        snapshot: |this| {
+            Some(this)
+        },
+        mttcg_hart: |this, hart, platform| {
+            Some(Box::new(ArmMttcgHart::new(*this, hart, platform)))
+        },
+        metrics_source: |this| {
+            Some(this)
+        },
+        boot_protocol: |this| {
+            Some(this)
+        },
+        machine_control: |this| {
+            Some(this)
+        },
     }
 }
 

@@ -206,7 +206,9 @@ fn virtual_cpu_runs_through_the_generic_pipeline() {
         .expect("uart unit");
     let console = {
         let guard = uart.lock_or_recover();
-        guard.console_io().expect("uart console")
+        guard
+            .capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
+            .expect("uart console")
     };
     assert_eq!(console.take_output(), marker);
     drop(runtime);

@@ -11,7 +11,11 @@ pub(super) fn mute_console_output(platform: &Platform) {
         for unit in domain.units.inner().all_units() {
             {
                 let mut guard = unit.lock_or_recover();
-                let _ = guard.set_property("console", "off");
+                if let Some(props) =
+                    guard.capability_mut::<rhetsim_core::unit::UnitPropertiesCapability>()
+                {
+                    let _ = props.set_property("console", "off");
+                }
             }
         }
     }

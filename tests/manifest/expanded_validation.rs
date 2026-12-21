@@ -14,31 +14,28 @@ use rhetsim_manifest::{
 
 struct DummyUnit {
     id: UnitId,
-    caps: UnitCaps,
 }
 
 impl Unit for DummyUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-dummy"
     }
-    fn caps(&self) -> UnitCaps {
-        self.caps
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
 fn dummy_class(kind: &str, caps: UnitCaps, singleton: bool) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .singleton(singleton)
-        .unit_factory(move |ctx| {
-            Ok(Box::new(DummyUnit {
-                id: ctx.id.clone(),
-                caps,
-            }))
-        })
+        .unit_factory(move |ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
         .build()
         .expect("dummy class")
 }
@@ -346,12 +343,7 @@ fn catalog_typed_config_is_validated_before_realize() {
         .insert(
             ComponentClass::builder("test-strict", ComponentCategory::Misc)
                 .config::<StrictConfig>()
-                .unit_factory(|ctx| {
-                    Ok(Box::new(DummyUnit {
-                        id: ctx.id.clone(),
-                        caps: UnitCaps::empty(),
-                    }))
-                })
+                .unit_factory(|ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
                 .build()
                 .expect("strict class"),
         )
@@ -645,7 +637,7 @@ fn virtual_memory_kind_resolves_overlap_check_from_metadata() {
     catalog
         .insert(
             ComponentClass::builder("acme-mem-psram", ComponentCategory::Memory)
-                .caps(UnitCaps::ADDRESSABLE)
+                .explicit_caps(UnitCaps::ADDRESSABLE)
                 .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
                 .memory_factory(|_| {
                     Err(rhetsim_core::error::OmniError::InvalidConfig(

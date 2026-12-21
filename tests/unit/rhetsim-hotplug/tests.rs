@@ -5,8 +5,8 @@ use rhetsim_core::unit::QuiesceStatus;
 use rhetsim_core::unit::RealizeCtx;
 use rhetsim_core::unit::SlotBinding;
 use rhetsim_core::unit::Unit;
+use rhetsim_core::unit::UnitId;
 use rhetsim_core::unit::UnitPowerState;
-use rhetsim_core::unit::{UnitCaps, UnitId};
 use rhetsim_hotplug::*;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -31,10 +31,6 @@ impl Unit for TestUnit {
 
     fn kind(&self) -> &'static str {
         "test-slot-child"
-    }
-
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
     }
 
     fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
@@ -75,6 +71,11 @@ impl Unit for TestUnit {
     fn shutdown(&mut self) -> OmniResult<()> {
         self.log.lock().unwrap().push("shutdown".to_string());
         Ok(())
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    TestUnit {
     }
 }
 
@@ -348,20 +349,21 @@ impl Unit for EndpointUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-slot-endpoint"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
         self.log.lock().unwrap().push("realize".to_string());
         Ok(())
     }
+
     fn unrealize(&mut self) -> OmniResult<()> {
         self.log.lock().unwrap().push("unrealize".to_string());
         Ok(())
     }
+
     fn set_power(&mut self, state: UnitPowerState) -> OmniResult<()> {
         self.log
             .lock()
@@ -369,12 +371,18 @@ impl Unit for EndpointUnit {
             .push(format!("power:{}", state.name()));
         Ok(())
     }
+
     fn shutdown(&mut self) -> OmniResult<()> {
         self.log.lock().unwrap().push("shutdown".to_string());
         Ok(())
     }
-    fn slot_endpoint(&mut self) -> Option<&mut dyn rhetsim_core::unit::SlotEndpoint> {
-        Some(self)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    EndpointUnit {
+        slot_endpoint: |this| {
+            Some(this)
+        },
     }
 }
 

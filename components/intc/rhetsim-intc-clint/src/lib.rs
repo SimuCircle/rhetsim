@@ -22,10 +22,9 @@ use rhetsim_kit::rhetsim_core::irq::{
 };
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::system_desc::SystemDescriptionBehavior;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -292,19 +291,21 @@ impl Unit for Clint {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "riscv-clint"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_state()
+    }
+}
+
+unit_capabilities! {
+    Clint {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -564,18 +565,6 @@ impl Unit for ClintUnit {
         "rhetsim-intc-clint"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.inner.as_ref() as &dyn MemTarget)
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
-    }
-
     fn realize(&mut self, _ctx: &mut rhetsim_kit::unit::RealizeCtx) -> OmniResult<()> {
         Ok(())
     }
@@ -583,21 +572,29 @@ impl Unit for ClintUnit {
     fn reset(&mut self) -> OmniResult<()> {
         self.inner.reset_state()
     }
+}
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
-    }
-
-    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
-        Some(Arc::new(ClintProvider {
-            clint: Arc::clone(&self.inner),
-        }))
-    }
-
-    fn as_timer_source(&self) -> Option<Arc<dyn TimerSource>> {
-        Some(Arc::new(ClintProvider {
-            clint: Arc::clone(&self.inner),
-        }))
+unit_capabilities! {
+    ClintUnit {
+        mem_target: |this| {
+            Some(this.inner.as_ref() as &dyn MemTarget)
+        },
+        irq_sink: |this| {
+            Some(Arc::clone(&this.inner) as Arc<dyn IrqSink>)
+        },
+        irq_provider: |this| {
+            Some(Arc::new(ClintProvider {
+                clint: Arc::clone(&this.inner),
+            }))
+        },
+        timer_source: |this| {
+            Some(Arc::new(ClintProvider {
+                clint: Arc::clone(&this.inner),
+            }))
+        },
+        shared<Clint>: |this| {
+            Some(Arc::clone(&this.inner))
+        },
     }
 }
 
@@ -699,7 +696,7 @@ pub fn clint_class() -> Result<ComponentClass, ComponentError> {
                 interrupt_spec: None,
             }),
         )
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<ClintUnit>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::TimerSource,

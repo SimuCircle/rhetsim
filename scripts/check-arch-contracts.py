@@ -168,6 +168,110 @@ def path_violations(src: Path):
     return failures
 
 
+UNIT_TRAIT_BASELINE = (
+    "id",
+    "kind",
+    "realize",
+    "unrealize",
+    "reset",
+    "quiesce",
+    "reset_on_domain_lifecycle",
+    "set_power",
+    "shutdown",
+)
+
+
+def unit_trait_violations(src: Path):
+    """Ratchet: the Unit trait stays identity + lifecycle only."""
+    path = src / "foundation/rhetsim-core/src/unit.rs"
+    if not path.is_file():
+        return []
+    rel = path.relative_to(src).as_posix()
+    text = strip_comments(path.read_text(encoding="utf-8"))
+    match = re.search(r"\bpub\s+trait\s+Unit\b[^{]*\{", text)
+    if not match:
+        return [("UNIT-001", rel, "core Unit trait declaration not found")]
+    depth = 1
+    index = match.end()
+    while index < len(text) and depth:
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+        index += 1
+    if depth:
+        return [("UNIT-001", rel, "unterminated Unit trait declaration")]
+    body = text[match.end() : index - 1]
+    methods = re.findall(
+        r"(?m)^\s*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(",
+        body,
+    )
+    violations = []
+    if len(methods) > len(UNIT_TRAIT_BASELINE):
+        violations.append(
+            (
+                "UNIT-001",
+                rel,
+                f"Unit trait method count grew to {len(methods)} "
+                f"(baseline {len(UNIT_TRAIT_BASELINE)}): {', '.join(methods)}",
+            )
+        )
+    extras = [name for name in methods if name not in UNIT_TRAIT_BASELINE]
+    if extras:
+        violations.append(
+            (
+                "UNIT-001",
+                rel,
+                "Unit trait method outside lifecycle baseline "
+                f"(register a capability instead): {', '.join(extras)}",
+            )
+        )
+    return violations
+
+
+def unit_impl_violations(src: Path):
+    """Ratchet: legacy capability accessors cannot return inside impl Unit."""
+    violations = []
+    pattern = re.compile(
+        r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z0-9_]+::)*Unit\s+for\s+[^{]+\{"
+    )
+    legacy = re.compile(r"\bfn\s+(caps|as_[A-Za-z0-9_]*)\s*\(")
+    roots = ("components", "simulator", "entry", "foundation", "tests", "templates")
+    for root in roots:
+        base = src / root
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.rs")):
+            rel = path.relative_to(src).as_posix()
+            if "/target/" in rel:
+                continue
+            text = strip_comments(path.read_text(encoding="utf-8"))
+            for match in pattern.finditer(text):
+                brace = match.end() - 1
+                depth = 1
+                index = brace + 1
+                while index < len(text) and depth:
+                    if text[index] == "{":
+                        depth += 1
+                    elif text[index] == "}":
+                        depth -= 1
+                    index += 1
+                if depth:
+                    continue
+                body = text[brace + 1 : index - 1]
+                for legacy_match in legacy.finditer(body):
+                    lineno = text.count("\n", 0, brace + 1 + legacy_match.start()) + 1
+                    violations.append(
+                        (
+                            "UNIT-002",
+                            rel,
+                            f"legacy capability method `fn {legacy_match.group(1)}` in impl Unit; "
+                            "register it with unit_capabilities!",
+                        )
+                    )
+    return violations
+
+
 def text_violations(src: Path):
     violations = []
     for rule in RULES:
@@ -187,7 +291,9 @@ def text_violations(src: Path):
                                 "message": rule["message"],
                             }
                         )
-    for rule_id, rel, message in path_violations(src):
+    for rule_id, rel, message in (
+        path_violations(src) + unit_trait_violations(src) + unit_impl_violations(src)
+    ):
         violations.append(
             {"rule": rule_id, "path": rel, "line": 1, "fragment": message, "message": message}
         )
@@ -289,6 +395,23 @@ def self_test() -> int:
             encoding="utf-8",
         )
         (tmp / "foundation/rhetsim-riscv-isa/src/lib.rs").write_text("pub fn isa() {}\n", encoding="utf-8")
+        (tmp / "foundation/rhetsim-core/src").mkdir(parents=True, exist_ok=True)
+        clean_unit_trait = (
+            "pub trait Unit: Send + Sync {\n"
+            "    fn id(&self);\n"
+            "    fn kind(&self);\n"
+            "    fn realize(&mut self) {}\n"
+            "    fn unrealize(&mut self) {}\n"
+            "    fn reset(&mut self) {}\n"
+            "    fn quiesce(&mut self) {}\n"
+            "    fn reset_on_domain_lifecycle(&self) -> bool { true }\n"
+            "    fn set_power(&mut self) {}\n"
+            "    fn shutdown(&mut self) {}\n"
+            "}\n"
+        )
+        (tmp / "foundation/rhetsim-core/src/unit.rs").write_text(
+            clean_unit_trait, encoding="utf-8"
+        )
         (tmp / "simulator/rhetsim-test/Cargo.toml").write_text(
             '[package]\nname = "rhetsim-test"\nversion = "0.1.0"\nedition = "2021"\n'
             "[dependencies]\nrhetsim-kit = { path = \"../../foundation/rhetsim-kit\" }\n",
@@ -312,7 +435,8 @@ def self_test() -> int:
         (tmp / "simulator/rhetsim-test/src/lib.rs").write_text(
             'const K: &str = "rhetsim-cpu-riscv";\n'
             "fn f(u: &dyn Unit) { let _ = u.into_any(); }\n"
-            "fn g() { let _ = BootRole::Root; let _ = CpuArch::Riscv; let _ = RiscvCpuType::default(); let _ = ArmCpuType::default(); }\n",
+            "fn g() { let _ = BootRole::Root; let _ = CpuArch::Riscv; let _ = RiscvCpuType::default(); let _ = ArmCpuType::default(); }\n"
+            "impl Unit for BadUnit { fn caps(&self) {} }\n",
             encoding="utf-8",
         )
         (tmp / "entry/rhetsim-cli/src/lib.rs").write_text(
@@ -321,6 +445,13 @@ def self_test() -> int:
         )
         (tmp / "foundation/rhetsim-kit/src/lib.rs").write_text(
             'pub const LEGACY: &str = "rhetsim-arm-intc-api";\npub enum CpuArch { Riscv }\n',
+            encoding="utf-8",
+        )
+        (tmp / "foundation/rhetsim-core/src/unit.rs").write_text(
+            clean_unit_trait.replace(
+                "    fn shutdown(&mut self) {}\n",
+                "    fn shutdown(&mut self) {}\n    fn timeout_hint(&self) -> Option<u64> { None }\n"
+            ),
             encoding="utf-8",
         )
         (tmp / "foundation/rhetsim-arm-intc-api").mkdir(parents=True, exist_ok=True)
@@ -340,6 +471,8 @@ def self_test() -> int:
             "ARCH-006",
             "FOUND-001",
             "FOUND-002",
+            "UNIT-001",
+            "UNIT-002",
         ]
         missing = [rule for rule in expected if rule not in joined]
         if missing:
@@ -350,7 +483,13 @@ def self_test() -> int:
             print(joined, file=sys.stderr)
             return 1
 
-        for needle in ("rhetsim-arm-intc-api", "ArmCpuType", "foundation/rhetsim-arm-intc-api"):
+        for needle in (
+            "rhetsim-arm-intc-api",
+            "ArmCpuType",
+            "foundation/rhetsim-arm-intc-api",
+            "timeout_hint",
+            "fn caps",
+        ):
             if needle not in joined:
                 print(
                     f"arch-contracts self-test: missing specific diagnostic for {needle}",

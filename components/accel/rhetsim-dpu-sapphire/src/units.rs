@@ -24,10 +24,8 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::registry::DomainPath;
 use rhetsim_kit::service::SharedServices;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::ComponentBuildCtx;
-use std::any::Any;
-use std::io::Write;
 use std::sync::Arc;
 
 pub(crate) const SERVICE_KIND: &str = "rhetsim-dpu-sapphire-service";
@@ -63,10 +61,6 @@ impl Unit for DpuSocUnit {
         super::DPU_SOC_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
         let domain = self.domain.as_str().to_string();
         let dram = bridge::DpuBridge::host_memory_for_domain(&self.services, &domain, "dram0")
@@ -97,17 +91,23 @@ impl Unit for DpuSocUnit {
             let guard = unit.lock_or_recover();
             match guard.kind() {
                 "rhetsim-intc-plic" => {
-                    if let Some(sink) = guard.as_irq_sink() {
+                    if let Some(sink) =
+                        guard.capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
+                    {
                         self.bridge.set_plic(sink);
                     }
                 }
                 "rhetsim-io-uart" => {
-                    if let Some(console) = guard.console_io() {
+                    if let Some(console) =
+                        guard.capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
+                    {
                         self.bridge.set_uart(console);
                     }
                 }
                 "rhetsim-intc-clint" => {
-                    if let Some(timer) = guard.as_timer_source() {
+                    if let Some(timer) =
+                        guard.capability_owned::<rhetsim_kit::unit::TimerSourceCapability>()
+                    {
                         let timer = timer.clone();
                         self.bridge
                             .set_time_source(Arc::new(move || timer.time_ticks()));
@@ -130,13 +130,17 @@ impl Unit for DpuSocUnit {
         }
         Ok(())
     }
+}
 
-    fn console_writer(&self) -> Option<Box<dyn Write + Send>> {
-        if self.bound && self.bridge.os_mode {
-            Some(self.bridge.console_writer())
-        } else {
-            None
-        }
+unit_capabilities! {
+    DpuSocUnit {
+        console_writer: |this| {
+            if this.bound && this.bridge.os_mode {
+                Some(this.bridge.console_writer())
+            } else {
+                None
+            }
+        },
     }
 }
 
@@ -155,21 +159,19 @@ impl Unit for DpuServiceUnit {
         SERVICE_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         if let Some(service) = self.bridge.service() {
             service.reset();
         }
         Ok(())
     }
+}
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.bridge
-            .service()
-            .map(|service| service as Arc<dyn Any + Send + Sync>)
+unit_capabilities! {
+    DpuServiceUnit {
+        shared<crate::VirtioService>: |this| {
+            this.bridge.service()
+        },
     }
 }
 
@@ -198,13 +200,13 @@ impl Unit for DpuDoorbellUnit {
     fn kind(&self) -> &'static str {
         DOORBELL_KIND
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
+unit_capabilities! {
+    DpuDoorbellUnit {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -287,13 +289,13 @@ impl Unit for DpuHostWindowUnit {
     fn kind(&self) -> &'static str {
         HOSTWIN_KIND
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
+unit_capabilities! {
+    DpuHostWindowUnit {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -356,16 +358,18 @@ impl MemTarget for DpuHostWindowUnit {
     }
 }
 
-fn register_bridge_unit(
+fn register_bridge_unit<T>(
     kind: &str,
-    caps: UnitCaps,
     roles: &[ComponentRole],
     build: fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>>,
-) -> Result<ComponentClass, ComponentError> {
+) -> Result<ComponentClass, ComponentError>
+where
+    T: rhetsim_kit::unit::UnitCapsSchema,
+{
     ComponentClass::builder(kind, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_auxiliary())
-        .caps(caps)
+        .unit_caps::<T>()
         .roles(roles)
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)
@@ -378,7 +382,7 @@ fn register_bridge_unit(
 /// Component class for the child-domain bridge anchor (`rhetsim-dpu-sapphire-soc`).
 pub fn dpu_soc_class() -> Result<ComponentClass, ComponentError> {
     // Adapter-owned bridge anchor: no generic platform selection role.
-    register_bridge_unit(super::DPU_SOC_KIND, UnitCaps::empty(), &[], |ctx| {
+    register_bridge_unit::<DpuSocUnit>(super::DPU_SOC_KIND, &[], |ctx| {
         let bridge = bridge_for(ctx)?;
         Ok(Box::new(DpuSocUnit {
             id: ctx.id.clone(),
@@ -393,7 +397,7 @@ pub fn dpu_soc_class() -> Result<ComponentClass, ComponentError> {
 /// Component class for the M5-D virtio service unit.
 pub fn dpu_service_class() -> Result<ComponentClass, ComponentError> {
     // Adapter-owned service unit: exposes a shared handle, no MMIO role.
-    register_bridge_unit(SERVICE_KIND, UnitCaps::empty(), &[], |ctx| {
+    register_bridge_unit::<DpuServiceUnit>(SERVICE_KIND, &[], |ctx| {
         Ok(Box::new(DpuServiceUnit {
             id: ctx.id.clone(),
             bridge: bridge_for(ctx)?,
@@ -403,33 +407,23 @@ pub fn dpu_service_class() -> Result<ComponentClass, ComponentError> {
 
 /// Component class for the inner doorbell page.
 pub fn dpu_doorbell_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(
-        DOORBELL_KIND,
-        UnitCaps::ADDRESSABLE,
-        &[ComponentRole::MmioDevice],
-        |ctx| {
-            Ok(Box::new(DpuDoorbellUnit {
-                id: ctx.id.clone(),
-                bridge: bridge_for(ctx)?,
-            }))
-        },
-    )
+    register_bridge_unit::<DpuDoorbellUnit>(DOORBELL_KIND, &[ComponentRole::MmioDevice], |ctx| {
+        Ok(Box::new(DpuDoorbellUnit {
+            id: ctx.id.clone(),
+            bridge: bridge_for(ctx)?,
+        }))
+    })
 }
 
 /// Component class for the outer guest RAM aperture.
 pub fn dpu_hostwin_class() -> Result<ComponentClass, ComponentError> {
-    register_bridge_unit(
-        HOSTWIN_KIND,
-        UnitCaps::ADDRESSABLE,
-        &[ComponentRole::MmioDevice],
-        |ctx| {
-            let bridge = bridge_for(ctx)?;
-            let size = bridge.guest().map(|(_, size)| size).unwrap_or(0);
-            Ok(Box::new(DpuHostWindowUnit {
-                id: ctx.id.clone(),
-                bridge,
-                size,
-            }))
-        },
-    )
+    register_bridge_unit::<DpuHostWindowUnit>(HOSTWIN_KIND, &[ComponentRole::MmioDevice], |ctx| {
+        let bridge = bridge_for(ctx)?;
+        let size = bridge.guest().map(|(_, size)| size).unwrap_or(0);
+        Ok(Box::new(DpuHostWindowUnit {
+            id: ctx.id.clone(),
+            bridge,
+            size,
+        }))
+    })
 }

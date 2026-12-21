@@ -31,10 +31,9 @@ use rhetsim_kit::regs::{Access, RegSpec, RegisterArray, RegisterMap};
 use rhetsim_kit::rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
 use rhetsim_kit::system_desc::SystemDescriptionBehavior;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::Trace;
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -340,23 +339,24 @@ impl Unit for Plic {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "rhetsim-intc-plic"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::new(self.sink_handle()))
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         self.reset_state()
+    }
+}
+
+unit_capabilities! {
+    Plic {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_sink: |this| {
+            Some(Arc::new(this.sink_handle()))
+        },
     }
 }
 
@@ -698,18 +698,6 @@ impl Unit for PlicUnit {
         "rhetsim-intc-plic"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.inner.as_ref() as &dyn MemTarget)
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn IrqSink>)
-    }
-
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         Ok(())
     }
@@ -717,15 +705,24 @@ impl Unit for PlicUnit {
     fn reset(&mut self) -> OmniResult<()> {
         self.inner.reset_state()
     }
+}
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.inner) as Arc<dyn Any + Send + Sync>)
-    }
-
-    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
-        Some(Arc::new(PlicProvider {
-            plic: Arc::clone(&self.inner),
-        }))
+unit_capabilities! {
+    PlicUnit {
+        mem_target: |this| {
+            Some(this.inner.as_ref() as &dyn MemTarget)
+        },
+        irq_sink: |this| {
+            Some(Arc::clone(&this.inner) as Arc<dyn IrqSink>)
+        },
+        irq_provider: |this| {
+            Some(Arc::new(PlicProvider {
+                plic: Arc::clone(&this.inner),
+            }))
+        },
+        shared<Plic>: |this| {
+            Some(Arc::clone(&this.inner))
+        },
     }
 }
 
@@ -895,7 +892,7 @@ pub fn plic_class() -> Result<ComponentClass, ComponentError> {
                 interrupt_spec: Some(rhetsim_kit::system_desc::InterruptSpecEncoding::Linear),
             }),
         )
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SINK)
+        .unit_caps::<PlicUnit>()
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSink,

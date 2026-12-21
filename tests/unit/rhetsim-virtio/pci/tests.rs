@@ -6,12 +6,10 @@ use rhetsim_kit::rhetsim_core::irq::MsiDesc;
 use rhetsim_kit::rhetsim_core::irq::MsiSender;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::unit::RealizeCtx;
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::unit::UnitId;
 use rhetsim_pci::PciFunction;
 use rhetsim_pci::PciHost;
 use rhetsim_virtio::pci::*;
-use std::any::Any;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -251,11 +249,13 @@ impl rhetsim_kit::unit::Unit for FakeHostUnit {
     fn kind(&self) -> &'static str {
         "fake-pci-host"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.host) as Arc<dyn Any + Send + Sync>)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    FakeHostUnit {
+        shared<std::sync::Mutex<PciHost>>: |this| {
+            Some(Arc::clone(&this.host))
+        },
     }
 }
 
@@ -278,7 +278,6 @@ fn generic_pci_host_accepts_virtio_pci_at_realize() {
     router.register_line(&UnitId::new("dev0"), "irq", IrqLine::new(sink, 5));
     let mem_bus = Arc::new(MemBus::new("test-mem"));
     let mut ctx = RealizeCtx {
-        mem_space: None,
         mem_bus: Some(mem_bus),
         hart_id: None,
         dma_ports: None,

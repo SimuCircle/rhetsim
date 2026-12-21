@@ -6,9 +6,8 @@ use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::pio::IoPortDevice;
 use rhetsim_kit::service::{find_any_pio_host, find_pio_host, SharedServices};
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 /// Canonical manifest kind of the PCI host bridge.
@@ -229,14 +228,6 @@ impl Unit for PciHostUnit {
         KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = match &self.host_id {
             Some(host_id) => Some(find_pio_host(&self.services, host_id).ok_or_else(|| {
@@ -262,20 +253,30 @@ impl Unit for PciHostUnit {
     fn reset(&mut self) -> OmniResult<()> {
         Ok(())
     }
+}
 
+impl rhetsim_kit::unit::HostPoll for PciHostUnit {
     fn poll_host(&self) {
-        {
-            let mut host = self.host.lock_or_recover();
-            host.poll_rx();
-        }
+        let mut host = self.host.lock_or_recover();
+        host.poll_rx();
     }
 
     fn needs_host_poll(&self) -> bool {
         true
     }
+}
 
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        Some(Arc::clone(&self.host) as Arc<dyn Any + Send + Sync>)
+unit_capabilities! {
+    PciHostUnit {
+        mem_target: |this| {
+            Some(this)
+        },
+        shared<std::sync::Mutex<PciHost>>: |this| {
+            Some(Arc::clone(&this.host))
+        },
+        host_poll: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -364,7 +365,7 @@ pub fn pci_host_class() -> Result<ComponentClass, ComponentError> {
                     interrupt_spec: None,
                 }),
         )
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<PciHostUnit>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::SystemDescriber])
         .system_describer(crate::system_desc::describer)
         .config::<PciHostConfig>()

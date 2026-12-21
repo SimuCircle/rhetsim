@@ -107,7 +107,9 @@ pub(super) fn attach_root(
             if let Some(unit) = root_domain.units.get(&id) {
                 {
                     let guard = unit.lock_or_recover();
-                    if let Some(limit_sink) = guard.boot_limit() {
+                    if let Some(limit_sink) =
+                        guard.capability_owned::<rhetsim_kit::unit::BootLimitCapability>()
+                    {
                         limit_sink.set_limit(limit);
                     }
                 }
@@ -136,15 +138,17 @@ pub(super) fn attach_root(
         };
         let (has_metrics, timed, executable, unit_kind) = {
             let mut guard = handle.lock_or_recover();
-            let has_metrics = guard.metrics_source().is_some();
+            let has_metrics = guard
+                .capability::<rhetsim_kit::unit::MetricsSourceCapability>()
+                .is_some();
             let timed = guard
-                .timing_model()
+                .capability_mut::<rhetsim_kit::unit::TimingModelCapability>()
                 .map(|model| model.timing_kind() != TimingKind::Untimed)
                 .unwrap_or(false);
             (
                 has_metrics,
                 timed,
-                guard.caps().contains(UnitCaps::EXECUTABLE),
+                UnitCaps::of(&**guard).contains(UnitCaps::EXECUTABLE),
                 guard.kind(),
             )
         };
@@ -231,7 +235,11 @@ pub(super) fn attach_root(
         .all_ids()
         .into_iter()
         .filter_map(|id| root_domain.units.get(&id))
-        .filter(|unit| unit.lock_or_recover().needs_host_poll())
+        .filter(|unit| {
+            unit.lock_or_recover()
+                .capability::<rhetsim_core::unit::HostPollCapability>()
+                .is_some_and(|poll| poll.needs_host_poll())
+        })
         .collect();
 
     let root_dram_base = rhetsim_manifest::boot_plan::domain_dram(&root_view, &prep.catalog).0;
@@ -277,7 +285,10 @@ pub(super) fn attach_root(
             for unit in &units {
                 {
                     let guard = unit.lock_or_recover();
-                    guard.poll_host();
+                    if let Some(poll) = guard.capability::<rhetsim_core::unit::HostPollCapability>()
+                    {
+                        poll.poll_host();
+                    }
                 }
             }
         }))
@@ -331,7 +342,9 @@ pub(super) fn attach_root(
         let mut root_cpus = take_executable_units(built, &root_path, &root_ids)?;
         if prep.jit_disabled {
             for unit in &mut root_cpus {
-                if let Some(control) = unit.as_machine_control() {
+                if let Some(control) =
+                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+                {
                     control.set_jit_enabled(false);
                 }
             }
@@ -375,7 +388,9 @@ pub(super) fn attach_root(
         if use_direct {
             let (ptr, base, size) = root_dram_host.host_info();
             for unit in &mut root_cpus {
-                if let Some(control) = unit.as_machine_control() {
+                if let Some(control) =
+                    unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+                {
                     control.set_direct_memory(ptr, base, size);
                 }
             }
@@ -386,7 +401,7 @@ pub(super) fn attach_root(
                 return Err("big-core firmware requires at least two harts".to_string());
             }
             let protocol = root_cpus[0]
-                .as_boot_protocol()
+                .capability_mut::<rhetsim_kit::unit::BootProtocolCapability>()
                 .ok_or_else(|| "boot core does not expose a boot protocol".to_string())?;
             let entry = protocol
                 .load_aux_image(&big.data, big.addr)
@@ -400,7 +415,9 @@ pub(super) fn attach_root(
             );
         }
         for (hart, unit) in root_cpus.iter_mut().enumerate() {
-            if let Some(control) = unit.as_machine_control() {
+            if let Some(control) =
+                unit.capability_mut::<rhetsim_kit::unit::MachineCoreControlCapability>()
+            {
                 control
                     .configure_boot_handoff(hart, big_entry, prep.local_core_view)
                     .map_err(|error| error.to_string())?;

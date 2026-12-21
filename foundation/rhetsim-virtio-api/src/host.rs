@@ -8,7 +8,6 @@ use rhetsim_core::iommu::{IommuAccess, IommuProgram};
 use rhetsim_core::irq::{IrqLine, MsiSender};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_pci::{IrqSinkMsiSender, PciFunction, PciHost};
-use std::any::Any;
 use std::sync::Arc;
 
 /// Attachment request for one virtio-pci function.
@@ -173,16 +172,9 @@ pub trait VirtioPciHost: Send + Sync {
     ) -> OmniResult<PcieEndpointAttached>;
 }
 
-/// Type-erased wrapper returned from `Unit::shared_handle`.
+/// Wrapper type identifying a unit's typed `VirtioPciHost` shared handle.
 #[derive(Clone)]
 pub struct VirtioPciHostHandle(pub Arc<dyn VirtioPciHost>);
-
-impl VirtioPciHostHandle {
-    /// Wrap a host implementation for exposure through `Unit::shared_handle`.
-    pub fn erase(host: Arc<dyn VirtioPciHost>) -> Arc<dyn Any + Send + Sync> {
-        Arc::new(Self(host))
-    }
-}
 
 /// Find the virtio-pci host service exposed by the unit `host_id`.
 pub fn find_virtio_pci_host(
@@ -191,11 +183,8 @@ pub fn find_virtio_pci_host(
 ) -> Option<Arc<dyn VirtioPciHost>> {
     let unit = registry.get(&rhetsim_core::unit::UnitId::new(host_id))?;
     let guard = unit.lock_or_recover();
-    let handle = guard.shared_handle()?;
-    handle
-        .downcast::<VirtioPciHostHandle>()
-        .ok()
-        .map(|handle| Arc::clone(&handle.0))
+    let handle = guard.shared::<VirtioPciHostHandle>()?;
+    Some(Arc::clone(&handle.0))
 }
 
 /// Find the generic `PciHost` exposed by the unit `host_id`.
@@ -205,8 +194,7 @@ pub fn find_generic_pci_host(
 ) -> Option<Arc<std::sync::Mutex<PciHost>>> {
     let unit = registry.get(&rhetsim_core::unit::UnitId::new(host_id))?;
     let guard = unit.lock_or_recover();
-    let handle = guard.shared_handle()?;
-    handle.downcast::<std::sync::Mutex<PciHost>>().ok()
+    guard.shared::<std::sync::Mutex<PciHost>>()
 }
 
 /// MSI/INTx sender for a generic PCI host endpoint bound to its manifest IRQ

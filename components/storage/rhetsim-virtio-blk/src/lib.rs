@@ -8,7 +8,6 @@ pub mod system_desc;
 
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE};
 use std::path::{Path, PathBuf};
@@ -266,7 +265,7 @@ pub fn virtio_blk_class() -> Result<ComponentClass, ComponentError> {
                 })
                 .with_attach(rhetsim_kit::behavior::AttachRole::BlockMmio),
         )
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps_from(rhetsim_virtio_api::mmio_unit_declared_caps)
         .roles(&[
             ComponentRole::MmioDevice,
             ComponentRole::IrqSource,
@@ -348,7 +347,7 @@ pub fn virtio_blk_pci_class() -> Result<ComponentClass, ComponentError> {
             rhetsim_kit::behavior::ComponentBehavior::new()
                 .with_attach(rhetsim_kit::behavior::AttachRole::BlockPci),
         )
-        .caps(UnitCaps::empty())
+        .unit_caps_from(rhetsim_virtio_api::pci_unit_declared_caps)
         .roles(&[ComponentRole::MmioDevice])
         .config::<VirtioBlkPciConfig>()
         .unit_factory(|ctx| {

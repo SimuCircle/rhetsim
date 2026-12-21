@@ -7,7 +7,7 @@ use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::timing::{TimingKind, TimingModel};
 use rhetsim_core::bus::sync_bus::SyncBus;
 use rhetsim_core::error::OmniResult;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::{
     DomainPath, ExecutionScope, ExecutionScopeKind, ExecutionScopeState, ScopeOrigin,
 };
@@ -50,14 +50,17 @@ impl Unit for CountingUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "counting"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    CountingUnit {
+        execution_backend: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -94,14 +97,17 @@ impl Unit for TimedUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "timed"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE
-    }
-    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
-        Some(&mut self.model)
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    TimedUnit {
+        timing_model: |this| {
+            Some(&mut this.model)
+        },
     }
 }
 

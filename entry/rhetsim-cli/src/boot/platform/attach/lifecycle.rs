@@ -17,7 +17,10 @@ pub(super) fn reset_units_of(
         .all_ids()
         .into_iter()
         .filter_map(|id| domain.units.get(&id))
-        .filter(|unit| !unit.lock_or_recover().caps().contains(UnitCaps::EXECUTABLE))
+        .filter(|unit| {
+            let guard = unit.lock_or_recover();
+            !UnitCaps::of(&**guard).contains(UnitCaps::EXECUTABLE)
+        })
         .collect()
 }
 

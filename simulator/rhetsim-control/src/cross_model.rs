@@ -157,7 +157,8 @@ pub fn collect_cross_model_observations(
     for domain in &platform.domains {
         for unit in domain.units.inner().all_units() {
             let guard = unit.lock_or_recover();
-            let Some(source) = guard.metrics_source() else {
+            let Some(source) = guard.capability::<rhetsim_kit::unit::MetricsSourceCapability>()
+            else {
                 continue;
             };
             let invariant: BTreeMap<&'static str, bool> = source

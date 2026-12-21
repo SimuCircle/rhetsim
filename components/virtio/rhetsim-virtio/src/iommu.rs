@@ -7,7 +7,7 @@ use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, Comp
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::iommu::{DomainId, IommuPerms, IommuProgram};
 use rhetsim_kit::mem::GuestMem;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use std::sync::Arc;
 
 const VIRTIO_IOMMU_F_INPUT_RANGE: u64 = 1 << 0;
@@ -297,10 +297,6 @@ impl Unit for VirtioIommuUnit {
         crate::VIRTIO_IOMMU_PCI_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         let boundary = self
             .translation_domain
@@ -366,11 +362,16 @@ impl Unit for VirtioIommuUnit {
     }
 }
 
+unit_capabilities! {
+    VirtioIommuUnit {
+    }
+}
+
 /// Component class metadata and factory for a host-attached virtio-iommu.
 pub fn virtio_iommu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(crate::VIRTIO_IOMMU_PCI_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<VirtioIommuUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .singleton(true)
         .behavior(ComponentBehavior::new().with_translation_domain())

@@ -7,7 +7,7 @@ use crate::Kpu;
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::error::OmniResult;
-use rhetsim_kit::unit::{Unit, UnitCaps};
+use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
@@ -29,7 +29,7 @@ pub fn kpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_model_family("kpu"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<Kpu>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)

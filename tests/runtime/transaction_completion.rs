@@ -76,7 +76,7 @@ fn dma_transactions_match_the_fast_path() {
 
     let dma = DmaEngine::new("dma0", 0x1000_0000, Arc::clone(&bus));
     let engine = (&dma as &dyn Unit)
-        .as_transaction_engine()
+        .capability::<rhetsim_kit::unit::TransactionEngineCapability>()
         .expect("dma transaction engine");
 
     let sync = engine
@@ -133,7 +133,7 @@ fn gpgpu_kernel_transactions_match_the_exec_path() {
     }
 
     let engine = (&gpu as &dyn Unit)
-        .as_transaction_engine()
+        .capability::<rhetsim_kit::unit::TransactionEngineCapability>()
         .expect("gpgpu transaction engine");
     let launch = Request::new(RequestOp::Kernel {
         entry: 0,

@@ -1,5 +1,5 @@
 use rhetsim_core::error::OmniResult;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::catalog::*;
 use rhetsim_kit::class::ComponentClass;
 use rhetsim_kit::class::ComponentError;
@@ -14,11 +14,14 @@ impl Unit for Dummy {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "dummy"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    Dummy {
     }
 }
 

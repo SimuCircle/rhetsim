@@ -16,7 +16,7 @@ use rhetsim_kit::backend::transaction::{
 };
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::Arc;
 
 pub struct Gpgpu {
@@ -119,28 +119,28 @@ impl Unit for Gpgpu {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         KIND
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE | UnitCaps::ADDRESSABLE | UnitCaps::TRANSACTIONAL
-    }
-
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
-    }
-
-    fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         self.ctrl.reset();
         self.vram.reset()
     }
+}
 
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
+unit_capabilities! {
+    Gpgpu {
+        execution_backend: |this| {
+            Some(this)
+        },
+        transaction_engine: |this| {
+            Some(this)
+        },
+        metrics_source: |this| {
+            Some(this)
+        },
     }
 }
 

@@ -2,9 +2,8 @@ use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::metrics::MetricDesc;
 use rhetsim_core::metrics::{MetricKind, MetricUnit};
-use rhetsim_core::unit::Unit;
-use rhetsim_core::unit::UnitCaps;
 use rhetsim_core::unit::UnitId;
+use rhetsim_core::unit::{Unit, UnitCapsSchema};
 use rhetsim_kit::class::*;
 use rhetsim_kit::context::ComponentBuildCtx;
 
@@ -91,11 +90,14 @@ impl Unit for DummyUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
@@ -263,4 +265,27 @@ fn invariant_metric_definitions_must_match_across_models() {
         format!("{error}").contains("conflicting definitions"),
         "unexpected error: {error}"
     );
+}
+
+#[test]
+fn unit_caps_schema_sets_class_caps_and_source() {
+    let class = ComponentClass::builder("schema-dummy", ComponentCategory::Misc)
+        .unit_caps::<DummyUnit>()
+        .unit_factory(make_factory("schema-dummy"))
+        .build()
+        .expect("class");
+    assert_eq!(class.caps, DummyUnit::declared_caps());
+    assert_eq!(
+        class.schema_declared_caps(),
+        Some(DummyUnit::declared_caps())
+    );
+
+    let explicit = ComponentClass::builder("explicit-dummy", ComponentCategory::Misc)
+        .unit_caps::<DummyUnit>()
+        .explicit_caps(rhetsim_kit::unit::UnitCaps::ADDRESSABLE)
+        .unit_factory(make_factory("explicit-dummy"))
+        .build()
+        .expect("class");
+    assert_eq!(explicit.caps, rhetsim_kit::unit::UnitCaps::ADDRESSABLE);
+    assert_eq!(explicit.schema_declared_caps(), None);
 }

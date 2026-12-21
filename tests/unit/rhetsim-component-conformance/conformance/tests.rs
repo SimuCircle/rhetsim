@@ -8,7 +8,7 @@ use rhetsim_kit::conformance::CaseResult;
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitCaps, UnitId};
 
 const METRICS: &[MetricDesc] = &[
     MetricDesc {
@@ -40,17 +40,16 @@ impl Unit for FixtureUnit {
     fn kind(&self) -> &'static str {
         "conformance-fixture"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
+unit_capabilities! {
+    FixtureUnit {
+        mem_target: |this| {
+            Some(this)
+        },
+        metrics_source: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -115,7 +114,7 @@ fn fixture_class(loose_guarantees: ModelGuarantees) -> ComponentClass {
     ];
     ComponentClass::builder("conformance-fixture", ComponentCategory::Misc)
         .version("1.0.0")
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .roles(&[ComponentRole::MmioDevice])
         .fidelities(&[FidelityLevel::Functional, FidelityLevel::Loose])
         .models(&models)
@@ -222,4 +221,19 @@ fn cross_model_rejects_deferred_guarantee_without_timing_progress() {
         "{}",
         case.detail
     );
+}
+
+#[test]
+fn conformance_rejects_role_without_matching_capability() {
+    let mut class = fixture_class(ModelGuarantees::FUNCTIONAL);
+    class.roles.push(ComponentRole::Console);
+    let report = Conformance::new(class).config(serde_json::json!({})).run();
+    assert!(!report.passed());
+    let realize = report
+        .cases
+        .iter()
+        .find(|case| case.name == "realize")
+        .expect("realize case");
+    assert!(!realize.ok);
+    assert!(realize.detail.contains("Console"), "{}", realize.detail);
 }

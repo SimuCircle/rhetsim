@@ -9,7 +9,7 @@ use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, Comp
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_virtio_api::host::{
     attach_generic_virtio_pci, find_generic_pci_host, find_virtio_pci_host, generic_pci_msi_sender,
     VirtioPciAttach,
@@ -331,10 +331,6 @@ impl Unit for VirtioConsolePciUnit {
         VIRTIO_CONSOLE_PCI_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
             host.prepare_host_io();
@@ -441,11 +437,16 @@ impl Unit for VirtioConsolePciUnit {
     }
 }
 
+unit_capabilities! {
+    VirtioConsolePciUnit {
+    }
+}
+
 /// Component class metadata and factory for a host-attached virtio-console.
 pub fn virtio_console_pci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(VIRTIO_CONSOLE_PCI_KIND, ComponentCategory::Char)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<VirtioConsolePciUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<VirtioConsolePciConfig>()
         .unit_factory(|ctx| {

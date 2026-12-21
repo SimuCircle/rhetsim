@@ -125,7 +125,7 @@ impl ProfileDevice {
     pub fn from_unit(unit: Arc<Mutex<Box<dyn Unit>>>, config: &Value) -> Option<Self> {
         let (key, label) = {
             let guard = unit.lock_or_recover();
-            let hook = guard.profile_hook()?;
+            let hook = guard.capability::<rhetsim_kit::unit::ProfileHookCapability>()?;
             (hook.profile_key(), hook.profile_label())
         };
         let config_json = serde_json::to_string(config).unwrap_or_else(|_| "null".to_string());
@@ -139,7 +139,7 @@ impl ProfileDevice {
 
     fn with_hook<R>(&self, f: impl FnOnce(&dyn ProfileHook) -> R) -> Option<R> {
         let guard = self.unit.lock_or_recover();
-        let hook = guard.profile_hook()?;
+        let hook = guard.capability::<rhetsim_kit::unit::ProfileHookCapability>()?;
         Some(f(hook))
     }
 

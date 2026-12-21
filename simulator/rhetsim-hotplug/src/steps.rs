@@ -24,7 +24,6 @@ impl HotplugController {
             Ok(mut child) => {
                 let result = {
                     let mut ctx = RealizeCtx {
-                        mem_space: None,
                         mem_bus: None,
                         hart_id: None,
                         dma_ports: None,

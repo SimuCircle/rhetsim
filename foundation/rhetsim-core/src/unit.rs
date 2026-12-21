@@ -1,15 +1,7 @@
 //! Unit trait / UnitId / UnitCaps / RealizeCtx — 核心组合接口
 
-use crate::backend::execution::ExecutionBackend;
-use crate::backend::timing::TimingModel;
-use crate::backend::transaction::TransactionEngine;
-use crate::dataflow::DataEndpoint;
 use crate::error::OmniResult;
-use crate::host::{ConsoleIo, HostMemory};
-use crate::irq::{IrqSink, IrqSourceDesc};
-use crate::mem::{MemSpace, MemTarget};
 use crate::security::SecurityWorld;
-use crate::snapshot::UnitSnapshot;
 use bitflags::bitflags;
 use std::any::Any;
 use std::sync::Arc;
@@ -73,10 +65,15 @@ bitflags! {
     }
 }
 
+impl UnitCaps {
+    /// Derive capability flags from a unit's registered views.
+    pub fn of(unit: &dyn Unit) -> Self {
+        crate::capability::UnitCapabilities::capabilities(unit).caps(unit as &dyn Any)
+    }
+}
+
 /// realize 上下文：注入 Unit 所需的运行时资源
 pub struct RealizeCtx<'a> {
-    /// 此 Unit 的地址空间视图
-    pub mem_space: Option<MemSpace>,
     /// 此 Unit 作为 initiator 的 MemBus（DMA/加速器访问客体内存）
     pub mem_bus: Option<Arc<crate::bus::mem_bus::MemBus>>,
     /// Boundary-owned DMA ports, when the platform hosts any.
@@ -108,7 +105,6 @@ impl<'a> RealizeCtx<'a> {
     /// 创建子 Unit 的 RealizeCtx
     pub fn child_ctx(&mut self, _child_id: &UnitId) -> RealizeCtx<'_> {
         RealizeCtx {
-            mem_space: None,
             mem_bus: self.mem_bus.clone(),
             dma_ports: self.dma_ports.clone(),
             translation_domains: self.translation_domains.clone(),
@@ -356,14 +352,16 @@ pub trait SlotEndpoint: Send {
 }
 
 /// 所有硬件实体的统一抽象
-/// Unit trait with lifecycle, bus and host-side views.
-pub trait Unit: Send + Sync {
+///
+/// `Unit` carries identity and lifecycle only. Cross-cutting views (MMIO,
+/// IRQ, timing, metrics, host services, ...) are registered as capabilities
+/// through [`UnitCapabilities`] and queried with the typed `capability::<T>()`
+/// helpers in [`crate::capability`].
+pub trait Unit: Send + Sync + Any + UnitCapabilities {
     /// Unit 的唯一 ID
     fn id(&self) -> &UnitId;
     /// Unit 类型名称
     fn kind(&self) -> &'static str;
-    /// Unit 能力标志
-    fn caps(&self) -> UnitCaps;
 
     /// realize：连接 Bus、获取资源（平台组装时调用一次）
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
@@ -402,209 +400,18 @@ pub trait Unit: Send + Sync {
     fn shutdown(&mut self) -> OmniResult<()> {
         Ok(())
     }
-
-    /// Bus-specific slot resource hook (default: none).
-    fn slot_endpoint(&mut self) -> Option<&mut dyn SlotEndpoint> {
-        None
-    }
-
-    // ── 接口向下转型 ────────────────────────────────────────
-    /// 以内存目标视图访问此 Unit
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        None
-    }
-    /// 以中断接收端视图访问此 Unit
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        None
-    }
-    /// 以宿主控制台视图访问此 Unit
-    fn console_io(&self) -> Option<Arc<dyn ConsoleIo>> {
-        None
-    }
-    /// Guest exit/power/reset endpoint view, when this unit owns one.
-    fn shutdown_sink(&self) -> Option<Arc<dyn crate::host::ShutdownSink>> {
-        None
-    }
-    /// Host-side view of guest memory owned by a machine-core unit.
-    fn host_memory(&self) -> Option<Arc<dyn HostMemory>> {
-        None
-    }
-    /// 以宿主执行门控视图访问此 Unit（F1.12 适配器子域）
-    fn run_gate(&self) -> Option<Arc<dyn RunGate>> {
-        None
-    }
-    /// 以数据流端点视图访问此 Unit
-    fn as_data_endpoint(&self) -> Option<Arc<dyn DataEndpoint>> {
-        None
-    }
-    /// 以执行后端视图访问此 Unit
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        None
-    }
-
-    /// Optional architecture boot protocol for machine-core units.
-    ///
-    /// The platform calls this before realization to let the unit parse and
-    /// validate the loaded boot assets.
-    fn as_boot_protocol(&mut self) -> Option<&mut dyn crate::boot::BootProtocol> {
-        None
-    }
-
-    /// Optional host-side machine-core control handle (execution tuning and
-    /// boot handoff).
-    fn as_machine_control(&mut self) -> Option<&mut dyn crate::boot::MachineCoreControl> {
-        None
-    }
-
-    /// Optional per-hart interrupt/timer provider (interrupt controllers and
-    /// timers), so machine cores can self-wire their hart lines at realize.
-    fn as_irq_provider(&self) -> Option<Arc<dyn crate::irq::IrqProvider>> {
-        None
-    }
-
-    /// Optional controller-side CPU interface (ack/eoi/priority), when this
-    /// unit owns an interrupt controller.
-    fn as_irq_controller(&self) -> Option<Arc<dyn crate::irq::IrqController>> {
-        None
-    }
-
-    /// Expose this unit as a platform timer source, when it owns one.
-    fn as_timer_source(&self) -> Option<Arc<dyn crate::irq::TimerSource>> {
-        None
-    }
-    /// 以事务引擎视图访问此 Unit
-    fn as_transaction_engine(&self) -> Option<&dyn TransactionEngine> {
-        None
-    }
-    /// 以时序模型视图访问此 Unit（参与 SyncBus 事件推进）
-    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
-        None
-    }
-    /// 以 metrics 视图访问此 Unit（统一计数/延迟契约）
-    fn metrics_source(&self) -> Option<&dyn crate::metrics::MetricsSource> {
-        None
-    }
-
-    /// Consume the boxed unit and recover its concrete type, when the
-    /// component opts in. Boot/architecture code uses this after the generic
-    /// Realizer has assembled the platform.
-    fn into_any(self: Box<Self>) -> Option<Box<dyn Any>> {
-        None
-    }
-
-    /// Consume an executable unit into a free-running MTTCG hart adapter.
-    ///
-    /// The platform supplies the shared timer/interrupt device view so the
-    /// component never depends on concrete timer crates. Components without
-    /// MTTCG support keep the default `None`.
-    fn into_mttcg_hart(
-        self: Box<Self>,
-        _hart: usize,
-        _platform: Arc<dyn crate::backend::mttcg::MttcgPlatform>,
-    ) -> Option<Box<dyn crate::backend::mttcg::MttcgHart>> {
-        None
-    }
-
-    /// Optional host-side writer for drained console output of a free-running
-    /// domain (for example an adapter-owned inner UART log).
-    fn console_writer(&self) -> Option<Box<dyn std::io::Write + Send>> {
-        None
-    }
-
-    /// Shared typed handle for host-side consumers (boot, profiles, slots).
-    ///
-    /// Components that own their runtime state behind an `Arc` can expose it
-    /// here without leaking their concrete `Unit` wrapper type through the
-    /// registry.
-    fn shared_handle(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        None
-    }
-
-    /// Optional host-side streaming control (for example a camera sensor
-    /// stream hook).
-    fn stream_control(&self) -> Option<Arc<dyn crate::host::StreamControl>> {
-        None
-    }
-
-    /// Optional run-limit control for workload stopping.
-    fn boot_limit(&self) -> Option<Arc<dyn crate::host::BootLimit>> {
-        None
-    }
-
-    /// Optional profile summary/report hook for host-side profile tooling.
-    fn profile_hook(&self) -> Option<&dyn crate::profile::ProfileHook> {
-        None
-    }
-
-    /// Poll a component that receives host-side data (for example a NIC).
-    fn poll_host(&self) {}
-
-    /// Whether the run loop should call [`Unit::poll_host`] periodically.
-    fn needs_host_poll(&self) -> bool {
-        false
-    }
-
-    // ── Composite Unit ──────────────────────────────────────
-    /// 返回子 Unit 列表（复合单元）
-    fn sub_units(&self) -> Option<&[Box<dyn Unit>]> {
-        None
-    }
-    /// 返回可变的子 Unit 列表（复合单元）
-    fn sub_units_mut(&mut self) -> Option<&mut Vec<Box<dyn Unit>>> {
-        None
-    }
-
-    // ── 中断源描述 ──────────────────────────────────────────
-    /// 返回中断输出描述
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        &[]
-    }
-
-    // ── 快照 ────────────────────────────────────────────────
-    /// 保存此 Unit 的状态快照
-    fn save_snapshot(&self) -> OmniResult<UnitSnapshot> {
-        Err(crate::error::OmniError::NotSupported("snapshot"))
-    }
-    /// 从快照恢复此 Unit 的状态
-    fn load_snapshot(&mut self, _snap: &UnitSnapshot) -> OmniResult<()> {
-        Err(crate::error::OmniError::NotSupported("snapshot"))
-    }
-
-    // ── 属性（QMP query 用）─────────────────────────────────
-    /// 读取属性（QMP 查询）
-    fn get_property(&self, _key: &str) -> Option<String> {
-        None
-    }
-    /// 设置属性（QMP 配置）
-    fn set_property(&mut self, _key: &str, _val: &str) -> OmniResult<()> {
-        Err(crate::error::OmniError::NotSupported("set_property"))
-    }
-
-    // ── 安全接口（P0 预留，P2 实现）────────────────────────
-    /// 当前执行安全世界
-    fn security_world(&self) -> SecurityWorld {
-        SecurityWorld::Normal
-    }
-    /// 切换执行安全世界（P2 预留）
-    fn switch_world(&mut self, _target: SecurityWorld) -> OmniResult<()> {
-        Err(crate::error::OmniError::NotSupported(
-            "security world switch",
-        ))
-    }
-    /// 当前 CPU 特权级
-    fn current_privilege(&self) -> Option<crate::mem::PrivilegeLevel> {
-        None
-    }
-
-    // ── 电源管理（PowerBus 相关）────────────────────────────
-    /// 返回电源管理接收端
-    fn power_sink(&self) -> Option<Arc<dyn crate::bus::power_bus::PowerSink>> {
-        None
-    }
-
-    // ── 复位管理（ResetBus 相关）────────────────────────────
-    /// 返回复位管理接收端
-    fn reset_sink(&self) -> Option<Arc<dyn crate::bus::reset_bus::ResetSink>> {
-        None
-    }
 }
+
+pub use crate::capability::{
+    BootLimitCapability, BootProtocolCapability, CapabilityTable, ConsoleIoCapability,
+    ConsoleWriterCapability, DebugBackendCapability, ExecutionBackendCapability,
+    HostMemoryCapability, HostPoll, HostPollCapability, IntoCapability, IrqControllerCapability,
+    IrqProviderCapability, IrqSinkCapability, IrqSourceDescsCapability,
+    MachineCoreControlCapability, MemTargetCapability, MetricsSourceCapability,
+    MttcgHartCapability, MutCapability, OwnedCapability, ProfileHookCapability, RefCapability,
+    RunGateCapability, ShutdownSinkCapability, SlotEndpointCapability, SnapshotCapability,
+    SnapshotStore, StreamControlCapability, TimerSourceCapability, TimingModelCapability,
+    TransactionEngineCapability, UnitCapabilities, UnitCapsSchema, UnitExt, UnitProperties,
+    UnitPropertiesCapability,
+};
+pub use crate::unit_capabilities;

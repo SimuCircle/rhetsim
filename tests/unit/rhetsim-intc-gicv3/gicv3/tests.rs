@@ -126,10 +126,12 @@ fn icc_sysreg_read_write() {
 
 #[test]
 fn gicv3_exposes_shared_timer_source_and_resets_clock() {
-    use rhetsim_kit::unit::Unit;
+    use rhetsim_kit::unit::{Unit, UnitExt};
 
     let mut gic = Gicv3::new("gic0", 1, 32, 0x0800_0000);
-    let timer = gic.as_timer_source().expect("timer source");
+    let timer = gic
+        .capability_owned::<rhetsim_kit::unit::TimerSourceCapability>()
+        .expect("timer source");
     assert_eq!(timer.time_ticks(), 0);
     assert!(timer.shared_clock().is_some());
     timer.tick(7);

@@ -10,7 +10,7 @@ use rhetsim_core::error::{OmniError, OmniResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::sync::MutexExt;
-use rhetsim_core::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{RealizeCtx, Unit, UnitId};
 use rhetsim_kit::boundary::{
     CHANNEL_DATA_REGS, CHANNEL_ID, CHANNEL_REG_DOORBELL, CHANNEL_REG_ID, CHANNEL_REG_IRQ_ACK,
     CHANNEL_REG_POWER_ACK, CHANNEL_REG_POWER_REQ, CHANNEL_REG_POWER_STATE,
@@ -212,24 +212,6 @@ impl Unit for ChannelView {
         "rhetsim-boundary-channel-view"
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             let pending_line = lock_shared(&self.shared).set_line(self.side, line);
@@ -246,6 +228,23 @@ impl Unit for ChannelView {
 
     fn reset_on_domain_lifecycle(&self) -> bool {
         false
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    ChannelView {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
     }
 }
 

@@ -114,12 +114,11 @@ impl Unit for CmosUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         CMOS_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
@@ -133,10 +132,15 @@ impl Unit for CmosUnit {
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    CmosUnit {
+    }
+}
+
 pub(super) fn build_cmos_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(CMOS_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<CmosUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<CmosConfig>()
         .unit_factory(|ctx| {

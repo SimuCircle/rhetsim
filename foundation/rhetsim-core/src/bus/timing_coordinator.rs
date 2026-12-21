@@ -11,7 +11,7 @@ use crate::backend::timing::{TimingKind, TimingModel};
 use crate::bus::sync_bus::SyncBus;
 use crate::error::OmniResult;
 use crate::sync::MutexExt;
-use crate::unit::{Unit, UnitCaps, UnitId};
+use crate::unit::{Unit, UnitId};
 use std::sync::{Arc, Mutex};
 
 /// Shared, interior-mutable timing contract for a driver-owned device.
@@ -48,13 +48,13 @@ impl Unit for TimingBridge {
     fn kind(&self) -> &'static str {
         self.kind
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::TIMED
-    }
-
-    fn timing_model(&mut self) -> Option<&mut dyn TimingModel> {
-        Some(self)
+crate::unit::unit_capabilities! {
+    TimingBridge {
+        timing_model: |this| {
+            Some(this)
+        },
     }
 }
 

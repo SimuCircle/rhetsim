@@ -137,13 +137,13 @@ pub trait PioHost: Send + Sync {
     fn request_power(&self, action: PioPowerAction) -> OmniResult<()>;
 }
 
-/// Type-erased wrapper returned from `Unit::shared_handle` when a unit hosts
+/// Type-erased wrapper exposed through a typed `shared::<PioHostHandle>()` handle when a unit hosts
 /// a PIO bus.
 #[derive(Clone)]
 pub struct PioHostHandle(pub Arc<dyn PioHost>);
 
 impl PioHostHandle {
-    /// Wrap a host implementation for exposure through `Unit::shared_handle`.
+    /// Wrap a host implementation for exposure through a typed shared handle.
     pub fn erase(host: Arc<dyn PioHost>) -> Arc<dyn std::any::Any + Send + Sync> {
         Arc::new(Self(host))
     }

@@ -150,19 +150,19 @@ impl Unit for SinkUnit {
     fn kind(&self) -> &'static str {
         "test-sink"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SINK
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(self.sink.clone())
+rhetsim_kit::unit::unit_capabilities! {
+    SinkUnit {
+        irq_sink: |this| {
+            Some(this.sink.clone())
+        },
     }
 }
 
 fn sink_class(kind: &str, sink: Arc<RecordingSink>) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(UnitCaps::IRQ_SINK)
+        .explicit_caps(UnitCaps::IRQ_SINK)
         .unit_factory(move |ctx| {
             Ok(Box::new(SinkUnit {
                 id: ctx.id.clone(),

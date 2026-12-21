@@ -333,7 +333,9 @@ impl Realizer {
                 services: services.clone(),
             };
             let mut unit = factory(&ctx)?;
-            if let Some(protocol) = unit.as_boot_protocol() {
+            if let Some(protocol) =
+                unit.capability_mut::<rhetsim_kit::unit::BootProtocolCapability>()
+            {
                 if let Some(boot_ctx) = boot_ctx.as_ref() {
                     protocol.prepare_boot(boot_ctx)?;
                 }
@@ -386,7 +388,10 @@ impl Realizer {
                 for target_desc in targets {
                     let target = mem_targets.get(&target_desc.unit).cloned().or_else(|| {
                         let unit = unit_reg.get(&UnitId::new(target_desc.unit.clone()))?;
-                        let addressable = unit.lock_or_recover().as_mem_target().is_some();
+                        let addressable = unit
+                            .lock_or_recover()
+                            .capability::<rhetsim_kit::unit::MemTargetCapability>()
+                            .is_some();
                         addressable.then(|| {
                             Arc::new(UnitMemTarget::new(Arc::clone(&unit))) as Arc<dyn MemTarget>
                         })
@@ -518,7 +523,9 @@ impl Realizer {
                 services: services.clone(),
             };
             let mut unit = factory(&ctx)?;
-            if let Some(protocol) = unit.as_boot_protocol() {
+            if let Some(protocol) =
+                unit.capability_mut::<rhetsim_kit::unit::BootProtocolCapability>()
+            {
                 if let Some(boot_ctx) = boot_ctx.as_ref() {
                     protocol.prepare_boot(boot_ctx)?;
                 }
@@ -555,7 +562,6 @@ impl Realizer {
                 let mem_bus = find_bus_for_initiator(id.as_str(), &buses.mem_buses, &buses_desc);
                 let mut guard = unit.lock_or_recover();
                 let mut ctx = RealizeCtx {
-                    mem_space: None,
                     hart_id: hart_ids.get(id.as_str()).copied(),
                     mem_bus,
                     dma_ports: Some(boundary_set.dma_registry()),
@@ -574,7 +580,9 @@ impl Realizer {
             let Some(unit) = unit_reg.get(&id) else {
                 continue;
             };
-            let host = unit.lock_or_recover().host_memory();
+            let host = unit
+                .lock_or_recover()
+                .capability_owned::<rhetsim_core::unit::HostMemoryCapability>();
             if let Some(host) = host {
                 host_memory.insert(id.to_string(), host);
             }

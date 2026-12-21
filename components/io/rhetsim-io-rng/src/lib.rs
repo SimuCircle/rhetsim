@@ -8,7 +8,7 @@
 use rhetsim_kit::error::OmniResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use std::sync::Mutex;
 
 /// Data register read by `k230_rng_read()`.
@@ -52,13 +52,13 @@ impl Unit for Rng {
     fn kind(&self) -> &'static str {
         "rhetsim-io-rng"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
+unit_capabilities! {
+    Rng {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -99,7 +99,7 @@ impl MemTarget for Rng {
 pub fn rng_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-io-rng", ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<Rng>()
         .roles(&[ComponentRole::MmioDevice])
         .unit_factory(|ctx| {
             let base = ctx

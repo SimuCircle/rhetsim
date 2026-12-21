@@ -8,7 +8,6 @@ use rhetsim_kit::error::OmniError;
 use rhetsim_kit::system_desc::{
     SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
 };
-use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 
 use crate::isa::profile::RiscvProfileTable;
@@ -89,7 +88,7 @@ pub fn riscv_cpu_class_with_profiles(
     ComponentClass::builder("rhetsim-cpu-riscv", ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(riscv_boot_behavior())
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::SNAPSHOTTABLE)
+        .unit_caps::<crate::RiscvCpu>()
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

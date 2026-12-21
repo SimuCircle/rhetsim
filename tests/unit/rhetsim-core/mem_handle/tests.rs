@@ -1,7 +1,7 @@
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::mem_handle::*;
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -51,14 +51,17 @@ impl Unit for TargetUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-initiator-target"
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE
-    }
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self.target.as_ref())
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    TargetUnit {
+        mem_target: |this| {
+            Some(this.target.as_ref())
+        },
     }
 }
 

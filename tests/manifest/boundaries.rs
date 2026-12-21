@@ -12,31 +12,28 @@ use rhetsim_manifest::{
 
 struct DummyUnit {
     id: UnitId,
-    caps: UnitCaps,
 }
 
 impl Unit for DummyUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "test-dummy"
     }
-    fn caps(&self) -> UnitCaps {
-        self.caps
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    DummyUnit {
     }
 }
 
 fn dummy_class(kind: &str, caps: UnitCaps) -> ComponentClass {
     ComponentClass::builder(kind, ComponentCategory::Misc)
-        .caps(caps)
+        .explicit_caps(caps)
         .default_execution(ExecutionBinding::Inherit)
-        .unit_factory(move |ctx| {
-            Ok(Box::new(DummyUnit {
-                id: ctx.id.clone(),
-                caps,
-            }))
-        })
+        .unit_factory(move |ctx| Ok(Box::new(DummyUnit { id: ctx.id.clone() })))
         .build()
         .expect("dummy class")
 }

@@ -652,7 +652,10 @@ pub(crate) fn shared_timer_sources(provider: &DomainRuntime) -> Vec<Arc<dyn Time
         .all_ids()
         .into_iter()
         .filter_map(|id| provider.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_timer_source())
+        .filter_map(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::TimerSourceCapability>()
+        })
         .collect()
 }
 
@@ -662,7 +665,10 @@ pub(crate) fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn IrqP
         .all_ids()
         .into_iter()
         .filter_map(|id| provider.units.get(&id))
-        .filter_map(|unit| unit.lock_or_recover().as_irq_provider())
+        .filter_map(|unit| {
+            unit.lock_or_recover()
+                .capability_owned::<rhetsim_kit::unit::IrqProviderCapability>()
+        })
         .collect()
 }
 

@@ -5,7 +5,7 @@ use rhetsim_kit::behavior::{ComponentBehavior, MemoryBehavior};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{validate_access_size, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
-use rhetsim_kit::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
 use rhetsim_kit::{BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::{Arc, RwLock};
 
@@ -56,21 +56,23 @@ impl Unit for Gddr {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         "gddr"
-    }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::SNAPSHOTTABLE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
     }
 
     fn reset(&mut self) -> OmniResult<()> {
         let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
+    }
+}
+
+unit_capabilities! {
+    Gddr {
+        mem_target: |this| {
+            Some(this)
+        },
     }
 }
 
@@ -160,7 +162,7 @@ pub fn gddr_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder("rhetsim-mem-gddr", ComponentCategory::Memory)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
-        .caps(UnitCaps::ADDRESSABLE)
+        .unit_caps::<Gddr>()
         .roles(&[ComponentRole::Memory])
         .memory_factory(|ctx| {
             let size = ctx

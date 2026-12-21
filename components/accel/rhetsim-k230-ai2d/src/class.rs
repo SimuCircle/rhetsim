@@ -6,7 +6,7 @@ use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::error::OmniResult;
-use rhetsim_kit::unit::{Unit, UnitCaps};
+use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
     ModelGuarantees,
@@ -27,7 +27,7 @@ pub fn ai2d_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Accelerator)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(ComponentBehavior::new().with_model_family("ai2d"))
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .unit_caps::<Ai2d>()
         .roles(&[ComponentRole::MmioDevice, ComponentRole::IrqSource])
         .fidelities(&[FidelityLevel::Functional])
         .models(&[ModelDesc::new("functional", FidelityLevel::Functional)

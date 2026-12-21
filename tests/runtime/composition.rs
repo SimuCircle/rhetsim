@@ -111,7 +111,7 @@ fn catalog() -> ComponentCatalog {
     for kind in ["rhetsim-mem-dram", "rhetsim-mem-sram", "rhetsim-mem-gddr"] {
         let class = ComponentClass::builder(kind, ComponentCategory::Misc)
             .version(version)
-            .caps(UnitCaps::ADDRESSABLE)
+            .explicit_caps(UnitCaps::ADDRESSABLE)
             .fidelities(&[FidelityLevel::Functional])
             .memory_factory(memory_factory)
             .build()
@@ -121,7 +121,7 @@ fn catalog() -> ComponentCatalog {
     for kind in ["rhetsim-cpu-mock", "rhetsim-gpgpu-hetero"] {
         let class = ComponentClass::builder(kind, ComponentCategory::Misc)
             .version(version)
-            .caps(UnitCaps::EXECUTABLE)
+            .explicit_caps(UnitCaps::EXECUTABLE)
             .fidelities(&[FidelityLevel::Functional])
             .unit_factory(unit_factory)
             .build()
@@ -131,7 +131,7 @@ fn catalog() -> ComponentCatalog {
     for kind in ["rhetsim-io-uart", "rhetsim-intc-clint", "rhetsim-intc-plic"] {
         let class = ComponentClass::builder(kind, ComponentCategory::Misc)
             .version(version)
-            .caps(UnitCaps::ADDRESSABLE)
+            .explicit_caps(UnitCaps::ADDRESSABLE)
             .fidelities(&[FidelityLevel::Functional])
             .unit_factory(unit_factory)
             .build()

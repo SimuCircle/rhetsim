@@ -1,7 +1,7 @@
 use rhetsim_core::mem::MemTarget;
 use rhetsim_kit::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_kit::mem::MemAccessSize;
-use rhetsim_kit::unit::Unit;
+use rhetsim_kit::unit::UnitExt;
 use rhetsim_kit::ComponentRole;
 use rhetsim_misc_sifive_test::*;
 use std::sync::Arc;
@@ -47,7 +47,9 @@ fn ignores_unknown_and_offset_writes() {
 #[test]
 fn unit_exposes_shutdown_sink_and_class_role() {
     let unit = SiFiveTestUnit::new("test0", Arc::new(SiFiveTest::new()));
-    let sink: Arc<dyn ShutdownSink> = unit.shutdown_sink().expect("shutdown sink");
+    let sink: Arc<dyn ShutdownSink> = unit
+        .capability_owned::<rhetsim_kit::unit::ShutdownSinkCapability>()
+        .expect("shutdown sink");
     unit.inner()
         .write(0, MemAccessSize::U32, FINISHER_RESET as u64)
         .unwrap();

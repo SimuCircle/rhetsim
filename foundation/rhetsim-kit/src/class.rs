@@ -622,6 +622,8 @@ pub struct ComponentClass {
     pub roles: Vec<ComponentRole>,
     /// Runtime capabilities.
     pub caps: UnitCaps,
+    /// Optional static schema source used to derive `caps`.
+    pub caps_schema: Option<fn() -> UnitCaps>,
     /// Named models; each level declares its guarantees and metrics.
     pub models: Vec<ModelDesc>,
     /// Display-only CPU profile descriptors.
@@ -671,6 +673,7 @@ impl ComponentClass {
             category,
             roles: Vec::new(),
             caps: UnitCaps::empty(),
+            caps_schema: None,
             models: Vec::new(),
             profiles: Vec::new(),
             model_factories: BTreeMap::new(),
@@ -689,6 +692,11 @@ impl ComponentClass {
             composite: None,
             behavior: ComponentBehavior::new(),
         }
+    }
+
+    /// Return the capabilities declared by the class's Unit schema, when known.
+    pub fn schema_declared_caps(&self) -> Option<UnitCaps> {
+        self.caps_schema.map(|declared| declared())
     }
 
     /// Validate a manifest config object using the dynamic validator when
@@ -883,6 +891,7 @@ pub struct ComponentClassBuilder {
     category: ComponentCategory,
     roles: Vec<ComponentRole>,
     caps: UnitCaps,
+    caps_schema: Option<fn() -> UnitCaps>,
     models: Vec<ModelDesc>,
     profiles: Vec<ProfileDescriptor>,
     model_factories: BTreeMap<FidelityLevel, ComponentFactory>,
@@ -913,8 +922,26 @@ impl ComponentClassBuilder {
         self
     }
 
-    pub fn caps(mut self, caps: UnitCaps) -> Self {
+    /// Set capabilities explicitly (plugin descriptors and dynamic classes).
+    pub fn explicit_caps(mut self, caps: UnitCaps) -> Self {
         self.caps = caps;
+        self.caps_schema = None;
+        self
+    }
+
+    /// Derive capabilities from a unit type's static capability schema.
+    pub fn unit_caps<T>(self) -> Self
+    where
+        T: rhetsim_core::unit::UnitCapsSchema,
+    {
+        let declared: fn() -> UnitCaps = T::declared_caps;
+        self.unit_caps_from(declared)
+    }
+
+    /// Derive capabilities from a static schema function (transport helpers).
+    pub fn unit_caps_from(mut self, declared: fn() -> UnitCaps) -> Self {
+        self.caps = declared();
+        self.caps_schema = Some(declared);
         self
     }
 
@@ -1183,6 +1210,7 @@ impl ComponentClassBuilder {
             category: self.category,
             roles: self.roles,
             caps: self.caps,
+            caps_schema: self.caps_schema,
             models: self.models,
             profiles: self.profiles,
             model_factories: self.model_factories,

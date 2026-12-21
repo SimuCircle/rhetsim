@@ -147,29 +147,26 @@ impl Unit for VirtualCpu {
         KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::IRQ_PROVIDER
-    }
-
     fn reset(&mut self) -> OmniResult<()> {
         self.restart();
         Ok(())
     }
+}
 
-    fn execution_backend(&mut self) -> Option<&mut dyn ExecutionBackend> {
-        Some(self)
-    }
-
-    fn as_boot_protocol(&mut self) -> Option<&mut dyn BootProtocol> {
-        Some(self)
-    }
-
-    fn as_irq_provider(&self) -> Option<Arc<dyn IrqProvider>> {
-        Some(Arc::new(VirtualIrqProvider))
-    }
-
-    fn shutdown_sink(&self) -> Option<Arc<dyn ShutdownSink>> {
-        Some(Arc::clone(&self.sink) as Arc<dyn ShutdownSink>)
+rhetsim_kit::unit::unit_capabilities! {
+    VirtualCpu {
+        execution_backend: |this| {
+            Some(this)
+        },
+        boot_protocol: |this| {
+            Some(this)
+        },
+        irq_provider: |_this| {
+            Some(Arc::new(VirtualIrqProvider))
+        },
+        shutdown_sink: |this| {
+            Some(Arc::clone(&this.sink) as Arc<dyn ShutdownSink>)
+        },
     }
 }
 
@@ -381,7 +378,7 @@ pub fn virtual_cpu_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(KIND, ComponentCategory::Cpu)
         .version(env!("CARGO_PKG_VERSION"))
         .behavior(behavior)
-        .caps(UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::IRQ_PROVIDER)
+        .explicit_caps(UnitCaps::EXECUTABLE | UnitCaps::DEBUGGABLE | UnitCaps::IRQ_PROVIDER)
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

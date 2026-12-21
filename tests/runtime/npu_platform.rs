@@ -69,7 +69,7 @@ fn realized_npu_is_addressable_and_dma_capable() {
     let mut catalog = ComponentCatalog::new();
     let dram_class = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .fidelities(&[FidelityLevel::Functional])
         .memory_factory(dram_factory)
         .build()
@@ -77,7 +77,7 @@ fn realized_npu_is_addressable_and_dma_capable() {
     catalog.insert(dram_class).expect("insert dram class");
     let npu_class = ComponentClass::builder("rhetsim-npu-selfdef", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .explicit_caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .fidelities(&[FidelityLevel::Functional])
         .unit_factory(npu_factory)
         .build()

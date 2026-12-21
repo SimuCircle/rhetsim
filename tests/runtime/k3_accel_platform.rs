@@ -50,13 +50,13 @@ impl Unit for MockSink {
     fn kind(&self) -> &'static str {
         "mock-irq-sink"
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::IRQ_SINK
-    }
-
-    fn as_irq_sink(&self) -> Option<Arc<dyn IrqSink>> {
-        Some(self.core.clone())
+rhetsim_kit::unit::unit_capabilities! {
+    MockSink {
+        irq_sink: |this| {
+            Some(this.core.clone())
+        },
     }
 }
 
@@ -135,7 +135,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     let mut catalog = ComponentCatalog::new();
     let dram_class = ComponentClass::builder("rhetsim-mem-dram", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .fidelities(&[FidelityLevel::Functional])
         .memory_factory(dram_factory)
         .build()
@@ -143,7 +143,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     catalog.insert(dram_class).expect("insert dram class");
     let sram_class = ComponentClass::builder("rhetsim-mem-sram", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE)
+        .explicit_caps(UnitCaps::ADDRESSABLE)
         .fidelities(&[FidelityLevel::Functional])
         .memory_factory(sram_factory)
         .build()
@@ -151,7 +151,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     catalog.insert(sram_class).expect("insert sram class");
     let kpu_class = ComponentClass::builder("rhetsim-kpu-k230", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .explicit_caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .fidelities(&[FidelityLevel::Functional])
         .unit_factory(kpu_factory)
         .build()
@@ -159,7 +159,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     catalog.insert(kpu_class).expect("insert kpu class");
     let ai2d_class = ComponentClass::builder("rhetsim-k230-ai2d", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
+        .explicit_caps(UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE)
         .fidelities(&[FidelityLevel::Functional])
         .unit_factory(ai2d_factory)
         .build()
@@ -167,7 +167,7 @@ fn realized_accelerators_are_addressable_and_wired() {
     catalog.insert(ai2d_class).expect("insert ai2d class");
     let sink_class = ComponentClass::builder("mock-irq-sink", ComponentCategory::Misc)
         .version("0.1.0")
-        .caps(UnitCaps::IRQ_SINK)
+        .explicit_caps(UnitCaps::IRQ_SINK)
         .fidelities(&[FidelityLevel::Functional])
         .unit_factory(sink_factory)
         .build()

@@ -10,7 +10,7 @@ use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_virtio_api::VirtioBackend;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -394,24 +394,6 @@ impl Unit for VirtioMmioUnit {
         self.kind
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::ADDRESSABLE | UnitCaps::IRQ_SOURCE
-    }
-
-    fn as_mem_target(&self) -> Option<&dyn MemTarget> {
-        Some(self)
-    }
-
-    fn irq_source_descs(&self) -> &[IrqSourceDesc] {
-        static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
-        DESCS.get_or_init(|| {
-            vec![IrqSourceDesc {
-                name: "irq".to_string(),
-                kind: IrqKind::LevelSensitive,
-            }]
-        })
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if self.mmio.read_or_recover().is_some() {
             return Ok(());
@@ -447,7 +429,9 @@ impl Unit for VirtioMmioUnit {
         }
         Ok(())
     }
+}
 
+impl rhetsim_kit::unit::HostPoll for VirtioMmioUnit {
     fn poll_host(&self) {
         if let Some(mmio) = self.mmio.read_or_recover().clone() {
             mmio.poll_rx();
@@ -456,6 +440,26 @@ impl Unit for VirtioMmioUnit {
 
     fn needs_host_poll(&self) -> bool {
         true
+    }
+}
+
+unit_capabilities! {
+    VirtioMmioUnit {
+        mem_target: |this| {
+            Some(this)
+        },
+        irq_source_descs: |_this| Some({
+            static DESCS: std::sync::OnceLock<Vec<IrqSourceDesc>> = std::sync::OnceLock::new();
+            DESCS.get_or_init(|| {
+                vec![IrqSourceDesc {
+                    name: "irq".to_string(),
+                    kind: IrqKind::LevelSensitive,
+                }]
+            })
+        }),
+        host_poll: |this| {
+            Some(this)
+        },
     }
 }
 

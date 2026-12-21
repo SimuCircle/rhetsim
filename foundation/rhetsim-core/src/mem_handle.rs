@@ -22,9 +22,11 @@ impl UnitMemTarget {
 
     fn with_target<R>(&self, f: impl FnOnce(&dyn MemTarget) -> R) -> OmniResult<R> {
         let guard = self.unit.lock_or_recover();
-        let target = guard.as_mem_target().ok_or_else(|| {
-            OmniError::Internal(format!("unit '{}' is not addressable", guard.id()))
-        })?;
+        let target = guard
+            .capability::<crate::unit::MemTargetCapability>()
+            .ok_or_else(|| {
+                OmniError::Internal(format!("unit '{}' is not addressable", guard.id()))
+            })?;
         Ok(f(target))
     }
 }

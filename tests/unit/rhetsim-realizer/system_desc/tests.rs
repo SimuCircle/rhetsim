@@ -536,7 +536,7 @@ impl SystemDescriber for VirtualCpuDescriber {
 
 fn virtual_class() -> ComponentClass {
     ComponentClass::builder("test-virtual-cpu", ComponentCategory::Cpu)
-        .caps(rhetsim_kit::unit::UnitCaps::EXECUTABLE)
+        .explicit_caps(rhetsim_kit::unit::UnitCaps::EXECUTABLE)
         .roles(&[
             ComponentRole::Executable,
             ComponentRole::BootProtocol,

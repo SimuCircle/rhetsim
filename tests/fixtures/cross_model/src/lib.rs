@@ -6,7 +6,7 @@
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::error::OmniResult;
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
-use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
+use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::class::{
     ConfidenceLevel, ModelDesc, ModelEvidence, ModelGuarantees, ModelTolerance,
 };
@@ -58,13 +58,13 @@ impl Unit for CrossModelUnit {
     fn kind(&self) -> &'static str {
         KIND
     }
+}
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
-    fn metrics_source(&self) -> Option<&dyn MetricsSource> {
-        Some(self)
+rhetsim_kit::unit::unit_capabilities! {
+    CrossModelUnit {
+        metrics_source: |this| {
+            Some(this)
+        },
     }
 }
 

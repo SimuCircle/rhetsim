@@ -46,12 +46,11 @@ impl Unit for FwCfgUnit {
     fn id(&self) -> &UnitId {
         &self.id
     }
+
     fn kind(&self) -> &'static str {
         FW_CFG_KIND
     }
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
+
     fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.set_fw_cfg(Arc::clone(&self.fw_cfg));
@@ -65,10 +64,15 @@ impl Unit for FwCfgUnit {
     }
 }
 
+rhetsim_kit::unit::unit_capabilities! {
+    FwCfgUnit {
+    }
+}
+
 pub(super) fn build_fw_cfg_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(FW_CFG_KIND, ComponentCategory::Io)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<FwCfgUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<FwCfgConfig>()
         .unit_factory(|ctx| {

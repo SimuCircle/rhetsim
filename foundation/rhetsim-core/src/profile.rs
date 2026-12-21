@@ -2,7 +2,7 @@
 //!
 //! A component model that wants a boot summary, workload stop counter or
 //! performance report implements [`ProfileHook`] and exposes it through
-//! `Unit::profile_hook`. The entry profile layer discovers hooks generically;
+//! `ProfileHookCapability`. The entry profile layer discovers hooks generically;
 //! concrete device/model formatting stays in the component.
 //!
 //! Reports that combine several devices (for example an accelerator pipeline)

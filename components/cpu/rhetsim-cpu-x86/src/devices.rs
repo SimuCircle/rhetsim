@@ -13,7 +13,7 @@ use rhetsim_kit::pio::{IoPortDevice, PioHost, PioPowerAction};
 use rhetsim_kit::rhetsim_core::irq::IrqSink;
 use rhetsim_kit::service::SharedServices;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{RealizeCtx, Unit, UnitId};
 use rhetsim_kit::wake::WakeHook;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_pci::PciHost;

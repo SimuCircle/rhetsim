@@ -6,7 +6,7 @@
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_kit::error::{OmniError, OmniResult};
 use rhetsim_kit::mem::GuestMem;
-use rhetsim_kit::unit::{RealizeCtx, Unit, UnitCaps, UnitId};
+use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_virtio_api::host::{
     attach_generic_virtio_pci, find_generic_pci_host, find_virtio_pci_host, generic_pci_msi_sender,
     VirtioPciAttach,
@@ -183,10 +183,6 @@ impl Unit for VirtioRngPciUnit {
         VIRTIO_RNG_PCI_KIND
     }
 
-    fn caps(&self) -> UnitCaps {
-        UnitCaps::empty()
-    }
-
     fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
         if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
             host.prepare_host_io();
@@ -288,11 +284,16 @@ impl Unit for VirtioRngPciUnit {
     }
 }
 
+unit_capabilities! {
+    VirtioRngPciUnit {
+    }
+}
+
 /// Component class metadata and factory for a host-attached virtio-rng.
 pub fn virtio_rng_pci_class() -> Result<ComponentClass, ComponentError> {
     ComponentClass::builder(VIRTIO_RNG_PCI_KIND, ComponentCategory::Char)
         .version(env!("CARGO_PKG_VERSION"))
-        .caps(UnitCaps::empty())
+        .unit_caps::<VirtioRngPciUnit>()
         .roles(&[ComponentRole::MmioDevice])
         .config::<VirtioRngPciConfig>()
         .unit_factory(|ctx| {
