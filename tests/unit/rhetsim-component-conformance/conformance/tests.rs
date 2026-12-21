@@ -237,3 +237,30 @@ fn conformance_rejects_role_without_matching_capability() {
     assert!(!realize.ok);
     assert!(realize.detail.contains("Console"), "{}", realize.detail);
 }
+
+#[test]
+fn evidence_writer_emits_json_and_markdown_files() {
+    let class = fixture_class(ModelGuarantees::FUNCTIONAL);
+    let report = Conformance::new(class).config(serde_json::json!({})).run();
+    assert!(report.passed(), "{:?}", report.cases);
+    let dir = std::env::temp_dir().join(format!(
+        "rhetsim-conformance-evidence-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let json_path = write_evidence_to(&report, &dir).expect("write evidence");
+    assert_eq!(
+        json_path,
+        dir.join(format!("{}-conformance.json", report.kind))
+    );
+    let markdown_path = dir.join(format!("{}-conformance.md", report.kind));
+    assert_eq!(
+        std::fs::read_to_string(&json_path).expect("json"),
+        report.to_json()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&markdown_path).expect("markdown"),
+        report.to_markdown()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

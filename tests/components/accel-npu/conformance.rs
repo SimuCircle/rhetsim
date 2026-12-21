@@ -124,7 +124,7 @@ fn npu_conformance() {
             Ok(())
         })
         .cross_model("gemm_across_models", run_gemm)
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }
 
@@ -141,7 +141,7 @@ fn npu_rejects_canonical_event_divergence() {
             }
             Ok(())
         })
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()
@@ -172,7 +172,7 @@ fn npu_rejects_tolerance_violation() {
     let report = Conformance::new(class)
         .config(serde_json::json!({}))
         .cross_model("bad_tolerance", run_gemm)
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()

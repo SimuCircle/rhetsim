@@ -13,7 +13,6 @@ use crate::class::{
 use crate::rhetsim_core::backend::timing::FidelityLevel;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 /// One case result.
 #[derive(Debug, Clone)]
@@ -85,29 +84,6 @@ impl ConformanceReport {
             .map(|case| format!("{}: {}", case.name, case.detail))
             .collect();
         panic!("conformance {} failed:\n{}", self.kind, failures.join("\n"));
-    }
-
-    /// Write JSON/Markdown evidence when `RHETSIM_CONFORMANCE_DIR` is set.
-    pub fn write(&self) -> Option<PathBuf> {
-        let dir = std::env::var_os("RHETSIM_CONFORMANCE_DIR")?;
-        let dir = Path::new(&dir);
-        if let Err(error) = std::fs::create_dir_all(dir) {
-            eprintln!("conformance: cannot create {}: {error}", dir.display());
-            return None;
-        }
-        let json = self.to_json();
-        let json_path = dir.join(format!("{}-conformance.json", self.kind));
-        let md_path = dir.join(format!("{}-conformance.md", self.kind));
-        if let Err(error) = std::fs::write(&json_path, json) {
-            eprintln!("conformance: cannot write {}: {error}", json_path.display());
-            return None;
-        }
-        let md = self.to_markdown();
-        if let Err(error) = std::fs::write(&md_path, md) {
-            eprintln!("conformance: cannot write {}: {error}", md_path.display());
-            return None;
-        }
-        Some(json_path)
     }
 
     /// Canonical JSON with a deterministic digest.

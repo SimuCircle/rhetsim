@@ -34,6 +34,6 @@ fn plic_conformance() {
             }
             sink.lower(5).map_err(|error| error.to_string())
         })
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }

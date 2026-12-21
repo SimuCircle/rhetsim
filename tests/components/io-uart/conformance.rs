@@ -44,6 +44,6 @@ fn uart_conformance() {
             }
             Ok(())
         })
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }

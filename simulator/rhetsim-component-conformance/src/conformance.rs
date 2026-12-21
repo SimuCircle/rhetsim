@@ -2,10 +2,11 @@
 //!
 //! A component test builds a [`Conformance`] from its class factory, supplies
 //! a representative configuration and optional MMIO/IRQ/DMA cases, then calls
-//! [`Conformance::run`] (or `run` + `assert_ok`). The harness automatically
-//! checks metadata, typed configuration, realize, reset, fidelity selection,
-//! multi-instance behavior and unrealize, and writes deterministic evidence
-//! when `RHETSIM_CONFORMANCE_DIR` is set.
+//! [`Conformance::run`] (or `run_with_evidence` + `assert_ok`). The harness
+//! automatically checks metadata, typed configuration, realize, reset, fidelity
+//! selection, multi-instance behavior and unrealize. Report serialization is
+//! pure; writing deterministic evidence to `RHETSIM_CONFORMANCE_DIR` is an
+//! explicit simulator-side opt-in through [`write_evidence_if_requested`].
 
 use crate::platform::TestPlatform;
 use rhetsim_kit::backend::timing::FidelityLevel;
@@ -19,6 +20,7 @@ use rhetsim_kit::unit::UnitCaps;
 use rhetsim_kit::{ComponentClass, MetricUnit};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 type CaseFn = Box<dyn Fn(&TestPlatform) -> Result<(), String>>;
 type CrossModelFn = Box<dyn Fn(FidelityLevel, &TestPlatform) -> Result<(), String>>;
@@ -119,8 +121,41 @@ impl Conformance {
                 check_cross_model(&self.class, &self.config, exercise.as_ref()),
             );
         }
-        let _ = report.write();
         report
+    }
+
+    /// Run the suite and write deterministic evidence when
+    /// `RHETSIM_CONFORMANCE_DIR` is set.
+    pub fn run_with_evidence(self) -> ConformanceReport {
+        let report = self.run();
+        let _ = write_evidence_if_requested(&report);
+        report
+    }
+}
+
+/// Write deterministic JSON/Markdown evidence for `report` into `dir`.
+pub fn write_evidence_to(report: &ConformanceReport, dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let json_path = dir.join(format!("{}-conformance.json", report.kind));
+    let md_path = dir.join(format!("{}-conformance.md", report.kind));
+    std::fs::write(&json_path, report.to_json())?;
+    std::fs::write(&md_path, report.to_markdown())?;
+    Ok(json_path)
+}
+
+/// Write deterministic evidence when `RHETSIM_CONFORMANCE_DIR` is set.
+pub fn write_evidence_if_requested(report: &ConformanceReport) -> Option<PathBuf> {
+    let dir = std::env::var_os("RHETSIM_CONFORMANCE_DIR")?;
+    let dir = Path::new(&dir);
+    match write_evidence_to(report, dir) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            eprintln!(
+                "conformance: cannot write evidence in {}: {error}",
+                dir.display()
+            );
+            None
+        }
     }
 }
 

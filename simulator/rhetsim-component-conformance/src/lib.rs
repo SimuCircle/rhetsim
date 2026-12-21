@@ -2,7 +2,8 @@
 //!
 //! Component crates add a `tests/conformance.rs` that builds a
 //! [`Conformance`] from their class factory, supplies a representative
-//! configuration and optional MMIO/IRQ/DMA cases, and calls `run().assert_ok()`.
+//! configuration and optional MMIO/IRQ/DMA cases, and calls
+//! `run().assert_ok()` or `run_with_evidence().assert_ok()`.
 //!
 //! ```ignore
 //! #[test]
@@ -22,7 +23,7 @@
 pub mod conformance;
 pub mod platform;
 
-pub use conformance::Conformance;
+pub use conformance::{write_evidence_if_requested, write_evidence_to, Conformance};
 pub use platform::{
     RecordingIrqSink, RecordingTrace, TestPlatform, TestRam, DUT_BASE, RAM_BASE, RAM_SIZE,
 };

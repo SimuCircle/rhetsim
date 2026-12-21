@@ -125,7 +125,7 @@ fn ai2d_conformance() {
         .cross_model("run_tile_across_models", run_tile)
         .cross_model("masked_batch_across_models", run_masked_batch)
         .cross_model("invalid_window_across_models", run_invalid_window)
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }
 
@@ -142,7 +142,7 @@ fn ai2d_rejects_canonical_event_divergence() {
             }
             Ok(())
         })
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()
@@ -173,7 +173,7 @@ fn ai2d_rejects_tolerance_violation() {
     let report = Conformance::new(class)
         .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
         .cross_model("bad_tolerance", run_tile)
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()

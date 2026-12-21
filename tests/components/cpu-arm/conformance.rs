@@ -12,7 +12,7 @@ use rhetsim_kit::{ComponentBuildCtx, DomainPath};
 fn arm_cpu_conformance() {
     Conformance::new(arm_cpu_class().expect("ARM CPU class"))
         .config(serde_json::json!({"mem_size": 4096}))
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }
 

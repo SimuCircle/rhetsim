@@ -15,7 +15,7 @@ fn riscv_cpu_conformance() {
             "cpu_type": "virt",
             "mem_size": 4096
         }))
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }
 

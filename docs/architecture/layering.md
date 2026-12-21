@@ -218,8 +218,9 @@ simulator/
   `SystemDescriber` 贡献节点/属性，并补 root/chosen/memory；架构/设备内容
   归组件 describer。预编译 DTB 作为权威板级资产：平台只做通用 `/chosen`/
   memory override，并以 overlay 增补缺失节点、按 `SystemDescSink` 绑定解析
-  phandle（不覆盖已有板级属性和 phandle）；ACPI 表容器在
-  `foundation/rhetsim-acpi`。
+  phandle（不覆盖已有板级属性和 phandle）；通用 ACPI 表容器/内存布局在
+  `foundation/rhetsim-acpi`，x86 的 QEMU fw_cfg ACPI loader 策略与
+  `FirmwareAcpi` 在 `components/cpu/rhetsim-cpu-x86/src/acpi.rs`。
 
 ### 4.5 control
 
@@ -261,9 +262,12 @@ simulator/
 - 通过 `rhetsim-plugin-host` 加载动态库；与 control 的 `ip` 命令/session
   集成；格式见 `docs/architecture/ip-model.md`。
 - 组件 conformance harness 在 simulator 层 `rhetsim-component-conformance`：
-  纯报告/类元数据/模型/配置检查在 foundation `rhetsim-kit::conformance`，
-  需要 `Realizer` 的 realize/fidelity/多实例检查留在 harness；`rhetsim-ip`
-  的安装门禁和组件测试共用同一 harness。
+  纯报告/类元数据/模型/配置检查在 foundation `rhetsim-kit::conformance`
+  （只做数据与 `to_json`/`to_markdown` 序列化，不做文件系统/环境变量 IO），
+  需要 `Realizer` 的 realize/fidelity/多实例检查留在 harness；证据落盘由
+  `rhetsim-component-conformance` 的显式 `write_evidence_if_requested`/
+  `run_with_evidence` 或调用侧负责；`rhetsim-ip` 的安装门禁和组件测试共用
+  同一 harness。
 
 ### 4.7 qemu-adapter
 

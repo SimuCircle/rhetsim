@@ -112,7 +112,7 @@ fn kpu_conformance() {
         })
         .cross_model("run_program_across_models", run_program)
         .cross_model("end_below_start_across_models", run_end_below_start)
-        .run()
+        .run_with_evidence()
         .assert_ok();
 }
 
@@ -129,7 +129,7 @@ fn kpu_rejects_canonical_event_divergence() {
             }
             Ok(())
         })
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()
@@ -160,7 +160,7 @@ fn kpu_rejects_tolerance_violation() {
     let report = Conformance::new(class)
         .config(serde_json::json!({ "base": DUT_BASE, "initiator_id": 0 }))
         .cross_model("bad_tolerance", run_program)
-        .run();
+        .run_with_evidence();
     let case = report
         .cases
         .iter()
