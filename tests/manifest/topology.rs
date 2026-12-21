@@ -704,6 +704,14 @@ kind = "interconnect"
 id = "noc"
 addr_mode = "flat"
 nodes = ["soc-uart"]
+
+[[templates]]
+id = "tpl-soc"
+kind = "rhetsim-io-uart"
+
+[[templates]]
+id = "tpl-shared"
+kind = "rhetsim-io-uart"
 "#,
     )
     .expect("soc");
@@ -734,6 +742,14 @@ kind = "interconnect"
 id = "noc"
 addr_mode = "flat"
 nodes = ["board-only-uart"]
+
+[[templates]]
+id = "tpl-board"
+kind = "rhetsim-io-uart"
+
+[[templates]]
+id = "tpl-shared"
+kind = "rhetsim-io-custom"
 "#,
     )
     .expect("board");
@@ -747,6 +763,39 @@ soc = "soc.toml"
 [boot]
 kernel = "machine-kernel"
 append = "console=ttyS0"
+
+[[slots]]
+id = "slot-soc"
+template = "tpl-soc"
+[slots.bdf]
+bus = 1
+device = 0
+function = 0
+[slots.window]
+base = 0x10000000
+size = 0x1000
+
+[[slots]]
+id = "slot-board"
+template = "tpl-board"
+[slots.bdf]
+bus = 2
+device = 0
+function = 0
+[slots.window]
+base = 0x10010000
+size = 0x1000
+
+[[slots]]
+id = "slot-shared"
+template = "tpl-shared"
+[slots.bdf]
+bus = 3
+device = 0
+function = 0
+[slots.window]
+base = 0x10020000
+size = 0x1000
 "#,
     )
     .expect("machine");
@@ -758,6 +807,16 @@ append = "console=ttyS0"
 
     let unit_ids: Vec<&str> = manifest.units.iter().map(|unit| unit.id.as_str()).collect();
     assert_eq!(unit_ids, vec!["soc-uart", "board-uart", "board-only-uart"]);
+
+    // Templates follow the same remove-then-push rule as units: a later
+    // layer's override moves the id to the end of that layer's order.
+    let template_ids: Vec<&str> = manifest
+        .templates
+        .iter()
+        .map(|template| template.id.as_str())
+        .collect();
+    assert_eq!(template_ids, vec!["tpl-soc", "tpl-board", "tpl-shared"]);
+    assert_eq!(manifest.templates[2].kind, "rhetsim-io-custom");
 
     let mem = manifest
         .buses

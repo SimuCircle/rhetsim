@@ -302,3 +302,169 @@ fn composite_port_window_propagates_to_both_sides() {
         .expect("child domain");
     assert_eq!(child.units[0].id, "view0");
 }
+
+struct CompositeOwner {
+    id: UnitId,
+    kind: &'static str,
+}
+
+impl Unit for CompositeOwner {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+}
+
+unit_capabilities! {
+    CompositeOwner {
+        composite,
+    }
+}
+
+fn nested_inner_class() -> ComponentClass {
+    ComponentClass::builder("test-nested-inner", ComponentCategory::Misc)
+        .explicit_caps(UnitCaps::COMPOSITE)
+        .models(&[ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )
+        .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .composite(CompositeClassDesc {
+            child_domain: serde_json::json!({
+                "units": [{
+                    "id": "view0",
+                    "kind": "rhetsim-mem-sram",
+                    "config": { "base": 0u64, "size": 4096u64 }
+                }]
+            }),
+            child_domain_factory: None,
+            ports: vec![CompositePortDesc {
+                suffix: "mbox".to_string(),
+                kind: KitBoundaryKind::Channel,
+                declarative: true,
+                window_base: 0,
+                window_size: 0,
+                child_view: None,
+            }],
+        })
+        .unit_factory(|ctx| {
+            Ok(Box::new(CompositeOwner {
+                id: ctx.id.clone(),
+                kind: "test-nested-inner",
+            }))
+        })
+        .build()
+        .expect("nested inner class")
+}
+
+fn nested_outer_class() -> ComponentClass {
+    ComponentClass::builder("test-nested-outer", ComponentCategory::Misc)
+        .explicit_caps(UnitCaps::COMPOSITE)
+        .models(&[ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )
+        .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .composite(CompositeClassDesc {
+            child_domain: serde_json::json!({
+                "units": [{ "id": "mid", "kind": "test-nested-inner" }]
+            }),
+            child_domain_factory: None,
+            ports: Vec::new(),
+        })
+        .unit_factory(|ctx| {
+            Ok(Box::new(CompositeOwner {
+                id: ctx.id.clone(),
+                kind: "test-nested-outer",
+            }))
+        })
+        .build()
+        .expect("nested outer class")
+}
+
+fn recursive_composite_class() -> ComponentClass {
+    ComponentClass::builder("test-recursive-composite", ComponentCategory::Misc)
+        .explicit_caps(UnitCaps::COMPOSITE)
+        .models(&[ModelDesc::new(
+            "functional",
+            rhetsim_kit::backend::timing::FidelityLevel::Functional,
+        )
+        .guarantees(ModelGuarantees::FUNCTIONAL)])
+        .composite(CompositeClassDesc {
+            child_domain: serde_json::json!({
+                "units": [{ "id": "next", "kind": "test-recursive-composite" }]
+            }),
+            child_domain_factory: None,
+            ports: Vec::new(),
+        })
+        .unit_factory(|ctx| {
+            Ok(Box::new(CompositeOwner {
+                id: ctx.id.clone(),
+                kind: "test-recursive-composite",
+            }))
+        })
+        .build()
+        .expect("recursive composite class")
+}
+
+#[test]
+fn expands_nested_composites_to_fixed_point_with_single_segment_ids() {
+    let mut catalog = catalog();
+    catalog
+        .insert(nested_inner_class())
+        .expect("insert nested inner class");
+    catalog
+        .insert(nested_outer_class())
+        .expect("insert nested outer class");
+    let mut manifest = manifest();
+    manifest.domains[0].units[0] = unit("outer0", "test-nested-outer");
+    let expanded = expand_composites(&manifest, &catalog).expect("expand nested composites");
+    let ids: Vec<&str> = expanded
+        .domains
+        .iter()
+        .map(|domain| domain.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["root", "outer0", "outer0-mid"]);
+    let nested = expanded
+        .domains
+        .iter()
+        .find(|domain| domain.id == "outer0-mid")
+        .expect("nested child");
+    assert_eq!(nested.parent.as_deref(), Some("outer0"));
+    assert!(expanded
+        .boundaries
+        .iter()
+        .any(|boundary| boundary.id == "outer0-mid.mbox"));
+    for domain in &expanded.domains {
+        assert!(
+            domain.id == "root" || !domain.id.contains('.'),
+            "domain id '{}' must be a single segment",
+            domain.id
+        );
+    }
+    let report = rhetsim_manifest::Validator::new()
+        .validate_expanded_with_catalog(&expanded, &catalog)
+        .expect("validate expanded");
+    assert!(report.is_ok(), "{:?}", report.errors);
+
+    let again = expand_composites(&expanded, &catalog).expect("idempotent nested expansion");
+    assert_eq!(again.domains.len(), expanded.domains.len());
+    assert_eq!(again.boundaries.len(), expanded.boundaries.len());
+}
+
+#[test]
+fn recursive_composite_template_is_rejected_at_depth_limit() {
+    let mut catalog = catalog();
+    catalog
+        .insert(recursive_composite_class())
+        .expect("insert recursive class");
+    let mut manifest = manifest();
+    manifest.domains[0].units[0] = unit("loop0", "test-recursive-composite");
+    let error = expand_composites(&manifest, &catalog)
+        .expect_err("recursive composite expansion must fail")
+        .to_string();
+    assert!(error.contains("maximum depth"), "{error}");
+}

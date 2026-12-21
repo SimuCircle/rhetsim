@@ -768,14 +768,13 @@ fn merge_units_by_id(units: &mut Vec<UnitDesc>, incoming: &[UnitDesc]) {
 
 fn merge_templates_by_id(templates: &mut Vec<UnitDesc>, incoming: &[UnitDesc]) {
     for template in incoming {
-        if let Some(existing) = templates
-            .iter_mut()
-            .find(|existing| existing.id == template.id)
+        if let Some(index) = templates
+            .iter()
+            .position(|existing| existing.id == template.id)
         {
-            *existing = template.clone();
-        } else {
-            templates.push(template.clone());
+            templates.remove(index);
         }
+        templates.push(template.clone());
     }
 }
 

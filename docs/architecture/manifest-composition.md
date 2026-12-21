@@ -23,6 +23,10 @@
 - flat author 经 `Expander` 包成 `schema_version = 2` 的 root Domain，
   `count` 展开为 `id[i]`，`templates/slots` 转 slot template；
   `expand_with_catalog` 再展开组件声明的 composite 子域。
+- composite 展开递归至不动点：root 子域 id 保持 `unit.id`，嵌套子域使用
+  单段 id（`"{parent_id}-{unit_id}"`，层级由 `parent` 字段表达），与已有
+  域/boundary id 冲突时报错；展开深度上限 `MAX_COMPOSITE_DEPTH = 16`，
+  自引用模板在达到上限时显式失败。已展开输入（同父同 id 子域）保持幂等。
 - 手写 expanded v2 按原样使用；不重新进行 machine/board/soc 分层合并。
 
 ## 2. 分层 `machine → board → soc/device`（layered）优先级
