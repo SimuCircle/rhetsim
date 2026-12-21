@@ -190,6 +190,9 @@ v1 replay = **确定性重跑 + digest/timeline 对比**：
   - 不参与 replay。
 - `stop` 不落最终 evidence（Session 还活着）；resume 后继续 append；
   shutdown 才 finalize。
+- 自动 finalize 失败（如写权限/IO 错误）时置 `exit_code=1`、保存
+  `evidence_error`、发 `session.error` 事件并记录错误日志；显式
+  `finalize_evidence` 仍向调用方返回 `Err`。
 - monitor `evidence` 能读 complete/partial。
 - digest 只对 complete evidence 做 replay 比较。
 

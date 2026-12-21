@@ -396,3 +396,36 @@ fn internal_hotplug_completion_does_not_collide_with_request_id_zero() {
         .filter(|event| event.kind == "slot.ready")
         .all(|event| event.request_id != Some(RequestId(0))));
 }
+
+#[test]
+fn command_queue_and_event_buffer_are_bounded() {
+    let mut session = session_with(|registry| registry.register(Query).unwrap());
+    for _ in 0..MAX_PENDING_COMMANDS {
+        session
+            .submit(Audience::User, "query", Value::Null)
+            .expect("within queue bound");
+    }
+    let error = session
+        .submit(Audience::User, "query", Value::Null)
+        .expect_err("queue full");
+    assert!(matches!(
+        error,
+        CommandError::QueueFull { limit } if limit == MAX_PENDING_COMMANDS
+    ));
+
+    let mut session = Session::with_builtins();
+    for index in 0..MAX_SESSION_EVENTS + 3 {
+        session.emit_event("test", Audience::User, Some(format!("e{index}")));
+    }
+    assert_eq!(session.events().len(), MAX_SESSION_EVENTS);
+    assert_eq!(session.events_dropped(), 3);
+    assert_eq!(session.events()[0].detail.as_deref(), Some("e3"));
+    session
+        .submit(Audience::User, "status", Value::Null)
+        .expect("status query admitted");
+    let outcomes = session.drain_commands();
+    assert_eq!(
+        outcomes[0].result.as_ref().unwrap()["events_dropped"],
+        json!(3)
+    );
+}

@@ -74,6 +74,11 @@ pub enum CommandError {
         /// Command name.
         name: &'static str,
     },
+    /// The bounded session command queue is full.
+    QueueFull {
+        /// Maximum pending commands retained.
+        limit: usize,
+    },
     /// Arguments did not match the command's typed schema.
     InvalidArgs(String),
     /// The handler failed.
@@ -98,6 +103,9 @@ impl fmt::Display for CommandError {
             }
             CommandError::Aborted { name } => {
                 write!(formatter, "command '{name}' was aborted by shutdown")
+            }
+            CommandError::QueueFull { limit } => {
+                write!(formatter, "command queue is full (limit {limit})")
             }
             CommandError::InvalidArgs(error) => write!(formatter, "invalid arguments: {error}"),
             CommandError::Handler(error) => write!(formatter, "command failed: {error}"),

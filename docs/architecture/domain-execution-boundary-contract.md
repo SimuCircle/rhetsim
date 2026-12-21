@@ -93,7 +93,9 @@ v1 允许一个非根执行域声明与祖先域的共享设备关系，用于�
   形式建立：每个 scope 保留独立 slice/console，timer/IRQ provider 共享且
   wake 广播到组内所有活跃 scope；空闲时间推进必须由平台协调，只有组内
   所有活跃 hart 都停驻（WFI）时才推进共享 timer，单个 parked scope 不得
-  在其它 scope 运行时推进共享时钟。
+  在其它 scope 运行时推进共享时钟。判定与推进覆盖须在同一临界区完成
+  （`WakeHub` 检查全部 parked 后经平台 `idle_gate` 再确认无 Running scope
+  且 leader 匹配，随后推进共享 timer），避免判定与推进分离窗口。
 
 ### 3.5 状态模型
 

@@ -80,7 +80,9 @@ pub trait QosModel: Send + Sync {
   - `strict_priority`：先选最高 `priority`，同级再按
     `(arrival_ns, 输入顺序)`；
 - **队列深度**：`queue_depth > 0` 时，活跃请求之外等待数超过深度返回
-  `RhetError::Busy`（detail 含 `qos queue overflow`）；
+  `RhetError::Busy`（detail 含 `qos queue overflow`）；并发 `submit_with`
+  在锁内先预留容量与到达时间，释放锁后执行目标访问回调，成功才提交；
+  回调失败回滚预留且不污染队列/序号，回调可安全重入 adapter；
 - **边界时刻**：严格早于活跃完成时刻到达的请求进入等待队列；恰好等于
   完成时刻到达的请求与已有等待请求一起参与下一次仲裁选择；
 - **输出顺序**：按完成（`ready_ns`）顺序返回；`queue_delay_ns =
@@ -102,7 +104,8 @@ NoC；它用于解析/loose 保真下的可复现 timing/QoS 记账与反例测�
 `QosModel` 的在线单服务器状态机——维护 active 请求与等待队列，已完成
 历史立即裁剪，不再对全历史重放 `plan`；`next_event_ns` 取 active 的
 `ready_ns`，`advance_ns(now)` 处理 `ready_ns <= now`（含等于当前时间）并
-以 `take_events()` 报告完成数，`advance_ns` 不得回退时间。同一 adapter
+以 `take_events()` 报告完成数，`advance_ns` 不得回退时间（时间倒退返回
+`RhetError::Internal`，`validate_advance` 提供无副作用预检）。同一 adapter
 时间戳下尚未推进时间的请求可重新参与仲裁（strict priority 同刻高优先级
 请求正确排序），完成时刻边界到达的请求与已等待请求一起参与下一次选择；
 每个请求只 emit 一次 completion，修复 `emitted` 前缀重复/丢失。队列深度
@@ -125,8 +128,11 @@ detail（不隐式映射 priority）。边界查询和运行时 adapter 共享�
 通用 `FreeRunning` scope 通过 `device_poll` / `device_next_event` 按 scope
 时钟推进（无 timer 时 fallback shared clock 随 `work-driven tick` 前进）。
 完成分解在推进后 drain 为 timeline observed 事件 `qos.completion`；
-直接使用 `Realizer` 时仍需调用方显式 `advance_ns`。`SyncBus`/
-`TimingCoordinator`/`Scheduler` 仍是唯一时间推进者。跨域 MMIO 窗未接
+直接使用 `Realizer` 时仍需调用方显式 `advance_ns`。`SyncBus::advance_to`
+先对全部 participant 调用 `TimingModel::validate_advance` 预检，全部通过
+后才提交 `advance`；任一预检失败时所有 participant 均未推进且
+`current_time_ns` 保持不变。`SyncBus`/`TimingCoordinator`/`Scheduler` 仍是
+唯一时间推进者。跨域 MMIO 窗未接
 数据路径（v1 FabricPort 无 MMIO 事务流）。查询接口
 `qos_profile`/`qos_class`/`qos_plan` 保留。
 

@@ -29,6 +29,10 @@ use commands::audience_name;
 
 /// Most recent commands retained for evidence.
 const RECENT_COMMANDS: usize = 64;
+/// Maximum pending commands admitted into the session queue.
+pub const MAX_PENDING_COMMANDS: usize = 256;
+/// Maximum retained session events before oldest events are dropped.
+pub const MAX_SESSION_EVENTS: usize = 4096;
 /// Deterministic shutdown grace budget in runtime step quanta.
 pub const SHUTDOWN_TIMEOUT_STEPS: u64 = 100;
 /// Default step budget used when shutdown runs before any session tick.
@@ -212,6 +216,7 @@ pub struct Session {
     registry: Arc<CommandRegistry>,
     queue: VecDeque<PendingCommand>,
     events: Vec<SessionEvent>,
+    events_dropped: u64,
     event_seq: u64,
     runtime: Option<Box<dyn SessionRuntime>>,
     label: String,
@@ -259,6 +264,7 @@ impl Session {
             registry: Arc::new(registry),
             queue: VecDeque::new(),
             events: Vec::new(),
+            events_dropped: 0,
             event_seq: 0,
             runtime: None,
             label: "session".to_string(),
@@ -701,6 +707,11 @@ impl Session {
                 required: entry.audience(),
             });
         }
+        if self.queue.len() >= MAX_PENDING_COMMANDS {
+            return Err(CommandError::QueueFull {
+                limit: MAX_PENDING_COMMANDS,
+            });
+        }
         let id = RequestId(self.next_request_id);
         self.next_request_id += 1;
         self.queue.push_back(PendingCommand {
@@ -756,7 +767,12 @@ impl Session {
         }
         if self.state == SessionState::Destroyed && self.auto_finalize_evidence {
             if let Err(error) = self.finalize_evidence() {
-                tracing::warn!(target: "control", "{error}");
+                if self.exit_code == 0 {
+                    self.exit_code = 1;
+                }
+                let detail = format!("evidence finalize failed: {error}");
+                tracing::error!(target: "control", "{detail}");
+                self.push_event("session.error", Audience::User, None, Some(detail));
             }
         }
         outcomes
@@ -770,6 +786,11 @@ impl Session {
     /// Borrow control events.
     pub fn events(&self) -> &[SessionEvent] {
         &self.events
+    }
+
+    /// Number of session events dropped due to the bounded event buffer.
+    pub fn events_dropped(&self) -> u64 {
+        self.events_dropped
     }
 
     fn record_session_error(&mut self, operation: &str, error: &str) {
@@ -1072,6 +1093,10 @@ impl Session {
         detail: Option<String>,
     ) {
         self.event_seq += 1;
+        if self.events.len() >= MAX_SESSION_EVENTS {
+            self.events.remove(0);
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
         self.events.push(SessionEvent {
             seq: self.event_seq,
             step: self.step,

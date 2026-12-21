@@ -261,3 +261,69 @@ fn advance_records_timeline_events() {
         .all(|event| event.kind == "sync.advance"));
     assert_eq!(timeline.events()[1].time_ns, 10);
 }
+
+struct RejectTiming {
+    reject_at: u64,
+}
+
+impl TimingModel for RejectTiming {
+    fn next_event_ns(&self) -> Option<u64> {
+        None
+    }
+
+    fn validate_advance(&self, now_ns: u64) -> RhetResult<()> {
+        if now_ns == self.reject_at {
+            Err(rhetsim_core::error::RhetError::Internal(
+                "injected validation failure".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn advance(&mut self, _now_ns: u64) -> RhetResult<()> {
+        panic!("advance must not run after a validation failure");
+    }
+
+    fn timing_kind(&self) -> TimingKind {
+        TimingKind::Loose
+    }
+}
+
+struct RejectUnit {
+    id: UnitId,
+    timing: RejectTiming,
+}
+
+impl Unit for RejectUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "reject-mock"
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    RejectUnit {
+        timing_model: |this| {
+            Some(&mut this.timing)
+        },
+    }
+}
+
+#[test]
+fn validation_failure_does_not_partially_advance_participants() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut bus = SyncBus::new("atomic", 1);
+    bus.add_unit(order_unit("a", Arc::clone(&log)));
+    bus.add_unit(Arc::new(Mutex::new(Box::new(RejectUnit {
+        id: UnitId::new("reject"),
+        timing: RejectTiming { reject_at: 5 },
+    }) as Box<dyn Unit>)));
+
+    assert!(bus.advance_to(5).is_err());
+    assert_eq!(bus.current_time_ns(), 0);
+    assert!(log.lock().expect("advance log poisoned").is_empty());
+}

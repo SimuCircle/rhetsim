@@ -19,6 +19,7 @@ pub(super) fn attach_boot(
         shared.timeline = timeline.clone();
         shared.pending_exit = None;
         shared.last_request = None;
+        shared.exit_delivered = false;
     }
 
     let root = attach_root(built, expanded, prep, buffers, shared, timeline.clone())?;

@@ -270,15 +270,24 @@ impl WakeHub {
         (all_parked_locked(&state, statuses), state.min_deadline)
     }
 
-    /// Advance the shared clock only if every non-halted hart is still parked.
-    /// The check and the increment happen under the hub lock, so a hart cannot
-    /// unpark and start running between them.
-    fn idle_advance(&self, advance: u64, statuses: &[Arc<HartStatus>]) -> bool {
+    /// Advance the shared clock only if every non-halted hart is still parked
+    /// and the platform still allows idle advancement.
+    /// The check and the increment happen under the hub lock, and shared
+    /// platforms perform their group check/advance atomically while it is
+    /// held.
+    fn idle_advance(
+        &self,
+        advance: u64,
+        statuses: &[Arc<HartStatus>],
+        platform: &dyn MttcgPlatform,
+    ) -> bool {
         let state = self.state.lock_or_recover();
         if !all_parked_locked(&state, statuses) {
             return false;
         }
-        self.clock.fetch_add(advance, Ordering::Release);
+        if !platform.try_advance_idle_clock(advance) {
+            return false;
+        }
         self.cv.notify_all();
         true
     }
@@ -856,7 +865,7 @@ pub fn run_mttcg_boot(
                         }
                         let advance = tuning.idle_slice_ticks;
                         tuning.sleep_ticks(advance);
-                        if hub.idle_advance(advance, &statuses) {
+                        if hub.idle_advance(advance, &statuses, platform.as_ref()) {
                             idle_ticks += advance;
                             let now = clock.load(Ordering::Acquire);
                             record_mttcg_observed(
@@ -909,7 +918,7 @@ pub fn run_mttcg_boot(
                         if interactive {
                             tuning.sleep_ticks(advance);
                         }
-                        if hub.idle_advance(advance, &statuses) {
+                        if hub.idle_advance(advance, &statuses, platform.as_ref()) {
                             idle_ticks += advance;
                             let now = clock.load(Ordering::Acquire);
                             record_mttcg_observed(

@@ -6,6 +6,7 @@
 use crate::wake::WakeHook;
 use std::any::Any;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// One guest hart driven by the MTTCG engine.
@@ -114,6 +115,20 @@ pub trait MttcgPlatform: Send + Sync + 'static {
     /// advance so one parked scope cannot run the shared timer while another
     /// scope is still executing.
     fn idle_advance_allowed(&self) -> bool {
+        true
+    }
+
+    /// Attempt to advance the shared clock/idle timer atomically.
+    ///
+    /// The engine calls this while holding its per-scope wake-hub lock after
+    /// observing all live harts parked. Shared-device platforms override it
+    /// to check group activity and perform the clock advance under the same
+    /// critical section.
+    fn try_advance_idle_clock(&self, advance: u64) -> bool {
+        if !self.idle_advance_allowed() {
+            return false;
+        }
+        self.shared_clock().fetch_add(advance, Ordering::Release);
         true
     }
 

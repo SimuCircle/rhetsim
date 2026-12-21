@@ -186,6 +186,14 @@ impl SyncBus {
             }
             return Err(RhetError::Internal(detail));
         }
+        // Validate every participant before mutating any of them, so an
+        // advance error cannot leave partial participant state behind.
+        for unit in self.ordered_bindings() {
+            let mut guard = unit.lock_or_recover();
+            if let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() {
+                model.validate_advance(now_ns)?;
+            }
+        }
         for unit in self.ordered_bindings() {
             let mut guard = unit.lock_or_recover();
             if let Some(model) = guard.capability_mut::<crate::unit::TimingModelCapability>() {

@@ -203,23 +203,29 @@ pub struct Platform {
     /// Type-erased services published during realization (for example PCI
     /// host handles used by hotplug and boot slots).
     pub services: SharedServices,
+    /// Index of the validated root domain in `domains`.
+    pub(super) root_index: usize,
 }
 
 impl Platform {
     /// Root domain.
+    ///
+    /// Platform constructors validate that a root domain exists, so this
+    /// accessor cannot panic on a realized platform.
     pub fn root(&self) -> &DomainRuntime {
-        self.domains
-            .iter()
-            .find(|domain| domain.path.is_root())
-            .expect("platform has no root domain")
+        &self.domains[self.root_index]
     }
 
     /// Mutable root domain.
     pub fn root_mut(&mut self) -> &mut DomainRuntime {
+        &mut self.domains[self.root_index]
+    }
+
+    /// Fallible root lookup for callers holding an untrusted platform value.
+    pub fn try_root(&self) -> RhetResult<&DomainRuntime> {
         self.domains
-            .iter_mut()
-            .find(|domain| domain.path.is_root())
-            .expect("platform has no root domain")
+            .get(self.root_index)
+            .ok_or_else(|| RhetError::InvalidConfig("platform has no root domain".into()))
     }
 
     /// Find a domain by path.

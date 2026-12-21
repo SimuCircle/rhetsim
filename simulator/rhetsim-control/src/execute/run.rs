@@ -153,11 +153,6 @@ where
                             .resume_scope(*id)
                             .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
                     }
-                    Some(ExecutionScopeState::Stopped) => {
-                        scheduler
-                            .restart_scope(*id)
-                            .map_err(|error| ExecuteError::StartScope(error.to_string()))?;
-                    }
                     _ => {}
                 }
             }

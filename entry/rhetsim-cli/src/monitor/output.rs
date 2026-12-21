@@ -144,10 +144,11 @@ fn print_value(value: &Value) {
     }
     if value.get("state").is_some() {
         println!(
-            "state={} step={} queued={} now_ns={} label={} run_dir={}",
+            "state={} step={} queued={} events_dropped={} now_ns={} label={} run_dir={}",
             value["state"].as_str().unwrap_or(""),
             value["step"],
             value["queued"],
+            value["events_dropped"],
             value["now_ns"],
             value["label"].as_str().unwrap_or(""),
             value["run_dir"].as_str().unwrap_or("-")

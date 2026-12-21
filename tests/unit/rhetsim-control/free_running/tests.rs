@@ -696,3 +696,38 @@ fn serialized_timing_poller_keeps_concurrent_shared_polls_monotonic() {
         thread.join().expect("poll thread");
     }
 }
+
+#[test]
+fn shared_group_idle_advance_is_atomic_with_activity_transitions() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let timer = Arc::new(MockSharedTimer {
+        clock: Arc::clone(&clock),
+    });
+    let group = FreeRunningPlatformGroup::new(Vec::new(), vec![timer], None);
+    let first = group.platform(1, None, true);
+    let second = group.platform(1, None, true);
+    first.enter_scope_slice();
+    second.enter_scope_slice();
+    first.set_all_harts_parked(true);
+    second.set_all_harts_parked(false);
+    assert!(
+        !first.try_advance_idle_clock(7),
+        "a running sibling blocks idle clock advancement"
+    );
+    assert_eq!(clock.load(Ordering::Acquire), 0);
+
+    second.set_all_harts_parked(true);
+    assert!(
+        !second.try_advance_idle_clock(7),
+        "only the leader advances"
+    );
+    assert!(first.try_advance_idle_clock(7));
+    assert_eq!(clock.load(Ordering::Acquire), 7);
+
+    first.leave_scope_slice();
+    assert!(
+        second.try_advance_idle_clock(3),
+        "next parked slot becomes leader"
+    );
+    assert_eq!(clock.load(Ordering::Acquire), 10);
+}

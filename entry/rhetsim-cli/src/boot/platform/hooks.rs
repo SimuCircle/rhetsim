@@ -125,6 +125,7 @@ impl BootPlatformHooks {
         let mut shared = self.shared.lock_or_recover();
         if shared.pending_exit.is_none() {
             shared.pending_exit = Some(request);
+            shared.exit_delivered = false;
         }
         true
     }
@@ -819,20 +820,30 @@ impl PlatformHooks for BootPlatformHooks {
     }
 
     fn reset_requested(&mut self, _built: &BuiltPlatform) -> bool {
-        let shared = self.shared.lock_or_recover();
-        let request = shared.pending_exit.or(shared.last_request);
-        matches!(
-            request,
-            Some(ExitRequest {
-                kind: ExitKind::Reset,
-                ..
-            })
-        ) && !shared.reset_exhausted
+        let mut shared = self.shared.lock_or_recover();
+        let is_reset = shared
+            .pending_exit
+            .as_ref()
+            .or(shared.last_request.as_ref())
+            .is_some_and(|request| request.kind == ExitKind::Reset);
+        if is_reset && !shared.reset_exhausted && !shared.exit_delivered {
+            shared.exit_delivered = true;
+            true
+        } else {
+            false
+        }
     }
 
-    fn exit_request(&self) -> Option<ExitRequest> {
-        let shared = self.shared.lock_or_recover();
-        shared.pending_exit.or(shared.last_request)
+    fn take_exit_request(&mut self) -> Option<ExitRequest> {
+        let mut shared = self.shared.lock_or_recover();
+        if shared.exit_delivered {
+            return None;
+        }
+        let request = shared.pending_exit.or(shared.last_request);
+        if request.is_some() {
+            shared.exit_delivered = true;
+        }
+        request
     }
 
     fn request_guest_poweroff(&mut self, _ctx: &mut RuntimeContext<'_>) -> Result<bool, String> {
@@ -846,6 +857,7 @@ impl PlatformHooks for BootPlatformHooks {
                 kind: ExitKind::PowerOff,
                 code: None,
             });
+            shared.exit_delivered = false;
             info!(target: "boot", "host poweroff requested");
             self.root_stop.store(true, Ordering::Release);
         }

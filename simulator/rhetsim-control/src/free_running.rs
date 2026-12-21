@@ -85,6 +85,8 @@ struct PlatformGroupInner {
     providers: Vec<Arc<dyn IrqProvider>>,
     timers: Vec<Arc<dyn TimerSource>>,
     fallback_clock: Arc<AtomicU64>,
+    /// Serializes group activity transitions with idle clock advancement.
+    idle_gate: Mutex<()>,
     slots: Mutex<Vec<GroupSlot>>,
 }
 
@@ -110,6 +112,7 @@ impl FreeRunningPlatformGroup {
             providers,
             timers,
             fallback_clock: Arc::new(AtomicU64::new(0)),
+            idle_gate: Mutex::new(()),
             slots: Mutex::new(Vec::new()),
         });
         let hooks = {
@@ -308,6 +311,30 @@ impl MttcgPlatform for DomainMttcgPlatform {
         leader == Some(self.slot)
     }
 
+    fn try_advance_idle_clock(&self, advance: u64) -> bool {
+        if !self.allow_idle_advance {
+            return false;
+        }
+        let _gate = self.group.idle_gate.lock_or_recover();
+        {
+            let slots = self.group.slots.lock_or_recover();
+            if slots
+                .iter()
+                .any(|slot| slot.activity == SlotActivity::Running)
+            {
+                return false;
+            }
+            let leader = slots
+                .iter()
+                .position(|slot| slot.activity == SlotActivity::Parked);
+            if leader != Some(self.slot) {
+                return false;
+            }
+        }
+        self.advance_timer(advance);
+        true
+    }
+
     fn enter_scope_slice(&self) {
         self.set_activity(SlotActivity::Running);
     }
@@ -327,6 +354,7 @@ impl MttcgPlatform for DomainMttcgPlatform {
 
 impl DomainMttcgPlatform {
     fn set_activity(&self, activity: SlotActivity) {
+        let _gate = self.group.idle_gate.lock_or_recover();
         let mut slots = self.group.slots.lock_or_recover();
         if let Some(slot) = slots.get_mut(self.slot) {
             slot.activity = activity;

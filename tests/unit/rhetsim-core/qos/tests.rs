@@ -311,3 +311,54 @@ fn adapter_prunes_completed_history_and_respects_queue_depth() {
         assert_eq!(adapter.next_event_ns(), None);
     }
 }
+
+#[test]
+fn adapter_submit_with_runs_callback_outside_lock_and_rolls_back_failure() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let adapter = TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::new(
+        10,
+        0,
+        1,
+        QosArbitration::Fifo,
+    ))));
+    let (id, value) = adapter
+        .submit_with(64, 0, || {
+            // Re-entering adapter state from the callback must not deadlock.
+            assert_eq!(adapter.now_ns(), 0);
+            assert_eq!(adapter.pending_len(), 0);
+            Ok(7)
+        })
+        .expect("callback submit");
+    assert_eq!((id, value), (0, 7));
+
+    let error = adapter
+        .submit_with(10, 0, || {
+            Err::<(), _>(RhetError::Internal("injected failure".into()))
+        })
+        .expect_err("action failure");
+    assert!(error.to_string().contains("injected failure"), "{error}");
+
+    // The failed action released its reservation and consumed no request id.
+    let id = adapter.submit(10, 0).expect("one waiting request fits");
+    assert_eq!(id, 1);
+    assert!(matches!(adapter.submit(10, 0), Err(RhetError::Busy(_))));
+    adapter.advance_ns(u64::MAX).expect("advance");
+    let completions = adapter.drain_completions();
+    assert_eq!(
+        completions.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+}
+
+#[test]
+fn adapter_rejects_backwards_time() {
+    use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
+    let adapter =
+        TimedQosAdapter::new(Box::new(DeterministicQos::new(QosProfile::unconstrained())));
+    adapter.advance_ns(10).expect("forward advance");
+    let error = adapter.advance_ns(9).expect_err("backwards time");
+    assert!(error.to_string().contains("backwards"), "{error}");
+    assert!(adapter.validate_advance(9).is_err());
+    assert!(adapter.validate_advance(10).is_ok());
+    assert_eq!(adapter.now_ns(), 10);
+}

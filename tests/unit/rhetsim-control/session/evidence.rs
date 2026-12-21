@@ -407,3 +407,34 @@ fn replay_load_rejects_deleted_observed_artifact() {
     assert!(message.contains("observed artifact"), "{message}");
     assert!(message.contains("guest.log"), "{message}");
 }
+
+#[test]
+fn auto_finalize_failure_sets_exit_code_and_error_event() {
+    let temp = TempPath::new("auto-finalize-failure");
+    let mut session = Session::with_builtins();
+    session.set_evidence_metadata(test_metadata());
+    let run_dir = RunDir::new(temp.path().join("session"));
+    session.set_run_dir(run_dir.clone()).unwrap();
+    std::fs::create_dir_all(run_dir.evidence_path()).unwrap();
+    session.attach_runtime(Box::new(MockRuntime {
+        steps: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        now: 0,
+        started: false,
+    }));
+    session.run().unwrap();
+    session
+        .submit(Audience::User, "shutdown", Value::Null)
+        .unwrap();
+    session.tick(10).unwrap();
+    assert_eq!(session.state(), SessionState::Destroyed);
+    assert_eq!(session.exit_code(), 1);
+    assert!(session.events().iter().any(|event| {
+        event.kind == "session.error"
+            && event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("evidence finalize failed"))
+    }));
+    let error = session.take_evidence_error().expect("evidence error");
+    assert!(error.contains("write evidence"), "{error}");
+}

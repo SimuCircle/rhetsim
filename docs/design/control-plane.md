@@ -123,9 +123,16 @@ v1 目标是单实例、单进程、QEMU 式的本地工具：一条命令启动
     finish/evidence/destroy；
   - guest 失败或 checker fail 设置非零 exit code；start/stop/finish 失败
     回传调用方，启动失败保持原状态而非切换为 `Running`；
+  - 自动 `finalize_evidence` 失败时置 `exit_code=1`、保存
+    `evidence_error`、发 `session.error` 事件并记录错误日志；显式
+    `finalize_evidence` 仍返回 `Err`，不让失败静默通过；
   - session/monitor 路径在写 evidence 前调用 boot `RunPreparation::finish`
     （记录 `boot.exit`、dump 与 verdict），guest poweroff/failure 在交互
-    会话中自动结束。
+    会话中自动结束；
+  - exit/reset 请求通过 `PlatformHooks::take_exit_request` /
+    `reset_requested` 一次性消费，不缓存重放；`Stopped` scope 不被
+    `SessionRuntime::start()` 冷启动（重新上电由显式 power/reset 路径
+    经 `restart_scope` 驱动）。
 - 幂等：重复 `stop`/`shutdown` 返回当前状态，不报错；`shutdown` 只落
   一次证据。
 - Session 状态机与产品层实例生命周期一致（`../architecture/platform-model.md`
@@ -186,6 +193,10 @@ schema 是模拟器契约，数据在 dev-platform；dev-platform 不定义 Rust
 - canonical 事件（生命周期、热插拔、拓扑变更）同时写进 timeline，
   供 evidence/digest。
 - 控制事件量小，用有界队列；慢前端只断开/报错，**绝不阻塞仿真**。
+- 命令队列上限 `MAX_PENDING_COMMANDS = 256`，满时 `submit` 立即返回
+  `CommandError::QueueFull { limit }`，不阻塞仿真；事件缓冲上限
+  `MAX_SESSION_EVENTS = 4096`，满时丢弃最旧事件并累计
+  `events_dropped`（`status` 查询可见），不阻塞前端或仿真。
 - 实时流不负责 replay；replay/证据走 timeline/evidence（A6）。
 - QMP adapter 把 `SessionEvent` 映射成 QMP event，不另立语义。
 

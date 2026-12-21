@@ -67,7 +67,7 @@ impl SchedulerRuntime {
             scope_ids,
             started: false,
             finished: false,
-            last_exit: None,
+            deferred_exit: None,
             hooks,
         }
     }
@@ -116,11 +116,6 @@ impl SessionRuntime for SchedulerRuntime {
                                 .resume_scope(id)
                                 .map_err(|error| format!("resume scope {id}: {error}"))?;
                         }
-                        Some(ExecutionScopeState::Stopped) => {
-                            self.scheduler
-                                .restart_scope(id)
-                                .map_err(|error| format!("start scope {id}: {error}"))?;
-                        }
                         _ => {}
                     }
                 }
@@ -139,11 +134,6 @@ impl SessionRuntime for SchedulerRuntime {
                         self.scheduler
                             .start_scope(id)
                             .map_err(|error| format!("start scope {id}: {error}"))?;
-                    }
-                    Some(ExecutionScopeState::Stopped) => {
-                        self.scheduler
-                            .restart_scope(id)
-                            .map_err(|error| format!("resume scope {id}: {error}"))?;
                     }
                     _ => {}
                 }
@@ -202,13 +192,21 @@ impl SessionRuntime for SchedulerRuntime {
                 return true;
             }
         }
-        matches!(
-            self.take_exit_request(),
-            Some(ExitRequest {
-                kind: ExitKind::Reset,
-                ..
-            })
-        )
+        if self
+            .deferred_exit
+            .as_ref()
+            .is_some_and(|request| request.kind == ExitKind::Reset)
+        {
+            self.deferred_exit = None;
+            return true;
+        }
+        if let Some(request) = self.built.take_exit_request() {
+            if request.kind == ExitKind::Reset {
+                return true;
+            }
+            self.deferred_exit = Some(request);
+        }
+        false
     }
 
     fn finish(&mut self) -> Result<(), String> {
@@ -227,19 +225,29 @@ impl SessionRuntime for SchedulerRuntime {
     }
 
     fn take_exit_request(&mut self) -> Option<ExitRequest> {
-        if self.last_exit.is_some() {
-            return self.last_exit;
+        if let Some(request) = self.deferred_exit.take() {
+            return Some(request);
         }
-        let from_hooks = self.hooks.as_ref().and_then(|hooks| hooks.exit_request());
-        let request = from_hooks.or_else(|| self.built.take_exit_request());
-        if request.is_some() {
-            self.last_exit = request;
-        }
-        request
+        let from_hooks = self
+            .hooks
+            .as_mut()
+            .and_then(|hooks| hooks.take_exit_request());
+        from_hooks.or_else(|| self.built.take_exit_request())
     }
 
     fn request_guest_poweroff(&mut self) -> Result<bool, String> {
-        if self.take_exit_request().is_some() {
+        if self.deferred_exit.is_some() {
+            return Ok(true);
+        }
+        if let Some(request) = self
+            .hooks
+            .as_mut()
+            .and_then(|hooks| hooks.take_exit_request())
+            .or_else(|| self.built.take_exit_request())
+        {
+            // Preserve the one-shot request until the caller consumes it via
+            // take_exit_request after entering the shutdown wait path.
+            self.deferred_exit = Some(request);
             return Ok(true);
         }
         if let Some(hooks) = self.hooks.as_mut() {

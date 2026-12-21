@@ -18,6 +18,10 @@ use std::sync::{Arc, Mutex};
 pub trait SharedTimingModel: Send + Sync {
     /// Absolute time of the next event, if any.
     fn next_event_ns(&self) -> Option<u64>;
+    /// Validate that the device can advance to `now_ns` without side effects.
+    fn validate_advance(&self, _now_ns: u64) -> RhetResult<()> {
+        Ok(())
+    }
     /// Advance the device to `now_ns`.
     fn advance_ns(&self, now_ns: u64) -> RhetResult<()>;
     /// Timing precision of the device.
@@ -61,6 +65,10 @@ crate::unit::unit_capabilities! {
 impl TimingModel for TimingBridge {
     fn next_event_ns(&self) -> Option<u64> {
         self.model.next_event_ns()
+    }
+
+    fn validate_advance(&self, now_ns: u64) -> RhetResult<()> {
+        self.model.validate_advance(now_ns)
     }
 
     fn advance(&mut self, now_ns: u64) -> RhetResult<()> {

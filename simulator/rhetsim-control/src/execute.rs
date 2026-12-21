@@ -279,8 +279,11 @@ pub trait PlatformHooks {
         false
     }
 
-    /// Pending guest exit request captured by the hooks, if any.
-    fn exit_request(&self) -> Option<ExitRequest> {
+    /// Take the pending guest exit request captured by the hooks, if any.
+    ///
+    /// This is a one-shot consumption point; callers that need the request
+    /// for later decisions must keep their own copy.
+    fn take_exit_request(&mut self) -> Option<ExitRequest> {
         None
     }
 
@@ -389,7 +392,7 @@ pub struct SchedulerRuntime {
     scope_ids: Vec<ScopeId>,
     started: bool,
     finished: bool,
-    last_exit: Option<ExitRequest>,
+    deferred_exit: Option<ExitRequest>,
     hooks: Option<Box<dyn PlatformHooks>>,
 }
 /// Failure while realizing or running a platform.

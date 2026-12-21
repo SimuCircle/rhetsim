@@ -119,6 +119,7 @@ pub struct Status {
     state: &'static str,
     step: u64,
     queued: usize,
+    events_dropped: u64,
     now_ns: Option<u64>,
     label: String,
     run_dir: Option<String>,
@@ -147,6 +148,7 @@ impl TypedCommand for StatusCommand {
             state: state_name(session.state()),
             step: session.step(),
             queued: session.queued_commands(),
+            events_dropped: session.events_dropped(),
             now_ns: session.now_ns().or(session.last_sim_ns()),
             label: session.label().to_string(),
             run_dir: session

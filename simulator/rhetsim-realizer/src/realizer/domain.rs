@@ -93,9 +93,18 @@ impl Realizer {
                 )
             })?,
         };
+        let root_index = domains
+            .iter()
+            .position(|domain| domain.path.is_root())
+            .ok_or_else(|| {
+                rhetsim_core::error::RhetError::RealizeFailed(
+                    "realized platform has no root domain".to_string(),
+                )
+            })?;
         Ok(Platform {
             name: expanded.name.clone(),
             domains,
+            root_index,
             scopes: scope_plan.into_scopes(),
             boundaries: boundary_set.into_boundaries(),
             dma_ports,

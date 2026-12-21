@@ -12,6 +12,14 @@ pub trait TimingModel: Send + Sync {
     /// Unit 请求推进到的下一个绝对时间点。
     fn next_event_ns(&self) -> Option<u64>;
 
+    /// Check whether this unit can advance to `now_ns` without side effects.
+    ///
+    /// SyncBus validates every participant before committing any advance so
+    /// a mid-list error cannot leave partial participant state behind.
+    fn validate_advance(&self, _now_ns: u64) -> RhetResult<()> {
+        Ok(())
+    }
+
     /// 通知 Unit 时间已推进到 `now_ns`
     fn advance(&mut self, now_ns: u64) -> RhetResult<()>;
 

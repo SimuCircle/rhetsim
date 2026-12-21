@@ -416,6 +416,7 @@ struct ActiveService {
 #[derive(Default)]
 struct AdapterState {
     next_id: u64,
+    reserved: usize,
     now_ns: u64,
     active: Option<ActiveService>,
     waiting: BTreeSet<WaitingRequest>,
@@ -496,20 +497,48 @@ impl TimedQosAdapter {
         priority: u8,
         action: impl FnOnce() -> RhetResult<T>,
     ) -> RhetResult<(u64, T)> {
-        let mut state = self.state.lock_or_recover();
-        if self.profile.queue_depth > 0 && state.active.is_some() {
-            let waiting = state.waiting.len() + 1;
-            if waiting > self.profile.queue_depth as usize {
+        struct Reservation<'a> {
+            state: &'a Mutex<AdapterState>,
+            armed: bool,
+        }
+        impl Drop for Reservation<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut state = self.state.lock_or_recover();
+                    state.reserved = state.reserved.saturating_sub(1);
+                }
+            }
+        }
+
+        let (mut reservation, arrival_ns) = {
+            let mut state = self.state.lock_or_recover();
+            let pending =
+                usize::from(state.active.is_some()) + state.waiting.len() + state.reserved;
+            if self.profile.queue_depth > 0 && pending > self.profile.queue_depth as usize {
+                let waiting = state.waiting.len() + state.reserved + 1;
                 return Err(RhetError::Busy(format!(
                     "qos queue overflow: {waiting} waiting requests exceed depth {}",
                     self.profile.queue_depth
                 )));
             }
-        }
+            state.reserved += 1;
+            (
+                Reservation {
+                    state: &self.state,
+                    armed: true,
+                },
+                state.now_ns,
+            )
+        };
+        // Execute the caller's callback (DMA target access) outside the
+        // adapter lock so re-entrant callbacks cannot deadlock.
         let value = action()?;
+        let mut state = self.state.lock_or_recover();
+        reservation.armed = false;
+        state.reserved = state.reserved.saturating_sub(1);
         let id = state.next_id;
         state.next_id += 1;
-        let request = QosRequest::new(id, bytes, state.now_ns).priority(priority);
+        let request = QosRequest::new(id, bytes, arrival_ns).priority(priority);
         let entry = self.waiting_entry(&request);
 
         if let Some(active) = state.active.take() {
@@ -591,10 +620,24 @@ impl crate::bus::timing_coordinator::SharedTimingModel for TimedQosAdapter {
             .map(|active| active.completion.ready_ns)
     }
 
+    fn validate_advance(&self, now_ns: u64) -> RhetResult<()> {
+        let state = self.state.lock_or_recover();
+        if now_ns < state.now_ns {
+            return Err(RhetError::Internal(format!(
+                "qos adapter time would move backwards ({} -> {now_ns} ns)",
+                state.now_ns
+            )));
+        }
+        Ok(())
+    }
+
     fn advance_ns(&self, now_ns: u64) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         if now_ns < state.now_ns {
-            return Ok(());
+            return Err(RhetError::Internal(format!(
+                "qos adapter time would move backwards ({} -> {now_ns} ns)",
+                state.now_ns
+            )));
         }
         state.now_ns = now_ns;
         self.process_due(&mut state);

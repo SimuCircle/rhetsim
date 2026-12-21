@@ -98,7 +98,9 @@ v1 的目标是 **功能正确、确定性、可校验**；clock gating/变频/P
 - `ExecutionScopeState` 映射：
   - On → Running；
   - Suspend → Paused；
-  - Off → Stopped；
+  - Off → Stopped（`SessionRuntime::start()` 只恢复 Created/Paused，不把
+    Stopped scope 冷启动；重新上电由显式 power/reset 路径调用
+    `restart_scope`）；
   - Reset → restart。
 
 ## 5. Power / Reset 总线（PB1）
