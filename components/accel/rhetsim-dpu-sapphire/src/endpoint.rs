@@ -293,11 +293,21 @@ impl VirtioBackend for InnerVirtioBlk {
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
     ) -> RhetResult<Option<u32>> {
+        if self.service.has_pending() {
+            return self.service.poll();
+        }
         if !self.service.ready() {
             return self.fallback.handle(queue, chain, mem);
         }
         let descs = translate_chain(chain, self.translation.as_ref())?;
-        self.service.submit(queue, &descs).map(Some)
+        match self.service.submit(queue, &descs)? {
+            crate::VirtioSubmit::Complete(used) => Ok(Some(used)),
+            crate::VirtioSubmit::Pending => Ok(None),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        self.service.has_pending()
     }
 
     fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
@@ -306,6 +316,7 @@ impl VirtioBackend for InnerVirtioBlk {
     }
 
     fn reset(&mut self) {
+        self.service.reset();
         self.fallback.reset();
     }
 

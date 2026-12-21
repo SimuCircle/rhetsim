@@ -73,6 +73,12 @@
   feature）；描述符按自身 `VIRTQ_DESC_F_WRITE` 标志选择翻译方向
   （device-writable 为 Write，其余为 Read），翻译失败使请求返回错误；reset 清除内层 fallback
   状态，不恢复 identity。未配置平台 IOMMU 时走 fallback guest 视图。
+- DPU inner virtio-blk 的 `SramVirtioBlk` 校验请求头为 device-readable 且
+  `len >= 16`、device-writable status 描述符位于头之后且非空；畸形链返回
+  错误交由传输按 VQ-ERR1 完成而不是 panic。
+- DPU inner virtio service 命令通道为异步 pending/poll 状态机：`submit`
+  写入命令后返回 pending，由 virtio-pci host poll 重试并发布 used ring；
+  超时基于内部模拟时间源，不在 MMIO/持锁路径使用墙钟等待。
 
 ## 6. 设备长度上限与宿主 RX 有界队列（VQ-CAP1）
 

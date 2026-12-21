@@ -36,4 +36,4 @@ pub use regs::{
     INNER_OS_DTB_ADDR, INNER_OS_FW_ADDR, INNER_OS_INITRD_ADDR, INNER_OS_KERNEL_ADDR, VENDOR_ID,
     VIRTIO_SRAM_BASE, VIRTIO_SRAM_SIZE,
 };
-pub use virtio_service::{VirtioChainDesc, VirtioService};
+pub use virtio_service::{VirtioChainDesc, VirtioService, VirtioSubmit};

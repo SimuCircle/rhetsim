@@ -576,9 +576,16 @@ impl PciFunction for VirtioPci {
         true
     }
 
+    /// Poll host-side receive queues and any asynchronous backend completion.
     fn poll_rx(&mut self) {
         if let Some(queue) = self.backend.rx_queue() {
             self.process_queue(queue);
+        }
+        if self.backend.has_pending() {
+            let queues = self.queues.len();
+            for queue in 0..queues as u16 {
+                self.process_queue(queue);
+            }
         }
     }
 

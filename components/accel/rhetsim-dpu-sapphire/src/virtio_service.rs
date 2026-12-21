@@ -7,11 +7,11 @@ use crate::regs::{
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::sync::MutexExt;
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
 
 pub(crate) const COMMAND_BYTES: usize = 24 + M5D_MAX_DESCS * 16;
 pub const COMPLETION_BYTES: usize = 24;
+/// Simulated-time budget for one inner-service command (nanoseconds).
+pub const SERVICE_TIMEOUT_NS: u64 = 2_000_000_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct VirtioChainDesc {
@@ -20,10 +20,33 @@ pub struct VirtioChainDesc {
     pub flags: u32,
 }
 
+/// Result of a non-blocking inner-service submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VirtioSubmit {
+    /// The inner service completed the command synchronously.
+    Complete(u32),
+    /// The command is written and waiting for a completion poll.
+    Pending,
+}
+
+struct PendingCommand {
+    seq: u64,
+    deadline_ns: Option<u64>,
+}
+
+#[derive(Default)]
+struct ServiceState {
+    seq: u64,
+    pending: Option<PendingCommand>,
+}
+
 pub struct VirtioService {
     dram: Arc<DpuMemory>,
     shared_offset: u64,
-    seq: Mutex<u64>,
+    state: Mutex<ServiceState>,
+    /// Optional simulated-time source in nanoseconds for deterministic
+    /// completion timeouts (no wall-clock waits).
+    time_source: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
 }
 
 impl VirtioService {
@@ -31,16 +54,23 @@ impl VirtioService {
         Self {
             dram,
             shared_offset,
-            seq: Mutex::new(0),
+            state: Mutex::new(ServiceState::default()),
+            time_source: None,
         }
     }
 
-    /// Reset the command sequence (child-domain power cycle).
+    /// Attach the simulated-time source used for pending-command timeouts.
+    pub fn with_time_source(mut self, source: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        self.time_source = Some(source);
+        self
+    }
+
+    /// Reset the command sequence and discard any pending command (child-domain
+    /// power cycle or device reset).
     pub fn reset(&self) {
-        {
-            let mut seq = self.seq.lock_or_recover();
-            *seq = 0;
-        }
+        let mut state = self.state.lock_or_recover();
+        state.seq = 0;
+        state.pending = None;
     }
 
     pub fn write_bulk(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
@@ -66,17 +96,65 @@ impl VirtioService {
             .unwrap_or(false)
     }
 
-    pub fn submit(&self, queue: u16, descs: &[VirtioChainDesc]) -> RhetResult<u32> {
+    /// Whether a submitted command is still waiting for completion.
+    pub fn has_pending(&self) -> bool {
+        self.state.lock_or_recover().pending.is_some()
+    }
+
+    /// Poll a pending command's completion without blocking. Returns `None`
+    /// while the inner service is still working, or the used length once the
+    /// completion sequence matches. A pending command older than
+    /// [`SERVICE_TIMEOUT_NS`] on the simulated-time source fails deterministically.
+    pub fn poll(&self) -> RhetResult<Option<u32>> {
+        let mut state = self.state.lock_or_recover();
+        self.poll_locked(&mut state)
+    }
+
+    fn poll_locked(&self, state: &mut ServiceState) -> RhetResult<Option<u32>> {
+        let Some(pending) = state.pending.as_ref() else {
+            return Ok(None);
+        };
+        let mut completion = [0u8; COMPLETION_BYTES];
+        self.read_bulk(M5D_CMP_OFFSET, &mut completion)?;
+        let done = u64::from_le_bytes(completion[0..8].try_into().unwrap());
+        if done == pending.seq {
+            let used = u32::from_le_bytes(completion[8..12].try_into().unwrap());
+            state.pending = None;
+            return Ok(Some(used));
+        }
+        if let (Some(deadline), Some(source)) = (pending.deadline_ns, &self.time_source) {
+            if source() >= deadline {
+                let seq = pending.seq;
+                state.pending = None;
+                return Err(RhetError::Internal(format!(
+                    "inner virtio service timed out (seq {seq})"
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Write a command if none is pending, or poll the existing pending one.
+    /// Never sleeps or waits on wall-clock time.
+    pub fn submit(&self, queue: u16, descs: &[VirtioChainDesc]) -> RhetResult<VirtioSubmit> {
         if descs.is_empty() || descs.len() > M5D_MAX_DESCS {
             return Err(RhetError::InvalidConfig(format!(
                 "virtio chain has {} descriptors (limit {M5D_MAX_DESCS})",
                 descs.len()
             )));
         }
-        let mut seq_guard = self.seq.lock_or_recover();
-        *seq_guard = seq_guard.wrapping_add(1);
-        let seq = *seq_guard;
-
+        let mut state = self.state.lock_or_recover();
+        if state.pending.is_some() {
+            return match self.poll_locked(&mut state)? {
+                Some(used) => Ok(VirtioSubmit::Complete(used)),
+                None => Ok(VirtioSubmit::Pending),
+            };
+        }
+        state.seq = state.seq.wrapping_add(1);
+        if state.seq == 0 {
+            state.seq = 1;
+        }
+        let seq = state.seq;
         let mut command = [0u8; COMMAND_BYTES];
         command[0..8].copy_from_slice(&seq.to_le_bytes());
         command[8..12].copy_from_slice(&(descs.len() as u32).to_le_bytes());
@@ -87,22 +165,15 @@ impl VirtioService {
             command[base + 8..base + 12].copy_from_slice(&desc.len.to_le_bytes());
             command[base + 12..base + 16].copy_from_slice(&desc.flags.to_le_bytes());
         }
+        let deadline_ns = self
+            .time_source
+            .as_ref()
+            .map(|source| source().saturating_add(SERVICE_TIMEOUT_NS));
         self.write_bulk(M5D_CMD_OFFSET, &command)?;
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let mut completion = [0u8; COMPLETION_BYTES];
-            self.read_bulk(M5D_CMP_OFFSET, &mut completion)?;
-            let done = u64::from_le_bytes(completion[0..8].try_into().unwrap());
-            if done == seq {
-                return Ok(u32::from_le_bytes(completion[8..12].try_into().unwrap()));
-            }
-            if Instant::now() >= deadline {
-                return Err(RhetError::Internal(format!(
-                    "inner virtio service timed out (seq {seq})"
-                )));
-            }
-            thread::sleep(Duration::from_micros(50));
+        state.pending = Some(PendingCommand { seq, deadline_ns });
+        match self.poll_locked(&mut state)? {
+            Some(used) => Ok(VirtioSubmit::Complete(used)),
+            None => Ok(VirtioSubmit::Pending),
         }
     }
 }

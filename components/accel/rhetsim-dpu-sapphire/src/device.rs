@@ -253,10 +253,17 @@ impl RiscvSocDevice {
             vf_virtio,
         }));
         let virtio_service = if inner_virtio {
-            Some(Arc::new(VirtioService::new(
-                Arc::clone(&inner_mem),
-                SHARED_DRAM_OFFSET,
-            )))
+            let mut service = VirtioService::new(Arc::clone(&inner_mem), SHARED_DRAM_OFFSET);
+            if let Some(bridge) = &bridge {
+                let bridge = Arc::clone(bridge);
+                service = service.with_time_source(Arc::new(move || {
+                    bridge
+                        .inner_ticks()
+                        .map(|ticks| ticks.saturating_mul(1_000_000_000 / Self::INNER_TIMEBASE_HZ))
+                        .unwrap_or(0)
+                }));
+            }
+            Some(Arc::new(service))
         } else {
             None
         };

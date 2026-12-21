@@ -94,6 +94,55 @@ impl VirtioBackend for TestBackend {
     fn reset(&mut self) {}
 }
 
+struct DeferredBackend {
+    pending: bool,
+}
+
+impl VirtioBackend for DeferredBackend {
+    fn device_type(&self) -> u16 {
+        2
+    }
+
+    fn class_code(&self) -> u32 {
+        0x0001_0000
+    }
+
+    fn features(&self) -> u64 {
+        VIRTIO_F_VERSION_1
+    }
+
+    fn num_queues(&self) -> u16 {
+        1
+    }
+
+    fn config_read(&self, _offset: u64) -> u8 {
+        0
+    }
+
+    fn handle(
+        &mut self,
+        _queue: u16,
+        _chain: &[VirtioDesc],
+        _mem: &dyn GuestMem,
+    ) -> RhetResult<Option<u32>> {
+        if self.pending {
+            self.pending = false;
+            Ok(Some(4))
+        } else {
+            self.pending = true;
+            Ok(None)
+        }
+    }
+
+    fn reset(&mut self) {
+        self.pending = false;
+    }
+
+    fn has_pending(&self) -> bool {
+        self.pending
+    }
+}
+
 fn make_device() -> VirtioPci {
     let mem: Arc<dyn GuestMem> = Arc::new(TestMem::new(0x1000));
     let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
@@ -693,4 +742,50 @@ fn randomized_config_and_mmio_accesses_do_not_panic() {
             }
         }
     }
+}
+
+#[test]
+fn host_poll_retries_pending_async_backend() {
+    let mem = Arc::new(TestMem::new(0x1000));
+    let msi: Arc<dyn MsiSender> = Arc::new(NoMsi);
+    let mut dev = VirtioPci::new(
+        (0, 1, 0),
+        Box::new(DeferredBackend { pending: false }),
+        mem.clone(),
+        msi,
+    );
+    let mut desc = Vec::new();
+    desc.extend_from_slice(&0x400u64.to_le_bytes());
+    desc.extend_from_slice(&4u32.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    desc.extend_from_slice(&0u16.to_le_bytes());
+    mem.write_guest(0x100, &desc).unwrap();
+    mem.write_guest(0x202, &1u16.to_le_bytes()).unwrap();
+    mem.write_guest(0x204, &0u16.to_le_bytes()).unwrap();
+
+    write_common_u16(&mut dev, 0x16, 0);
+    write_common_u16(&mut dev, 0x18, 4);
+    write_common_u64(&mut dev, 0x20, 0x100);
+    write_common_u64(&mut dev, 0x28, 0x200);
+    write_common_u64(&mut dev, 0x30, 0x300);
+    dev.common_write_byte(0x1c, 1);
+    write_driver_features(&mut dev, 0, 1);
+    dev.common_write_byte(0x14, 0x0f);
+
+    // First kick submits asynchronously (backend returns None): no completion.
+    assert!(dev.mmio_write(0x1000, &0u16.to_le_bytes()));
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        0
+    );
+
+    // Host poll retries the pending backend and publishes the used entry.
+    dev.poll_rx();
+    assert_eq!(
+        u16::from_le_bytes(mem.read_guest(0x302, 2).unwrap().try_into().unwrap()),
+        1
+    );
+    let used = mem.read_guest(0x304, 8).unwrap();
+    assert_eq!(u32::from_le_bytes(used[0..4].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(used[4..8].try_into().unwrap()), 4);
 }

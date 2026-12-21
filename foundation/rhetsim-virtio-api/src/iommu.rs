@@ -117,6 +117,10 @@ impl VirtioBackend for AccessPlatformBackend {
         self.inner.reset();
     }
 
+    fn has_pending(&self) -> bool {
+        self.inner.has_pending()
+    }
+
     fn stats(&self) -> Option<BackendStats> {
         self.inner.stats()
     }

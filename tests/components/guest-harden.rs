@@ -1047,3 +1047,89 @@ fn dpu_virtio_blk_rejects_oversized_descriptors() {
     blk.handle(0, &chain, &guest).expect("handle write");
     assert_eq!(guest.read_guest(0x800, 1).unwrap()[0], 1);
 }
+
+#[test]
+fn dpu_virtio_blk_rejects_malformed_header_and_status_descriptors() {
+    let sram = Arc::new(DpuMemory::local("sram", 0x1000, 4096));
+    let mut blk = SramVirtioBlk::new(sram);
+    let guest = TestMem::new(0x2000);
+    guest.write_u32(0, 1);
+
+    // A writable header would make status_index == 0 and used to panic on
+    // chain[1..0]; it must instead be rejected as a protocol error.
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+        VirtioDesc {
+            addr: 0x200,
+            len: 16,
+            flags: 0,
+        },
+    ];
+    assert!(blk.handle(0, &chain, &guest).is_err());
+
+    // Short readable header.
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 8,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x200,
+            len: 1,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    assert!(blk.handle(0, &chain, &guest).is_err());
+
+    // No writable status descriptor after the header.
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x200,
+            len: 16,
+            flags: 0,
+        },
+    ];
+    assert!(blk.handle(0, &chain, &guest).is_err());
+
+    // Zero-length status descriptor.
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x200,
+            len: 0,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    assert!(blk.handle(0, &chain, &guest).is_err());
+
+    // A well-formed flush still completes with status 0.
+    guest.write_u32(0, 4);
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x200,
+            len: 1,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    assert_eq!(blk.handle(0, &chain, &guest).unwrap(), Some(1));
+    assert_eq!(guest.read_guest(0x200, 1).unwrap()[0], 0);
+}

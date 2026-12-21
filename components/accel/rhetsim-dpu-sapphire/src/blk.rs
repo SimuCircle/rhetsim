@@ -1,7 +1,7 @@
 //! In-memory virtio-blk backend over the endpoint's virtio SRAM.
 
 use crate::memory::DpuMemory;
-use rhetsim_kit::error::RhetResult;
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_virtio_api::{BackendStats, VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1};
 use std::sync::Arc;
@@ -62,15 +62,32 @@ impl VirtioBackend for SramVirtioBlk {
         if chain.len() < 2 {
             return Ok(Some(0));
         }
-        let header = mem.read_guest(chain[0].addr, 16)?;
-        let request = u32::from_le_bytes(header[0..4].try_into().unwrap());
-        let sector = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let header = &chain[0];
+        if header.flags & VIRTQ_DESC_F_WRITE != 0 || header.len < 16 {
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk request header must be device-readable and at least 16 bytes".into(),
+            ));
+        }
         let Some(status_index) = chain
             .iter()
-            .rposition(|desc| desc.flags & VIRTQ_DESC_F_WRITE != 0)
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find_map(|(index, desc)| (desc.flags & VIRTQ_DESC_F_WRITE != 0).then_some(index))
         else {
-            return Ok(Some(0));
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk request has no device-writable status descriptor after the header"
+                    .into(),
+            ));
         };
+        if chain[status_index].len == 0 {
+            return Err(RhetError::InvalidConfig(
+                "virtio-blk status descriptor must be at least 1 byte".into(),
+            ));
+        }
+        let header = mem.read_guest(header.addr, 16)?;
+        let request = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let sector = u64::from_le_bytes(header[8..16].try_into().unwrap());
         let mut status = 0u8;
         let mut written = 1u32;
         let offset = sector.saturating_mul(SECTOR_SIZE);
@@ -165,9 +182,15 @@ impl VirtioBackend for SramVirtioBlk {
                 }
                 self.stats.frames_tx += 1;
                 self.stats.bytes_tx = self.stats.bytes_tx.saturating_add(
-                    chain[1..status_index]
+                    chain
                         .iter()
-                        .map(|desc| u64::from(desc.len))
+                        .enumerate()
+                        .filter(|(index, desc)| {
+                            *index > 0
+                                && *index < status_index
+                                && desc.flags & VIRTQ_DESC_F_WRITE == 0
+                        })
+                        .map(|(_, desc)| u64::from(desc.len))
                         .sum::<u64>(),
                 );
             }

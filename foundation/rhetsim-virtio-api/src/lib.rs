@@ -164,6 +164,12 @@ pub trait VirtioBackend: Send {
     ) -> RhetResult<Option<u32>>;
     fn reset(&mut self);
 
+    /// Whether an asynchronous backend operation is pending and should be
+    /// retried by host polling (without requiring a new guest kick).
+    fn has_pending(&self) -> bool {
+        false
+    }
+
     /// Validate and apply the driver-negotiated feature subset.
     ///
     /// The transport calls this when the driver writes `FEATURES_OK`. The
