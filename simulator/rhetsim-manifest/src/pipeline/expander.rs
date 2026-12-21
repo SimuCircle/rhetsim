@@ -8,7 +8,7 @@ use crate::expanded::{
     ExpandedManifest, ExpandedUnit, SlotTemplateDesc, TranslationDomainDesc,
 };
 use crate::manifest::{BusDesc, CountSpec, Manifest, UnitDesc};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::behavior::translation_domain_of;
 use rhetsim_kit::catalog::ComponentCatalog;
 use rhetsim_kit::{BoundaryKind, BoundarySideId, ExecutionBinding};
@@ -30,7 +30,7 @@ impl Expander {
     }
 
     /// Expand an author manifest into the v2 runtime manifest.
-    pub fn expand(&self, manifest: &Manifest) -> OmniResult<ExpandedManifest> {
+    pub fn expand(&self, manifest: &Manifest) -> RhetResult<ExpandedManifest> {
         reject_unsupported(manifest)?;
 
         let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -42,7 +42,7 @@ impl Expander {
             aliases.insert(desc.id.clone(), ids);
             for unit in expanded {
                 if !seen.insert(unit.id.clone()) {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "count expansion generated duplicate unit id '{}'",
                         unit.id
                     )));
@@ -59,7 +59,7 @@ impl Expander {
             .buses
             .iter()
             .map(|bus| rewrite_bus(bus, &aliases))
-            .collect::<OmniResult<Vec<_>>>()?;
+            .collect::<RhetResult<Vec<_>>>()?;
 
         let mut expanded = ExpandedManifest {
             schema_version: crate::expanded::EXPANDED_SCHEMA_VERSION,
@@ -104,7 +104,7 @@ impl Expander {
         &self,
         manifest: &Manifest,
         catalog: &rhetsim_kit::ComponentCatalog,
-    ) -> OmniResult<ExpandedManifest> {
+    ) -> RhetResult<ExpandedManifest> {
         let expanded = self.expand(manifest)?;
         let mut expanded = crate::composite::expand_composites(&expanded, catalog)?;
         expand_companions(&mut expanded, catalog)?;
@@ -113,14 +113,14 @@ impl Expander {
     }
 
     /// Old v1 count-only expansion, kept for `--flatten` and author validation.
-    pub fn expand_v1(&self, manifest: &Manifest) -> OmniResult<Manifest> {
+    pub fn expand_v1(&self, manifest: &Manifest) -> RhetResult<Manifest> {
         let mut expanded = manifest.clone();
         expanded.units = manifest.units.iter().flat_map(expand_unit_v1).collect();
         Ok(expanded)
     }
 }
 
-fn reject_unsupported(manifest: &Manifest) -> OmniResult<()> {
+fn reject_unsupported(manifest: &Manifest) -> RhetResult<()> {
     for unit in &manifest.units {
         reject_unit(unit)?;
     }
@@ -136,7 +136,7 @@ fn reject_unsupported(manifest: &Manifest) -> OmniResult<()> {
         .collect();
     for template in &manifest.templates {
         if !referenced.contains(template.id.as_str()) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "slot template '{}' is not referenced by any slot",
                 template.id
             )));
@@ -145,7 +145,7 @@ fn reject_unsupported(manifest: &Manifest) -> OmniResult<()> {
     }
     for slot in &manifest.slots {
         if !template_ids.contains(slot.template.as_str()) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "slot '{}' references unknown template '{}'",
                 slot.id, slot.template
             )));
@@ -154,27 +154,27 @@ fn reject_unsupported(manifest: &Manifest) -> OmniResult<()> {
     Ok(())
 }
 
-fn reject_unit(unit: &UnitDesc) -> OmniResult<()> {
+fn reject_unit(unit: &UnitDesc) -> RhetResult<()> {
     if unit.template.is_some() {
-        return Err(OmniError::NotSupported(
+        return Err(RhetError::NotSupported(
             "unit templates are not expanded in A1",
         ));
     }
     if !unit.sub_units.is_empty() {
-        return Err(OmniError::NotSupported(
+        return Err(RhetError::NotSupported(
             "composite sub_units are not expanded in A1",
         ));
     }
     Ok(())
 }
 
-fn count_instances(count: &Option<CountSpec>) -> OmniResult<(u32, u32)> {
+fn count_instances(count: &Option<CountSpec>) -> RhetResult<(u32, u32)> {
     match count {
         None => Ok((0, 1)),
         Some(CountSpec::Fixed(n)) => Ok((0, *n)),
         Some(CountSpec::Range { from, to }) => {
             if from > to {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "count range {from}..{to} is empty or reversed"
                 )));
             }
@@ -183,7 +183,7 @@ fn count_instances(count: &Option<CountSpec>) -> OmniResult<(u32, u32)> {
     }
 }
 
-fn expand_unit(desc: &UnitDesc) -> OmniResult<Vec<ExpandedUnit>> {
+fn expand_unit(desc: &UnitDesc) -> RhetResult<Vec<ExpandedUnit>> {
     let (offset, count) = count_instances(&desc.count)?;
     let mut units = Vec::with_capacity(count as usize);
     for index in 0..count {
@@ -228,7 +228,7 @@ fn expand_unit_v1(desc: &UnitDesc) -> Vec<UnitDesc> {
     }
 }
 
-fn expand_ref(reference: &str, aliases: &BTreeMap<String, Vec<String>>) -> OmniResult<Vec<String>> {
+fn expand_ref(reference: &str, aliases: &BTreeMap<String, Vec<String>>) -> RhetResult<Vec<String>> {
     if let Some(ids) = aliases.get(reference) {
         return Ok(ids.clone());
     }
@@ -245,11 +245,11 @@ fn expand_ref(reference: &str, aliases: &BTreeMap<String, Vec<String>>) -> OmniR
 fn rewrite_singular(
     reference: &str,
     aliases: &BTreeMap<String, Vec<String>>,
-) -> OmniResult<String> {
+) -> RhetResult<String> {
     let expanded = expand_ref(reference, aliases)?;
     match expanded.as_slice() {
         [id] => Ok(id.clone()),
-        _ => Err(OmniError::InvalidConfig(format!(
+        _ => Err(RhetError::InvalidConfig(format!(
             "reference '{reference}' is ambiguous after count expansion; use explicit instance ids"
         ))),
     }
@@ -258,7 +258,7 @@ fn rewrite_singular(
 fn rewrite_list(
     references: &[String],
     aliases: &BTreeMap<String, Vec<String>>,
-) -> OmniResult<Vec<String>> {
+) -> RhetResult<Vec<String>> {
     let mut expanded = Vec::new();
     for reference in references {
         expanded.extend(expand_ref(reference, aliases)?);
@@ -266,7 +266,7 @@ fn rewrite_list(
     Ok(expanded)
 }
 
-fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniResult<BusDesc> {
+fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> RhetResult<BusDesc> {
     let mut bus = bus.clone();
     match &mut bus {
         BusDesc::Mem {
@@ -328,7 +328,7 @@ fn rewrite_bus(bus: &BusDesc, aliases: &BTreeMap<String, Vec<String>>) -> OmniRe
 pub fn expand_companions(
     manifest: &mut ExpandedManifest,
     catalog: &ComponentCatalog,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     use rhetsim_kit::behavior::SELF_UNIT_PLACEHOLDER;
     fn substitute_self(value: &serde_json::Value, owner: &str) -> serde_json::Value {
         match value {
@@ -398,7 +398,7 @@ pub fn expand_companions(
 pub(crate) fn synthesize_iommu_boundaries(
     manifest: &mut ExpandedManifest,
     catalog: Option<&ComponentCatalog>,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     // Locate every unit (and the domain that owns it) so references resolve
     // across domains and the requester/target sides can be derived.
     let mut locations: BTreeMap<String, (String, usize)> = BTreeMap::new();
@@ -431,7 +431,7 @@ pub(crate) fn synthesize_iommu_boundaries(
 
     for (iommu_id, requesters) in groups {
         let Some((target_domain, _)) = locations.get(&iommu_id).cloned() else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "unit config `iommu = \"{iommu_id}\"` references an unknown iommu unit"
             )));
         };
@@ -443,7 +443,7 @@ pub(crate) fn synthesize_iommu_boundaries(
             .iter()
             .any(|(domain, _)| domain != &requester_domain)
         {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "iommu '{iommu_id}' has requesters in multiple domains; declare explicit boundaries"
             )));
         }
@@ -453,7 +453,7 @@ pub(crate) fn synthesize_iommu_boundaries(
             .find(|boundary| boundary.id == iommu_id)
         {
             if existing.kind != BoundaryKind::TranslationDomain {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "iommu '{iommu_id}': boundary id is already used by a {} boundary",
                     existing.kind.name()
                 )));

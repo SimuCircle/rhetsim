@@ -10,7 +10,7 @@
 //!                    [--dump-ddr ADDR:LEN:PATH]
 
 use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_kit::rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_kit::rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::rhetsim_core::mem::{MemAccessSize, MemAttrs, MemTarget};
 use rhetsim_kit::rhetsim_core::security::SecurityWorld;
 use rhetsim_kit::rhetsim_core::sync::RwLockExt;
@@ -47,7 +47,7 @@ impl MemTarget for ImageRam {
         self.data.read_or_recover().len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read_or_recover();
         let start = offset as usize;
         let mut value = 0u64;
@@ -55,7 +55,7 @@ impl MemTarget for ImageRam {
             let byte = data
                 .get(start + i)
                 .copied()
-                .ok_or(OmniError::AddressNotMapped(offset))?;
+                .ok_or(RhetError::AddressNotMapped(offset))?;
             value |= u64::from(byte) << (i * 8);
         }
         let mask = match size {
@@ -67,13 +67,13 @@ impl MemTarget for ImageRam {
         Ok(value & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         let start = offset as usize;
         for i in 0..size as usize {
             let byte = data
                 .get_mut(start + i)
-                .ok_or(OmniError::AddressNotMapped(offset))?;
+                .ok_or(RhetError::AddressNotMapped(offset))?;
             *byte = (val >> (i * 8)) as u8;
         }
         Ok(())

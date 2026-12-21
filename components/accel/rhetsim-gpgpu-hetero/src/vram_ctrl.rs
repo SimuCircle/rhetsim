@@ -1,6 +1,6 @@
 //! GpgpuVram — VRAM backing store, RwLock<Vec<u8>> backed MemTarget.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{validate_access_size, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
@@ -16,16 +16,16 @@ impl GpgpuVram {
         }
     }
 
-    pub fn read_u32(&self, offset: u64) -> OmniResult<u32> {
+    pub fn read_u32(&self, offset: u64) -> RhetResult<u32> {
         self.read(offset, MemAccessSize::U32).map(|v| v as u32)
     }
 
-    pub fn write_u32(&self, offset: u64, val: u32) -> OmniResult<()> {
+    pub fn write_u32(&self, offset: u64, val: u32) -> RhetResult<()> {
         self.write(offset, MemAccessSize::U32, val as u64)
     }
 
     /// Clear VRAM back to zeroes on reset.
-    pub fn reset(&self) -> OmniResult<()> {
+    pub fn reset(&self) -> RhetResult<()> {
         self.data.write_or_recover().fill(0);
         Ok(())
     }
@@ -43,7 +43,7 @@ impl MemTarget for GpgpuVram {
         self.data.read_or_recover().len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         let data = self.data.read_or_recover();
         let range = checked_range(offset, size as usize, data.len())?;
@@ -70,7 +70,7 @@ impl MemTarget for GpgpuVram {
         Ok(val)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let range = checked_range(offset, size as usize, data.len())?;
@@ -85,14 +85,14 @@ impl MemTarget for GpgpuVram {
         Ok(())
     }
 
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
         let range = checked_range(offset, buf.len(), data.len())?;
         buf.copy_from_slice(&data[range]);
         Ok(())
     }
 
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         let range = checked_range(offset, buf.len(), data.len())?;
         data[range].copy_from_slice(buf);
@@ -100,13 +100,13 @@ impl MemTarget for GpgpuVram {
     }
 }
 
-fn checked_range(offset: u64, len: usize, total: usize) -> OmniResult<std::ops::Range<usize>> {
-    let start = usize::try_from(offset).map_err(|_| OmniError::AddressNotMapped(offset))?;
+fn checked_range(offset: u64, len: usize, total: usize) -> RhetResult<std::ops::Range<usize>> {
+    let start = usize::try_from(offset).map_err(|_| RhetError::AddressNotMapped(offset))?;
     let end = start
         .checked_add(len)
-        .ok_or(OmniError::AddressNotMapped(offset))?;
+        .ok_or(RhetError::AddressNotMapped(offset))?;
     if end > total {
-        return Err(OmniError::AddressNotMapped(offset));
+        return Err(RhetError::AddressNotMapped(offset));
     }
     Ok(start..end)
 }

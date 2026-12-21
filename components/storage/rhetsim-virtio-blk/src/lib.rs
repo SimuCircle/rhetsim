@@ -6,7 +6,7 @@
 
 pub mod system_desc;
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use rhetsim_virtio_api::{VirtioBackend, VirtioDesc, VIRTIO_F_VERSION_1, VIRTIO_MMIO_SIZE};
@@ -40,7 +40,7 @@ impl VirtioBlk {
     ///
     /// Raw images are written in place. qcow2 images stay read-only; guest
     /// writes go to a `<image>.cow` overlay that persists across runs.
-    pub fn from_path(path: &Path) -> OmniResult<Self> {
+    pub fn from_path(path: &Path) -> RhetResult<Self> {
         Ok(Self {
             disk: open_disk(path)?,
         })
@@ -85,7 +85,7 @@ impl VirtioBackend for VirtioBlk {
         _queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         if chain.len() < 2 {
             return Ok(Some(0));
         }
@@ -132,7 +132,7 @@ impl VirtioBackend for VirtioBlk {
                         continue;
                     }
                     if desc.len as usize > MAX_DESC_LEN {
-                        return Err(OmniError::InvalidState(
+                        return Err(RhetError::InvalidState(
                             "virtio-blk descriptor exceeds the 16MiB transfer cap".to_string(),
                         ));
                     }
@@ -216,7 +216,7 @@ fn resolve_disk_path(path: &str, manifest_dir: &Path) -> PathBuf {
 fn build_virtio_blk_backend(
     config: &VirtioBlkConfig,
     manifest_dir: &Path,
-) -> OmniResult<Box<dyn VirtioBackend>> {
+) -> RhetResult<Box<dyn VirtioBackend>> {
     let disk: Box<dyn BlockDevice> = match config.backend.as_str() {
         "file" | "auto" => {
             let path = resolve_disk_path(
@@ -245,7 +245,7 @@ fn build_virtio_blk_backend(
             Box::new(MemoryDisk::new(vec![0u8; size as usize]))
         }
         other => {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "unknown virtio-blk backend '{other}'"
             )))
         }

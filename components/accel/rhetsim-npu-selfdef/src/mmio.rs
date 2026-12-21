@@ -3,7 +3,7 @@
 use super::device::{Npu, NpuState};
 use super::regs::*;
 use crate::desc::{completion, ABI_VERSION};
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::RwLockExt;
 
@@ -20,7 +20,7 @@ impl MemTarget for Npu {
         MMIO_SIZE
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.read_or_recover();
         let value = match offset {
             REG_VERSION => ABI_VERSION,
@@ -62,7 +62,7 @@ impl MemTarget for Npu {
         Ok(u64::from(value))
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut trigger = false;
         let mut reset = false;
         let asserted = {

@@ -3,7 +3,7 @@
 
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
@@ -23,7 +23,7 @@ const QUEUE_BASE: u64 = 0x2000;
 const INPUT_BASE: u64 = 0x3000;
 const OUTPUT_BASE: u64 = 0x4000;
 
-fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
     let size = ctx
         .config
         .get("size")
@@ -42,7 +42,7 @@ fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     Ok(BuiltMemory { target, host: None })
 }
 
-fn npu_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn npu_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let base = ctx
         .config
         .get("base")

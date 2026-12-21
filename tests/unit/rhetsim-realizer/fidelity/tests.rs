@@ -1,12 +1,12 @@
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_manifest::manifest::FidelityRequest;
 use rhetsim_realizer::fidelity::*;
 
 fn resolve(
     request: FidelityRequest,
     supported: &[FidelityLevel],
-) -> (OmniResult<FidelityLevel>, Vec<String>) {
+) -> (RhetResult<FidelityLevel>, Vec<String>) {
     let mut warnings = Vec::new();
     let result = resolve_fidelity("u0", "kind", Some(request), supported, &mut warnings);
     (result, warnings)

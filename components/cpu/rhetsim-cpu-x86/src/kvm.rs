@@ -30,7 +30,7 @@ use kvm_bindings::{
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use rhetsim_kit::backend::execution::ExecutionBackend;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::iommu::IommuProgram;
 use rhetsim_kit::mem::{GuestMem, MemAccessSize};
@@ -121,8 +121,8 @@ pub fn long_mode_reserved_start(memory_size: usize) -> u64 {
     (rounded as u64).saturating_sub(LONG_MODE_PAGE_TABLES_SIZE)
 }
 
-pub(super) fn kvm_err(context: &str, err: impl std::fmt::Display) -> OmniError {
-    OmniError::Internal(format!("kvm: {context}: {err}"))
+pub(super) fn kvm_err(context: &str, err: impl std::fmt::Display) -> RhetError {
+    RhetError::Internal(format!("kvm: {context}: {err}"))
 }
 
 /// A KVM x86 vCPU.

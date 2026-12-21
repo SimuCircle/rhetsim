@@ -14,7 +14,7 @@ use crate::frame::{fnv1a_update, pattern};
 use crate::regfile::{extract, merge};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::host::{BootLimit, StreamControl};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
@@ -275,7 +275,7 @@ impl K230Isp {
         *slot.lock_or_recover() = Some(line);
     }
 
-    fn realize_self(&self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize_self(&self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
@@ -288,7 +288,7 @@ impl K230Isp {
         Ok(())
     }
 
-    fn reset_state(&self) -> OmniResult<()> {
+    fn reset_state(&self) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         state.registers.clear();
         state.pending = 0;
@@ -360,11 +360,11 @@ impl Unit for K230Isp {
         "rhetsim-io-k230-isp"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.realize_self(ctx)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_state()
     }
 }
@@ -405,14 +405,14 @@ impl MemTarget for K230Isp {
         0x8000
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
         let value = extract(Self::read_register(&state, offset & !0x3), offset, size);
         tracing::trace!(target: trace::MMIO, unit = "isp", offset, value, "isp read");
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         tracing::trace!(target: trace::MMIO, unit = "isp", offset, value, "isp write");
         let mut state = self.state.lock_or_recover();
         let (register, merged) = merge(&state.registers, offset, size, value);
@@ -486,11 +486,11 @@ impl Unit for K230IspUnit {
         "rhetsim-io-k230-isp"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.inner.realize_self(ctx)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.inner.reset_state()
     }
 }

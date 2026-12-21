@@ -8,9 +8,9 @@ impl KvmCpu {
     }
 
     /// Enable the local APIC through `IA32_APIC_BASE`.
-    pub fn enable_lapic(&self) -> OmniResult<()> {
+    pub fn enable_lapic(&self) -> RhetResult<()> {
         if !self.irqchip {
-            return Err(OmniError::NotSupported("x86 in-kernel irqchip"));
+            return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
         }
         const IA32_APIC_BASE: u32 = 0x1b;
         // APIC base 0xFEE00000, global enable, BSP.
@@ -20,13 +20,13 @@ impl KvmCpu {
             reserved: 0,
             data: APIC_BASE_ENABLED,
         }])
-        .map_err(|e| OmniError::Internal(format!("build APIC MSR list: {e}")))?;
+        .map_err(|e| RhetError::Internal(format!("build APIC MSR list: {e}")))?;
         let written = self
             .bsp()
             .set_msrs(&msrs)
             .map_err(|e| kvm_err("set IA32_APIC_BASE", e))?;
         if written != 1 {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "KVM wrote {written} of 1 APIC MSR entries"
             )));
         }
@@ -58,9 +58,9 @@ impl KvmCpu {
     }
 
     /// Inject an interrupt vector through `KVM_SIGNAL_MSI` (LAPIC required).
-    pub fn inject_interrupt(&self, vector: u8) -> OmniResult<()> {
+    pub fn inject_interrupt(&self, vector: u8) -> RhetResult<()> {
         if !self.irqchip {
-            return Err(OmniError::NotSupported("x86 in-kernel irqchip"));
+            return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
         }
         let msi = kvm_msi {
             address_lo: 0xfee0_0000,
@@ -81,9 +81,9 @@ impl KvmCpu {
     }
 
     /// Assert or deassert a GSI on the in-kernel interrupt controller.
-    pub fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+    pub fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
         if !self.irqchip {
-            return Err(OmniError::NotSupported("x86 in-kernel irqchip"));
+            return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
         }
         self.vm
             .set_irq_line(gsi, level)
@@ -91,16 +91,16 @@ impl KvmCpu {
     }
 
     /// Read a 32-bit LAPIC register by APIC register offset (debug helper).
-    pub fn lapic_register(&self, offset: usize) -> OmniResult<u32> {
+    pub fn lapic_register(&self, offset: usize) -> RhetResult<u32> {
         if !self.irqchip {
-            return Err(OmniError::NotSupported("x86 in-kernel irqchip"));
+            return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
         }
         let lapic = self
             .bsp()
             .get_lapic()
             .map_err(|e| kvm_err("get LAPIC state", e))?;
         if offset + 4 > lapic.regs.len() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "LAPIC register offset {offset:#x} is out of range"
             )));
         }
@@ -112,7 +112,7 @@ impl KvmCpu {
     }
 
     /// Current guest RFLAGS (debug helper).
-    pub fn rflags(&self) -> OmniResult<u64> {
+    pub fn rflags(&self) -> RhetResult<u64> {
         self.bsp()
             .get_regs()
             .map(|regs| regs.rflags)
@@ -120,7 +120,7 @@ impl KvmCpu {
     }
 
     /// Current APIC base from the vCPU segment state (debug helper).
-    pub fn apic_base(&self) -> OmniResult<u64> {
+    pub fn apic_base(&self) -> RhetResult<u64> {
         self.bsp()
             .get_sregs()
             .map(|sregs| sregs.apic_base)
@@ -128,7 +128,7 @@ impl KvmCpu {
     }
 
     /// Reset the vCPU into its configured mode at `entry` with `stack`.
-    pub(super) fn reset_hart(&mut self) -> OmniResult<()> {
+    pub(super) fn reset_hart(&mut self) -> RhetResult<()> {
         self.halted = false;
         self.budgeted_exec = false;
         self.budget_debt_ns = 0;
@@ -152,7 +152,7 @@ impl KvmCpu {
     ///
     /// Firmware starts in real mode with CS:IP = f000:fff0 and the reset-time
     /// control-register values, not at a flat payload entry.
-    fn reset_firmware(&mut self) -> OmniResult<()> {
+    fn reset_firmware(&mut self) -> RhetResult<()> {
         let mut sregs = self
             .bsp()
             .get_sregs()
@@ -214,7 +214,7 @@ impl KvmCpu {
     }
 
     /// Put the vCPU into 16-bit real mode at `entry` with `stack`.
-    fn reset_real16(&mut self) -> OmniResult<()> {
+    fn reset_real16(&mut self) -> RhetResult<()> {
         let mut sregs = self
             .bsp()
             .get_sregs()
@@ -238,7 +238,7 @@ impl KvmCpu {
     }
 
     /// Put the vCPU into 32-bit protected mode with flat segments.
-    fn reset_protected32(&mut self) -> OmniResult<()> {
+    fn reset_protected32(&mut self) -> RhetResult<()> {
         // GDT: null, 32-bit code (selector 0x08), 32-bit data (selector 0x10).
         let mut gdt = [0u8; 24];
         gdt[8..16].copy_from_slice(&gdt_entry(0x9b, 0xc, 0x000f_ffff).to_le_bytes());
@@ -270,16 +270,16 @@ impl KvmCpu {
     }
 
     /// Put the vCPU into 64-bit long mode with an identity-mapped first GiB.
-    fn reset_long64(&mut self) -> OmniResult<()> {
+    fn reset_long64(&mut self) -> RhetResult<()> {
         let memory_size = self.mem.size() as u64;
         if memory_size > (1 << 30) {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "x86 long mode currently identity-maps at most 1 GiB".into(),
             ));
         }
         let table_base = long_mode_reserved_start(self.mem.size());
         if table_base < 4 * PAGE_SIZE as u64 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "guest memory ({memory_size} bytes) is too small for long-mode page tables"
             )));
         }
@@ -332,7 +332,7 @@ impl KvmCpu {
         self.set_flat_regs()
     }
 
-    fn set_flat_regs(&mut self) -> OmniResult<()> {
+    fn set_flat_regs(&mut self) -> RhetResult<()> {
         let mut regs = self
             .bsp()
             .get_regs()
@@ -351,7 +351,7 @@ impl KvmCpu {
     /// The kernel is entered in 32-bit protected mode with paging disabled,
     /// using the protocol-mandated `__BOOT_CS` (0x10) / `__BOOT_DS` (0x18)
     /// selectors, with `%esi` pointing at `boot_params`.
-    pub fn boot_bzimage(&mut self, boot_params: u64, entry: u64) -> OmniResult<()> {
+    pub fn boot_bzimage(&mut self, boot_params: u64, entry: u64) -> RhetResult<()> {
         // GDT: null, reserved, 32-bit code (0x10), 32-bit data (0x18).
         let mut gdt = [0u8; 32];
         gdt[16..24].copy_from_slice(&gdt_entry(0x9b, 0xc, 0x000f_ffff).to_le_bytes());

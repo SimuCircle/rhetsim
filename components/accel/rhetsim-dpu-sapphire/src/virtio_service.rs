@@ -4,7 +4,7 @@ use crate::memory::DpuMemory;
 use crate::regs::{
     M5D_CMD_OFFSET, M5D_CMP_OFFSET, M5D_MAX_DESCS, M5D_READY_MAGIC, M5D_READY_OFFSET, M5D_VERSION,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,15 +43,15 @@ impl VirtioService {
         }
     }
 
-    pub fn write_bulk(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write_bulk(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         self.dram.write_bytes(self.shared_offset + offset, data)
     }
 
-    pub fn read_bulk(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    pub fn read_bulk(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         self.dram.read_bytes(self.shared_offset + offset, out)
     }
 
-    fn read_ready(&self) -> OmniResult<(u64, u32)> {
+    fn read_ready(&self) -> RhetResult<(u64, u32)> {
         let mut data = [0u8; 16];
         self.read_bulk(M5D_READY_OFFSET, &mut data)?;
         Ok((
@@ -66,9 +66,9 @@ impl VirtioService {
             .unwrap_or(false)
     }
 
-    pub fn submit(&self, queue: u16, descs: &[VirtioChainDesc]) -> OmniResult<u32> {
+    pub fn submit(&self, queue: u16, descs: &[VirtioChainDesc]) -> RhetResult<u32> {
         if descs.is_empty() || descs.len() > M5D_MAX_DESCS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "virtio chain has {} descriptors (limit {M5D_MAX_DESCS})",
                 descs.len()
             )));
@@ -98,7 +98,7 @@ impl VirtioService {
                 return Ok(u32::from_le_bytes(completion[8..12].try_into().unwrap()));
             }
             if Instant::now() >= deadline {
-                return Err(OmniError::Internal(format!(
+                return Err(RhetError::Internal(format!(
                     "inner virtio service timed out (seq {seq})"
                 )));
             }

@@ -1,6 +1,6 @@
 //! ResetBus — 复位信号总线
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::sync::{CondvarExt, MutexExt};
 use crate::unit::UnitId;
 use std::sync::Arc;
@@ -9,9 +9,9 @@ use std::sync::{Condvar, Mutex};
 /// 复位信号接收端
 pub trait ResetSink: Send + Sync {
     /// 拉低复位信号
-    fn assert_reset(&self) -> OmniResult<()>;
+    fn assert_reset(&self) -> RhetResult<()>;
     /// 释放复位信号
-    fn deassert_reset(&self) -> OmniResult<()>;
+    fn deassert_reset(&self) -> RhetResult<()>;
     /// 当前是否处于复位状态
     fn is_in_reset(&self) -> bool;
 }
@@ -45,7 +45,7 @@ impl ReadySignal {
     }
 
     /// 等待就绪，可指定超时
-    pub fn wait(&self, timeout_ns: Option<u64>) -> OmniResult<()> {
+    pub fn wait(&self, timeout_ns: Option<u64>) -> RhetResult<()> {
         let (lock, cvar) = &*self.inner;
         let guard = lock.lock_or_recover();
         if *guard {
@@ -60,7 +60,7 @@ impl ReadySignal {
                 let dur = std::time::Duration::from_nanos(ns);
                 let (_guard, timed_out) = cvar.wait_timeout_or_recover(guard, dur);
                 if timed_out.timed_out() {
-                    Err(crate::error::OmniError::Timeout("ready signal".into()))
+                    Err(crate::error::RhetError::Timeout("ready signal".into()))
                 } else {
                     Ok(())
                 }
@@ -108,7 +108,7 @@ impl ResetBus {
     }
 
     /// 拉低所有接收端的复位信号
-    pub fn assert_all(&self) -> OmniResult<()> {
+    pub fn assert_all(&self) -> RhetResult<()> {
         for (_, sink) in &self.sinks {
             sink.assert_reset()?;
         }
@@ -116,18 +116,18 @@ impl ResetBus {
     }
 
     /// 释放指定接收端的复位信号
-    pub fn deassert(&self, target: &UnitId) -> OmniResult<()> {
+    pub fn deassert(&self, target: &UnitId) -> RhetResult<()> {
         self.sinks
             .iter()
             .find(|(id, _)| id == target)
             .map(|(_, s)| s.deassert_reset())
-            .unwrap_or(Err(crate::error::OmniError::UnitNotFound(
+            .unwrap_or(Err(crate::error::RhetError::UnitNotFound(
                 target.to_string(),
             )))
     }
 
     /// 释放所有接收端的复位信号
-    pub fn deassert_all(&self) -> OmniResult<()> {
+    pub fn deassert_all(&self) -> RhetResult<()> {
         for (_, sink) in &self.sinks {
             sink.deassert_reset()?;
         }

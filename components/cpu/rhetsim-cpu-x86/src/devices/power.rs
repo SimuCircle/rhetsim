@@ -80,7 +80,7 @@ impl Unit for PmTimerUnit {
         PM_TIMER_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
             self.base,
@@ -188,7 +188,7 @@ impl Unit for SmiUnit {
         SMI_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
             self.base,
@@ -301,7 +301,7 @@ impl Unit for S5Unit {
         S5_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
             self.port,
@@ -314,7 +314,7 @@ impl Unit for S5Unit {
         )
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.exit.clear();
         Ok(())
     }
@@ -436,7 +436,7 @@ impl Unit for ResetUnit {
         RESET_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         let device = Arc::new(ResetPort {
             port: self.port,
@@ -451,7 +451,7 @@ impl Unit for ResetUnit {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.exit.clear();
         Ok(())
     }

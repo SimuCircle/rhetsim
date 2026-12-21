@@ -14,7 +14,7 @@
 
 use super::{NetBackend, RxKicker};
 use libslirp_sys as slirp;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::sync::MutexExt;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -49,11 +49,11 @@ pub struct UserBackend {
 
 impl UserBackend {
     /// Create a backend and start its libslirp worker thread.
-    pub fn new(kicker: Arc<dyn RxKicker>) -> OmniResult<Self> {
+    pub fn new(kicker: Arc<dyn RxKicker>) -> RhetResult<Self> {
         let mut pipe = [0 as RawFd; 2];
         // SAFETY: `pipe` points at two writable descriptors.
         if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "user-net wake pipe: {}",
                 std::io::Error::last_os_error()
             )));
@@ -83,7 +83,7 @@ impl UserBackend {
                 libc::close(wake_read);
                 libc::close(wake_write);
             }
-            return Err(OmniError::Internal("libslirp: slirp_new failed".into()));
+            return Err(RhetError::Internal("libslirp: slirp_new failed".into()));
         }
         let (frames, incoming) = mpsc::channel();
         let running = Arc::new(AtomicBool::new(true));

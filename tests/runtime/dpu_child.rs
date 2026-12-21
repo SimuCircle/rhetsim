@@ -6,7 +6,7 @@ mod support;
 
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::dma_port::DmaPortGuestMem;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
@@ -38,22 +38,22 @@ impl TestGuest {
 }
 
 impl GuestMem for TestGuest {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let start = addr as usize;
         let end = start + len;
         let data = self.data.lock().unwrap();
         data.get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         let start = addr as usize;
         let end = start + data.len();
         let mut mem = self.data.lock().unwrap();
         let dst = mem
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         dst.copy_from_slice(data);
         Ok(())
     }
@@ -62,7 +62,7 @@ impl GuestMem for TestGuest {
 struct TestMsi;
 
 impl MsiSender for TestMsi {
-    fn send_msi(&self, _desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, _desc: &MsiDesc) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -104,23 +104,23 @@ impl VirtioPciHost for TestPciHost {
         _id: &str,
         _backend: Box<dyn VirtioBackend>,
         _attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached> {
-        Err(OmniError::NotSupported("test host"))
+    ) -> RhetResult<VirtioPciAttached> {
+        Err(RhetError::NotSupported("test host"))
     }
     fn attach_virtio_iommu(
         &self,
         _id: &str,
         _program: Arc<dyn IommuProgram>,
         _attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached> {
-        Err(OmniError::NotSupported("test host"))
+    ) -> RhetResult<VirtioPciAttached> {
+        Err(RhetError::NotSupported("test host"))
     }
     fn attach_pcie_endpoint(
         &self,
         _id: &str,
         _attach: &PcieEndpointAttach,
         build: PcieEndpointBuilder,
-    ) -> OmniResult<PcieEndpointAttached> {
+    ) -> RhetResult<PcieEndpointAttached> {
         let context = PcieEndpointContext {
             bdf: (1, 0, 0),
             interrupt_line: 16,

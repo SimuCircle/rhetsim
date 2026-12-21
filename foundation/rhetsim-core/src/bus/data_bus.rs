@@ -1,7 +1,7 @@
 //! DataBus — 高带宽数据流总线
 
 use crate::dataflow::{DataDesc, DataEndpoint, DataToken};
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::unit::UnitId;
 use std::sync::Arc;
 
@@ -34,13 +34,13 @@ impl DataBus {
     }
 
     /// 由指定生产者提交一次数据传输
-    pub fn submit(&self, producer_id: &UnitId, desc: DataDesc) -> OmniResult<DataToken> {
+    pub fn submit(&self, producer_id: &UnitId, desc: DataDesc) -> RhetResult<DataToken> {
         let ep = self
             .producers
             .iter()
             .find(|(id, _)| id == producer_id)
             .map(|(_, ep)| ep)
-            .ok_or_else(|| crate::error::OmniError::UnitNotFound(producer_id.to_string()))?;
+            .ok_or_else(|| crate::error::RhetError::UnitNotFound(producer_id.to_string()))?;
         ep.produce(desc)
     }
 }

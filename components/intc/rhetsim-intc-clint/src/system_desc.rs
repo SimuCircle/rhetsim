@@ -1,6 +1,6 @@
 //! RISC-V CLINT system description contributor.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -20,7 +20,7 @@ struct ClintDescriber {
     num_harts: u64,
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let num_harts = unit
         .config
         .get("num_harts")
@@ -52,11 +52,11 @@ impl SystemDescriber for ClintDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let harts = ctx.harts();
         let needed = harts.len() as u64;
         if self.num_harts < needed {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "CLINT num_harts {} is smaller than the {needed} CPU units",
                 self.num_harts
             )));

@@ -1,6 +1,6 @@
 //! A5.4 — boot sequencer ordering, timeout and no-op behavior.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::{BootSide, BootStep};
 use rhetsim_runtime::{BootBackend, BootSequencer};
 
@@ -11,19 +11,19 @@ struct Recorder {
 }
 
 impl BootBackend for Recorder {
-    fn power_on(&mut self, domain: &str) -> OmniResult<()> {
+    fn power_on(&mut self, domain: &str) -> RhetResult<()> {
         self.calls.push(format!("power_on {domain}"));
         Ok(())
     }
-    fn power_off(&mut self, domain: &str) -> OmniResult<()> {
+    fn power_off(&mut self, domain: &str) -> RhetResult<()> {
         self.calls.push(format!("power_off {domain}"));
         Ok(())
     }
-    fn reset(&mut self, domain: &str) -> OmniResult<()> {
+    fn reset(&mut self, domain: &str) -> RhetResult<()> {
         self.calls.push(format!("reset {domain}"));
         Ok(())
     }
-    fn load_firmware(&mut self, domain: &str) -> OmniResult<()> {
+    fn load_firmware(&mut self, domain: &str) -> RhetResult<()> {
         self.calls.push(format!("load_firmware {domain}"));
         Ok(())
     }
@@ -35,18 +35,18 @@ impl BootBackend for Recorder {
         register: u8,
         value: u64,
         timeout_steps: u64,
-    ) -> OmniResult<bool> {
+    ) -> RhetResult<bool> {
         self.calls.push(format!(
             "wait_ready {domain} {boundary} {} {register} {value:#x} {timeout_steps}",
             side.name()
         ));
         Ok(self.ready)
     }
-    fn release(&mut self, domain: &str) -> OmniResult<()> {
+    fn release(&mut self, domain: &str) -> RhetResult<()> {
         self.calls.push(format!("release {domain}"));
         Ok(())
     }
-    fn delay(&mut self, steps: u64) -> OmniResult<()> {
+    fn delay(&mut self, steps: u64) -> RhetResult<()> {
         self.calls.push(format!("delay {steps}"));
         Ok(())
     }
@@ -97,7 +97,7 @@ fn an_unready_domain_times_out_after_the_step_budget() {
     }];
     let mut backend = Recorder::default();
     let error = BootSequencer::run(&mut backend, &steps).expect_err("timeout");
-    assert!(matches!(error, OmniError::Timeout(_)), "{error}");
+    assert!(matches!(error, RhetError::Timeout(_)), "{error}");
     assert!(error.to_string().contains("within 10 steps"), "{error}");
 }
 

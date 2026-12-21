@@ -7,7 +7,7 @@
 
 use crate::execution::ExecutionScopeKind;
 use crate::registry::DomainPath;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::time::ClockDomain;
 use rhetsim_core::unit::UnitId;
@@ -172,7 +172,7 @@ impl ExecutionScope {
     }
 
     /// Created -> Running.
-    pub fn start(&self) -> OmniResult<()> {
+    pub fn start(&self) -> RhetResult<()> {
         self.transition(
             ExecutionScopeState::Running,
             &[ExecutionScopeState::Created],
@@ -183,7 +183,7 @@ impl ExecutionScope {
     ///
     /// `start` keeps its F1.4 semantics; only the platform PowerManager uses
     /// this transition to re-power a domain without recreating the scope.
-    pub fn restart(&self) -> OmniResult<()> {
+    pub fn restart(&self) -> RhetResult<()> {
         self.transition(
             ExecutionScopeState::Running,
             &[ExecutionScopeState::Stopped],
@@ -191,17 +191,17 @@ impl ExecutionScope {
     }
 
     /// Running -> Paused.
-    pub fn pause(&self) -> OmniResult<()> {
+    pub fn pause(&self) -> RhetResult<()> {
         self.transition(ExecutionScopeState::Paused, &[ExecutionScopeState::Running])
     }
 
     /// Paused -> Running.
-    pub fn resume(&self) -> OmniResult<()> {
+    pub fn resume(&self) -> RhetResult<()> {
         self.transition(ExecutionScopeState::Running, &[ExecutionScopeState::Paused])
     }
 
     /// Any non-stopped state -> Stopped.
-    pub fn stop(&self) -> OmniResult<()> {
+    pub fn stop(&self) -> RhetResult<()> {
         self.transition(
             ExecutionScopeState::Stopped,
             &[
@@ -216,10 +216,10 @@ impl ExecutionScope {
         &self,
         to: ExecutionScopeState,
         allowed: &[ExecutionScopeState],
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         if !allowed.contains(&*state) {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "scope {}: {} -> {}",
                 self.id,
                 state.name(),

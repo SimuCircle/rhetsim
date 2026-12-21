@@ -6,7 +6,7 @@
 //! entry-supplied cold-boot hooks.
 
 use rhetsim_control::{BuiltPlatform, PlatformBootOps};
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_kit::{
     BoundaryPowerCompletion, BoundaryPowerRequest, BoundaryPowerResult, BoundarySideId, DomainPath,
     ExecutionScopeState, PowerAction,
@@ -14,13 +14,13 @@ use rhetsim_kit::{
 use rhetsim_runtime::Scheduler;
 use tracing::{info, warn};
 
-fn map_power_error(error: &OmniError) -> BoundaryPowerResult {
+fn map_power_error(error: &RhetError) -> BoundaryPowerResult {
     match error {
-        OmniError::PermissionDenied(_) => BoundaryPowerResult::Denied,
-        OmniError::Busy(_) => BoundaryPowerResult::Busy,
-        OmniError::InvalidState(_) => BoundaryPowerResult::InvalidState,
-        OmniError::NotSupported(_) => BoundaryPowerResult::NotSupported,
-        OmniError::UnitNotFound(_) => BoundaryPowerResult::BadTarget,
+        RhetError::PermissionDenied(_) => BoundaryPowerResult::Denied,
+        RhetError::Busy(_) => BoundaryPowerResult::Busy,
+        RhetError::InvalidState(_) => BoundaryPowerResult::InvalidState,
+        RhetError::NotSupported(_) => BoundaryPowerResult::NotSupported,
+        RhetError::UnitNotFound(_) => BoundaryPowerResult::BadTarget,
         _ => BoundaryPowerResult::Error,
     }
 }

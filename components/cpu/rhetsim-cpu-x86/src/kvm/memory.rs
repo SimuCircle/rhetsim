@@ -12,14 +12,14 @@ pub struct GuestMemory {
 }
 
 impl GuestMemory {
-    pub fn new(size: usize) -> OmniResult<Self> {
+    pub fn new(size: usize) -> RhetResult<Self> {
         let size = size.max(PAGE_SIZE).div_ceil(PAGE_SIZE) * PAGE_SIZE;
         let layout = Layout::from_size_align(size, PAGE_SIZE)
-            .map_err(|e| OmniError::InvalidConfig(format!("guest memory layout: {e}")))?;
+            .map_err(|e| RhetError::InvalidConfig(format!("guest memory layout: {e}")))?;
         // SAFETY: the layout is valid (non-zero size, power-of-two alignment).
         let ptr = unsafe { alloc_zeroed(layout) };
         if ptr.is_null() {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "failed to allocate {size} bytes of guest memory"
             )));
         }
@@ -38,15 +38,15 @@ impl GuestMemory {
         self.size
     }
 
-    pub fn write(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         let addr = usize::try_from(addr).map_err(|_| {
-            OmniError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
+            RhetError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
         })?;
         let end = addr
             .checked_add(data.len())
-            .ok_or_else(|| OmniError::InvalidConfig("guest load address overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest load address overflow".into()))?;
         if end > self.size {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "guest image {addr:#x}..{end:#x} does not fit {} bytes of guest memory",
                 self.size
             )));
@@ -59,15 +59,15 @@ impl GuestMemory {
         Ok(())
     }
 
-    pub fn read(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    pub fn read(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let addr = usize::try_from(addr).map_err(|_| {
-            OmniError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
+            RhetError::InvalidConfig(format!("guest address {addr:#x} does not fit host usize"))
         })?;
         let end = addr
             .checked_add(len)
-            .ok_or_else(|| OmniError::InvalidConfig("guest read address overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest read address overflow".into()))?;
         if end > self.size {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "guest read {addr:#x}..{end:#x} does not fit {} bytes of guest memory",
                 self.size
             )));
@@ -90,11 +90,11 @@ impl Drop for GuestMemory {
 }
 
 impl GuestMem for GuestMemory {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         GuestMemory::read(self, addr, len)
     }
 
-    fn write_guest(&self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
         GuestMemory::write(self, addr, data)
     }
 }
@@ -108,13 +108,13 @@ impl HostMemory for GuestMemory {
         self.size as u64
     }
 
-    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         let data = GuestMemory::read(self, offset, out.len())?;
         out.copy_from_slice(&data);
         Ok(())
     }
 
-    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         GuestMemory::write(self, offset, data)
     }
 

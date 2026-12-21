@@ -1,6 +1,6 @@
 //! SiFive test finisher system description contributor.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -19,7 +19,7 @@ struct SiFiveTestDescriber {
     size: u64,
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let base = unit
         .window
         .map(|window| window.base)
@@ -45,7 +45,7 @@ impl SystemDescriber for SiFiveTestDescriber {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = format!("/test@{:x}", self.base);
         out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;

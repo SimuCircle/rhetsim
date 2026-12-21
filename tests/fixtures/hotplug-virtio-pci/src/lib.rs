@@ -6,7 +6,7 @@
 //! controlled by the root-port slot model.
 
 use rhetsim_kit::backend::timing::FidelityLevel;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_kit::unit::{
@@ -69,7 +69,7 @@ struct DeferredMsiSender {
 }
 
 impl MsiSender for DeferredMsiSender {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         let sender = self
             .inner
             .lock()
@@ -81,7 +81,7 @@ impl MsiSender for DeferredMsiSender {
         }
     }
 
-    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
         let sender = self
             .inner
             .lock()
@@ -148,9 +148,9 @@ pub struct HotplugVirtioPci {
 }
 
 impl HotplugVirtioPci {
-    fn bdf_from_binding(binding: &SlotBinding) -> OmniResult<(u8, u8, u8)> {
+    fn bdf_from_binding(binding: &SlotBinding) -> RhetResult<(u8, u8, u8)> {
         binding.bdf.ok_or_else(|| {
-            OmniError::InvalidConfig("virtio-pci slot requires a fixed endpoint BDF".into())
+            RhetError::InvalidConfig("virtio-pci slot requires a fixed endpoint BDF".into())
         })
     }
 }
@@ -168,7 +168,7 @@ impl Unit for HotplugVirtioPci {
         QuiesceStatus::Ready
     }
 
-    fn set_power(&mut self, state: UnitPowerState) -> OmniResult<()> {
+    fn set_power(&mut self, state: UnitPowerState) -> RhetResult<()> {
         if state == UnitPowerState::On || state == UnitPowerState::Off {
             if let Ok(mut device) = self.device.lock() {
                 device.reset_slot();
@@ -177,7 +177,7 @@ impl Unit for HotplugVirtioPci {
         Ok(())
     }
 
-    fn shutdown(&mut self) -> OmniResult<()> {
+    fn shutdown(&mut self) -> RhetResult<()> {
         if let Ok(mut device) = self.device.lock() {
             device.reset_slot();
         }
@@ -194,14 +194,14 @@ unit_capabilities! {
 }
 
 impl SlotEndpoint for HotplugVirtioPci {
-    fn attach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> OmniResult<()> {
+    fn attach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> RhetResult<()> {
         if self.attached {
             return Ok(());
         }
         let bdf = Self::bdf_from_binding(binding)?;
         let pci = host
             .downcast_mut::<PciHost>()
-            .ok_or(OmniError::NotSupported(
+            .ok_or(RhetError::NotSupported(
                 "slot host is not a PCI host bridge",
             ))?;
         if let Some(line) = binding.intx.and_then(|line| u8::try_from(line).ok()) {
@@ -229,14 +229,14 @@ impl SlotEndpoint for HotplugVirtioPci {
         Ok(())
     }
 
-    fn detach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> OmniResult<()> {
+    fn detach(&mut self, host: &mut dyn Any, binding: &SlotBinding) -> RhetResult<()> {
         if !self.attached {
             return Ok(());
         }
         let bdf = Self::bdf_from_binding(binding)?;
         let pci = host
             .downcast_mut::<PciHost>()
-            .ok_or(OmniError::NotSupported(
+            .ok_or(RhetError::NotSupported(
                 "slot host is not a PCI host bridge",
             ))?;
         let detach = pci.detach_slot_function(bdf);
@@ -250,11 +250,11 @@ impl SlotEndpoint for HotplugVirtioPci {
         Ok(())
     }
 
-    fn set_power(&mut self, host: &mut dyn Any, binding: &SlotBinding, on: bool) -> OmniResult<()> {
+    fn set_power(&mut self, host: &mut dyn Any, binding: &SlotBinding, on: bool) -> RhetResult<()> {
         let bdf = Self::bdf_from_binding(binding)?;
         let pci = host
             .downcast_mut::<PciHost>()
-            .ok_or(OmniError::NotSupported(
+            .ok_or(RhetError::NotSupported(
                 "slot host is not a PCI host bridge",
             ))?;
         pci.set_slot_power(bdf, on)
@@ -265,22 +265,22 @@ impl SlotEndpoint for HotplugVirtioPci {
         host: &mut dyn Any,
         binding: &SlotBinding,
         asserted: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let bdf = Self::bdf_from_binding(binding)?;
         let pci = host
             .downcast_mut::<PciHost>()
-            .ok_or(OmniError::NotSupported(
+            .ok_or(RhetError::NotSupported(
                 "slot host is not a PCI host bridge",
             ))?;
         pci.set_slot_attention(bdf, asserted)
     }
 }
 
-fn build_backend(config: &VirtioPciSlotConfig) -> OmniResult<Box<dyn VirtioBackend>> {
+fn build_backend(config: &VirtioPciSlotConfig) -> RhetResult<Box<dyn VirtioBackend>> {
     match config.device {
         SlotVirtioDevice::Blk => {
             if config.disk_bytes == 0 || config.disk_bytes > 16 * 1024 * 1024 {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "virtio-pci slot disk_bytes must be in 1..=16777216".into(),
                 ));
             }

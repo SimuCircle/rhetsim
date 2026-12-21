@@ -4,13 +4,13 @@ use super::free_running::run_free_running_slice;
 use super::{
     FreeRunningSliceResult, Scheduler, SchedulerState, SchedulerStats, FREE_RUNNING_SLICE_STEPS,
 };
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::sync::MutexExt;
 use std::sync::atomic::Ordering;
 
 impl Scheduler {
     /// Execute one quantum on every unit in a running scope.
-    pub fn run_quantum(&mut self, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+    pub fn run_quantum(&mut self, quantum_ns: u64) -> RhetResult<SchedulerStats> {
         self.run_quantum_with_slice(quantum_ns, FREE_RUNNING_SLICE_STEPS)
     }
 
@@ -19,7 +19,7 @@ impl Scheduler {
         &mut self,
         quantum_ns: u64,
         slice_steps: u64,
-    ) -> OmniResult<SchedulerStats> {
+    ) -> RhetResult<SchedulerStats> {
         let quantum_ns = quantum_ns.max(1);
         if !self.any_scope_running() {
             return Ok(SchedulerStats {
@@ -139,7 +139,7 @@ impl Scheduler {
             }
         }
         if let Some(error) = first_error {
-            return Err(OmniError::Internal(error));
+            return Err(RhetError::Internal(error));
         }
 
         for scoped in &self.units {
@@ -173,7 +173,7 @@ impl Scheduler {
     }
 
     /// Run the simulation for `total_ns`.
-    pub fn run(&mut self, total_ns: u64, quantum_ns: u64) -> OmniResult<SchedulerStats> {
+    pub fn run(&mut self, total_ns: u64, quantum_ns: u64) -> RhetResult<SchedulerStats> {
         self.run_until(total_ns, quantum_ns, || false)
     }
 
@@ -184,7 +184,7 @@ impl Scheduler {
         total_ns: u64,
         quantum_ns: u64,
         mut stop: F,
-    ) -> OmniResult<SchedulerStats>
+    ) -> RhetResult<SchedulerStats>
     where
         F: FnMut() -> bool,
     {
@@ -252,7 +252,7 @@ impl Scheduler {
     }
 
     /// Run using the default quantum configured at construction.
-    pub fn run_default(&mut self, total_ns: u64) -> OmniResult<SchedulerStats> {
+    pub fn run_default(&mut self, total_ns: u64) -> RhetResult<SchedulerStats> {
         self.run(total_ns, self.quantum_ns)
     }
 
@@ -276,7 +276,7 @@ impl Scheduler {
         total_ns: u64,
         quantum_ns: u64,
         stop: &mut F,
-    ) -> OmniResult<SchedulerStats>
+    ) -> RhetResult<SchedulerStats>
     where
         F: FnMut() -> bool,
     {

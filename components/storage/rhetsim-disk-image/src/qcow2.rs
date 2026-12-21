@@ -8,7 +8,7 @@
 
 use crate::{BlockDevice, SECTOR_SIZE};
 use flate2::read::DeflateDecoder;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::FileExt;
@@ -32,8 +32,8 @@ fn be64(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(bytes[..8].try_into().unwrap())
 }
 
-fn invalid(message: impl Into<String>) -> OmniError {
-    OmniError::InvalidConfig(message.into())
+fn invalid(message: impl Into<String>) -> RhetError {
+    RhetError::InvalidConfig(message.into())
 }
 
 /// Read-only view of a qcow2 v2/v3 image.
@@ -55,13 +55,13 @@ pub struct Qcow2Disk {
 }
 
 impl Qcow2Disk {
-    pub fn open(path: &Path) -> OmniResult<Self> {
+    pub fn open(path: &Path) -> RhetResult<Self> {
         let mut file = File::open(path).map_err(|error| {
-            OmniError::Internal(format!("open qcow2 image '{}': {error}", path.display()))
+            RhetError::Internal(format!("open qcow2 image '{}': {error}", path.display()))
         })?;
         let mut header = [0u8; HEADER_V3_LEN];
         file.read_exact(&mut header[..8]).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "qcow2 image '{}' is too short: {error}",
                 path.display()
             ))
@@ -85,7 +85,7 @@ impl Qcow2Disk {
         };
         file.read_exact(&mut header[8..header_len])
             .map_err(|error| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "qcow2 image '{}' has a truncated header: {error}",
                     path.display()
                 ))
@@ -151,7 +151,7 @@ impl Qcow2Disk {
         let file_len = file
             .metadata()
             .map_err(|error| {
-                OmniError::Internal(format!("stat qcow2 image '{}': {error}", path.display()))
+                RhetError::Internal(format!("stat qcow2 image '{}': {error}", path.display()))
             })?
             .len();
         let l1_bytes = l1_size
@@ -168,7 +168,7 @@ impl Qcow2Disk {
         }
         let mut raw = vec![0u8; l1_bytes as usize];
         file.read_exact_at(&mut raw, l1_offset)
-            .map_err(|error| OmniError::Internal(format!("read qcow2 L1 table: {error}")))?;
+            .map_err(|error| RhetError::Internal(format!("read qcow2 L1 table: {error}")))?;
         let l1 = raw
             .as_chunks::<8>()
             .0
@@ -189,7 +189,7 @@ impl Qcow2Disk {
         })
     }
 
-    fn l2_entry(&mut self, cluster_index: u64) -> OmniResult<u64> {
+    fn l2_entry(&mut self, cluster_index: u64) -> RhetResult<u64> {
         let l2_entries = self.cluster_size / 8;
         let l1_index = cluster_index / l2_entries;
         let l2_index = cluster_index % l2_entries;
@@ -212,7 +212,7 @@ impl Qcow2Disk {
         let mut raw = vec![0u8; self.cluster_size as usize];
         self.file
             .read_exact_at(&mut raw, table_offset)
-            .map_err(|error| OmniError::Internal(format!("read qcow2 L2 table: {error}")))?;
+            .map_err(|error| RhetError::Internal(format!("read qcow2 L2 table: {error}")))?;
         let table: Vec<u64> = raw
             .as_chunks::<8>()
             .0
@@ -225,7 +225,7 @@ impl Qcow2Disk {
     }
 
     /// Decompress the raw-DEFLATE cluster referenced by `entry`.
-    fn compressed_cluster(&mut self, cluster_index: u64, entry: u64) -> OmniResult<Vec<u8>> {
+    fn compressed_cluster(&mut self, cluster_index: u64, entry: u64) -> RhetResult<Vec<u8>> {
         if let Some((index, data)) = &self.compressed_cache {
             if *index == cluster_index {
                 return Ok(data.clone());
@@ -251,7 +251,7 @@ impl Qcow2Disk {
         self.file
             .read_exact_at(&mut compressed, offset)
             .map_err(|error| {
-                OmniError::Internal(format!("read qcow2 compressed cluster: {error}"))
+                RhetError::Internal(format!("read qcow2 compressed cluster: {error}"))
             })?;
         let mut data = vec![0u8; self.cluster_size as usize];
         let mut decoder = DeflateDecoder::new(&compressed[..]);
@@ -274,7 +274,7 @@ impl BlockDevice for Qcow2Disk {
         self.virtual_size / SECTOR_SIZE as u64
     }
 
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let end = offset
             .checked_add(buf.len() as u64)
             .ok_or_else(|| invalid("qcow2 read overflow"))?;
@@ -299,7 +299,7 @@ impl BlockDevice for Qcow2Disk {
                 self.file
                     .read_exact_at(&mut buf[done..done + chunk], host_offset + in_cluster)
                     .map_err(|error| {
-                        OmniError::Internal(format!("read qcow2 data cluster: {error}"))
+                        RhetError::Internal(format!("read qcow2 data cluster: {error}"))
                     })?;
             }
             position += chunk as u64;
@@ -308,11 +308,11 @@ impl BlockDevice for Qcow2Disk {
         Ok(())
     }
 
-    fn write_at(&mut self, _offset: u64, _data: &[u8]) -> OmniResult<()> {
+    fn write_at(&mut self, _offset: u64, _data: &[u8]) -> RhetResult<()> {
         Err(invalid("qcow2 base images are read-only"))
     }
 
-    fn flush(&mut self) -> OmniResult<()> {
+    fn flush(&mut self) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -343,7 +343,7 @@ pub struct CowDisk {
 }
 
 impl CowDisk {
-    pub fn open(base: Box<dyn BlockDevice>, path: &Path) -> OmniResult<Self> {
+    pub fn open(base: Box<dyn BlockDevice>, path: &Path) -> RhetResult<Self> {
         let size = base.sector_count() * SECTOR_SIZE as u64;
         if size == 0 {
             return Err(invalid("cannot create a COW overlay for an empty disk"));
@@ -361,21 +361,21 @@ impl CowDisk {
                     .create_new(true)
                     .open(path)
                     .map_err(|error| {
-                        OmniError::Internal(format!(
+                        RhetError::Internal(format!(
                             "create COW overlay '{}': {error}",
                             path.display()
                         ))
                     })?;
                 let header = Self::encode_header(size, bitmap_len, data_offset);
                 file.write_all_at(&header, 0).map_err(|error| {
-                    OmniError::Internal(format!(
+                    RhetError::Internal(format!(
                         "write COW overlay header '{}': {error}",
                         path.display()
                     ))
                 })?;
                 file.write_all_at(&vec![0u8; bitmap_len as usize], COW_HEADER_LEN)
                     .map_err(|error| {
-                        OmniError::Internal(format!(
+                        RhetError::Internal(format!(
                             "write COW overlay bitmap '{}': {error}",
                             path.display()
                         ))
@@ -390,7 +390,7 @@ impl CowDisk {
                 });
             }
             Err(error) => {
-                return Err(OmniError::Internal(format!(
+                return Err(RhetError::Internal(format!(
                     "open COW overlay '{}': {error}",
                     path.display()
                 )))
@@ -472,7 +472,7 @@ impl BlockDevice for CowDisk {
         self.size / SECTOR_SIZE as u64
     }
 
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let end = offset
             .checked_add(buf.len() as u64)
             .ok_or_else(|| invalid("COW read overflow"))?;
@@ -493,7 +493,7 @@ impl BlockDevice for CowDisk {
             if present {
                 self.file
                     .read_exact_at(&mut buf[done..done + length], self.data_offset + position)
-                    .map_err(|error| OmniError::Internal(format!("read COW overlay: {error}")))?;
+                    .map_err(|error| RhetError::Internal(format!("read COW overlay: {error}")))?;
             } else {
                 self.base.read_at(position, &mut buf[done..done + length])?;
             }
@@ -503,7 +503,7 @@ impl BlockDevice for CowDisk {
         Ok(())
     }
 
-    fn write_at(&mut self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> RhetResult<()> {
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or_else(|| invalid("COW write overflow"))?;
@@ -523,7 +523,7 @@ impl BlockDevice for CowDisk {
                         &data[source_start..source_end],
                         self.data_offset + sector_start + (segment_start - sector_start),
                     )
-                    .map_err(|error| OmniError::Internal(format!("write COW overlay: {error}")))?;
+                    .map_err(|error| RhetError::Internal(format!("write COW overlay: {error}")))?;
             } else {
                 let mut sector_data = [0u8; SECTOR_SIZE];
                 self.base.read_at(sector_start, &mut sector_data)?;
@@ -532,7 +532,7 @@ impl BlockDevice for CowDisk {
                     .copy_from_slice(&data[source_start..source_end]);
                 self.file
                     .write_all_at(&sector_data, self.data_offset + sector_start)
-                    .map_err(|error| OmniError::Internal(format!("write COW overlay: {error}")))?;
+                    .map_err(|error| RhetError::Internal(format!("write COW overlay: {error}")))?;
                 self.mark_present(sector);
             }
             sector += 1;
@@ -540,16 +540,16 @@ impl BlockDevice for CowDisk {
         Ok(())
     }
 
-    fn flush(&mut self) -> OmniResult<()> {
+    fn flush(&mut self) -> RhetResult<()> {
         if self.dirty {
             self.file
                 .write_all_at(&self.bitmap, COW_HEADER_LEN)
                 .map_err(|error| {
-                    OmniError::Internal(format!("write COW overlay bitmap: {error}"))
+                    RhetError::Internal(format!("write COW overlay bitmap: {error}"))
                 })?;
             self.file
                 .sync_data()
-                .map_err(|error| OmniError::Internal(format!("sync COW overlay: {error}")))?;
+                .map_err(|error| RhetError::Internal(format!("sync COW overlay: {error}")))?;
             self.dirty = false;
         }
         Ok(())

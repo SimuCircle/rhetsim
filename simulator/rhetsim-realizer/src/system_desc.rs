@@ -6,7 +6,7 @@
 //! root/chosen/memory nodes. Architecture and device content lives in the
 //! component describers.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_dtb::{DtbOverlay, DtbWriter};
 use rhetsim_fdt::Fdt;
 use rhetsim_kit::behavior::{class_has_role, memory_size_from_config};
@@ -39,7 +39,7 @@ pub fn generate_domain_dtb_tree(
     path: &DomainPath,
     catalog: &ComponentCatalog,
     options: &SystemDtbOptions,
-) -> OmniResult<Fdt> {
+) -> RhetResult<Fdt> {
     let view = DomainView::at(expanded, path)?;
     let units = build_unit_views(&view, catalog);
     let ctx = SystemDescCtx {
@@ -84,7 +84,7 @@ pub fn generate_domain_dtb_tree(
         };
         let Some(factory) = class.system_describer.as_ref() else {
             if class.roles.contains(&ComponentRole::SystemDescriber) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "unit '{}' (kind '{}'): class declares SystemDescriber but has no describer factory",
                     unit_view.id, unit_desc.kind
                 )));
@@ -92,7 +92,7 @@ pub fn generate_domain_dtb_tree(
             continue;
         };
         let mut describer = factory(unit_view).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): system describer: {error}",
                 unit_view.id, unit_desc.kind
             ))
@@ -108,14 +108,14 @@ pub fn generate_domain_dtb_tree(
             boot_core_dtb_describers += 1;
         }
         describer.describe(&ctx, &mut writer).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): system description: {error}",
                 unit_view.id, unit_desc.kind
             ))
         })?;
     }
     if dtb_describers == 0 || boot_core_dtb_describers == 0 {
-        return Err(OmniError::InvalidConfig(
+        return Err(RhetError::InvalidConfig(
             "system description: no unit provides a DTB describer for an executable boot core"
                 .to_string(),
         ));
@@ -123,7 +123,7 @@ pub fn generate_domain_dtb_tree(
 
     writer
         .build_tree()
-        .map_err(|error| OmniError::InvalidConfig(format!("DTB: {error}")))
+        .map_err(|error| RhetError::InvalidConfig(format!("DTB: {error}")))
 }
 
 /// Generate DTB bytes for one expanded domain.
@@ -132,10 +132,10 @@ pub fn generate_domain_dtb(
     path: &DomainPath,
     catalog: &ComponentCatalog,
     options: &SystemDtbOptions,
-) -> OmniResult<Vec<u8>> {
+) -> RhetResult<Vec<u8>> {
     let tree = generate_domain_dtb_tree(expanded, path, catalog, options)?;
     tree.to_bytes()
-        .map_err(|error| OmniError::InvalidConfig(format!("DTB: {error}")))
+        .map_err(|error| RhetError::InvalidConfig(format!("DTB: {error}")))
 }
 
 /// Expand a flat author manifest and generate its root-domain DTB tree.
@@ -143,7 +143,7 @@ pub fn generate_dtb_tree(
     manifest: &Manifest,
     catalog: &ComponentCatalog,
     options: &SystemDtbOptions,
-) -> OmniResult<Fdt> {
+) -> RhetResult<Fdt> {
     let expanded = Expander::new().expand_with_catalog(manifest, catalog)?;
     generate_domain_dtb_tree(&expanded, &DomainPath::root(), catalog, options)
 }
@@ -153,10 +153,10 @@ pub fn generate_dtb(
     manifest: &Manifest,
     catalog: &ComponentCatalog,
     options: &SystemDtbOptions,
-) -> OmniResult<Vec<u8>> {
+) -> RhetResult<Vec<u8>> {
     let tree = generate_dtb_tree(manifest, catalog, options)?;
     tree.to_bytes()
-        .map_err(|error| OmniError::InvalidConfig(format!("DTB: {error}")))
+        .map_err(|error| RhetError::InvalidConfig(format!("DTB: {error}")))
 }
 
 /// Apply every catalog component's DTB contribution to an existing tree
@@ -172,7 +172,7 @@ pub fn apply_dtb_overlay(
     overlay: &mut DtbOverlay,
     model: Option<&str>,
     hart_limit: Option<usize>,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let view = DomainView::at(expanded, path)?;
     let units = build_unit_views(&view, catalog);
     // A prebuilt board tree is authoritative for its CPU topology: K230's
@@ -201,7 +201,7 @@ pub fn apply_dtb_overlay(
         };
         let Some(factory) = class.system_describer.as_ref() else {
             if class.roles.contains(&ComponentRole::SystemDescriber) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "unit '{}' (kind '{}'): class declares SystemDescriber but has no describer factory",
                     unit_view.id, unit_desc.kind
                 )));
@@ -209,7 +209,7 @@ pub fn apply_dtb_overlay(
             continue;
         };
         let mut describer = factory(unit_view).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): system describer: {error}",
                 unit_view.id, unit_desc.kind
             ))
@@ -221,7 +221,7 @@ pub fn apply_dtb_overlay(
             continue;
         }
         describer.describe(&ctx, overlay).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "unit '{}' (kind '{}'): system description: {error}",
                 unit_view.id, unit_desc.kind
             ))
@@ -301,7 +301,7 @@ fn build_unit_views(view: &DomainView<'_>, catalog: &ComponentCatalog) -> Vec<Sy
         .collect()
 }
 
-fn add_memory_nodes(writer: &mut DtbWriter, ctx: &SystemDescCtx<'_>) -> OmniResult<()> {
+fn add_memory_nodes(writer: &mut DtbWriter, ctx: &SystemDescCtx<'_>) -> RhetResult<()> {
     for unit in ctx.units_with_role(ComponentRole::MainMemory) {
         let base = unit
             .window
@@ -314,7 +314,7 @@ fn add_memory_nodes(writer: &mut DtbWriter, ctx: &SystemDescCtx<'_>) -> OmniResu
             .or_else(|| memory_size_from_config(&unit.config))
             .unwrap_or(DEFAULT_DRAM_SIZE);
         if size == 0 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "memory unit '{}' has zero size",
                 unit.id
             )));

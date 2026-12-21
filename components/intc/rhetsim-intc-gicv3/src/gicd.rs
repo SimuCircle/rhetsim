@@ -16,7 +16,7 @@
 //! This distributor handles SPIs (Shared Peripheral Interrupts, INTID 32..1020).
 //! SGIs (0..15) and PPIs (16..31) are managed by the Redistributor.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::sync::RwLockExt;
 use std::sync::RwLock;
 
@@ -43,9 +43,9 @@ pub struct Gicd {
 
 impl Gicd {
     /// Fallible constructor for the factory/config path.
-    pub fn try_new(num_spis: usize) -> OmniResult<Self> {
+    pub fn try_new(num_spis: usize) -> RhetResult<Self> {
         if num_spis > MAX_SPIS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "GICv3 num_spis {num_spis} is outside 0..={MAX_SPIS}"
             )));
         }

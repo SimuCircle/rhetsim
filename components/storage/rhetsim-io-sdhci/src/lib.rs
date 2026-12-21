@@ -8,7 +8,7 @@
 //! the Kendryte driver's `ioremap(0x91585000, 0x400)` finds a writable block.
 
 use rhetsim_disk_image::{BlockDevice, MemoryDisk, SECTOR_SIZE};
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::sync::MutexExt;
@@ -467,14 +467,14 @@ impl Unit for Sdhci {
         "sdhci"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             self.set_irq_line(line);
         }
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         state.reset_all();
         update_irq(&mut state, &self.irq_line);
@@ -512,7 +512,7 @@ impl MemTarget for Sdhci {
         SDHCI_WINDOW_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let mut state = self.state.lock_or_recover();
         let width = size as usize;
         if offset >= HS_REG_BASE {
@@ -543,7 +543,7 @@ impl MemTarget for Sdhci {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         let width = size as usize;
         if offset >= HS_REG_BASE {
@@ -640,7 +640,7 @@ pub fn sdhci_class() -> Result<ComponentClass, ComponentError> {
                         ctx.manifest_dir.join(path)
                     };
                     let data = std::fs::read(&resolved).map_err(|error| {
-                        rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                        rhetsim_kit::error::RhetError::InvalidConfig(format!(
                             "read SD card image '{}': {error}",
                             resolved.display()
                         ))

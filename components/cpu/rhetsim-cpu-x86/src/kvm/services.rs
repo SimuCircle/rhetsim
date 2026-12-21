@@ -211,7 +211,7 @@ struct KvmMsiSender {
 }
 
 impl MsiSender for KvmMsiSender {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         let msi = kvm_msi {
             address_lo: desc.addr as u32,
             address_hi: (desc.addr >> 32) as u32,
@@ -227,7 +227,7 @@ impl MsiSender for KvmMsiSender {
         Ok(())
     }
 
-    fn set_irq_line(&self, gsi: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
         self.vm
             .set_irq_line(gsi, level)
             .map_err(|e| kvm_err("set IRQ line", e))
@@ -275,13 +275,13 @@ pub(crate) struct KvmIrqSink {
 }
 
 impl IrqSink for KvmIrqSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.vm
             .set_irq_line(irq_num, true)
             .map_err(|e| kvm_err("set IRQ line", e))
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.vm
             .set_irq_line(irq_num, false)
             .map_err(|e| kvm_err("set IRQ line", e))
@@ -371,7 +371,7 @@ impl KvmHostServices {
         self.shared.reset();
     }
 
-    pub(super) fn poll_pci_rx(&self) -> OmniResult<()> {
+    pub(super) fn poll_pci_rx(&self) -> RhetResult<()> {
         let mut pci = self.pci.lock_or_recover();
         pci.poll_rx();
         Ok(())
@@ -386,18 +386,18 @@ impl KvmHostServices {
         id: &str,
         attach: &VirtioPciAttach,
         require_gsi: bool,
-    ) -> OmniResult<((u8, u8, u8), u32)> {
+    ) -> RhetResult<((u8, u8, u8), u32)> {
         let bdf = {
             let mut bus = self.pci.lock_or_recover();
             bus.next_bdf().ok_or_else(|| {
-                OmniError::InvalidConfig(format!("no free PCIe root port for virtio device '{id}'"))
+                RhetError::InvalidConfig(format!("no free PCIe root port for virtio device '{id}'"))
             })?
         };
         let root_gsi = u32::from(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0.wrapping_sub(1)));
         let gsi = match attach.gsi {
             Some(gsi) => {
                 if gsi != root_gsi {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "virtio device '{id}': IRQ route GSI {gsi} does not match PCIe root port GSI {root_gsi} for bus {}",
                         bdf.0
                     )));
@@ -406,13 +406,13 @@ impl KvmHostServices {
             }
             None if !require_gsi => root_gsi,
             None => {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "virtio device '{id}': missing manifest IRQ route to the machine core"
                 )))
             }
         };
         u8::try_from(gsi).map_err(|_| {
-            OmniError::InvalidConfig(format!("virtio device '{id}': GSI {gsi} exceeds 255"))
+            RhetError::InvalidConfig(format!("virtio device '{id}': GSI {gsi} exceeds 255"))
         })?;
         Ok((bdf, gsi))
     }
@@ -423,7 +423,7 @@ impl KvmHostServices {
         backend: Box<dyn VirtioBackend>,
         attach: &VirtioPciAttach,
         require_gsi: bool,
-    ) -> OmniResult<VirtioPciAttached> {
+    ) -> RhetResult<VirtioPciAttached> {
         let mut backend = backend;
         let (bdf, gsi) = self.allocate_virtio_slot(id, attach, require_gsi)?;
         let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
@@ -432,12 +432,12 @@ impl KvmHostServices {
         let routing = self.iommu.lock_or_recover();
         let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = attach.iommu.as_deref() {
             let route = routing.named.get(iommu_id).cloned().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "virtio device '{id}': unknown virtio-iommu unit '{iommu_id}'"
                 ))
             })?;
             if bdf.0 < route.start_bus {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "virtio device '{id}': bus {} is outside the VIOT range of virtio-iommu '{iommu_id}' (starting at bus {}); declare the iommu before dependent devices",
                     bdf.0, route.start_bus
                 )));
@@ -448,12 +448,12 @@ impl KvmHostServices {
             backend = Box::new(AccessPlatformBackend::with_identity(backend, identity));
             let endpoint = viot_endpoint(bdf, route.start_bus);
             let dma_port = attach.dma_port.clone().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "virtio device '{id}': iommu '{iommu_id}' requires a boundary DmaPort binding"
                 ))
             })?;
             dma_port.set_stream(endpoint).map_err(|fault| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "virtio device '{id}': DMA port '{}': {fault}",
                     dma_port.port_id()
                 ))
@@ -482,11 +482,11 @@ impl PioHost for KvmHostServices {
         base: u16,
         size: u16,
         device: Arc<dyn rhetsim_kit::pio::IoPortDevice>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.pio.attach(base, size, device)
     }
 
-    fn set_irq_line(&self, line: u32, level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, line: u32, level: bool) -> RhetResult<()> {
         if !self.irqchip {
             return Ok(());
         }
@@ -495,7 +495,7 @@ impl PioHost for KvmHostServices {
             .map_err(|e| kvm_err("set IRQ line", e))
     }
 
-    fn request_power(&self, action: PioPowerAction) -> OmniResult<()> {
+    fn request_power(&self, action: PioPowerAction) -> RhetResult<()> {
         self.shared.request_power(action);
         Ok(())
     }
@@ -519,7 +519,7 @@ impl VirtioPciHost for KvmHostServices {
         id: &str,
         backend: Box<dyn VirtioBackend>,
         attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached> {
+    ) -> RhetResult<VirtioPciAttached> {
         self.attach_backend(id, backend, attach, true)
     }
 
@@ -528,7 +528,7 @@ impl VirtioPciHost for KvmHostServices {
         id: &str,
         program: Arc<dyn IommuProgram>,
         attach: &VirtioPciAttach,
-    ) -> OmniResult<VirtioPciAttached> {
+    ) -> RhetResult<VirtioPciAttached> {
         let (bdf, gsi) = self.allocate_virtio_slot(id, attach, true)?;
         let msi: Arc<dyn MsiSender> = Arc::new(KvmMsiSender {
             vm: Arc::clone(&self.vm),
@@ -570,29 +570,29 @@ impl VirtioPciHost for KvmHostServices {
         id: &str,
         attach: &PcieEndpointAttach,
         build: PcieEndpointBuilder,
-    ) -> OmniResult<PcieEndpointAttached> {
+    ) -> RhetResult<PcieEndpointAttached> {
         let bdf = {
             let mut bus = self.pci.lock_or_recover();
             bus.next_bdf().ok_or_else(|| {
-                OmniError::InvalidConfig(format!("no free PCIe root port for endpoint '{id}'"))
+                RhetError::InvalidConfig(format!("no free PCIe root port for endpoint '{id}'"))
             })?
         };
         let root_gsi = u32::from(ROOT_PORT_GSI_BASE.wrapping_add(bdf.0.wrapping_sub(1)));
         let translation = if let Some(iommu_id) = attach.iommu.as_deref() {
             let routing = self.iommu.lock_or_recover();
             let route = routing.named.get(iommu_id).cloned().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "PCIe endpoint '{id}': unknown virtio-iommu unit '{iommu_id}'"
                 ))
             })?;
             if bdf.0 < route.start_bus {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "PCIe endpoint '{id}': bus {} is outside the VIOT range of virtio-iommu '{iommu_id}' (starting at bus {}); declare the iommu before the endpoint",
                     bdf.0, route.start_bus
                 )));
             }
             let port = attach.dma_port.clone().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "PCIe endpoint '{id}': iommu '{iommu_id}' requires a boundary DmaPort binding"
                 ))
             })?;
@@ -618,7 +618,7 @@ impl VirtioPciHost for KvmHostServices {
         };
         let functions = build(&context)?;
         if functions.is_empty() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PCIe endpoint '{id}' built no functions"
             )));
         }

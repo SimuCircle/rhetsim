@@ -560,7 +560,7 @@ fn try_run(parsed: &ParsedArgs, diag: &crate::cli::logging::Options) -> Result<(
         overrides: Box::new(overrides),
     };
     let mut resolved = request.resolve(&registry).map_err(|error| match error {
-        rhetsim_core::error::OmniError::Io(_) => quick_runtime(error.to_string()),
+        rhetsim_core::error::RhetError::Io(_) => quick_runtime(error.to_string()),
         _ => quick_usage(error.to_string()),
     })?;
     let manifest_dir = resolved.manifest_dir.clone();

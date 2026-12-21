@@ -5,7 +5,7 @@
 //! requests are represented by the boundary id and side; the platform applies
 //! the resulting [`PowerTransition`] to execution scopes.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::{
     BoundaryId, BoundarySideId, DomainPath, DomainPowerState, PowerAction, PowerGrant,
 };
@@ -95,7 +95,7 @@ impl PowerManager {
         side: BoundarySideId,
         target: &DomainPath,
         action: PowerAction,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let allowed = self.grants.iter().any(|grant| {
             &grant.boundary == boundary
                 && grant.side == side
@@ -105,7 +105,7 @@ impl PowerManager {
         if allowed {
             Ok(())
         } else {
-            Err(OmniError::PermissionDenied(format!(
+            Err(RhetError::PermissionDenied(format!(
                 "power grant denied for boundary '{}' side {} -> '{}' action {}",
                 boundary,
                 side.name(),
@@ -120,20 +120,20 @@ impl PowerManager {
         &mut self,
         target: &DomainPath,
         action: PowerAction,
-    ) -> OmniResult<PowerTransition> {
+    ) -> RhetResult<PowerTransition> {
         let from = self
             .states
             .get(target)
             .copied()
-            .ok_or_else(|| OmniError::UnitNotFound(format!("domain '{}'", target.as_str())))?;
+            .ok_or_else(|| RhetError::UnitNotFound(format!("domain '{}'", target.as_str())))?;
         if from == DomainPowerState::Transitioning {
-            return Err(OmniError::Busy(format!(
+            return Err(RhetError::Busy(format!(
                 "domain '{}' already has a power transition in progress",
                 target.as_str()
             )));
         }
         if action == PowerAction::Off && self.always_on.contains(target) {
-            return Err(OmniError::PermissionDenied(format!(
+            return Err(RhetError::PermissionDenied(format!(
                 "domain '{}' is always_on and cannot be powered off",
                 target.as_str()
             )));
@@ -151,7 +151,7 @@ impl PowerManager {
             ),
         };
         if !allowed {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "domain '{}': {} -> {}",
                 target.as_str(),
                 from.name(),

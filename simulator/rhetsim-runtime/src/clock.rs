@@ -48,7 +48,7 @@ impl SimClock {
     }
 
     /// Advance to an absolute time, refusing to move backwards.
-    pub fn advance_to(&self, now_ns: u64) -> rhetsim_core::error::OmniResult<u64> {
+    pub fn advance_to(&self, now_ns: u64) -> rhetsim_core::error::RhetResult<u64> {
         self.inner.advance_to(now_ns)
     }
 

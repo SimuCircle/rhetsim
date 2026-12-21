@@ -2,7 +2,7 @@
 //! reset -> run, across components from different classes.
 
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps};
@@ -21,7 +21,7 @@ use rhetsim_realizer::{Platform, Realizer};
 use rhetsim_runtime::{Scheduler, SchedulerStats};
 use std::sync::Arc;
 
-fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
     let size_mb = ctx
         .config
         .get("size_mb")
@@ -42,7 +42,7 @@ fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
         "rhetsim-mem-sram" => Arc::new(Sram::with_base(ctx.id.as_str(), size, base)),
         "rhetsim-mem-gddr" => Arc::new(Gddr::with_base(ctx.id.as_str(), size, base)),
         other => {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "'{other}' is not a memory kind"
             )));
         }
@@ -50,7 +50,7 @@ fn memory_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     Ok(BuiltMemory { target, host: None })
 }
 
-fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     match ctx.kind {
         "rhetsim-cpu-mock" => Ok(Box::new(MockCpu::new(ctx.id.as_str()))),
         "rhetsim-gpgpu-hetero" => {
@@ -98,7 +98,7 @@ fn unit_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
                 base,
             )))
         }
-        other => Err(OmniError::InvalidConfig(format!(
+        other => Err(RhetError::InvalidConfig(format!(
             "'{other}' is not a unit kind"
         ))),
     }

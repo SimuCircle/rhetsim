@@ -7,7 +7,7 @@
 //! constants and a `RegSpec` table; `describe()` produces the serializable
 //! register map used by IP packaging.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::MemAccessSize;
 
 /// Register access policy.
@@ -206,7 +206,7 @@ impl RegisterBank {
     }
 
     /// Read an indexed register.
-    pub fn read(&mut self, index: usize, size: MemAccessSize) -> OmniResult<u64> {
+    pub fn read(&mut self, index: usize, size: MemAccessSize) -> RhetResult<u64> {
         self.read_at_index(index, 0, size)
     }
 
@@ -216,15 +216,15 @@ impl RegisterBank {
         index: usize,
         size: MemAccessSize,
         value: u64,
-    ) -> OmniResult<WriteOutcome> {
+    ) -> RhetResult<WriteOutcome> {
         self.write_at_index(index, 0, size, value)
     }
 
     /// Read the register covering `offset`.
-    pub fn read_at(&mut self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    pub fn read_at(&mut self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let index = self
             .find(offset, false)
-            .ok_or(OmniError::AddressNotMapped(offset))?;
+            .ok_or(RhetError::AddressNotMapped(offset))?;
         let byte_offset = offset - self.specs[index].offset;
         self.read_at_index(index, byte_offset, size)
     }
@@ -235,10 +235,10 @@ impl RegisterBank {
         offset: u64,
         size: MemAccessSize,
         value: u64,
-    ) -> OmniResult<WriteOutcome> {
+    ) -> RhetResult<WriteOutcome> {
         let index = self
             .find(offset, true)
-            .ok_or(OmniError::AddressNotMapped(offset))?;
+            .ok_or(RhetError::AddressNotMapped(offset))?;
         let byte_offset = offset - self.specs[index].offset;
         self.write_at_index(index, byte_offset, size, value)
     }
@@ -300,15 +300,15 @@ impl RegisterBank {
         index: usize,
         byte_offset: u64,
         size: MemAccessSize,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let spec = self
             .specs
             .get(index)
             .copied()
-            .ok_or(OmniError::AddressNotMapped(index as u64))?;
+            .ok_or(RhetError::AddressNotMapped(index as u64))?;
         if !spec.access.readable() {
             if self.strict {
-                return Err(OmniError::PermissionDenied(format!(
+                return Err(RhetError::PermissionDenied(format!(
                     "register '{}' is write-only",
                     spec.name
                 )));
@@ -331,15 +331,15 @@ impl RegisterBank {
         byte_offset: u64,
         size: MemAccessSize,
         value: u64,
-    ) -> OmniResult<WriteOutcome> {
+    ) -> RhetResult<WriteOutcome> {
         let spec = self
             .specs
             .get(index)
             .copied()
-            .ok_or(OmniError::AddressNotMapped(index as u64))?;
+            .ok_or(RhetError::AddressNotMapped(index as u64))?;
         if !spec.access.writable() {
             if self.strict {
-                return Err(OmniError::PermissionDenied(format!(
+                return Err(RhetError::PermissionDenied(format!(
                     "register '{}' is read-only",
                     spec.name
                 )));

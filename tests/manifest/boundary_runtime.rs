@@ -1,7 +1,7 @@
 //! F1.5 — Channel boundary runtime integration tests.
 
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::security::SecurityWorld;
@@ -122,12 +122,12 @@ struct RecordingSink {
 }
 
 impl IrqSink for RecordingSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.raised.lock().expect("raised").push(irq_num);
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.lowered.lock().expect("lowered").push(irq_num);
         Ok(())
     }
@@ -466,7 +466,7 @@ fn root_bus_cannot_reach_child_view() {
     let error = root
         .read(CHILD_WINDOW, MemAccessSize::U32, 0, SecurityWorld::Root)
         .expect_err("root must not map the child window");
-    assert!(matches!(error, OmniError::AddressNotMapped(_)), "{error}");
+    assert!(matches!(error, RhetError::AddressNotMapped(_)), "{error}");
 }
 
 #[test]

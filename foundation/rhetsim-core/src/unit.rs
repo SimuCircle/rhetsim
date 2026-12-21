@@ -1,6 +1,6 @@
 //! Unit trait / UnitId / UnitCaps / RealizeCtx — 核心组合接口
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::security::SecurityWorld;
 use bitflags::bitflags;
 use std::any::Any;
@@ -330,23 +330,23 @@ pub struct SlotBinding {
 /// and must leave the host unchanged on error.
 pub trait SlotEndpoint: Send {
     /// Attach the child to the container resources.
-    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> OmniResult<()>;
+    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()>;
     /// Detach the child from the container resources before unrealize/drop.
-    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> OmniResult<()>;
+    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()>;
     /// Apply slot power to the attached resources.
     fn set_power(
         &mut self,
         host: &mut dyn std::any::Any,
         binding: &SlotBinding,
         on: bool,
-    ) -> OmniResult<()>;
+    ) -> RhetResult<()>;
     /// Apply the slot attention indicator state.
     fn set_attention(
         &mut self,
         _host: &mut dyn std::any::Any,
         _binding: &SlotBinding,
         _asserted: bool,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -364,17 +364,17 @@ pub trait Unit: Send + Sync + Any + UnitCapabilities {
     fn kind(&self) -> &'static str;
 
     /// realize：连接 Bus、获取资源（平台组装时调用一次）
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         Ok(())
     }
 
     /// unrealize：释放资源（热拔出时调用）
-    fn unrealize(&mut self) -> OmniResult<()> {
+    fn unrealize(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
     /// 复位
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
@@ -392,12 +392,12 @@ pub trait Unit: Send + Sync + Any + UnitCapabilities {
     }
 
     /// Apply slot power state (default: no-op).
-    fn set_power(&mut self, _state: UnitPowerState) -> OmniResult<()> {
+    fn set_power(&mut self, _state: UnitPowerState) -> RhetResult<()> {
         Ok(())
     }
 
     /// Final hot-unplug hook before the unit is dropped (default: no-op).
-    fn shutdown(&mut self) -> OmniResult<()> {
+    fn shutdown(&mut self) -> RhetResult<()> {
         Ok(())
     }
 }

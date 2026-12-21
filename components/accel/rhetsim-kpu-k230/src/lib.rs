@@ -36,7 +36,7 @@ pub use rhetsim_kpu_k230_model_api::{
 use crate::interpreter::{Interpreter, Stop, L2_BANKS, L2_BANK_SIZE};
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
@@ -445,7 +445,7 @@ impl Unit for Kpu {
         "rhetsim-kpu-k230"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
@@ -458,7 +458,7 @@ impl Unit for Kpu {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         *self.state.write_or_recover() = KpuState::default();
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
@@ -671,7 +671,7 @@ impl MemTarget for Kpu {
         MMIO_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
@@ -683,7 +683,7 @@ impl MemTarget for Kpu {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let n = (size as usize).min(8);
         let start = offset as usize;
         let end = start + n;

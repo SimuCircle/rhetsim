@@ -8,7 +8,7 @@
 //! functional step count must never be silently interpreted as nanoseconds.
 
 use crate::bus::mem_bus::MemBus;
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::irq::IrqLine;
 use crate::mem::MemAccessSize;
 use crate::security::SecurityWorld;
@@ -250,18 +250,18 @@ impl CompletionQueue {
     }
 
     /// Execute a request synchronously under a fresh id.
-    pub fn complete_now<F>(&self, request: Request, execute: F) -> OmniResult<Completion>
+    pub fn complete_now<F>(&self, request: Request, execute: F) -> RhetResult<Completion>
     where
-        F: FnOnce(TransactionId, Request) -> OmniResult<Completion>,
+        F: FnOnce(TransactionId, Request) -> RhetResult<Completion>,
     {
         let id = self.next_id();
         execute(id, request)
     }
 
     /// Execute a request and queue its completion for polling.
-    pub fn queue_now<F>(&self, request: Request, execute: F) -> OmniResult<TransactionId>
+    pub fn queue_now<F>(&self, request: Request, execute: F) -> RhetResult<TransactionId>
     where
-        F: FnOnce(TransactionId, Request) -> OmniResult<Completion>,
+        F: FnOnce(TransactionId, Request) -> RhetResult<Completion>,
     {
         let id = self.next_id();
         let completion = execute(id, request)?;
@@ -293,12 +293,12 @@ impl CompletionQueue {
 /// first poll.
 pub trait TransactionEngine: Send + Sync {
     /// Execute a request synchronously and return its completion.
-    fn submit(&self, request: Request) -> OmniResult<Completion>;
+    fn submit(&self, request: Request) -> RhetResult<Completion>;
 
     /// Submit a request for asynchronous completion.
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         let _ = request;
-        Err(OmniError::NotSupported("asynchronous transactions"))
+        Err(RhetError::NotSupported("asynchronous transactions"))
     }
 
     /// Return the next completed asynchronous request, if any.
@@ -313,11 +313,11 @@ pub trait TransactionEngine: Send + Sync {
 }
 
 /// Map a bus error to a completion error code.
-pub fn transaction_error(error: &OmniError) -> TransactionError {
+pub fn transaction_error(error: &RhetError) -> TransactionError {
     match error {
-        OmniError::AddressNotMapped(addr) => TransactionError::Unmapped(*addr),
-        OmniError::InvalidAccessSize(_) => TransactionError::InvalidSize,
-        OmniError::NotSupported(_) => TransactionError::Unsupported,
+        RhetError::AddressNotMapped(addr) => TransactionError::Unmapped(*addr),
+        RhetError::InvalidAccessSize(_) => TransactionError::InvalidSize,
+        RhetError::NotSupported(_) => TransactionError::Unsupported,
         _ => TransactionError::Internal,
     }
 }
@@ -342,7 +342,7 @@ impl MemTransaction {
         &self.bus
     }
 
-    fn execute(&self, id: TransactionId, request: Request) -> OmniResult<Completion> {
+    fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
         match request.op {
             RequestOp::MemRead {
                 addr,
@@ -363,18 +363,18 @@ impl MemTransaction {
                 Ok(()) => Ok(Completion::ok(id, request, 0, size as u64, 0)),
                 Err(error) => Ok(Completion::error(id, request, transaction_error(&error))),
             },
-            _ => Err(OmniError::NotSupported("memory transaction op")),
+            _ => Err(RhetError::NotSupported("memory transaction op")),
         }
     }
 }
 
 impl TransactionEngine for MemTransaction {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.queue
             .complete_now(request, |id, request| self.execute(id, request))
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.queue
             .queue_now(request, |id, request| self.execute(id, request))
     }
@@ -408,7 +408,7 @@ impl IrqTransaction {
         &self.line
     }
 
-    fn execute(&self, id: TransactionId, request: Request) -> OmniResult<Completion> {
+    fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
         match request.op {
             RequestOp::Irq { level } => {
                 let result = if level {
@@ -421,18 +421,18 @@ impl IrqTransaction {
                     Err(error) => Ok(Completion::error(id, request, transaction_error(&error))),
                 }
             }
-            _ => Err(OmniError::NotSupported("irq transaction op")),
+            _ => Err(RhetError::NotSupported("irq transaction op")),
         }
     }
 }
 
 impl TransactionEngine for IrqTransaction {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.queue
             .complete_now(request, |id, request| self.execute(id, request))
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.queue
             .queue_now(request, |id, request| self.execute(id, request))
     }

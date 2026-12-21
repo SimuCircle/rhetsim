@@ -1,6 +1,6 @@
 //! GICv3 system description contributor.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -20,14 +20,14 @@ pub fn behavior_formats() -> Vec<SystemDescFormat> {
     vec![SystemDescFormat::Dtb]
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let num_cpus = unit
         .config
         .get("num_cpus")
         .and_then(|value| value.as_u64())
         .unwrap_or(1);
     if num_cpus == 0 || num_cpus > 256 {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "GICv3 '{}': num_cpus {num_cpus} must be in 1..=256",
             unit.id
         )));
@@ -58,7 +58,7 @@ impl SystemDescriber for Gicv3Describer {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = format!("/soc/interrupt-controller@{:x}", self.base);
         out.bind_unit(&self.unit_id, &path);
         out.add_node(&path)?;

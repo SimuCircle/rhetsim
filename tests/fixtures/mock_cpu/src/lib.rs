@@ -3,7 +3,7 @@
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::backend::mttcg::{MttcgHart, MttcgPlatform};
 use rhetsim_core::boot::BootContext;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
 use std::sync::Arc;
@@ -41,7 +41,7 @@ impl Unit for MockCpu {
         "mock-cpu"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.cycles = 0;
         self.halted = false;
         Ok(())
@@ -57,7 +57,7 @@ rhetsim_kit::unit::unit_capabilities! {
 }
 
 impl ExecutionBackend for MockCpu {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         if self.halted {
             return Ok(0);
         }
@@ -65,7 +65,7 @@ impl ExecutionBackend for MockCpu {
         Ok(budget_ns)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.cycles = 0;
         self.halted = false;
         Ok(())
@@ -75,21 +75,21 @@ impl ExecutionBackend for MockCpu {
         true
     }
 
-    fn pause(&mut self) -> OmniResult<()> {
+    fn pause(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn resume(&mut self) -> OmniResult<()> {
+    fn resume(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
         Ok(self.cycles.to_le_bytes().to_vec())
     }
 
-    fn load_state(&mut self, data: &[u8]) -> OmniResult<()> {
+    fn load_state(&mut self, data: &[u8]) -> RhetResult<()> {
         if data.len() < 8 {
-            return Err(OmniError::SnapshotError(
+            return Err(RhetError::SnapshotError(
                 "mock-cpu state must be 8 bytes".into(),
             ));
         }

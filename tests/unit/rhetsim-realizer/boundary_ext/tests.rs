@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::iommu::{DomainId, IommuAccess, IommuPerms};
 use rhetsim_core::irq::IrqLine;
@@ -61,14 +61,14 @@ impl Sink {
 }
 
 impl IrqSink for Sink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.raises.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         Ok(())
     }
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         self.pulses.lock().unwrap().push(irq_num);
         Ok(())
     }

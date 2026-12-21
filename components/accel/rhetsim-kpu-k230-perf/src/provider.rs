@@ -3,7 +3,7 @@
 use crate::timing::KpuTiming;
 use crate::KpuPerf;
 use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
@@ -12,13 +12,13 @@ use rhetsim_kit::{
 use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 use std::sync::Arc;
 
-fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<Box<dyn Unit>> {
+fn build_kpu_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<KpuConfig>()?;
     let base = config.base.unwrap_or(0x8040_0000);
     let initiator = config.initiator_id.unwrap_or(2);
     let timing = KpuTiming::for_fidelity(level)
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "KPU has no timing model for fidelity '{}'",
                 level.name()
             ))

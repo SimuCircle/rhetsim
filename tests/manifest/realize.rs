@@ -1,7 +1,7 @@
 //! Generic Realizer assembly tests: descriptors, buses, units and realize().
 
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSink, IrqSourceDesc};
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::security::SecurityWorld;
@@ -15,7 +15,7 @@ use rhetsim_realizer::Realizer;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
+fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> {
     let size = ctx
         .config
         .get("size")
@@ -32,7 +32,7 @@ fn dram_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> {
     Ok(BuiltMemory { target, host: None })
 }
 
-fn mock_factory(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn mock_factory(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     Ok(Box::new(MockCpu::new(ctx.id.as_str())))
 }
 
@@ -41,7 +41,7 @@ fn insert_unit(
     kind: &str,
     caps: UnitCaps,
     fidelities: &[FidelityLevel],
-    factory: impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static,
+    factory: impl Fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> + Send + Sync + 'static,
 ) {
     // The A1 gate rejects classes without model evidence, so every probe
     // fidelity gets a named model; non-functional levels carry analytical
@@ -75,7 +75,7 @@ fn insert_unit(
 fn insert_memory(
     catalog: &mut ComponentCatalog,
     kind: &str,
-    factory: impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<BuiltMemory> + Send + Sync + 'static,
+    factory: impl Fn(&ComponentBuildCtx<'_>) -> RhetResult<BuiltMemory> + Send + Sync + 'static,
 ) {
     let class = ComponentClass::builder(kind, ComponentCategory::Misc)
         .version("0.1.0")
@@ -196,7 +196,7 @@ impl Unit for Probe {
         "probe"
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.realized.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -298,13 +298,13 @@ struct SinkState {
 struct SinkHandle(Arc<SinkState>);
 
 impl IrqSink for SinkHandle {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.0.irq.store(irq_num, Ordering::SeqCst);
         self.0.raised.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.0.raised.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -351,7 +351,7 @@ impl Unit for SourceUnit {
         "probe-src"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             *self.line.lock().expect("source line") = Some(line);
         }

@@ -3,7 +3,7 @@
 //! The generic `Platform` and the Linux boot coordinator share the same
 //! scope/boundary transition semantics; only the domain runtime differs.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_kit::{
     Boundary, BoundaryState, DomainPath, ExecutionScope, ExecutionScopeState, PowerAction, ScopeId,
 };
@@ -13,11 +13,11 @@ pub fn apply_scope_power(
     scopes: &mut [ExecutionScope],
     id: ScopeId,
     action: PowerAction,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let scope = scopes
         .iter_mut()
         .find(|scope| scope.id() == id)
-        .ok_or_else(|| OmniError::UnitNotFound(format!("scope {id}")))?;
+        .ok_or_else(|| RhetError::UnitNotFound(format!("scope {id}")))?;
     let state = scope.state();
     match action {
         PowerAction::Off => {
@@ -55,7 +55,7 @@ pub fn apply_scope_power(
 pub fn reset_boundaries_touching(
     boundaries: &mut [Box<dyn Boundary>],
     target: &DomainPath,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     for boundary in boundaries {
         if !boundary.sides().iter().any(|side| &side.domain == target) {
             continue;

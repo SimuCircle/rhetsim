@@ -1,6 +1,6 @@
 //! RISC-V PLIC system description contributor.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -21,21 +21,21 @@ struct PlicDescriber {
     num_contexts: u32,
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let config_num_sources = unit
         .config
         .get("num_sources")
         .and_then(|value| value.as_u64())
         .unwrap_or(64);
     let num_sources = u32::try_from(config_num_sources)
-        .map_err(|_| OmniError::InvalidConfig("PLIC num_sources does not fit u32".to_string()))?;
+        .map_err(|_| RhetError::InvalidConfig("PLIC num_sources does not fit u32".to_string()))?;
     let num_contexts = unit
         .config
         .get("num_contexts")
         .and_then(|value| value.as_u64())
         .unwrap_or(2);
     let num_contexts = u32::try_from(num_contexts)
-        .map_err(|_| OmniError::InvalidConfig("PLIC num_contexts does not fit u32".to_string()))?;
+        .map_err(|_| RhetError::InvalidConfig("PLIC num_contexts does not fit u32".to_string()))?;
     let base = unit
         .window
         .map(|window| window.base)
@@ -63,11 +63,11 @@ impl SystemDescriber for PlicDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let harts = ctx.harts();
         let needed = (harts.len() as u32).saturating_mul(2);
         if self.num_contexts < needed {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PLIC num_contexts {} is smaller than 2 x {} harts",
                 self.num_contexts,
                 harts.len()

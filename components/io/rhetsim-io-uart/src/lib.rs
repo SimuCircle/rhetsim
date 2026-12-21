@@ -7,7 +7,7 @@ use rhetsim_kit::behavior::ComponentBehavior;
 use rhetsim_kit::class::{
     ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
 };
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::host::ConsoleIo;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::regs::{RegisterBank, RegisterMap};
@@ -270,14 +270,14 @@ impl Unit for Uart {
         "rhetsim-io-uart"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             self.set_irq_line(line);
         }
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_state();
         Ok(())
     }
@@ -372,14 +372,14 @@ impl Unit for UartUnit {
         "rhetsim-io-uart"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.uart.id(), "irq") {
             self.uart.set_irq_line(line);
         }
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.uart.reset_state();
         Ok(())
     }
@@ -410,7 +410,7 @@ impl MemTarget for Uart {
         0x100
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let Some(reg) = self.reg_index(offset) else {
             return Ok(0);
         };
@@ -473,7 +473,7 @@ impl MemTarget for Uart {
         }
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         let Some(reg) = self.reg_index(offset) else {
             return Ok(());
         };

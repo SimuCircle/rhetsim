@@ -190,18 +190,18 @@ impl Unit for StaticTimerUnit {
         TIMER_KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Some(irq) = IrqOutput::resolve(ctx.irq_router, &self.id, "irq") {
             self.irq = irq;
         }
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut model = self
             .model
             .lock()
-            .map_err(|_| OmniError::Internal("timer model lock poisoned".to_string()))?;
+            .map_err(|_| RhetError::Internal("timer model lock poisoned".to_string()))?;
         model.reset();
         self.sync_irq(&model);
         let _ = self.irq.lower();
@@ -242,40 +242,40 @@ impl MemTarget for StaticTimerUnit {
             .unwrap_or(0)
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let bytes = size_bytes(size)?;
         let mut model = self
             .model
             .lock()
-            .map_err(|_| OmniError::Internal("timer model lock poisoned".to_string()))?;
+            .map_err(|_| RhetError::Internal("timer model lock poisoned".to_string()))?;
         let value = model
             .read(offset, bytes, self.clock.now_ns())
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         self.sync_irq(&model);
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let bytes = size_bytes(size)?;
         let mut model = self
             .model
             .lock()
-            .map_err(|_| OmniError::Internal("timer model lock poisoned".to_string()))?;
+            .map_err(|_| RhetError::Internal("timer model lock poisoned".to_string()))?;
         model
             .write(offset, bytes, value, self.clock.now_ns())
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         self.sync_irq(&model);
         Ok(())
     }
 }
 
-fn size_bytes(size: MemAccessSize) -> OmniResult<u32> {
+fn size_bytes(size: MemAccessSize) -> RhetResult<u32> {
     match size {
         MemAccessSize::U8 => Ok(1),
         MemAccessSize::U16 => Ok(2),
         MemAccessSize::U32 => Ok(4),
         MemAccessSize::U64 => Ok(8),
-        MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+        MemAccessSize::U128 => Err(RhetError::InvalidAccessSize(16)),
     }
 }
 

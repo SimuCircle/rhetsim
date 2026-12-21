@@ -19,7 +19,7 @@
 
 pub mod system_desc;
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
@@ -65,11 +65,11 @@ pub trait NetBackend: Send {
 
 /// Build the concrete packet backend for a [`NetBackendKind`].
 pub trait NetBackendBuild {
-    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>>;
+    fn build(self, kicker: Arc<dyn RxKicker>) -> RhetResult<Box<dyn NetBackend>>;
 }
 
 impl NetBackendBuild for NetBackendKind {
-    fn build(self, kicker: Arc<dyn RxKicker>) -> OmniResult<Box<dyn NetBackend>> {
+    fn build(self, kicker: Arc<dyn RxKicker>) -> RhetResult<Box<dyn NetBackend>> {
         match self {
             Self::Null => Ok(Box::new(NullBackend)),
             Self::Loopback => Ok(Box::new(LoopbackBackend::default())),
@@ -85,7 +85,7 @@ fn create_net_backend(
     mac: [u8; 6],
     kind: &NetBackendKind,
     kicker: Arc<dyn RxKicker>,
-) -> OmniResult<Box<dyn VirtioBackend>> {
+) -> RhetResult<Box<dyn VirtioBackend>> {
     Ok(Box::new(VirtioNet::with_kind(mac, kind.clone(), kicker)?))
 }
 
@@ -138,13 +138,13 @@ struct SocketBackend {
 }
 
 impl SocketBackend {
-    fn connect(address: &str, kicker: Arc<dyn RxKicker>) -> OmniResult<Self> {
+    fn connect(address: &str, kicker: Arc<dyn RxKicker>) -> RhetResult<Self> {
         let stream = TcpStream::connect(address).map_err(|error| {
-            OmniError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
+            RhetError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
         })?;
         let _ = stream.set_nodelay(true);
         let reader_stream = stream.try_clone().map_err(|error| {
-            OmniError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
+            RhetError::Internal(format!("virtio-net socket-connect '{address}': {error}"))
         })?;
         let frames: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
         let writer: SharedWriter = Arc::new(Mutex::new(Some(stream)));
@@ -176,12 +176,12 @@ impl SocketBackend {
         })
     }
 
-    fn listen(address: &str, kicker: Arc<dyn RxKicker>) -> OmniResult<Self> {
+    fn listen(address: &str, kicker: Arc<dyn RxKicker>) -> RhetResult<Self> {
         let listener = TcpListener::bind(address).map_err(|error| {
-            OmniError::Internal(format!("virtio-net socket-listen '{address}': {error}"))
+            RhetError::Internal(format!("virtio-net socket-listen '{address}': {error}"))
         })?;
         listener.set_nonblocking(true).map_err(|error| {
-            OmniError::Internal(format!("virtio-net socket-listen '{address}': {error}"))
+            RhetError::Internal(format!("virtio-net socket-listen '{address}': {error}"))
         })?;
         let frames: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
         let writer: SharedWriter = Arc::new(Mutex::new(None));
@@ -295,10 +295,10 @@ struct TapBackend {
 }
 
 impl TapBackend {
-    fn new(name: Option<&str>, kicker: Arc<dyn RxKicker>) -> OmniResult<Self> {
+    fn new(name: Option<&str>, kicker: Arc<dyn RxKicker>) -> RhetResult<Self> {
         let name = name.unwrap_or("rhet0");
         if name.is_empty() || name.len() >= libc::IFNAMSIZ {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid TAP interface name '{name}'"
             )));
         }
@@ -307,7 +307,7 @@ impl TapBackend {
             .write(true)
             .open("/dev/net/tun")
             .map_err(|error| {
-                OmniError::Internal(format!("open /dev/net/tun for TAP '{name}': {error}"))
+                RhetError::Internal(format!("open /dev/net/tun for TAP '{name}': {error}"))
             })?;
         // SAFETY: `ifr` is zero-initialized and the name is copied into the
         // fixed-size field below.
@@ -319,7 +319,7 @@ impl TapBackend {
         // SAFETY: the fd is valid and the ioctl initializes `ifr`.
         let result = unsafe { libc::ioctl(file.as_raw_fd(), libc::TUNSETIFF, &mut ifr) };
         if result < 0 {
-            return Err(OmniError::PermissionDenied(format!(
+            return Err(RhetError::PermissionDenied(format!(
                 "TAP '{name}' requires CAP_NET_ADMIN: {}",
                 std::io::Error::last_os_error()
             )));
@@ -444,7 +444,7 @@ impl VirtioNet {
         mac: [u8; 6],
         kind: NetBackendKind,
         kicker: Arc<dyn RxKicker>,
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         Ok(Self {
             mac,
             backend: kind.build(kicker)?,
@@ -469,27 +469,27 @@ impl VirtioNet {
         &mut self,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<usize>> {
+    ) -> RhetResult<Option<usize>> {
         let mut packet = Vec::new();
         for desc in chain {
             if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                 continue;
             }
             let len = usize::try_from(desc.len).map_err(|_| {
-                OmniError::InvalidState("virtio-net TX descriptor length overflow".into())
+                RhetError::InvalidState("virtio-net TX descriptor length overflow".into())
             })?;
             if len > MAX_TX_PACKET_LEN {
-                return Err(OmniError::InvalidState(
+                return Err(RhetError::InvalidState(
                     "virtio-net TX descriptor exceeds the maximum packet length".into(),
                 ));
             }
             let Some(total) = packet.len().checked_add(len) else {
-                return Err(OmniError::InvalidState(
+                return Err(RhetError::InvalidState(
                     "virtio-net TX packet length overflow".into(),
                 ));
             };
             if total > MAX_TX_PACKET_LEN {
-                return Err(OmniError::InvalidState(
+                return Err(RhetError::InvalidState(
                     "virtio-net TX packet exceeds the maximum packet length".into(),
                 ));
             }
@@ -515,7 +515,7 @@ impl VirtioNet {
         &mut self,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         let Some(frame) = self.backend.receive() else {
             return Ok(None);
         };
@@ -585,7 +585,7 @@ impl VirtioBackend for VirtioNet {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         match queue {
             0 => {
                 let written = self.receive_packet(chain, mem)?;
@@ -683,10 +683,10 @@ pub fn virtio_net_class() -> Result<ComponentClass, ComponentError> {
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioNetConfig>()?;
             let kind = NetBackendKind::parse(&config.backend).ok_or_else(|| {
-                OmniError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
+                RhetError::InvalidConfig(format!("unknown virtio-net backend '{}'", config.backend))
             })?;
             let mac = match config.mac.as_deref() {
-                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                Some(text) => parse_mac(text).map_err(RhetError::InvalidConfig)?,
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
             let net = VirtioNet::with_kind(mac, kind, Arc::new(NullKicker))?;
@@ -762,7 +762,7 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
         .unit_factory(|ctx| {
             let config = ctx.config::<VirtioNetPciConfig>()?;
             let mac = match config.mac.as_deref() {
-                Some(text) => parse_mac(text).map_err(OmniError::InvalidConfig)?,
+                Some(text) => parse_mac(text).map_err(RhetError::InvalidConfig)?,
                 None => [0x52, 0x54, 0x00, 0x12, 0x34, 0x56],
             };
             let backend = config.backend.clone();
@@ -772,7 +772,7 @@ pub fn virtio_net_pci_class() -> Result<ComponentClass, ComponentError> {
                 config.host,
                 Box::new(move |kicker| {
                     let kind = NetBackendKind::parse(&backend).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!("unknown virtio-net backend '{backend}'"))
+                        RhetError::InvalidConfig(format!("unknown virtio-net backend '{backend}'"))
                     })?;
                     Ok(Box::new(VirtioNet::with_kind(mac, kind, kicker)?)
                         as Box<dyn VirtioBackend>)

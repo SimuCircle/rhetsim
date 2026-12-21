@@ -1,7 +1,7 @@
 use rhetsim_core::backend::transaction::*;
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::OmniError;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetError;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::irq::IrqSink;
 use rhetsim_core::mem::MemAccessSize;
@@ -37,12 +37,12 @@ impl MemTarget for TestRam {
         self.data.lock().expect("test ram poisoned").len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.lock().expect("test ram poisoned");
         let width = size as usize;
         let start = offset as usize;
         if start + width > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
+            return Err(RhetError::AddressNotMapped(offset));
         }
         let mut value = 0u64;
         for (i, byte) in data[start..start + width].iter().enumerate() {
@@ -51,12 +51,12 @@ impl MemTarget for TestRam {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let mut data = self.data.lock().expect("test ram poisoned");
         let width = size as usize;
         let start = offset as usize;
         if start + width > data.len() {
-            return Err(OmniError::AddressNotMapped(offset));
+            return Err(RhetError::AddressNotMapped(offset));
         }
         for i in 0..width {
             data[start + i] = (val >> (8 * i)) as u8;
@@ -138,12 +138,12 @@ struct MockSink {
 }
 
 impl IrqSink for MockSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.raised.store(irq_num + 1, Ordering::SeqCst);
         Ok(())
     }
 
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.raised.store(0, Ordering::SeqCst);
         Ok(())
     }

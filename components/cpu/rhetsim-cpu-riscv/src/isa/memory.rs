@@ -2,7 +2,7 @@
 
 use crate::isa::arch::ArchState;
 use crate::isa::mmu::{AccessType, PageFault};
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 
 /// Physical and virtual memory operations plus the machine-level side-effect
 /// hooks required by architectural instructions.
@@ -24,7 +24,7 @@ pub trait MemoryOps {
     fn phys_write(&mut self, state: &ArchState, addr: u64, size: usize, value: u64);
 
     /// Fallible physical read; bus errors must propagate to guest faults.
-    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> OmniResult<u64> {
+    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> RhetResult<u64> {
         Ok(self.phys_read(state, addr, size))
     }
 
@@ -35,7 +35,7 @@ pub trait MemoryOps {
         addr: u64,
         size: usize,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.phys_write(state, addr, size, value);
         Ok(())
     }
@@ -64,7 +64,7 @@ pub trait MemoryOps {
         rd: u8,
         src: u64,
         pa: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.amo(state, funct5, funct3, rd, src, pa);
         Ok(())
     }

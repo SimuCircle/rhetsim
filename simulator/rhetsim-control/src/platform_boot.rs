@@ -8,7 +8,7 @@
 //! root.
 
 use crate::execute::BuiltPlatform;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::BootSide;
 use rhetsim_kit::{
     BoundaryProbe, BoundarySideId, DomainPath, DomainPowerState, ExecutionScopeState, PowerAction,
@@ -122,7 +122,7 @@ pub fn sync_domain_scope(
     built: &mut BuiltPlatform,
     scheduler: &mut Scheduler,
     path: &DomainPath,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     let Some(scope) = built
         .platform
         .domain(path)
@@ -164,13 +164,13 @@ impl PlatformBootBackend<'_> {
             .filter(|scope| self.scheduler.is_free_running(*scope))
     }
 
-    fn state(&self, path: &DomainPath) -> OmniResult<DomainPowerState> {
+    fn state(&self, path: &DomainPath) -> RhetResult<DomainPowerState> {
         self.built.platform.power_state(path).ok_or_else(|| {
-            OmniError::UnitNotFound(format!("boot sequence domain '{}'", path.as_str()))
+            RhetError::UnitNotFound(format!("boot sequence domain '{}'", path.as_str()))
         })
     }
 
-    fn apply_power(&mut self, path: &DomainPath, action: PowerAction) -> OmniResult<()> {
+    fn apply_power(&mut self, path: &DomainPath, action: PowerAction) -> RhetResult<()> {
         let from = self.state(path)?;
         let to = match action {
             PowerAction::Off => DomainPowerState::Off,
@@ -197,7 +197,7 @@ impl PlatformBootBackend<'_> {
             .collect()
     }
 
-    fn sync_scope_effects(&mut self, previous: Vec<(u32, ExecutionScopeState)>) -> OmniResult<()> {
+    fn sync_scope_effects(&mut self, previous: Vec<(u32, ExecutionScopeState)>) -> RhetResult<()> {
         for (scope, previous_state) in previous {
             self.scheduler
                 .sync_scope_power_transition(scope, previous_state)?;
@@ -211,9 +211,9 @@ impl PlatformBootBackend<'_> {
         side: BootSide,
         register: u8,
         value: u64,
-    ) -> OmniResult<bool> {
+    ) -> RhetResult<bool> {
         let boundary = self.built.platform.boundary(boundary_id).ok_or_else(|| {
-            OmniError::UnitNotFound(format!("boot sequence boundary '{boundary_id}'"))
+            RhetError::UnitNotFound(format!("boot sequence boundary '{boundary_id}'"))
         })?;
         let side = match side {
             BootSide::A => BoundarySideId::A,
@@ -225,7 +225,7 @@ impl PlatformBootBackend<'_> {
 }
 
 impl BootBackend for PlatformBootBackend<'_> {
-    fn power_on(&mut self, domain: &str) -> OmniResult<()> {
+    fn power_on(&mut self, domain: &str) -> RhetResult<()> {
         let path = Self::path(domain);
         let from = self.state(&path)?;
         let cold = from != DomainPowerState::On;
@@ -234,48 +234,48 @@ impl BootBackend for PlatformBootBackend<'_> {
         if cold {
             self.ops
                 .cold_boot(&path, self.built, self.scheduler)
-                .map_err(OmniError::InvalidConfig)?;
+                .map_err(RhetError::InvalidConfig)?;
         }
         self.sync_scope_effects(previous)?;
         Ok(())
     }
 
-    fn power_off(&mut self, domain: &str) -> OmniResult<()> {
+    fn power_off(&mut self, domain: &str) -> RhetResult<()> {
         let path = Self::path(domain);
         let previous = self.scope_states(&path);
         self.apply_power(&path, PowerAction::Off)?;
         self.ops
             .power_off_domain(&path, self.built, self.scheduler)
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         self.sync_scope_effects(previous)?;
         Ok(())
     }
 
-    fn reset(&mut self, domain: &str) -> OmniResult<()> {
+    fn reset(&mut self, domain: &str) -> RhetResult<()> {
         let path = Self::path(domain);
         let scopes = self.built.platform.scopes_for_domain(&path);
         self.built.platform.set_power(&path, PowerAction::Reset)?;
         self.ops
             .cold_boot(&path, self.built, self.scheduler)
-            .map_err(OmniError::InvalidConfig)?;
+            .map_err(RhetError::InvalidConfig)?;
         for scope in scopes {
             self.scheduler.cold_boot_scope(scope)?;
         }
         Ok(())
     }
 
-    fn load_firmware(&mut self, domain: &str) -> OmniResult<()> {
+    fn load_firmware(&mut self, domain: &str) -> RhetResult<()> {
         let path = Self::path(domain);
         if path.is_root() {
             return Ok(());
         }
         if self.built.platform.domain(&path).is_none() {
-            return Err(OmniError::UnitNotFound(format!(
+            return Err(RhetError::UnitNotFound(format!(
                 "boot sequence domain '{domain}'"
             )));
         }
         if self.state(&path)? == DomainPowerState::Off {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "boot sequence: domain '{domain}' has no machine; add a power_on step first"
             )));
         }
@@ -290,15 +290,15 @@ impl BootBackend for PlatformBootBackend<'_> {
         register: u8,
         value: u64,
         timeout_steps: u64,
-    ) -> OmniResult<bool> {
+    ) -> RhetResult<bool> {
         let path = Self::path(domain);
         let Some(target) = self.active_child_scope(&path) else {
-            return Err(OmniError::UnitNotFound(format!(
+            return Err(RhetError::UnitNotFound(format!(
                 "boot sequence wait_ready domain '{domain}' has no active child machine"
             )));
         };
         if self.state(&path)? != DomainPowerState::On {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "boot sequence: domain '{domain}' is not powered on"
             )));
         }
@@ -312,7 +312,7 @@ impl BootBackend for PlatformBootBackend<'_> {
                 paused.push(scope);
             }
         }
-        let result = (|| -> OmniResult<bool> {
+        let result = (|| -> RhetResult<bool> {
             let mut retired = 0u64;
             loop {
                 if self.probe_ready(boundary, side, register, value)? {
@@ -342,7 +342,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         result
     }
 
-    fn release(&mut self, domain: &str) -> OmniResult<()> {
+    fn release(&mut self, domain: &str) -> RhetResult<()> {
         self.power_on(domain)?;
         if domain == "root" {
             self.root_released = true;
@@ -350,7 +350,7 @@ impl BootBackend for PlatformBootBackend<'_> {
         Ok(())
     }
 
-    fn delay(&mut self, steps: u64) -> OmniResult<()> {
+    fn delay(&mut self, steps: u64) -> RhetResult<()> {
         let root_scope = self.built.platform.root().execution.scope;
         let scope_ids: Vec<u32> = self.built.scopes.iter().map(|scope| scope.id).collect();
         for scope in scope_ids {

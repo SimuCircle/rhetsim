@@ -1,7 +1,7 @@
 //! Component class for the PCI host bridge and its ECAM/MMIO windows.
 
 use crate::PciHost;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::pio::IoPortDevice;
 use rhetsim_kit::service::{find_any_pio_host, find_pio_host, SharedServices};
@@ -184,7 +184,7 @@ impl PciHostUnit {
         &mut self,
         host_id: Option<String>,
         services: SharedServices,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         rhetsim_pci::publish_pci_host(&services, self.id.as_str(), Arc::clone(&self.host))?;
         if let Some(host_id) = host_id {
             rhetsim_pci::publish_pci_host(&services, &host_id, Arc::clone(&self.host))?;
@@ -208,13 +208,13 @@ impl PciHostUnit {
             .is_some_and(|(base, size)| (base..base + size).contains(&addr))
     }
 
-    fn access_len(size: MemAccessSize) -> OmniResult<usize> {
+    fn access_len(size: MemAccessSize) -> RhetResult<usize> {
         match size {
             MemAccessSize::U8 => Ok(1),
             MemAccessSize::U16 => Ok(2),
             MemAccessSize::U32 => Ok(4),
             MemAccessSize::U64 => Ok(8),
-            MemAccessSize::U128 => Err(OmniError::InvalidAccessSize(16)),
+            MemAccessSize::U128 => Err(RhetError::InvalidAccessSize(16)),
         }
     }
 }
@@ -228,10 +228,10 @@ impl Unit for PciHostUnit {
         KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = match &self.host_id {
             Some(host_id) => Some(find_pio_host(&self.services, host_id).ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "PCI host '{}': machine host '{}' does not expose a PIO host",
                     self.id, host_id
                 ))
@@ -250,7 +250,7 @@ impl Unit for PciHostUnit {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -293,7 +293,7 @@ impl MemTarget for PciHostUnit {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let len = Self::access_len(size)?;
         let addr = self.base + offset;
         let mut data = [0u8; 8];
@@ -303,15 +303,15 @@ impl MemTarget for PciHostUnit {
         } else if self.is_mmio_addr(addr) {
             host.mmio_read(addr, &mut data[..len])
         } else {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         };
         if !ok {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(u64::from_le_bytes(data))
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let len = Self::access_len(size)?;
         let addr = self.base + offset;
         let bytes = value.to_le_bytes();
@@ -321,10 +321,10 @@ impl MemTarget for PciHostUnit {
         } else if self.is_mmio_addr(addr) {
             host.mmio_write(addr, &bytes[..len])
         } else {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         };
         if !ok {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(())
     }

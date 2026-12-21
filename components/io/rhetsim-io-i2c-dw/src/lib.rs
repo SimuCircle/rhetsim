@@ -16,7 +16,7 @@ pub mod device;
 pub use device::{lt9611, ov5647, ov5647_with_hook, I2cDevice, RegisterSlave, StreamHook};
 
 use rhetsim_kit::diag::trace;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
@@ -273,7 +273,7 @@ impl Unit for DwI2c {
         "rhetsim-io-i2c-dw"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             self.set_irq_line(line);
         }
@@ -307,7 +307,7 @@ impl Unit for DwI2c {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut inner = self.inner.lock_or_recover();
         inner.enabled = false;
         inner.target = 0;
@@ -350,7 +350,7 @@ impl MemTarget for DwI2c {
         0x1000
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let word = Self::read_register(&mut inner, register);
@@ -365,7 +365,7 @@ impl MemTarget for DwI2c {
         Ok((u64::from(word) >> shift) & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut inner = self.inner.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;

@@ -1,7 +1,7 @@
 use rhetsim_io_k230_media::frame::pattern;
 use rhetsim_io_k230_media::isp::*;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::mem::MemTarget;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
@@ -30,7 +30,7 @@ impl MemTarget for Ram {
     fn size(&self) -> u64 {
         self.data.read().expect("ram").len() as u64
     }
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let data = self.data.read().expect("ram");
         let mut value = 0u64;
         for i in 0..size as usize {
@@ -38,7 +38,7 @@ impl MemTarget for Ram {
         }
         Ok(value)
     }
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut data = self.data.write().expect("ram");
         for i in 0..size as usize {
             data[offset as usize + i] = (value >> (i * 8)) as u8;
@@ -48,11 +48,11 @@ impl MemTarget for Ram {
 }
 
 impl IrqSink for Sink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.level.store(true, Ordering::Relaxed);
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.level.store(false, Ordering::Relaxed);
         Ok(())
     }

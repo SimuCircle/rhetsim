@@ -11,7 +11,7 @@ impl Unit for KvmCpu {
         "rhetsim-cpu-x86"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_hart()
     }
 }
@@ -24,14 +24,14 @@ impl rhetsim_kit::unit::UnitProperties for KvmCpu {
         }
     }
 
-    fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
+    fn set_property(&mut self, key: &str, value: &str) -> RhetResult<()> {
         match key {
             "console" => {
                 let enabled = matches!(value, "1" | "true" | "on" | "yes");
                 self.set_console(enabled);
                 Ok(())
             }
-            _ => Err(OmniError::NotSupported("set_property")),
+            _ => Err(RhetError::NotSupported("set_property")),
         }
     }
 }
@@ -59,7 +59,7 @@ rhetsim_kit::unit::unit_capabilities! {
 }
 
 impl ExecutionBackend for KvmCpu {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         if self.halted || self.paused || budget_ns == 0 {
             return Ok(0);
         }
@@ -96,7 +96,7 @@ impl ExecutionBackend for KvmCpu {
         // checker interrupts a blocked KVM_RUN with SIGUSR1 so exec() honors
         // budget_ns, while the VcpuFd and cumulative exit guard survive.
         if self.vcpus.len() != 1 {
-            return Err(OmniError::NotSupported(
+            return Err(RhetError::NotSupported(
                 "use run_smp for a multi-vCPU x86 VM",
             ));
         }
@@ -111,7 +111,7 @@ impl ExecutionBackend for KvmCpu {
         Ok(budget_ns)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.reset_hart()
     }
 
@@ -119,22 +119,22 @@ impl ExecutionBackend for KvmCpu {
         true
     }
 
-    fn pause(&mut self) -> OmniResult<()> {
+    fn pause(&mut self) -> RhetResult<()> {
         self.paused = true;
         Ok(())
     }
 
-    fn resume(&mut self) -> OmniResult<()> {
+    fn resume(&mut self) -> RhetResult<()> {
         self.paused = false;
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
-        Err(OmniError::NotSupported("x86 kvm snapshot"))
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
+        Err(RhetError::NotSupported("x86 kvm snapshot"))
     }
 
-    fn load_state(&mut self, _data: &[u8]) -> OmniResult<()> {
-        Err(OmniError::NotSupported("x86 kvm snapshot"))
+    fn load_state(&mut self, _data: &[u8]) -> RhetResult<()> {
+        Err(RhetError::NotSupported("x86 kvm snapshot"))
     }
 
     fn backend_name(&self) -> &'static str {

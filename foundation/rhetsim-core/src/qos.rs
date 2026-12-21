@@ -11,7 +11,7 @@
 //! times on the same axis; scheduling and global time remain owned by
 //! `SyncBus`/`TimingCoordinator`/`Scheduler`.
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::sync::MutexExt;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ impl QosArbitration {
 ///   As with `MemoryTiming`, `1 GB/s == 1 byte/ns`.
 /// - `latency_ns`: fixed per-request injection latency.
 /// - `queue_depth`: maximum waiting requests (`0` means unbounded); a waiting
-///   request beyond the depth returns [`OmniError::Busy`].
+///   request beyond the depth returns [`RhetError::Busy`].
 /// - `arbitration`: selection policy among waiting requests when the resource
 ///   becomes free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -170,7 +170,7 @@ pub trait QosModel: Send + Sync {
     /// Requests are admitted by arrival time; service is non-preemptive and
     /// serialized through one resource. Returned completions are in service
     /// completion order.
-    fn plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>>;
+    fn plan(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>>;
 
     /// Service time for one request under this model's profile.
     fn service_ns(&self, bytes: u64) -> u64 {
@@ -211,7 +211,7 @@ pub trait QosModel: Send + Sync {
 /// - arrivals at the same timestamp preserve input order unless
 ///   [`QosArbitration::StrictPriority`] selects by priority;
 /// - an arrival strictly before the active completion is queued; waiting
-///   requests beyond `queue_depth` fail with [`OmniError::Busy`];
+///   requests beyond `queue_depth` fail with [`RhetError::Busy`];
 /// - requests arriving exactly at a completion time are admitted together
 ///   with existing waiting requests for the next arbitration pick;
 /// - the completion list is ordered by completion.
@@ -265,7 +265,7 @@ impl QosModel for DeterministicQos {
         &self.profile
     }
 
-    fn plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>> {
+    fn plan(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>> {
         let mut arrival_order: Vec<usize> = (0..requests.len()).collect();
         arrival_order.sort_by_key(|&index| (requests[index].arrival_ns, index));
         let mut cursor = 0usize;
@@ -308,7 +308,7 @@ impl QosModel for DeterministicQos {
                 });
                 if self.profile.queue_depth > 0 && waiting.len() > self.profile.queue_depth as usize
                 {
-                    return Err(OmniError::Busy(format!(
+                    return Err(RhetError::Busy(format!(
                         "qos queue overflow: {} waiting requests exceed depth {}",
                         waiting.len(),
                         self.profile.queue_depth
@@ -326,7 +326,7 @@ impl QosModel for DeterministicQos {
                     if self.profile.queue_depth > 0
                         && waiting.len() > self.profile.queue_depth as usize
                     {
-                        return Err(OmniError::Busy(format!(
+                        return Err(RhetError::Busy(format!(
                             "qos queue overflow: {} waiting requests exceed depth {}",
                             waiting.len(),
                             self.profile.queue_depth
@@ -364,7 +364,7 @@ impl QosModel for DeterministicQos {
 /// - [`TimedQosAdapter::submit`] / [`TimedQosAdapter::submit_with`] admit one
 ///   transaction on the adapter's current clock axis (advanced externally by
 ///   [`SharedTimingModel::advance_ns`]); a queue overflow propagates
-///   [`OmniError::Busy`] unchanged from the configured profile;
+///   [`RhetError::Busy`] unchanged from the configured profile;
 /// - [`SharedTimingModel::next_event_ns`] is the active request's `ready_ns`;
 /// - [`SharedTimingModel::advance_ns`] completes every request whose
 ///   deadline has passed and [`SharedTimingModel::take_events`] reports the
@@ -478,8 +478,8 @@ impl TimedQosAdapter {
 
     /// Submit one fabric transaction of `bytes` at the adapter's current
     /// clock; returns the transaction id. A queue overflow propagates the
-    /// configured profile's [`OmniError::Busy`] and admits nothing.
-    pub fn submit(&self, bytes: u64, priority: u8) -> OmniResult<u64> {
+    /// configured profile's [`RhetError::Busy`] and admits nothing.
+    pub fn submit(&self, bytes: u64, priority: u8) -> RhetResult<u64> {
         self.submit_with(bytes, priority, || Ok(()))
             .map(|(id, ())| id)
     }
@@ -494,13 +494,13 @@ impl TimedQosAdapter {
         &self,
         bytes: u64,
         priority: u8,
-        action: impl FnOnce() -> OmniResult<T>,
-    ) -> OmniResult<(u64, T)> {
+        action: impl FnOnce() -> RhetResult<T>,
+    ) -> RhetResult<(u64, T)> {
         let mut state = self.state.lock_or_recover();
         if self.profile.queue_depth > 0 && state.active.is_some() {
             let waiting = state.waiting.len() + 1;
             if waiting > self.profile.queue_depth as usize {
-                return Err(OmniError::Busy(format!(
+                return Err(RhetError::Busy(format!(
                     "qos queue overflow: {waiting} waiting requests exceed depth {}",
                     self.profile.queue_depth
                 )));
@@ -591,7 +591,7 @@ impl crate::bus::timing_coordinator::SharedTimingModel for TimedQosAdapter {
             .map(|active| active.completion.ready_ns)
     }
 
-    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+    fn advance_ns(&self, now_ns: u64) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         if now_ns < state.now_ns {
             return Ok(());

@@ -77,7 +77,7 @@ struct BuildContext {
 
 impl RiscvSocDevice {
     /// Create a standalone device for tests (no child-domain bridge).
-    pub fn new(bdf: (u8, u8, u8), msi: Arc<dyn MsiSender>) -> rhetsim_kit::error::OmniResult<Self> {
+    pub fn new(bdf: (u8, u8, u8), msi: Arc<dyn MsiSender>) -> rhetsim_kit::error::RhetResult<Self> {
         Self::new_with_options(bdf, msi, RiscvSocOptions::default())
     }
 
@@ -86,7 +86,7 @@ impl RiscvSocDevice {
         bdf: (u8, u8, u8),
         msi: Arc<dyn MsiSender>,
         options: RiscvSocOptions,
-    ) -> rhetsim_kit::error::OmniResult<Self> {
+    ) -> rhetsim_kit::error::RhetResult<Self> {
         let os_mode = options.inner_os.is_some();
         let dram_size = if os_mode {
             INNER_OS_DRAM_SIZE
@@ -109,7 +109,7 @@ impl RiscvSocDevice {
             inner_mem.write_bytes(0, firmware)?;
         } else if !os_mode {
             return Err(
-                rhetsim_kit::error::OmniError::InvalidConfig(
+                rhetsim_kit::error::RhetError::InvalidConfig(
                     "bare-metal RISC-V SoC endpoint requires firmware (set RHETSIM_RISCV_SOC_FIRMWARE or pass --riscv-soc-firmware)"
                         .into(),
                 ),
@@ -134,7 +134,7 @@ impl RiscvSocDevice {
         mut options: RiscvSocOptions,
         bridge: Arc<DpuBridge>,
         timeline: Option<TimelineHandle>,
-    ) -> rhetsim_kit::error::OmniResult<Self> {
+    ) -> rhetsim_kit::error::RhetResult<Self> {
         let guest_mem: Arc<dyn GuestMem> = context.guest_mem.clone();
         options.guest_mem = Some(Arc::clone(&guest_mem));
         options.guest_size = context.guest_size;
@@ -160,7 +160,7 @@ impl RiscvSocDevice {
         Ok(device)
     }
 
-    fn build(args: BuildContext) -> rhetsim_kit::error::OmniResult<Self> {
+    fn build(args: BuildContext) -> rhetsim_kit::error::RhetResult<Self> {
         let BuildContext {
             bdf,
             msi,
@@ -319,7 +319,7 @@ impl RiscvSocDevice {
     }
 
     /// Sample the inner clock against the host-driven outer clock.
-    pub fn sample_time_bridge(&self, tag: &str) -> rhetsim_kit::error::OmniResult<u64> {
+    pub fn sample_time_bridge(&self, tag: &str) -> rhetsim_kit::error::RhetResult<u64> {
         let outer_ns = self.host_bridge.sim_now_ns();
         let inner_ns = self.inner_time_ns();
         if let Some(timeline) = &self.timeline {
@@ -362,7 +362,7 @@ impl Drop for RiscvSocDevice {
     }
 }
 
-fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::error::OmniResult<()> {
+fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::error::RhetResult<()> {
     let mut images = Vec::with_capacity(4);
     for (name, kind) in [
         ("firmware", AssetKind::FIRMWARE),
@@ -371,7 +371,7 @@ fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::err
         ("initrd", AssetKind::INITRD),
     ] {
         let asset = ctx.asset(kind).ok_or_else(|| {
-            rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::error::RhetError::InvalidConfig(format!(
                 "inner OS {name} boot asset is missing"
             ))
         })?;
@@ -381,22 +381,22 @@ fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::err
     let window_end = SHARED_WINDOW_BASE + SHARED_WINDOW_SIZE;
     for (name, addr, data) in &images {
         if data.is_empty() {
-            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            return Err(rhetsim_kit::error::RhetError::InvalidConfig(format!(
                 "inner OS {name} image is empty"
             )));
         }
         let end = addr.checked_add(data.len() as u64).ok_or_else(|| {
-            rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            rhetsim_kit::error::RhetError::InvalidConfig(format!(
                 "inner OS {name} image range overflows"
             ))
         })?;
         if *addr < INNER_DRAM_BASE || end > dram_end {
-            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            return Err(rhetsim_kit::error::RhetError::InvalidConfig(format!(
                 "inner OS {name} image {addr:#x}..{end:#x} is outside inner DRAM"
             )));
         }
         if ranges_overlap(*addr, end, SHARED_WINDOW_BASE, window_end) {
-            return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+            return Err(rhetsim_kit::error::RhetError::InvalidConfig(format!(
                 "inner OS {name} image overlaps the shared window"
             )));
         }
@@ -406,7 +406,7 @@ fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::err
         for (second_name, second_addr, second) in images.iter().skip(index + 1) {
             let second_end = *second_addr + second.len() as u64;
             if ranges_overlap(*first_addr, first_end, *second_addr, second_end) {
-                return Err(rhetsim_kit::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_kit::error::RhetError::InvalidConfig(format!(
                     "inner OS images {first_name} and {second_name} overlap"
                 )));
             }
@@ -415,7 +415,7 @@ fn load_inner_os_images(dram: &DpuMemory, ctx: &BootContext) -> rhetsim_kit::err
     for (name, addr, data) in images {
         dram.write_bytes(addr - INNER_DRAM_BASE, data)
             .map_err(|error| {
-                rhetsim_kit::error::OmniError::Internal(format!(
+                rhetsim_kit::error::RhetError::Internal(format!(
                     "load inner OS {name} image into DRAM: {error}"
                 ))
             })?;

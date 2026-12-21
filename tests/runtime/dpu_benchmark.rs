@@ -16,7 +16,7 @@
 
 use rhetsim_core::backend::timing::FidelityLevel;
 use rhetsim_core::checker::Violation;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::IommuPerms;
 use rhetsim_core::irq::{MsiDesc, MsiSender};
 use rhetsim_core::mem::GuestMem;
@@ -96,7 +96,7 @@ struct RecorderMsi {
 }
 
 impl MsiSender for RecorderMsi {
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()> {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
         self.sent.lock().unwrap().push(*desc);
         Ok(())
     }
@@ -130,30 +130,30 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(len)
-            .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest read overflow".into()))?;
         self.data
             .lock()
             .unwrap()
             .get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let start = usize::try_from(addr)
-            .map_err(|_| OmniError::Internal("guest address overflow".into()))?;
+            .map_err(|_| RhetError::Internal("guest address overflow".into()))?;
         let end = start
             .checked_add(bytes.len())
-            .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest write overflow".into()))?;
         let mut data = self.data.lock().unwrap();
         let slice = data
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         slice.copy_from_slice(bytes);
         Ok(())
     }

@@ -7,7 +7,7 @@
 use crate::manifest::{BootDesc, BusDesc, FidelityRequest, Manifest, UnitDesc};
 use rhetsim_core::backend::execution::BackendKind;
 use rhetsim_core::backend::timing::TimingKind;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::qos::{QosArbitration, QosProfile};
 use rhetsim_core::security::MemSecurity;
 pub use rhetsim_core::slot::SlotSpec;
@@ -83,8 +83,8 @@ pub struct ExpandedManifest {
 
 impl ExpandedManifest {
     /// Serialize to TOML for `--print-expanded`.
-    pub fn to_toml(&self) -> OmniResult<String> {
-        toml::to_string(self).map_err(|error| OmniError::InvalidConfig(error.to_string()))
+    pub fn to_toml(&self) -> RhetResult<String> {
+        toml::to_string(self).map_err(|error| RhetError::InvalidConfig(error.to_string()))
     }
 
     /// The root domain, if present.
@@ -109,12 +109,12 @@ impl ExpandedManifest {
     }
 
     /// Reject two authorities for the root boot assets.
-    pub fn check_boot_selection(&self) -> OmniResult<()> {
+    pub fn check_boot_selection(&self) -> RhetResult<()> {
         let Some(root) = self.root() else {
             return Ok(());
         };
         if root.boot.is_some() && !self.boot.is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "root domain declares [domains.boot] while the top-level [boot] table is also non-empty; declare root boot assets in exactly one place".to_string(),
             ));
         }
@@ -128,9 +128,9 @@ impl ExpandedManifest {
 
     /// Validate the domain tree and return domains in canonical order
     /// (root first, then parents before children).
-    pub fn domain_plan(&self) -> OmniResult<Vec<DomainPlan<'_>>> {
+    pub fn domain_plan(&self) -> RhetResult<Vec<DomainPlan<'_>>> {
         if self.domains.is_empty() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "expanded manifest has no domains; exactly one root domain is required".into(),
             ));
         }
@@ -138,12 +138,12 @@ impl ExpandedManifest {
         let mut indices: HashMap<&str, usize> = HashMap::new();
         for (index, domain) in self.domains.iter().enumerate() {
             if domain.id.is_empty() {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "expanded manifest contains a domain with an empty id".into(),
                 ));
             }
             if domain.id != "root" && domain.id.contains('.') {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "domain '{}' must be a single path segment; declare parent = '{}' and id = '{}'",
                     domain.id,
                     domain.id.rsplit_once('.').map(|(parent, _)| parent).unwrap_or("root"),
@@ -151,7 +151,7 @@ impl ExpandedManifest {
                 )));
             }
             if indices.insert(domain.id.as_str(), index).is_some() {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "domain '{}' is declared more than once",
                     domain.id
                 )));
@@ -164,18 +164,18 @@ impl ExpandedManifest {
             .enumerate()
             .filter(|(_, domain)| domain.parent.is_none());
         let Some((root_index, root)) = roots.next() else {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "expanded manifest has no root domain".into(),
             ));
         };
         if root.id != "root" {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "root domain id must be 'root', found '{}'",
                 root.id
             )));
         }
         if let Some((_, extra)) = roots.next() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "expanded manifest has multiple root domains: 'root', '{}'",
                 extra.id
             )));
@@ -186,13 +186,13 @@ impl ExpandedManifest {
                 continue;
             };
             if parent == domain.id {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "domain '{}' must not be its own parent",
                     domain.id
                 )));
             }
             if !indices.contains_key(parent) {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "domain '{}' has unknown parent '{}'",
                     domain.id, parent
                 )));
@@ -248,7 +248,7 @@ impl ExpandedManifest {
                 .map(|domain| domain.id.as_str())
                 .collect();
             unreachable.sort_unstable();
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "domain tree contains a cycle or unreachable domains: {}",
                 unreachable.join(", ")
             )));
@@ -258,7 +258,7 @@ impl ExpandedManifest {
     }
 
     /// Return a copy with domains in canonical order.
-    pub fn canonicalized(&self) -> OmniResult<Self> {
+    pub fn canonicalized(&self) -> RhetResult<Self> {
         let plan = self.domain_plan()?;
         let domains = plan.into_iter().map(|item| item.domain.clone()).collect();
         Ok(Self {

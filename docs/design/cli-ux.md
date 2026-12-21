@@ -162,7 +162,7 @@ rhetsim-test run ./manifest.toml --batch \
 - `evidence`/`logs` 命令与 evidence 契约对齐。
 
 **CLI-UX-ERR — 错误收敛**
-- 统一 `OmniError`/控制面错误到退出码与文本；boot 路径不直接
+- 统一 `RhetError`/控制面错误到退出码与文本；boot 路径不直接
   `process::exit`；提供稳定的 exit code 表。
 
 **CLI-UX-CMD — 子命令形态**

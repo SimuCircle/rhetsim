@@ -1,7 +1,7 @@
 use rhetsim_fdt::Fdt;
 use rhetsim_fdt::Node;
 use rhetsim_fdt::Property;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormats, SystemDescSink,
     SystemDescUnit, SystemDescriber,
@@ -77,7 +77,7 @@ impl SystemDescriber for FakeIntcDescriber {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = "/soc/interrupt-controller@c000000";
         out.bind_unit(&self.unit_id, path);
         out.add_node(path)?;
@@ -102,7 +102,7 @@ fn intc_catalog() -> ComponentCatalog {
             }))
         })
         .unit_factory(|_| {
-            Err(rhetsim_core::error::OmniError::InvalidConfig(
+            Err(rhetsim_core::error::RhetError::InvalidConfig(
                 "test describer only".to_string(),
             ))
         })

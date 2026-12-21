@@ -12,7 +12,7 @@
 
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
 use rhetsim_core::iommu::TranslationState;
@@ -273,8 +273,8 @@ impl DmaPort {
         translation
             .translate(self.stream(), request.iova, len, access)
             .map_err(|error| match error {
-                OmniError::AddressNotMapped(_) => DmaStatus::TranslationFault,
-                OmniError::PermissionDenied(_) => DmaStatus::PermissionDenied,
+                RhetError::AddressNotMapped(_) => DmaStatus::TranslationFault,
+                RhetError::PermissionDenied(_) => DmaStatus::PermissionDenied,
                 _ => DmaStatus::TargetFault,
             })
     }
@@ -313,7 +313,7 @@ impl DmaPort {
 }
 
 impl DmaTarget {
-    fn read(&self, pa: u64, len: usize, stream: u32, world: SecurityWorld) -> OmniResult<Vec<u8>> {
+    fn read(&self, pa: u64, len: usize, stream: u32, world: SecurityWorld) -> RhetResult<Vec<u8>> {
         match self {
             Self::MemBus(bus) => bus.read_bytes(pa, len, stream, world),
             Self::HostMemory(memory) => {
@@ -321,9 +321,9 @@ impl DmaTarget {
                 let size = memory.size();
                 let end = pa
                     .checked_add(len as u64)
-                    .ok_or(OmniError::AddressNotMapped(pa))?;
+                    .ok_or(RhetError::AddressNotMapped(pa))?;
                 if pa < base || end > base.saturating_add(size) {
-                    return Err(OmniError::AddressNotMapped(pa));
+                    return Err(RhetError::AddressNotMapped(pa));
                 }
                 let mut data = vec![0u8; len];
                 memory.read_bytes(pa - base, &mut data)?;
@@ -332,7 +332,7 @@ impl DmaTarget {
         }
     }
 
-    fn write(&self, pa: u64, data: &[u8], stream: u32, world: SecurityWorld) -> OmniResult<()> {
+    fn write(&self, pa: u64, data: &[u8], stream: u32, world: SecurityWorld) -> RhetResult<()> {
         match self {
             Self::MemBus(bus) => bus.write_bytes(pa, data, stream, world),
             Self::HostMemory(memory) => {
@@ -340,9 +340,9 @@ impl DmaTarget {
                 let size = memory.size();
                 let end = pa
                     .checked_add(data.len() as u64)
-                    .ok_or(OmniError::AddressNotMapped(pa))?;
+                    .ok_or(RhetError::AddressNotMapped(pa))?;
                 if pa < base || end > base.saturating_add(size) {
-                    return Err(OmniError::AddressNotMapped(pa));
+                    return Err(RhetError::AddressNotMapped(pa));
                 }
                 memory.write_bytes(pa - base, data)
             }
@@ -350,9 +350,9 @@ impl DmaTarget {
     }
 }
 
-fn bus_status(error: &OmniError) -> DmaStatus {
+fn bus_status(error: &RhetError) -> DmaStatus {
     match error {
-        OmniError::PermissionDenied(_) | OmniError::SecurityViolation(_, _) => {
+        RhetError::PermissionDenied(_) | RhetError::SecurityViolation(_, _) => {
             DmaStatus::PermissionDenied
         }
         _ => DmaStatus::TargetFault,

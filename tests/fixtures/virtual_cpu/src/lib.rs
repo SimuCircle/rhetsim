@@ -7,7 +7,7 @@
 
 use rhetsim_core::backend::execution::ExecutionBackend;
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::host::{ExitKind, ExitRequest, ShutdownSink};
 use rhetsim_core::irq::{IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider};
 use rhetsim_core::mem::MemAccessSize;
@@ -100,13 +100,13 @@ impl VirtualCpu {
         }
     }
 
-    fn validate_program(program: &[u8]) -> OmniResult<()> {
+    fn validate_program(program: &[u8]) -> RhetResult<()> {
         let mut pc = 0usize;
         while pc < program.len() {
             match program[pc] {
                 OP_WRITE8 => {
                     if pc + 10 > program.len() {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "virtual CPU program truncated write at {pc}"
                         )));
                     }
@@ -114,7 +114,7 @@ impl VirtualCpu {
                 }
                 OP_POWEROFF => {
                     if pc + 2 > program.len() {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "virtual CPU program truncated poweroff at {pc}"
                         )));
                     }
@@ -122,7 +122,7 @@ impl VirtualCpu {
                 }
                 OP_HALT => pc += 1,
                 other => {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "virtual CPU program has unknown opcode 0x{other:02x} at {pc}"
                     )));
                 }
@@ -147,7 +147,7 @@ impl Unit for VirtualCpu {
         KIND
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.restart();
         Ok(())
     }
@@ -171,9 +171,9 @@ rhetsim_kit::unit::unit_capabilities! {
 }
 
 impl BootProtocol for VirtualCpu {
-    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+    fn prepare_boot(&mut self, ctx: &BootContext) -> RhetResult<()> {
         let firmware = ctx.asset(AssetKind::FIRMWARE).ok_or_else(|| {
-            OmniError::InvalidConfig("virtual CPU requires a firmware asset".to_string())
+            RhetError::InvalidConfig("virtual CPU requires a firmware asset".to_string())
         })?;
         Self::validate_program(&firmware.data)?;
         self.program = firmware.data.clone();
@@ -183,7 +183,7 @@ impl BootProtocol for VirtualCpu {
 }
 
 impl ExecutionBackend for VirtualCpu {
-    fn exec(&mut self, budget_ns: u64) -> OmniResult<u64> {
+    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64> {
         let mut executed = 0u64;
         while executed < budget_ns && !self.halted {
             if self.pc >= self.program.len() {
@@ -194,7 +194,7 @@ impl ExecutionBackend for VirtualCpu {
             match op {
                 OP_WRITE8 => {
                     if self.pc + 10 > self.program.len() {
-                        return Err(OmniError::InvalidConfig(
+                        return Err(RhetError::InvalidConfig(
                             "virtual CPU program truncated write".to_string(),
                         ));
                     }
@@ -204,7 +204,7 @@ impl ExecutionBackend for VirtualCpu {
                     let value = self.program[self.pc + 9];
                     self.pc += 10;
                     let bus = self.bus.as_ref().ok_or_else(|| {
-                        OmniError::InvalidConfig(
+                        RhetError::InvalidConfig(
                             "virtual CPU has no memory bus for MMIO write".to_string(),
                         )
                     })?;
@@ -218,7 +218,7 @@ impl ExecutionBackend for VirtualCpu {
                 }
                 OP_POWEROFF => {
                     if self.pc + 2 > self.program.len() {
-                        return Err(OmniError::InvalidConfig(
+                        return Err(RhetError::InvalidConfig(
                             "virtual CPU program truncated poweroff".to_string(),
                         ));
                     }
@@ -235,7 +235,7 @@ impl ExecutionBackend for VirtualCpu {
                     self.halted = true;
                 }
                 other => {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "virtual CPU unknown opcode 0x{other:02x}"
                     )));
                 }
@@ -245,20 +245,20 @@ impl ExecutionBackend for VirtualCpu {
         Ok(executed)
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.restart();
         Ok(())
     }
 
-    fn save_state(&self) -> OmniResult<Vec<u8>> {
+    fn save_state(&self) -> RhetResult<Vec<u8>> {
         let mut data = (self.pc as u64).to_le_bytes().to_vec();
         data.push(u8::from(self.halted));
         Ok(data)
     }
 
-    fn load_state(&mut self, data: &[u8]) -> OmniResult<()> {
+    fn load_state(&mut self, data: &[u8]) -> RhetResult<()> {
         if data.len() < 9 {
-            return Err(OmniError::SnapshotError(
+            return Err(RhetError::SnapshotError(
                 "virtual CPU state must be 9 bytes".to_string(),
             ));
         }
@@ -277,11 +277,11 @@ impl ExecutionBackend for VirtualCpu {
         true
     }
 
-    fn pause(&mut self) -> OmniResult<()> {
+    fn pause(&mut self) -> RhetResult<()> {
         Ok(())
     }
 
-    fn resume(&mut self) -> OmniResult<()> {
+    fn resume(&mut self) -> RhetResult<()> {
         Ok(())
     }
 }
@@ -295,9 +295,9 @@ pub fn behavior_formats() -> Vec<SystemDescFormat> {
     vec![SystemDescFormat::Dtb]
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let hart_index = unit.hart_index.ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "virtual CPU '{}': unit is not an executable boot core",
             unit.id
         ))
@@ -317,7 +317,7 @@ impl SystemDescriber for VirtualCpuDescriber {
         &mut self,
         _ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let path = format!("/cpus/cpu@{}", self.hart_index);
         out.bind_unit(&self.unit_id, &path);
         out.add_node("/cpus")?;

@@ -1,7 +1,7 @@
 //! Runtime binding from API helpers to the linked transport component.
 
 use crate::{RxKicker, VirtioBackend, VirtioPciFunction};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::iommu::IommuProgram;
 use rhetsim_core::irq::MsiSender;
 use rhetsim_core::mem::GuestMem;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// Lazy backend factory evaluated with the host's RX kicker at realize time.
 pub type VirtioBackendFactory =
-    Box<dyn FnOnce(Arc<dyn RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> + Send>;
+    Box<dyn FnOnce(Arc<dyn RxKicker>) -> RhetResult<Box<dyn VirtioBackend>> + Send>;
 
 /// Optional manifest bindings for a virtio-pci function unit.
 #[derive(Debug, Clone, Default)]
@@ -36,20 +36,20 @@ pub type PciFunctionFactory = fn(
     Box<dyn VirtioBackend>,
     Arc<dyn GuestMem>,
     Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn PciFunction>>;
+) -> RhetResult<Box<dyn PciFunction>>;
 pub type IommuFunctionFactory = fn(
     (u8, u8, u8),
     u32,
     Arc<dyn IommuProgram>,
     Arc<dyn GuestMem>,
     Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn PciFunction>>;
+) -> RhetResult<Box<dyn PciFunction>>;
 pub type VirtioFunctionFactory = fn(
     (u8, u8, u8),
     Box<dyn VirtioBackend>,
     Arc<dyn GuestMem>,
     Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn VirtioPciFunction>>;
+) -> RhetResult<Box<dyn VirtioPciFunction>>;
 
 /// Functions supplied by the linked virtio transport component.
 pub struct VirtioTransportOps {
@@ -69,12 +69,12 @@ pub struct VirtioTransportOps {
 #[linkme::distributed_slice]
 pub static VIRTIO_TRANSPORT_PROVIDERS: [fn() -> &'static VirtioTransportOps] = [..];
 
-fn ops() -> OmniResult<&'static VirtioTransportOps> {
+fn ops() -> RhetResult<&'static VirtioTransportOps> {
     VIRTIO_TRANSPORT_PROVIDERS
         .iter()
         .next()
         .map(|factory| factory())
-        .ok_or(OmniError::NotSupported(
+        .ok_or(RhetError::NotSupported(
             "no virtio transport component is linked into this build",
         ))
 }
@@ -104,7 +104,7 @@ pub fn mmio_unit(
     base: u64,
     size: u64,
     backend: Box<dyn VirtioBackend>,
-) -> OmniResult<Box<dyn Unit>> {
+) -> RhetResult<Box<dyn Unit>> {
     Ok((ops()?.mmio_unit)(id, kind, base, size, backend))
 }
 
@@ -115,7 +115,7 @@ pub fn pci_unit(
     host: String,
     backend: Box<dyn VirtioBackend>,
     bindings: VirtioPciBindings,
-) -> OmniResult<Box<dyn Unit>> {
+) -> RhetResult<Box<dyn Unit>> {
     Ok((ops()?.pci_unit)(id, kind, host, backend, bindings))
 }
 
@@ -126,7 +126,7 @@ pub fn pci_unit_lazy(
     host: String,
     factory: VirtioBackendFactory,
     bindings: VirtioPciBindings,
-) -> OmniResult<Box<dyn Unit>> {
+) -> RhetResult<Box<dyn Unit>> {
     Ok((ops()?.pci_unit_lazy)(id, kind, host, factory, bindings))
 }
 
@@ -137,7 +137,7 @@ pub fn pci_function(
     backend: Box<dyn VirtioBackend>,
     guest_mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn PciFunction>> {
+) -> RhetResult<Box<dyn PciFunction>> {
     (ops()?.pci_function)(bdf, gsi, backend, guest_mem, msi)
 }
 
@@ -147,7 +147,7 @@ pub fn virtio_function(
     backend: Box<dyn VirtioBackend>,
     guest_mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn VirtioPciFunction>> {
+) -> RhetResult<Box<dyn VirtioPciFunction>> {
     (ops()?.virtio_function)(bdf, backend, guest_mem, msi)
 }
 
@@ -158,6 +158,6 @@ pub fn iommu_function(
     program: Arc<dyn IommuProgram>,
     guest_mem: Arc<dyn GuestMem>,
     msi: Arc<dyn MsiSender>,
-) -> OmniResult<Box<dyn PciFunction>> {
+) -> RhetResult<Box<dyn PciFunction>> {
     (ops()?.iommu_function)(bdf, gsi, program, guest_mem, msi)
 }

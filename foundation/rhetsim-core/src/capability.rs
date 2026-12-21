@@ -11,7 +11,7 @@ use crate::backend::mttcg::{MttcgHart, MttcgPlatform};
 use crate::backend::timing::TimingModel;
 use crate::backend::transaction::TransactionEngine;
 use crate::boot::{BootProtocol, MachineCoreControl};
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::host::{BootLimit, ConsoleIo, HostMemory, ShutdownSink, StreamControl};
 use crate::irq::{IrqController, IrqProvider, IrqSink, IrqSourceDesc, TimerSource};
 use crate::mem::MemTarget;
@@ -37,9 +37,9 @@ type MttcgConvert<T> = fn(Box<T>, usize, Arc<dyn MttcgPlatform>) -> Option<Box<d
 /// Snapshot capability (`SNAPSHOTTABLE`).
 pub trait SnapshotStore: Send + Sync {
     /// Capture this unit's state.
-    fn save_snapshot(&self) -> OmniResult<UnitSnapshot>;
+    fn save_snapshot(&self) -> RhetResult<UnitSnapshot>;
     /// Restore this unit's state from a snapshot.
-    fn load_snapshot(&mut self, snapshot: &UnitSnapshot) -> OmniResult<()>;
+    fn load_snapshot(&mut self, snapshot: &UnitSnapshot) -> RhetResult<()>;
 }
 
 /// QMP-style unit property capability.
@@ -47,7 +47,7 @@ pub trait UnitProperties: Send + Sync {
     /// Read a property (`None` when unknown).
     fn get_property(&self, key: &str) -> Option<String>;
     /// Set a property.
-    fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()>;
+    fn set_property(&mut self, key: &str, value: &str) -> RhetResult<()>;
 }
 
 /// Host-side polling capability (for devices fed from host input).
@@ -1099,7 +1099,7 @@ macro_rules! __unit_capability_table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{OmniError, OmniResult};
+    use crate::error::{RhetError, RhetResult};
     use crate::irq::{IrqKind, IrqSourceDesc};
     use crate::mem::{MemAccessSize, MemTarget};
     use crate::unit::{Unit, UnitId};
@@ -1144,11 +1144,11 @@ mod tests {
             0x100
         }
 
-        fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+        fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
             Ok(0)
         }
 
-        fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> OmniResult<()> {
+        fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> RhetResult<()> {
             Ok(())
         }
     }
@@ -1161,10 +1161,10 @@ mod tests {
             }
         }
 
-        fn set_property(&mut self, key: &str, value: &str) -> OmniResult<()> {
+        fn set_property(&mut self, key: &str, value: &str) -> RhetResult<()> {
             match key {
                 "console" if value == "off" || value == "on" => Ok(()),
-                _ => Err(OmniError::NotSupported("set_property")),
+                _ => Err(RhetError::NotSupported("set_property")),
             }
         }
     }
@@ -1220,11 +1220,11 @@ mod tests {
             0x10
         }
 
-        fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+        fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
             Ok(0)
         }
 
-        fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> OmniResult<()> {
+        fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> RhetResult<()> {
             Ok(())
         }
     }

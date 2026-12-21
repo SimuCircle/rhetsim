@@ -9,7 +9,7 @@
 
 use crate::backend::timing::{TimingKind, TimingModel};
 use crate::bus::sync_bus::SyncBus;
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::sync::MutexExt;
 use crate::unit::{Unit, UnitId};
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,7 @@ pub trait SharedTimingModel: Send + Sync {
     /// Absolute time of the next event, if any.
     fn next_event_ns(&self) -> Option<u64>;
     /// Advance the device to `now_ns`.
-    fn advance_ns(&self, now_ns: u64) -> OmniResult<()>;
+    fn advance_ns(&self, now_ns: u64) -> RhetResult<()>;
     /// Timing precision of the device.
     fn timing_kind(&self) -> TimingKind;
     /// Take the events raised since the last call.
@@ -63,7 +63,7 @@ impl TimingModel for TimingBridge {
         self.model.next_event_ns()
     }
 
-    fn advance(&mut self, now_ns: u64) -> OmniResult<()> {
+    fn advance(&mut self, now_ns: u64) -> RhetResult<()> {
         self.model.advance_ns(now_ns)
     }
 
@@ -110,7 +110,7 @@ impl TimingCoordinator {
         id: UnitId,
         kind: &'static str,
         model: Arc<dyn SharedTimingModel>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let bridge: Box<dyn Unit> = Box::new(TimingBridge::new(id, kind, model));
         self.lock().add_unit(Arc::new(Mutex::new(bridge)));
         Ok(())
@@ -127,7 +127,7 @@ impl TimingCoordinator {
     }
 
     /// Advance to an absolute nanosecond time and collect raised events.
-    pub fn advance_to(&self, now_ns: u64) -> OmniResult<TimingAdvance> {
+    pub fn advance_to(&self, now_ns: u64) -> RhetResult<TimingAdvance> {
         let mut bus = self.lock();
         let from_ns = bus.current_time_ns();
         bus.advance_to(now_ns)?;
@@ -140,7 +140,7 @@ impl TimingCoordinator {
     }
 
     /// Advance to an absolute CLINT-tick time.
-    pub fn advance_ticks(&self, ticks: u64, ns_per_tick: u64) -> OmniResult<TimingAdvance> {
+    pub fn advance_ticks(&self, ticks: u64, ns_per_tick: u64) -> RhetResult<TimingAdvance> {
         self.advance_to(ticks.saturating_mul(ns_per_tick))
     }
 }

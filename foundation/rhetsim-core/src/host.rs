@@ -5,7 +5,7 @@
 //! memory handle. Keeping this trait in core lets the catalog expose memory
 //! components without leaking concrete types into the CLI.
 
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::mem::DirectMemory;
 use crate::wake::WakeHook;
 
@@ -70,15 +70,15 @@ pub trait HostMemory: Send + Sync {
     /// Backing-store size in bytes.
     fn size(&self) -> u64;
     /// Copy `out.len()` bytes at guest offset `offset`.
-    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()>;
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()>;
     /// Write bytes at guest offset `offset`.
-    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()>;
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()>;
     /// Host pointer, guest base and size of the backing store.
     fn host_info(&self) -> (*mut u8, u64, u64);
     /// Enable the MTTCG raw fast path, if the backing store is suitable.
     fn enable_mttcg_raw(&self) -> Option<DirectMemory>;
     /// Clear the backing store to zeroes (used across guest reboots).
-    fn clear(&self) -> OmniResult<()> {
+    fn clear(&self) -> RhetResult<()> {
         let chunk = 64 * 1024usize;
         let zeros = vec![0u8; chunk.min(self.size() as usize).max(1)];
         let mut offset = 0u64;

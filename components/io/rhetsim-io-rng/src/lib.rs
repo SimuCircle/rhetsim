@@ -5,7 +5,7 @@
 //! model answers with a deterministic xorshift64* sequence, so the guest sees
 //! fresh data on every read while boot remains reproducible.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -75,7 +75,7 @@ impl MemTarget for Rng {
         RNG_WINDOW_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         if offset == TRNG_DATA_OFFSET {
             let value = self.next_u32() as u64;
             let width = size as usize;
@@ -90,7 +90,7 @@ impl MemTarget for Rng {
         }
     }
 
-    fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _value: u64) -> RhetResult<()> {
         Ok(())
     }
 }

@@ -5,7 +5,7 @@ use rhetsim_kit::class::{
     ModelGuarantees,
 };
 use rhetsim_kit::conformance::CaseResult;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitCaps, UnitId};
@@ -66,11 +66,11 @@ impl MemTarget for FixtureUnit {
         0x100
     }
 
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
 
-    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> RhetResult<()> {
         Ok(())
     }
 }

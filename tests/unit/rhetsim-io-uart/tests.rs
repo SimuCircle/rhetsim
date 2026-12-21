@@ -6,7 +6,7 @@ use rhetsim_io_uart::uart_regs::MSR;
 use rhetsim_io_uart::uart_regs::RBR;
 use rhetsim_io_uart::uart_regs::THR;
 use rhetsim_io_uart::*;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::MemAccessSize;
 use rhetsim_kit::prelude::MemTarget;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
@@ -69,11 +69,11 @@ impl MockSink {
 }
 
 impl IrqSink for MockSink {
-    fn raise(&self, _irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, _irq_num: u32) -> RhetResult<()> {
         self.asserted.store(true, Ordering::Relaxed);
         Ok(())
     }
-    fn lower(&self, _irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, _irq_num: u32) -> RhetResult<()> {
         self.asserted.store(false, Ordering::Relaxed);
         Ok(())
     }

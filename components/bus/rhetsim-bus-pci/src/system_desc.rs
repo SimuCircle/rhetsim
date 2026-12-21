@@ -1,7 +1,7 @@
 //! PCI host bridge system description contributor.
 
 use crate::class::PciHostConfig;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::system_desc::{
     CellValue, PhandleRef, PropValue, SystemDescCtx, SystemDescFormat, SystemDescFormats,
     SystemDescSink, SystemDescUnit, SystemDescriber,
@@ -19,14 +19,14 @@ struct PciHostDescriber {
     config: PciHostConfig,
 }
 
-pub fn describer(unit: &SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> {
+pub fn describer(unit: &SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> {
     let value = if unit.config.is_null() {
         serde_json::json!({})
     } else {
         unit.config.clone()
     };
     let config: PciHostConfig = serde_json::from_value(value).map_err(|error| {
-        OmniError::InvalidConfig(format!("PCI host '{}': invalid config: {error}", unit.id))
+        RhetError::InvalidConfig(format!("PCI host '{}': invalid config: {error}", unit.id))
     })?;
     Ok(Box::new(PciHostDescriber {
         unit_id: unit.id.clone(),
@@ -43,9 +43,9 @@ impl SystemDescriber for PciHostDescriber {
         &mut self,
         ctx: &SystemDescCtx<'_>,
         out: &mut dyn SystemDescSink,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let Some(parent) = ctx.primary_irq_provider() else {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "PCI host '{}': no interrupt provider is available for DTB description",
                 self.unit_id
             )));
@@ -81,7 +81,7 @@ impl SystemDescriber for PciHostDescriber {
             .mmio_base
             .checked_add(self.config.mmio_size)
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "PCI host '{}': MMIO window overflows u64",
                     self.unit_id
                 ))

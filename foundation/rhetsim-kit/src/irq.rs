@@ -6,7 +6,7 @@
 //! it changed, which is what level-triggered devices want.
 
 use rhetsim_core::bus::irq_bus::IrqRouter;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::irq::IrqLine;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::UnitId;
@@ -46,7 +46,7 @@ impl IrqOutput {
     }
 
     /// Raise the line unconditionally.
-    pub fn raise(&self) -> OmniResult<()> {
+    pub fn raise(&self) -> RhetResult<()> {
         let line = self.line.lock_or_recover().as_ref().cloned();
         if let Some(line) = line {
             line.raise()?;
@@ -56,7 +56,7 @@ impl IrqOutput {
     }
 
     /// Lower the line unconditionally.
-    pub fn lower(&self) -> OmniResult<()> {
+    pub fn lower(&self) -> RhetResult<()> {
         let line = self.line.lock_or_recover().as_ref().cloned();
         if let Some(line) = line {
             line.lower()?;
@@ -66,7 +66,7 @@ impl IrqOutput {
     }
 
     /// Set the line level, returning whether this call changed it.
-    pub fn set(&self, asserted: bool) -> OmniResult<bool> {
+    pub fn set(&self, asserted: bool) -> RhetResult<bool> {
         if self.asserted.swap(asserted, Ordering::SeqCst) == asserted {
             return Ok(false);
         }

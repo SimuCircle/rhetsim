@@ -1,6 +1,6 @@
 //! Execution-scope allocation from an expanded manifest (F1.4).
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::{UnitCaps, UnitId};
 use rhetsim_kit::{
     ComponentCatalog, DomainPath, ExecutionBinding, ExecutionScope, ExecutionScopeKind, ScopeId,
@@ -60,9 +60,9 @@ fn alloc(
     scopes: &mut Vec<ExecutionScope>,
     mode: ExecutionScopeKind,
     origin: ScopeOrigin,
-) -> OmniResult<ScopeId> {
+) -> RhetResult<ScopeId> {
     let id = u32::try_from(scopes.len())
-        .map_err(|_| OmniError::InvalidConfig("too many execution scopes".into()))?;
+        .map_err(|_| RhetError::InvalidConfig("too many execution scopes".into()))?;
     scopes.push(ExecutionScope::new(id, mode, origin));
     Ok(id)
 }
@@ -71,7 +71,7 @@ fn alloc(
 pub fn plan_scopes(
     expanded: &ExpandedManifest,
     catalog: &ComponentCatalog,
-) -> OmniResult<ScopePlan> {
+) -> RhetResult<ScopePlan> {
     let plans = expanded.domain_plan()?;
     let mut scopes = Vec::new();
     let mut domain_scopes: BTreeMap<DomainPath, Option<ScopeId>> = BTreeMap::new();
@@ -113,7 +113,7 @@ pub fn plan_scopes(
         for unit in &plan.domain.units {
             let id = plan.path.qualify(&unit.id);
             let Some(class) = catalog.get(&unit.kind) else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "unknown unit kind '{}' for '{}'",
                     unit.kind, id
                 )));
@@ -184,7 +184,7 @@ pub fn plan_scopes(
                 };
                 match scope {
                     Some(sid) if sid != domain_scope => {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "sync bus '{}' in domain '{}' mixes execution scopes; \
                              cross-scope synchronization requires a Boundary",
                             id,
@@ -192,7 +192,7 @@ pub fn plan_scopes(
                         )));
                     }
                     None => {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "sync bus '{}' in domain '{}' has a Passive participant '{}'",
                             id,
                             plan.path.as_str(),
@@ -201,7 +201,7 @@ pub fn plan_scopes(
                     }
                     Some(sid) => {
                         if !bus_participants.insert((sid, unit_id.clone())) {
-                            return Err(OmniError::InvalidConfig(format!(
+                            return Err(RhetError::InvalidConfig(format!(
                                 "unit '{}' participates in multiple sync buses in the same execution scope",
                                 unit_id
                             )));

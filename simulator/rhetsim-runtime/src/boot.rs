@@ -5,19 +5,19 @@
 //! polls boundary side registers.  An empty sequence is a no-op, preserving
 //! the pre-sequencer boot path.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::unit::{BootSide, BootStep};
 
 /// Platform operations invoked by the boot sequencer.
 pub trait BootBackend {
     /// Power on `domain` and start its execution scope.
-    fn power_on(&mut self, domain: &str) -> OmniResult<()>;
+    fn power_on(&mut self, domain: &str) -> RhetResult<()>;
     /// Power off `domain` and stop its execution scope.
-    fn power_off(&mut self, domain: &str) -> OmniResult<()>;
+    fn power_off(&mut self, domain: &str) -> RhetResult<()>;
     /// Reset `domain` back to On.
-    fn reset(&mut self, domain: &str) -> OmniResult<()>;
+    fn reset(&mut self, domain: &str) -> RhetResult<()>;
     /// Load `domain`'s boot assets (the machine must be built).
-    fn load_firmware(&mut self, domain: &str) -> OmniResult<()>;
+    fn load_firmware(&mut self, domain: &str) -> RhetResult<()>;
     /// Run `domain` until its boundary side register reads `value`.
     ///
     /// Returns `false` if `timeout_steps` retired steps elapse first.
@@ -29,11 +29,11 @@ pub trait BootBackend {
         register: u8,
         value: u64,
         timeout_steps: u64,
-    ) -> OmniResult<bool>;
+    ) -> RhetResult<bool>;
     /// Release a domain that was held before root execution.
-    fn release(&mut self, domain: &str) -> OmniResult<()>;
+    fn release(&mut self, domain: &str) -> RhetResult<()>;
     /// Advance virtual time without executing a domain.
-    fn delay(&mut self, steps: u64) -> OmniResult<()>;
+    fn delay(&mut self, steps: u64) -> RhetResult<()>;
 }
 
 /// Executes a typed boot sequence against a backend.
@@ -47,7 +47,7 @@ impl BootSequencer {
     }
 
     /// Execute `steps` in order.
-    pub fn run(backend: &mut dyn BootBackend, steps: &[BootStep]) -> OmniResult<()> {
+    pub fn run(backend: &mut dyn BootBackend, steps: &[BootStep]) -> RhetResult<()> {
         for (index, step) in steps.iter().enumerate() {
             match step {
                 BootStep::PowerOn { domain } => backend.power_on(domain)?,
@@ -71,7 +71,7 @@ impl BootSequencer {
                         *timeout_steps,
                     )?;
                     if !ready {
-                        return Err(OmniError::Timeout(format!(
+                        return Err(RhetError::Timeout(format!(
                             "boot step {index}: domain '{domain}' did not report ready on boundary '{boundary}' side {} register {register} (expected {value:#x}) within {timeout_steps} steps",
                             side.name()
                         )));

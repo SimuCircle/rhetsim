@@ -1,6 +1,6 @@
 //! IrqBus / IrqRouter — 中断总线
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::irq::{IrqLine, IrqSink};
 use crate::unit::UnitId;
 use std::collections::HashMap;
@@ -70,12 +70,12 @@ impl IrqRouter {
     }
 
     /// 按名字获取 IrqLine（realize 阶段调用）
-    pub fn get_line(&self, unit_id: &UnitId, port: &str) -> OmniResult<IrqLine> {
+    pub fn get_line(&self, unit_id: &UnitId, port: &str) -> RhetResult<IrqLine> {
         let key = (unit_id.as_str().to_string(), port.to_string());
         self.lines
             .get(&key)
             .map(|l| IrqLine::new(Arc::clone(&l.sink), l.irq_num))
-            .ok_or_else(|| OmniError::IrqNotFound(format!("{}.{}", unit_id, port)))
+            .ok_or_else(|| RhetError::IrqNotFound(format!("{}.{}", unit_id, port)))
     }
 
     /// 注册一个具名中断线

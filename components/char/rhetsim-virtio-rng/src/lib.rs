@@ -4,7 +4,7 @@
 //! the configured host entropy source (by default `/dev/urandom`).
 
 use rhetsim_kit::class::{ComponentCategory, ComponentClass, ComponentError, ComponentRole};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
 use rhetsim_virtio_api::host::{
@@ -20,7 +20,7 @@ pub const VIRTQ_DESC_F_WRITE: u16 = 2;
 
 /// Host entropy source used to fill guest buffers.
 pub trait RngSource: Send {
-    fn fill(&mut self, buf: &mut [u8]) -> OmniResult<()>;
+    fn fill(&mut self, buf: &mut [u8]) -> RhetResult<()>;
 }
 
 /// Reads entropy from the host's `/dev/urandom`.
@@ -32,18 +32,18 @@ pub struct Urandom {
 }
 
 impl Urandom {
-    pub fn new() -> OmniResult<Self> {
+    pub fn new() -> RhetResult<Self> {
         let file = File::open("/dev/urandom")
-            .map_err(|error| OmniError::Internal(format!("open /dev/urandom: {error}")))?;
+            .map_err(|error| RhetError::Internal(format!("open /dev/urandom: {error}")))?;
         Ok(Self { file })
     }
 }
 
 impl RngSource for Urandom {
-    fn fill(&mut self, buf: &mut [u8]) -> OmniResult<()> {
+    fn fill(&mut self, buf: &mut [u8]) -> RhetResult<()> {
         self.file
             .read_exact(buf)
-            .map_err(|error| OmniError::Internal(format!("read /dev/urandom: {error}")))
+            .map_err(|error| RhetError::Internal(format!("read /dev/urandom: {error}")))
     }
 }
 
@@ -53,7 +53,7 @@ pub struct VirtioRng {
 }
 
 impl VirtioRng {
-    pub fn new() -> OmniResult<Self> {
+    pub fn new() -> RhetResult<Self> {
         Ok(Self {
             source: Box::new(Urandom::new()?),
         })
@@ -90,14 +90,14 @@ impl VirtioBackend for VirtioRng {
         _queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         let mut written = 0u32;
         for desc in chain {
             if desc.flags & VIRTQ_DESC_F_WRITE == 0 {
                 continue;
             }
             if desc.len as usize > MAX_DESC_LEN {
-                return Err(OmniError::InvalidState(
+                return Err(RhetError::InvalidState(
                     "virtio-rng descriptor exceeds the 1MiB cap".to_string(),
                 ));
             }
@@ -183,14 +183,14 @@ impl Unit for VirtioRngPciUnit {
         VIRTIO_RNG_PCI_KIND
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Some(host) = find_virtio_pci_host(ctx.registry, &self.host_id) {
             host.prepare_host_io();
             let line = ctx.irq_router.get_line(&self.id, "irq")?;
             let backend = VirtioRng::new()?;
             let dma_port = if self.iommu.is_some() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                         self.id
                     ))
@@ -220,7 +220,7 @@ impl Unit for VirtioRngPciUnit {
                 Some(domain) => {
                     let stream = self.stream_id.unwrap_or(0);
                     Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "virtio-rng '{}': IrqDomain boundary '{}' is not realized",
                             self.id, domain
                         ))
@@ -233,13 +233,13 @@ impl Unit for VirtioRngPciUnit {
             let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-rng '{}': iommu '{}' requires a boundary DmaPort",
                         self.id, iommu_id
                     ))
                 })?;
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-rng '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -256,7 +256,7 @@ impl Unit for VirtioRngPciUnit {
                 ))
             } else {
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-rng '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -277,7 +277,7 @@ impl Unit for VirtioRngPciUnit {
             attach_generic_virtio_pci(&pci_host, line.irq_num, backend, mem, msi)?;
             return Ok(());
         }
-        Err(OmniError::InvalidConfig(format!(
+        Err(RhetError::InvalidConfig(format!(
             "virtio-rng '{}': host unit '{}' does not expose a virtio-pci host interface",
             self.id, self.host_id
         )))

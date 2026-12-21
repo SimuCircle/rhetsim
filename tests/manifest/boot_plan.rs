@@ -663,7 +663,7 @@ fn virtual_class(
         .behavior(behavior)
         .roles(roles)
         .unit_factory(|_| {
-            Err(rhetsim_core::error::OmniError::InvalidConfig(
+            Err(rhetsim_core::error::RhetError::InvalidConfig(
                 "probe".into(),
             ))
         })

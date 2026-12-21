@@ -5,7 +5,7 @@ use super::regs::{IRQ_DONE, IRQ_ERROR, IRQ_QUEUE_EMPTY, STATUS_BUSY, STATUS_ERRO
 use crate::desc::{completion, opcode, Descriptor, DESCRIPTOR_SIZE};
 use crate::timing::NpuTiming;
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::{MutexExt, RwLockExt};
@@ -374,7 +374,7 @@ impl Unit for Npu {
         "rhetsim-npu-selfdef"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         self.world = ctx.world;
         if self.dma.read_or_recover().is_none() {
             let port_client = self
@@ -393,7 +393,7 @@ impl Unit for Npu {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let queue_size = self.state.read_or_recover().queue_size;
         *self.state.write_or_recover() = NpuState {
             queue_size,

@@ -3,7 +3,7 @@ use rhetsim_control::evidence::canonical_sha256;
 use rhetsim_core::checker::Checker;
 use rhetsim_core::checker::CheckerMode;
 use rhetsim_core::checker::Violation;
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_core::mem::{MemAccessKind, MemAccessSize};
 use serde_json::json;
 
@@ -122,7 +122,7 @@ fn cross_model_checker_reports_rules_and_gates_fail_mode() {
 
     let fail = CrossModelChecker::new(CheckerMode::Fail);
     let error = fail.check(&observations).expect_err("fail mode rejects");
-    assert!(matches!(error, OmniError::CheckerViolation(_)), "{error}");
+    assert!(matches!(error, RhetError::CheckerViolation(_)), "{error}");
     let bundle = CheckerBundle::from_violations(CheckerMode::Fail, fail.violations());
     assert!(bundle.failed());
 

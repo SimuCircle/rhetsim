@@ -6,7 +6,7 @@
 
 use crate::regfile::RegFile;
 use rhetsim_kit::diag::trace;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -39,7 +39,7 @@ impl Unit for K230Csi {
         "rhetsim-io-k230-csi"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.registers.lock_or_recover().clear();
         Ok(())
     }
@@ -66,13 +66,13 @@ impl MemTarget for K230Csi {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let value = self.registers.lock_or_recover().read(offset, size);
         tracing::trace!(target: trace::MMIO, unit = "csi", offset, value, "csi read");
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         tracing::trace!(target: trace::MMIO, unit = "csi", offset, value, "csi write");
         self.registers.lock_or_recover().write(offset, size, value);
         Ok(())

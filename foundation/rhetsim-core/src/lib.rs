@@ -51,7 +51,7 @@ pub mod prelude {
     pub use crate::dataflow::{DataDesc, DataEndpoint, DataOp};
     pub use crate::digest::{sha256_hex, sha256_prefixed};
     pub use crate::dma_port::{DmaFault, DmaPortGuestMem, DmaPortLookup};
-    pub use crate::error::{OmniError, OmniResult};
+    pub use crate::error::{RhetError, RhetResult};
     pub use crate::function_reset::{FunctionResetLookup, FunctionResetSink};
     pub use crate::host::{ConsoleIo, HostMemory};
     pub use crate::iommu::{

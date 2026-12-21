@@ -5,7 +5,7 @@ use crate::Ai2dPerf;
 use rhetsim_ai2d_k230_model_api::metrics::AI2D_METRICS;
 use rhetsim_ai2d_k230_model_api::{Ai2dConfig, KIND};
 use rhetsim_kit::backend::timing::{FidelityLevel, TimingKind};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentError, ComponentFactory, ConfidenceLevel, ModelDesc, ModelEvidence,
@@ -13,13 +13,13 @@ use rhetsim_kit::{
 };
 use std::sync::Arc;
 
-fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> OmniResult<Box<dyn Unit>> {
+fn build_ai2d_perf(ctx: &ComponentBuildCtx<'_>, level: FidelityLevel) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<Ai2dConfig>()?;
     let base = config.base.unwrap_or(0x8040_0C00);
     let initiator = config.initiator_id.unwrap_or(3);
     let timing = Ai2dTiming::for_fidelity(level)
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "AI2D has no timing model for fidelity '{}'",
                 level.name()
             ))

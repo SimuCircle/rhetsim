@@ -33,7 +33,7 @@ fn catalog_is_the_only_role_source() {
         .behavior(ComponentBehavior::new().with_memory(MemoryBehavior {}))
         .roles(&[ComponentRole::Memory, ComponentRole::MainMemory])
         .memory_factory(|_| {
-            Err(rhetsim_core::error::OmniError::InvalidConfig(
+            Err(rhetsim_core::error::RhetError::InvalidConfig(
                 "probe".into(),
             ))
         })

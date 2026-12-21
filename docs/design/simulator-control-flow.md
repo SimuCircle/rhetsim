@@ -76,7 +76,7 @@ pub trait MachineProvider: Send + Sync {
     fn description(&self) -> &'static str { "" }
     fn default_cpu(&self) -> Option<&'static str> { None }
     /// 产出 author manifest；不实例化、不执行。
-    fn build(&self, overrides: &Overrides) -> OmniResult<Manifest>;
+    fn build(&self, overrides: &Overrides) -> RhetResult<Manifest>;
     /// 可选的 machine 预置 DTB 字节（与 manifest 模式共享同一机器配置）。
     fn boot_dtb(&self) -> Option<&'static [u8]> { None }
     /// quick 模式是否按 manifest 准备/校验 DTB。

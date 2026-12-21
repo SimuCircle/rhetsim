@@ -4,7 +4,7 @@
 //! units; the endpoint bridges to their host views. Standalone device tests
 //! use local buffers with the same base/size contract.
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::host::HostMemory;
 use rhetsim_kit::mem::{DirectMemory, MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
@@ -47,9 +47,9 @@ impl DpuMemory {
     }
 
     /// Bind a deferred memory handle to a host view.
-    pub fn bind_host(&self, host: Arc<dyn HostMemory>) -> OmniResult<()> {
+    pub fn bind_host(&self, host: Arc<dyn HostMemory>) -> RhetResult<()> {
         let Backing::Host(slot) = &self.backing else {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "memory '{}' is local and cannot bind a host view",
                 self.id
             )));
@@ -74,7 +74,7 @@ impl DpuMemory {
         self.size
     }
 
-    fn host(&self) -> OmniResult<Option<Arc<dyn HostMemory>>> {
+    fn host(&self) -> RhetResult<Option<Arc<dyn HostMemory>>> {
         match &self.backing {
             Backing::Local(_) => Ok(None),
             Backing::Host(slot) => Ok(slot.lock_or_recover().clone()),
@@ -82,12 +82,12 @@ impl DpuMemory {
     }
 
     /// Copy `out.len()` bytes from relative offset `offset`.
-    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         if let Some(host) = self.host()? {
             return host.read_bytes(offset, out);
         }
         let Backing::Local(data) = &self.backing else {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "memory '{}' is not bound to a child-domain memory",
                 self.id
             )));
@@ -100,18 +100,18 @@ impl DpuMemory {
                     .checked_add(out.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
         out.copy_from_slice(&data[start..start + out.len()]);
         Ok(())
     }
 
     /// Write bytes at relative offset `offset`.
-    pub fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         if let Some(host) = self.host()? {
             return host.write_bytes(offset, data);
         }
         let Backing::Local(mem) = &self.backing else {
-            return Err(OmniError::InvalidState(format!(
+            return Err(RhetError::InvalidState(format!(
                 "memory '{}' is not bound to a child-domain memory",
                 self.id
             )));
@@ -124,13 +124,13 @@ impl DpuMemory {
                     .checked_add(data.len())
                     .is_some_and(|end| end <= mem.len())
             })
-            .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
         mem[start..start + data.len()].copy_from_slice(data);
         Ok(())
     }
 
     /// Clear the backing memory.
-    pub fn clear(&self) -> OmniResult<()> {
+    pub fn clear(&self) -> RhetResult<()> {
         match &self.backing {
             Backing::Local(mem) => {
                 let mut mem = mem.write_or_recover();
@@ -147,11 +147,11 @@ impl DpuMemory {
         }
     }
 
-    pub fn read_bulk(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    pub fn read_bulk(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         self.read_bytes(offset, out)
     }
 
-    pub fn write_bulk(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn write_bulk(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         self.write_bytes(offset, data)
     }
 }
@@ -169,7 +169,7 @@ impl MemTarget for DpuMemory {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let len = size as usize;
         let mut buf = vec![0u8; len];
         self.read_bytes(offset, &mut buf)?;
@@ -184,7 +184,7 @@ impl MemTarget for DpuMemory {
         ))
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let len = size as usize;
         let bytes = val.to_le_bytes();
         if len > bytes.len() {
@@ -196,11 +196,11 @@ impl MemTarget for DpuMemory {
         }
     }
 
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         self.read_bytes(offset, buf)
     }
 
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         self.write_bytes(offset, buf)
     }
 }
@@ -214,11 +214,11 @@ impl HostMemory for DpuMemory {
         self.size
     }
 
-    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         DpuMemory::read_bytes(self, offset, out)
     }
 
-    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         DpuMemory::write_bytes(self, offset, data)
     }
 
@@ -246,7 +246,7 @@ impl HostMemory for DpuMemory {
         }
     }
 
-    fn clear(&self) -> OmniResult<()> {
+    fn clear(&self) -> RhetResult<()> {
         DpuMemory::clear(self)
     }
 }

@@ -7,7 +7,7 @@
 //! board parameters); no concrete `Unit` type is visible here.
 
 use crate::class::ComponentRole;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 
 /// Formats a component can contribute to a generated system description.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -327,14 +327,14 @@ impl<'a> SystemDescCtx<'a> {
 pub trait SystemDescSink {
     /// Create a node at `path` (for example `/soc/serial@10000000`),
     /// creating missing ancestors as needed.
-    fn add_node(&mut self, path: &str) -> OmniResult<()>;
+    fn add_node(&mut self, path: &str) -> RhetResult<()>;
 
     /// Set a property on an existing node.
-    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> OmniResult<()>;
+    fn set_property(&mut self, path: &str, name: &str, value: PropValue) -> RhetResult<()>;
 
     /// Add one ACPI table. The platform container owns RSDP/XSDT and checksum
     /// assembly.
-    fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> OmniResult<()>;
+    fn add_acpi_table(&mut self, signature: [u8; 4], table: Vec<u8>) -> RhetResult<()>;
 
     /// Bind the primary device-tree node path contributed for `unit_id`.
     ///
@@ -353,16 +353,16 @@ pub trait SystemDescriber: Send {
 
     /// Contribute nodes/properties/tables through `out`.
     fn describe(&mut self, ctx: &SystemDescCtx<'_>, out: &mut dyn SystemDescSink)
-        -> OmniResult<()>;
+        -> RhetResult<()>;
 }
 
 /// Factory that builds a describer for one unit.
 pub type SystemDescriberFactory =
-    std::sync::Arc<dyn Fn(&SystemDescUnit) -> OmniResult<Box<dyn SystemDescriber>> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&SystemDescUnit) -> RhetResult<Box<dyn SystemDescriber>> + Send + Sync>;
 
 /// Helper returning a standard unsupported-format error.
-pub fn unsupported_format(format: &str) -> OmniError {
-    OmniError::InvalidConfig(format!(
+pub fn unsupported_format(format: &str) -> RhetError {
+    RhetError::InvalidConfig(format!(
         "system description format '{format}' is not supported"
     ))
 }

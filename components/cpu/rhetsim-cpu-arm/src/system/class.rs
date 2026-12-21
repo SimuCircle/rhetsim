@@ -4,7 +4,7 @@ use rhetsim_kit::behavior::{
     AssetRequirement, BootBehavior, BootRequirements, ComponentBehavior, ServiceRequirement,
 };
 use rhetsim_kit::boot::AssetKind;
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 use rhetsim_kit::system_desc::{
     SystemDescFormat, SystemDescriptionBehavior, SystemDescriptionRequirement,
 };
@@ -101,7 +101,7 @@ pub fn arm_cpu_class_with_profiles(
         })
         .unit_factory(move |ctx| {
             let config = ArmCpuConfig::from_json_with_profiles(ctx.config, &factory_profiles)
-                .map_err(OmniError::InvalidConfig)?;
+                .map_err(RhetError::InvalidConfig)?;
             let cpu = config
                 .build_with_profiles(
                     ctx.id.as_str(),
@@ -109,7 +109,7 @@ pub fn arm_cpu_class_with_profiles(
                     crate::system::config::DEFAULT_MEM_BASE,
                     &factory_profiles,
                 )
-                .map_err(OmniError::InvalidConfig)?;
+                .map_err(RhetError::InvalidConfig)?;
             Ok(Box::new(cpu))
         })
         .build()

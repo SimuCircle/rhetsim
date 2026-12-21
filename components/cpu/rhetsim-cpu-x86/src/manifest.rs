@@ -13,7 +13,7 @@ use crate::{DEBUG_EXIT_PORT, DEFAULT_BZIMAGE_CMDLINE};
 use rhetsim_kit::backend::execution::BackendKind;
 use rhetsim_kit::boot::{AssetKind, BootContext};
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::pio::PioHost;
 use rhetsim_kit::service::{pio_host_service_key, PioHostService, SharedServices};
 use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
@@ -72,10 +72,10 @@ fn boot_memory(desc: &UnitSpec<'_>) -> Result<usize, String> {
 }
 
 /// Build one `rhetsim-cpu-x86` unit from a component build context.
-pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+pub fn create(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<X86CpuConfig>()?;
     let boot = ctx.boot.ok_or_else(|| {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "x86 CPU '{}': declaring domain has no boot description",
             ctx.id
         ))
@@ -89,7 +89,7 @@ pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
     let pci = rhetsim_pci::find_pci_host(&ctx.services, &desc.id)
         .or_else(|| rhetsim_pci::find_any_pci_host(&ctx.services))
         .ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "x86 CPU '{}': machine core requires a rhetsim-bus-pci unit in the domain",
                 desc.id
             ))
@@ -101,7 +101,7 @@ pub fn create(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
         pit: service.pit,
         services: ctx.services.clone(),
     };
-    create_impl(&desc, ctx.mem_bus.clone(), &env).map_err(OmniError::InvalidConfig)
+    create_impl(&desc, ctx.mem_bus.clone(), &env).map_err(RhetError::InvalidConfig)
 }
 
 struct MachineEnv {
@@ -191,15 +191,15 @@ pub(crate) struct X86MachineUnit {
     spawn_serial_if_unclaimed: bool,
 }
 
-fn unit_error(id: &str, error: impl std::fmt::Display) -> OmniError {
-    OmniError::InvalidConfig(format!("x86 CPU '{id}': {error}"))
+fn unit_error(id: &str, error: impl std::fmt::Display) -> RhetError {
+    RhetError::InvalidConfig(format!("x86 CPU '{id}': {error}"))
 }
 
 impl X86MachineUnit {
-    fn finalize(&mut self) -> OmniResult<()> {
+    fn finalize(&mut self) -> RhetResult<()> {
         let id = self.id.as_str().to_string();
         let plan = self.boot.take().ok_or_else(|| {
-            OmniError::Internal(format!(
+            RhetError::Internal(format!(
                 "x86 CPU '{}': machine core realized twice",
                 self.id.as_str()
             ))
@@ -289,11 +289,11 @@ impl Unit for X86MachineUnit {
         "rhetsim-cpu-x86"
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx<'_>) -> RhetResult<()> {
         self.finalize()
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         <KvmCpu as Unit>::reset(&mut self.cpu)
     }
 }
@@ -332,7 +332,7 @@ unit_capabilities! {
 }
 
 impl BootProtocol for X86MachineUnit {
-    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+    fn prepare_boot(&mut self, ctx: &BootContext) -> RhetResult<()> {
         if let Some(firmware) = ctx.asset(AssetKind::FIRMWARE) {
             self.boot = Some(X86BootPlan::Firmware {
                 image: firmware.data.clone(),
@@ -340,7 +340,7 @@ impl BootProtocol for X86MachineUnit {
             return Ok(());
         }
         let Some(kernel) = ctx.asset(AssetKind::KERNEL) else {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "x86 boot requires a firmware or kernel asset".to_string(),
             ));
         };
@@ -354,7 +354,7 @@ impl BootProtocol for X86MachineUnit {
 
 impl X86MachineUnit {
     /// bzImage validation and plan creation from the loaded boot context.
-    fn prepare_bzimage(&mut self, ctx: &BootContext) -> OmniResult<()> {
+    fn prepare_bzimage(&mut self, ctx: &BootContext) -> RhetResult<()> {
         let kernel = ctx
             .asset(AssetKind::KERNEL)
             .expect("kernel asset was classified above");
@@ -365,7 +365,7 @@ impl X86MachineUnit {
             ("stack", ctx.desc.stack.is_some()),
         ] {
             if present {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "x86 CPU '{}': boot.{key} is not applicable to bzImage boot",
                     self.id.as_str()
                 )));
@@ -389,13 +389,13 @@ impl X86MachineUnit {
     }
 
     /// Flat-payload validation and plan creation from the loaded boot context.
-    fn prepare_flat(&mut self, ctx: &BootContext, image: &[u8]) -> OmniResult<()> {
+    fn prepare_flat(&mut self, ctx: &BootContext, image: &[u8]) -> RhetResult<()> {
         for (key, present) in [
             ("initrd", ctx.desc.initrd.is_some()),
             ("append", ctx.desc.append.is_some()),
         ] {
             if present {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "x86 CPU '{}': boot.{key} is only valid for a bzImage",
                     self.id.as_str()
                 )));
@@ -409,7 +409,7 @@ impl X86MachineUnit {
             Some("protected32") | Some("prot32") | Some("p32") => CpuMode::Protected32,
             Some("long64") | Some("long") | Some("lm64") => CpuMode::Long64,
             Some(other) => {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "x86 CPU '{}': unknown boot.mode '{other}' (expected real16, protected32 or long64)",
                     self.id.as_str()
                 )));
@@ -417,7 +417,7 @@ impl X86MachineUnit {
         };
         let memory_size = self.memory;
         let load_end = load_addr.checked_add(image.len() as u64).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "x86 CPU '{}': payload range overflows",
                 self.id.as_str()
             ))
@@ -429,7 +429,7 @@ impl X86MachineUnit {
                     || stack >= 0x1_0000
                     || load_end > 0x1_0000
                 {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': real-mode addresses must stay below 0x10000",
                         self.id.as_str()
                     )));
@@ -437,19 +437,19 @@ impl X86MachineUnit {
             }
             CpuMode::Protected32 => {
                 if load_addr >= 0x1_0000_0000 || entry >= 0x1_0000_0000 || stack >= 0x1_0000_0000 {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': protected32 addresses must fit in 32 bits",
                         self.id.as_str()
                     )));
                 }
                 if load_end > memory_size as u64 {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': payload exceeds guest memory",
                         self.id.as_str()
                     )));
                 }
                 if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': payload overlaps the protected-mode GDT at {:#x}",
                         self.id.as_str(),
                         crate::GDT_ADDR
@@ -458,26 +458,26 @@ impl X86MachineUnit {
             }
             CpuMode::Long64 => {
                 if memory_size as u64 > 1 << 30 {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': long64 identity map supports at most 1 GiB",
                         self.id.as_str()
                     )));
                 }
                 let reserved = crate::long_mode_reserved_start(memory_size);
                 if load_addr >= reserved || entry >= reserved || stack >= reserved {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': addresses must stay below {reserved:#x}; the top of guest memory holds the long-mode page tables",
                         self.id.as_str()
                     )));
                 }
                 if load_end > reserved {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': payload overlaps the long-mode page tables at {reserved:#x}",
                         self.id.as_str()
                     )));
                 }
                 if load_addr < crate::GDT_ADDR + crate::GDT_SIZE && load_end > crate::GDT_ADDR {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "x86 CPU '{}': payload overlaps the long-mode GDT at {:#x}",
                         self.id.as_str(),
                         crate::GDT_ADDR
@@ -486,7 +486,7 @@ impl X86MachineUnit {
             }
         }
         if entry as usize >= memory_size || stack as usize >= memory_size {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "x86 CPU '{}': entry/stack lie outside guest memory",
                 self.id.as_str()
             )));

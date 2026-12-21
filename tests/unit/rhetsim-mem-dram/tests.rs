@@ -263,7 +263,7 @@ fn test_dram_rejects_u128_access() {
             .expect_err("atomic cas u128"),
     ] {
         assert!(
-            matches!(error, rhetsim_core::error::OmniError::InvalidAccessSize(16)),
+            matches!(error, rhetsim_core::error::RhetError::InvalidAccessSize(16)),
             "{error}"
         );
     }

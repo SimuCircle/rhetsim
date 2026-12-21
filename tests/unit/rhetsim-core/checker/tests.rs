@@ -1,6 +1,6 @@
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::checker::*;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
@@ -23,11 +23,11 @@ impl MemTarget for TestRam {
         self.size as u64
     }
 
-    fn read(&self, _offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, _offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         Ok(0)
     }
 
-    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> OmniResult<()> {
+    fn write(&self, _offset: u64, _size: MemAccessSize, _val: u64) -> RhetResult<()> {
         Ok(())
     }
 }

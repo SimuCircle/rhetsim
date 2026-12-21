@@ -6,7 +6,7 @@
 //! backend and publishes completions through the used ring.
 
 use crate::pci::{VirtioBackend, VirtioDesc};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use std::sync::atomic::{fence, Ordering};
 
@@ -18,8 +18,8 @@ pub const VIRTQUEUE_MAX_SIZE: u16 = 32_768;
 /// Maximum number of descriptors walked in one chain.
 pub const VIRTQUEUE_MAX_CHAIN: usize = 64;
 
-fn invalid(message: impl Into<String>) -> OmniError {
-    OmniError::InvalidConfig(message.into())
+fn invalid(message: impl Into<String>) -> RhetError {
+    RhetError::InvalidConfig(message.into())
 }
 
 pub fn valid_queue_size(size: u16) -> bool {
@@ -27,14 +27,14 @@ pub fn valid_queue_size(size: u16) -> bool {
 }
 
 /// Read a 16-bit little-endian value from guest memory.
-pub fn read_u16(mem: &dyn GuestMem, addr: u64) -> OmniResult<u16> {
+pub fn read_u16(mem: &dyn GuestMem, addr: u64) -> RhetResult<u16> {
     let bytes = mem.read_guest(addr, 2)?;
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
 /// Walk one descriptor chain starting at `head`, bounded by the maximum queue
 /// size.
-pub fn read_chain(mem: &dyn GuestMem, desc: u64, head: u16) -> OmniResult<Vec<VirtioDesc>> {
+pub fn read_chain(mem: &dyn GuestMem, desc: u64, head: u16) -> RhetResult<Vec<VirtioDesc>> {
     read_chain_with_size(mem, desc, VIRTQUEUE_MAX_SIZE, head)
 }
 
@@ -46,7 +46,7 @@ pub fn read_chain_with_size(
     desc: u64,
     size: u16,
     head: u16,
-) -> OmniResult<Vec<VirtioDesc>> {
+) -> RhetResult<Vec<VirtioDesc>> {
     if !valid_queue_size(size) {
         return Err(invalid(format!("invalid virtio queue size {size}")));
     }

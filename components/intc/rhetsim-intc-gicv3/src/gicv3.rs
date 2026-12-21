@@ -13,7 +13,7 @@
 use crate::gicc::Gicc;
 use crate::gicd::{Gicd, MAX_SPIS};
 use crate::gicr::Gicr;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::rhetsim_core::irq::{
     IrqController, IrqLineDesc, IrqLineId, IrqLineSource, IrqProvider, IrqSink, TimerSource,
@@ -68,20 +68,20 @@ impl Gicv3 {
     /// Fallible constructor used by the component factory and config
     /// validation; invalid CPU/SPI counts and base overflow return
     /// `InvalidConfig`.
-    pub fn try_new(id: &str, num_cpus: usize, num_spis: usize, base: u64) -> OmniResult<Self> {
+    pub fn try_new(id: &str, num_cpus: usize, num_spis: usize, base: u64) -> RhetResult<Self> {
         if num_cpus == 0 || num_cpus > 256 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "GICv3 num_cpus {num_cpus} is outside 1..=256"
             )));
         }
         if num_spis > MAX_SPIS {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "GICv3 num_irqs {num_spis} is outside 0..={MAX_SPIS}"
             )));
         }
         let size = Self::total_size_for(num_cpus);
         if base > u64::MAX - size {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "GICv3 base {base:#x} overflows the address space"
             )));
         }
@@ -274,7 +274,7 @@ impl Unit for Gicv3 {
         "arm-gicv3"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.gicd.write_or_recover().reset();
         for r in self.gicrs.iter() {
             r.reset();
@@ -456,7 +456,7 @@ impl MemTarget for Gicv3 {
         self.total_size()
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let bytes = access_bytes(size);
         if offset < GICD_SIZE {
             let gicd = self.gicd.read_or_recover();
@@ -537,7 +537,7 @@ impl MemTarget for Gicv3 {
         Ok(0)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let bytes = access_bytes(size);
         if offset < GICD_SIZE {
             if (0x0400..0x0800).contains(&offset) && bytes > 1 {
@@ -611,15 +611,15 @@ impl Gicv3 {
 }
 
 impl IrqSink for Gicv3 {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().raise(irq_num)
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().lower(irq_num)
     }
 
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         self.sink_handle().pulse(irq_num)
     }
 
@@ -635,16 +635,16 @@ struct GicSink {
 }
 
 impl GicSink {
-    fn validate_intid(&self, irq_num: u32) -> OmniResult<usize> {
+    fn validate_intid(&self, irq_num: u32) -> RhetResult<usize> {
         let intid = irq_num as usize;
         if intid < 32 {
-            return Err(OmniError::IrqNotFound(format!(
+            return Err(RhetError::IrqNotFound(format!(
                 "INTID {} is SGI/PPI, use send_sgi()",
                 intid
             )));
         }
         if intid >= 32 + self.num_spis {
-            return Err(OmniError::IrqNotFound(format!(
+            return Err(RhetError::IrqNotFound(format!(
                 "INTID {} out of range",
                 intid
             )));
@@ -654,7 +654,7 @@ impl GicSink {
 }
 
 impl IrqSink for GicSink {
-    fn raise(&self, irq_num: u32) -> OmniResult<()> {
+    fn raise(&self, irq_num: u32) -> RhetResult<()> {
         let intid = self.validate_intid(irq_num)?;
         let gicd = self.gicd.read_or_recover();
         gicd.set_spi_level(intid, true);
@@ -662,7 +662,7 @@ impl IrqSink for GicSink {
         Ok(())
     }
 
-    fn lower(&self, irq_num: u32) -> OmniResult<()> {
+    fn lower(&self, irq_num: u32) -> RhetResult<()> {
         let intid = self.validate_intid(irq_num)?;
         let gicd = self.gicd.read_or_recover();
         gicd.set_spi_level(intid, false);
@@ -670,7 +670,7 @@ impl IrqSink for GicSink {
         Ok(())
     }
 
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         let intid = self.validate_intid(irq_num)?;
         // Edge/MSI pulse latches pending without asserting a level.
         self.gicd.read_or_recover().set_spi_pending(intid, true);

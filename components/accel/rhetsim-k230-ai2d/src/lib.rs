@@ -24,7 +24,7 @@ pub use rhetsim_ai2d_k230_model_api::{
 
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::diag::trace;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::metrics::{MetricDesc, MetricSample, MetricsSource};
 use rhetsim_kit::profile::{ProfileHook, ProfileReportRequest};
@@ -180,7 +180,7 @@ impl Unit for Ai2d {
         "rhetsim-k230-ai2d"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.bus.read_or_recover().is_none() {
             *self.bus.write_or_recover() = ctx.mem_bus.clone();
         }
@@ -193,7 +193,7 @@ impl Unit for Ai2d {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         *self.state.write_or_recover() = Ai2dState::default();
         if let Some(line) = &self.irq_line {
             let _ = line.lower();
@@ -337,7 +337,7 @@ impl MemTarget for Ai2d {
         MMIO_SIZE
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let state = self.state.read_or_recover();
         let count = (size as usize).min(8);
         let mut value = 0u64;
@@ -349,7 +349,7 @@ impl MemTarget for Ai2d {
         Ok(value)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         let n = (size as usize).min(8);
         let start = offset as usize;
         let end = start + n;

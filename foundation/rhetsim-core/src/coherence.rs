@@ -1,5 +1,5 @@
 //! 缓存一致性域（P2 接口占位）
-use crate::error::OmniResult;
+use crate::error::RhetResult;
 use crate::unit::UnitId;
 
 /// 缓存一致性协议
@@ -49,9 +49,9 @@ pub enum CacheOp {
 /// 一致性域参与者
 pub trait CoherenceParticipant: Send + Sync {
     /// 处理一次 Snoop 请求
-    fn on_snoop(&self, addr: u64, op: SnoopOp) -> OmniResult<SnoopResp>;
+    fn on_snoop(&self, addr: u64, op: SnoopOp) -> RhetResult<SnoopResp>;
     /// 发起一次缓存操作
-    fn request(&self, addr: u64, op: CacheOp) -> OmniResult<()>;
+    fn request(&self, addr: u64, op: CacheOp) -> RhetResult<()>;
 }
 
 /// 缓存一致性域

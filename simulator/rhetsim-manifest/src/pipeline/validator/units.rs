@@ -69,7 +69,7 @@ impl Validator {
         &self,
         manifest: &Manifest,
         report: &mut ValidationReport,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let expanded = Expander::new().expand_v1(manifest)?;
         let mut unit_seen = HashSet::new();
         for unit in &expanded.units {

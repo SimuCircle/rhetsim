@@ -14,7 +14,7 @@ use rhetsim_kit::backend::transaction::{
     TransactionId,
 };
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::memory_model::FenceKind;
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
@@ -96,10 +96,10 @@ impl DmaEngine {
         let _ = self.submit(request);
     }
 
-    fn execute(&self, id: TransactionId, request: Request) -> OmniResult<Completion> {
+    fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
         match request.op {
             RequestOp::DmaCopy { src, dst, len } => self.execute_copy(id, request, src, dst, len),
-            _ => Err(OmniError::NotSupported("dma transaction op")),
+            _ => Err(RhetError::NotSupported("dma transaction op")),
         }
     }
 
@@ -110,16 +110,16 @@ impl DmaEngine {
         src: u64,
         dst: u64,
         len: u64,
-    ) -> OmniResult<Completion> {
+    ) -> RhetResult<Completion> {
         let bus = self
             .bus
             .read_or_recover()
             .clone()
-            .ok_or(OmniError::NotSupported("dma bus not attached"))?;
+            .ok_or(RhetError::NotSupported("dma bus not attached"))?;
         let mut error = if src.checked_add(len).is_none() {
-            Some(transaction_error(&OmniError::AddressNotMapped(src)))
+            Some(transaction_error(&RhetError::AddressNotMapped(src)))
         } else if dst.checked_add(len).is_none() {
-            Some(transaction_error(&OmniError::AddressNotMapped(dst)))
+            Some(transaction_error(&RhetError::AddressNotMapped(dst)))
         } else {
             None
         };
@@ -132,7 +132,7 @@ impl DmaEngine {
                 let (Some(read_addr), Some(write_addr)) =
                     (src.checked_add(off), dst.checked_add(off))
                 else {
-                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
                     break;
                 };
                 match bus.read(read_addr, MemAccessSize::U64, 0, self.world) {
@@ -156,13 +156,13 @@ impl DmaEngine {
             let base_off = full_words * 8;
             for i in 0..tail {
                 let Some(off) = base_off.checked_add(i) else {
-                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
                     break;
                 };
                 let (Some(read_addr), Some(write_addr)) =
                     (src.checked_add(off), dst.checked_add(off))
                 else {
-                    error = Some(transaction_error(&OmniError::AddressNotMapped(src)));
+                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
                     break;
                 };
                 match bus.read(read_addr, MemAccessSize::U8, 0, self.world) {
@@ -207,12 +207,12 @@ impl DmaEngine {
 }
 
 impl TransactionEngine for DmaEngine {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.queue
             .complete_now(request, |id, request| self.execute(id, request))
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.queue
             .queue_now(request, |id, request| self.execute(id, request))
     }
@@ -235,7 +235,7 @@ impl Unit for DmaEngine {
         "rhetsim-io-dma"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if self.bus.read_or_recover().is_none() {
             if let Some(bus) = ctx.mem_bus.clone() {
                 self.set_bus(bus);
@@ -245,7 +245,7 @@ impl Unit for DmaEngine {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut s = self.state.write_or_recover();
         s.src_addr = 0;
         s.dst_addr = 0;
@@ -278,7 +278,7 @@ impl MemTarget for DmaEngine {
         REG_SIZE
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let s = self.state.read_or_recover();
         Ok(match offset {
             0x00 => s.src_addr,
@@ -290,7 +290,7 @@ impl MemTarget for DmaEngine {
         })
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, val: u64) -> RhetResult<()> {
         match offset {
             0x00 => {
                 self.state.write_or_recover().src_addr = val;

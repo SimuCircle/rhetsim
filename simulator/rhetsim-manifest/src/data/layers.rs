@@ -24,7 +24,7 @@ use super::embedded_platforms::{find_device, find_platform, find_platform_soc, E
 use crate::diagnostics::{format_parse_error, SourceIndex};
 use crate::manifest::{BootDesc, BusDesc, Manifest, UnitDesc};
 use crate::profile::ProfileDesc;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 pub use rhetsim_core::slot::SlotSpec;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ pub fn load_layered_from_strs(
     board_toml: &str,
     soc_toml: &str,
     profile_toml: Option<&str>,
-) -> OmniResult<Manifest> {
+) -> RhetResult<Manifest> {
     let mut sources = SourceIndex::new();
     sources.push("machine layer", machine_toml);
     sources.push("board layer", board_toml);
@@ -180,7 +180,7 @@ pub fn load_layered_from_strs(
 /// Inline board/SoC/device tables and embedded logical references work
 /// without a filesystem base; relative path references resolve against the
 /// current directory.
-pub fn load_layered_from_str(text: &str) -> OmniResult<ResolvedLayers> {
+pub fn load_layered_from_str(text: &str) -> RhetResult<ResolvedLayers> {
     let mut sources = SourceIndex::new();
     sources.push("<machine>", text);
     let result = (|| {
@@ -199,7 +199,7 @@ pub fn load_layered_from_str(text: &str) -> OmniResult<ResolvedLayers> {
     result.map_err(|error| sources.annotate_error(error))
 }
 
-pub fn load_layered(path: &Path) -> OmniResult<ResolvedLayers> {
+pub fn load_layered(path: &Path) -> RhetResult<ResolvedLayers> {
     let mut sources = SourceIndex::new();
     let result = (|| {
         let machine = load_machine_file(path, &mut Vec::new(), &mut sources)?;
@@ -213,16 +213,16 @@ fn load_machine_file(
     path: &Path,
     stack: &mut Vec<PathBuf>,
     sources: &mut SourceIndex,
-) -> OmniResult<MachineDef> {
+) -> RhetResult<MachineDef> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if stack.contains(&canonical) {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "machine extends cycle at {}",
             path.display()
         )));
     }
     if stack.len() >= 16 {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "machine extends nesting is too deep at {}",
             path.display()
         )));
@@ -290,24 +290,24 @@ fn merge_machine(base: MachineDef, overlay: MachineDef) -> MachineDef {
     }
 }
 
-fn parse_machine(text: &str, context: &str) -> OmniResult<MachineDef> {
+fn parse_machine(text: &str, context: &str) -> RhetResult<MachineDef> {
     toml::from_str(text)
-        .map_err(|e| OmniError::InvalidConfig(format_parse_error(context, &e.to_string())))
+        .map_err(|e| RhetError::InvalidConfig(format_parse_error(context, &e.to_string())))
 }
 
-fn parse_layer(text: &str, context: &str) -> OmniResult<LayerDef> {
+fn parse_layer(text: &str, context: &str) -> RhetResult<LayerDef> {
     toml::from_str(text)
-        .map_err(|e| OmniError::InvalidConfig(format_parse_error(context, &e.to_string())))
+        .map_err(|e| RhetError::InvalidConfig(format_parse_error(context, &e.to_string())))
 }
 
 fn resolve_machine(
     machine: &MachineDef,
     base_dir: &Path,
     sources: &mut SourceIndex,
-) -> OmniResult<ResolvedLayers> {
+) -> RhetResult<ResolvedLayers> {
     let arch = match machine.arch.as_deref() {
         Some(value) => Some(normalize_arch(value).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "machine '{}': unsupported architecture '{value}' (supported: {})",
                 machine.name,
                 supported_arches().join(", ")
@@ -347,9 +347,9 @@ fn resolve_machine_board(
     arch: Option<&'static str>,
     base_dir: &Path,
     sources: &mut SourceIndex,
-) -> OmniResult<(LayerDef, LayerDef, PathBuf)> {
+) -> RhetResult<(LayerDef, LayerDef, PathBuf)> {
     let both_named = || {
-        OmniError::InvalidConfig(format!(
+        RhetError::InvalidConfig(format!(
             "machine '{}': the machine and its board both name a SoC; keep one",
             machine.name
         ))
@@ -372,7 +372,7 @@ fn resolve_machine_board(
                     }
                     (None, None) => {
                         let Some(arch) = arch else {
-                            return Err(OmniError::InvalidConfig(format!(
+                            return Err(RhetError::InvalidConfig(format!(
                                 "machine '{}': neither the machine nor its board names a SoC",
                                 machine.name
                             )));
@@ -396,7 +396,7 @@ fn resolve_machine_board(
                 board.soc = None;
                 Ok((board, soc, base_dir.to_path_buf()))
             } else {
-                Err(OmniError::InvalidConfig(format!(
+                Err(RhetError::InvalidConfig(format!(
                     "machine '{}': unknown board '{}' (embedded platforms: {})",
                     machine.name,
                     name,
@@ -422,7 +422,7 @@ fn resolve_machine_board(
                 }
                 (None, None) => {
                     let Some(arch) = arch else {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "machine '{}': neither the machine nor its board names a SoC",
                             machine.name
                         )));
@@ -438,7 +438,7 @@ fn resolve_machine_board(
         }
         None => {
             let Some(arch) = arch else {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "machine '{}': board or arch is required",
                     machine.name
                 )));
@@ -456,8 +456,8 @@ fn resolve_machine_board(
     }
 }
 
-fn unknown_arch_platform_error(arch: &str) -> OmniError {
-    OmniError::InvalidConfig(format!(
+fn unknown_arch_platform_error(arch: &str) -> RhetError {
+    RhetError::InvalidConfig(format!(
         "no embedded platform for architecture '{arch}' (supported: {})",
         supported_arches().join(", ")
     ))
@@ -467,10 +467,10 @@ fn validate_platform_arch(
     machine: &MachineDef,
     arch: Option<&'static str>,
     platform: &EmbeddedPlatform,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     if let Some(arch) = arch {
         if platform.arch != arch {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "machine '{}': architecture '{}' does not match platform '{}' ({})",
                 machine.name, arch, platform.name, platform.arch
             )));
@@ -484,7 +484,7 @@ fn resolve_soc_ref(
     base_dir: &Path,
     arch: Option<&'static str>,
     sources: &mut SourceIndex,
-) -> OmniResult<LayerDef> {
+) -> RhetResult<LayerDef> {
     match soc_ref {
         LayerRef::Inline(layer) => Ok((**layer).clone()),
         LayerRef::Ref(name) => {
@@ -497,7 +497,7 @@ fn resolve_soc_ref(
             if let Some(platform) = find_platform_soc(name) {
                 if let Some(arch) = arch {
                     if platform.arch != arch {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "SoC '{}' belongs to architecture '{}', not '{}'",
                             name, platform.arch, arch
                         )));
@@ -507,7 +507,7 @@ fn resolve_soc_ref(
                 soc.soc = None;
                 return Ok(soc);
             }
-            Err(OmniError::InvalidConfig(format!(
+            Err(RhetError::InvalidConfig(format!(
                 "unknown SoC '{}' (embedded platform/SoC names: {})",
                 name,
                 platform_names().join(", ")
@@ -521,7 +521,7 @@ fn resolve_devices(
     base_dir: &Path,
     out: &mut Vec<LayerDef>,
     sources: &mut SourceIndex,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     for device_ref in refs {
         match device_ref {
             LayerRef::Ref(name) => {
@@ -547,7 +547,7 @@ fn resolve_devices(
                     out.push(board);
                     out.push(soc);
                 } else {
-                    Err(OmniError::InvalidConfig(format!(
+                    Err(RhetError::InvalidConfig(format!(
                         "unknown device '{}' (embedded devices: {})",
                         name,
                         device_names().join(", ")
@@ -580,7 +580,7 @@ fn resolve_path(base: &Path, path: &Path) -> PathBuf {
     }
 }
 
-fn load_layer(path: &Path, sources: &mut SourceIndex) -> OmniResult<LayerDef> {
+fn load_layer(path: &Path, sources: &mut SourceIndex) -> RhetResult<LayerDef> {
     let text = std::fs::read_to_string(path)?;
     sources.push(path.display().to_string(), &text);
     parse_layer(&text, &path.display().to_string())
@@ -595,7 +595,7 @@ fn compose_manifest(
     soc: &LayerDef,
     board: &LayerDef,
     device_layers: &mut [LayerDef],
-) -> OmniResult<(Manifest, Option<String>, Option<String>)> {
+) -> RhetResult<(Manifest, Option<String>, Option<String>)> {
     // Metadata declarations from the SoC and board layers must agree; a
     // partial inline board was already overlaid onto its embedded base.
     let isa = merged_declaration("isa", &soc.isa, &board.isa)?;
@@ -676,10 +676,10 @@ fn load_profile(
     machine: &MachineDef,
     base_dir: &Path,
     sources: &mut SourceIndex,
-) -> OmniResult<Option<ProfileDesc>> {
+) -> RhetResult<Option<ProfileDesc>> {
     let Some(name) = &machine.profile else {
         if machine.profile_file.is_some() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "machine '{}': profile_file requires a profile name",
                 machine.name
             )));
@@ -696,13 +696,13 @@ fn load_profile(
     let text = std::fs::read_to_string(&path)?;
     sources.push(path.display().to_string(), &text);
     let profile: ProfileDesc = toml::from_str(&text).map_err(|e| {
-        OmniError::InvalidConfig(format_parse_error(
+        RhetError::InvalidConfig(format_parse_error(
             &path.display().to_string(),
             &e.to_string(),
         ))
     })?;
     if &profile.name != name {
-        return Err(OmniError::InvalidConfig(format!(
+        return Err(RhetError::InvalidConfig(format!(
             "{}: profile file names '{}' but machine '{}' selects '{name}'",
             path.display(),
             profile.name,
@@ -715,14 +715,14 @@ fn load_profile(
 fn resolve_profile_text(
     machine: &MachineDef,
     profile_toml: Option<&str>,
-) -> OmniResult<Option<ProfileDesc>> {
+) -> RhetResult<Option<ProfileDesc>> {
     match (&machine.profile, profile_toml) {
         (Some(name), Some(text)) => {
             let profile: ProfileDesc = toml::from_str(text).map_err(|e| {
-                OmniError::InvalidConfig(format_parse_error("profile file", &e.to_string()))
+                RhetError::InvalidConfig(format_parse_error("profile file", &e.to_string()))
             })?;
             if &profile.name != name {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "profile file names '{}' but machine '{}' selects '{name}'",
                     profile.name, machine.name
                 )));
@@ -733,7 +733,7 @@ fn resolve_profile_text(
             name: name.clone(),
             ..ProfileDesc::default()
         })),
-        (None, Some(_)) => Err(OmniError::InvalidConfig(format!(
+        (None, Some(_)) => Err(RhetError::InvalidConfig(format!(
             "machine '{}': profile contents require a profile selector",
             machine.name
         ))),
@@ -745,9 +745,9 @@ fn merged_declaration(
     field: &str,
     soc: &Option<String>,
     board: &Option<String>,
-) -> OmniResult<Option<String>> {
+) -> RhetResult<Option<String>> {
     match (soc, board) {
-        (Some(a), Some(b)) if a != b => Err(OmniError::InvalidConfig(format!(
+        (Some(a), Some(b)) if a != b => Err(RhetError::InvalidConfig(format!(
             "SoC and board layers disagree on '{field}': '{a}' vs '{b}'"
         ))),
         (Some(a), _) => Ok(Some(a.clone())),
@@ -778,7 +778,7 @@ fn merge_templates_by_id(templates: &mut Vec<UnitDesc>, incoming: &[UnitDesc]) {
     }
 }
 
-fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> OmniResult<()> {
+fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> RhetResult<()> {
     let Some(index) = buses.iter().position(|bus| bus.id() == incoming.id()) else {
         buses.push(incoming.clone());
         return Ok(());
@@ -865,7 +865,7 @@ fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> OmniResult<()> {
             },
         ) => {
             if addr_mode != new_mode {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "bus '{}' has conflicting interconnect address modes: '{addr_mode}' vs '{new_mode}'",
                     incoming.id()
                 )));
@@ -873,7 +873,7 @@ fn merge_bus(buses: &mut Vec<BusDesc>, incoming: &BusDesc) -> OmniResult<()> {
             union(nodes, new_nodes);
         }
         (existing, _) => {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "bus '{}' is declared as both '{}' and '{}'",
                 incoming.id(),
                 existing.kind_name(),

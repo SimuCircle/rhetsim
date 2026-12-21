@@ -6,7 +6,7 @@
 //! component adapter. Boundary contracts (`Boundary` trait and value types)
 //! stay in `rhetsim-kit`.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::irq::{IrqKind, IrqLine, IrqSourceDesc};
 use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::sync::MutexExt;
@@ -163,7 +163,7 @@ fn lock_shared<'a>(
     shared.lock_or_recover()
 }
 
-fn reset_shared(shared: &Arc<Mutex<ChannelShared>>) -> OmniResult<()> {
+fn reset_shared(shared: &Arc<Mutex<ChannelShared>>) -> RhetResult<()> {
     let lines = lock_shared(shared).reset();
     let mut first_error = None;
     for line in lines {
@@ -212,7 +212,7 @@ impl Unit for ChannelView {
         "rhetsim-boundary-channel-view"
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         if let Ok(line) = ctx.irq_router.get_line(self.id(), "irq") {
             let pending_line = lock_shared(&self.shared).set_line(self.side, line);
             if let Some(line) = pending_line {
@@ -222,7 +222,7 @@ impl Unit for ChannelView {
         Ok(())
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         reset_shared(&self.shared)
     }
 
@@ -261,7 +261,7 @@ impl MemTarget for ChannelView {
         self.window_size
     }
 
-    fn read(&self, offset: u64, _size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, _size: MemAccessSize) -> RhetResult<u64> {
         let data_end = CHANNEL_DATA_REGS as u64 * 4;
         if offset < data_end {
             if !offset.is_multiple_of(4) {
@@ -280,7 +280,7 @@ impl MemTarget for ChannelView {
         })
     }
 
-    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, _size: MemAccessSize, value: u64) -> RhetResult<()> {
         let data_end = CHANNEL_DATA_REGS as u64 * 4;
         if offset < data_end {
             if offset.is_multiple_of(4) {
@@ -382,37 +382,37 @@ impl Boundary for ChannelBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         match self.state {
             BoundaryState::Created | BoundaryState::Quiesced => {
                 self.state = BoundaryState::Armed;
                 Ok(())
             }
-            BoundaryState::Armed => Err(OmniError::InvalidState(format!(
+            BoundaryState::Armed => Err(RhetError::InvalidState(format!(
                 "boundary '{}' is already armed",
                 self.id
             ))),
         }
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         match self.state {
             BoundaryState::Armed => {
                 self.state = BoundaryState::Quiesced;
                 Ok(())
             }
-            _ => Err(OmniError::InvalidState(format!(
+            _ => Err(RhetError::InvalidState(format!(
                 "boundary '{}' is not armed",
                 self.id
             ))),
         }
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         reset_shared(&self.shared)
     }
 
-    fn take_power_requests(&mut self) -> OmniResult<Vec<BoundaryPowerRequest>> {
+    fn take_power_requests(&mut self) -> RhetResult<Vec<BoundaryPowerRequest>> {
         let mut shared = lock_shared(&self.shared);
         let mut requests = Vec::new();
         for side in [BoundarySideId::A, BoundarySideId::B] {
@@ -428,17 +428,17 @@ impl Boundary for ChannelBoundary {
         Ok(requests)
     }
 
-    fn complete_power_request(&mut self, completion: BoundaryPowerCompletion) -> OmniResult<()> {
+    fn complete_power_request(&mut self, completion: BoundaryPowerCompletion) -> RhetResult<()> {
         lock_shared(&self.shared).power_status[completion.side.index()] = Some(completion);
         Ok(())
     }
 
-    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         lock_shared(&self.shared).power_state[side.index()] = state;
         Ok(())
     }
 
-    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> OmniResult<u64> {
+    fn probe(&self, _side: BoundarySideId, probe: &BoundaryProbe) -> RhetResult<u64> {
         match probe {
             BoundaryProbe::DataRegister { index } => {
                 let shared = lock_shared(&self.shared);
@@ -448,13 +448,13 @@ impl Boundary for ChannelBoundary {
                     .copied()
                     .map(u64::from)
                     .ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "boundary '{}': data register {} is out of range",
                             self.id, index
                         ))
                     })
             }
-            BoundaryProbe::ExternalRoundTrips => Err(OmniError::NotSupported(
+            BoundaryProbe::ExternalRoundTrips => Err(RhetError::NotSupported(
                 "channel boundary has no external round trips",
             )),
         }
@@ -536,39 +536,39 @@ impl Boundary for DeclarativeBoundary {
         self.state
     }
 
-    fn arm(&mut self) -> OmniResult<()> {
+    fn arm(&mut self) -> RhetResult<()> {
         match self.state {
             BoundaryState::Created | BoundaryState::Quiesced => {
                 self.state = BoundaryState::Armed;
                 Ok(())
             }
-            BoundaryState::Armed => Err(OmniError::InvalidState(format!(
+            BoundaryState::Armed => Err(RhetError::InvalidState(format!(
                 "boundary '{}' is already armed",
                 self.id
             ))),
         }
     }
 
-    fn quiesce(&mut self) -> OmniResult<()> {
+    fn quiesce(&mut self) -> RhetResult<()> {
         match self.state {
             BoundaryState::Armed => {
                 self.state = BoundaryState::Quiesced;
                 Ok(())
             }
-            _ => Err(OmniError::InvalidState(format!(
+            _ => Err(RhetError::InvalidState(format!(
                 "boundary '{}' is not armed",
                 self.id
             ))),
         }
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.power_states = [DomainPowerState::On; 2];
         self.state = BoundaryState::Created;
         Ok(())
     }
 
-    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> OmniResult<()> {
+    fn set_power_state(&mut self, side: BoundarySideId, state: DomainPowerState) -> RhetResult<()> {
         self.power_states[side.index()] = state;
         Ok(())
     }

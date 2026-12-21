@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_core::qos::*;
 
 #[test]
@@ -108,7 +108,7 @@ fn queue_depth_returns_busy_on_overflow() {
             QosRequest::new(3, 10, 2),
         ])
         .expect_err("queue overflow");
-    assert!(matches!(error, OmniError::Busy(_)), "{error}");
+    assert!(matches!(error, RhetError::Busy(_)), "{error}");
     assert!(error.to_string().contains("queue overflow"), "{error}");
 }
 
@@ -208,7 +208,7 @@ fn adapter_propagates_busy_on_queue_overflow() {
     adapter.submit(100, 0).expect("active");
     adapter.submit(10, 0).expect("one waiting fits");
     let error = adapter.submit(10, 0).expect_err("overflow");
-    assert!(matches!(error, OmniError::Busy(_)), "{error}");
+    assert!(matches!(error, RhetError::Busy(_)), "{error}");
     assert!(error.to_string().contains("queue overflow"), "{error}");
     // The rejected transaction was not admitted.
     assert_eq!(adapter.drain_completions().len(), 0);
@@ -300,7 +300,7 @@ fn adapter_prunes_completed_history_and_respects_queue_depth() {
         adapter.submit(10, 0).expect("active");
         adapter.submit(10, 0).expect("one waiting fits");
         assert!(
-            matches!(adapter.submit(10, 0), Err(OmniError::Busy(_))),
+            matches!(adapter.submit(10, 0), Err(RhetError::Busy(_))),
             "third pending request must overflow depth 1"
         );
         now += 2;

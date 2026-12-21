@@ -9,7 +9,7 @@
 //! handles the transition to long mode and the kernel proper.
 
 use crate::KvmCpu;
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_pci::{ECAM_BASE, ECAM_SIZE};
 
 /// Conventional boot-params (zero page) address.
@@ -45,17 +45,17 @@ const ACPI_RSDP_ADDR_OFFSET: usize = 0x070;
 const LOADED_HIGH: u8 = 1 << 0;
 const KASLR_FLAG: u8 = 1 << 1;
 
-fn read_u16(data: &[u8], offset: usize) -> OmniResult<u16> {
+fn read_u16(data: &[u8], offset: usize) -> RhetResult<u16> {
     let bytes = data
         .get(offset..offset + 2)
-        .ok_or_else(|| OmniError::InvalidConfig(format!("bzImage truncated at {offset:#x}")))?;
+        .ok_or_else(|| RhetError::InvalidConfig(format!("bzImage truncated at {offset:#x}")))?;
     Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
-fn read_u32(data: &[u8], offset: usize) -> OmniResult<u32> {
+fn read_u32(data: &[u8], offset: usize) -> RhetResult<u32> {
     let bytes = data
         .get(offset..offset + 4)
-        .ok_or_else(|| OmniError::InvalidConfig(format!("bzImage truncated at {offset:#x}")))?;
+        .ok_or_else(|| RhetError::InvalidConfig(format!("bzImage truncated at {offset:#x}")))?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
@@ -110,15 +110,15 @@ impl<'a> BzImage<'a> {
     }
 
     /// Parse the setup header.
-    pub fn parse(data: &'a [u8]) -> OmniResult<Self> {
+    pub fn parse(data: &'a [u8]) -> RhetResult<Self> {
         if !Self::is_bzimage(data) {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "not a bzImage (missing 0xAA55/HdrS signature)".into(),
             ));
         }
         let version = read_u16(data, 0x206)?;
         if version < 0x0200 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "boot protocol {:#x} is older than 2.00",
                 version
             )));
@@ -127,12 +127,12 @@ impl<'a> BzImage<'a> {
         let setup_sects = if setup_sects == 0 { 4 } else { setup_sects };
         let setup_size = (setup_sects as usize + 1) * 512;
         if setup_size > data.len() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "bzImage setup area extends past the image".into(),
             ));
         }
         if data.len() < SETUP_HEADER_OFFSET + SETUP_HEADER_SIZE {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "bzImage setup header is truncated".into(),
             ));
         }
@@ -143,7 +143,7 @@ impl<'a> BzImage<'a> {
         let mut init_size = read_u32(data, INIT_SIZE_OFFSET)?;
         if init_size == 0 {
             init_size = u32::try_from(data.len() - setup_size).map_err(|_| {
-                OmniError::InvalidConfig("bzImage protected kernel is too large".into())
+                RhetError::InvalidConfig("bzImage protected kernel is too large".into())
             })?;
         }
         let code32_start = match read_u32(data, CODE32_START_OFFSET)? {
@@ -172,36 +172,36 @@ impl<'a> BzImage<'a> {
 
     /// Load the kernel, boot params, command line and initrd into `cpu` and
     /// configure the vCPU for the 32-bit boot protocol.
-    pub fn load(&self, cpu: &mut KvmCpu, options: &BzImageOptions<'_>) -> OmniResult<BzImageBoot> {
+    pub fn load(&self, cpu: &mut KvmCpu, options: &BzImageOptions<'_>) -> RhetResult<BzImageBoot> {
         let memory = cpu.memory_size() as u64;
         let protected = &self.data[self.setup_size..];
         let kernel_extent = (self.init_size as u64).max(protected.len() as u64);
         let kernel_end = KERNEL_LOAD_ADDR
             .checked_add(kernel_extent)
-            .ok_or_else(|| OmniError::InvalidConfig("kernel extent overflows".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("kernel extent overflows".into()))?;
         if kernel_end > memory {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "bzImage needs {kernel_end:#x} bytes of guest memory, only {memory:#x} available"
             )));
         }
 
         let entry = self.code32_start as u64;
         if entry != KERNEL_LOAD_ADDR {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "unsupported code32_start {entry:#x} (expected {KERNEL_LOAD_ADDR:#x})"
             )));
         }
 
         let cmdline = options.cmdline.as_bytes();
         if cmdline.len() + 1 > self.cmdline_size as usize {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "command line is {} bytes but the kernel allows {}",
                 cmdline.len() + 1,
                 self.cmdline_size
             )));
         }
         if CMDLINE_ADDR + cmdline.len() as u64 + 1 > KERNEL_LOAD_ADDR {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "command line does not fit below the kernel".into(),
             ));
         }
@@ -210,17 +210,17 @@ impl<'a> BzImage<'a> {
             Some(initrd) if !initrd.is_empty() => {
                 let size = initrd.len() as u64;
                 if size > u32::MAX as u64 {
-                    return Err(OmniError::InvalidConfig("initrd is too large".into()));
+                    return Err(RhetError::InvalidConfig("initrd is too large".into()));
                 }
                 let max_addr = (self.initrd_addr_max as u64).min(memory);
                 if max_addr < size {
-                    return Err(OmniError::InvalidConfig(
+                    return Err(RhetError::InvalidConfig(
                         "initrd does not fit in guest memory".into(),
                     ));
                 }
                 let addr = (max_addr - size) & !0xfff;
                 if addr < kernel_end {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "initrd {addr:#x}..{:#x} overlaps the kernel/decompression area ending at {kernel_end:#x}",
                         addr + size
                     )));

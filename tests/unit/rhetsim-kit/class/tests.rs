@@ -1,5 +1,5 @@
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::metrics::MetricDesc;
 use rhetsim_core::metrics::{MetricKind, MetricUnit};
 use rhetsim_core::unit::UnitId;
@@ -103,7 +103,7 @@ rhetsim_kit::unit::unit_capabilities! {
 
 fn make_factory(
     kind: &'static str,
-) -> impl Fn(&ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> + Send + Sync + 'static {
+) -> impl Fn(&ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> + Send + Sync + 'static {
     move |ctx| {
         Ok(Box::new(DummyUnit {
             id: ctx.id.clone(),

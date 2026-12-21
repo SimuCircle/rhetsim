@@ -12,7 +12,7 @@ use crate::isa::arch::ArchState;
 use crate::isa::memory::MemoryOps;
 use crate::isa::mmu::{AccessType, PageFault};
 use rhetsim_kit::bus::mem_bus::MemBus;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{AtomicOp, MemAccessSize};
 use rhetsim_kit::rhetsim_core::irq::IrqLineSource;
 use std::sync::atomic::Ordering;
@@ -69,7 +69,7 @@ impl CpuOps<'_> {
         state: &ArchState,
         addr: u64,
         size: MemAccessSize,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.bus
             .atomic_load(addr, size, self.initiator, access_world(state.priv_mode))
     }
@@ -81,7 +81,7 @@ impl CpuOps<'_> {
         size: MemAccessSize,
         op: AtomicOp,
         src: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.bus.atomic_rmw(
             addr,
             size,
@@ -99,7 +99,7 @@ impl CpuOps<'_> {
         size: MemAccessSize,
         expected: u64,
         new: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.bus.atomic_cas(
             addr,
             size,
@@ -140,7 +140,7 @@ impl MemoryOps for CpuOps<'_> {
         phys_write_mem(self.bus, self.initiator, state, addr, size, value);
     }
 
-    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> OmniResult<u64> {
+    fn phys_read_checked(&mut self, state: &ArchState, addr: u64, size: usize) -> RhetResult<u64> {
         phys_read_mem_checked(self.bus, self.initiator, state, addr, size)
     }
 
@@ -150,7 +150,7 @@ impl MemoryOps for CpuOps<'_> {
         addr: u64,
         size: usize,
         value: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         phys_write_mem_checked(self.bus, self.initiator, state, addr, size, value)
     }
 
@@ -184,7 +184,7 @@ impl MemoryOps for CpuOps<'_> {
         rd: u8,
         src2: u64,
         pa: u64,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let is_word = funct3 == 2;
 
         if let Some(monitor) = self.mttcg.as_ref().map(|ctx| Arc::clone(&ctx.monitor)) {

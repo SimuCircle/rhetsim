@@ -9,7 +9,7 @@
 use rhetsim_core::boot::{AssetKind, BootContext, LoadedBootAsset};
 use rhetsim_core::bus::mem_bus::MemBus;
 use rhetsim_core::digest::sha256;
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_fdt::{ChosenPatch, Fdt};
 use rhetsim_manifest::boot_plan::{
@@ -55,7 +55,7 @@ pub fn load_boot_context(
     boot: &BootDesc,
     manifest_dir: &Path,
     dram_base: u64,
-) -> OmniResult<BootContext> {
+) -> RhetResult<BootContext> {
     let mut assets = Vec::new();
     for asset in boot.assets() {
         let Some(path) = asset.path.filter(|path| !path.is_empty()) else {
@@ -67,7 +67,7 @@ pub fn load_boot_context(
                 if name == AssetKind::DTB || name == AssetKind::INITRD {
                     continue;
                 }
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "{name} load address declared without a path"
                 )));
             }
@@ -75,7 +75,7 @@ pub fn load_boot_context(
         };
         let resolved = resolve_asset_path(manifest_dir, path);
         let data = std::fs::read(&resolved).map_err(|error| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "read {} asset '{}': {error}",
                 asset.kind.name(),
                 resolved.display()
@@ -102,7 +102,7 @@ pub fn load_boot_context(
 ///
 /// Asset loading is a platform action and runs as Root, so it can populate
 /// Secure/Realm mappings the guest itself could not touch.
-pub fn write_asset_to_bus(bus: &MemBus, asset: &LoadedBootAsset) -> OmniResult<()> {
+pub fn write_asset_to_bus(bus: &MemBus, asset: &LoadedBootAsset) -> RhetResult<()> {
     bus.write_bytes(asset.addr, &asset.data, 0, SecurityWorld::Root)
 }
 

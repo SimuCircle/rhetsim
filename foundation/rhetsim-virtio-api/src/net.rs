@@ -1,7 +1,7 @@
 //! virtio-net backend selection and provider contract.
 
 use crate::{RxKicker, VirtioBackend};
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use std::sync::Arc;
 
 /// Description of a virtio-net packet backend.
@@ -50,7 +50,7 @@ impl NetBackendKind {
 
 /// Factory that builds a virtio-net device backend.
 pub type VirtioNetBackendFactory =
-    fn([u8; 6], &NetBackendKind, Arc<dyn RxKicker>) -> OmniResult<Box<dyn VirtioBackend>>;
+    fn([u8; 6], &NetBackendKind, Arc<dyn RxKicker>) -> RhetResult<Box<dyn VirtioBackend>>;
 
 /// Functions supplied by the linked virtio-net device component.
 pub struct VirtioNetOps {
@@ -76,12 +76,12 @@ pub fn net_backend(
     mac: [u8; 6],
     kind: &NetBackendKind,
     kicker: Arc<dyn RxKicker>,
-) -> OmniResult<Box<dyn VirtioBackend>> {
+) -> RhetResult<Box<dyn VirtioBackend>> {
     let ops = VIRTIO_NET_PROVIDERS
         .iter()
         .next()
         .map(|factory| factory())
-        .ok_or(OmniError::NotSupported(
+        .ok_or(RhetError::NotSupported(
             "no virtio-net component is linked into this build",
         ))?;
     (ops.create_backend)(mac, kind, kicker)

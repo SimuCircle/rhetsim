@@ -1,6 +1,6 @@
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::*;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::unit::UnitId;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -27,7 +27,7 @@ impl SharedTimingModel for MockTiming {
         (deadline > 0).then_some(deadline)
     }
 
-    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+    fn advance_ns(&self, now_ns: u64) -> RhetResult<()> {
         self.advanced_to.store(now_ns, Ordering::SeqCst);
         let deadline = self.deadline_ns.load(Ordering::SeqCst);
         if deadline > 0 && now_ns >= deadline {

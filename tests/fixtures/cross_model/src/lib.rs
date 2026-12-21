@@ -4,7 +4,7 @@
 //! production `builtin_catalog`.
 
 use rhetsim_core::backend::timing::FidelityLevel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::metrics::{MetricDesc, MetricKind, MetricSample, MetricUnit, MetricsSource};
 use rhetsim_core::unit::{Unit, UnitId};
 use rhetsim_kit::class::{
@@ -87,7 +87,7 @@ impl MetricsSource for CrossModelUnit {
     }
 }
 
-fn build_unit(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn build_unit(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<CrossModelFixtureConfig>()?;
     let non_functional = ctx.fidelity != FidelityLevel::Functional;
     let event = if config.mode == "event_mismatch" && non_functional {

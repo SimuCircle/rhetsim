@@ -15,7 +15,7 @@
 //! future SR-IOV per-VF domains.
 
 use crate::checker::{Checker, CheckerMode, Violation};
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::irq::MsiDesc;
 use crate::mem::{MemAccessKind, MemAccessSize};
 use crate::sync::MutexExt;
@@ -168,14 +168,14 @@ impl Iommu {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         if iova_end <= iova_start {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "IOMMU map with empty range {iova_start:#x}..{iova_end:#x}"
             )));
         }
         if pa_start.checked_add(iova_end - iova_start).is_none() {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "IOMMU map at {iova_start:#x} overflows PA {pa_start:#x}"
             )));
         }
@@ -267,7 +267,7 @@ impl Iommu {
         iova: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let domain = self.device_domain(device);
         let Some(domain) = domain else {
             return Err(self.deny(
@@ -279,7 +279,7 @@ impl Iommu {
                     device,
                     format!("device {} is not attached to an IOMMU domain", device.0),
                 ),
-                OmniError::AddressNotMapped(iova),
+                RhetError::AddressNotMapped(iova),
             ));
         };
         self.translate_in(domain, device, iova, len, access)
@@ -292,12 +292,12 @@ impl Iommu {
         iova: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.translate_in(domain, DeviceId(u32::MAX), iova, len, access)
     }
 
     /// Translate without a domain filter (single-device compatibility path).
-    pub fn translate_any(&self, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64> {
+    pub fn translate_any(&self, iova: u64, len: u64, access: IommuAccess) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
         let mut found = None;
         for mappings in state.domains.values() {
@@ -318,23 +318,23 @@ impl Iommu {
                     DeviceId(u32::MAX),
                     format!("no domain mapping for IOVA {iova:#x}+{len:#x}"),
                 ),
-                OmniError::AddressNotMapped(iova),
+                RhetError::AddressNotMapped(iova),
             )),
         }
     }
 
     /// Program an interrupt remap entry for `(device, index)`.
-    pub fn program_irq(&self, device: DeviceId, index: u32, desc: MsiDesc) -> OmniResult<()> {
+    pub fn program_irq(&self, device: DeviceId, index: u32, desc: MsiDesc) -> RhetResult<()> {
         self.irq.program(device, index, desc)
     }
 
     /// Mask or unmask an interrupt remap entry.
-    pub fn mask_irq(&self, device: DeviceId, index: u32, masked: bool) -> OmniResult<()> {
+    pub fn mask_irq(&self, device: DeviceId, index: u32, masked: bool) -> RhetResult<()> {
         self.irq.mask(device, index, masked)
     }
 
     /// Look up the remapped interrupt for `(device, index)`.
-    pub fn lookup_irq(&self, device: DeviceId, index: u32) -> OmniResult<MsiDesc> {
+    pub fn lookup_irq(&self, device: DeviceId, index: u32) -> RhetResult<MsiDesc> {
         self.irq.lookup(device, index)
     }
 
@@ -355,7 +355,7 @@ impl Iommu {
         iova: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         let state = self.state.lock_or_recover();
         let Some(mappings) = state.domains.get(&domain) else {
             return Err(self.deny(
@@ -367,7 +367,7 @@ impl Iommu {
                     device,
                     format!("domain {} has no mappings", domain.0),
                 ),
-                OmniError::AddressNotMapped(iova),
+                RhetError::AddressNotMapped(iova),
             ));
         };
         // Distinguish "no mapping" from "mapping without permission" so the
@@ -397,18 +397,18 @@ impl Iommu {
             )
         };
         let fallback = if permitted {
-            OmniError::PermissionDenied(format!(
+            RhetError::PermissionDenied(format!(
                 "IOMMU device {} {} access at {iova:#x}",
                 device.0,
                 access.name()
             ))
         } else {
-            OmniError::AddressNotMapped(iova)
+            RhetError::AddressNotMapped(iova)
         };
         Err(self.deny(violation(rule, iova, len, access, device, detail), fallback))
     }
 
-    fn deny(&self, violation: Violation, fallback: OmniError) -> OmniError {
+    fn deny(&self, violation: Violation, fallback: RhetError) -> RhetError {
         if let Some(checker) = &self.checker {
             if checker.mode() == CheckerMode::Off {
                 return fallback;
@@ -434,9 +434,9 @@ impl Default for Iommu {
 /// the requester/endpoint ids used by [`TranslationState::translate`].
 pub trait IommuProgram: Send + Sync {
     /// Attach `stream` to `domain` (replacing any previous attachment).
-    fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()>;
+    fn attach(&self, stream: u32, domain: DomainId) -> RhetResult<()>;
     /// Detach `stream`; it can no longer translate.
-    fn detach(&self, stream: u32) -> OmniResult<()>;
+    fn detach(&self, stream: u32) -> RhetResult<()>;
     /// Map `[iova_start, iova_end)` to `pa_start` in `domain`.
     fn map(
         &self,
@@ -445,11 +445,11 @@ pub trait IommuProgram: Send + Sync {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> OmniResult<()>;
+    ) -> RhetResult<()>;
     /// Unmap `[iova_start, iova_end)` from `domain`.
     fn unmap(&self, domain: DomainId, iova_start: u64, iova_end: u64);
     /// Translate an IOVA for `stream`.
-    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64>;
+    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> RhetResult<u64>;
     /// Invalidate one stream (FLR scope).
     fn reset_stream(&self, stream: u32);
     /// Invalidate every stream and mapping.
@@ -502,14 +502,14 @@ impl TranslationState {
     }
 
     /// Attach `stream` to `domain`.
-    pub fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
+    pub fn attach(&self, stream: u32, domain: DomainId) -> RhetResult<()> {
         self.streams().insert(stream, domain);
         self.iommu.attach(DeviceId(stream), domain);
         Ok(())
     }
 
     /// Detach `stream`.
-    pub fn detach(&self, stream: u32) -> OmniResult<()> {
+    pub fn detach(&self, stream: u32) -> RhetResult<()> {
         self.streams().remove(&stream);
         self.iommu.detach(DeviceId(stream));
         Ok(())
@@ -523,9 +523,9 @@ impl TranslationState {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let domain = self.streams().get(&stream).copied().ok_or_else(|| {
-            OmniError::InvalidConfig(format!("stream {stream:#x} is not attached"))
+            RhetError::InvalidConfig(format!("stream {stream:#x} is not attached"))
         })?;
         self.map_in_domain(domain, iova_start, iova_end, pa_start, perms)
     }
@@ -538,7 +538,7 @@ impl TranslationState {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.iommu
             .map(domain, iova_start, iova_end, pa_start, perms)
     }
@@ -562,7 +562,7 @@ impl TranslationState {
         iova: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.iommu.translate(DeviceId(stream), iova, len, access)
     }
 
@@ -573,7 +573,7 @@ impl TranslationState {
         iova: u64,
         len: u64,
         access: IommuAccess,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         self.iommu.translate_domain(domain, iova, len, access)
     }
 
@@ -600,11 +600,11 @@ impl TranslationState {
 }
 
 impl IommuProgram for TranslationState {
-    fn attach(&self, stream: u32, domain: DomainId) -> OmniResult<()> {
+    fn attach(&self, stream: u32, domain: DomainId) -> RhetResult<()> {
         TranslationState::attach(self, stream, domain)
     }
 
-    fn detach(&self, stream: u32) -> OmniResult<()> {
+    fn detach(&self, stream: u32) -> RhetResult<()> {
         TranslationState::detach(self, stream)
     }
 
@@ -615,7 +615,7 @@ impl IommuProgram for TranslationState {
         iova_end: u64,
         pa_start: u64,
         perms: IommuPerms,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.map_in_domain(domain, iova_start, iova_end, pa_start, perms)
     }
 
@@ -623,7 +623,7 @@ impl IommuProgram for TranslationState {
         self.unmap_in_domain(domain, iova_start, iova_end);
     }
 
-    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> OmniResult<u64> {
+    fn translate(&self, stream: u32, iova: u64, len: u64, access: IommuAccess) -> RhetResult<u64> {
         TranslationState::translate(self, stream, iova, len, access)
     }
 
@@ -718,7 +718,7 @@ impl IrqRemapTable {
     }
 
     /// Program an entry; an existing entry for the key is replaced.
-    pub fn program(&self, device: DeviceId, index: u32, desc: MsiDesc) -> OmniResult<()> {
+    pub fn program(&self, device: DeviceId, index: u32, desc: MsiDesc) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         state.insert(
             (device, index),
@@ -731,7 +731,7 @@ impl IrqRemapTable {
     }
 
     /// Mask or unmask an entry.
-    pub fn mask(&self, device: DeviceId, index: u32, masked: bool) -> OmniResult<()> {
+    pub fn mask(&self, device: DeviceId, index: u32, masked: bool) -> RhetResult<()> {
         let mut state = self.state.lock_or_recover();
         let Some(entry) = state.get_mut(&(device, index)) else {
             drop(state);
@@ -789,7 +789,7 @@ impl IrqRemapTable {
     }
 
     /// Look up the remapped interrupt for `(device, index)`.
-    pub fn lookup(&self, device: DeviceId, index: u32) -> OmniResult<MsiDesc> {
+    pub fn lookup(&self, device: DeviceId, index: u32) -> RhetResult<MsiDesc> {
         let state = self.state.lock_or_recover();
         let Some(entry) = state.get(&(device, index)) else {
             drop(state);
@@ -816,8 +816,8 @@ impl IrqRemapTable {
         Ok(entry.desc)
     }
 
-    fn deny(&self, violation: Violation) -> OmniError {
-        let fallback = OmniError::AddressNotMapped(violation.addr);
+    fn deny(&self, violation: Violation) -> RhetError {
+        let fallback = RhetError::AddressNotMapped(violation.addr);
         if let Some(checker) = &self.checker {
             if checker.mode() == CheckerMode::Off {
                 return fallback;

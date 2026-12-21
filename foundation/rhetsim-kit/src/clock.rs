@@ -5,7 +5,7 @@
 //! it for elapsed-time accounting; binding the clock to the scheduler is a
 //! later phase.
 
-use rhetsim_core::error::{OmniError, OmniResult};
+use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::time::ClockDomain;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -38,11 +38,11 @@ impl Clock {
     }
 
     /// Advance to an absolute time; moving backwards is an error.
-    pub fn advance_to(&self, now_ns: u64) -> OmniResult<u64> {
+    pub fn advance_to(&self, now_ns: u64) -> RhetResult<u64> {
         let mut current = self.now_ns.load(Ordering::SeqCst);
         loop {
             if now_ns < current {
-                return Err(OmniError::InvalidState(format!(
+                return Err(RhetError::InvalidState(format!(
                     "clock cannot move backwards: {current} -> {now_ns}"
                 )));
             }

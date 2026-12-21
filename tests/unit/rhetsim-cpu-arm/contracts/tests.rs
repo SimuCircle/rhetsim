@@ -9,7 +9,7 @@ use rhetsim_cpu_arm::{
     DEBUG_REG_VREG_BASE, DEBUG_REG_X0, DEBUG_REG_X31,
 };
 use rhetsim_kit::backend::execution::{DebugBackend, ExecutionBackend, StepResult};
-use rhetsim_kit::error::OmniError;
+use rhetsim_kit::error::RhetError;
 use rhetsim_kit::metrics::sample;
 use rhetsim_kit::unit::{SnapshotStore, UnitCaps, UnitExt};
 use support::cpu::arm_cpu_with_ram;
@@ -98,7 +98,7 @@ fn debug_backend_single_step_reports_exceptions() {
     assert_eq!(cpu.single_step().unwrap(), StepResult::Exception(0));
     assert!(cpu.is_halted());
     let error = cpu.single_step().expect_err("halted hart cannot step");
-    assert!(matches!(error, OmniError::InvalidState(_)), "{error}");
+    assert!(matches!(error, RhetError::InvalidState(_)), "{error}");
 }
 
 #[test]
@@ -176,21 +176,21 @@ fn unit_snapshot_round_trips_architectural_state() {
     let error = wrong_unit
         .load_snapshot(&snapshot)
         .expect_err("unit id mismatch must fail");
-    assert!(matches!(error, OmniError::SnapshotError(_)), "{error}");
+    assert!(matches!(error, RhetError::SnapshotError(_)), "{error}");
 
     let mut wrong_version = snapshot.clone();
     wrong_version.version = ARM_SNAPSHOT_VERSION + 1;
     let error = wrong_unit
         .load_snapshot(&wrong_version)
         .expect_err("version mismatch must fail");
-    assert!(matches!(error, OmniError::SnapshotError(_)), "{error}");
+    assert!(matches!(error, RhetError::SnapshotError(_)), "{error}");
 
     let mut truncated = snapshot.clone();
     truncated.data.pop();
     let error = restored
         .load_snapshot(&truncated)
         .expect_err("truncated data must fail");
-    assert!(matches!(error, OmniError::SnapshotError(_)), "{error}");
+    assert!(matches!(error, RhetError::SnapshotError(_)), "{error}");
 }
 
 #[test]

@@ -14,7 +14,7 @@
 //! stored with `observed = true` and are excluded from the canonical digest;
 //! replaying the same input must therefore produce the same digest.
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -77,9 +77,9 @@ impl VirtualClock {
     }
 
     /// Advance to an absolute time; refuses to move backwards.
-    pub fn advance_to(&mut self, now_ns: u64) -> OmniResult<u64> {
+    pub fn advance_to(&mut self, now_ns: u64) -> RhetResult<u64> {
         if now_ns < self.now_ns {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "virtual clock would move backwards: {} -> {} ns",
                 self.now_ns, now_ns
             )));
@@ -371,7 +371,7 @@ impl Timeline {
         domain: ClockDomain,
         kind: &str,
         detail: impl Into<String>,
-    ) -> OmniResult<EventId> {
+    ) -> RhetResult<EventId> {
         self.push_caused(
             cause,
             EventFields {
@@ -396,7 +396,7 @@ impl Timeline {
         kind: &str,
         correlation_id: impl Into<String>,
         detail: impl Into<String>,
-    ) -> OmniResult<EventId> {
+    ) -> RhetResult<EventId> {
         self.push_caused(
             cause,
             EventFields {
@@ -442,7 +442,7 @@ impl Timeline {
         domain_time_ns: u64,
         kind: &str,
         detail: impl Into<String>,
-    ) -> OmniResult<EventId> {
+    ) -> RhetResult<EventId> {
         self.push_sample(EventFields {
             time_ns,
             domain_time_ns,
@@ -463,7 +463,7 @@ impl Timeline {
         domain_time_ns: u64,
         kind: &str,
         detail: impl Into<String>,
-    ) -> OmniResult<EventId> {
+    ) -> RhetResult<EventId> {
         self.push_sample(EventFields {
             time_ns,
             domain_time_ns,
@@ -628,21 +628,21 @@ impl Timeline {
         id
     }
 
-    fn push_caused(&mut self, cause: EventId, fields: EventFields<'_>) -> OmniResult<EventId> {
+    fn push_caused(&mut self, cause: EventId, fields: EventFields<'_>) -> RhetResult<EventId> {
         let time_ns = fields.time_ns;
         let Some(cause_event) = self.events.get(cause.saturating_sub(1) as usize) else {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "timeline cause {cause} does not exist"
             )));
         };
         if cause_event.id != cause {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "timeline cause {cause} does not match event {}",
                 cause_event.id
             )));
         }
         if time_ns < cause_event.time_ns {
-            return Err(OmniError::Internal(format!(
+            return Err(RhetError::Internal(format!(
                 "timeline event at {time_ns} ns precedes its cause {cause} at {} ns",
                 cause_event.time_ns
             )));
@@ -653,12 +653,12 @@ impl Timeline {
         }))
     }
 
-    fn push_sample(&mut self, fields: EventFields<'_>) -> OmniResult<EventId> {
+    fn push_sample(&mut self, fields: EventFields<'_>) -> RhetResult<EventId> {
         let domain = fields.domain;
         let domain_time_ns = fields.domain_time_ns;
         if let Some(last) = self.last_domain_time.get(domain.name()) {
             if domain_time_ns < *last {
-                return Err(OmniError::Internal(format!(
+                return Err(RhetError::Internal(format!(
                     "clock domain '{}' moved backwards: {} -> {} ns",
                     domain.name(),
                     last,

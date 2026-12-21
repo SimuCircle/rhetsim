@@ -13,7 +13,7 @@
 //! register at page offset `0x160` must report the repaired memories after a
 //! `repair_en` write, otherwise the AI-domain poll times out.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -119,7 +119,7 @@ impl Unit for K230Sysctl {
         "rhetsim-misc-k230-sysctl"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         *self.registers.lock_or_recover() = Self::default_registers();
         Ok(())
     }
@@ -146,7 +146,7 @@ impl MemTarget for K230Sysctl {
         0x4000
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         let registers = self.registers.lock_or_recover();
         let register = offset & !0x3;
         let mut word = Self::read_register(&registers, register);
@@ -163,7 +163,7 @@ impl MemTarget for K230Sysctl {
         Ok((u64::from(word) >> shift) & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         let mut registers = self.registers.lock_or_recover();
         let register = offset & !0x3;
         let shift = (offset & 0x3) * 8;

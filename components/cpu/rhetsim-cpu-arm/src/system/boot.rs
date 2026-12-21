@@ -5,7 +5,7 @@ use crate::isa::arch::{ExceptionLevel, PState};
 use goblin::elf::program_header::PT_LOAD;
 use goblin::elf::Elf;
 use rhetsim_kit::boot::{AssetKind, BootContext, BootProtocol};
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 
 const ARM64_IMAGE_MAGIC: &[u8; 4] = b"ARM\x64";
 const ARM64_IMAGE_HEADER_LEN: usize = 64;
@@ -17,9 +17,9 @@ enum ImageFormat {
 }
 
 impl ArmCpu {
-    fn mem_offset(&self, addr: u64, label: &str) -> OmniResult<u64> {
+    fn mem_offset(&self, addr: u64, label: &str) -> RhetResult<u64> {
         addr.checked_sub(self.mem_base).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "AArch64 CPU '{}': {} address 0x{addr:x} is below mem_base 0x{:x}",
                 self.id.as_str(),
                 label,
@@ -28,7 +28,7 @@ impl ArmCpu {
         })
     }
 
-    fn classify_image(data: &[u8]) -> OmniResult<ImageFormat> {
+    fn classify_image(data: &[u8]) -> RhetResult<ImageFormat> {
         if data.starts_with(b"\x7fELF") {
             return Ok(ImageFormat::Elf);
         }
@@ -37,12 +37,12 @@ impl ArmCpu {
             let image_size = u64::from_le_bytes(data[16..24].try_into().expect("8 bytes"));
             let flags = u64::from_le_bytes(data[24..32].try_into().expect("8 bytes"));
             if flags & 1 != 0 {
-                return Err(OmniError::InvalidConfig(
+                return Err(RhetError::InvalidConfig(
                     "AArch64 CPU: big-endian ARM64 Image is not supported".to_string(),
                 ));
             }
             if image_size < ARM64_IMAGE_HEADER_LEN as u64 {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "AArch64 CPU: ARM64 Image header image_size {image_size} is smaller than the {ARM64_IMAGE_HEADER_LEN} byte header"
                 )));
             }
@@ -58,7 +58,7 @@ impl ArmCpu {
     }
 
     /// Load a raw/ARM64-Image/ELF payload at `addr`; returns its entry PC.
-    fn load_image_bytes(&mut self, data: &[u8], addr: u64, label: &str) -> OmniResult<u64> {
+    fn load_image_bytes(&mut self, data: &[u8], addr: u64, label: &str) -> RhetResult<u64> {
         match Self::classify_image(data)? {
             ImageFormat::Elf => self.load_elf_bytes(data, label),
             ImageFormat::Arm64Image {
@@ -66,21 +66,21 @@ impl ArmCpu {
                 image_size,
             } => {
                 let entry = addr.checked_add(text_offset).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "AArch64 CPU '{}': {label} entry address overflows",
                         self.id.as_str()
                     ))
                 })?;
                 let offset = self.mem_offset(entry, label)?;
                 let file_len = u64::try_from(data.len()).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "AArch64 CPU '{}': {label} image length overflows u64",
                         self.id.as_str()
                     ))
                 })?;
                 let loaded_len = file_len.min(image_size);
                 let loaded = usize::try_from(loaded_len).map_err(|_| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "AArch64 CPU '{}': {label} image length does not fit host usize",
                         self.id.as_str()
                     ))
@@ -88,7 +88,7 @@ impl ArmCpu {
                 self.load_binary_checked(&data[..loaded], offset, label)?;
                 if image_size > loaded_len {
                     let zero_offset = offset.checked_add(loaded_len).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "AArch64 CPU '{}': {label} zero-fill offset overflows",
                             self.id.as_str()
                         ))
@@ -105,17 +105,17 @@ impl ArmCpu {
         }
     }
 
-    fn load_elf_bytes(&mut self, data: &[u8], label: &str) -> OmniResult<u64> {
+    fn load_elf_bytes(&mut self, data: &[u8], label: &str) -> RhetResult<u64> {
         let id = self.id.as_str().to_string();
         let elf = Elf::parse(data).map_err(|error| {
-            OmniError::InvalidConfig(format!("AArch64 CPU '{id}': parse {label} ELF: {error}"))
+            RhetError::InvalidConfig(format!("AArch64 CPU '{id}': parse {label} ELF: {error}"))
         })?;
         for phdr in &elf.program_headers {
             if phdr.p_type != PT_LOAD {
                 continue;
             }
             if phdr.p_filesz > phdr.p_memsz {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{id}': ELF PT_LOAD filesz {} exceeds memsz {}",
                     phdr.p_filesz, phdr.p_memsz
                 )));
@@ -124,22 +124,22 @@ impl ArmCpu {
                 continue;
             }
             let file_offset = usize::try_from(phdr.p_offset).map_err(|_| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{id}': ELF segment offset does not fit host usize"
                 ))
             })?;
             let file_size = usize::try_from(phdr.p_filesz).map_err(|_| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{id}': ELF segment filesz does not fit host usize"
                 ))
             })?;
             let file_end = file_offset.checked_add(file_size).ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{id}': ELF segment offset overflows"
                 ))
             })?;
             if file_end > data.len() {
-                return Err(OmniError::InvalidConfig(format!(
+                return Err(RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{id}': ELF PT_LOAD segment exceeds file size"
                 )));
             }
@@ -150,7 +150,7 @@ impl ArmCpu {
             let bss_len = phdr.p_memsz - phdr.p_filesz;
             if bss_len > 0 {
                 let bss_offset = offset.checked_add(phdr.p_filesz).ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "AArch64 CPU '{id}': ELF BSS offset overflows"
                     ))
                 })?;
@@ -216,12 +216,12 @@ impl ArmCpu {
 }
 
 impl BootProtocol for ArmCpu {
-    fn prepare_boot(&mut self, ctx: &BootContext) -> OmniResult<()> {
+    fn prepare_boot(&mut self, ctx: &BootContext) -> RhetResult<()> {
         let image = ctx
             .asset(AssetKind::KERNEL)
             .or_else(|| ctx.asset(AssetKind::FIRMWARE))
             .ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "AArch64 CPU '{}': boot requires a kernel or firmware asset",
                     self.id.as_str()
                 ))
@@ -234,7 +234,7 @@ impl BootProtocol for ArmCpu {
         ] {
             if let Some(asset) = ctx.asset(kind) {
                 if asset.data.is_empty() {
-                    return Err(OmniError::InvalidConfig(format!(
+                    return Err(RhetError::InvalidConfig(format!(
                         "AArch64 CPU '{}': {} asset '{}' is empty",
                         self.id.as_str(),
                         kind,
@@ -244,7 +244,7 @@ impl BootProtocol for ArmCpu {
             }
         }
         let dtb = ctx.asset(AssetKind::DTB).ok_or_else(|| {
-            OmniError::InvalidConfig(format!(
+            RhetError::InvalidConfig(format!(
                 "AArch64 CPU '{}': boot requires a dtb asset",
                 self.id.as_str()
             ))
@@ -266,7 +266,7 @@ impl BootProtocol for ArmCpu {
         Ok(())
     }
 
-    fn load_aux_image(&mut self, data: &[u8], addr: u64) -> OmniResult<u64> {
+    fn load_aux_image(&mut self, data: &[u8], addr: u64) -> RhetResult<u64> {
         self.load_image_bytes(data, addr, "auxiliary image")
     }
 }

@@ -21,12 +21,12 @@ impl KvmCpu {
 
     /// Create a vCPU with `memory_size` bytes of guest RAM at physical 0,
     /// starting in 16-bit real mode.
-    pub fn new(id: &str, memory_size: usize) -> OmniResult<Self> {
+    pub fn new(id: &str, memory_size: usize) -> RhetResult<Self> {
         Self::new_inner(id, memory_size, CpuMode::Real16, false, 1)
     }
 
     /// Create a vCPU with an explicit initial execution mode.
-    pub fn new_with_mode(id: &str, memory_size: usize, mode: CpuMode) -> OmniResult<Self> {
+    pub fn new_with_mode(id: &str, memory_size: usize, mode: CpuMode) -> RhetResult<Self> {
         Self::new_inner(id, memory_size, mode, false, 1)
     }
 
@@ -36,7 +36,7 @@ impl KvmCpu {
     /// until an interrupt arrives instead of returning `KVM_EXIT_HLT`; guests
     /// should terminate through [`set_io_exit_port`](Self::set_io_exit_port)
     /// or a similar side effect.
-    pub fn new_with_irqchip(id: &str, memory_size: usize, mode: CpuMode) -> OmniResult<Self> {
+    pub fn new_with_irqchip(id: &str, memory_size: usize, mode: CpuMode) -> RhetResult<Self> {
         Self::new_inner(id, memory_size, mode, true, 1)
     }
 
@@ -49,7 +49,7 @@ impl KvmCpu {
         memory_size: usize,
         mode: CpuMode,
         vcpu_count: usize,
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         Self::new_inner(id, memory_size, mode, true, vcpu_count)
     }
 
@@ -60,7 +60,7 @@ impl KvmCpu {
         memory_size: usize,
         vcpu_count: usize,
         firmware: &[u8],
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         let mut cpu = Self::new_inner(id, memory_size, CpuMode::Real16, true, vcpu_count)?;
         cpu.load_firmware(firmware)?;
         cpu.enable_fw_cfg(vcpu_count, None)?;
@@ -81,10 +81,10 @@ impl KvmCpu {
         &mut self,
         cpu_count: usize,
         viot_iommu_bdf: Option<u16>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let acpi = crate::acpi::firmware_acpi(cpu_count, viot_iommu_bdf)?;
         let fw_cfg = self.host.fw_cfg().ok_or_else(|| {
-            OmniError::InvalidConfig(
+            RhetError::InvalidConfig(
                 "x86 firmware boot requires a rhetsim-x86-fw-cfg unit".to_string(),
             )
         })?;
@@ -104,7 +104,7 @@ impl KvmCpu {
         pci: Arc<Mutex<PciHost>>,
         irqchip: bool,
         pit: bool,
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         Self::new_inner_impl(KvmCpuSetup {
             id,
             memory_size,
@@ -127,7 +127,7 @@ impl KvmCpu {
         mode: CpuMode,
         with_irqchip: bool,
         vcpu_count: usize,
-    ) -> OmniResult<Self> {
+    ) -> RhetResult<Self> {
         Self::new_inner_impl(KvmCpuSetup {
             id,
             memory_size,
@@ -140,7 +140,7 @@ impl KvmCpu {
         })
     }
 
-    fn new_inner_impl(setup: KvmCpuSetup<'_>) -> OmniResult<Self> {
+    fn new_inner_impl(setup: KvmCpuSetup<'_>) -> RhetResult<Self> {
         let KvmCpuSetup {
             id,
             memory_size,
@@ -152,7 +152,7 @@ impl KvmCpu {
             install_defaults,
         } = setup;
         if vcpu_count == 0 || vcpu_count > 256 {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "invalid vCPU count {vcpu_count}"
             )));
         }
@@ -185,7 +185,7 @@ impl KvmCpu {
         // kernel waiting for an interrupt instead of exiting to userspace).
         let irqchip = if with_irqchip {
             if !kvm.check_extension(Cap::Irqchip) {
-                return Err(OmniError::NotSupported("x86 in-kernel irqchip"));
+                return Err(RhetError::NotSupported("x86 in-kernel irqchip"));
             }
             vm.create_irq_chip()
                 .map_err(|e| kvm_err("create irqchip", e))?;
@@ -276,7 +276,7 @@ impl KvmCpu {
     }
 
     /// Load bytes into guest physical memory.
-    pub fn load(&mut self, addr: u64, data: &[u8]) -> OmniResult<()> {
+    pub fn load(&mut self, addr: u64, data: &[u8]) -> RhetResult<()> {
         self.mem.write(addr, data)
     }
 
@@ -285,17 +285,17 @@ impl KvmCpu {
     ///
     /// Slot 1 backs the image, so OVMF can execute from the high flash window
     /// and persist its variable store; DRAM remains slot 0.
-    pub fn load_firmware(&mut self, firmware: &[u8]) -> OmniResult<()> {
+    pub fn load_firmware(&mut self, firmware: &[u8]) -> RhetResult<()> {
         if firmware.is_empty() {
-            return Err(OmniError::InvalidConfig("firmware image is empty".into()));
+            return Err(RhetError::InvalidConfig("firmware image is empty".into()));
         }
         if self.firmware_mem.is_some() {
-            return Err(OmniError::InvalidConfig(
+            return Err(RhetError::InvalidConfig(
                 "firmware is already loaded".into(),
             ));
         }
         if firmware.len() > FIRMWARE_MAX_SIZE {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
             "firmware image is {} bytes; the reset-vector window holds at most {FIRMWARE_MAX_SIZE}",
             firmware.len()
         )));
@@ -320,19 +320,19 @@ impl KvmCpu {
     }
 
     /// Read bytes from guest physical memory (tests/debugging).
-    pub fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    pub fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         self.mem.read(addr, len)
     }
 
     /// Set the real-mode entry and stack pointers and reset the vCPU to them.
-    pub fn set_entry(&mut self, entry: u64, stack: u64) -> OmniResult<()> {
+    pub fn set_entry(&mut self, entry: u64, stack: u64) -> RhetResult<()> {
         self.entry = entry;
         self.stack = stack;
         self.reset_hart()
     }
 
     /// Change the initial execution mode and reset the vCPU.
-    pub fn set_mode(&mut self, mode: CpuMode) -> OmniResult<()> {
+    pub fn set_mode(&mut self, mode: CpuMode) -> RhetResult<()> {
         self.mode = mode;
         self.reset_hart()
     }

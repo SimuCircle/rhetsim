@@ -1,6 +1,6 @@
 //! IrqSink / IrqLine / IrqSource / MsiSender — 中断子系统接口
 
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use std::sync::Arc;
 
 /// 中断类型
@@ -15,13 +15,13 @@ pub enum IrqKind {
 /// 中断接收端（GIC、PLIC、CLINT 等实现此 trait）
 pub trait IrqSink: Send + Sync {
     /// 拉高中断线
-    fn raise(&self, irq_num: u32) -> OmniResult<()>;
+    fn raise(&self, irq_num: u32) -> RhetResult<()>;
 
     /// 拉低中断线
-    fn lower(&self, irq_num: u32) -> OmniResult<()>;
+    fn lower(&self, irq_num: u32) -> RhetResult<()>;
 
     /// 脉冲（raise 后立即 lower，用于边沿触发）
-    fn pulse(&self, irq_num: u32) -> OmniResult<()> {
+    fn pulse(&self, irq_num: u32) -> RhetResult<()> {
         self.raise(irq_num)?;
         self.lower(irq_num)
     }
@@ -46,15 +46,15 @@ impl IrqLine {
     }
 
     /// 拉高中断线
-    pub fn raise(&self) -> OmniResult<()> {
+    pub fn raise(&self) -> RhetResult<()> {
         self.sink.raise(self.irq_num)
     }
     /// 拉低中断线
-    pub fn lower(&self) -> OmniResult<()> {
+    pub fn lower(&self) -> RhetResult<()> {
         self.sink.lower(self.irq_num)
     }
     /// 产生一个中断脉冲
-    pub fn pulse(&self) -> OmniResult<()> {
+    pub fn pulse(&self) -> RhetResult<()> {
         self.sink.pulse(self.irq_num)
     }
 }
@@ -104,10 +104,10 @@ pub struct MsiDesc {
 
 impl MsiDesc {
     /// 校验通用 MSI 消息地址窗口。
-    pub fn validate_message(&self) -> OmniResult<()> {
+    pub fn validate_message(&self) -> RhetResult<()> {
         let end = MSI_ADDR_BASE + MSI_ADDR_WINDOW_SIZE;
         if self.addr < MSI_ADDR_BASE || self.addr >= end {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "MSI address {:#x} is outside the platform MSI window {:#x}..{end:#x}",
                 self.addr, MSI_ADDR_BASE
             )));
@@ -119,12 +119,12 @@ impl MsiDesc {
 /// MSI 发送接口（PCIe EP 实现，向 RC 发送 MSI/MSI-X）
 pub trait MsiSender: Send + Sync {
     /// 发送一个 MSI 描述符
-    fn send_msi(&self, desc: &MsiDesc) -> OmniResult<()>;
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()>;
 
     /// 拉高/拉低一条传统 INTx 中断线（GSI）。
     ///
     /// 只使用 MSI/MSI-X 的设备可以保留默认实现。
-    fn set_irq_line(&self, _gsi: u32, _level: bool) -> OmniResult<()> {
+    fn set_irq_line(&self, _gsi: u32, _level: bool) -> RhetResult<()> {
         Ok(())
     }
 }

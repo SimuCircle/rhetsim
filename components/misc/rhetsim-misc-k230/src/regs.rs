@@ -10,7 +10,7 @@
 //! previous unmapped behaviour; set `readback = true` to latch writes for a
 //! window whose driver needs the written value back.
 
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::{MemAccessSize, MemTarget};
 use rhetsim_kit::sync::MutexExt;
 use rhetsim_kit::unit::{unit_capabilities, Unit, UnitId};
@@ -47,7 +47,7 @@ impl Unit for K230Regs {
         "rhetsim-misc-k230-regs"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         self.registers.lock_or_recover().clear();
         Ok(())
     }
@@ -74,7 +74,7 @@ impl MemTarget for K230Regs {
         self.size
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         if !self.readback {
             return Ok(0);
         }
@@ -90,7 +90,7 @@ impl MemTarget for K230Regs {
         Ok((u64::from(word) >> shift) & mask)
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, value: u64) -> RhetResult<()> {
         if !self.readback {
             return Ok(());
         }

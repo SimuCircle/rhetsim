@@ -6,7 +6,7 @@
 use crate::Kpu;
 use rhetsim_kit::backend::timing::FidelityLevel;
 use rhetsim_kit::behavior::ComponentBehavior;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::unit::Unit;
 use rhetsim_kit::{
     ComponentBuildCtx, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ModelDesc,
@@ -14,7 +14,7 @@ use rhetsim_kit::{
 };
 use rhetsim_kpu_k230_model_api::{KpuConfig, KIND, KPU_METRICS};
 
-fn build_kpu(ctx: &ComponentBuildCtx<'_>) -> OmniResult<Box<dyn Unit>> {
+fn build_kpu(ctx: &ComponentBuildCtx<'_>) -> RhetResult<Box<dyn Unit>> {
     let config = ctx.config::<KpuConfig>()?;
     let base = config.base.unwrap_or(0x8040_0000);
     let initiator = config.initiator_id.unwrap_or(2);

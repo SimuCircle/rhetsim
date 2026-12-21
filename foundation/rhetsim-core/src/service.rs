@@ -6,7 +6,7 @@
 //! foundation contracts never depend on component crates.
 
 use crate::dma_port::DmaPortLookup;
-use crate::error::{OmniError, OmniResult};
+use crate::error::{RhetError, RhetResult};
 use crate::host::HostMemory;
 use crate::iommu::TranslationDomainLookup;
 use crate::mem::MemTarget;
@@ -33,11 +33,11 @@ impl SharedServices {
         &self,
         key: impl Into<String>,
         value: Arc<dyn Any + Send + Sync>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let key = key.into();
         let mut services = self.inner.lock_or_recover();
         if services.contains_key(&key) {
-            return Err(OmniError::InvalidConfig(format!(
+            return Err(RhetError::InvalidConfig(format!(
                 "shared service '{key}' is already registered"
             )));
         }
@@ -50,7 +50,7 @@ impl SharedServices {
         &self,
         key: impl Into<String>,
         value: Arc<T>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.insert(key, value)
     }
 
@@ -59,7 +59,7 @@ impl SharedServices {
         &self,
         key: impl Into<String>,
         value: Arc<dyn Any + Send + Sync>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let key = key.into();
         let mut services = self.inner.lock_or_recover();
         services.insert(key, value);
@@ -71,7 +71,7 @@ impl SharedServices {
         &self,
         key: impl Into<String>,
         value: Arc<T>,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         self.replace(key, value)
     }
 

@@ -1,5 +1,5 @@
-use rhetsim_kit::error::OmniError;
-use rhetsim_kit::error::OmniResult;
+use rhetsim_kit::error::RhetError;
+use rhetsim_kit::error::RhetResult;
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_virtio_api::VirtioBackend;
 use rhetsim_virtio_api::VirtioDesc;
@@ -20,26 +20,26 @@ impl TestMem {
 }
 
 impl GuestMem for TestMem {
-    fn read_guest(&self, addr: u64, len: usize) -> OmniResult<Vec<u8>> {
+    fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
         let data = self.data.lock().unwrap();
         let start = addr as usize;
         let end = start
             .checked_add(len)
-            .ok_or_else(|| OmniError::InvalidConfig("guest read overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest read overflow".into()))?;
         data.get(start..end)
             .map(|slice| slice.to_vec())
-            .ok_or(OmniError::AddressNotMapped(addr))
+            .ok_or(RhetError::AddressNotMapped(addr))
     }
 
-    fn write_guest(&self, addr: u64, bytes: &[u8]) -> OmniResult<()> {
+    fn write_guest(&self, addr: u64, bytes: &[u8]) -> RhetResult<()> {
         let mut data = self.data.lock().unwrap();
         let start = addr as usize;
         let end = start
             .checked_add(bytes.len())
-            .ok_or_else(|| OmniError::InvalidConfig("guest write overflow".into()))?;
+            .ok_or_else(|| RhetError::InvalidConfig("guest write overflow".into()))?;
         let slice = data
             .get_mut(start..end)
-            .ok_or(OmniError::AddressNotMapped(addr))?;
+            .ok_or(RhetError::AddressNotMapped(addr))?;
         slice.copy_from_slice(bytes);
         Ok(())
     }
@@ -48,7 +48,7 @@ impl GuestMem for TestMem {
 struct FixedSource(u8);
 
 impl RngSource for FixedSource {
-    fn fill(&mut self, buf: &mut [u8]) -> OmniResult<()> {
+    fn fill(&mut self, buf: &mut [u8]) -> RhetResult<()> {
         buf.fill(self.0);
         Ok(())
     }
@@ -58,7 +58,7 @@ impl RngSource for FixedSource {
 struct SharedSource(Arc<Mutex<Vec<u8>>>);
 
 impl RngSource for SharedSource {
-    fn fill(&mut self, buf: &mut [u8]) -> OmniResult<()> {
+    fn fill(&mut self, buf: &mut [u8]) -> RhetResult<()> {
         buf.fill(0x5a);
         self.0.lock().unwrap().extend_from_slice(&[0x5a; 4]);
         Ok(())

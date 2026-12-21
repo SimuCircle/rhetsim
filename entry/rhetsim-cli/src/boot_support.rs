@@ -2,7 +2,7 @@
 
 use rhetsim_core::backend::timing::TimingKind;
 use rhetsim_core::bus::timing_coordinator::SharedTimingModel;
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::sync::MutexExt;
 use rhetsim_core::unit::Unit;
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ impl SharedTimingModel for UnitTimingModel {
             .next_event_ns()
     }
 
-    fn advance_ns(&self, now_ns: u64) -> OmniResult<()> {
+    fn advance_ns(&self, now_ns: u64) -> RhetResult<()> {
         let mut guard = self.unit.lock_or_recover();
         match guard.capability_mut::<rhetsim_kit::unit::TimingModelCapability>() {
             Some(model) => model.advance(now_ns),

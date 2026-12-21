@@ -9,7 +9,7 @@ use rhetsim_kit::class::{
     BuiltMemory, ComponentCategory, ComponentClass, ComponentError, ComponentRole, ConfidenceLevel,
     ModelDesc, ModelEvidence, ModelGuarantees,
 };
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::{
     access_mask, apply_atomic_op, validate_access_size, AtomicOp, DirectMemory, MemAccessSize,
     MemTarget, MemoryTiming,
@@ -103,7 +103,7 @@ impl Dram {
     }
 
     /// Copy `out.len()` bytes starting at guest physical `offset`.
-    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    pub fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
         let start = usize::try_from(offset)
             .ok()
@@ -112,13 +112,13 @@ impl Dram {
                     .checked_add(out.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
         out.copy_from_slice(&data[start..start + out.len()]);
         Ok(())
     }
 
     /// Write bytes starting at guest physical `offset`.
-    pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> OmniResult<()> {
+    pub fn write_bytes(&self, offset: u64, bytes: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         let start = usize::try_from(offset)
             .ok()
@@ -127,7 +127,7 @@ impl Dram {
                     .checked_add(bytes.len())
                     .is_some_and(|end| end <= data.len())
             })
-            .ok_or(OmniError::AddressNotMapped(self.base + offset))?;
+            .ok_or(RhetError::AddressNotMapped(self.base + offset))?;
         data[start..start + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
@@ -158,7 +158,7 @@ impl Unit for Dram {
         "rhetsim-mem-dram"
     }
 
-    fn reset(&mut self) -> OmniResult<()> {
+    fn reset(&mut self) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         data.fill(0);
         Ok(())
@@ -185,30 +185,30 @@ impl MemTarget for Dram {
         self.data.read_or_recover().len() as u64
     }
 
-    fn read(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         let data = self.data.read_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         Ok(decode(&data, off, size))
     }
 
-    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> OmniResult<()> {
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         encode(&mut data, off, size, val);
         Ok(())
     }
 
-    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> OmniResult<u64> {
+    fn atomic_load(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
         validate_access_size(size)?;
         self.read(offset, size)
     }
@@ -219,13 +219,13 @@ impl MemTarget for Dram {
         size: MemAccessSize,
         op: AtomicOp,
         src: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         let old = decode(&data, off, size);
         encode(&mut data, off, size, apply_atomic_op(old, src, size, op));
@@ -238,13 +238,13 @@ impl MemTarget for Dram {
         size: MemAccessSize,
         expected: u64,
         new: u64,
-    ) -> OmniResult<u64> {
+    ) -> RhetResult<u64> {
         validate_access_size(size)?;
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         let nbytes = size as usize;
         if off + nbytes > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         let old = decode(&data, off, size);
         if old == (expected & access_mask(size)) {
@@ -253,21 +253,21 @@ impl MemTarget for Dram {
         Ok(old)
     }
 
-    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> OmniResult<()> {
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
         let data = self.data.read_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         buf.copy_from_slice(&data[off..off + buf.len()]);
         Ok(())
     }
 
-    fn write_bulk(&self, offset: u64, buf: &[u8]) -> OmniResult<()> {
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
         let mut data = self.data.write_or_recover();
         let off = offset as usize;
         if off + buf.len() > data.len() {
-            return Err(OmniError::AddressNotMapped(self.base + offset));
+            return Err(RhetError::AddressNotMapped(self.base + offset));
         }
         data[off..off + buf.len()].copy_from_slice(buf);
         Ok(())
@@ -294,15 +294,15 @@ impl DramTransaction {
         }
     }
 
-    fn offset_of(&self, addr: u64) -> OmniResult<u64> {
+    fn offset_of(&self, addr: u64) -> RhetResult<u64> {
         let base = self.target.base();
         if addr < base {
-            return Err(OmniError::AddressNotMapped(addr));
+            return Err(RhetError::AddressNotMapped(addr));
         }
         Ok(addr - base)
     }
 
-    fn execute(&self, id: TransactionId, request: Request) -> OmniResult<Completion> {
+    fn execute(&self, id: TransactionId, request: Request) -> RhetResult<Completion> {
         match request.op {
             RequestOp::MemRead {
                 addr,
@@ -331,18 +331,18 @@ impl DramTransaction {
                 let duration = self.timing.service_ns(bytes, queued);
                 Ok(Completion::ok(id, request, duration, bytes, 0))
             }
-            _ => Err(OmniError::NotSupported("dram transaction op")),
+            _ => Err(RhetError::NotSupported("dram transaction op")),
         }
     }
 }
 
 impl TransactionEngine for DramTransaction {
-    fn submit(&self, request: Request) -> OmniResult<Completion> {
+    fn submit(&self, request: Request) -> RhetResult<Completion> {
         self.queue
             .complete_now(request, |id, request| self.execute(id, request))
     }
 
-    fn submit_async(&self, request: Request) -> OmniResult<TransactionId> {
+    fn submit_async(&self, request: Request) -> RhetResult<TransactionId> {
         self.queue
             .queue_now(request, |id, request| self.execute(id, request))
     }
@@ -365,11 +365,11 @@ impl rhetsim_kit::host::HostMemory for Dram {
         MemTarget::size(self)
     }
 
-    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> OmniResult<()> {
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
         Dram::read_bytes(self, offset, out)
     }
 
-    fn write_bytes(&self, offset: u64, data: &[u8]) -> OmniResult<()> {
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
         Dram::write_bytes(self, offset, data)
     }
 

@@ -71,13 +71,13 @@ pub(super) fn collect_components(
     catalog: &ComponentCatalog,
     path: &DomainPath,
     scope_plan: &ScopePlan,
-) -> OmniResult<Vec<Component>> {
+) -> RhetResult<Vec<Component>> {
     let mut components = Vec::new();
     let mut singleton_seen: BTreeMap<String, UnitId> = BTreeMap::new();
     for unit in units {
         let id = path.qualify(&unit.id);
         let Some(class) = catalog.get(&unit.kind) else {
-            return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+            return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                 "unknown unit kind '{}' for '{}'",
                 unit.kind, id
             )));
@@ -86,7 +86,7 @@ pub(super) fn collect_components(
             ExecutionBinding::resolve(*domain_execution, unit.execution, class.default_execution);
         if matches!(binding, ExecutionBinding::Passive) && class.caps.contains(UnitCaps::EXECUTABLE)
         {
-            return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+            return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                 "unit '{}' is executable but its execution binding is Passive",
                 id
             )));
@@ -101,7 +101,7 @@ pub(super) fn collect_components(
         };
         if class.singleton {
             if let Some(previous) = singleton_seen.insert(class.kind.clone(), id.clone()) {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "singleton component '{}' is instantiated more than once in a domain ('{}' and '{}')",
                     class.kind, previous, id
                 )));
@@ -172,7 +172,7 @@ pub(super) fn wire_irq_buses(
     unit_reg: &UnitRegistry,
     platform_buses: &mut BusSet,
     irq_router: &mut IrqRouter,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     for bus_desc in buses {
         let BusDesc::Irq { id, connections } = bus_desc else {
             continue;
@@ -180,7 +180,7 @@ pub(super) fn wire_irq_buses(
         let mut bus = IrqBus::new(id.clone());
         for connection in connections {
             let Some(irq) = connection.irq else {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "irq bus '{id}': connection {}->{} has no `irq` line",
                     connection.from, connection.to
                 )));
@@ -193,7 +193,7 @@ pub(super) fn wire_irq_buses(
                     .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
             });
             let Some(sink) = sink else {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "irq bus '{id}': sink '{}' does not expose an IrqSink",
                     connection.to
                 )));
@@ -208,7 +208,7 @@ pub(super) fn wire_irq_buses(
                 })
             });
             let Some(port) = port else {
-                return Err(rhetsim_core::error::OmniError::InvalidConfig(format!(
+                return Err(rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "irq bus '{id}': source '{}' has no irq source port",
                     connection.from
                 )));
@@ -231,7 +231,7 @@ pub(super) fn wire_boundary_irqs(
     views: &[BoundaryViewBinding],
     unit_reg: &UnitRegistry,
     irq_router: &mut IrqRouter,
-) -> OmniResult<()> {
+) -> RhetResult<()> {
     for view in views {
         let (Some(irq), Some(sink_id)) = (view.irq, view.irq_sink.as_ref()) else {
             continue;
@@ -241,7 +241,7 @@ pub(super) fn wire_boundary_irqs(
                 .capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
         });
         let Some(sink) = sink else {
-            return Err(rhetsim_core::error::OmniError::RealizeFailed(format!(
+            return Err(rhetsim_core::error::RhetError::RealizeFailed(format!(
                 "boundary view '{}': irq sink '{}' is not an IrqSink",
                 view.view_id, sink_id
             )));
@@ -256,7 +256,7 @@ pub(super) fn wire_boundary_irqs(
 /// worlds is an authoring error; domains without a declaration are Normal.
 pub(super) fn domain_worlds(
     expanded: &ExpandedManifest,
-) -> OmniResult<BTreeMap<DomainPath, SecurityWorld>> {
+) -> RhetResult<BTreeMap<DomainPath, SecurityWorld>> {
     let mut map = BTreeMap::new();
     for boundary in &expanded.boundaries {
         let Some(security) = &boundary.security else {
@@ -271,7 +271,7 @@ pub(super) fn domain_worlds(
                 }
                 std::collections::btree_map::Entry::Occupied(entry) => {
                     if *entry.get() != world {
-                        return Err(OmniError::InvalidConfig(format!(
+                        return Err(RhetError::InvalidConfig(format!(
                             "domain '{}' appears on security boundary sides with conflicting worlds",
                             path.as_str()
                         )));

@@ -1,4 +1,4 @@
-use rhetsim_core::error::OmniError;
+use rhetsim_core::error::RhetError;
 use rhetsim_kit::BoundaryId;
 use rhetsim_kit::BoundarySideId;
 use rhetsim_kit::DomainPath;
@@ -73,7 +73,7 @@ fn always_on_off_is_denied() {
         Ok(_) => panic!("always_on off must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::PermissionDenied(_)), "{error}");
+    assert!(matches!(error, RhetError::PermissionDenied(_)), "{error}");
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn transitioning_returns_busy() {
         Ok(_) => panic!("second begin must fail"),
         Err(error) => error,
     };
-    assert!(matches!(error, OmniError::Busy(_)), "{error}");
+    assert!(matches!(error, RhetError::Busy(_)), "{error}");
     power.finish(&transition, true);
     assert_eq!(power.state(&dpu()), Some(DomainPowerState::Off));
 }

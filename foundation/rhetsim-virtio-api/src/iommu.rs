@@ -1,7 +1,7 @@
 //! Virtio-IOMMU contract: endpoint ids and access-platform wrapper.
 
 use crate::{BackendStats, VirtioBackend, VirtioDesc};
-use rhetsim_core::error::OmniResult;
+use rhetsim_core::error::RhetResult;
 use rhetsim_core::mem::GuestMem;
 use std::sync::Arc;
 
@@ -89,7 +89,7 @@ impl VirtioBackend for AccessPlatformBackend {
         queue: u16,
         chain: &[VirtioDesc],
         mem: &dyn GuestMem,
-    ) -> OmniResult<Option<u32>> {
+    ) -> RhetResult<Option<u32>> {
         if !self.access_platform {
             if let Some(identity) = &self.identity_mem {
                 return self.inner.handle(queue, chain, identity.as_ref());
@@ -98,7 +98,7 @@ impl VirtioBackend for AccessPlatformBackend {
         self.inner.handle(queue, chain, mem)
     }
 
-    fn negotiate_features(&mut self, features: u64) -> OmniResult<()> {
+    fn negotiate_features(&mut self, features: u64) -> RhetResult<()> {
         crate::validate_negotiated_features(self.features(), features)?;
         let access_platform = features & VIRTIO_F_ACCESS_PLATFORM != 0;
         let inner_features = self.inner.features();

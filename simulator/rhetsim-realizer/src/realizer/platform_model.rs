@@ -271,7 +271,7 @@ impl Platform {
     }
 
     /// Reset all boundaries: clear shared state and deassert IRQ lines.
-    pub fn reset_boundaries(&mut self) -> OmniResult<()> {
+    pub fn reset_boundaries(&mut self) -> RhetResult<()> {
         for boundary in &mut self.boundaries {
             boundary.reset()?;
         }
@@ -321,15 +321,15 @@ impl Platform {
         side: BoundarySideId,
         target: &DomainPath,
         action: PowerAction,
-    ) -> OmniResult<()> {
+    ) -> RhetResult<()> {
         let (id, capabilities) = {
             let boundary = self.boundary(boundary_id).ok_or_else(|| {
-                rhetsim_core::error::OmniError::UnitNotFound(format!("boundary '{boundary_id}'"))
+                rhetsim_core::error::RhetError::UnitNotFound(format!("boundary '{boundary_id}'"))
             })?;
             (boundary.id().clone(), boundary.capabilities())
         };
         if !capabilities.contains(BoundaryCapabilities::POWER_CONTROL) {
-            return Err(rhetsim_core::error::OmniError::PermissionDenied(format!(
+            return Err(rhetsim_core::error::RhetError::PermissionDenied(format!(
                 "boundary '{boundary_id}' has no power_control capability"
             )));
         }
@@ -338,7 +338,7 @@ impl Platform {
     }
 
     /// Platform-owned power request (no grant check; always-on still applies).
-    pub fn set_power(&mut self, target: &DomainPath, action: PowerAction) -> OmniResult<()> {
+    pub fn set_power(&mut self, target: &DomainPath, action: PowerAction) -> RhetResult<()> {
         self.apply_power(target, action)
     }
 
@@ -390,45 +390,45 @@ impl Platform {
     }
 
     /// Start a scope (Created -> Running).
-    pub fn start_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+    pub fn start_scope(&mut self, id: ScopeId) -> RhetResult<()> {
         self.scope_mut(id)
-            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .ok_or_else(|| rhetsim_core::error::RhetError::UnitNotFound(format!("scope {id}")))?
             .start()
     }
 
     /// Pause a scope (Running -> Paused).
-    pub fn pause_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+    pub fn pause_scope(&mut self, id: ScopeId) -> RhetResult<()> {
         self.scope_mut(id)
-            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .ok_or_else(|| rhetsim_core::error::RhetError::UnitNotFound(format!("scope {id}")))?
             .pause()
     }
 
     /// Resume a scope (Paused -> Running).
-    pub fn resume_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+    pub fn resume_scope(&mut self, id: ScopeId) -> RhetResult<()> {
         self.scope_mut(id)
-            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .ok_or_else(|| rhetsim_core::error::RhetError::UnitNotFound(format!("scope {id}")))?
             .resume()
     }
 
     /// Stop a scope (terminal state; domains are not destroyed).
-    pub fn stop_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+    pub fn stop_scope(&mut self, id: ScopeId) -> RhetResult<()> {
         self.scope_mut(id)
-            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .ok_or_else(|| rhetsim_core::error::RhetError::UnitNotFound(format!("scope {id}")))?
             .stop()
     }
 
     /// Restart a stopped scope (power-on after a power cycle).
-    pub fn restart_scope(&mut self, id: ScopeId) -> OmniResult<()> {
+    pub fn restart_scope(&mut self, id: ScopeId) -> RhetResult<()> {
         self.scope_mut(id)
-            .ok_or_else(|| rhetsim_core::error::OmniError::UnitNotFound(format!("scope {id}")))?
+            .ok_or_else(|| rhetsim_core::error::RhetError::UnitNotFound(format!("scope {id}")))?
             .restart()
     }
 
     /// Apply a power action: validate the transition, reset boundaries when
     /// requested, update every scope owned by the domain and commit the state.
-    fn apply_power(&mut self, target: &DomainPath, action: PowerAction) -> OmniResult<()> {
+    fn apply_power(&mut self, target: &DomainPath, action: PowerAction) -> RhetResult<()> {
         if self.domain(target).is_none() {
-            return Err(rhetsim_core::error::OmniError::UnitNotFound(format!(
+            return Err(rhetsim_core::error::RhetError::UnitNotFound(format!(
                 "domain '{}'",
                 target.as_str()
             )));
@@ -439,7 +439,7 @@ impl Platform {
         {
             if let Some(scope) = self.scope(primary) {
                 if scope.domains() != std::slice::from_ref(target) {
-                    return Err(rhetsim_core::error::OmniError::NotSupported(
+                    return Err(rhetsim_core::error::RhetError::NotSupported(
                         "power transitions on a shared execution scope",
                     ));
                 }
@@ -552,7 +552,7 @@ pub(crate) struct SharedPlan {
 }
 
 impl SharedPlan {
-    pub(crate) fn build(plans: &[DomainPlan<'_>], catalog: &ComponentCatalog) -> OmniResult<Self> {
+    pub(crate) fn build(plans: &[DomainPlan<'_>], catalog: &ComponentCatalog) -> RhetResult<Self> {
         let mut providers = HashMap::new();
         for plan in plans {
             let Some(shared) = &plan.domain.shared_devices else {
@@ -573,7 +573,7 @@ impl SharedPlan {
                 current = candidate.parent.clone();
             }
             let provider = found.ok_or_else(|| {
-                rhetsim_core::error::OmniError::InvalidConfig(format!(
+                rhetsim_core::error::RhetError::InvalidConfig(format!(
                     "domain '{}': shared_devices domain '{}' must be an ancestor domain",
                     plan.path.as_str(),
                     shared.domain
@@ -672,12 +672,12 @@ pub(crate) fn shared_irq_providers(provider: &DomainRuntime) -> Vec<Arc<dyn IrqP
         .collect()
 }
 
-pub(crate) fn copy_shared_mappings(provider: &DomainRuntime, dest: &mut MemBus) -> OmniResult<()> {
+pub(crate) fn copy_shared_mappings(provider: &DomainRuntime, dest: &mut MemBus) -> RhetResult<()> {
     let mut buses: Vec<&Arc<MemBus>> = provider.buses.mem_buses.values().collect();
     buses.sort_by(|left, right| left.id.cmp(&right.id));
     for bus in buses {
         bus.copy_static_mappings_into(dest).map_err(|error| {
-            rhetsim_core::error::OmniError::RealizeFailed(format!(
+            rhetsim_core::error::RhetError::RealizeFailed(format!(
                 "shared-device memory view '{}': {error}",
                 bus.id
             ))

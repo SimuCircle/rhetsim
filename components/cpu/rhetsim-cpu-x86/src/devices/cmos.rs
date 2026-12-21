@@ -119,7 +119,7 @@ impl Unit for CmosUnit {
         CMOS_KIND
     }
 
-    fn realize(&mut self, _ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, _ctx: &mut RealizeCtx) -> RhetResult<()> {
         let host = resolve_host(&self.services, &self.host_id)?;
         host.attach_pio(
             self.base,

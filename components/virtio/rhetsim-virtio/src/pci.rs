@@ -5,7 +5,7 @@
 //! reads and writes descriptor rings through [`GuestMem`] and signals
 //! completions through [`MsiSender`].
 
-use rhetsim_kit::error::{OmniError, OmniResult};
+use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
 use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiSender};
@@ -715,7 +715,7 @@ impl VirtioPciUnit {
         id: &str,
         kind: &'static str,
         host_id: impl Into<String>,
-        factory: impl FnOnce(Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>>
+        factory: impl FnOnce(Arc<dyn crate::RxKicker>) -> RhetResult<Box<dyn VirtioBackend>>
             + Send
             + 'static,
     ) -> Self {
@@ -763,13 +763,13 @@ impl VirtioPciUnit {
         self
     }
 
-    fn take_backend(&self, kicker: Arc<dyn crate::RxKicker>) -> OmniResult<Box<dyn VirtioBackend>> {
+    fn take_backend(&self, kicker: Arc<dyn crate::RxKicker>) -> RhetResult<Box<dyn VirtioBackend>> {
         if let Some(backend) = self.backend.lock_or_recover().take() {
             return Ok(backend);
         }
         let factory =
             self.lazy_backend.lock_or_recover().take().ok_or_else(|| {
-                OmniError::InvalidState("virtio-pci backend already consumed".into())
+                RhetError::InvalidState("virtio-pci backend already consumed".into())
             })?;
         factory(kicker)
     }
@@ -784,13 +784,13 @@ impl Unit for VirtioPciUnit {
         self.kind
     }
 
-    fn realize(&mut self, ctx: &mut RealizeCtx) -> OmniResult<()> {
+    fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
         let (virtio_host, pci_host) = {
             let host_unit = ctx
                 .registry
                 .get(&UnitId::new(self.host_id.clone()))
                 .ok_or_else(|| {
-                    OmniError::UnitNotFound(format!(
+                    RhetError::UnitNotFound(format!(
                         "virtio-pci host unit '{}' for '{}'",
                         self.host_id, self.id
                     ))
@@ -808,7 +808,7 @@ impl Unit for VirtioPciUnit {
             let line = ctx.irq_router.get_line(self.id(), "irq")?;
             let dma_port = if self.iommu.is_some() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}': iommu requires a boundary DmaPort",
                         self.id
                     ))
@@ -839,7 +839,7 @@ impl Unit for VirtioPciUnit {
                 Some(domain) => {
                     let stream = self.stream_id.unwrap_or(0);
                     Some(ctx.irq_domain_msi_sender(domain, stream).ok_or_else(|| {
-                        OmniError::InvalidConfig(format!(
+                        RhetError::InvalidConfig(format!(
                             "virtio-pci unit '{}': IrqDomain boundary '{}' is not realized",
                             self.id, domain
                         ))
@@ -853,13 +853,13 @@ impl Unit for VirtioPciUnit {
             let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
             let mem: Arc<dyn GuestMem> = if let Some(iommu_id) = self.iommu.as_deref() {
                 let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}': iommu '{}' requires a boundary DmaPort",
                         self.id, iommu_id
                     ))
                 })?;
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -872,7 +872,7 @@ impl Unit for VirtioPciUnit {
                 ))
             } else {
                 let bus = ctx.mem_bus.clone().ok_or_else(|| {
-                    OmniError::InvalidConfig(format!(
+                    RhetError::InvalidConfig(format!(
                         "virtio-pci unit '{}' requires a memory bus for DMA",
                         self.id
                     ))
@@ -886,7 +886,7 @@ impl Unit for VirtioPciUnit {
             };
             let mut host = pci_host.lock_or_recover();
             let bdf = host.next_bdf().ok_or_else(|| {
-                OmniError::InvalidConfig(format!(
+                RhetError::InvalidConfig(format!(
                     "no free PCIe root port for virtio-pci unit '{}'",
                     self.id
                 ))
@@ -896,7 +896,7 @@ impl Unit for VirtioPciUnit {
             host.add_device(Box::new(device))?;
             return Ok(());
         }
-        Err(OmniError::InvalidConfig(format!(
+        Err(RhetError::InvalidConfig(format!(
             "virtio-pci host unit '{}' is neither a VirtioPciHost nor a PCI host bridge",
             self.host_id
         )))

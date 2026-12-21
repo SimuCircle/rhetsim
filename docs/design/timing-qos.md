@@ -64,7 +64,7 @@ QosModel / DeterministicQos                边界或共享资源上的排队/仲
 ```rust
 pub trait QosModel: Send + Sync {
     fn profile(&self) -> &QosProfile;
-    fn plan(&self, requests: &[QosRequest]) -> OmniResult<Vec<QosCompletion>>;
+    fn plan(&self, requests: &[QosRequest]) -> RhetResult<Vec<QosCompletion>>;
     fn service_ns(&self, bytes: u64) -> u64 { self.profile().service_ns(bytes) }
 }
 ```
@@ -80,7 +80,7 @@ pub trait QosModel: Send + Sync {
   - `strict_priority`：先选最高 `priority`，同级再按
     `(arrival_ns, 输入顺序)`；
 - **队列深度**：`queue_depth > 0` 时，活跃请求之外等待数超过深度返回
-  `OmniError::Busy`（detail 含 `qos queue overflow`）；
+  `RhetError::Busy`（detail 含 `qos queue overflow`）；
 - **边界时刻**：严格早于活跃完成时刻到达的请求进入等待队列；恰好等于
   完成时刻到达的请求与已有等待请求一起参与下一次仲裁选择；
 - **输出顺序**：按完成（`ready_ns`）顺序返回；`queue_delay_ns =
