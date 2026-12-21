@@ -1149,10 +1149,16 @@ impl SlotEndpoint for VirtioPciUnit {
             .ok_or(RhetError::NotSupported(
                 "slot host is not a PCI host bridge",
             ))?;
+        // Deassert any asserted INTx while the slot MSI sender is still
+        // installed; dropping `slot_msi` first would turn the deferred clear
+        // into a silent no-op and leave the line permanently high.
+        if let Some(device) = self.slot_device.lock_or_recover().clone() {
+            device.lock_or_recover().clear_intx();
+        }
         let detach = pci.detach_slot_function(bdf);
         let presence = pci.set_slot_presence(bdf, false);
-        *self.slot_msi.lock_or_recover() = None;
         if detach.is_ok() && presence.is_ok() {
+            *self.slot_msi.lock_or_recover() = None;
             *self.slot_attached.lock_or_recover() = false;
             *self.slot_device.lock_or_recover() = None;
         }
@@ -1207,5 +1213,126 @@ unit_capabilities! {
         slot_endpoint: |this| {
             Some(this)
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rhetsim_kit::bus::irq_bus::IrqRouter;
+    use rhetsim_kit::error::RhetResult;
+    use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+    use rhetsim_kit::rhetsim_core::irq::IrqSink;
+    use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+    use rhetsim_kit::security::SecurityWorld;
+    use rhetsim_kit::sync::MutexExt;
+    use rhetsim_kit::unit::{RealizeCtx, SlotBinding, SlotEndpoint, Unit};
+    use std::sync::Arc;
+
+    struct DetachTestBackend;
+
+    impl VirtioBackend for DetachTestBackend {
+        fn device_type(&self) -> u16 {
+            2
+        }
+        fn class_code(&self) -> u32 {
+            0x0001_0000
+        }
+        fn features(&self) -> u64 {
+            VIRTIO_F_VERSION_1
+        }
+        fn num_queues(&self) -> u16 {
+            1
+        }
+        fn config_read(&self, _offset: u64) -> u8 {
+            0
+        }
+        fn handle(
+            &mut self,
+            _queue: u16,
+            _chain: &[VirtioDesc],
+            _mem: &dyn GuestMem,
+        ) -> RhetResult<Option<u32>> {
+            Ok(Some(0))
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[derive(Default)]
+    struct SinkLog {
+        events: Mutex<Vec<(u32, bool)>>,
+    }
+
+    impl IrqSink for SinkLog {
+        fn raise(&self, irq_num: u32) -> RhetResult<()> {
+            self.events.lock_or_recover().push((irq_num, true));
+            Ok(())
+        }
+
+        fn lower(&self, irq_num: u32) -> RhetResult<()> {
+            self.events.lock_or_recover().push((irq_num, false));
+            Ok(())
+        }
+
+        fn irq_count(&self) -> u32 {
+            64
+        }
+    }
+
+    #[test]
+    fn slot_detach_clears_asserted_intx_before_dropping_sender() {
+        let mut host = PciHost::with_ecam_base(0x3000_0000);
+        let sink = Arc::new(SinkLog::default());
+        host.set_endpoint_irq_sink(Arc::clone(&sink) as Arc<dyn IrqSink>);
+        let bdf = (1, 0, 0);
+        host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
+            .expect("declare slot");
+        let binding = SlotBinding {
+            bdf: Some(bdf),
+            intx: Some(32),
+            window: Some((0x4000_0000, 0x4000)),
+            guest_requests: true,
+        };
+        let mem_bus = Arc::new(MemBus::new("test-mem"));
+        let registry = UnitRegistry::new();
+        let mut router = IrqRouter::new();
+        let mut ctx = RealizeCtx {
+            mem_bus: Some(mem_bus),
+            hart_id: None,
+            dma_ports: None,
+            translation_domains: None,
+            irq_domains: None,
+            irq_router: &mut router,
+            registry: &registry,
+            shared_providers: &[],
+            shared_timers: &[],
+            world: SecurityWorld::Normal,
+        };
+        let mut unit = VirtioPciUnit::new(
+            "dev0",
+            "rhetsim-io-virtio-blk-pci",
+            "ignored-in-slot-mode",
+            Box::new(DetachTestBackend),
+        );
+        unit.prepare_slot(&binding).expect("prepare slot");
+        unit.realize(&mut ctx).expect("slot realize");
+        unit.attach(&mut host, &binding).expect("slot attach");
+
+        let device = unit
+            .slot_device
+            .lock_or_recover()
+            .clone()
+            .expect("slot device");
+        device.lock_or_recover().signal_vector(VIRTIO_MSI_NO_VECTOR);
+        assert_eq!(&*sink.events.lock_or_recover(), &[(32, true)]);
+
+        unit.detach(&mut host, &binding).expect("slot detach");
+        assert_eq!(
+            &*sink.events.lock_or_recover(),
+            &[(32, true), (32, false)],
+            "detach must deassert INTx before the deferred sender is dropped"
+        );
+        assert!(unit.slot_msi.lock_or_recover().is_none());
+        assert!(unit.slot_device.lock_or_recover().is_none());
     }
 }
