@@ -51,8 +51,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 mod domain;
+mod hotplug;
 mod platform_model;
 mod wiring;
+pub use hotplug::{HotplugDomainRequest, HotplugDomainRuntime};
 pub use platform_model::*;
 
 /// Realizer — 把 Manifest 转换为运行时 Platform
@@ -198,6 +200,7 @@ impl Realizer {
             services: &services,
             shared_plan: &shared_plan,
             world_map: &world_map,
+            slot_binding: None,
         };
         let mut out = DomainRealizeOutputs {
             fidelity: &mut fidelity,
@@ -263,6 +266,7 @@ impl Realizer {
             services: &services,
             shared_plan: &shared_plan,
             world_map: &world_map,
+            slot_binding: None,
         };
         let mut out = DomainRealizeOutputs {
             fidelity: &mut fidelity,
@@ -396,6 +400,7 @@ impl Realizer {
             services: &services,
             shared_plan: &shared_plan,
             world_map: &world_map,
+            slot_binding: None,
         };
         let mut out = DomainRealizeOutputs {
             fidelity: &mut fidelity,
@@ -471,6 +476,7 @@ impl Realizer {
             services: &services,
             shared_plan: &shared_plan,
             world_map: &world_map,
+            slot_binding: None,
         };
         let mut out = DomainRealizeOutputs {
             fidelity: &mut fidelity,

@@ -58,8 +58,12 @@ pub enum SlotLifecycle {
     Active,
     /// Present but powered off.
     PoweredOff,
+    /// H2 child domain is booting and waiting for its ready gate.
+    WaitingReady,
     /// Unplug is quiescing.
     Quiescing,
+    /// Unplug is detaching the child's bus resources.
+    Detaching,
 }
 
 impl SlotLifecycle {
@@ -70,7 +74,9 @@ impl SlotLifecycle {
             Self::Realizing => "realizing",
             Self::Active => "active",
             Self::PoweredOff => "powered_off",
+            Self::WaitingReady => "waiting_ready",
             Self::Quiescing => "quiescing",
+            Self::Detaching => "detaching",
         }
     }
 }
@@ -80,8 +86,11 @@ impl SlotLifecycle {
 pub struct SlotTemplateSpec {
     /// Template id.
     pub id: String,
-    /// Component kind instantiated from the template.
+    /// Component kind instantiated from the template (`"domain"` for H2).
     pub kind: String,
+    /// Whether the template instantiates an H2 child domain.
+    #[serde(default)]
+    pub domain: bool,
 }
 
 /// Snapshot of one slot's state and fixed resources.
@@ -229,6 +238,7 @@ impl SlotCompletion {
             SlotOutcome::Error => "slot.error",
             SlotOutcome::Completed => match self.action.as_str() {
                 "plug" => "slot.plug.completed",
+                "ready" => "slot.ready",
                 "unplug" => "slot.unplug.completed",
                 "power" => "slot.power.completed",
                 "attention" => "slot.attention.completed",

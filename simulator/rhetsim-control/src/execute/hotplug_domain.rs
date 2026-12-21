@@ -1,0 +1,390 @@
+//! H2 child-domain slot container.
+
+use rhetsim_core::error::RhetResult;
+use rhetsim_core::service::SharedServices;
+use rhetsim_core::slot::SlotSpec;
+use rhetsim_core::sync::MutexExt;
+use rhetsim_core::time::TimelineHandle;
+use rhetsim_core::unit::{
+    BootSide, HostPollCapability, QuiesceStatus, SlotBinding, SlotEndpointCapability, Unit,
+    UnitPowerState,
+};
+use rhetsim_hotplug::{HotplugContainer, ReadyGate, ReadyPoll, SlotRealizeEnv};
+use rhetsim_kit::{
+    Boundary, BoundaryProbe, BoundarySideId, Clock, ComponentCatalog, DomainPath, ScopeId,
+};
+use rhetsim_manifest::expanded::DomainTemplateDesc;
+use rhetsim_realizer::{HotplugDomainRequest, HotplugDomainRuntime, Realizer};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+fn slot_binding(spec: &SlotSpec) -> SlotBinding {
+    SlotBinding {
+        bdf: spec.bdf.map(|bdf| (bdf.bus, bdf.device, bdf.function)),
+        intx: spec.intx,
+        window: spec.window.map(|window| (window.base, window.size)),
+        guest_requests: spec.guest_requests,
+    }
+}
+
+fn child_domain_path(slot_id: &str) -> DomainPath {
+    let sanitized: String = slot_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches('_');
+    let name = if sanitized.is_empty() {
+        "slot".to_string()
+    } else {
+        format!("hotplug_{sanitized}")
+    };
+    DomainPath::new(name)
+}
+
+fn slot_scope_id(slot_id: &str) -> ScopeId {
+    let mut hash: u32 = 2_166_136_261;
+    for byte in slot_id.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    0x8000_0000 | (hash & 0x7fff_ffff)
+}
+
+/// H2 slot container: owns one dynamic child domain realizing a domain
+/// template, with a platform-owned ready Channel boundary.
+pub(super) struct DomainSlotContainer {
+    slot_id: String,
+    template: DomainTemplateDesc,
+    catalog: Arc<ComponentCatalog>,
+    manifest_dir: PathBuf,
+    clock: Clock,
+    timeline: Option<TimelineHandle>,
+    services: SharedServices,
+    domain_path: DomainPath,
+    scope_id: ScopeId,
+    runtime: Option<HotplugDomainRuntime>,
+    ready_gate: Option<ReadyGate>,
+    function_unit: Option<Arc<Mutex<Box<dyn Unit>>>>,
+    attached: bool,
+    child_kind: String,
+}
+
+impl DomainSlotContainer {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        slot_id: String,
+        template: DomainTemplateDesc,
+        catalog: Arc<ComponentCatalog>,
+        manifest_dir: PathBuf,
+        clock: Clock,
+        timeline: Option<TimelineHandle>,
+        services: SharedServices,
+    ) -> Self {
+        let domain_path = child_domain_path(&slot_id);
+        let scope_id = slot_scope_id(&slot_id);
+        let child_kind = format!("domain:{}", template.id);
+        Self {
+            slot_id,
+            template,
+            catalog,
+            manifest_dir,
+            clock,
+            timeline,
+            services,
+            domain_path,
+            scope_id,
+            runtime: None,
+            ready_gate: None,
+            function_unit: None,
+            attached: false,
+            child_kind,
+        }
+    }
+
+    fn ready_poll(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<ReadyPoll, String> {
+        let _ = spec;
+        let _ = env;
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| "H2 child domain is not realized".to_string())?;
+        for id in runtime.domain.units.all_ids() {
+            let Some(unit) = runtime.domain.units.get(&id) else {
+                continue;
+            };
+            let guard = unit.lock_or_recover();
+            if let Some(poll) = guard.capability::<HostPollCapability>() {
+                poll.poll_host();
+            }
+        }
+        let gate = self
+            .ready_gate
+            .as_mut()
+            .ok_or_else(|| "H2 ready gate missing".to_string())?;
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| "H2 child domain is not realized".to_string())?;
+        let side = match self.template.ready.side {
+            BootSide::A => BoundarySideId::A,
+            BootSide::B => BoundarySideId::B,
+        };
+        let boundary = &runtime.ready_boundary;
+        gate.poll(|register| {
+            boundary
+                .probe(side, &BoundaryProbe::DataRegister { index: register })
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn with_function_endpoint<T>(
+        &self,
+        spec: &SlotSpec,
+        f: impl FnOnce(&mut dyn rhetsim_core::unit::SlotEndpoint, &SlotBinding) -> RhetResult<T>,
+    ) -> Result<T, String> {
+        let unit = self
+            .function_unit
+            .as_ref()
+            .ok_or_else(|| format!("slot '{}': H2 function unit missing", spec.id))?;
+        let binding = slot_binding(spec);
+        let mut guard = unit.lock_or_recover();
+        let endpoint = guard
+            .capability_mut::<SlotEndpointCapability>()
+            .ok_or_else(|| {
+                format!(
+                    "slot '{}': H2 pcie_function unit is not a SlotEndpoint",
+                    spec.id
+                )
+            })?;
+        f(endpoint, &binding).map_err(|error| error.to_string())
+    }
+}
+
+impl HotplugContainer for DomainSlotContainer {
+    fn realize(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+        let _ = env;
+        let mut realizer = Realizer::with_catalog(Arc::clone(&self.catalog));
+        realizer = realizer.with_clock(self.clock.clone());
+        if let Some(timeline) = self.timeline.clone() {
+            realizer = realizer.with_timeline(timeline);
+        }
+        let mut runtime = realizer
+            .realize_hotplug_domain(HotplugDomainRequest {
+                path: self.domain_path.clone(),
+                template: &self.template,
+                manifest_dir: &self.manifest_dir,
+                scope_id: self.scope_id,
+                services: &self.services,
+                binding: slot_binding(spec),
+            })
+            .map_err(|error| error.to_string())?;
+        let function_id = self.domain_path.qualify(&self.template.pcie_function);
+        let function_unit = runtime.domain.units.get(&function_id).ok_or_else(|| {
+            format!(
+                "slot '{}': H2 function unit '{}' was not realized",
+                self.slot_id, function_id
+            )
+        })?;
+        {
+            let mut guard = function_unit.lock_or_recover();
+            if guard.capability_mut::<SlotEndpointCapability>().is_none() {
+                return Err(format!(
+                    "slot '{}': H2 function unit '{}' is not a SlotEndpoint",
+                    self.slot_id, function_id
+                ));
+            }
+        }
+        runtime
+            .ready_boundary
+            .reset()
+            .map_err(|error| format!("slot '{}': ready reset failed: {error}", self.slot_id))?;
+        let mut gate = ReadyGate::new(
+            self.template.ready.register,
+            self.template.ready.value,
+            self.template.ready.timeout_steps,
+        );
+        gate.arm();
+        self.ready_gate = Some(gate);
+        self.function_unit = Some(function_unit);
+        self.runtime = Some(runtime);
+        Ok(())
+    }
+
+    fn poll_ready(
+        &mut self,
+        spec: &SlotSpec,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<ReadyPoll, String> {
+        self.ready_poll(spec, env)
+    }
+
+    fn attach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+        if self.attached {
+            return Ok(());
+        }
+        let host = env
+            .host
+            .as_deref_mut()
+            .ok_or_else(|| format!("slot '{}': no PCI host", spec.id))?;
+        // Mark attached before calling so a partial attach failure is rolled
+        // back by the endpoint detach path below.
+        self.attached = true;
+        match self.with_function_endpoint(spec, |endpoint, binding| endpoint.attach(host, binding))
+        {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = self.with_function_endpoint(spec, |endpoint, binding| {
+                    endpoint.detach(host, binding)
+                });
+                self.attached = false;
+                Err(error)
+            }
+        }
+    }
+
+    fn power(
+        &mut self,
+        spec: &SlotSpec,
+        on: bool,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), String> {
+        let unit = self
+            .function_unit
+            .as_ref()
+            .ok_or_else(|| format!("slot '{}': H2 function unit missing", spec.id))?
+            .clone();
+        {
+            let mut guard = unit.lock_or_recover();
+            let state = if on {
+                UnitPowerState::On
+            } else {
+                UnitPowerState::Off
+            };
+            guard
+                .set_power(state)
+                .map_err(|error| format!("slot '{}' power: {error}", spec.id))?;
+        }
+        let host = env
+            .host
+            .as_deref_mut()
+            .ok_or_else(|| format!("slot '{}': no PCI host", spec.id))?;
+        let binding = slot_binding(spec);
+        let mut guard = unit.lock_or_recover();
+        let endpoint = guard
+            .capability_mut::<SlotEndpointCapability>()
+            .ok_or_else(|| format!("slot '{}': H2 function unit is not a SlotEndpoint", spec.id))?;
+        endpoint
+            .set_power(host, &binding, on)
+            .map_err(|error| format!("slot '{}' power: {error}", spec.id))
+    }
+
+    fn attention(
+        &mut self,
+        spec: &SlotSpec,
+        asserted: bool,
+        env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), String> {
+        let host = env
+            .host
+            .as_deref_mut()
+            .ok_or_else(|| format!("slot '{}': no PCI host", spec.id))?;
+        self.with_function_endpoint(spec, |endpoint, binding| {
+            endpoint.set_attention(host, binding, asserted)
+        })
+    }
+
+    fn quiesce(&mut self, _spec: &SlotSpec) -> QuiesceStatus {
+        let Some(unit) = self.function_unit.as_ref() else {
+            return QuiesceStatus::Ready;
+        };
+        let mut guard = unit.lock_or_recover();
+        guard.quiesce()
+    }
+
+    fn before_detach(
+        &mut self,
+        _spec: &SlotSpec,
+        _env: &mut SlotRealizeEnv<'_>,
+    ) -> Result<(), String> {
+        // H2 v1 child domains are container-owned; stopping the child scope is
+        // represented by dropping execution state on unrealize.
+        Ok(())
+    }
+
+    fn detach(&mut self, spec: &SlotSpec, env: &mut SlotRealizeEnv<'_>) -> Result<(), String> {
+        if !self.attached {
+            return Ok(());
+        }
+        let host = env
+            .host
+            .as_deref_mut()
+            .ok_or_else(|| format!("slot '{}': no PCI host", spec.id))?;
+        self.with_function_endpoint(spec, |endpoint, binding| endpoint.detach(host, binding))?;
+        self.attached = false;
+        Ok(())
+    }
+
+    fn unrealize(&mut self, _spec: &SlotSpec) -> Result<(), String> {
+        let mut first_error = None;
+        if let Some(runtime) = self.runtime.as_ref() {
+            for id in runtime.domain.units.all_ids() {
+                let Some(unit) = runtime.domain.units.get(&id) else {
+                    continue;
+                };
+                let mut guard = unit.lock_or_recover();
+                if let Err(error) = guard.unrealize() {
+                    if first_error.is_none() {
+                        first_error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        self.attached = false;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn shutdown(&mut self, spec: &SlotSpec) -> Result<(), String> {
+        let mut first_error = None;
+        if let Some(runtime) = self.runtime.as_ref() {
+            for id in runtime.domain.units.all_ids() {
+                let Some(unit) = runtime.domain.units.get(&id) else {
+                    continue;
+                };
+                let mut guard = unit.lock_or_recover();
+                if let Err(error) = guard.shutdown() {
+                    if first_error.is_none() {
+                        first_error = Some(format!("slot '{}' shutdown: {error}", spec.id));
+                    }
+                }
+            }
+        }
+        self.runtime = None;
+        self.function_unit = None;
+        self.ready_gate = None;
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn child_kind(&self) -> String {
+        self.child_kind.clone()
+    }
+
+    fn needs_detach_step(&self) -> bool {
+        true
+    }
+}

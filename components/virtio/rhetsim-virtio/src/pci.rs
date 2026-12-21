@@ -8,10 +8,13 @@
 use rhetsim_kit::error::{RhetError, RhetResult};
 use rhetsim_kit::mem::GuestMem;
 use rhetsim_kit::rhetsim_core::dma_port::DmaPortGuestMem;
-use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiSender};
+use rhetsim_kit::rhetsim_core::irq::{IrqLine, MsiDesc, MsiSender};
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::MutexExt;
-use rhetsim_kit::unit::{unit_capabilities, RealizeCtx, Unit, UnitId};
+use rhetsim_kit::unit::{
+    unit_capabilities, QuiesceStatus, RealizeCtx, SlotBinding, SlotEndpoint, Unit, UnitId,
+    UnitPowerState,
+};
 use rhetsim_pci::{msix::MsixTable, PciConfig, PciFunction, PciHost};
 use rhetsim_virtio_api::iommu::AccessPlatformBackend;
 pub use rhetsim_virtio_api::{
@@ -677,6 +680,67 @@ fn set_u64(field: &mut u64, offset: u64, base: u64, byte: u8) {
 /// host bridge handle, guest memory bus and INTx line from the generic
 /// `RealizeCtx`, allocates the next BDF and attaches the function.
 type LazyVirtioBackend = VirtioBackendFactory;
+type SharedMsiCell = Arc<Mutex<Option<Arc<dyn MsiSender>>>>;
+
+struct DeferredMsiSender {
+    cell: SharedMsiCell,
+}
+
+impl MsiSender for DeferredMsiSender {
+    fn send_msi(&self, desc: &MsiDesc) -> RhetResult<()> {
+        let sender = self.cell.lock_or_recover().as_ref().map(Arc::clone);
+        match sender {
+            Some(sender) => sender.send_msi(desc),
+            None => Ok(()),
+        }
+    }
+
+    fn set_irq_line(&self, gsi: u32, level: bool) -> RhetResult<()> {
+        let sender = self.cell.lock_or_recover().as_ref().map(Arc::clone);
+        match sender {
+            Some(sender) => sender.set_irq_line(gsi, level),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Thin `PciFunction` adapter over a shared slot-owned `VirtioPci`.
+struct SharedVirtioPci {
+    bdf: (u8, u8, u8),
+    device: Arc<Mutex<VirtioPci>>,
+}
+
+impl PciFunction for SharedVirtioPci {
+    fn bdf(&self) -> (u8, u8, u8) {
+        self.bdf
+    }
+
+    fn config_read(&mut self, offset: usize, size: usize) -> u32 {
+        self.device.lock_or_recover().config_read(offset, size)
+    }
+
+    fn config_write(&mut self, offset: usize, size: usize, value: u32) {
+        self.device
+            .lock_or_recover()
+            .config_write(offset, size, value);
+    }
+
+    fn bar0(&self) -> Option<(u64, u64)> {
+        self.device.lock_or_recover().bar0()
+    }
+
+    fn mmio_read(&mut self, offset: u64, data: &mut [u8]) -> bool {
+        self.device.lock_or_recover().mmio_read(offset, data)
+    }
+
+    fn mmio_write(&mut self, offset: u64, data: &[u8]) -> bool {
+        self.device.lock_or_recover().mmio_write(offset, data)
+    }
+
+    fn poll_rx(&mut self) {
+        self.device.lock_or_recover().poll_rx();
+    }
+}
 
 pub struct VirtioPciUnit {
     id: UnitId,
@@ -687,6 +751,10 @@ pub struct VirtioPciUnit {
     iommu: Option<String>,
     irq_domain: Option<String>,
     stream_id: Option<u32>,
+    slot_binding: Mutex<Option<SlotBinding>>,
+    slot_device: Mutex<Option<Arc<Mutex<VirtioPci>>>>,
+    slot_msi: SharedMsiCell,
+    slot_attached: Mutex<bool>,
 }
 
 impl VirtioPciUnit {
@@ -706,6 +774,10 @@ impl VirtioPciUnit {
             iommu: None,
             irq_domain: None,
             stream_id: None,
+            slot_binding: Mutex::new(None),
+            slot_device: Mutex::new(None),
+            slot_msi: Arc::new(Mutex::new(None)),
+            slot_attached: Mutex::new(false),
         }
     }
 
@@ -728,6 +800,10 @@ impl VirtioPciUnit {
             iommu: None,
             irq_domain: None,
             stream_id: None,
+            slot_binding: Mutex::new(None),
+            slot_device: Mutex::new(None),
+            slot_msi: Arc::new(Mutex::new(None)),
+            slot_attached: Mutex::new(false),
         }
     }
 
@@ -747,6 +823,10 @@ impl VirtioPciUnit {
             iommu: None,
             irq_domain: None,
             stream_id: None,
+            slot_binding: Mutex::new(None),
+            slot_device: Mutex::new(None),
+            slot_msi: Arc::new(Mutex::new(None)),
+            slot_attached: Mutex::new(false),
         }
     }
 
@@ -773,6 +853,59 @@ impl VirtioPciUnit {
             })?;
         factory(kicker)
     }
+
+    fn realize_slot(&mut self, ctx: &mut RealizeCtx, binding: SlotBinding) -> RhetResult<()> {
+        let bdf = binding.bdf.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-pci slot unit '{}' requires a fixed endpoint BDF",
+                self.id
+            ))
+        })?;
+        let backend = self.take_backend(Arc::new(crate::NullKicker))?;
+        let mut identity_mem: Option<Arc<dyn GuestMem>> = None;
+        let mem: Arc<dyn GuestMem> = if self.iommu.is_some() {
+            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                RhetError::InvalidConfig(format!(
+                    "virtio-pci slot unit '{}': iommu requires a boundary DmaPort",
+                    self.id
+                ))
+            })?;
+            let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                RhetError::InvalidConfig(format!(
+                    "virtio-pci slot unit '{}' requires a memory bus for DMA",
+                    self.id
+                ))
+            })?;
+            identity_mem = Some(Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world)));
+            Arc::new(DmaPortGuestMem::new(
+                lookup,
+                format!("{}.dma", self.id),
+                ctx.world,
+            ))
+        } else {
+            let bus = ctx.mem_bus.clone().ok_or_else(|| {
+                RhetError::InvalidConfig(format!(
+                    "virtio-pci slot unit '{}' requires a memory bus for DMA",
+                    self.id
+                ))
+            })?;
+            Arc::new(DmaPortGuestMem::from_mem_bus(bus, ctx.world))
+        };
+        let backend: Box<dyn VirtioBackend> = if let Some(identity) = identity_mem {
+            Box::new(AccessPlatformBackend::with_identity(backend, identity))
+        } else {
+            backend
+        };
+        let msi = Arc::new(DeferredMsiSender {
+            cell: Arc::clone(&self.slot_msi),
+        });
+        let mut device = VirtioPci::new(bdf, backend, mem, msi);
+        if let Some(line) = binding.intx.and_then(|line| u8::try_from(line).ok()) {
+            device.set_interrupt_line(line);
+        }
+        *self.slot_device.lock_or_recover() = Some(Arc::new(Mutex::new(device)));
+        Ok(())
+    }
 }
 
 impl Unit for VirtioPciUnit {
@@ -784,7 +917,31 @@ impl Unit for VirtioPciUnit {
         self.kind
     }
 
+    fn quiesce(&mut self) -> QuiesceStatus {
+        QuiesceStatus::Ready
+    }
+
+    fn set_power(&mut self, state: UnitPowerState) -> RhetResult<()> {
+        if matches!(state, UnitPowerState::On | UnitPowerState::Off) {
+            if let Some(device) = self.slot_device.lock_or_recover().as_ref() {
+                device.lock_or_recover().reset_slot();
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> RhetResult<()> {
+        if let Some(device) = self.slot_device.lock_or_recover().as_ref() {
+            device.lock_or_recover().reset_slot();
+        }
+        Ok(())
+    }
+
     fn realize(&mut self, ctx: &mut RealizeCtx) -> RhetResult<()> {
+        let slot_binding = { *self.slot_binding.lock_or_recover() };
+        if let Some(binding) = slot_binding {
+            return self.realize_slot(ctx, binding);
+        }
         let (virtio_host, pci_host) = {
             let host_unit = ctx
                 .registry
@@ -903,7 +1060,124 @@ impl Unit for VirtioPciUnit {
     }
 }
 
+impl SlotEndpoint for VirtioPciUnit {
+    fn prepare_slot(&mut self, binding: &SlotBinding) -> RhetResult<()> {
+        *self.slot_binding.lock_or_recover() = Some(*binding);
+        Ok(())
+    }
+
+    fn attach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
+        if *self.slot_attached.lock_or_recover() {
+            return Ok(());
+        }
+        let bdf = binding.bdf.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-pci slot unit '{}' requires a fixed endpoint BDF",
+                self.id
+            ))
+        })?;
+        let pci = host
+            .downcast_mut::<PciHost>()
+            .ok_or(RhetError::NotSupported(
+                "slot host is not a PCI host bridge",
+            ))?;
+        let device = self.slot_device.lock_or_recover().clone().ok_or_else(|| {
+            RhetError::InvalidState(format!(
+                "virtio-pci slot unit '{}' was not realized",
+                self.id
+            ))
+        })?;
+        if let Some(line) = binding.intx.and_then(|line| u8::try_from(line).ok()) {
+            device.lock_or_recover().set_interrupt_line(line);
+        }
+        pci.bind_slot_function(
+            bdf,
+            Box::new(SharedVirtioPci {
+                bdf,
+                device: Arc::clone(&device),
+            }),
+        )?;
+        *self.slot_attached.lock_or_recover() = true;
+        *self.slot_msi.lock_or_recover() = pci.endpoint_msi_sender_for(binding.intx);
+        pci.set_slot_presence(bdf, true)?;
+        if pci.slot_state(bdf).is_some_and(|slot| slot.power_on) {
+            pci.set_slot_power(bdf, false)?;
+        }
+        Ok(())
+    }
+
+    fn detach(&mut self, host: &mut dyn std::any::Any, binding: &SlotBinding) -> RhetResult<()> {
+        if !*self.slot_attached.lock_or_recover() {
+            return Ok(());
+        }
+        let bdf = binding.bdf.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-pci slot unit '{}' requires a fixed endpoint BDF",
+                self.id
+            ))
+        })?;
+        let pci = host
+            .downcast_mut::<PciHost>()
+            .ok_or(RhetError::NotSupported(
+                "slot host is not a PCI host bridge",
+            ))?;
+        let detach = pci.detach_slot_function(bdf);
+        let presence = pci.set_slot_presence(bdf, false);
+        *self.slot_msi.lock_or_recover() = None;
+        if detach.is_ok() && presence.is_ok() {
+            *self.slot_attached.lock_or_recover() = false;
+            *self.slot_device.lock_or_recover() = None;
+        }
+        detach?;
+        presence?;
+        Ok(())
+    }
+
+    fn set_power(
+        &mut self,
+        host: &mut dyn std::any::Any,
+        binding: &SlotBinding,
+        on: bool,
+    ) -> RhetResult<()> {
+        let bdf = binding.bdf.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-pci slot unit '{}' requires a fixed endpoint BDF",
+                self.id
+            ))
+        })?;
+        let pci = host
+            .downcast_mut::<PciHost>()
+            .ok_or(RhetError::NotSupported(
+                "slot host is not a PCI host bridge",
+            ))?;
+        pci.set_slot_power(bdf, on)
+    }
+
+    fn set_attention(
+        &mut self,
+        host: &mut dyn std::any::Any,
+        binding: &SlotBinding,
+        asserted: bool,
+    ) -> RhetResult<()> {
+        let bdf = binding.bdf.ok_or_else(|| {
+            RhetError::InvalidConfig(format!(
+                "virtio-pci slot unit '{}' requires a fixed endpoint BDF",
+                self.id
+            ))
+        })?;
+        let pci = host
+            .downcast_mut::<PciHost>()
+            .ok_or(RhetError::NotSupported(
+                "slot host is not a PCI host bridge",
+            ))?;
+        pci.set_slot_attention(bdf, asserted)
+    }
+}
+
 unit_capabilities! {
     VirtioPciUnit {
+        slot_endpoint: |this| {
+            Some(this)
+        },
     }
 }

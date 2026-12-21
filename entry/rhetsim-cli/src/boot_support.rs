@@ -21,11 +21,6 @@ pub(crate) fn clint_ticks_to_ns(ticks: u64) -> u64 {
 /// Marker printed by the initramfs /init.
 pub(crate) const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
 
-/// First PLIC source used for the root ports' INTA#..INTD# lines. Each used
-/// root port reserves four consecutive sources.
-pub(crate) const PCI_INTX_IRQ_BASE: u32 = 32;
-pub(crate) const PCI_INTX_LINES_PER_PORT: u32 = 4;
-
 /// Shared timing adapter over a realized unit's `TimingModel` view.
 pub(crate) struct UnitTimingModel {
     unit: Arc<Mutex<Box<dyn Unit>>>,

@@ -125,20 +125,12 @@ impl PreparedBoot {
 
         let slot_specs = expanded.slots.clone();
         for slot in &slot_specs {
-            match slot.domain.as_deref() {
-                Some("root") => {}
-                Some(other) => {
-                    return Err(crate::cli::CliError::runtime(format!(
-                        "boot path hotplug slot '{}' uses domain '{other}'; only the root domain is supported",
-                        slot.id
-                    )));
-                }
-                None => {
-                    return Err(crate::cli::CliError::runtime(format!(
-                        "boot path hotplug slot '{}' must declare domain = \"root\"",
-                        slot.id
-                    )));
-                }
+            let domain = slot.effective_domain();
+            if domain != "root" {
+                return Err(crate::cli::CliError::runtime(format!(
+                    "boot path hotplug slot '{}' uses domain '{domain}'; only the root domain is supported",
+                    slot.id
+                )));
             }
             let Some(bdf) = slot.bdf else {
                 return Err(crate::cli::CliError::runtime(format!(
@@ -146,9 +138,9 @@ impl PreparedBoot {
                     slot.id
                 )));
             };
-            if bdf.device != 0 || bdf.function > 7 {
+            if bdf.bus == 0 || bdf.device != 0 || bdf.function > 7 {
                 return Err(crate::cli::CliError::runtime(format!(
-                    "boot path hotplug slot '{}' BDF {:02x}:{:02x}.{} must use device 0 and function 0..7",
+                    "boot path hotplug slot '{}' BDF {:02x}:{:02x}.{} must use bus 1.., device 0 and function 0..7",
                     slot.id, bdf.bus, bdf.device, bdf.function
                 )));
             }

@@ -100,30 +100,6 @@ pub(super) fn console_by_id(
     guard.capability_owned::<rhetsim_kit::unit::ConsoleIoCapability>()
 }
 
-pub(super) fn primary_irq_sink(
-    root: &rhetsim_realizer::DomainRuntime,
-    view: &DomainView<'_>,
-) -> Option<Arc<dyn rhetsim_core::irq::IrqSink>> {
-    for bus in view.buses() {
-        if let rhetsim_manifest::BusDesc::Irq { connections, .. } = bus {
-            for connection in connections {
-                let id = UnitId::new(connection.to.clone());
-                if let Some(unit) = root.units.get(&id) {
-                    {
-                        let guard = unit.lock_or_recover();
-                        if let Some(sink) =
-                            guard.capability_owned::<rhetsim_kit::unit::IrqSinkCapability>()
-                        {
-                            return Some(sink);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 pub(super) fn view_unit_config(view: &DomainView<'_>, id: &UnitId) -> serde_json::Value {
     view.units()
         .iter()

@@ -11,6 +11,9 @@ pub(super) struct DomainRealizeContext<'a> {
     pub(super) services: &'a SharedServices,
     pub(super) shared_plan: &'a SharedPlan,
     pub(super) world_map: &'a BTreeMap<DomainPath, SecurityWorld>,
+    /// When realizing an H2 child domain, prepare slot-capable units with the
+    /// slot's fixed resources before their realize pass.
+    pub(super) slot_binding: Option<rhetsim_core::unit::SlotBinding>,
 }
 
 pub(super) struct DomainRealizeOutputs<'a> {
@@ -67,6 +70,7 @@ impl Realizer {
             services: &services,
             shared_plan: &shared_plan,
             world_map: &world_map,
+            slot_binding: None,
         };
         let mut out = DomainRealizeOutputs {
             fidelity: &mut fidelity,
@@ -561,6 +565,13 @@ impl Realizer {
             if let Some(unit) = unit_reg.get(&id) {
                 let mem_bus = find_bus_for_initiator(id.as_str(), &buses.mem_buses, &buses_desc);
                 let mut guard = unit.lock_or_recover();
+                if let Some(binding) = ctx.slot_binding {
+                    if let Some(endpoint) =
+                        guard.capability_mut::<rhetsim_core::unit::SlotEndpointCapability>()
+                    {
+                        endpoint.prepare_slot(&binding)?;
+                    }
+                }
                 let mut ctx = RealizeCtx {
                     hart_id: hart_ids.get(id.as_str()).copied(),
                     mem_bus,

@@ -2,8 +2,8 @@
 
 use super::super::*;
 use super::domain::{
-    console_by_id, cpu_unit_ids, declared_unit_ids, hart_irq_providers, primary_irq_sink,
-    remove_unit_from_built, take_executable_units, timer_sources, view_unit_config,
+    console_by_id, cpu_unit_ids, declared_unit_ids, hart_irq_providers, remove_unit_from_built,
+    take_executable_units, timer_sources, view_unit_config,
 };
 use super::lifecycle::boot_tuning;
 use super::sink::SinkWriter;
@@ -52,7 +52,6 @@ pub(super) fn attach_root(
         .scope
         .ok_or_else(|| "root domain has no execution scope".to_string())?;
     let exit_sinks: Vec<Arc<dyn ShutdownSink>> = built.shutdown_sinks_for(&root_path).to_vec();
-    let pci_host = rhetsim_pci::find_any_pci_host(&built.platform.services);
 
     let root_domain = built.platform.root();
     let root_providers = hart_irq_providers(root_domain);
@@ -209,25 +208,6 @@ pub(super) fn attach_root(
                 Arc::clone(adapter) as Arc<dyn SharedTimingModel>,
             )
             .map_err(|error| format!("cannot register fabric QoS timing: {error}"))?;
-    }
-
-    // PCI host IRQ routing (shared with the hotplug slot controller).
-    if let Some(host) = pci_host.clone() {
-        if let Some(sink) = primary_irq_sink(root_domain, &root_view) {
-            let mut host_guard = host.lock_or_recover();
-            host_guard.set_endpoint_irq_sink(Arc::clone(&sink));
-            let irq_base = crate::PCI_INTX_IRQ_BASE;
-            let lines = crate::PCI_INTX_LINES_PER_PORT;
-            host_guard.set_root_port_irq_handler(Box::new(move |gsi: u8, level: bool| {
-                let port = u32::from(gsi.saturating_sub(rhetsim_pci::ROOT_PORT_GSI_BASE));
-                let irq = irq_base + port * lines + 1;
-                let _ = if level {
-                    sink.raise(irq)
-                } else {
-                    sink.lower(irq)
-                };
-            }));
-        }
     }
 
     let poll_units: Vec<Arc<Mutex<Box<dyn Unit>>>> = root_domain

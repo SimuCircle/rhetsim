@@ -17,8 +17,8 @@ mod slot;
 pub use config::{PciConfig, MAX_VFS};
 pub use host::{
     find_any_pci_host, find_pci_host, pci_host_service_key, publish_pci_host, PciEcamTarget,
-    PciHost, PciMmioTarget, ECAM_BASE, ECAM_BUSES, ECAM_SIZE, MAX_ROOT_PORTS, ROOT_PORT_DEVICES,
-    ROOT_PORT_GSI_BASE,
+    PciHost, PciMmioTarget, ECAM_BASE, ECAM_BUSES, ECAM_SIZE, MAX_ROOT_PORTS,
+    ROOT_PORT_DEFAULT_INTX_IRQ_BASE, ROOT_PORT_DEVICES, ROOT_PORT_GSI_BASE, ROOT_PORT_INTX_LINES,
 };
 pub use msix::{MsixEntry, MsixTable};
 pub use slot::{GuestSlotAction, GuestSlotRequest, IrqSinkMsiSender, PciSlotState};

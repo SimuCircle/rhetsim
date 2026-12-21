@@ -122,9 +122,11 @@ foundation/
   `rhetsim-cpu-profile` crate，也不使用 `CpuArch` 枚举；发现面统一用
   `rhetsim-kit` 的 `ProfileDescriptor`（class 声明、CLI/插件 ABI 透传）。
 - `rhetsim-core::slot` 只承载 manifest 与 hotplug controller 共用的纯值
-  slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`）；
-  `rhetsim-manifest` 自持声明 schema 并 re-export，不再依赖
-  `rhetsim-hotplug`；`rhetsim-hotplug` 保留运行时 controller/状态机。
+  slot 声明契约（`SlotSpec`/`SlotBdf`/`SlotWindow`/`SlotPowerState`，
+  含 `effective_domain()`）；`rhetsim-manifest` 自持声明 schema 并
+  re-export（`[[domain_templates]]`、`ReadyGateDesc` 等），不再依赖
+  `rhetsim-hotplug`；`rhetsim-hotplug` 保留运行时 controller/状态机、
+  `HotplugContainer`/`UnitContainer` 与 `ReadyGate`。
 - `rhetsim-pci` 提供 `PciFunction`/`PciConfig`/slot/MSI-X 契约与通用 PCI
   host bridge 机制；`rhetsim-bus-pci` 组件保留 `PciHostUnit` class/unit
   适配与注册（旧 `PcieRootComplex`/`PcieEndpoint` 模型已移除）。`rhetsim-virtio-api` 提供 `VirtioBackend`、`VirtioDesc`、
@@ -191,10 +193,15 @@ simulator/
 ### 4.3 hotplug
 
 - `rhetsim-hotplug` 独立 crate：`HotplugController` service、确定性队列、
-  accept/deny 策略、completion、slot 状态机。
-- contracts（`HotplugContainer`、`SlotId`、`SlotState` 等）在
-  foundation/component；root complex 组件实现 container。
-- `rhetsim-control` / entry 负责 tick/接线。
+  accept/deny 策略、completion、slot 状态机、`HotplugContainer` 契约与
+  H1 `UnitContainer`、`ReadyGate`（level + generation latch）。
+- H2 child-domain container（`DomainSlotContainer`）在 `rhetsim-control`：
+  通过 `Realizer::realize_hotplug_domain` 动态 realize template，持有
+  container-owned `DomainRuntime`/scope handle 与平台侧 ready Channel
+  boundary；realizer/control 不依赖组件具体类型；PCI slot 固定资源仍由
+  `rhetsim-pci::PciHost`/`SlotEndpoint` 提供。
+- `rhetsim-control` / entry 负责 tick/接线（含真实根域 IRQ sink、
+  `IrqRouter` slot line、slot child realize env）。
 
 ### 4.4 dtb / system description
 

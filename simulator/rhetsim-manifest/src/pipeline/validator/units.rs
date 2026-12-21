@@ -3,6 +3,91 @@
 use super::*;
 
 impl Validator {
+    pub(super) fn check_domain_templates(
+        &self,
+        templates: &[DomainTemplateDesc],
+        report: &mut ValidationReport,
+    ) {
+        let mut seen_ids = HashSet::new();
+        for template in templates {
+            if template.id.trim().is_empty() {
+                report
+                    .errors
+                    .push("domain template id must not be empty".into());
+            }
+            if !seen_ids.insert(template.id.as_str()) {
+                report
+                    .errors
+                    .push(format!("duplicate domain template id '{}'", template.id));
+            }
+            if template.units.is_empty() {
+                report
+                    .errors
+                    .push(format!("domain template '{}' has no units", template.id));
+            }
+            let mut unit_ids = HashSet::new();
+            for unit in &template.units {
+                if !unit_ids.insert(unit.id.as_str()) {
+                    report.errors.push(format!(
+                        "domain template '{}' has duplicate unit id '{}'",
+                        template.id, unit.id
+                    ));
+                }
+            }
+            if template.pcie_function.trim().is_empty() {
+                report.errors.push(format!(
+                    "domain template '{}' must name a pcie_function unit",
+                    template.id
+                ));
+            } else if !unit_ids.contains(template.pcie_function.as_str()) {
+                report.errors.push(format!(
+                    "domain template '{}' pcie_function '{}' is not a unit of the template",
+                    template.id, template.pcie_function
+                ));
+            }
+            let mem_buses = template
+                .buses
+                .iter()
+                .filter(|bus| matches!(bus, BusDesc::Mem { .. }))
+                .count();
+            if mem_buses != 1 {
+                report.errors.push(format!(
+                    "domain template '{}' must declare exactly one memory bus (found {mem_buses})",
+                    template.id
+                ));
+            }
+            if template.ready.boundary.trim().is_empty() {
+                report.errors.push(format!(
+                    "domain template '{}' ready boundary must not be empty",
+                    template.id
+                ));
+            } else if unit_ids.contains(template.ready.boundary.as_str()) {
+                report.errors.push(format!(
+                    "domain template '{}' ready boundary '{}' collides with a unit id",
+                    template.id, template.ready.boundary
+                ));
+            }
+            if template.ready.register >= 8 {
+                report.errors.push(format!(
+                    "domain template '{}' ready register {} is outside the channel DATA window 0..8",
+                    template.id, template.ready.register
+                ));
+            }
+            if template.ready.timeout_steps == 0 {
+                report.errors.push(format!(
+                    "domain template '{}' ready timeout_steps must be non-zero",
+                    template.id
+                ));
+            }
+            if template.ready.window_size == 0 {
+                report.errors.push(format!(
+                    "domain template '{}' ready window_size must be non-zero",
+                    template.id
+                ));
+            }
+        }
+    }
+
     pub(super) fn check_expanded_addresses(
         &self,
         units: &[ExpandedUnit],
@@ -140,10 +225,26 @@ impl Validator {
                     slot.id, slot.template
                 ));
             }
+            if slot.bdf.is_none() {
+                report
+                    .errors
+                    .push(format!("slot '{}' requires a fixed BDF", slot.id));
+            }
+            if slot.window.is_none() {
+                report
+                    .errors
+                    .push(format!("slot '{}' requires a fixed MMIO window", slot.id));
+            }
             if let Some(bdf) = slot.bdf {
-                if bdf.device > 31 {
+                if bdf.bus == 0 {
                     report.errors.push(format!(
-                        "slot '{}' BDF device {} exceeds 31",
+                        "slot '{}' BDF bus 0 is reserved for the host bridge and root ports",
+                        slot.id
+                    ));
+                }
+                if bdf.device != 0 {
+                    report.errors.push(format!(
+                        "slot '{}' BDF device {} must be 0 (root-port endpoint)",
                         slot.id, bdf.device
                     ));
                 }
@@ -197,6 +298,12 @@ impl Validator {
             if !slot.initial_presence && slot.initial_power == SlotPowerState::On {
                 report.errors.push(format!(
                     "slot '{}' is initially absent but powered on",
+                    slot.id
+                ));
+            }
+            if slot.quiesce_timeout_steps == Some(0) {
+                report.errors.push(format!(
+                    "slot '{}' quiesce_timeout_steps must be non-zero",
                     slot.id
                 ));
             }

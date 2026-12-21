@@ -91,6 +91,7 @@ fn expanded(domains: Vec<DomainDesc>) -> ExpandedManifest {
     ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: 2,
         name: "child-domains".to_string(),
         boot: Default::default(),

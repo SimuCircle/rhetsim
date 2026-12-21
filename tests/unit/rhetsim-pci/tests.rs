@@ -212,6 +212,26 @@ impl PciFunction for TestEndpoint {
             .config
             .sriov_vf_config_write(index, offset, size, value);
     }
+
+    fn sriov_vf_bar0(&self, index: usize) -> Option<(u64, u64)> {
+        self.config.sriov_vf_bar0_aperture(index)
+    }
+
+    fn sriov_vf_mmio_read(&mut self, _index: usize, _offset: u64, data: &mut [u8]) -> bool {
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (self.value >> (8 * index.min(3))) as u8;
+        }
+        true
+    }
+
+    fn sriov_vf_mmio_write(&mut self, _index: usize, _offset: u64, data: &[u8]) -> bool {
+        let mut value = 0u32;
+        for (index, byte) in data.iter().enumerate().take(4) {
+            value |= (*byte as u32) << (8 * index);
+        }
+        self.value = value;
+        true
+    }
 }
 
 #[test]
@@ -246,12 +266,17 @@ fn root_port_config_and_endpoint_routing() {
     assert!(host.ecam_read(endpoint, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x5678_1234);
 
-    // Bus numbers are writable; routing follows the bridge.
+    // Bus numbers are host-assigned and immutable: guest renumbering must
+    // neither move nor orphan the endpoint behind the root port.
     assert!(host.ecam_write(root_port + 0x19, &[0x03]));
-    let endpoint_bus3 = ECAM_BASE + (3 << 20);
-    assert!(host.ecam_read(endpoint_bus3, &mut id));
+    assert!(host.ecam_write(root_port + 0x1a, &[0x03]));
+    let mut buses = [0u8; 3];
+    assert!(host.ecam_read(root_port + 0x18, &mut buses));
+    assert_eq!(buses, [0x00, 0x01, 0x01]);
+    assert!(host.ecam_read(ECAM_BASE + (3 << 20), &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+    assert!(host.ecam_read(endpoint, &mut id));
     assert_eq!(u32::from_le_bytes(id), 0x5678_1234);
-    assert!(host.ecam_write(root_port + 0x19, &[0x01]));
 
     assert_eq!(host.next_bdf(), Some((2, 0, 0)));
 }
@@ -380,6 +405,59 @@ fn pci_host_routes_vf_config_space() {
 }
 
 #[test]
+fn sriov_vfs_follow_slot_presence_and_power() {
+    let mut host = PciHost::with_ecam_base(0x3000_0000);
+    let bdf = (1, 0, 0);
+    host.declare_slot(bdf, None, false).unwrap();
+    let mut endpoint = TestEndpoint::new(bdf);
+    endpoint
+        .config
+        .enable_sriov(bdf, 1, 0x5679, 0x1000)
+        .expect("enable SR-IOV");
+    host.bind_slot_function(bdf, Box::new(endpoint)).unwrap();
+    host.set_slot_presence(bdf, true).unwrap();
+    host.set_slot_power(bdf, true).unwrap();
+
+    let pf = 0x3000_0000 + (1 << 20);
+    assert!(host.ecam_write(pf + 0x110, &1u16.to_le_bytes())); // NumVFs
+    assert!(host.ecam_write(pf + 0x108, &1u16.to_le_bytes())); // VF Enable
+    assert!(host.ecam_write(pf + 0x124, &0x8000_2000u32.to_le_bytes()));
+    let vf = pf + (1 << 12);
+    let mut id = [0u8; 4];
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
+    let mut value = [0u8; 4];
+    assert!(host.mmio_write(0x8000_2000, &0x1122_3344u32.to_le_bytes()));
+    assert!(host.mmio_read(0x8000_2000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
+
+    // Power off hides both VF config and VF MMIO.
+    host.set_slot_power(bdf, false).unwrap();
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+    assert!(host.ecam_write(vf + 0x04, &2u16.to_le_bytes()));
+    assert!(host.ecam_read(vf + 0x04, &mut value[..2]));
+    assert_eq!(u16::from_le_bytes([value[0], value[1]]), 0xffff);
+    assert!(!host.mmio_read(0x8000_2000, &mut value));
+    assert!(!host.mmio_write(0x8000_2000, &0x5566_7788u32.to_le_bytes()));
+
+    // Presence also gates VFs independently of power.
+    host.set_slot_power(bdf, true).unwrap();
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
+    host.set_slot_presence(bdf, false).unwrap();
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+    assert!(!host.mmio_read(0x8000_2000, &mut value));
+
+    host.set_slot_presence(bdf, true).unwrap();
+    assert!(host.ecam_read(vf, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x5679_1234);
+    assert!(host.mmio_read(0x8000_2000, &mut value));
+    assert_eq!(u32::from_le_bytes(value), 0x1122_3344);
+}
+
+#[test]
 fn bridge_windows_are_writable() {
     let mut host = PciHost::new();
     let bdf = host.next_bdf().unwrap();
@@ -489,9 +567,9 @@ fn guest_slot_control_writes_are_mediated_requests() {
     let control = 0x0028u16.to_le_bytes();
     assert!(host.ecam_write(root_port + 0x58, &control));
     let requests = host.take_guest_slot_requests();
-    assert!(requests
-        .iter()
-        .any(|request| request.bdf == bdf && request.action == GuestSlotAction::PowerOn));
+    assert!(requests.iter().any(|request| request.bdf == bdf
+        && request.action == GuestSlotAction::PowerOn
+        && request.allowed));
     assert!(!host.slot_state(bdf).unwrap().power_on);
     // Platform applies it; then a guest power-off request is queued.
     host.set_slot_power(bdf, true).unwrap();
@@ -501,12 +579,16 @@ fn guest_slot_control_writes_are_mediated_requests() {
     assert!(requests
         .iter()
         .any(|request| request.action == GuestSlotAction::PowerOff));
-    // Guest requests disabled: write is ignored, no request queued.
+    // Guest requests disabled: the write is reported as a denied request
+    // instead of being silently dropped.
     let mut guest_off = PciHost::with_ecam_base(0x3000_0000);
     guest_off.declare_slot(bdf, None, false).unwrap();
     guest_off.set_slot_presence(bdf, true).unwrap();
     assert!(guest_off.ecam_write(root_port + 0x58, &0u16.to_le_bytes()));
-    assert!(guest_off.take_guest_slot_requests().is_empty());
+    let denied = guest_off.take_guest_slot_requests();
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0].action, GuestSlotAction::PowerOn);
+    assert!(!denied[0].allowed);
 }
 
 #[test]

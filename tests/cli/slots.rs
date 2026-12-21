@@ -53,8 +53,8 @@ template = "pending-endpoint"
 intx = 8
 
 [slots.bdf]
-bus = 1
-device = 1
+bus = 2
+device = 0
 function = 0
 
 [slots.window]
@@ -68,6 +68,12 @@ kind = "rhetsim-mem-dram"
 [units.config]
 base = 2147483648
 size = 1048576
+
+[[buses]]
+kind = "mem"
+id = "sys-bus"
+initiators = []
+targets = []
 "#;
 
 fn run_cli(args: &[&str]) -> Output {

@@ -630,6 +630,7 @@ fn compose_manifest(
     let manifest = Manifest {
         name: machine.name.clone(),
         templates,
+        domain_templates: Vec::new(),
         slots,
         units,
         buses,

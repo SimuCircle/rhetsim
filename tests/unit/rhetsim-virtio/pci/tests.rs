@@ -531,3 +531,91 @@ fn notify_requires_driver_ok_and_features_ok() {
         1
     );
 }
+
+#[test]
+fn production_virtio_pci_supports_slot_attachment_and_power_gate() {
+    use rhetsim_kit::bus::irq_bus::IrqRouter;
+    use rhetsim_kit::rhetsim_core::bus::mem_bus::MemBus;
+    use rhetsim_kit::rhetsim_core::registry::UnitRegistry;
+    use rhetsim_kit::unit::{SlotBinding, SlotEndpointCapability, UnitPowerState};
+
+    let mut host = PciHost::with_ecam_base(0x3000_0000);
+    let bdf = (1, 0, 0);
+    host.declare_slot(bdf, Some((0x4000_0000, 0x4000)), true)
+        .expect("declare slot");
+    let registry = UnitRegistry::new();
+    let mut router = IrqRouter::new();
+    let mem_bus = Arc::new(MemBus::new("test-mem"));
+    let mut ctx = RealizeCtx {
+        mem_bus: Some(mem_bus),
+        hart_id: None,
+        dma_ports: None,
+        translation_domains: None,
+        irq_domains: None,
+        irq_router: &mut router,
+        registry: &registry,
+        shared_providers: &[],
+        shared_timers: &[],
+        world: SecurityWorld::Normal,
+    };
+    let binding = SlotBinding {
+        bdf: Some(bdf),
+        intx: Some(32),
+        window: Some((0x4000_0000, 0x4000)),
+        guest_requests: true,
+    };
+    let mut unit: Box<dyn Unit> = Box::new(VirtioPciUnit::new(
+        "dev0",
+        "rhetsim-io-virtio-blk-pci",
+        "ignored-in-slot-mode",
+        Box::new(TestBackend),
+    ));
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .prepare_slot(&binding)
+        .expect("prepare slot");
+    unit.realize(&mut ctx).expect("slot realize");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .attach(&mut host, &binding)
+        .expect("slot attach");
+
+    let endpoint = 0x3000_0000 + (1 << 20);
+    let mut id = [0u8; 4];
+    // Present but powered off: hidden.
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+
+    unit.set_power(UnitPowerState::On).expect("unit power on");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .set_power(&mut host, &binding, true)
+        .expect("slot power on");
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0x1042_1af4);
+    assert!(host.ecam_write(endpoint + 0x10, &0x4000_0000u32.to_le_bytes()));
+    assert!(host.ecam_read(endpoint + 0x10, &mut id));
+    assert_eq!(u32::from_le_bytes(id) & !0xf, 0x4000_0000);
+
+    unit.set_power(UnitPowerState::Off).expect("unit power off");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .set_power(&mut host, &binding, false)
+        .expect("slot power off");
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+
+    unit.set_power(UnitPowerState::On).expect("unit power on");
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .set_power(&mut host, &binding, true)
+        .expect("slot power on");
+    assert!(host.ecam_read(endpoint + 0x10, &mut id));
+    assert_eq!(u32::from_le_bytes(id) & !0xf, 0);
+    unit.capability_mut::<SlotEndpointCapability>()
+        .expect("slot endpoint capability")
+        .detach(&mut host, &binding)
+        .expect("slot detach");
+    assert!(host.ecam_read(endpoint, &mut id));
+    assert_eq!(u32::from_le_bytes(id), 0xffff_ffff);
+}

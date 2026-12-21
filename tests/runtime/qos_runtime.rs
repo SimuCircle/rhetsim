@@ -141,6 +141,7 @@ fn qos_manifest(cpu_kind: &str, root_execution: ExecutionBinding) -> ExpandedMan
         profile: None,
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
     }
 }
 

@@ -93,4 +93,27 @@ pub struct SlotSpec {
     /// Whether guest-initiated power/attention requests are allowed.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
     pub guest_requests: bool,
+    /// Per-slot quiesce timeout in platform steps (controller default when None).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub quiesce_timeout_steps: Option<u32>,
+}
+
+impl SlotSpec {
+    /// Domain that owns the slot's bus/IRQ resources.
+    ///
+    /// An omitted `domain` means the root domain.
+    pub fn effective_domain(&self) -> &str {
+        self.domain.as_deref().unwrap_or("root")
+    }
+
+    /// Effective quiesce timeout, falling back to the controller default.
+    pub fn effective_quiesce_timeout(&self, fallback: u64) -> u64 {
+        self.quiesce_timeout_steps
+            .map(u64::from)
+            .unwrap_or(fallback)
+            .max(1)
+    }
 }

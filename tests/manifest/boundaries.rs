@@ -121,6 +121,7 @@ fn expanded(domains: Vec<DomainDesc>, boundaries: Vec<BoundaryDesc>) -> Expanded
     ExpandedManifest {
         slots: Vec::new(),
         slot_templates: Vec::new(),
+        domain_templates: Vec::new(),
         schema_version: EXPANDED_SCHEMA_VERSION,
         name: "boundaries".to_string(),
         boot: Default::default(),
