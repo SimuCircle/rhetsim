@@ -140,3 +140,96 @@ fn missing_tensor_table_is_rejected() {
     let err = analyze(&[trace(bytes, Vec::new(), 1)]).expect_err("table");
     assert!(matches!(err, AnalyzeError::MissingTensorTable { .. }));
 }
+
+#[test]
+fn replay_rejects_oversized_l2_transfer() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("ADDI", &[("rd", 2), ("rs", 0), ("imm", 1024)]),
+        ("ADDI", &[("rd", 3), ("rs", 0), ("imm", 1024)]),
+        ("ADDI", &[("rd", 4), ("rs", 0), ("imm", 1024)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 2), ("rh", 3), ("rw", 4), ("rss", 1)],
+        ),
+        (
+            "L2_LOAD_CONF",
+            &[
+                ("rstride_d", 0),
+                ("rstride_s", 0),
+                ("l2_datatype", 0),
+                ("ddr_datatype", 0),
+            ],
+        ),
+        ("L2_LOAD", &[("raddr_d", 1), ("raddr_s", 2), ("rshape", 1)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let err = replay_job(0, &bytes, &table(), 0x100, 0x1000, 100).expect_err("oversized L2");
+    match err {
+        AnalyzeError::BadConfig { reason, .. } => {
+            assert!(reason.contains("L2 transfer"), "{reason}");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+#[test]
+fn replay_rejects_oversized_mfu_destination() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1)]),
+        ("LUI", &[("rd", 2), ("imm", 0x10000)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 1), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 1)],
+        ),
+        ("MFU_ACT1_CONF_DEST", &[("rlen", 2), ("rshape", 1)]),
+        (
+            "MFU_ACT1_CONF",
+            &[("funct4", 0), ("is_by_channel", 1), ("is_16_segments", 0)],
+        ),
+        (
+            "MFU_ACT1_COMPUTE",
+            &[
+                ("raddr_d1", 1),
+                ("raddr_s1", 0),
+                ("raddr_s2", 0),
+                ("raddr_arg", 0),
+            ],
+        ),
+        ("END", &[("rs", 0)]),
+    ]);
+    let err = replay_job(0, &bytes, &table(), 0x100, 0x1000, 100).expect_err("oversized MFU");
+    match err {
+        AnalyzeError::BadConfig { reason, .. } => {
+            assert!(reason.contains("MFU output"), "{reason}");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+#[test]
+fn replay_rejects_oversized_pdp_work() {
+    let bytes = program(&[
+        ("ADDI", &[("rd", 1), ("rs", 0), ("imm", 1024)]),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 0), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 1)],
+        ),
+        (
+            "SS_PACK_SHAPE",
+            &[("rn", 0), ("rc", 1), ("rh", 1), ("rw", 1), ("rss", 2)],
+        ),
+        ("PU_PDP0_W_CONF", &[("kernel_h", 3), ("kernel_w", 3)]),
+        ("PU_PDP0_FETCHIF_CONF3", &[("rshape", 1)]),
+        ("PU_PDP0_OF_CONF", &[("rshape_d", 2)]),
+        ("PU_PDP0_COMPUTE", &[("tcu_id", 0), ("raddr_s", 0)]),
+        ("END", &[("rs", 0)]),
+    ]);
+    let err = replay_job(0, &bytes, &table(), 0x100, 0x1000, 100).expect_err("oversized PDP");
+    match err {
+        AnalyzeError::BadConfig { reason, .. } => {
+            assert!(reason.contains("PDP exceeds"), "{reason}");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}

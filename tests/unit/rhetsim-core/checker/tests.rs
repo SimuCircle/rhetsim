@@ -123,3 +123,20 @@ fn summary_groups_rules_in_name_order() {
         vec![("misaligned".to_string(), 1), ("unmapped".to_string(), 2)]
     );
 }
+
+#[test]
+fn recorded_violations_are_bounded() {
+    use rhetsim_core::mem::MemAccessKind;
+    let checker = MemChecker::new(CheckerMode::Warn);
+    for index in 0..(MAX_VIOLATIONS as u64 + 100) {
+        checker.record(Violation {
+            rule: "unmapped",
+            addr: index,
+            size: MemAccessSize::U8,
+            kind: MemAccessKind::Read,
+            initiator: 0,
+            detail: "bounded test".to_string(),
+        });
+    }
+    assert_eq!(checker.violations().len(), MAX_VIOLATIONS);
+}

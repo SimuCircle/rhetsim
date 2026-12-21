@@ -395,3 +395,13 @@ fn tcp_proxy_connects_and_transfers_data() {
     ));
     server.join().unwrap();
 }
+
+#[test]
+fn user_tx_queue_is_bounded() {
+    let mut backend = backend();
+    let frame = arp_request(GUEST_MAC, GUEST_IP, GATEWAY_IP);
+    for _ in 0..(MAX_USER_TX_QUEUE * 4) {
+        backend.transmit(&frame);
+    }
+    drop(backend);
+}

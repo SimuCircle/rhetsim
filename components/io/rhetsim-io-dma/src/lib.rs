@@ -15,8 +15,9 @@ use rhetsim_kit::backend::transaction::{
 };
 use rhetsim_kit::bus::mem_bus::MemBus;
 use rhetsim_kit::error::{RhetError, RhetResult};
-use rhetsim_kit::mem::{MemAccessSize, MemTarget};
+use rhetsim_kit::mem::{GuestMem, MemAccessSize, MemTarget};
 use rhetsim_kit::memory_model::FenceKind;
+use rhetsim_kit::rhetsim_core::dma_port::{DmaPortGuestMem, DmaPortLookup};
 use rhetsim_kit::rhetsim_core::irq::IrqLine;
 use rhetsim_kit::security::SecurityWorld;
 use rhetsim_kit::sync::RwLockExt;
@@ -27,6 +28,10 @@ use rhetsim_kit::{
 use std::sync::{Arc, RwLock};
 
 const REG_SIZE: u64 = 0x20;
+/// Hard cap on one guest-triggered DMA transfer; larger requests fail
+/// deterministically instead of running an unbounded synchronous loop.
+pub const MAX_DMA_BYTES: u64 = 1 << 20;
+const DMA_CHUNK: usize = 64 * 1024;
 
 struct DmaState {
     src_addr: u64,
@@ -41,6 +46,9 @@ pub struct DmaEngine {
     base: u64,
     bus: RwLock<Option<Arc<MemBus>>>,
     world: SecurityWorld,
+    initiator: u32,
+    dma_port_name: Option<String>,
+    dma_port: Option<DmaPortGuestMem>,
     state: RwLock<DmaState>,
     irq_line: Option<IrqLine>,
     queue: CompletionQueue,
@@ -61,6 +69,9 @@ impl DmaEngine {
             base,
             bus: RwLock::new(bus),
             world: SecurityWorld::Normal,
+            initiator: 0,
+            dma_port_name: None,
+            dma_port: None,
             state: RwLock::new(DmaState {
                 src_addr: 0,
                 dst_addr: 0,
@@ -76,6 +87,22 @@ impl DmaEngine {
     /// Attach the initiating memory bus after construction.
     pub fn set_bus(&self, bus: Arc<MemBus>) {
         *self.bus.write_or_recover() = Some(bus);
+    }
+
+    /// Set the bus initiator id used for `visible_to` filtering.
+    pub fn set_initiator(&mut self, initiator: u32) {
+        self.initiator = initiator;
+    }
+
+    /// Bind a boundary-owned DMA port for translated accesses.
+    pub fn attach_dma_port(
+        &mut self,
+        lookup: Arc<dyn DmaPortLookup>,
+        port: impl Into<String>,
+        world: SecurityWorld,
+    ) {
+        self.world = world;
+        self.dma_port = Some(DmaPortGuestMem::new(lookup, port, world));
     }
 
     pub fn attach_irq(&mut self, line: IrqLine) {
@@ -111,72 +138,115 @@ impl DmaEngine {
         dst: u64,
         len: u64,
     ) -> RhetResult<Completion> {
-        let bus = self
-            .bus
-            .read_or_recover()
-            .clone()
-            .ok_or(RhetError::NotSupported("dma bus not attached"))?;
-        let mut error = if src.checked_add(len).is_none() {
+        let bus = self.bus.read_or_recover().clone();
+        if self.dma_port.is_none() && bus.is_none() {
+            return Err(RhetError::NotSupported("dma bus not attached"));
+        }
+        let mut error = if len > MAX_DMA_BYTES {
+            Some(transaction_error(&RhetError::InvalidConfig(format!(
+                "DMA transfer length {len} exceeds the {MAX_DMA_BYTES}-byte cap"
+            ))))
+        } else if src.checked_add(len).is_none() {
             Some(transaction_error(&RhetError::AddressNotMapped(src)))
         } else if dst.checked_add(len).is_none() {
             Some(transaction_error(&RhetError::AddressNotMapped(dst)))
         } else {
             None
         };
-        let full_words = len / 8;
-        let tail = len % 8;
-
         if error.is_none() {
-            for i in 0..full_words {
-                let off = i * 8;
-                let (Some(read_addr), Some(write_addr)) =
-                    (src.checked_add(off), dst.checked_add(off))
-                else {
-                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
-                    break;
-                };
-                match bus.read(read_addr, MemAccessSize::U64, 0, self.world) {
-                    Ok(val) => {
-                        if let Err(err) =
-                            bus.write(write_addr, MemAccessSize::U64, val, 0, self.world)
-                        {
+            if let Some(port) = self.dma_port.as_ref() {
+                let mut offset = 0u64;
+                while offset < len {
+                    let chunk = (len - offset).min(DMA_CHUNK as u64) as usize;
+                    let (Some(read_addr), Some(write_addr)) =
+                        (src.checked_add(offset), dst.checked_add(offset))
+                    else {
+                        error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
+                        break;
+                    };
+                    let data = match port.read_guest(read_addr, chunk) {
+                        Ok(data) if data.len() == chunk => data,
+                        Ok(_) => {
+                            error = Some(transaction_error(&RhetError::InvalidState(
+                                "DMA port returned a short read".into(),
+                            )));
+                            break;
+                        }
+                        Err(err) => {
                             error = Some(transaction_error(&err));
                             break;
                         }
-                    }
-                    Err(err) => {
+                    };
+                    if let Err(err) = port.write_guest(write_addr, &data) {
                         error = Some(transaction_error(&err));
                         break;
+                    }
+                    offset += chunk as u64;
+                }
+            } else {
+                let bus = bus
+                    .as_ref()
+                    .ok_or(RhetError::NotSupported("dma bus not attached"))?;
+                let full_words = len / 8;
+                let tail = len % 8;
+                for i in 0..full_words {
+                    let off = i * 8;
+                    let (Some(read_addr), Some(write_addr)) =
+                        (src.checked_add(off), dst.checked_add(off))
+                    else {
+                        error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
+                        break;
+                    };
+                    match bus.read(read_addr, MemAccessSize::U64, self.initiator, self.world) {
+                        Ok(val) => {
+                            if let Err(err) = bus.write(
+                                write_addr,
+                                MemAccessSize::U64,
+                                val,
+                                self.initiator,
+                                self.world,
+                            ) {
+                                error = Some(transaction_error(&err));
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            error = Some(transaction_error(&err));
+                            break;
+                        }
                     }
                 }
-            }
-        }
-
-        if error.is_none() {
-            let base_off = full_words * 8;
-            for i in 0..tail {
-                let Some(off) = base_off.checked_add(i) else {
-                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
-                    break;
-                };
-                let (Some(read_addr), Some(write_addr)) =
-                    (src.checked_add(off), dst.checked_add(off))
-                else {
-                    error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
-                    break;
-                };
-                match bus.read(read_addr, MemAccessSize::U8, 0, self.world) {
-                    Ok(val) => {
-                        if let Err(err) =
-                            bus.write(write_addr, MemAccessSize::U8, val, 0, self.world)
-                        {
-                            error = Some(transaction_error(&err));
+                if error.is_none() {
+                    let base_off = full_words * 8;
+                    for i in 0..tail {
+                        let Some(off) = base_off.checked_add(i) else {
+                            error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
                             break;
+                        };
+                        let (Some(read_addr), Some(write_addr)) =
+                            (src.checked_add(off), dst.checked_add(off))
+                        else {
+                            error = Some(transaction_error(&RhetError::AddressNotMapped(src)));
+                            break;
+                        };
+                        match bus.read(read_addr, MemAccessSize::U8, self.initiator, self.world) {
+                            Ok(val) => {
+                                if let Err(err) = bus.write(
+                                    write_addr,
+                                    MemAccessSize::U8,
+                                    val,
+                                    self.initiator,
+                                    self.world,
+                                ) {
+                                    error = Some(transaction_error(&err));
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                error = Some(transaction_error(&err));
+                                break;
+                            }
                         }
-                    }
-                    Err(err) => {
-                        error = Some(transaction_error(&err));
-                        break;
                     }
                 }
             }
@@ -190,7 +260,9 @@ impl DmaEngine {
 
         // The DMA writes must be visible to the IRQ handler before the line is
         // raised; this is the contract point for weakly ordered targets.
-        bus.fence(FenceKind::Full);
+        if let Some(bus) = bus.as_ref() {
+            bus.fence(FenceKind::Full);
+        }
         if irq_en & 1 != 0 {
             if let Some(ref line) = self.irq_line {
                 let _ = line.raise();
@@ -242,6 +314,14 @@ impl Unit for DmaEngine {
             }
         }
         self.world = ctx.world;
+        if let Some(name) = self.dma_port_name.clone() {
+            let lookup = ctx.dma_ports.as_ref().cloned().ok_or_else(|| {
+                RhetError::InvalidConfig(format!(
+                    "DMA port '{name}' configured but no boundary port registry is attached"
+                ))
+            })?;
+            self.dma_port = Some(DmaPortGuestMem::new(lookup, name, ctx.world));
+        }
         Ok(())
     }
 
@@ -330,7 +410,33 @@ pub fn dma_class() -> Result<ComponentClass, ComponentError> {
                 .get("base")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0);
-            let dma = DmaEngine::unbound(ctx.id.as_str(), base);
+            let initiator = match ctx
+                .config
+                .get("initiator")
+                .or_else(|| ctx.config.get("initiator_id"))
+            {
+                None => 0,
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        RhetError::InvalidConfig("DMA initiator must be a u32".into())
+                    })?,
+            };
+            let dma_port = match ctx.config.get("dma_port") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| {
+                            RhetError::InvalidConfig("DMA dma_port must be a string".into())
+                        })?
+                        .to_string(),
+                ),
+            };
+            let mut dma = DmaEngine::unbound(ctx.id.as_str(), base);
+            dma.initiator = initiator;
+            dma.dma_port_name = dma_port;
             if let Some(bus) = ctx.mem_bus.clone() {
                 dma.set_bus(bus);
             }

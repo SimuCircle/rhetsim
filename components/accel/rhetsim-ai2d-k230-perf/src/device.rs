@@ -44,6 +44,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tracing::warn;
 
+/// Maximum number of tiles queued behind the active tile.
+pub const MAX_PENDING_JOBS: usize = 256;
+
 /// Time source for the performance device.
 enum DeviceClock {
     /// Shared CLINT tick counter (legacy boot path).
@@ -446,6 +449,10 @@ impl Ai2dPerf {
             state.deadline_tick = Some(now.saturating_add(ticks));
             state.active = Some(queued);
         } else {
+            if state.pending.len() >= MAX_PENDING_JOBS {
+                self.fail_job(state, "pending queue full");
+                return;
+            }
             state.pending.push_back(queued);
         }
         state.intr_num = INTR_OK;

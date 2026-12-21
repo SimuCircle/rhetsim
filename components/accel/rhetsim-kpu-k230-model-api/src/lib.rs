@@ -58,6 +58,16 @@ pub const DEFAULT_STEP_BUDGET: u64 = 50_000_000;
 pub const MAX_STEP_BUDGET: u64 = 200_000_000;
 /// Upper bound on a job's program snapshot (`[start_pc, end_pc]` + 4).
 pub const MAX_PROGRAM_BYTES: u64 = 4 << 20;
+/// Number of internal L2 banks selected by address bits [31:28].
+pub const L2_BANKS: usize = 16;
+/// Capacity of one L2 bank (the vendor C-model allocates 4 MiB per bank).
+pub const L2_BANK_SIZE: usize = 4 << 20;
+/// Upper bound on a single guest-controlled tensor allocation or transfer.
+pub const MAX_TENSOR_BYTES: u64 = 64 << 20;
+/// Upper bound on an individual guest-controlled tensor dimension.
+pub const MAX_TENSOR_DIM: u64 = 1 << 16;
+/// Upper bound on inner-loop work for one guest compute instruction.
+pub const MAX_COMPUTE_OPS: u64 = 64 << 20;
 
 /// `kpu_work_status` field shift in status word 0.
 pub const STATUS_WORK_SHIFT: u32 = 14;

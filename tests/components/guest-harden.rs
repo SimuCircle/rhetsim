@@ -1,6 +1,8 @@
 //! Adversarial guest-input hardening and deterministic fuzz checks for the
 //! closeout GUEST-HARDEN item (NPU, GPGPU, DMA, virtqueue, virtio-iommu).
 
+use rhetsim_dpu_sapphire::blk::SramVirtioBlk;
+use rhetsim_dpu_sapphire::DpuMemory;
 use rhetsim_gpgpu_hetero::{cmd_proc, Gpgpu};
 use rhetsim_io_dma::DmaEngine;
 use rhetsim_kit::backend::transaction::{Request, RequestOp, TransactionEngine};
@@ -989,4 +991,59 @@ fn virtio_iommu_randomized_chains_do_not_panic() {
         }
         let _ = device.handle(rng.pick(&[0, 1, u16::MAX]), &chain, &mem);
     }
+}
+
+// ---------------------------------------------------------------------------
+// DPU virtio-blk
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dpu_virtio_blk_rejects_oversized_descriptors() {
+    let sram = Arc::new(DpuMemory::local("sram", 0x1000, 4096));
+    let mut blk = SramVirtioBlk::new(sram);
+    let guest = TestMem::new(0x2000);
+
+    // Read request (device-writable): a 4 GiB descriptor must only set the
+    // status error byte, never allocate a matching buffer.
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x100,
+            len: u32::MAX,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+        VirtioDesc {
+            addr: 0x800,
+            len: 1,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    blk.handle(0, &chain, &guest).expect("handle read");
+    assert_eq!(guest.read_guest(0x800, 1).unwrap()[0], 1);
+
+    // Write request (device-readable): same bound on the source descriptor.
+    guest.write_u32(0, 1);
+    let chain = [
+        VirtioDesc {
+            addr: 0,
+            len: 16,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x100,
+            len: u32::MAX,
+            flags: 0,
+        },
+        VirtioDesc {
+            addr: 0x800,
+            len: 1,
+            flags: virtqueue::VIRTQ_DESC_F_WRITE,
+        },
+    ];
+    blk.handle(0, &chain, &guest).expect("handle write");
+    assert_eq!(guest.read_guest(0x800, 1).unwrap()[0], 1);
 }

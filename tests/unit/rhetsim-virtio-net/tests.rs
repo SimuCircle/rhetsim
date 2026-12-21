@@ -249,3 +249,28 @@ fn loopback_rx_queue_is_bounded_and_drops_oversized_frames() {
     backend.transmit(&vec![0u8; 65_536]);
     assert!(backend.receive().is_none());
 }
+
+#[test]
+fn socket_transmit_does_not_block_on_stalled_peer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let stall = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let _ = stream.set_nonblocking(true);
+    });
+    let mut backend = NetBackendKind::SocketConnect(address)
+        .build(Arc::new(NullKicker))
+        .unwrap();
+    let frame = vec![0xABu8; 30_000];
+    let start = std::time::Instant::now();
+    for _ in 0..(MAX_SOCKET_TX_QUEUE * 4) {
+        backend.transmit(&frame);
+    }
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "socket transmit blocked on a stalled peer"
+    );
+    drop(backend);
+    stall.join().unwrap();
+}

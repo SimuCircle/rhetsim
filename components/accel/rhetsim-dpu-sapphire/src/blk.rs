@@ -9,6 +9,7 @@ use std::sync::Arc;
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 const SECTOR_SIZE: u64 = 512;
+const IO_CHUNK: usize = 64 * 1024;
 
 /// Virtio-blk device backed by a byte-addressable SRAM image.
 pub struct SramVirtioBlk {
@@ -73,6 +74,8 @@ impl VirtioBackend for SramVirtioBlk {
         let mut status = 0u8;
         let mut written = 1u32;
         let offset = sector.saturating_mul(SECTOR_SIZE);
+        let image_size = self.mem.size();
+        let mut chunk_buf = Vec::new();
         match request {
             0 => {
                 let mut position = offset;
@@ -80,14 +83,42 @@ impl VirtioBackend for SramVirtioBlk {
                     if index == 0 || index == status_index || desc.flags & VIRTQ_DESC_F_WRITE == 0 {
                         continue;
                     }
-                    let mut buffer = vec![0u8; desc.len as usize];
-                    if self.mem.read_bytes(position, &mut buffer).is_err() {
+                    let len = u64::from(desc.len);
+                    if position.checked_add(len).is_none_or(|end| end > image_size) {
                         status = 1;
                         break;
                     }
-                    mem.write_guest(desc.addr, &buffer)?;
-                    position += buffer.len() as u64;
-                    written += buffer.len() as u32;
+                    let mut remaining = len;
+                    let mut guest_off = desc.addr;
+                    let mut local_off = position;
+                    let mut failed = false;
+                    while remaining > 0 {
+                        let chunk = remaining.min(IO_CHUNK as u64) as usize;
+                        chunk_buf.resize(chunk, 0);
+                        if self
+                            .mem
+                            .read_bytes(local_off, &mut chunk_buf[..chunk])
+                            .is_err()
+                        {
+                            status = 1;
+                            failed = true;
+                            break;
+                        }
+                        let Some(next_guest) = guest_off.checked_add(chunk as u64) else {
+                            status = 1;
+                            failed = true;
+                            break;
+                        };
+                        mem.write_guest(guest_off, &chunk_buf[..chunk])?;
+                        guest_off = next_guest;
+                        local_off += chunk as u64;
+                        remaining -= chunk as u64;
+                        written = written.saturating_add(chunk as u32);
+                    }
+                    if failed {
+                        break;
+                    }
+                    position += len;
                 }
                 self.stats.frames_rx += 1;
                 self.stats.bytes_rx += u64::from(written.saturating_sub(1));
@@ -101,16 +132,44 @@ impl VirtioBackend for SramVirtioBlk {
                     if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
                         continue;
                     }
-                    let data = mem.read_guest(desc.addr, desc.len as usize)?;
-                    if self.mem.write_bytes(position, &data).is_err() {
+                    let len = u64::from(desc.len);
+                    if position.checked_add(len).is_none_or(|end| end > image_size) {
                         status = 1;
                         break;
                     }
-                    position += data.len() as u64;
+                    let mut remaining = len;
+                    let mut guest_off = desc.addr;
+                    let mut local_off = position;
+                    let mut failed = false;
+                    while remaining > 0 {
+                        let chunk = remaining.min(IO_CHUNK as u64) as usize;
+                        let Some(next_guest) = guest_off.checked_add(chunk as u64) else {
+                            status = 1;
+                            failed = true;
+                            break;
+                        };
+                        let data = mem.read_guest(guest_off, chunk)?;
+                        if self.mem.write_bytes(local_off, &data).is_err() {
+                            status = 1;
+                            failed = true;
+                            break;
+                        }
+                        guest_off = next_guest;
+                        local_off += chunk as u64;
+                        remaining -= chunk as u64;
+                    }
+                    if failed {
+                        break;
+                    }
+                    position += len;
                 }
                 self.stats.frames_tx += 1;
-                self.stats.bytes_tx +=
-                    u64::from(chain[1..status_index].iter().map(|d| d.len).sum::<u32>());
+                self.stats.bytes_tx = self.stats.bytes_tx.saturating_add(
+                    chain[1..status_index]
+                        .iter()
+                        .map(|desc| u64::from(desc.len))
+                        .sum::<u64>(),
+                );
             }
             4 => {}
             _ => status = 1,

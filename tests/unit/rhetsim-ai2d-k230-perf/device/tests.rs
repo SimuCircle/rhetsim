@@ -386,3 +386,14 @@ fn completes_without_writing_guest_memory() {
         before
     );
 }
+
+#[test]
+fn pending_queue_depth_is_bounded() {
+    let (perf, _sink, _clock) = build(None);
+    for _ in 0..(MAX_PENDING_JOBS + 2) {
+        write_words(&perf, &valid_words());
+    }
+    assert_eq!(perf.failed_jobs(), 1);
+    assert_eq!(intr_num(&perf), INTR_EXCEPTION);
+    assert!(perf.snapshot().pending);
+}

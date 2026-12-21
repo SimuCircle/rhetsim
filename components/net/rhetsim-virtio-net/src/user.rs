@@ -22,7 +22,7 @@ use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::os::unix::io::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -30,6 +30,8 @@ use std::time::Instant;
 use super::MAX_RX_QUEUE;
 
 const MAX_FRAME_LEN: usize = 65535;
+/// Bound on guest-transmitted frames queued for the slirp worker.
+pub const MAX_USER_TX_QUEUE: usize = 256;
 const WAKE_BYTE: u8 = 1;
 
 const VNETWORK: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 0);
@@ -40,7 +42,7 @@ const VNAMESERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
 
 /// User-mode (SLIRP) packet backend.
 pub struct UserBackend {
-    frames: Sender<Vec<u8>>,
+    frames: SyncSender<Vec<u8>>,
     rx: Arc<Mutex<VecDeque<Vec<u8>>>>,
     running: Arc<AtomicBool>,
     wake: RawFd,
@@ -85,7 +87,7 @@ impl UserBackend {
             }
             return Err(RhetError::Internal("libslirp: slirp_new failed".into()));
         }
-        let (frames, incoming) = mpsc::channel();
+        let (frames, incoming) = mpsc::sync_channel(MAX_USER_TX_QUEUE);
         let running = Arc::new(AtomicBool::new(true));
         let worker = {
             let running = Arc::clone(&running);
@@ -115,10 +117,11 @@ impl NetBackend for UserBackend {
         if frame.is_empty() || frame.len() > MAX_FRAME_LEN {
             return;
         }
-        if self.frames.send(frame.to_vec()).is_err() {
-            return;
+        // Bounded queue: when the slirp worker falls behind, drop the frame
+        // like a congested NIC instead of growing host memory without bound.
+        if self.frames.try_send(frame.to_vec()).is_ok() {
+            wake(self.wake);
         }
-        wake(self.wake);
     }
 
     fn receive(&mut self) -> Option<Vec<u8>> {

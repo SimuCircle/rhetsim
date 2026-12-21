@@ -14,6 +14,7 @@
 use crate::isa::{self, Decoded};
 use crate::state::{ConvState, L2Config, L2LoadWConfig, MfuAct1Config, PdpState, Strides};
 use crate::work_counters::KpuWorkCounters;
+use crate::{L2_BANK_SIZE, MAX_COMPUTE_OPS, MAX_TENSOR_BYTES, MAX_TENSOR_DIM};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -236,6 +237,10 @@ struct Shape {
     c: u32,
     h: u32,
     w: u32,
+}
+
+fn bad_config(job: usize, pc: u32, reason: &'static str) -> AnalyzeError {
+    AnalyzeError::BadConfig { job, pc, reason }
 }
 
 fn unpack_shape(value: u64) -> Shape {
@@ -663,7 +668,7 @@ impl<'a> Replay<'a> {
             "MFU_ACT1_COMPUTE" => {
                 let src2 = self.gpr(self.value(insn, "raddr_s2") as usize);
                 let cfg = self.mfu;
-                self.account_mfu(cfg, src2);
+                self.account_mfu(job, pc, cfg, src2)?;
             }
             "DM_LOAD_L1_CONF" => {
                 self.conv.if_datatype = self.value(insn, "datatype") as u8;
@@ -872,47 +877,39 @@ impl<'a> Replay<'a> {
         }
         let convert = cfg.l2_datatype == 1 && cfg.ddr_datatype == 2;
         let element = if cfg.l2_datatype == 0 { 1u64 } else { 2u64 };
-        let row_bytes = u64::from(shape.w) * element;
+        let row_bytes = u64::from(shape.w)
+            .checked_mul(element)
+            .ok_or_else(|| bad_config(job, pc, "L2 transfer row size overflow"))?;
+        if row_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(job, pc, "L2 transfer row exceeds tensor bytes"));
+        }
         let rows = u64::from(shape.n)
-            .saturating_mul(u64::from(shape.c))
-            .saturating_mul(u64::from(shape.h));
-        let _ = (job, pc);
+            .checked_mul(u64::from(shape.c))
+            .and_then(|value| value.checked_mul(u64::from(shape.h)))
+            .ok_or_else(|| bad_config(job, pc, "L2 transfer shape overflow"))?;
+        let scale = if convert { 2u64 } else { 1u64 };
+        let total_bytes = rows
+            .checked_mul(row_bytes)
+            .and_then(|value| value.checked_mul(scale))
+            .ok_or_else(|| bad_config(job, pc, "L2 transfer size overflow"))?;
+        if total_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(job, pc, "L2 transfer exceeds tensor bytes"));
+        }
+        let l2_bytes = rows
+            .checked_mul(row_bytes)
+            .ok_or_else(|| bad_config(job, pc, "L2 transfer size overflow"))?;
         if load && convert {
-            self.work.ddr_read_bytes = self
-                .work
-                .ddr_read_bytes
-                .saturating_add(rows.saturating_mul(row_bytes * 2));
-            self.work.l2_write_bytes = self
-                .work
-                .l2_write_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
+            self.work.ddr_read_bytes = self.work.ddr_read_bytes.saturating_add(total_bytes);
+            self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(l2_bytes);
         } else if !load && convert {
-            self.work.l2_read_bytes = self
-                .work
-                .l2_read_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
-            self.work.ddr_write_bytes = self
-                .work
-                .ddr_write_bytes
-                .saturating_add(rows.saturating_mul(row_bytes * 2));
+            self.work.l2_read_bytes = self.work.l2_read_bytes.saturating_add(l2_bytes);
+            self.work.ddr_write_bytes = self.work.ddr_write_bytes.saturating_add(total_bytes);
         } else if load {
-            self.work.ddr_read_bytes = self
-                .work
-                .ddr_read_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
-            self.work.l2_write_bytes = self
-                .work
-                .l2_write_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
+            self.work.ddr_read_bytes = self.work.ddr_read_bytes.saturating_add(total_bytes);
+            self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(l2_bytes);
         } else {
-            self.work.l2_read_bytes = self
-                .work
-                .l2_read_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
-            self.work.ddr_write_bytes = self
-                .work
-                .ddr_write_bytes
-                .saturating_add(rows.saturating_mul(row_bytes));
+            self.work.l2_read_bytes = self.work.l2_read_bytes.saturating_add(l2_bytes);
+            self.work.ddr_write_bytes = self.work.ddr_write_bytes.saturating_add(total_bytes);
         }
         Ok(())
     }
@@ -947,32 +944,83 @@ impl<'a> Replay<'a> {
         if len == 0 {
             return Ok(());
         }
+        let read_bytes = len
+            .checked_mul(element)
+            .ok_or_else(|| bad_config(job, pc, "weight read size overflow"))?;
+        if read_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(job, pc, "weight read exceeds tensor bytes"));
+        }
         let l2_element = if cfg.l2_datatype == 0 { 1u64 } else { 2 };
-        let group = u64::from(valid_c_num) + 1;
-        let last_index = (len - 1) / group * 24 + (len - 1) % group;
-        let l2_bytes = (last_index + 1) * l2_element;
-        self.work.ddr_read_bytes = self
-            .work
-            .ddr_read_bytes
-            .saturating_add(len.saturating_mul(element));
+        let group = u64::from(valid_c_num)
+            .checked_add(1)
+            .ok_or_else(|| bad_config(job, pc, "weight group overflow"))?;
+        let last = len - 1;
+        let last_index = (last / group)
+            .checked_mul(24)
+            .and_then(|value| value.checked_add(last % group))
+            .ok_or_else(|| bad_config(job, pc, "weight L2 layout overflow"))?;
+        let l2_bytes = last_index
+            .checked_add(1)
+            .and_then(|value| value.checked_mul(l2_element))
+            .ok_or_else(|| bad_config(job, pc, "weight L2 layout overflow"))?;
+        if l2_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(job, pc, "weight L2 layout exceeds tensor bytes"));
+        }
+        self.work.ddr_read_bytes = self.work.ddr_read_bytes.saturating_add(read_bytes);
         self.work.l2_read_bytes = self.work.l2_read_bytes.saturating_add(l2_bytes);
         self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(l2_bytes);
         Ok(())
     }
 
-    fn account_mfu(&mut self, cfg: MfuAct1Config, src2: u32) {
-        let shape = unpack_shape(cfg.dest_shape);
-        let len = if cfg.dest_len != 0 {
-            cfg.dest_len
+    fn account_mfu(
+        &mut self,
+        job: usize,
+        pc: u32,
+        cfg: MfuAct1Config,
+        src2: u32,
+    ) -> Result<(), AnalyzeError> {
+        let reason = if cfg.funct4 != 0 {
+            Some("unsupported MFU multiply mode")
+        } else if cfg.deq_type[0] > 3 || cfg.quant_type > 3 {
+            Some("unsupported MFU datatype")
+        } else if !cfg.is_by_channel {
+            Some("unsupported scalar MFU mode")
+        } else if cfg.is_16_segments {
+            Some("unsupported 16-segment MFU mode")
         } else {
-            shape
-                .n
-                .saturating_mul(shape.c)
-                .saturating_mul(shape.h)
-                .saturating_mul(shape.w)
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(bad_config(job, pc, reason));
+        }
+        let shape = unpack_shape(cfg.dest_shape);
+        if [shape.n, shape.c, shape.h, shape.w]
+            .iter()
+            .any(|value| u64::from(*value) > MAX_TENSOR_DIM)
+        {
+            return Err(bad_config(
+                job,
+                pc,
+                "MFU destination dimension out of range",
+            ));
+        }
+        let len = if cfg.dest_len != 0 {
+            u64::from(cfg.dest_len)
+        } else {
+            u64::from(shape.n)
+                .checked_mul(u64::from(shape.c))
+                .and_then(|value| value.checked_mul(u64::from(shape.h)))
+                .and_then(|value| value.checked_mul(u64::from(shape.w)))
+                .ok_or_else(|| bad_config(job, pc, "MFU destination size overflow"))?
         };
         if len == 0 {
-            return;
+            return Ok(());
+        }
+        let plane = u64::from(shape.h)
+            .checked_mul(u64::from(shape.w))
+            .ok_or_else(|| bad_config(job, pc, "MFU plane size overflow"))?;
+        if plane == 0 {
+            return Err(bad_config(job, pc, "MFU destination plane is empty"));
         }
         let channels = if shape.c > 1 { u64::from(shape.c) } else { 1 };
         let src_element = if cfg.deq_type[0] == 0 || cfg.deq_type[0] == 3 {
@@ -990,37 +1038,35 @@ impl<'a> Replay<'a> {
         } else {
             2
         };
-        let len = u64::from(len);
+        let out_len = len
+            .checked_mul(out_element)
+            .ok_or_else(|| bad_config(job, pc, "MFU output size overflow"))?;
+        if out_len > L2_BANK_SIZE as u64 {
+            return Err(bad_config(job, pc, "MFU output exceeds L2 bank"));
+        }
         let read_bytes = len
-            .saturating_mul(src_element)
-            .saturating_add(if src2 != 0 {
-                len.saturating_mul(src2_element)
-            } else {
-                0
+            .checked_mul(src_element)
+            .and_then(|value| {
+                value.checked_add(if src2 != 0 {
+                    len.checked_mul(src2_element)?
+                } else {
+                    0
+                })
             })
-            .saturating_add(channels.saturating_mul(14));
+            .and_then(|value| value.checked_add(channels.checked_mul(14)?))
+            .ok_or_else(|| bad_config(job, pc, "MFU read size overflow"))?;
         self.work.mfu_elements = self.work.mfu_elements.saturating_add(len);
         self.work.l2_read_bytes = self.work.l2_read_bytes.saturating_add(read_bytes);
-        self.work.l2_write_bytes = self
-            .work
-            .l2_write_bytes
-            .saturating_add(len.saturating_mul(out_element));
+        self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(out_len);
+        Ok(())
     }
 
     fn account_conv(&mut self, job: usize, pc: u32, cfg: ConvState) -> Result<(), AnalyzeError> {
         if cfg.mode != 0 {
-            return Err(AnalyzeError::BadConfig {
-                job,
-                pc,
-                reason: "unsupported PU mode",
-            });
+            return Err(bad_config(job, pc, "unsupported PU mode"));
         }
         if cfg.dest_target > 1 {
-            return Err(AnalyzeError::BadConfig {
-                job,
-                pc,
-                reason: "unsupported PU destination target",
-            });
+            return Err(bad_config(job, pc, "unsupported PU destination target"));
         }
         let to_psum = cfg.dest_target == 0 || cfg.act0_target == 0;
         let out_element = if to_psum || cfg.dest_target == 0 {
@@ -1029,13 +1075,7 @@ impl<'a> Replay<'a> {
             match cfg.act0_datatype {
                 0 => 1,
                 2 | 3 => 2,
-                _ => {
-                    return Err(AnalyzeError::BadConfig {
-                        job,
-                        pc,
-                        reason: "unsupported ACT0 datatype",
-                    })
-                }
+                _ => return Err(bad_config(job, pc, "unsupported ACT0 datatype")),
             }
         };
         let input = unpack_shape(cfg.if_shape);
@@ -1053,51 +1093,128 @@ impl<'a> Replay<'a> {
         if c_in == 0 || h_in == 0 || w_in == 0 || c_out == 0 || h_out == 0 || w_out == 0 {
             return Ok(());
         }
-        let group_size = cfg.weight_group.max(1);
-        let groups = cfg.weight_groups.max(1);
-        let oc_per_group = cfg.oc_per_group.max(1);
-        if groups.saturating_mul(group_size) != c_in {
-            return Err(AnalyzeError::BadConfig {
-                job,
-                pc,
-                reason: "convolution group does not cover the input channels",
-            });
+        if [c_in, h_in, w_in, c_out, h_out, w_out]
+            .iter()
+            .any(|value| u64::from(*value) > MAX_TENSOR_DIM)
+            || u64::from(cfg.kernel_h) > MAX_TENSOR_DIM
+            || u64::from(cfg.kernel_w) > MAX_TENSOR_DIM
+        {
+            return Err(bad_config(job, pc, "convolution dimension out of range"));
         }
-        let kernel = cfg
-            .kernel_h
-            .checked_mul(cfg.kernel_w)
-            .ok_or(AnalyzeError::BadConfig {
+        let group_size = u64::from(cfg.weight_group.max(1));
+        let groups = u64::from(cfg.weight_groups.max(1));
+        let oc_per_group = u64::from(cfg.oc_per_group.max(1));
+        if groups
+            .checked_mul(group_size)
+            .ok_or_else(|| bad_config(job, pc, "convolution group overflow"))?
+            != u64::from(c_in)
+        {
+            return Err(bad_config(
                 job,
                 pc,
-                reason: "kernel size overflow",
-            })?;
+                "convolution group does not cover the input channels",
+            ));
+        }
+        let kernel = u64::from(cfg.kernel_h)
+            .checked_mul(u64::from(cfg.kernel_w))
+            .ok_or_else(|| bad_config(job, pc, "kernel size overflow"))?;
         let element = if cfg.if_datatype == 2 { 2u64 } else { 1 };
         let (if_c_stride, if_row_stride) = if cfg.if_c_stride != 0 {
             (u64::from(cfg.if_c_stride), u64::from(cfg.if_row_stride))
         } else {
-            (u64::from(h_in) * u64::from(w_in), u64::from(w_in))
+            (
+                u64::from(h_in)
+                    .checked_mul(u64::from(w_in))
+                    .ok_or_else(|| bad_config(job, pc, "convolution stride overflow"))?,
+                u64::from(w_in),
+            )
         };
-        let input_len = (u64::from(c_in - 1) * if_c_stride
-            + u64::from(h_in - 1) * if_row_stride
-            + u64::from(w_in))
-            * element;
+        let input_elements = u64::from(c_in - 1)
+            .checked_mul(if_c_stride)
+            .and_then(|value| {
+                u64::from(h_in - 1)
+                    .checked_mul(if_row_stride)
+                    .and_then(|rows| value.checked_add(rows))
+            })
+            .and_then(|value| value.checked_add(u64::from(w_in)))
+            .ok_or_else(|| bad_config(job, pc, "convolution input size overflow"))?;
+        let input_len = input_elements
+            .checked_mul(element)
+            .ok_or_else(|| bad_config(job, pc, "convolution input size overflow"))?;
+        if input_len > MAX_TENSOR_BYTES {
+            return Err(bad_config(
+                job,
+                pc,
+                "convolution input exceeds tensor bytes",
+            ));
+        }
         let (store_c_stride, store_row_stride) = if cfg.store_c_stride != 0 {
             (
                 u64::from(cfg.store_c_stride),
                 u64::from(cfg.store_row_stride),
             )
         } else {
-            (u64::from(h_out) * u64::from(w_out), u64::from(w_out))
+            (
+                u64::from(h_out)
+                    .checked_mul(u64::from(w_out))
+                    .ok_or_else(|| bad_config(job, pc, "convolution store stride overflow"))?,
+                u64::from(w_out),
+            )
         };
-        let store_len = u64::from(c_out - 1) * store_c_stride
-            + u64::from(h_out - 1) * store_row_stride
-            + u64::from(w_out);
+        let store_elements = u64::from(c_out - 1)
+            .checked_mul(store_c_stride)
+            .and_then(|value| {
+                u64::from(h_out - 1)
+                    .checked_mul(store_row_stride)
+                    .and_then(|rows| value.checked_add(rows))
+            })
+            .and_then(|value| value.checked_add(u64::from(w_out)))
+            .ok_or_else(|| bad_config(job, pc, "convolution store size overflow"))?;
+        let output_plane = u64::from(h_out)
+            .checked_mul(u64::from(w_out))
+            .ok_or_else(|| bad_config(job, pc, "convolution output size overflow"))?;
+        let len = u64::from(c_out)
+            .checked_mul(output_plane)
+            .ok_or_else(|| bad_config(job, pc, "convolution output size overflow"))?;
+        let store_bytes = store_elements
+            .checked_mul(out_element)
+            .ok_or_else(|| bad_config(job, pc, "convolution store size overflow"))?;
+        let psum_bytes = len
+            .checked_mul(4)
+            .ok_or_else(|| bad_config(job, pc, "convolution psum size overflow"))?;
+        if store_bytes > MAX_TENSOR_BYTES || psum_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(
+                job,
+                pc,
+                "convolution output exceeds tensor bytes",
+            ));
+        }
         let weight_row = if kernel != 0 && cfg.weight_oc_stride != 0 {
-            u64::from(cfg.weight_oc_stride / kernel)
+            u64::from(cfg.weight_oc_stride) / kernel
         } else {
             24
         };
-        let weights_len = u64::from(c_out) * u64::from(kernel) * weight_row;
+        if weight_row < group_size || weight_row > MAX_TENSOR_DIM {
+            return Err(bad_config(job, pc, "convolution weight row out of range"));
+        }
+        let weights_len = u64::from(c_out)
+            .checked_mul(kernel)
+            .and_then(|value| value.checked_mul(weight_row))
+            .ok_or_else(|| bad_config(job, pc, "convolution weight size overflow"))?;
+        if weights_len > MAX_TENSOR_BYTES {
+            return Err(bad_config(
+                job,
+                pc,
+                "convolution weights exceed tensor bytes",
+            ));
+        }
+        let ops = len
+            .checked_mul(kernel)
+            .and_then(|value| value.checked_mul(group_size))
+            .ok_or_else(|| bad_config(job, pc, "convolution ops overflow"))?;
+        if ops > MAX_COMPUTE_OPS {
+            return Err(bad_config(job, pc, "convolution exceeds compute limit"));
+        }
         let _ = cfg.act0_addr;
         let reads = input_len
             .saturating_add(weights_len)
@@ -1107,38 +1224,28 @@ impl<'a> Replay<'a> {
             } else {
                 0
             })
-            .saturating_add(if to_psum {
-                0
-            } else {
-                store_len.saturating_mul(out_element)
-            });
+            .saturating_add(if to_psum { 0 } else { store_bytes });
         self.work.l2_read_bytes = self.work.l2_read_bytes.saturating_add(reads);
         if !to_psum {
-            self.work.l2_write_bytes = self
-                .work
-                .l2_write_bytes
-                .saturating_add(store_len.saturating_mul(out_element));
+            self.work.l2_write_bytes = self.work.l2_write_bytes.saturating_add(store_bytes);
         }
-        let _ = job;
-        let _ = pc;
-        let _kernel = kernel;
         let pad_top = cfg.pad_top;
         let pad_left = cfg.pad_left;
         for oc in 0..c_out {
-            let group_index = (oc / oc_per_group).min(groups - 1);
+            let group_index = (u64::from(oc) / oc_per_group).min(groups - 1);
             let ic_base = group_index * group_size;
-            let valid_ic = u64::from(c_in.saturating_sub(ic_base).min(group_size));
+            let valid_ic = u64::from(c_in).saturating_sub(ic_base).min(group_size);
             for oh in 0..h_out {
                 for ow in 0..w_out {
                     let mut taps = 0u64;
                     for kh in 0..cfg.kernel_h {
-                        let ih = oh * cfg.stride_h + kh;
-                        if ih < pad_top || ih >= h_in + pad_top {
+                        let ih = oh.saturating_mul(cfg.stride_h).saturating_add(kh);
+                        if ih < pad_top || ih >= h_in.saturating_add(pad_top) {
                             continue;
                         }
                         for kw in 0..cfg.kernel_w {
-                            let iw = ow * cfg.stride_w + kw;
-                            if iw < pad_left || iw >= w_in + pad_left {
+                            let iw = ow.saturating_mul(cfg.stride_w).saturating_add(kw);
+                            if iw < pad_left || iw >= w_in.saturating_add(pad_left) {
                                 continue;
                             }
                             taps = taps.saturating_add(1);
@@ -1149,10 +1256,7 @@ impl<'a> Replay<'a> {
             }
         }
         if cfg.dest_target != 0 {
-            self.work.act0_elements = self
-                .work
-                .act0_elements
-                .saturating_add(u64::from(c_out) * u64::from(h_out) * u64::from(w_out));
+            self.work.act0_elements = self.work.act0_elements.saturating_add(len);
         }
         Ok(())
     }
@@ -1161,20 +1265,10 @@ impl<'a> Replay<'a> {
         let out_element = match cfg.act0_datatype {
             0 => 1u64,
             2 | 3 => 2,
-            _ => {
-                return Err(AnalyzeError::BadConfig {
-                    job,
-                    pc,
-                    reason: "unsupported PDP ACT0 datatype",
-                })
-            }
+            _ => return Err(bad_config(job, pc, "unsupported PDP ACT0 datatype")),
         };
         if cfg.mode != 0 && cfg.mode != 2 {
-            return Err(AnalyzeError::BadConfig {
-                job,
-                pc,
-                reason: "unsupported PDP mode",
-            });
+            return Err(bad_config(job, pc, "unsupported PDP mode"));
         }
         let fetch = unpack_shape(cfg.in_shape);
         let output = unpack_shape(cfg.out_shape);
@@ -1192,21 +1286,41 @@ impl<'a> Replay<'a> {
         if c == 0 || h_in == 0 || w_in == 0 || h_out == 0 || w_out == 0 {
             return Ok(());
         }
-        let kernel = cfg
-            .kernel_h
-            .checked_mul(cfg.kernel_w)
-            .ok_or(AnalyzeError::BadConfig {
-                job,
-                pc,
-                reason: "PDP kernel overflow",
-            })?;
+        if [c, h_in, w_in, h_out, w_out]
+            .iter()
+            .any(|value| u64::from(*value) > MAX_TENSOR_DIM)
+            || u64::from(cfg.kernel_h) > MAX_TENSOR_DIM
+            || u64::from(cfg.kernel_w) > MAX_TENSOR_DIM
+        {
+            return Err(bad_config(job, pc, "PDP dimension out of range"));
+        }
+        let _psum_elements = u64::from(c)
+            .checked_mul(u64::from(h_in))
+            .and_then(|value| value.checked_mul(u64::from(w_in)))
+            .ok_or_else(|| bad_config(job, pc, "PDP psum size overflow"))?;
+        let kernel = u64::from(cfg.kernel_h)
+            .checked_mul(u64::from(cfg.kernel_w))
+            .ok_or_else(|| bad_config(job, pc, "PDP kernel overflow"))?;
+        let ops = u64::from(c)
+            .checked_mul(u64::from(h_out))
+            .and_then(|value| value.checked_mul(u64::from(w_out)))
+            .and_then(|value| value.checked_mul(kernel))
+            .ok_or_else(|| bad_config(job, pc, "PDP ops overflow"))?;
+        if ops > MAX_COMPUTE_OPS {
+            return Err(bad_config(job, pc, "PDP exceeds compute limit"));
+        }
         if cfg.mode == 0 {
             let row_bytes = if kernel != 0 && cfg.weight_oc_stride != 0 {
-                u64::from(cfg.weight_oc_stride / kernel)
+                u64::from(cfg.weight_oc_stride) / kernel
             } else {
                 32
             };
-            let weights = u64::from(kernel).saturating_mul(row_bytes);
+            let weights = kernel
+                .checked_mul(row_bytes)
+                .ok_or_else(|| bad_config(job, pc, "PDP weight size overflow"))?;
+            if weights > MAX_TENSOR_BYTES || row_bytes > MAX_TENSOR_BYTES {
+                return Err(bad_config(job, pc, "PDP weights exceed tensor bytes"));
+            }
             self.work.l2_read_bytes = self
                 .work
                 .l2_read_bytes
@@ -1219,11 +1333,28 @@ impl<'a> Replay<'a> {
                 u64::from(cfg.store_row_stride),
             )
         } else {
-            (u64::from(h_out) * u64::from(w_out), u64::from(w_out))
+            (
+                u64::from(h_out)
+                    .checked_mul(u64::from(w_out))
+                    .ok_or_else(|| bad_config(job, pc, "PDP store stride overflow"))?,
+                u64::from(w_out),
+            )
         };
-        let store_len =
-            u64::from(c - 1) * store_c + u64::from(h_out - 1) * store_row + u64::from(w_out);
-        let store_bytes = store_len.saturating_mul(out_element);
+        let store_elements = u64::from(c - 1)
+            .checked_mul(store_c)
+            .and_then(|value| {
+                u64::from(h_out - 1)
+                    .checked_mul(store_row)
+                    .and_then(|rows| value.checked_add(rows))
+            })
+            .and_then(|value| value.checked_add(u64::from(w_out)))
+            .ok_or_else(|| bad_config(job, pc, "PDP store size overflow"))?;
+        let store_bytes = store_elements
+            .checked_mul(out_element)
+            .ok_or_else(|| bad_config(job, pc, "PDP store size overflow"))?;
+        if store_bytes > MAX_TENSOR_BYTES {
+            return Err(bad_config(job, pc, "PDP store exceeds tensor bytes"));
+        }
         self.work.l2_read_bytes = self
             .work
             .l2_read_bytes
@@ -1233,13 +1364,15 @@ impl<'a> Replay<'a> {
         for oh in 0..h_out {
             for ow in 0..w_out {
                 for kh in 0..cfg.kernel_h {
-                    let ih = (oh * cfg.stride_h + kh) as i32 - cfg.pad_top as i32;
-                    if ih < 0 || ih >= h_in as i32 {
+                    let ih = (oh.saturating_mul(cfg.stride_h).saturating_add(kh)) as i64
+                        - i64::from(cfg.pad_top);
+                    if ih < 0 || ih >= i64::from(h_in) {
                         continue;
                     }
                     for kw in 0..cfg.kernel_w {
-                        let iw = (ow * cfg.stride_w + kw) as i32 - cfg.pad_left as i32;
-                        if iw < 0 || iw >= w_in as i32 {
+                        let iw = (ow.saturating_mul(cfg.stride_w).saturating_add(kw)) as i64
+                            - i64::from(cfg.pad_left);
+                        if iw < 0 || iw >= i64::from(w_in) {
                             continue;
                         }
                         if cfg.mode == 2 {

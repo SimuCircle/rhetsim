@@ -167,3 +167,17 @@ fn transmit_rejects_descriptor_above_cap_before_reading() {
     let chain = [descriptor(0x1000, (1 << 20) + 1, false)];
     assert!(console.handle(1, &chain, &mem).is_err());
 }
+
+#[test]
+fn receive_large_descriptor_with_small_input_is_bounded() {
+    let input = Arc::new(ConsoleInput::with_kicker(Arc::new(CountingKicker(
+        Arc::new(AtomicUsize::new(0)),
+    ))));
+    let mut console =
+        VirtioConsole::with_input(Arc::clone(&input), Box::new(SharedSink::default()));
+    let mem = TestMem::new(0x4000);
+    input.push(b"hello");
+    let chain = [descriptor(0x1000, 1 << 20, true)];
+    assert_eq!(console.handle(0, &chain, &mem).unwrap(), Some(5));
+    assert_eq!(mem.read_guest(0x1000, 5).unwrap(), b"hello".to_vec());
+}
