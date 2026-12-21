@@ -45,16 +45,12 @@ fn reset_restores_the_configured_period() {
         .write(timer_regs::PERIOD, MemAccessSize::U32, 9999)
         .unwrap();
     assert_eq!(
-        timer
-            .read(timer_regs::PERIOD, MemAccessSize::U32)
-            .unwrap(),
+        timer.read(timer_regs::PERIOD, MemAccessSize::U32).unwrap(),
         9999
     );
     Unit::reset(&mut timer).unwrap();
     assert_eq!(
-        timer
-            .read(timer_regs::PERIOD, MemAccessSize::U32)
-            .unwrap(),
+        timer.read(timer_regs::PERIOD, MemAccessSize::U32).unwrap(),
         1234
     );
 }

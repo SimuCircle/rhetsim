@@ -2,8 +2,8 @@
 //!
 //! A deterministic manual clock: it never reads the host wall clock and is
 //! advanced explicitly by the platform or a conformance test. Components use
-//! it for elapsed-time accounting; binding the clock to the scheduler is a
-//! later phase.
+//! it for elapsed-time accounting; the realizer injects the scheduler-owned
+//! shared clock into every component build context.
 
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::time::ClockDomain;

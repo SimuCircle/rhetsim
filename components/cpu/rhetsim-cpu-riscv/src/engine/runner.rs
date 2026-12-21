@@ -537,6 +537,18 @@ impl ExecutionBackend for RiscvCpu {
     }
 
     fn backend_name(&self) -> &'static str {
-        "rv64imac-interp"
+        let jit = self.jit.is_some();
+        match (self.cpu_type, jit) {
+            (crate::isa::profile::RiscvCpuType::Virt, true) => "rv64-virt-jit",
+            (crate::isa::profile::RiscvCpuType::Virt, false) => "rv64-virt-interp",
+            (crate::isa::profile::RiscvCpuType::U74, true) => "rv64-u74-jit",
+            (crate::isa::profile::RiscvCpuType::U74, false) => "rv64-u74-interp",
+            (crate::isa::profile::RiscvCpuType::C908, true) => "rv64-c908-jit",
+            (crate::isa::profile::RiscvCpuType::C908, false) => "rv64-c908-interp",
+            (crate::isa::profile::RiscvCpuType::C908V, true) => "rv64-c908v-jit",
+            (crate::isa::profile::RiscvCpuType::C908V, false) => "rv64-c908v-interp",
+            (crate::isa::profile::RiscvCpuType::RhetSimRv64Ima, true) => "rv64ima-jit",
+            (crate::isa::profile::RiscvCpuType::RhetSimRv64Ima, false) => "rv64ima-interp",
+        }
     }
 }

@@ -477,7 +477,7 @@ name = "--mttcg-mode"
 arg = "<m>"
 audience = "user"
 help_section = "debug"
-help = "MTTCG memory mode: safe|fast (default: fast on x86-64 with JIT)"
+help = "MTTCG memory mode: safe (direct-DRAM fast mode was removed)"
 
 [[option]]
 name = "--mttcg-slice"

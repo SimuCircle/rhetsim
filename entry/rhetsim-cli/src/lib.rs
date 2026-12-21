@@ -32,8 +32,7 @@ mod subcommands;
 pub use boot::console::{parse_child_stop_markers, parse_child_uart_inputs, ChildUartInputSpec};
 pub use boot::plan::boot_plan;
 pub(crate) use boot_support::{
-    clint_ticks_to_ns, UnitTimingModel, IDLE_BATCH_JUMP, IDLE_HORIZON_TICKS, INIT_OK_MARKER,
-    TIMEBASE_HZ,
+    UnitTimingModel, IDLE_BATCH_JUMP, IDLE_HORIZON_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
 };
 pub use checker::parse_checker;
 pub(crate) use checker::report_checker;

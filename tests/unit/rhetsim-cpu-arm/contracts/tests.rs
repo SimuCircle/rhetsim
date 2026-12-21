@@ -244,3 +244,12 @@ fn class_and_unit_declare_debug_and_snapshot_caps() {
     let cpu = arm_cpu_with_ram("caps", 4096, BASE);
     assert!(UnitCaps::of(&cpu).contains(required));
 }
+
+#[test]
+fn backend_name_reflects_jit_state() {
+    let mut cpu = arm_cpu_with_ram("test", 4096, 0);
+    cpu.set_jit_enabled(false);
+    assert_eq!(cpu.backend_name(), "aarch64-interp");
+    cpu.set_jit_enabled(true);
+    assert_eq!(cpu.backend_name(), "aarch64-jit");
+}

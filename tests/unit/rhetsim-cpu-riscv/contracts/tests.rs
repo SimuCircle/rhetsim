@@ -266,3 +266,19 @@ fn class_and_unit_declare_debug_and_snapshot_caps() {
     let cpu = cpu_with_ram("caps", 4096, BASE);
     assert!(UnitCaps::of(&cpu).contains(required));
 }
+
+#[test]
+fn backend_name_reflects_profile_and_jit() {
+    let mut virt = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::Virt);
+    assert_eq!(virt.backend_name(), "rv64-virt-jit");
+    virt.set_jit_enabled(false);
+    assert_eq!(virt.backend_name(), "rv64-virt-interp");
+
+    let mut c908v = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::C908V);
+    assert_eq!(c908v.backend_name(), "rv64-c908v-jit");
+    c908v.set_jit_enabled(false);
+    assert_eq!(c908v.backend_name(), "rv64-c908v-interp");
+
+    let u74 = cpu_with_ram_type("test", 4096, BASE, RiscvCpuType::U74);
+    assert_eq!(u74.backend_name(), "rv64-u74-jit");
+}

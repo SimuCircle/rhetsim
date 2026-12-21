@@ -21,6 +21,7 @@ impl Scheduler {
         slice_steps: u64,
     ) -> RhetResult<SchedulerStats> {
         let quantum_ns = quantum_ns.max(1);
+        let clock_before_ns = self.clock.now_ns();
         if !self.any_scope_running() {
             return Ok(SchedulerStats {
                 units_count: self.units.len(),
@@ -159,7 +160,21 @@ impl Scheduler {
         }
 
         stats.quanta_executed = 1;
-        self.clock.advance_by(quantum_ns);
+        if let Some(guest_ns) = self.free_running_guest_ns(&executing) {
+            // Free-running scope time is the guest timer axis; keep the
+            // authoritative SimClock on that axis so hooks, component clocks
+            // and timeline events share one time source. A slice that made no
+            // guest-timer progress (e.g. every hart parked on an external wake
+            // source) still charges the quantum so run-time limits cannot
+            // stall indefinitely.
+            if guest_ns > clock_before_ns {
+                self.clock.advance_to(guest_ns)?;
+            } else {
+                self.clock.advance_by(quantum_ns);
+            }
+        } else {
+            self.clock.advance_by(quantum_ns);
+        }
         self.record_observed(
             "scheduler.quantum",
             format!(
@@ -170,6 +185,19 @@ impl Scheduler {
             ),
         );
         Ok(stats)
+    }
+
+    /// Latest guest-timer time among the free-running scopes that executed
+    /// this quantum, converted to nanoseconds on each scope's timebase.
+    fn free_running_guest_ns(&self, executing: &[u32]) -> Option<u64> {
+        if executing.is_empty() {
+            return None;
+        }
+        self.free_running
+            .iter()
+            .filter(|(scope, _)| executing.contains(scope))
+            .map(|(_, state)| state.spec.tuning.ticks_to_ns(state.spec.platform.mtime()))
+            .max()
     }
 
     /// Run the simulation for `total_ns`.

@@ -464,7 +464,9 @@ impl rhetsim_core::backend::mttcg::MttcgPlatform for SchedPlatform {
         self.clock.load(Ordering::Acquire)
     }
 
-    fn tick(&self, _steps: u64) {}
+    fn tick(&self, steps: u64) {
+        self.clock.fetch_add(steps, Ordering::AcqRel);
+    }
 
     fn set_wake_hook(&self, _hook: Option<rhetsim_core::wake::WakeHook>) {}
 
@@ -613,10 +615,12 @@ fn run_free_running_timeline(quantum_ns: u64, slice_steps: u64) -> (String, bool
         scheduler_free_running_scope(platform, hart, 0, 4, Some(Arc::clone(&timeline))),
     );
     scheduler.start_scope(0).expect("start");
-    for _ in 0..2 {
+    let mut guard = 0;
+    while !scheduler.is_free_running_completed(0) && guard < 20 {
         scheduler
             .run_quantum_with_slice(quantum_ns, slice_steps)
             .expect("quantum");
+        guard += 1;
     }
     assert!(scheduler.is_free_running_completed(0));
     let log = timeline.lock().expect("timeline");
@@ -633,6 +637,35 @@ fn run_free_running_timeline(quantum_ns: u64, slice_steps: u64) -> (String, bool
         .iter()
         .any(|event| event.kind.starts_with("mttcg."));
     (log.canonical_sha256(), observed_mttcg)
+}
+
+#[test]
+fn free_running_quantum_syncs_sim_clock_to_guest_timer() {
+    let clock = Arc::new(AtomicU64::new(0));
+    let platform = Arc::new(SchedPlatform {
+        clock: Arc::clone(&clock),
+        idle_advance: true,
+    });
+    let hart = SchedHart::new(Arc::clone(&clock), 5, false, u64::MAX);
+    let mut scheduler = Scheduler::new(10);
+    scheduler.add_scope(0);
+    scheduler.attach_free_running(0, scheduler_free_running_scope(platform, hart, 5, 1, None));
+    scheduler.start_scope(0).expect("start");
+    scheduler
+        .run_quantum_with_slice(10, 2)
+        .expect("first quantum");
+    let ticks = clock.load(Ordering::Acquire);
+    assert!(ticks > 0, "guest timer ticks must drive the sim clock");
+    assert_eq!(scheduler.now_ns(), ticks * 100);
+    assert_eq!(scheduler.clock().now_ns(), ticks * 100);
+    while !scheduler.is_free_running_completed(0) {
+        scheduler
+            .run_quantum_with_slice(10, 10)
+            .expect("drain quantum");
+    }
+    let ticks = clock.load(Ordering::Acquire);
+    assert_eq!(ticks, 5);
+    assert_eq!(scheduler.now_ns(), 500);
 }
 
 #[test]

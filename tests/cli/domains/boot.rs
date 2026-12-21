@@ -375,11 +375,14 @@ fn batch_free_running_boot_honours_explicit_run_time() {
     write_endpoint_manifest(&dir, &endpoint_firmware(marker, 0));
     let manifest = dir.join("manifest.toml");
     let run_dir = dir.join("run");
+    // The endpoint firmware retires 38 instructions before its finisher store;
+    // at the 10 MHz CLINT timebase 5000 ns is 50 instructions on the unified
+    // guest-timer clock.
     let output = run(&[
         manifest.to_str().expect("manifest path"),
         "--batch",
         "--run-time",
-        "1000",
+        "5000",
         "--steps",
         "1000000",
         "--run-dir",
@@ -387,14 +390,14 @@ fn batch_free_running_boot_honours_explicit_run_time() {
     ]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    assert!(stderr.contains("Total ns elapsed: 1000"), "{stderr}");
+    assert!(stderr.contains("Total ns elapsed: 5000"), "{stderr}");
     let evidence: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(run_dir.join("evidence.json")).expect("read evidence"),
     )
     .expect("parse evidence");
     assert_eq!(evidence["complete"], true);
-    assert_eq!(evidence["replay"]["run_time_ns"], 1000);
-    assert_eq!(evidence["session"]["simulated_ns"], 1000);
+    assert_eq!(evidence["replay"]["run_time_ns"], 5000);
+    assert_eq!(evidence["session"]["simulated_ns"], 5000);
     let steps = evidence["session"]["steps"].as_u64().expect("steps");
     assert!(steps > 0, "{evidence}");
     assert!(
@@ -491,7 +494,7 @@ fn batch_slot_actions_record_history_and_steps_in_evidence() {
         .arg(&manifest)
         .arg("--batch")
         .arg("--run-time")
-        .arg("1000")
+        .arg("5000")
         .arg("--steps")
         .arg("1000000")
         .arg("--slot-action-at")

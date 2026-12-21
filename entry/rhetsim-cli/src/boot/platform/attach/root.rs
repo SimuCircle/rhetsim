@@ -329,42 +329,15 @@ pub(super) fn attach_root(
                 }
             }
         }
-        let mut mttcg_mode = if prep.mttcg_active {
+        let mttcg_mode = if prep.mttcg_active {
             prep.mttcg.effective_mode(!prep.jit_disabled)
         } else {
             MttcgMode::Safe
         };
-        if prep.mttcg_active && mttcg_mode == MttcgMode::Fast && !cfg!(target_arch = "x86_64") {
-            warn!(
-                target: "boot",
-                "MTTCG fast mode is only validated on x86-64; using safe mode"
-            );
-            mttcg_mode = MttcgMode::Safe;
-        }
         let root_multi = root_cpus.len() > 1;
-        let mut use_direct = if root_multi {
-            prep.mttcg_active && mttcg_mode == MttcgMode::Fast
-        } else {
-            true
-        };
-        if root_multi && prep.mttcg_active && mttcg_mode == MttcgMode::Fast {
-            match root_dram_host.enable_mttcg_raw() {
-                Some(dm) => info!(
-                    target: "boot",
-                    "MTTCG fast mode: raw DRAM at 0x{:08X} ({} MiB)",
-                    dm.base(),
-                    dm.size() / (1024 * 1024)
-                ),
-                None => {
-                    warn!(
-                        target: "boot",
-                        "DRAM buffer is not 8-byte aligned; falling back to MTTCG safe mode"
-                    );
-                    mttcg_mode = MttcgMode::Safe;
-                    use_direct = false;
-                }
-            }
-        }
+        // Direct-memory fast TLB stays a single-thread optimization only;
+        // multi-hart MTTCG clears it in `enable_mttcg` and uses MemBus.
+        let use_direct = !root_multi;
         if use_direct {
             let (ptr, base, size) = root_dram_host.host_info();
             for unit in &mut root_cpus {

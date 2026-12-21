@@ -40,6 +40,20 @@ pub(super) fn run_free_running_slice(
 }
 
 impl Scheduler {
+    /// Instruction budget for one free-running slice that keeps the guest
+    /// timer axis within `budget_ns` on the smallest declared timebase.
+    pub fn free_running_steps_for_ns(&self, budget_ns: u64) -> u64 {
+        self.free_running
+            .values()
+            .map(|state| {
+                let hz = u128::from(state.spec.tuning.timebase_hz.max(1));
+                let steps = (u128::from(budget_ns) * hz / 1_000_000_000) as u64;
+                steps.clamp(1, super::FREE_RUNNING_SLICE_STEPS)
+            })
+            .min()
+            .unwrap_or(super::FREE_RUNNING_SLICE_STEPS)
+    }
+
     /// Attach a free-running MTTCG scope. The scope is registered in the
     /// `Created` state like any other and its units are skipped by the
     /// per-quantum unit loop.

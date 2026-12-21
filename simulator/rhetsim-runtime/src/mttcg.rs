@@ -24,15 +24,12 @@ pub const DEFAULT_SLICE: u64 = 1024;
 pub enum MttcgMode {
     /// All guest accesses go through the locked MemBus/Dram path.
     Safe,
-    /// QEMU-style direct-DRAM fast path with host atomics/fences (x86-64).
-    Fast,
 }
 
 impl MttcgMode {
     pub fn as_str(self) -> &'static str {
         match self {
             MttcgMode::Safe => "safe",
-            MttcgMode::Fast => "fast",
         }
     }
 }
@@ -66,14 +63,13 @@ pub struct MttcgConfig {
 }
 
 impl MttcgConfig {
-    /// Fast mode needs the JIT (the direct-DRAM fast path lives in generated
-    /// code) and is validated on x86-64 only.
-    pub fn effective_mode(&self, jit_enabled: bool) -> MttcgMode {
-        match self.mode {
-            Some(mode) => mode,
-            None if cfg!(target_arch = "x86_64") && jit_enabled => MttcgMode::Fast,
-            None => MttcgMode::Safe,
-        }
+    /// Resolve the effective MTTCG memory mode.
+    ///
+    /// The former direct-DRAM fast path was removed: MTTCG harts run on
+    /// independent host threads, so every guest access stays on the locked
+    /// MemBus/Dram path and the only supported mode is `Safe`.
+    pub fn effective_mode(&self, _jit_enabled: bool) -> MttcgMode {
+        MttcgMode::Safe
     }
 }
 
@@ -97,7 +93,8 @@ pub struct MttcgTuning {
 }
 
 impl MttcgTuning {
-    fn ticks_to_ns(&self, ticks: u64) -> u64 {
+    /// Convert guest timer ticks to nanoseconds on this timebase.
+    pub fn ticks_to_ns(&self, ticks: u64) -> u64 {
         let hz = self.timebase_hz.max(1);
         ticks.saturating_mul(1_000_000_000 / hz)
     }
@@ -351,6 +348,103 @@ struct WorkerContext<'a, P: MttcgPlatform + ?Sized> {
     stop: &'a AtomicBool,
     failed: &'a AtomicBool,
     failure: &'a Mutex<Option<String>>,
+    /// Aggregate retired-instruction budget for one engine slice.
+    budget: Arc<SliceBudget>,
+    limited: bool,
+}
+
+#[derive(Default)]
+struct SliceBudgetState {
+    remaining: u64,
+    in_flight: u64,
+}
+
+/// Aggregate instruction budget shared by the harts of one MTTCG slice.
+///
+/// A worker reserves a chunk before `exec` and commits the instructions it
+/// actually retired afterwards; unused budget is returned. Reservations keep
+/// the aggregate exact while the `in_flight` count prevents a sibling from
+/// treating a transient zero (while another hart is still executing) as the
+/// end of the slice.
+struct SliceBudget {
+    state: Mutex<SliceBudgetState>,
+    cv: Condvar,
+}
+
+impl SliceBudget {
+    fn new(remaining: u64) -> Self {
+        Self {
+            state: Mutex::new(SliceBudgetState {
+                remaining,
+                in_flight: 0,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn reserve(&self, max_slice: u64) -> Option<Reservation<'_>> {
+        let mut state = self.state.lock_or_recover();
+        loop {
+            if state.remaining == 0 {
+                if state.in_flight == 0 {
+                    return None;
+                }
+                state = self.cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let take = max_slice.min(state.remaining);
+            if take == 0 {
+                return None;
+            }
+            state.remaining -= take;
+            state.in_flight += 1;
+            return Some(Reservation {
+                budget: self,
+                reserved: take,
+                committed: false,
+            });
+        }
+    }
+
+    fn commit(&self, reserved: u64, used: u64) {
+        let mut state = self.state.lock_or_recover();
+        state.in_flight -= 1;
+        state.remaining += reserved.saturating_sub(used);
+        self.cv.notify_all();
+    }
+
+    fn exhausted(&self) -> bool {
+        let state = self.state.lock_or_recover();
+        state.remaining == 0 && state.in_flight == 0
+    }
+}
+
+/// One worker's reserved chunk of the slice budget. Dropping it uncommitted
+/// (for example during an unwind from `exec`) returns the whole chunk so the
+/// sibling workers cannot wait forever for the in-flight reservation.
+struct Reservation<'a> {
+    budget: &'a SliceBudget,
+    reserved: u64,
+    committed: bool,
+}
+
+impl Reservation<'_> {
+    fn amount(&self) -> u64 {
+        self.reserved
+    }
+
+    fn commit(mut self, used: u64) {
+        self.budget.commit(self.reserved, used);
+        self.committed = true;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.budget.commit(self.reserved, 0);
+        }
+    }
 }
 
 fn worker_loop<P: MttcgPlatform + ?Sized>(
@@ -410,8 +504,20 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
 
         hub.set_hart_active(hart, true);
         status.publish(&*cpu, false);
-        match cpu.exec(slice) {
+        let reservation = if ctx.limited {
+            match ctx.budget.reserve(slice) {
+                Some(reservation) => Some(reservation),
+                None => break,
+            }
+        } else {
+            None
+        };
+        let slice_budget = reservation.as_ref().map_or(slice, Reservation::amount);
+        let retired = match cpu.exec(slice_budget) {
             Ok(steps) => {
+                if let Some(reservation) = reservation {
+                    reservation.commit(steps);
+                }
                 // Work-driven virtual time. Aggregate adds every retired
                 // instruction; div spreads each slice across the running harts
                 // so the guest timer rate does not scale with the hart count.
@@ -421,16 +527,35 @@ fn worker_loop<P: MttcgPlatform + ?Sized>(
                         MttcgClock::Div => platform.tick_div(steps, hub.active_harts()),
                     }
                 }
+                steps
             }
             Err(err) => {
+                drop(reservation);
                 let msg = format!("hart {hart} execution error: {err}");
                 record_failure(failure, failed, stop, hub, &msg);
                 break;
             }
-        }
+        };
         let waiting = cpu.is_waiting_for_interrupt();
         if waiting {
             hub.set_hart_active(hart, false);
+        }
+        if retired == 0 && !waiting && !cpu.is_halted() {
+            // The hart yielded no instruction (for example an ARM secondary
+            // still in its spin-table poll). Its slice budget was refunded
+            // above; park on the normal wake cadence instead of hot-spinning
+            // while holding the remaining budget from runnable siblings.
+            let generation = hub.generation();
+            hub.set_hart_active(hart, false);
+            status.publish(&*cpu, true);
+            match hub.park(hart, u64::MAX, generation) {
+                ParkResult::Stop | ParkResult::Failed => break,
+                ParkResult::Woke => {}
+            }
+            if stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire) {
+                break;
+            }
+            continue;
         }
         status.publish(&*cpu, waiting);
         if platform.mtime() >= hub.min_deadline() {
@@ -567,6 +692,16 @@ pub fn run_mttcg_boot(
         ),
     );
 
+    let initial_steps: u64 = cpus
+        .iter()
+        .map(|cpu| cpu.insn_count())
+        .fold(0u64, u64::saturating_add);
+    let budget = Arc::new(SliceBudget::new(if max_steps == 0 {
+        u64::MAX
+    } else {
+        max_steps.saturating_sub(initial_steps)
+    }));
+    let limited = max_steps != 0;
     let mut handles = Vec::with_capacity(num_harts);
     for (hart, cpu) in cpus.into_iter().enumerate() {
         let platform = platform.clone();
@@ -577,6 +712,7 @@ pub fn run_mttcg_boot(
         let failure = failure.clone();
         let slice = config.slice;
         let idle_horizon = tuning.idle_horizon_ticks;
+        let budget = Arc::clone(&budget);
         handles.push(std::thread::spawn(move || {
             let worker = WorkerContext {
                 slice,
@@ -586,6 +722,8 @@ pub fn run_mttcg_boot(
                 stop: &stop,
                 failed: &failed,
                 failure: &failure,
+                budget,
+                limited,
             };
             let result = catch_unwind(AssertUnwindSafe(|| {
                 worker_loop(cpu, hart, &status, &worker)
@@ -631,6 +769,13 @@ pub fn run_mttcg_boot(
                 .map(|status| status.steps.load(Ordering::Relaxed))
                 .sum();
             if max_steps != 0 && steps >= max_steps {
+                break;
+            }
+            if limited && budget.exhausted() {
+                // All reserved instructions have been committed; the worker
+                // status publishes may lag by one exec chunk, so continue the
+                // next slice rather than treating the engine as finished.
+                slice_pause = true;
                 break;
             }
             if steps >= next_progress {

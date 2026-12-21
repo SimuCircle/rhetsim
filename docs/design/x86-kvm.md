@@ -243,8 +243,9 @@ describer 从 pci unit 配置（或显式 windows）生成 ECAM/MCFG、总线范
 - x86 KVM 是 **HostDriven backend**：`Unit` + `ExecutionBackend`，
   不伪造 TCG `MttcgHart`（CPU-BACKEND-X1）。
 - 时钟是 **KvmHost observed**；`replayable = false`（A6-TL1/RP1）。
-- `ExecutionBackend::exec(budget_ns)` 给 vCPU/vCPUs host 时间片；
-  scheduler 按 ns budget 调用。flat payload 走有界 host slice：deadline
+- `ExecutionBackend::exec(budget)` 给 vCPU/vCPUs host 时间片；
+  scheduler 按 ns budget 调用（TCG CPU 后端以退休指令为步并映射 1 step =
+  1 simulated ns 伪时间，见 `docs/design/cpu.md` 的 CPU-QUANTUM-Q1）。flat payload 走有界 host slice：deadline
   checker 用 SIGUSR1 中断阻塞的 `KVM_RUN`，`VcpuFd` 与累计 `max_exits`
   跨 slice 持久（超时只结束当前 slice，不销毁 VM）；bzImage/SMP 保留
   最小 100 ms slice 累积以避免打断内核早期 timer probing。

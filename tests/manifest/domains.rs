@@ -8,7 +8,7 @@ use rhetsim_core::mem::{MemAccessSize, MemTarget};
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::unit::{Unit, UnitCaps, UnitId};
 use rhetsim_kit::{
-    ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
+    Clock, ComponentCatalog, ComponentCategory, ComponentClass, DomainPath, ExecutionBinding,
     ExecutionScopeKind,
 };
 use rhetsim_manifest::{
@@ -775,4 +775,81 @@ fn shared_device_domains_get_device_views_clocks_and_hart_bases() {
         .next()
         .expect("big shared memory view");
     assert_eq!(big_bus.dump_mappings(None).len(), 2);
+}
+
+struct ClockProbeUnit {
+    id: UnitId,
+}
+
+impl Unit for ClockProbeUnit {
+    fn id(&self) -> &UnitId {
+        &self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "test-clock-probe"
+    }
+}
+
+rhetsim_kit::unit::unit_capabilities! {
+    ClockProbeUnit {
+    }
+}
+
+#[test]
+fn declared_domain_clock_components_share_the_scheduler_clock() {
+    let captured: Arc<std::sync::Mutex<Vec<Clock>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_in_factory = Arc::clone(&captured);
+    let class = ComponentClass::builder("test-clock-probe", ComponentCategory::Misc)
+        .explicit_caps(UnitCaps::empty())
+        .unit_factory(move |ctx| {
+            let clock = ctx.clock();
+            captured_in_factory
+                .lock()
+                .expect("captured lock")
+                .push(clock);
+            Ok(Box::new(ClockProbeUnit { id: ctx.id.clone() }))
+        })
+        .build()
+        .expect("probe class");
+    let mut catalog = ComponentCatalog::new();
+    catalog.insert(class).expect("insert probe class");
+
+    let shared = Clock::manual();
+    let realizer = Realizer::with_catalog(Arc::new(catalog)).with_clock(shared.clone());
+    let unit = ExpandedUnit {
+        id: "probe0".to_string(),
+        kind: "test-clock-probe".to_string(),
+        backend: BackendKind::default(),
+        timing: TimingKind::default(),
+        fidelity: None,
+        config: serde_json::Value::Null,
+        execution: None,
+        depends_on: Vec::new(),
+    };
+    let mut child = domain(
+        "child",
+        Some("root"),
+        ExecutionBinding::Local(ExecutionScopeKind::Deterministic),
+        vec![unit],
+    );
+    child.clock = Some(DomainClockDesc {
+        ratio_num: 1,
+        ratio_den: 2,
+        frequency_hz: Some(100_000_000),
+    });
+    let manifest = expanded(vec![root(Vec::new(), ExecutionBinding::Inherit), child]);
+    realizer
+        .realize_expanded(&manifest, Path::new(""))
+        .expect("realize probe");
+
+    let clocks = captured.lock().expect("captured clocks");
+    assert_eq!(clocks.len(), 1);
+    assert_eq!(shared.now_ns(), 0);
+    clocks[0].advance_by(42);
+    assert_eq!(
+        shared.now_ns(),
+        42,
+        "component clock must be the scheduler-shared clock, not a stalled manual clock"
+    );
 }

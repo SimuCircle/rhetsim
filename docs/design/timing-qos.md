@@ -147,6 +147,11 @@ detail（不隐式映射 priority）。边界查询和运行时 adapter 共享�
   generic deterministic scope（自动 SyncBus）和 generic FreeRunning scope
   （device_poll）均已接入，其 `arrival_ns`/`ready_ns` 与设备 timing 模型
   共用同一 scope 时间轴。
+- 时钟权威统一：`SimClock` 是唯一 host-visible 时间轴，realizer 把它作为
+  组件 `Clock` 注入所有域（`DomainClock` 的 ratio/frequency 仅为元数据）；
+  free-running scope 每轮 slice 后以 guest timer tick 轴同步 `SimClock`
+  （guest timer 未推进的暂挂 slice 按 quantum 兜底），boot hooks 的
+  `TimingCoordinator`/`exit_time` 也使用 `SimClock`。
 
 ## 5. Fidelity 默认参数
 

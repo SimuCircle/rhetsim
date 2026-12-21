@@ -201,7 +201,13 @@ where
                 } else {
                     options.quantum_ns.max(1)
                 };
-                if let Err(error) = scheduler.run_quantum(budget) {
+                let result = if time_limited && options.run_time_ns > 0 {
+                    let slice_steps = scheduler.free_running_steps_for_ns(budget);
+                    scheduler.run_quantum_with_slice(budget, slice_steps)
+                } else {
+                    scheduler.run_quantum(budget)
+                };
+                if let Err(error) = result {
                     on_checker(built.checker.as_ref());
                     return Err(ExecuteError::Run(error.to_string()));
                 }

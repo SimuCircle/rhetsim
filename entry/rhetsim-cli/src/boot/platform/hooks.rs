@@ -43,7 +43,7 @@ fn profile_jobs(devices: &[ProfileDevice], key: &str) -> u64 {
 
 struct FinishSnapshot {
     request: Option<ExitRequest>,
-    mtime_ns: u64,
+    now_ns: u64,
     stats: (u64, u64),
     pc: u64,
     halted: bool,
@@ -343,18 +343,14 @@ impl BootPlatformHooks {
     }
 
     fn record_boot_start(&self) {
-        let (record_start, timeline, base_ns) = {
+        let (record_start, timeline) = {
             let shared = self.shared.lock_or_recover();
-            (
-                shared.reboots == 0,
-                shared.timeline.clone(),
-                shared.timeline_base_ns,
-            )
+            (shared.reboots == 0, shared.timeline.clone())
         };
         if record_start {
             record_timeline_handle(
                 &timeline,
-                base_ns,
+                0,
                 "boot.start",
                 format!(
                     "manifest={} max_steps={} harts={}",
@@ -461,12 +457,9 @@ impl BootPlatformHooks {
         }
     }
 
-    fn advance_timing(&self, mtime: u64) -> Result<(), String> {
-        // Advance modeled timing devices.
-        if let Err(error) = self
-            .timing
-            .advance_ticks(mtime, 1_000_000_000 / TIMEBASE_HZ)
-        {
+    fn advance_timing(&self, now_ns: u64) -> Result<(), String> {
+        // Advance modeled timing devices on the authoritative SimClock axis.
+        if let Err(error) = self.timing.advance_to(now_ns) {
             self.root_stop.store(true, Ordering::Release);
             return Err(format!("timing advance failed: {error}"));
         }
@@ -625,7 +618,7 @@ impl BootPlatformHooks {
     }
 
     fn finish_snapshot(&mut self, scheduler: &Scheduler) -> FinishSnapshot {
-        let mtime_ns = clint_ticks_to_ns(self.timer.time_ticks());
+        let now_ns = scheduler.now_ns();
         let pending = self.shared.lock_or_recover().pending_exit.take();
         let request = pending.or_else(|| self.poll_exit_sinks());
         let mut idle_ticks = 0u64;
@@ -677,7 +670,7 @@ impl BootPlatformHooks {
         };
         FinishSnapshot {
             request,
-            mtime_ns,
+            now_ns,
             stats,
             pc,
             halted,
@@ -688,7 +681,7 @@ impl BootPlatformHooks {
     fn apply_finish(&self, snapshot: FinishSnapshot) {
         let FinishSnapshot {
             request,
-            mtime_ns,
+            now_ns,
             stats,
             pc,
             halted,
@@ -701,7 +694,7 @@ impl BootPlatformHooks {
         });
         shared.steps_total = shared.steps_total.saturating_add(stats.0);
         shared.idle_ticks_total = shared.idle_ticks_total.saturating_add(stats.1);
-        let exit_time = shared.timeline_base_ns.saturating_add(mtime_ns);
+        let exit_time = now_ns;
         shared.exit_time_ns = exit_time;
         shared.last_pc = pc;
         shared.last_halted = halted;
@@ -774,7 +767,6 @@ impl BootPlatformHooks {
                         "boot.reboot",
                         format!("reboot={}/{}", shared.reboots, self.prep.max_reboots),
                     );
-                    shared.timeline_base_ns = exit_time;
                 }
             }
             None => {}
@@ -804,8 +796,9 @@ impl PlatformHooks for BootPlatformHooks {
         }
         self.service_shared_group(ctx.scheduler);
         let mtime = self.timer.time_ticks();
+        let now_ns = ctx.scheduler.now_ns();
         self.service_hotplug(ctx.built, mtime);
-        self.advance_timing(mtime)?;
+        self.advance_timing(now_ns)?;
         self.service_power(ctx.built, ctx.scheduler);
         self.log_halted_children(ctx.scheduler);
         self.service_scripted_input(ctx.built, mtime);

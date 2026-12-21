@@ -186,11 +186,10 @@ impl Realizer {
             let view = DomainView::at(expanded, path)?;
             rhetsim_manifest::boot_plan::domain_dram(&view, &self.catalog).0
         };
-        let component_clock = if domain.clock.is_some() {
-            Some(Clock::manual())
-        } else {
-            self.clock.clone()
-        };
+        // Every component observes the single scheduler-owned simulation
+        // clock. Domain ratio/frequency declarations remain metadata in
+        // `DomainRuntime::clock`; they never create an unadvanced clock.
+        let component_clock = self.clock.clone();
         let boundary_nodes: Vec<crate::boot_prepare::BoundaryDtNode<'_>> = if path.is_root() {
             boundary_views
                 .iter()

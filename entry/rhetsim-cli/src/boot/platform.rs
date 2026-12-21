@@ -17,8 +17,8 @@ use crate::composition::catalog::catalog;
 use crate::mttcg::{self, MttcgConfig, MttcgMode};
 use crate::profiles::{self, BootHooks, ProfileDevice};
 use crate::{
-    clint_ticks_to_ns, dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP,
-    IDLE_HORIZON_TICKS, INIT_OK_MARKER, TIMEBASE_HZ,
+    dump_guest_memory, dump_guest_memory_bin, IDLE_BATCH_JUMP, IDLE_HORIZON_TICKS, INIT_OK_MARKER,
+    TIMEBASE_HZ,
 };
 use rhetsim_control::{
     initialize_scope_power, BuiltPlatform, PlatformBootBackend, PlatformBootOps, PlatformHooks,
@@ -95,7 +95,6 @@ struct BootShared {
     steps_total: u64,
     idle_ticks_total: u64,
     reboots: u64,
-    timeline_base_ns: u64,
     exit_time_ns: u64,
     last_pc: u64,
     last_halted: bool,
@@ -210,7 +209,6 @@ impl RunPreparation {
                 steps_total: 0,
                 idle_ticks_total: 0,
                 reboots: 0,
-                timeline_base_ns: 0,
                 exit_time_ns: 0,
                 last_pc: 0,
                 last_halted: false,

@@ -14,10 +14,6 @@ pub(crate) use rhetsim_control::FREE_RUNNING_IDLE_HORIZON_TICKS as IDLE_HORIZON_
 /// CLINT timebase of the reference platforms (DTB `timebase-frequency`).
 pub(crate) use rhetsim_control::FREE_RUNNING_TIMEBASE_HZ as TIMEBASE_HZ;
 
-/// Convert CLINT mtime ticks to simulated nanoseconds.
-pub(crate) fn clint_ticks_to_ns(ticks: u64) -> u64 {
-    ticks.saturating_mul(1_000_000_000 / TIMEBASE_HZ)
-}
 /// Marker printed by the initramfs /init.
 pub(crate) const INIT_OK_MARKER: &[u8] = b"RHETSIM_INIT_OK";
 

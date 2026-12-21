@@ -20,10 +20,15 @@ pub(crate) fn config_from_args(parsed: &ParsedArgs) -> Result<MttcgConfig, Strin
     let mode = match mode_text.as_deref() {
         None => None,
         Some("safe") => Some(MttcgMode::Safe),
-        Some("fast") => Some(MttcgMode::Fast),
+        Some("fast") => {
+            return Err(
+                "MTTCG fast mode was removed (MTTCG always uses the locked memory path); use --mttcg-mode safe"
+                    .to_string(),
+            )
+        }
         Some(other) => {
             return Err(format!(
-                "invalid MTTCG mode '{other}' (expected safe or fast)"
+                "invalid MTTCG mode '{other}' (expected safe)"
             ))
         }
     };

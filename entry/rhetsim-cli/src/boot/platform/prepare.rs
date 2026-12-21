@@ -361,14 +361,14 @@ impl PreparedBoot {
             && !trace_jit_disabled;
         if mttcg.enabled && !mttcg_active {
             let reason = if active_children.is_empty() {
-                "requires fast-mode eligibility (at least two harts, no slots and no \
+                "requires free-running eligibility (at least two harts, no slots and no \
                  scripted UART input)"
             } else {
                 "is unavailable with active child domains"
             };
             warn!(
                 target: "boot",
-                "MTTCG fast mode {reason}; using safe free-running mode"
+                "MTTCG {reason}; using deterministic execution"
             );
         }
 

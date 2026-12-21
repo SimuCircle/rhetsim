@@ -170,8 +170,10 @@ impl SessionRuntime for SchedulerRuntime {
         let before = self.scheduler.now_ns();
         if self.scheduler.has_free_running() {
             if self.scheduler.has_active_free_running() {
+                let budget = budget_ns.max(1);
+                let slice_steps = self.scheduler.free_running_steps_for_ns(budget);
                 self.scheduler
-                    .run_quantum(budget_ns.max(1))
+                    .run_quantum_with_slice(budget, slice_steps)
                     .map_err(|error| error.to_string())?;
             }
         } else {

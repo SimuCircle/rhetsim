@@ -124,7 +124,7 @@ fn config() -> MttcgConfig {
 }
 
 #[test]
-fn effective_mode_is_explicit_or_arch_default() {
+fn effective_mode_is_always_safe() {
     let explicit = MttcgConfig {
         mode: Some(MttcgMode::Safe),
         ..config()
@@ -134,12 +134,7 @@ fn effective_mode_is_explicit_or_arch_default() {
         mode: None,
         ..config()
     };
-    let expected = if cfg!(target_arch = "x86_64") {
-        MttcgMode::Fast
-    } else {
-        MttcgMode::Safe
-    };
-    assert_eq!(automatic.effective_mode(true), expected);
+    assert_eq!(automatic.effective_mode(true), MttcgMode::Safe);
     assert_eq!(automatic.effective_mode(false), MttcgMode::Safe);
 }
 
@@ -539,6 +534,35 @@ fn zero_max_steps_runs_until_hart_halts() {
     assert_eq!(stats.steps, 12);
     assert_eq!(restored.len(), 1);
     assert!(restored[0].is_halted());
+}
+
+#[test]
+fn max_steps_caps_aggregate_slice_instructions() {
+    let platform: Arc<dyn MttcgPlatform> = Arc::new(TestPlatform::with_harts(1));
+    let harts: Vec<Box<dyn MttcgHart>> = vec![Box::new(StepHart::new(1000))];
+    let mut config = config();
+    config.slice = 1024;
+    let (_, result) = run_mttcg_boot(
+        harts,
+        platform,
+        rhetsim_runtime::mttcg::MttcgBootSpec {
+            stop: Arc::new(AtomicBool::new(false)),
+            max_steps: 10,
+            interactive: false,
+            config: &config,
+            mode: MttcgMode::Safe,
+            tuning: &tuning(),
+            console_out: &mut None,
+            all_output: &mut Vec::new(),
+            poll_io: None,
+            device_poll: None,
+            device_next_event: None,
+            timeline: None,
+            fence_epoch: Arc::new(AtomicU64::new(0)),
+        },
+    );
+    let stats = result.expect("budgeted run");
+    assert_eq!(stats.steps, 10);
 }
 
 #[test]

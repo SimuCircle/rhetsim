@@ -155,16 +155,19 @@ harts = 1
 
 ### 4.1 CPU 执行契约（Unit / ExecutionBackend / MttcgHart）
 
-- CPU container 以 `Unit` + `ExecutionBackend` 实现：`ExecutionBackend::exec(budget_ns)`
-  在预算内推进；container 内部管理多个 hart 的状态、reset、snapshot 与
-  MMU/PMP/cache/TLB。
+- CPU container 以 `Unit` + `ExecutionBackend` 实现：`ExecutionBackend::exec(budget)`
+  推进调度步预算并返回同单位的消耗量；解释器/JIT CPU 以一条退休指令为一步，
+  scheduler 按 `1 step = 1 simulated ns` 计入伪时间（`CPU-QUANTUM-Q1`），
+  KVM host-driven backend 则按 host ns 预算推进。container 内部管理多个 hart
+  的状态、reset、snapshot 与 MMU/PMP/cache/TLB。
 - per-hart 的执行语义（预算耗尽、WFI、halt、fatal fault 时返回；trap/
   interrupt 在 CPU 内部处理）由 CPU 组件实现，执行后端不拥有调度策略以外的
   ISA 语义。
 - MTTCG 通过 `MttcgHart`/`MttcgPlatform` 并行推进 disjoint harts；没有
-  per-hart 锁；deterministic scope 按 quantum 顺序执行。MTTCG 启用时清除
-  单线程 JIT fast-TLB 的 direct-memory 句柄并走 MemBus 同步路径，避免多 hart
-  并发裸指针访问共享 RAM；`RiscvCpu` 不再依赖 `unsafe impl Send/Sync`。
+  per-hart 锁；deterministic scope 按 quantum 顺序执行。MTTCG 只有 Safe
+  模式（原 fast/direct-DRAM 宣称已移除）：启用时清除单线程 JIT fast-TLB
+  的 direct-memory 句柄并走 MemBus 同步路径，避免多 hart 并发裸指针访问
+  共享 RAM；`RiscvCpu` 不再依赖 `unsafe impl Send/Sync`。
 - 早期草案中的 `CpuExec`/`CpuContainer` 名称不再作为独立 trait 契约；对应
   语义由 `ExecutionBackend`、`MttcgHart`、CPU 组件内的 `CpuProfile` 与
   组件内部实现承载。
@@ -232,8 +235,10 @@ harts = 1
 - CPU 组件实现 `Unit` + `ExecutionBackend`（scope 内按 budget 推进），
   NPU/DMA/DPU 等可执行单元使用同一执行接口；scope backend 在同一个时间
   窗口协调它们。
-- **固定虚拟 quantum**：CPU harts 每轮拿 step budget，时间按 quantum
-  前进，设备引擎拿等价 ns budget；全 WFI 跳到 deadline。
+- **固定虚拟 quantum**：CPU harts 每轮拿 step budget（解释器/JIT 退回一条
+  指令计 1 ns 伪时间），设备引擎拿等价 ns budget；free-running scope 的
+  `SimClock` 跟随 guest timer tick 轴推进（guest timer 未推进的暂挂 slice
+  按 quantum 兜底），hooks 与组件共享同一时钟；全 WFI 跳到 deadline。
 - domain 的 `execution` binding 选 scope kind；CPU class 声明支持的
   backend；validator 拒绝不兼容组合。
 - **TCG 与 host-driven 在执行层分开**：
@@ -366,7 +371,7 @@ harts = 1
 | CPU-BACKEND-X1 | TCG 与 host-driven 执行层分开；KVM 不伪装成 TCG `MttcgHart` |
 | CPU-BACKEND-K1 | 一个 ISA 一个 class；class 声明 execution binding；当前 x86 为 host-driven KVM，RISC-V/ARM 为 TCG（无 RISC-V/ARM KVM adapter） |
 | CPU-BACKEND-H1 | backend 不可用显式报错；`auto` 显式且记录 |
-| CPU-QUANTUM-Q1 | 固定 quantum；CPU step budget + 设备 ns budget |
+| CPU-QUANTUM-Q1 | 固定 quantum；CPU step budget（1 指令=1 ns 伪时间）+ 设备 ns budget；free-running 统一到 guest timer/SimClock 轴 |
 | CPU-LIFE-L1 | reset/snapshot/unrealize 在 container 级 |
 | CPU-OWN-O1 | backend 借 `harts_mut()`；MTTCG disjoint `&mut Hart` |
 | CPU-DEBUG-D1 | v1 trace + 基础 per-hart debug；GDB/watchpoint/plugin 以后 |

@@ -5,8 +5,14 @@ use crate::error::RhetResult;
 /// 所有"会动"的硬件单元的统一执行接口。
 /// CPU、NPU、DPU、DMA 引擎都实现此 trait。
 pub trait ExecutionBackend: Send + Sync {
-    /// 执行一段时间，返回实际消耗的纳秒数
-    fn exec(&mut self, budget_ns: u64) -> RhetResult<u64>;
+    /// Advance execution by up to `budget` scheduling steps and return the
+    /// amount consumed in the same unit.
+    ///
+    /// Interpreter/JIT CPUs count one retired guest instruction as one step
+    /// and the scheduler charges each step as one simulated nanosecond
+    /// (CPU-QUANTUM-Q1 pseudo-time). Host-driven backends (KVM) interpret the
+    /// budget as host nanoseconds and return the consumed nanoseconds.
+    fn exec(&mut self, budget: u64) -> RhetResult<u64>;
 
     /// 复位执行状态
     fn reset(&mut self) -> RhetResult<()>;

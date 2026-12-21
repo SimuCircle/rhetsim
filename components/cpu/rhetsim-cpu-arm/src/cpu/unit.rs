@@ -365,6 +365,10 @@ impl ExecutionBackend for ArmCpu {
     }
 
     fn backend_name(&self) -> &'static str {
-        "aarch64-interp"
+        if self.jit.is_some() {
+            "aarch64-jit"
+        } else {
+            "aarch64-interp"
+        }
     }
 }
