@@ -44,6 +44,10 @@ impl TcgHostBackend for CraneliftJitBackend {
     fn compile(&mut self, block: TcgBlock) -> Option<CompiledBlock> {
         self.inner.compile(block)
     }
+
+    fn reset_module(&mut self) {
+        self.inner.reset();
+    }
 }
 
 // The JIT module is only used behind the CPU's single-threaded execution

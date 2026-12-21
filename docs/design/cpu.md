@@ -254,7 +254,11 @@ harts = 1
   backend；validator 拒绝不兼容组合。
 - **TCG 与 host-driven 在执行层分开**：
   - TCG：CPU 组件 + `ExecutionBackend`，deterministic scope 顺序推进，
-    free-running scope 通过 `MttcgHart`/`MttcgPlatform` 并行；
+    free-running scope 通过 `MttcgHart`/`MttcgPlatform` 并行；JIT block
+    缓存上限 `MAX_TB_ENTRIES = 8192`，单个 host `JITModule` 上限
+    `MAX_JIT_FUNCTIONS = 2048`；任一达到上限即清空 block/fast cache 并调用
+    后端 `reset_module()` 重建/替换 `JITModule` 回收已 finalize 代码，本次
+    dispatch 回退解释器，下次再编译；测试可通过 `set_cache_limits` 降低阈值；
   - KVM：host-driven CPU（`Unit` + `ExecutionBackend`），HostDriven
     backend；当前实现只有 x86_64 host/guest 的 KVM adapter；
   - KVM 以 HostDriven scope 运行，不伪装成 TCG `MttcgHart`。

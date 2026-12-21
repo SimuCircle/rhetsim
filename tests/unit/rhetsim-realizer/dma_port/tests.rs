@@ -1,5 +1,5 @@
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::dma_port::DmaPortLookup;
+use rhetsim_core::dma_port::{DmaPortLookup, DMA_CHUNK_BYTES, MAX_DMA_BYTES};
 use rhetsim_core::error::RhetResult;
 use rhetsim_core::iommu::TranslationState;
 use rhetsim_core::iommu::{DomainId, IommuPerms};
@@ -53,6 +53,20 @@ impl MemTarget for Ram {
         for index in 0..size as usize {
             data[start + index] = (value >> (index * 8)) as u8;
         }
+        Ok(())
+    }
+
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
+        let data = self.data.read().expect("ram");
+        let start = offset as usize;
+        buf.copy_from_slice(&data[start..start + buf.len()]);
+        Ok(())
+    }
+
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
+        let mut data = self.data.write().expect("ram");
+        let start = offset as usize;
+        data[start..start + buf.len()].copy_from_slice(buf);
         Ok(())
     }
 }
@@ -406,4 +420,101 @@ fn dma_qos_overflow_does_not_write_memory() {
         .read_bytes(0x1000, 10, 7, SecurityWorld::Normal)
         .expect("read ram");
     assert_eq!(data, vec![0xAAu8; 10], "rejected write changed memory");
+}
+
+#[test]
+fn oversized_requests_are_rejected_before_translation_and_counted() {
+    let (port, _translation) = translating_port(7);
+    port.attach_target(bus_with_ram(MemSecurity::NonSecure));
+    let oversized = (MAX_DMA_BYTES + 1) as u64;
+    let (completion, data) = port.read(&DmaRequest::new(0x8000, oversized, DmaDirection::Read));
+    assert_eq!(completion.status, DmaStatus::NotSupported);
+    assert!(data.is_empty());
+    let stats = port.stats();
+    assert_eq!(
+        (stats.reads, stats.writes, stats.faults, stats.bytes),
+        (0, 0, 1, 0)
+    );
+
+    let payload = vec![0u8; oversized as usize];
+    let completion = port.write(
+        &DmaRequest::new(0x8000, oversized, DmaDirection::Write),
+        &payload,
+    );
+    assert_eq!(completion.status, DmaStatus::NotSupported);
+    let stats = port.stats();
+    assert_eq!(
+        (stats.reads, stats.writes, stats.faults, stats.bytes),
+        (0, 0, 2, 0)
+    );
+}
+
+#[test]
+fn chunked_dma_round_trips_across_mapping_boundaries() {
+    let first_len = 600 * 1024usize;
+    let second_len = 2 * 1024 * 1024usize;
+    let request_len = first_len + second_len - 256 * 1024;
+    let mut bus = MemBus::new("dma-chunked");
+    bus.map(Arc::new(Ram::new(first_len)), 0x1000, MemAttrs::rw(), None)
+        .expect("map first");
+    bus.map(
+        Arc::new(Ram::new(second_len)),
+        0x1000 + first_len as u64,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map second");
+    let port = DmaPort::new("dev0.dma0", requester(7), None);
+    port.attach_target(Arc::new(bus));
+
+    let payload: Vec<u8> = (0..request_len).map(|index| (index % 251) as u8).collect();
+    let completion = port.write(
+        &DmaRequest::new(0x1000, request_len as u64, DmaDirection::Write),
+        &payload,
+    );
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(completion.bytes, request_len as u64);
+    let (completion, read) = port.read(&DmaRequest::new(
+        0x1000,
+        request_len as u64,
+        DmaDirection::Read,
+    ));
+    assert_eq!(completion.status, DmaStatus::Ok);
+    assert_eq!(read, payload);
+    assert!(request_len > DMA_CHUNK_BYTES);
+    let stats = port.stats();
+    assert_eq!(
+        (stats.reads, stats.writes, stats.faults, stats.bytes),
+        (1, 1, 0, 2 * request_len as u64)
+    );
+}
+
+#[test]
+fn chunk_validation_failure_has_no_partial_write() {
+    let first_len = DMA_CHUNK_BYTES;
+    let bus = Arc::new({
+        let mut bus = MemBus::new("dma-partial");
+        bus.map(Arc::new(Ram::new(first_len)), 0x1000, MemAttrs::rw(), None)
+            .expect("map first");
+        bus
+    });
+    let port = DmaPort::new("dev0.dma0", requester(7), None);
+    port.attach_target(Arc::clone(&bus));
+    let payload = vec![0xAAu8; DMA_CHUNK_BYTES + 16];
+    let completion = port.write(
+        &DmaRequest::new(0x1000, payload.len() as u64, DmaDirection::Write),
+        &payload,
+    );
+    assert_eq!(completion.status, DmaStatus::TargetFault);
+    assert_eq!(
+        bus.read_bytes(0x1000, 4, 7, SecurityWorld::Normal)
+            .expect("read first mapping"),
+        vec![0u8; 4],
+        "rejected second chunk must not leave a partial write"
+    );
+    let stats = port.stats();
+    assert_eq!(
+        (stats.reads, stats.writes, stats.faults, stats.bytes),
+        (0, 0, 1, 0)
+    );
 }

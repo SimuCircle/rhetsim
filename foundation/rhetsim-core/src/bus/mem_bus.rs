@@ -1,6 +1,7 @@
 //! MemBus — 地址总线
 
 use crate::checker::{Checker, Violation};
+use crate::dma_port::{check_dma_len, DMA_CHUNK_BYTES};
 use crate::error::{RhetError, RhetResult};
 use crate::mem::{
     validate_access_size, AtomicOp, MemAccessKind, MemAccessSize, MemAttrs, MemTarget,
@@ -398,6 +399,7 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<Vec<u8>> {
+        check_dma_len("read", len)?;
         let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < len {
@@ -409,7 +411,7 @@ impl MemBus {
             self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
-            let chunk = room.min(len - done);
+            let chunk = room.min(len - done).min(DMA_CHUNK_BYTES);
             chunks.push((mapping, cur, chunk));
             done += chunk;
         }
@@ -436,6 +438,7 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<()> {
+        check_dma_len("write", data.len())?;
         let mut chunks = Vec::new();
         let mut done = 0usize;
         while done < data.len() {
@@ -447,7 +450,7 @@ impl MemBus {
             self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
-            let chunk = room.min(data.len() - done);
+            let chunk = room.min(data.len() - done).min(DMA_CHUNK_BYTES);
             chunks.push((mapping, cur, chunk));
             done += chunk;
         }
@@ -476,6 +479,7 @@ impl MemBus {
         initiator_id: u32,
         world: SecurityWorld,
     ) -> RhetResult<()> {
+        check_dma_len("access", len)?;
         let mut done = 0usize;
         while done < len {
             let cur = addr
@@ -486,7 +490,7 @@ impl MemBus {
             self.check_security(cur, initiator_id, world)?;
             let room = usize::try_from(mapping.base + mapping.size - cur)
                 .map_err(|_| RhetError::AddressNotMapped(cur))?;
-            let chunk = room.min(len - done);
+            let chunk = room.min(len - done).min(DMA_CHUNK_BYTES);
             done += chunk;
         }
         Ok(())

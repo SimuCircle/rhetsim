@@ -6,13 +6,19 @@
 use crate::frontend::TcgFrontend;
 use crate::host_backend::TcgHostBackend;
 use crate::ir::CompiledBlock;
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
 
 /// Number of slots in the direct-mapped fast TB cache.
 const FAST_TB_CACHE_SIZE: usize = 1 << 14;
+
+/// Default maximum number of translation-block cache entries before the
+/// engine drops all cached blocks and rebuilds its host JIT module.
+pub const MAX_TB_ENTRIES: usize = 8192;
+/// Default maximum number of finalized functions in one host JIT module.
+/// Reaching it also rebuilds the module so finalized code is reclaimed.
+pub const MAX_JIT_FUNCTIONS: usize = 2048;
 
 #[derive(Clone, Copy)]
 struct FastTbEntry<K: Copy, B: Copy> {
@@ -79,12 +85,6 @@ impl Hasher for FxHasher {
 
 type BlockMap<K, B> = HashMap<K, BlockEntry<B>, BuildHasherDefault<FxHasher>>;
 
-enum TbStep<B> {
-    Hit(B),
-    Compile,
-    Skip,
-}
-
 pub struct TcgEngine<F: TcgFrontend, B: TcgHostBackend> {
     frontend: F,
     backend: B,
@@ -102,6 +102,10 @@ pub struct TcgEngine<F: TcgFrontend, B: TcgHostBackend> {
     hot_threshold: u32,
     /// Executions that ran in the interpreter because the block was still cold.
     tier_skips: u64,
+    max_tb_entries: usize,
+    max_jit_functions: usize,
+    module_functions: usize,
+    module_rebuilds: u64,
 }
 
 // SAFETY: `CompiledBlock` stores only a code pointer handed out by the host
@@ -139,6 +143,10 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
             fallbacks: 0,
             hot_threshold: hot_threshold_from_env(),
             tier_skips: 0,
+            max_tb_entries: MAX_TB_ENTRIES,
+            max_jit_functions: MAX_JIT_FUNCTIONS,
+            module_functions: 0,
+            module_rebuilds: 0,
         }
     }
 
@@ -190,10 +198,44 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
         self.fallbacks
     }
 
+    /// Number of cached translation-block entries (compiled or cold).
+    pub fn cached_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Number of finalized functions currently held by the host JIT module.
+    pub fn compiled_functions(&self) -> usize {
+        self.module_functions
+    }
+
+    /// Number of times the engine replaced its host JIT module.
+    pub fn module_rebuilds(&self) -> u64 {
+        self.module_rebuilds
+    }
+
+    /// Lower or raise the block/functions cache limits (used by tests to
+    /// exercise eviction without allocating large programs).
+    pub fn set_cache_limits(&mut self, max_tb_entries: usize, max_jit_functions: usize) {
+        self.max_tb_entries = max_tb_entries.max(1);
+        self.max_jit_functions = max_jit_functions.max(1);
+    }
+
     pub fn invalidate_all(&mut self) {
         self.invalidations += 1;
         self.blocks.clear();
         self.fast_tb_cache.fill(None);
+    }
+
+    /// Drop every cached block and replace the host JIT module so finalized
+    /// code memory is reclaimed. Callers execute the current instruction in
+    /// the interpreter and recompile on a later dispatch.
+    fn rebuild_module(&mut self) {
+        self.invalidations += 1;
+        self.module_rebuilds += 1;
+        self.blocks.clear();
+        self.fast_tb_cache.fill(None);
+        self.module_functions = 0;
+        self.backend.reset_module();
     }
 
     /// Run one translation block selected by `key`.
@@ -226,62 +268,86 @@ impl<F: TcgFrontend, B: TcgHostBackend> TcgEngine<F, B> {
     ) -> bool {
         let index = F::cache_index(&key) & (FAST_TB_CACHE_SIZE - 1);
 
-        let block = match self.fast_tb_cache[index] {
-            Some(entry) if entry.key == key => {
-                self.fast_hits += 1;
-                entry.block
-            }
-            _ => {
-                self.fast_misses += 1;
-                // One map lookup decides hit/cold/vacant; compiling needs the
-                // map borrow to end first.
-                let step = match self.blocks.entry(key) {
-                    Entry::Occupied(mut occupied) => match occupied.get() {
-                        BlockEntry::Compiled(block) => TbStep::Hit(*block),
-                        BlockEntry::Cold(count) => {
-                            let next = count.saturating_add(1);
-                            if next < self.hot_threshold {
-                                occupied.insert(BlockEntry::Cold(next));
-                                TbStep::Skip
-                            } else {
-                                occupied.remove();
-                                TbStep::Compile
-                            }
-                        }
-                    },
-                    Entry::Vacant(vacant) => {
-                        if self.hot_threshold > 1 {
-                            vacant.insert(BlockEntry::Cold(1));
-                            TbStep::Skip
-                        } else {
-                            TbStep::Compile
-                        }
+        enum Lookup<B> {
+            Hit(B, bool),
+            UpdateCold(u32),
+            InsertCold,
+            Compile { had_cold: bool },
+        }
+
+        let block = if let Some(entry) = self.fast_tb_cache[index].filter(|entry| entry.key == key)
+        {
+            self.fast_hits += 1;
+            entry.block
+        } else {
+            self.fast_misses += 1;
+            let lookup = match self.blocks.get(&key) {
+                Some(BlockEntry::Compiled(block)) => Lookup::Hit(*block, true),
+                Some(BlockEntry::Cold(count)) => {
+                    let next = count.saturating_add(1);
+                    if next < self.hot_threshold {
+                        Lookup::UpdateCold(next)
+                    } else {
+                        Lookup::Compile { had_cold: true }
                     }
-                };
-                match step {
-                    TbStep::Hit(block) => {
+                }
+                None => {
+                    if self.hot_threshold > 1 {
+                        Lookup::InsertCold
+                    } else {
+                        Lookup::Compile { had_cold: false }
+                    }
+                }
+            };
+            match lookup {
+                Lookup::Hit(block, from_map) => {
+                    if from_map {
                         self.fast_tb_cache[index] = Some(FastTbEntry { key, block });
-                        block
                     }
-                    TbStep::Skip => {
-                        self.tier_skips += 1;
+                    block
+                }
+                Lookup::UpdateCold(next) => {
+                    if let Some(BlockEntry::Cold(count)) = self.blocks.get_mut(&key) {
+                        *count = next;
+                    }
+                    self.tier_skips += 1;
+                    return false;
+                }
+                Lookup::InsertCold => {
+                    if self.blocks.len() >= self.max_tb_entries {
+                        self.rebuild_module();
                         return false;
                     }
-                    TbStep::Compile => {
-                        let started = Instant::now();
-                        let translated = self.frontend.translate(&mut self.backend, key, fetch);
-                        self.compile_ns += started.elapsed().as_nanos() as u64;
-                        match translated.and_then(|block| self.backend.compile(block)) {
-                            Some(block) => {
-                                self.compiles += 1;
-                                self.blocks.insert(key, BlockEntry::Compiled(block));
-                                self.fast_tb_cache[index] = Some(FastTbEntry { key, block });
-                                block
-                            }
-                            None => {
-                                self.fallbacks += 1;
-                                return false;
-                            }
+                    self.blocks.insert(key, BlockEntry::Cold(1));
+                    self.tier_skips += 1;
+                    return false;
+                }
+                Lookup::Compile { had_cold } => {
+                    if !had_cold && self.blocks.len() >= self.max_tb_entries {
+                        self.rebuild_module();
+                        return false;
+                    }
+                    if self.module_functions >= self.max_jit_functions {
+                        self.rebuild_module();
+                        return false;
+                    }
+                    if had_cold {
+                        self.blocks.remove(&key);
+                    }
+                    let started = Instant::now();
+                    let translated = self.frontend.translate(&mut self.backend, key, fetch);
+                    self.compile_ns += started.elapsed().as_nanos() as u64;
+                    match translated.and_then(|block| self.backend.compile(block)) {
+                        Some(block) => {
+                            self.compiles += 1;
+                            self.module_functions += 1;
+                            self.blocks.insert(key, BlockEntry::Compiled(block));
+                            self.fast_tb_cache[index] = Some(FastTbEntry { key, block });
+                            block
+                        }
+                        None => {
+                            self.fallbacks += 1;
+                            return false;
                         }
                     }
                 }

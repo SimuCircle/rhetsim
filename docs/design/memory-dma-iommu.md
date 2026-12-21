@@ -97,6 +97,15 @@ v1 保持 **functional translation domain**：
 - async DMA 需要 in-flight tracking、ordering、completion/IRQ、
   checker 归因，属于 timing/transaction engine；
 - async DMA 留 **timing model** 阶段。
+- **请求上限与分块**：core 定义统一 `MAX_DMA_BYTES = 64 MiB`（与插件 ABI
+  `RH_MAX_DMA_BYTES` 对齐）和内部 `DMA_CHUNK_BYTES = 1 MiB`；
+  `DmaPort::prepare` 在翻译/分配前拒绝超限请求（`DmaStatus::NotSupported`）；
+  `MemBus::read_bytes`/`write_bytes`/`validate_bytes` 与
+  `DmaPortGuestMem`（含 Host backing）对超限请求返回
+  `RhetError::InvalidConfig`。DMA port 按 chunk 翻译、做 security/target
+  预校验后再传输；MemBus 在 mapping 边界与 chunk 上限处分块并先完成全部
+  校验再读写，保持失败无部分写、DMA/QoS 计数只在成功后累加。设备局部
+  clamp 仍作为第一道防线保留。
 
 ## 6. Fabric / Interconnect（MEM-FB1）
 

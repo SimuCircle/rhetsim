@@ -1,14 +1,17 @@
 use rhetsim_core::bus::mem_bus::*;
 use rhetsim_core::checker::{CheckerMode, MemChecker};
+use rhetsim_core::dma_port::{DMA_CHUNK_BYTES, MAX_DMA_BYTES};
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::mem::access_mask;
 use rhetsim_core::mem::AtomicOp;
+use rhetsim_core::mem::MemAccessKind;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::mem::MemAttrs;
 use rhetsim_core::mem::MemTarget;
 use rhetsim_core::security::MemSecurity;
 use rhetsim_core::security::SecurityWorld;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::RwLock;
 
 struct TestRam {
@@ -517,4 +520,160 @@ fn u128_accesses_are_rejected_by_mem_bus() {
         let error = result.expect_err("u128 must be rejected");
         assert!(matches!(error, RhetError::InvalidAccessSize(16)), "{error}");
     }
+}
+
+struct ChunkGuardRam {
+    base: u64,
+    data: RwLock<Vec<u8>>,
+    read_chunks: Mutex<Vec<usize>>,
+    write_chunks: Mutex<Vec<usize>>,
+}
+
+impl ChunkGuardRam {
+    fn new(base: u64, size: usize) -> Self {
+        Self {
+            base,
+            data: RwLock::new(vec![0u8; size]),
+            read_chunks: Mutex::new(Vec::new()),
+            write_chunks: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl MemTarget for ChunkGuardRam {
+    fn target_id(&self) -> u32 {
+        2
+    }
+
+    fn base(&self) -> u64 {
+        self.base
+    }
+
+    fn size(&self) -> u64 {
+        self.data.read().expect("chunk ram").len() as u64
+    }
+
+    fn read(&self, offset: u64, size: MemAccessSize) -> RhetResult<u64> {
+        let data = self.data.read().expect("chunk ram");
+        let start = offset as usize;
+        let mut value = 0u64;
+        for index in 0..size as usize {
+            value |= u64::from(data[start + index]) << (index * 8);
+        }
+        Ok(value & access_mask(size))
+    }
+
+    fn write(&self, offset: u64, size: MemAccessSize, val: u64) -> RhetResult<()> {
+        let mut data = self.data.write().expect("chunk ram");
+        let start = offset as usize;
+        for index in 0..size as usize {
+            data[start + index] = (val >> (index * 8)) as u8;
+        }
+        Ok(())
+    }
+
+    fn read_bulk(&self, offset: u64, buf: &mut [u8]) -> RhetResult<()> {
+        assert!(buf.len() <= DMA_CHUNK_BYTES, "read chunk too large");
+        self.read_chunks.lock().expect("chunks").push(buf.len());
+        let data = self.data.read().expect("chunk ram");
+        let start = offset as usize;
+        buf.copy_from_slice(&data[start..start + buf.len()]);
+        Ok(())
+    }
+
+    fn write_bulk(&self, offset: u64, buf: &[u8]) -> RhetResult<()> {
+        assert!(buf.len() <= DMA_CHUNK_BYTES, "write chunk too large");
+        self.write_chunks.lock().expect("chunks").push(buf.len());
+        let mut data = self.data.write().expect("chunk ram");
+        let start = offset as usize;
+        data[start..start + buf.len()].copy_from_slice(buf);
+        Ok(())
+    }
+}
+
+#[test]
+fn byte_ranges_above_dma_limit_are_rejected_without_touching_target() {
+    let ram = Arc::new(ChunkGuardRam::new(0x1000, 8));
+    let mut bus = MemBus::new("dma-cap");
+    bus.map(
+        Arc::clone(&ram) as Arc<dyn MemTarget>,
+        0x1000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map ram");
+    let oversized = MAX_DMA_BYTES + 1;
+    assert!(matches!(
+        bus.read_bytes(0x1000, oversized, 0, SecurityWorld::Normal),
+        Err(RhetError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        bus.validate_bytes(
+            0x1000,
+            oversized,
+            MemAccessKind::Read,
+            0,
+            SecurityWorld::Normal
+        ),
+        Err(RhetError::InvalidConfig(_))
+    ));
+    let payload = vec![0xAAu8; oversized];
+    assert!(matches!(
+        bus.write_bytes(0x1000, &payload, 0, SecurityWorld::Normal),
+        Err(RhetError::InvalidConfig(_))
+    ));
+    assert!(ram.read_chunks.lock().expect("chunks").is_empty());
+    assert!(ram.write_chunks.lock().expect("chunks").is_empty());
+    assert_eq!(
+        bus.read_bytes(0x1000, 8, 0, SecurityWorld::Normal)
+            .expect("small read still works"),
+        vec![0u8; 8]
+    );
+}
+
+#[test]
+fn byte_ranges_are_chunked_and_cross_mapping_boundaries() {
+    let first_len = 600 * 1024usize;
+    let second_len = 2 * 1024 * 1024usize;
+    let request_len = first_len + second_len - 256 * 1024;
+    let first = Arc::new(ChunkGuardRam::new(0x2000, first_len));
+    let second = Arc::new(ChunkGuardRam::new((0x2000 + first_len) as u64, second_len));
+    let mut bus = MemBus::new("dma-chunks");
+    bus.map(
+        Arc::clone(&first) as Arc<dyn MemTarget>,
+        0x2000,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map first");
+    bus.map(
+        Arc::clone(&second) as Arc<dyn MemTarget>,
+        (0x2000 + first_len) as u64,
+        MemAttrs::rw(),
+        None,
+    )
+    .expect("map second");
+
+    let payload: Vec<u8> = (0..request_len).map(|index| (index % 251) as u8).collect();
+    bus.write_bytes(0x2000, &payload, 0, SecurityWorld::Normal)
+        .expect("chunked write across boundary");
+    let actual = bus
+        .read_bytes(0x2000, request_len, 0, SecurityWorld::Normal)
+        .expect("chunked read across boundary");
+    assert_eq!(actual, payload);
+
+    let write_chunks = second.write_chunks.lock().expect("chunks").clone();
+    assert!(
+        write_chunks.contains(&DMA_CHUNK_BYTES),
+        "large mapping must be split into bounded chunks: {write_chunks:?}"
+    );
+    assert!(write_chunks.iter().all(|len| *len <= DMA_CHUNK_BYTES));
+    let read_chunks = second.read_chunks.lock().expect("chunks").clone();
+    assert!(read_chunks.iter().all(|len| *len <= DMA_CHUNK_BYTES));
+    assert!(first
+        .write_chunks
+        .lock()
+        .expect("chunks")
+        .iter()
+        .all(|len| *len <= first_len));
 }

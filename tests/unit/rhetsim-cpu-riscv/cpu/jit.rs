@@ -1428,3 +1428,57 @@ fn bitmanip_gating_matches_profile_and_misa_b() {
         assert_eq!(cpu.reg(3), 6, "clmul is Zbc, independent of misa.B");
     }
 }
+
+fn run_jit_cache_limit_program(max_tb_entries: usize, max_jit_functions: usize) -> RiscvCpu {
+    let mut cpu = cpu_with_ram_type("jit-rebuild", 0x1000, 0x1000, RiscvCpuType::Virt);
+    cpu.set_jit_enabled(true);
+    cpu.set_jit_hot_threshold(1);
+    cpu.jit
+        .as_mut()
+        .expect("JIT engine")
+        .set_cache_limits(max_tb_entries, max_jit_functions);
+    let insns = [
+        addi(1, 0, 1),      // 0x1000
+        j_type(0x6F, 0, 8), // 0x1004: jal x0, +8 -> 0x100c
+        addi(2, 0, 99),     // 0x1008: skipped
+        addi(2, 0, 2),      // 0x100c
+        addi(3, 1, 2),      // 0x1010
+        0x0000_0073u32,     // 0x1014: ecall
+    ];
+    for (index, insn) in insns.iter().enumerate() {
+        cpu.load_binary(&insn.to_le_bytes(), (index * 4) as u64)
+            .expect("load binary");
+    }
+    cpu.set_pc(0x1000);
+    cpu.exec(100).expect("run rebuild program");
+    cpu
+}
+
+#[test]
+fn jit_tb_cap_rebuilds_module_and_preserves_execution() {
+    let cpu = run_jit_cache_limit_program(1, 100);
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 11);
+    assert_eq!(cpu.reg(1), 1);
+    assert_eq!(cpu.reg(2), 2);
+    assert_eq!(cpu.reg(3), 3);
+    let jit = cpu.jit.as_ref().expect("JIT engine");
+    assert_eq!(jit.fallback_count(), 0);
+    assert!(jit.module_rebuilds() >= 1, "TB cap must rebuild the module");
+}
+
+#[test]
+fn jit_function_cap_rebuilds_module_and_preserves_execution() {
+    let cpu = run_jit_cache_limit_program(100, 1);
+    assert!(cpu.is_halted());
+    assert_eq!(cpu.csr().mcause, 11);
+    assert_eq!(cpu.reg(1), 1);
+    assert_eq!(cpu.reg(2), 2);
+    assert_eq!(cpu.reg(3), 3);
+    let jit = cpu.jit.as_ref().expect("JIT engine");
+    assert_eq!(jit.fallback_count(), 0);
+    assert!(
+        jit.module_rebuilds() >= 1,
+        "JIT function cap must rebuild the module"
+    );
+}

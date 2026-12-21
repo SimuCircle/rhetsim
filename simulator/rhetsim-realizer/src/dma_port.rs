@@ -11,11 +11,12 @@
 //! see the [`DmaPortClient`] handle and the core [`DmaPortLookup`] contract.
 
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::dma_port::{DmaFault, DmaPortLookup};
+use rhetsim_core::dma_port::{DmaFault, DmaPortLookup, DMA_CHUNK_BYTES, MAX_DMA_BYTES};
 use rhetsim_core::error::{RhetError, RhetResult};
 use rhetsim_core::host::HostMemory;
 use rhetsim_core::iommu::IommuAccess;
 use rhetsim_core::iommu::TranslationState;
+use rhetsim_core::mem::MemAccessKind;
 use rhetsim_core::qos::TimedQosAdapter;
 use rhetsim_core::security::SecurityWorld;
 use rhetsim_core::sync::RwLockExt;
@@ -30,6 +31,11 @@ enum DmaTarget {
     MemBus(Arc<MemBus>),
     /// Host-owned machine memory (for example a KVM guest RAM slot).
     HostMemory(Arc<dyn HostMemory>),
+}
+
+struct DmaChunk {
+    pa: u64,
+    len: usize,
 }
 
 /// Boundary-owned DMA port.
@@ -169,35 +175,45 @@ impl DmaPort {
         };
         // `prepare` succeeded, so a target is bound.
         let target = self.target().expect("DMA port prepared without a target");
-        let pa = match self.translate(request, request.len) {
-            Ok(pa) => pa,
+        let (first_pa, chunks) = match self.translate_chunks(request, len) {
+            Ok(chunks) => chunks,
             Err(status) => return (self.fault_status(request, status, 0), Vec::new()),
         };
-        if let Err(status) = self.check_security(&target, pa, request.world) {
-            return (self.fault_status(request, status, pa), Vec::new());
-        }
-        let priority = request.priority.unwrap_or(self.qos_priority);
         let stream = self.stream();
         let world = request.world;
+        for chunk in &chunks {
+            if let Err(status) = self.check_security(&target, chunk.pa, world) {
+                return (self.fault_status(request, status, first_pa), Vec::new());
+            }
+            if let Err(error) =
+                target.validate(chunk.pa, chunk.len, stream, world, MemAccessKind::Read)
+            {
+                return (
+                    self.fault_status(request, bus_status(&error), first_pa),
+                    Vec::new(),
+                );
+            }
+        }
+        let priority = request.priority.unwrap_or(self.qos_priority);
         let result = match &self.qos {
             Some(qos) => qos
                 .submit_with(request.len, priority, || {
-                    target.read(pa, len, stream, world)
+                    self.read_chunks(&target, &chunks, stream, world)
                 })
                 .map(|(_, data)| data),
-            None => target.read(pa, len, stream, request.world),
+            None => self.read_chunks(&target, &chunks, stream, world),
         };
         match result {
             Ok(data) => {
                 self.reads.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
                 (
-                    self.completion(DmaStatus::Ok, data.len() as u64, pa, request.tag),
+                    self.completion(DmaStatus::Ok, data.len() as u64, first_pa, request.tag),
                     data,
                 )
             }
             Err(error) => (
-                self.fault_status(request, bus_status(&error), pa),
+                self.fault_status(request, bus_status(&error), first_pa),
                 Vec::new(),
             ),
         }
@@ -212,32 +228,77 @@ impl DmaPort {
             return self.fault_status(request, status, 0);
         }
         let target = self.target().expect("DMA port prepared without a target");
-        let pa = match self.translate(request, request.len) {
-            Ok(pa) => pa,
+        let (first_pa, chunks) = match self.translate_chunks(request, data.len()) {
+            Ok(chunks) => chunks,
             Err(status) => return self.fault_status(request, status, 0),
         };
-        if let Err(status) = self.check_security(&target, pa, request.world) {
-            return self.fault_status(request, status, pa);
-        }
-        let priority = request.priority.unwrap_or(self.qos_priority);
         let stream = self.stream();
         let world = request.world;
+        for chunk in &chunks {
+            if let Err(status) = self.check_security(&target, chunk.pa, world) {
+                return self.fault_status(request, status, first_pa);
+            }
+            if let Err(error) =
+                target.validate(chunk.pa, chunk.len, stream, world, MemAccessKind::Write)
+            {
+                return self.fault_status(request, bus_status(&error), first_pa);
+            }
+        }
+        let priority = request.priority.unwrap_or(self.qos_priority);
         let result = match &self.qos {
             Some(qos) => qos
                 .submit_with(request.len, priority, || {
-                    target.write(pa, data, stream, world)
+                    self.write_chunks(&target, &chunks, data, stream, world)
                 })
                 .map(|(_, ())| ()),
-            None => target.write(pa, data, stream, request.world),
+            None => self.write_chunks(&target, &chunks, data, stream, world),
         };
         match result {
             Ok(()) => {
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 self.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-                self.completion(DmaStatus::Ok, data.len() as u64, pa, request.tag)
+                self.completion(DmaStatus::Ok, data.len() as u64, first_pa, request.tag)
             }
-            Err(error) => self.fault_status(request, bus_status(&error), pa),
+            Err(error) => self.fault_status(request, bus_status(&error), first_pa),
         }
+    }
+
+    fn read_chunks(
+        &self,
+        target: &DmaTarget,
+        chunks: &[DmaChunk],
+        stream: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<Vec<u8>> {
+        let total: usize = chunks.iter().map(|chunk| chunk.len).sum();
+        let mut data = Vec::with_capacity(total);
+        for chunk in chunks {
+            let part = target.read(chunk.pa, chunk.len, stream, world)?;
+            if part.len() != chunk.len {
+                return Err(RhetError::Internal(
+                    "DMA chunk read returned a short buffer".into(),
+                ));
+            }
+            data.extend_from_slice(&part);
+        }
+        Ok(data)
+    }
+
+    fn write_chunks(
+        &self,
+        target: &DmaTarget,
+        chunks: &[DmaChunk],
+        data: &[u8],
+        stream: u32,
+        world: SecurityWorld,
+    ) -> RhetResult<()> {
+        let mut offset = 0usize;
+        for chunk in chunks {
+            let end = offset + chunk.len;
+            target.write(chunk.pa, &data[offset..end], stream, world)?;
+            offset = end;
+        }
+        Ok(())
     }
 
     /// Submit a request in its declared direction.
@@ -259,19 +320,53 @@ impl DmaPort {
         if !self.has_target() {
             return Err(DmaStatus::NotReady);
         }
+        if len > MAX_DMA_BYTES as u64 {
+            return Err(DmaStatus::NotSupported);
+        }
         usize::try_from(len).map_err(|_| DmaStatus::NotSupported)
     }
 
-    fn translate(&self, request: &DmaRequest, len: u64) -> Result<u64, DmaStatus> {
-        let Some(translation) = &self.translation else {
-            return Ok(request.iova);
-        };
+    fn translate_chunks(
+        &self,
+        request: &DmaRequest,
+        len: usize,
+    ) -> Result<(u64, Vec<DmaChunk>), DmaStatus> {
         let access = match request.direction {
             DmaDirection::Read => IommuAccess::Read,
             DmaDirection::Write => IommuAccess::Write,
         };
+        if len == 0 {
+            let pa = self.translate_range(request.iova, 0, access)?;
+            return Ok((pa, vec![DmaChunk { pa, len: 0 }]));
+        }
+        let mut chunks = Vec::with_capacity(len.div_ceil(DMA_CHUNK_BYTES));
+        let mut offset = 0usize;
+        while offset < len {
+            let chunk_len = (len - offset).min(DMA_CHUNK_BYTES);
+            let iova = request.iova.checked_add(offset as u64).ok_or_else(|| {
+                if self.translation.is_some() {
+                    DmaStatus::TranslationFault
+                } else {
+                    DmaStatus::TargetFault
+                }
+            })?;
+            let pa = self.translate_range(iova, chunk_len as u64, access)?;
+            chunks.push(DmaChunk { pa, len: chunk_len });
+            offset += chunk_len;
+        }
+        let first_pa = chunks.first().map_or(request.iova, |chunk| chunk.pa);
+        Ok((first_pa, chunks))
+    }
+
+    fn translate_range(&self, iova: u64, len: u64, access: IommuAccess) -> Result<u64, DmaStatus> {
+        let Some(translation) = &self.translation else {
+            return iova
+                .checked_add(len)
+                .map(|_| iova)
+                .ok_or(DmaStatus::TargetFault);
+        };
         translation
-            .translate(self.stream(), request.iova, len, access)
+            .translate(self.stream(), iova, len, access)
             .map_err(|error| match error {
                 RhetError::AddressNotMapped(_) => DmaStatus::TranslationFault,
                 RhetError::PermissionDenied(_) => DmaStatus::PermissionDenied,
@@ -313,6 +408,30 @@ impl DmaPort {
 }
 
 impl DmaTarget {
+    fn validate(
+        &self,
+        pa: u64,
+        len: usize,
+        stream: u32,
+        world: SecurityWorld,
+        kind: MemAccessKind,
+    ) -> RhetResult<()> {
+        match self {
+            Self::MemBus(bus) => bus.validate_bytes(pa, len, kind, stream, world),
+            Self::HostMemory(memory) => {
+                let base = memory.base();
+                let size = memory.size();
+                let end = pa
+                    .checked_add(len as u64)
+                    .ok_or(RhetError::AddressNotMapped(pa))?;
+                if pa < base || end > base.saturating_add(size) {
+                    return Err(RhetError::AddressNotMapped(pa));
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn read(&self, pa: u64, len: usize, stream: u32, world: SecurityWorld) -> RhetResult<Vec<u8>> {
         match self {
             Self::MemBus(bus) => bus.read_bytes(pa, len, stream, world),

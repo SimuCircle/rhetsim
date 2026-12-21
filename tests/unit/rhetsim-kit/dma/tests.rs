@@ -1,5 +1,8 @@
 use rhetsim_core::bus::mem_bus::MemBus;
-use rhetsim_core::error::RhetResult;
+use rhetsim_core::dma_port::{DmaPortGuestMem, DMA_CHUNK_BYTES, MAX_DMA_BYTES};
+use rhetsim_core::error::{RhetError, RhetResult};
+use rhetsim_core::host::HostMemory;
+use rhetsim_core::mem::GuestMem;
 use rhetsim_core::mem::MemAccessSize;
 use rhetsim_core::mem::{MemAttrs, MemTarget};
 use rhetsim_core::security::SecurityWorld;
@@ -78,4 +81,84 @@ fn from_ctx_requires_a_bus() {
         world: SecurityWorld::Normal,
     };
     assert!(DmaClient::from_ctx(&ctx, 0).is_none());
+}
+
+struct ChunkHostMemory {
+    data: std::sync::Mutex<Vec<u8>>,
+    read_calls: std::sync::Mutex<Vec<usize>>,
+    write_calls: std::sync::Mutex<Vec<usize>>,
+}
+
+impl ChunkHostMemory {
+    fn new(size: usize) -> Self {
+        Self {
+            data: std::sync::Mutex::new(vec![0u8; size]),
+            read_calls: std::sync::Mutex::new(Vec::new()),
+            write_calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl HostMemory for ChunkHostMemory {
+    fn base(&self) -> u64 {
+        0
+    }
+
+    fn size(&self) -> u64 {
+        self.data.lock().expect("host mem").len() as u64
+    }
+
+    fn read_bytes(&self, offset: u64, out: &mut [u8]) -> RhetResult<()> {
+        self.read_calls.lock().expect("calls").push(out.len());
+        let data = self.data.lock().expect("host mem");
+        let start = offset as usize;
+        out.copy_from_slice(&data[start..start + out.len()]);
+        Ok(())
+    }
+
+    fn write_bytes(&self, offset: u64, data: &[u8]) -> RhetResult<()> {
+        self.write_calls.lock().expect("calls").push(data.len());
+        let mut memory = self.data.lock().expect("host mem");
+        let start = offset as usize;
+        memory[start..start + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+
+    fn host_info(&self) -> (*mut u8, u64, u64) {
+        (std::ptr::null_mut(), 0, self.size())
+    }
+
+    fn enable_mttcg_raw(&self) -> Option<rhetsim_core::mem::DirectMemory> {
+        None
+    }
+}
+
+#[test]
+fn host_backing_rejects_oversized_and_chunks_bounded_accesses() {
+    let backing = Arc::new(ChunkHostMemory::new(2 * DMA_CHUNK_BYTES));
+    let memory = DmaPortGuestMem::from_host_memory(Arc::clone(&backing) as Arc<dyn HostMemory>);
+
+    let oversized = MAX_DMA_BYTES + 1;
+    assert!(matches!(
+        memory.read_guest(0, oversized),
+        Err(RhetError::InvalidConfig(_))
+    ));
+    assert!(backing.read_calls.lock().expect("calls").is_empty());
+
+    let oversized_payload = vec![0u8; oversized];
+    assert!(matches!(
+        memory.write_guest(0, &oversized_payload),
+        Err(RhetError::InvalidConfig(_))
+    ));
+    assert!(backing.write_calls.lock().expect("calls").is_empty());
+
+    let len = DMA_CHUNK_BYTES + 123;
+    let payload: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
+    memory.write_guest(0, &payload).expect("chunked host write");
+    let read = memory.read_guest(0, len).expect("chunked host read");
+    assert_eq!(read, payload);
+    let write_calls = backing.write_calls.lock().expect("calls").clone();
+    assert_eq!(write_calls, vec![DMA_CHUNK_BYTES, len - DMA_CHUNK_BYTES]);
+    let read_calls = backing.read_calls.lock().expect("calls").clone();
+    assert_eq!(read_calls, vec![DMA_CHUNK_BYTES, len - DMA_CHUNK_BYTES]);
 }

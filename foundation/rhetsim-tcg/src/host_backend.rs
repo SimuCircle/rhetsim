@@ -26,4 +26,12 @@ pub trait TcgHostBackend {
 
     /// Compile a translated block to native code.
     fn compile(&mut self, block: TcgBlock) -> Option<CompiledBlock>;
+
+    /// Discard the current JIT module and all finalized code, rebuilding an
+    /// empty module for future compilations.
+    ///
+    /// The caller must drop every [`CompiledBlock`] obtained from this
+    /// backend before calling this method; the engine clears its block and
+    /// fast caches around the call.
+    fn reset_module(&mut self) {}
 }

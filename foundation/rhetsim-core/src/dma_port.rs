@@ -11,6 +11,23 @@ use crate::mem::GuestMem;
 use crate::security::SecurityWorld;
 use std::sync::Arc;
 
+/// Global single-request DMA byte limit, aligned with the plugin ABI
+/// `RH_MAX_DMA_BYTES` (64 MiB). DMA port and bus byte-range helpers reject
+/// larger requests before allocating or translating the whole range.
+pub const MAX_DMA_BYTES: usize = 64 << 20;
+
+/// Internal chunk size used when validating/copying a bounded DMA range.
+pub const DMA_CHUNK_BYTES: usize = 1 << 20;
+
+pub(crate) fn check_dma_len(kind: &str, len: usize) -> RhetResult<()> {
+    if len > MAX_DMA_BYTES {
+        return Err(RhetError::InvalidConfig(format!(
+            "DMA {kind} length {len} exceeds the {MAX_DMA_BYTES}-byte cap"
+        )));
+    }
+    Ok(())
+}
+
 /// Why a DMA port access could not complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DmaFault {
@@ -238,6 +255,7 @@ fn port_fault(fault: DmaFault, addr: u64) -> RhetError {
 
 impl GuestMem for DmaPortGuestMem {
     fn read_guest(&self, addr: u64, len: usize) -> RhetResult<Vec<u8>> {
+        check_dma_len("read", len)?;
         match &self.backing {
             Backing::Port {
                 lookup,
@@ -257,8 +275,15 @@ impl GuestMem for DmaPortGuestMem {
                 if addr < base || end > base.saturating_add(size) {
                     return Err(RhetError::AddressNotMapped(addr));
                 }
-                let mut out = vec![0u8; len];
-                memory.read_bytes(addr - base, &mut out)?;
+                let mut out = Vec::with_capacity(len);
+                let mut done = 0usize;
+                while done < len {
+                    let chunk = (len - done).min(DMA_CHUNK_BYTES);
+                    let start = out.len();
+                    out.resize(start + chunk, 0);
+                    memory.read_bytes(addr - base + done as u64, &mut out[start..])?;
+                    done += chunk;
+                }
                 Ok(out)
             }
             Backing::Bus { bus, world } => bus.read_bytes(addr, len, 0, *world),
@@ -267,6 +292,7 @@ impl GuestMem for DmaPortGuestMem {
     }
 
     fn write_guest(&self, addr: u64, data: &[u8]) -> RhetResult<()> {
+        check_dma_len("write", data.len())?;
         match &self.backing {
             Backing::Port {
                 lookup,
@@ -286,7 +312,13 @@ impl GuestMem for DmaPortGuestMem {
                 if addr < base || end > base.saturating_add(size) {
                     return Err(RhetError::AddressNotMapped(addr));
                 }
-                memory.write_bytes(addr - base, data)
+                let mut done = 0usize;
+                while done < data.len() {
+                    let chunk = (data.len() - done).min(DMA_CHUNK_BYTES);
+                    memory.write_bytes(addr - base + done as u64, &data[done..done + chunk])?;
+                    done += chunk;
+                }
+                Ok(())
             }
             Backing::Bus { bus, world } => bus.write_bytes(addr, data, 0, *world),
             Backing::Unavailable => Err(RhetError::AddressNotMapped(addr)),

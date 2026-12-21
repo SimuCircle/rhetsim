@@ -65,9 +65,10 @@ per-arch 映射：
   （initiator id + world）；MemBus 按 mapping 的 `security` 检查。
   CPU、DMA、设备 MMIO 走同一套检查；`DmaPort` 的显式检查保留，
   但 MemBus 检查为权威。
-- **范围访问逐块强制**：`read_bytes`/`write_bytes` 按 mapping 边界分块，
-  每一块单独检查 world，跨 mapping 进入 Secure/Realm 的后续字节同样被
-  拒；全部块校验通过前不读取/不写入任何数据。
+- **范围访问逐块强制**：`read_bytes`/`write_bytes` 按 mapping 边界与
+  `DMA_CHUNK_BYTES` 上限分块，每一块单独检查 world，跨 mapping 进入
+  Secure/Realm 的后续字节同样被拒；全部块校验通过前不读取/不写入任何
+  数据；单次长度超过 core `MAX_DMA_BYTES`（64 MiB）直接拒绝。
 - **越权硬拒绝与 checker 模式无关**：只读写入、不可读读取、越界为规则
   硬错（`PermissionDenied`/`AddressNotMapped`），Off/Warn 模式下 checker
   仅记录、不放行；`misaligned` 保持 report-only（对齐拆分是 CPU 层契约，
